@@ -16,7 +16,7 @@ verification (post-action checks), and screening (the shared outcome shape).
 
 import dataclasses
 import difflib
-from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple, Union
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.budget import CostBudget
@@ -29,6 +29,7 @@ from fairlib.core.errors import (
     InvalidAgentInputError,
     MaxStepsExceeded,
     PlannerParseError,
+    PromptConfigurationUnsupportedError,
     ToolInvocationError,
     ValidatorError,
     ValidatorRejectedError,
@@ -44,6 +45,7 @@ from fairlib.core.events import (
     PlannerParseErrorEvent,
     ResponseRepeatEvent,
     StreamSource,
+    TruncatedFinalAnswerEvent,
     UnverifiedCompletionEvent,
     Validator,
     Verdict,
@@ -117,6 +119,14 @@ logger = get_logger(__name__)
 _DEFAULT_REWRITE_ROLE = "A helpful AI assistant."
 
 
+class _TurnEnd(NamedTuple):
+    """How a run's loop ended: the answer text, its memory message, and its step."""
+
+    text: str
+    message: Message
+    step: int
+
+
 def _validator_rewrite_request(feedback: str) -> str:
     """The user turn that asks the model to rewrite a rejected final answer.
 
@@ -147,6 +157,24 @@ def require_shared_tool_registry(
             "Pass the same registry to both the planner and the "
             "executor."
         )
+
+
+def _checked_max_tool_retries(value: object) -> int:
+    """The retry budget as an exact non-negative int, or ConfigurationError.
+
+    The value is never converted: a str, a bool, a float or an int subclass
+    is refused by type, a negative int by value.
+    """
+    if type(value) is not int:
+        raise ConfigurationError(
+            "SimpleAgent max_tool_retries must be a non-negative int; got "
+            f"{type_name(value)}."
+        )
+    if value < 0:
+        raise ConfigurationError(
+            f"SimpleAgent max_tool_retries must be a non-negative int; got {value}."
+        )
+    return value
 
 
 def require_shared_llm(planner: AbstractPlanner, llm: AbstractChatModel) -> None:
@@ -186,7 +214,7 @@ class SimpleAgent(BaseAgent):
         consecutive_error_threshold: int = 3,
         max_actions_per_turn: Optional[int] = None,
         max_parse_attempts: int = 2,
-        max_tool_retries: int = 0,
+        max_tool_retries: Optional[int] = None,
         action_verifier: Optional[Union[AbstractActionVerifier, ActionVerifier]] = None,
         lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
         stream: Optional[bool] = None,
@@ -203,19 +231,23 @@ class SimpleAgent(BaseAgent):
             max_steps: Hard ceiling on reasoning steps per run.
             stateless: If True, memory is cleared before each run (worker use).
             capability: Optional AgentCapability descriptor.
-            role_description: The system message of the validator rewrite,
-                and the description a manager sees for this agent as a
-                worker when no other is given. It is not the agent's role in
-                the planner's prompt: that is the planner's role_definition
-                (planner.prompt_builder.role_definition on a text planner).
-                None leaves it unset, and it then reads as the planner's
-                role_definition, or "A helpful AI assistant." when the
-                planner has none.
+            role_description: The agent's role, one text in three places:
+                the planner's role definition (written through
+                apply_prompt_configuration), the system message of the
+                validator rewrite, and the description a manager sees for
+                this agent as a worker when no other is given. None leaves
+                the planner's role as it is; role_description then reads it,
+                or "A helpful AI assistant." when the planner has none. A
+                planner whose prompt configuration cannot be captured holds
+                no role, and the agent keeps the value itself. Pass a
+                PromptBuilder to the planner instead to give the planner a
+                role the rewrite does not share.
             events: The event bus every collaborator emits on. None creates
                 a fresh AgentEventBus. The agent binds this bus into the llm,
                 planner, and executor; an executor already bound to a
                 different bus is rejected with ConfigurationError, so agents
-                that share an executor must share a bus.
+                that share an executor must share a bus. Assigning
+                tool_executor later runs the same checks.
             repeat_signature_threshold: Consecutive turns with the same
                 (tool_name, tool_input) signature before a
                 LoopGuardTrippedEvent fires. 0 disables. Detection only.
@@ -229,7 +261,9 @@ class SimpleAgent(BaseAgent):
                 PlannerParseError propagates, counting the first.
             max_tool_retries: Re-dispatch budget for retryable READ_ONLY and
                 EXTERNAL_READ failures within one turn (kinds TIMEOUT,
-                CONNECTION, RATE_LIMIT). 0 disables. EXTERNAL and MUTATING
+                CONNECTION, RATE_LIMIT). 0 disables; None reads
+                tool_dispatch.max_tool_retries. A value that is not an exact
+                non-negative int is refused with ConfigurationError. EXTERNAL and MUTATING
                 calls are never retried, and nothing before a later barrier
                 is either. Retries emit ToolCallRetryEvent and skip pre-tool
                 hooks.
@@ -251,45 +285,23 @@ class SimpleAgent(BaseAgent):
                 model must share one CostBudget; attaching a second budget
                 to the same model raises ConfigurationError.
         """
-        # A toolless agent still needs an executor over an empty registry.
-        if tool_executor is None:
-            raise ConfigurationError(
-                "SimpleAgent requires a tool executor. For an agent that "
-                "uses no tools, construct a ToolExecutor over an empty "
-                "ToolRegistry."
-            )
         self.llm = llm
         self.planner = planner
-        self.tool_executor = tool_executor
         self.memory = memory
         self.max_steps = max_steps
         self.stateless = stateless
         self.capability = capability
-        self.role_description = role_description
         self.events: AbstractEventBus = (
             events if events is not None else AgentEventBus()
         )
         # The agent binds its bus into the planner and executor here, and into
         # the llm for the duration of each run (arun), so every collaborator
         # emits where this agent's subscribers listen while the agent runs and
-        # a model shared with other agents does not keep this bus. An executor
-        # already bound to a different bus is a conflict, not a fallback: its
-        # tool events would land where no subscriber sees them.
-        exec_bus = getattr(tool_executor, "event_bus", None)
-        if isinstance(exec_bus, AbstractEventBus) and exec_bus is not self.events:
-            raise ConfigurationError(
-                "SimpleAgent and its ToolExecutor were constructed with "
-                "different event buses; per-call tool events from batch "
-                "dispatch would land on a bus no subscriber sees. A tool "
-                "executor serves one bus: pass the bus to the agent only, "
-                "pass the same bus to both, or - if this executor is shared "
-                "across agents - give those agents the same bus (or one "
-                "executor each)."
-            )
-        require_shared_tool_registry(planner, tool_executor)
+        # a model shared with other agents does not keep this bus. The
+        # tool_executor setter runs the executor's checks and binds it.
+        self.tool_executor = tool_executor
         require_shared_llm(planner, llm)
-        if exec_bus is not self.events:
-            self.tool_executor.bind_event_bus(self.events)
+        self.role_description = role_description
 
         self.budget = budget
         if self.budget is not None:
@@ -299,12 +311,6 @@ class SimpleAgent(BaseAgent):
                 bind_budget(self.budget)
             # EXTERNAL ceilings come from limits.budget.max_external_calls or
             # the security manager constructor; spend budgets do not invent one.
-        security = getattr(self.tool_executor, "security_manager", None)
-        if security is not None:
-            bind_sm = getattr(security, "bind_event_bus", None)
-            if callable(bind_sm):
-                bind_sm(self.events)
-
         self.planner.bind_event_bus(self.events)
 
         # Loop guards are always on; they detect repetition and runs of
@@ -322,7 +328,11 @@ class SimpleAgent(BaseAgent):
         )
         self._max_actions_per_turn = max(1, int(max_actions_per_turn))
         self._max_parse_attempts = max(1, int(max_parse_attempts))
-        self.max_tool_retries = max(0, int(max_tool_retries))
+        self.max_tool_retries = _checked_max_tool_retries(
+            resolve_setting(
+                max_tool_retries, "tool_dispatch", "max_tool_retries", required=True
+            )
+        )
         self._stream = bool(
             resolve_setting(stream, "streaming", "enabled", required=True)
         )
@@ -335,6 +345,87 @@ class SimpleAgent(BaseAgent):
     def max_actions_per_turn(self) -> int:
         """Upper bound on tool calls the agent accepts in one turn."""
         return self._max_actions_per_turn
+
+    @property
+    def tool_executor(self) -> AbstractToolExecutor:
+        """The executor that runs this agent's tool calls."""
+        return self._tool_executor
+
+    @tool_executor.setter
+    def tool_executor(self, executor: AbstractToolExecutor) -> None:
+        """Install an executor, at construction or later, under the construction checks.
+
+        The executor must exist (a toolless agent passes a ToolExecutor over
+        an empty ToolRegistry), must serve the planner's registry, and must
+        not be bound to a bus other than this agent's; each is refused with
+        ConfigurationError before anything changes, so a refused assignment
+        leaves the current executor in place. An accepted executor is bound
+        to this agent's bus, and so is its security manager.
+        """
+        if executor is None:
+            raise ConfigurationError(
+                "SimpleAgent requires a tool executor. For an agent that "
+                "uses no tools, construct a ToolExecutor over an empty "
+                "ToolRegistry."
+            )
+        # An executor already bound to a different bus is a conflict, not a
+        # fallback: its tool events would land where no subscriber sees them.
+        exec_bus = getattr(executor, "event_bus", None)
+        if isinstance(exec_bus, AbstractEventBus) and exec_bus is not self.events:
+            raise ConfigurationError(
+                "SimpleAgent and its ToolExecutor were constructed with "
+                "different event buses; per-call tool events from batch "
+                "dispatch would land on a bus no subscriber sees. A tool "
+                "executor serves one bus: pass the bus to the agent only, "
+                "pass the same bus to both, or - if this executor is shared "
+                "across agents - give those agents the same bus (or one "
+                "executor each)."
+            )
+        require_shared_tool_registry(self.planner, executor)
+        if exec_bus is not self.events:
+            executor.bind_event_bus(self.events)
+        security = getattr(executor, "security_manager", None)
+        if security is not None:
+            bind_sm = getattr(security, "bind_event_bus", None)
+            if callable(bind_sm):
+                bind_sm(self.events)
+        self._tool_executor = executor
+
+    @BaseAgent.role_description.setter
+    def role_description(self, value: Optional[str]) -> None:
+        """Set the agent's role: the planner's role definition and the rewrite's system message.
+
+        The text is written onto the planner through its prompt
+        configuration (capture_prompt_configuration, then
+        apply_prompt_configuration with the role replaced), so the role the
+        model is prompted with and the role the validator rewrite runs under
+        are one value; an empty text clears the planner's role. None leaves
+        the planner's role as it is. A planner with no prompt configuration
+        (its capture refuses with PromptConfigurationUnsupportedError) has no
+        role to write, and the agent holds the value itself.
+
+        Raises:
+            ConfigurationError: When value is not a str or None, or the
+                planner's prompt configuration cannot be captured or applied
+                (any refusal other than PromptConfigurationUnsupportedError).
+        """
+        if value is None:
+            self._role_description = None
+            return
+        if not exact_isinstance(value, str):
+            raise ConfigurationError(
+                "SimpleAgent role_description must be a str or None; got "
+                f"{type_name(value)}."
+            )
+        try:
+            capture = self.planner.capture_prompt_configuration()
+        except PromptConfigurationUnsupportedError:
+            self._role_description = exact_str(value)
+            return
+        self.planner.apply_prompt_configuration(
+            capture.content.model_copy(update={"role_definition": exact_str(value)})
+        )
+        self._role_description = None
 
     # Public API - the single entry point
 
@@ -425,8 +516,12 @@ class SimpleAgent(BaseAgent):
                 the first ReAct cycle. Not raised from validator
                 retries - those bypass the planner. A tool-calling step
                 whose model call reports done_reason LENGTH counts as
-                such a failure and is never dispatched; a step whose
-                model call reports no usage cannot be judged.
+                such a failure and is never dispatched; so does a final
+                answer cut off that way while the length-retry policy
+                (limits.agent.length_retry_*) is on. With the policy off a
+                cut final answer is returned and TruncatedFinalAnswerEvent
+                fires. A step whose model call reports no usage cannot be
+                judged.
             AdapterError: when the LLM provider itself fails (timeout,
                 quota, malformed response) on any attempt.
             MaxStepsExceeded: when the first ReAct cycle reaches
@@ -525,7 +620,7 @@ class SimpleAgent(BaseAgent):
         # Fast path: no validator.
         if validator is None:
             initial_turn = [] if resume else [user_msg]
-            response, _ = await self._arun_loop(
+            ended = await self._arun_loop(
                 initial_turn_messages=initial_turn,
                 initial_request=current_request,
                 commit_final_answer=True,
@@ -533,7 +628,7 @@ class SimpleAgent(BaseAgent):
                 action_verifier=active_verifier,
                 lifecycle_hooks=active_hooks,
             )
-            return response
+            return ended.text
 
         # Validator path.
         if max_retries < 0:
@@ -547,7 +642,7 @@ class SimpleAgent(BaseAgent):
         if not resume:
             self.memory.add_message(user_msg)
 
-        response, final_msg = await self._arun_loop(
+        ended = await self._arun_loop(
             initial_turn_messages=[],
             initial_request=current_request,
             commit_final_answer=False,
@@ -556,9 +651,10 @@ class SimpleAgent(BaseAgent):
             lifecycle_hooks=active_hooks,
         )
 
+        response = ended.text
         verdict = await self._safe_validate(validator, response, attempt=1)
         if verdict.approved:
-            self.memory.add_message(final_msg)
+            self.memory.add_message(ended.message)
             return response
 
         last_response = response
@@ -568,9 +664,10 @@ class SimpleAgent(BaseAgent):
         # Retries are direct model rewrites over the same history; the
         # planner is bypassed and tools do not re-run.
         for attempt in range(2, total_attempts + 1):
-            retry_response, retry_usage = await self._retry_via_direct_llm(
+            retry_response, retry_usage = await self._whole_rewrite(
                 previous_response=last_response,
                 feedback=last_feedback,
+                step=ended.step,
                 generation_options=generation_options,
             )
 
@@ -585,12 +682,12 @@ class SimpleAgent(BaseAgent):
                 validator, retry_response, attempt=attempt
             )
             if verdict.approved:
+                approved = FinalAnswer(text=retry_response, usage=retry_usage)
+                self._report_length_cut_final_answer(approved, ended.step)
                 # Serialize through the planner's memory format so the
                 # next turn's planner sees a history shape consistent
                 # with what its parser expects.
-                approved_msg = self.planner.format_turn_for_memory(
-                    FinalAnswer(text=retry_response, usage=retry_usage)
-                )
+                approved_msg = self.planner.format_turn_for_memory(approved)
                 self.memory.add_message(approved_msg)
                 return retry_response
 
@@ -614,7 +711,7 @@ class SimpleAgent(BaseAgent):
         generation_options: Optional[Mapping[str, Any]] = None,
         action_verifier: Optional[AbstractActionVerifier] = None,
         lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
-    ) -> Tuple[str, Message]:
+    ) -> _TurnEnd:
         """Core ReAct loop. Used by both arun() entry paths internally.
 
         initial_turn_messages is the pending-commit buffer at loop start.
@@ -709,6 +806,7 @@ class SimpleAgent(BaseAgent):
                     generation_options=run_options,
                 )
                 self._refuse_length_cut_batch(plan_result)
+                self._refuse_length_cut_final_answer(plan_result)
                 # A final answer ends the turn as it is; any other plan is
                 # normalized to its thought and its batch of actions.
                 turn_outcome = (
@@ -733,29 +831,16 @@ class SimpleAgent(BaseAgent):
                     _consecutive_parse_failures < self._max_parse_attempts
                 )
                 will_retry = retry_budget_remaining and step < self.max_steps - 1
-                raw_output = getattr(exc, "raw_output", None)
-                if raw_output is not None:
-                    raw_output = bounded(
-                        raw_output,
-                        limit("limits", "agent", "max_event_raw_output_chars"),
-                    )
                 # A turn cut off on LENGTH is a budget failure, not a format
                 # failure: the event says so, the correction says so, and
                 # the opt-in policy raises the budget for the retry.
                 truncated = self._turn_was_truncated(exc)
-                retry_max_tokens: Optional[int] = None
-                if truncated and will_retry:
-                    retry_max_tokens = self._raise_length_budget(run_options)
-                self.events.emit(
-                    PlannerParseErrorEvent(
-                        attempt=_consecutive_parse_failures,
-                        raw_output=raw_output,
-                        will_retry=will_retry,
-                        step=step,
-                        truncated=truncated,
-                        retry_max_tokens=retry_max_tokens,
-                        missing_labels=getattr(exc, "missing_labels", ()),
-                    )
+                retry_max_tokens = self._report_parse_error(
+                    exc,
+                    attempt=_consecutive_parse_failures,
+                    will_retry=will_retry,
+                    step=step,
+                    run_options=run_options,
                 )
                 if retry_budget_remaining:
                     if truncated:
@@ -819,6 +904,7 @@ class SimpleAgent(BaseAgent):
                 raise
 
             if isinstance(turn_outcome, FinalAnswer):
+                self._report_length_cut_final_answer(turn_outcome, step)
                 return self._finalize_answer(
                     final_answer=turn_outcome,
                     step=step,
@@ -1082,17 +1168,18 @@ class SimpleAgent(BaseAgent):
         commit_final_answer: bool,
         turn_messages: List[Message],
         veto: bool = False,
-    ) -> Tuple[str, Message]:
+    ) -> _TurnEnd:
         """Complete a turn that ends in a FinalAnswer.
 
         Both the pre-model lifecycle-hook veto and the planner's own
         FinalAnswer converge here: emit the unverified-completion event when
         the run attempted tools and none succeeded, serialize the answer
         through the planner's memory format, flush the pending turn buffer,
-        and return (text, final_msg). commit_final_answer decides whether the
-        final message is committed here or left for the validator path to
-        commit on approval; it is returned either way. veto only changes the
-        log line; the completion sequence is identical.
+        and return the text, the message and the step (_TurnEnd).
+        commit_final_answer decides whether the final message is committed
+        here or left for the validator path to commit on approval; it is
+        returned either way. veto only changes the log line; the completion
+        sequence is identical.
         """
         final_answer_text = final_answer.text
         logger.info("Thought: %s", final_answer_text)
@@ -1117,11 +1204,11 @@ class SimpleAgent(BaseAgent):
             turn_messages.append(final_msg)
             for msg in turn_messages:
                 self.memory.add_message(msg)
-            return final_answer_text, final_msg
+            return _TurnEnd(final_answer_text, final_msg, step)
         # The final answer is handed back for the caller to commit on approval.
         for msg in turn_messages:
             self.memory.add_message(msg)
-        return final_answer_text, final_msg
+        return _TurnEnd(final_answer_text, final_msg, step)
 
     # Final-answer validation and corrective retry
 
@@ -1156,9 +1243,10 @@ class SimpleAgent(BaseAgent):
         last value runs to where the model was stopped, not to where it ended
         the call. The step is never dispatched; the PlannerParseError carries
         the step's usage, so the length-retry path treats it as a truncated
-        turn. A step with no usage cannot be judged and is dispatched. A
-        final answer cut off the same way is returned; it reaches the caller,
-        not a tool.
+        turn, and the reply text the step was parsed from (raw_text; None when
+        the planner gave none). A step with no usage cannot be judged and is
+        dispatched. A final answer cut off the same way is judged by
+        _refuse_length_cut_final_answer.
         """
         if not isinstance(plan_result, ToolCallBatch):
             return
@@ -1166,16 +1254,103 @@ class SimpleAgent(BaseAgent):
         usage = plan_result.usage
         if usage is None or usage.done_reason is not DoneReason.LENGTH:
             return
-        lines = [f"Thought: {plan_result.thought.text}"]
-        for action in plan_result.actions:
-            lines.append(f"tool_name: {action.tool_name}")
-            lines.append(f"tool_input: {action.tool_input!r}")
         raise PlannerParseError(
             "The model's reply was cut off by the output budget inside a tool "
             "call, so the call is incomplete and is not run.",
-            raw_output="\n".join(lines),
+            raw_output=plan_result.raw_text,
             usage=usage,
         )
+
+    @staticmethod
+    def _length_retry_policy_on() -> bool:
+        """Whether limits.agent.length_retry_max_tokens_step turns the length-retry policy on."""
+        return limit("limits", "agent", "length_retry_max_tokens_step") > 0
+
+    @classmethod
+    def _refuse_length_cut_final_answer(cls, plan_result: object) -> None:
+        """Re-plan a final answer whose model call reports done_reason LENGTH, under the policy.
+
+        A final answer the output budget cut off is not complete. With the
+        length-retry policy on it takes the cut tool call's path: a
+        PlannerParseError carrying the usage and the reply text, so the
+        retry raises max_tokens and asks again. With the policy off it is
+        returned, and _report_length_cut_final_answer makes that visible. A
+        final answer with no usage cannot be judged and is returned.
+        """
+        if not isinstance(plan_result, FinalAnswer):
+            return
+        # FinalAnswer and Usage are fairlib's own frozen records.
+        usage = plan_result.usage
+        if usage is None or usage.done_reason is not DoneReason.LENGTH:
+            return
+        if not cls._length_retry_policy_on():
+            return
+        raise PlannerParseError(
+            "The model's final answer was cut off by the output budget, so the "
+            "answer is incomplete.",
+            raw_output=plan_result.raw_text,
+            usage=usage,
+        )
+
+    def _report_length_cut_final_answer(self, answer: FinalAnswer, step: int) -> None:
+        """Fire TruncatedFinalAnswerEvent for a cut final answer the policy lets through.
+
+        Reached only when _refuse_length_cut_final_answer (or, for a
+        validator rewrite, _whole_rewrite) returned, so a final answer cut
+        off on LENGTH here is returned with the policy off; the event says
+        so, never silently. A rewrite reports the step of the answer it
+        rewrote.
+        """
+        usage = answer.usage
+        if usage is None or usage.done_reason is not DoneReason.LENGTH:
+            return
+        logger.warning(
+            "The final answer was cut off by the output budget and is returned "
+            "as written; set limits.agent.length_retry_max_tokens_step to "
+            "re-plan it."
+        )
+        self.events.emit(
+            TruncatedFinalAnswerEvent(step=step, output=answer.text, usage=usage)
+        )
+
+    def _report_parse_error(
+        self,
+        exc: PlannerParseError,
+        *,
+        attempt: int,
+        will_retry: bool,
+        step: int,
+        run_options: Dict[str, Any],
+    ) -> Optional[int]:
+        """Fire PlannerParseErrorEvent for a failed turn, raising the budget of a cut one's retry.
+
+        A turn cut off on LENGTH that will be retried has its max_tokens
+        raised under the length-retry policy (_raise_length_budget). Shared
+        by the agent loop and the validator rewrite, so a cut turn reads
+        alike on the bus wherever it was written. Returns the budget the
+        retry runs with, or None when it is unchanged.
+        """
+        raw_output = getattr(exc, "raw_output", None)
+        if raw_output is not None:
+            raw_output = bounded(
+                raw_output, limit("limits", "agent", "max_event_raw_output_chars")
+            )
+        truncated = self._turn_was_truncated(exc)
+        retry_max_tokens: Optional[int] = None
+        if truncated and will_retry:
+            retry_max_tokens = self._raise_length_budget(run_options)
+        self.events.emit(
+            PlannerParseErrorEvent(
+                attempt=attempt,
+                raw_output=raw_output,
+                will_retry=will_retry,
+                step=step,
+                truncated=truncated,
+                retry_max_tokens=retry_max_tokens,
+                missing_labels=getattr(exc, "missing_labels", ()),
+            )
+        )
+        return retry_max_tokens
 
     @staticmethod
     def _turn_was_truncated(exc: PlannerParseError) -> bool:
@@ -1231,19 +1406,17 @@ class SimpleAgent(BaseAgent):
         return raised
 
     def _default_role_description(self) -> str:
-        """What role_description reads as while unset.
+        """What role_description reads as while the agent holds no value.
 
-        role_description is the system message of the validator rewrite,
-        which calls the model directly and bypasses the planner, and the
-        description the factory gives a manager when this agent is loaded
-        as a worker and its config gives none. It does not reach the
-        planner's prompt: the agent's role there is the planner's
-        role_definition (planner.prompt_builder.role_definition on a text
-        planner). Unset, it is that role_definition as the planner's prompt
-        capture reports it, so a rewrite runs under the role the agent
-        answered under; a planner that captures no prompt configuration, or
-        has no role_definition, gives "A helpful AI assistant.". A value
-        passed to the constructor or assigned later wins.
+        role_description is the planner's role_definition, the system
+        message of the validator rewrite (which calls the model directly and
+        bypasses the planner), and the description the factory gives a
+        manager when this agent is loaded as a worker and its config gives
+        none. It reads the role_definition the planner's prompt capture
+        reports, so a rewrite runs under the role the agent answered under;
+        a planner with no role_definition gives "A helpful AI assistant.".
+        The agent holds a value only beside a planner that captures no
+        prompt configuration.
         """
         planner_role = self._planner_role_definition()
         return planner_role if planner_role else _DEFAULT_REWRITE_ROLE
@@ -1252,15 +1425,72 @@ class SimpleAgent(BaseAgent):
         """The planner's role_definition text, or None when it has none.
 
         Read through AbstractPlanner.capture_prompt_configuration, whose
-        default refuses with ConfigurationError for a planner that has no
-        prompt configuration.
+        default refuses with PromptConfigurationUnsupportedError for a
+        planner that has no prompt configuration.
+
+        Raises:
+            ConfigurationError: When the planner has a prompt configuration
+                that cannot be captured.
         """
         try:
             capture = self.planner.capture_prompt_configuration()
-        except ConfigurationError:
+        except PromptConfigurationUnsupportedError:
             return None
         role = getattr(getattr(capture, "content", None), "role_definition", None)
         return exact_str(role) if exact_isinstance(role, str) else None
+
+    async def _whole_rewrite(
+        self,
+        *,
+        previous_response: str,
+        feedback: str,
+        step: int,
+        generation_options: Optional[Mapping[str, Any]] = None,
+    ) -> Tuple[str, Optional[Usage]]:
+        """A validator rewrite (_retry_via_direct_llm) judged by the final answer's LENGTH rule.
+
+        A rewrite whose model call reports done_reason LENGTH is not
+        complete. With the length-retry policy on it takes the agent loop's
+        path for a cut final answer: each cut fires PlannerParseErrorEvent
+        (truncated, with the step of the answer it rewrites), and it is
+        asked again within max_parse_attempts calls, at a larger max_tokens
+        when the run set one and at the adapter's own budget otherwise. With
+        the policy off it is returned, and an approved one fires
+        TruncatedFinalAnswerEvent.
+
+        Raises:
+            PlannerParseError: When the policy is on and the rewrite is still
+                cut off after max_parse_attempts calls, carrying its usage and
+                text.
+        """
+        options = dict(generation_options or {})
+        calls = 0
+        while True:
+            text, usage = await self._retry_via_direct_llm(
+                previous_response=previous_response,
+                feedback=feedback,
+                generation_options=options,
+            )
+            calls += 1
+            cut = usage is not None and usage.done_reason is DoneReason.LENGTH
+            if not cut or not self._length_retry_policy_on():
+                return text, usage
+            error = PlannerParseError(
+                "The validator rewrite was cut off by the output budget, "
+                "so the answer is incomplete.",
+                raw_output=text,
+                usage=usage,
+            )
+            will_retry = calls < self._max_parse_attempts
+            self._report_parse_error(
+                error,
+                attempt=calls,
+                will_retry=will_retry,
+                step=step,
+                run_options=options,
+            )
+            if not will_retry:
+                raise error
 
     async def _retry_via_direct_llm(
         self,

@@ -89,3 +89,36 @@ def test_a_bad_selection_exits_2(tmp_path: Path, extra) -> None:
 
 def test_report_on_an_empty_directory_exits_2(tmp_path: Path) -> None:
     assert main(["report", str(tmp_path)]) == 2
+
+
+def test_a_dry_run_under_a_decoding_condition_records_its_overlay(
+    tmp_path: Path,
+) -> None:
+    routes = tmp_path / "routes.yml"
+    routes.write_text(_ROUTES)
+    out = tmp_path / "out"
+    code = main(
+        [
+            "run",
+            "--dry-run",
+            "--condition",
+            "C3",
+            "--routes-file",
+            str(routes),
+            "--tasks",
+            "T01",
+            "--out",
+            str(out),
+        ]
+    )
+    assert code == 0
+    (plan_file,) = out.glob("plan_C3_*.json")
+    plan = json.loads(plan_file.read_text())
+    assert plan["overlay"]["planner.constrained_decoding"] is True
+    completed = subprocess.run(
+        [sys.executable, "-m", "fairlib.evaluation", "run", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert "C0, C0P, C1, C2, C3" in " ".join(completed.stdout.split())

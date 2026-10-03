@@ -18,7 +18,7 @@ from fairlib.conformance import (
     CheckStatus,
     acheck_chat_model_conformance,
 )
-from fairlib.core.message import Message
+from fairlib.core.message import Message, Usage
 
 _MODULE = "fairlib.modules.mal.load_balancer_adapter"
 _REPLY = "ready."
@@ -71,6 +71,24 @@ def test_load_balancer_adapter_conforms():
             finally:
                 mock_requests.post = healthy
 
+        @contextlib.contextmanager
+        def billed_failure_mode():
+            # A strict-mode refusal: the server counted the call.
+            healthy = mock_requests.post
+            mock_requests.post = MagicMock(
+                return_value=_json_response(
+                    {
+                        "model": "conformance-model",
+                        "choices": [{"message": {"content": None, "refusal": "No."}}],
+                        "usage": {"prompt_tokens": 1000, "completion_tokens": 50},
+                    }
+                )
+            )
+            try:
+                yield Usage(prompt_tokens=1000, completion_tokens=50)
+            finally:
+                mock_requests.post = healthy
+
         def construction_stop_case(stop: str) -> ChatModelConformanceCase:
             # The default declaration carries no stop, so the adapter built
             # with a construction stop declares it beside the defaults; it
@@ -92,6 +110,7 @@ def test_load_balancer_adapter_conforms():
             model=adapter,
             recorded_request=recorded_request,
             failure_mode=failure_mode,
+            billed_failure_mode=billed_failure_mode,
             vision_sample=Message(
                 role="user",
                 content="what is in this image?",
@@ -104,3 +123,7 @@ def test_load_balancer_adapter_conforms():
         assert report.ok, report.render()
         merge = next(f for f in report.findings if f.check == "construction_stop_merge")
         assert merge.status is CheckStatus.PASSED, report.render()
+        billed = next(
+            f for f in report.findings if f.check == "billed_failure_accounting"
+        )
+        assert billed.status is CheckStatus.PASSED, report.render()

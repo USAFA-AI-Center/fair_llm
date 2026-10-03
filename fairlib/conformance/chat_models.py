@@ -71,11 +71,13 @@ from fairlib.conformance.tools import (
     ConformanceFinding,
     ConformanceReport,
 )
+from fairlib.core.budget import CostBudget, CostRates
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
     AdapterError,
     CapabilityDeniedError,
     ConfigurationError,
+    DegradedResponse,
     FairlibError,
 )
 from fairlib.core.event_bus import AgentEventBus
@@ -85,6 +87,7 @@ from fairlib.core.events import (
     ModelRequestEvent,
 )
 from fairlib.core.generation_options import (
+    CALL_ONLY_OPTION_NAMES,
     GENERATION_OPTION_NAMES,
     generation_options_scope,
 )
@@ -94,6 +97,7 @@ from fairlib.core.interfaces.llm import (
     ModelDescription,
     _provider_option_aliases,
     _provider_option_names,
+    declares_response_schema,
 )
 from fairlib.core.limits import (
     bounded,
@@ -104,6 +108,7 @@ from fairlib.core.limits import (
     type_name,
 )
 from fairlib.core.message import ROLE_VOCABULARY, Message, Usage
+from fairlib.core.model_invocation import failure_usage, response_schema_digest
 from fairlib.core.security_context import security_manager_scope
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
@@ -128,22 +133,28 @@ def default_sample_messages() -> List[Message]:
 class ChatModelConformanceCase:
     """What the suite needs to know about one chat model.
 
-    The behavioral checks call the model up to seventy-seven times per
-    report (invoke 10, ainvoke 44, stream 11 and astream 12 when the case
-    supplies a recorded request, a failure mode, and a vision sample, and
-    the model declares streaming, tool_results and a stop-sequence limit;
-    generation_option_handling spends one call per name of the neutral
-    vocabulary), plus four per provider option synonym the model declares.
-    Forty-one of the seventy-seven are refusals that never reach the wire:
-    the four deny calls of model_capability_gating, the role and tool-turn
-    refusals of non_leading_system_refusal, tool_result_handling and
-    tool_calls_role_refusal, the transport and undeclared option names of
-    generation_option_handling, the ones that must hold on every entry sent
-    on each, and the over-long stop list of stop_sequence_limit on every
-    entry; the four calls per synonym of option_synonym_handling are
-    refusals too. The sample must be safe to repeat; a case pointed at a
-    paid live endpoint spends real money per report. The suite's own tests
-    pin the count.
+    The behavioral checks call the model up to eighty-four times per
+    report (invoke 10, ainvoke 51, stream 11 and astream 12 when the case
+    supplies a recorded request, a failure mode, a billed failure mode and
+    a vision sample, and
+    the model declares streaming, tool_results, a stop-sequence limit and
+    response_schema; generation_option_handling spends one call per name of
+    the neutral vocabulary, and response_schema_handling six on ainvoke:
+    one plain schema and five probe schemas, each carried or refused by the
+    model's own verdict), plus four per provider option synonym the model
+    declares and six more per synonym of response_schema. Forty-one of the
+    seventy-eight calls outside response_schema_handling are refusals that
+    never reach the wire: the four deny calls of model_capability_gating,
+    the role and tool-turn refusals of non_leading_system_refusal,
+    tool_result_handling and tool_calls_role_refusal, the transport and
+    undeclared option names of generation_option_handling, the ones that
+    must hold on every entry sent on each, and the over-long stop list of
+    stop_sequence_limit on every entry; the four calls per synonym of
+    option_synonym_handling are refusals too, as is each probe schema the
+    model refuses. A model that does not declare response_schema spends
+    four refusals there instead, one per entry. The sample must be safe to
+    repeat; a case pointed at a paid live endpoint spends real money per
+    report. The suite's own tests pin the count.
 
     Attributes:
         model: The chat model under test, fully constructed.
@@ -158,6 +169,13 @@ class ChatModelConformanceCase:
         failure_mode: A context manager under which every transport call
             fails with the provider's native error, so the typed-failure
             check can observe the error channel. None skips that check.
+        billed_failure_mode: A context manager under which every transport
+            call answers with a reply the provider billed and the model
+            must refuse (a refusal, or a body with no text); entering it
+            yields the Usage that reply reports. The billed-failure check
+            requires the raised DegradedResponse to carry that usage and a
+            CostBudget the check binds to be charged for it once. None, or
+            a model with no such refusal, skips that check.
         vision_sample: A user Message carrying at least one image, sent
             by the vision image-handling check. A model declaring the
             vision capability must carry the images into its payload; a
@@ -191,6 +209,7 @@ class ChatModelConformanceCase:
     timeout_seconds: float = 0
     label: Optional[str] = None
     construction_stop_case: Optional[Callable[[str], "ChatModelConformanceCase"]] = None
+    billed_failure_mode: Optional[Callable[[], ContextManager[Usage]]] = None
 
     @property
     def report_name(self) -> str:
@@ -624,6 +643,12 @@ _OPTION_SENTINELS: Dict[str, Any] = {
     "temperature": 0.4242,
     "top_k": 4242,
     "top_p": 0.9242,
+    "response_schema": {
+        "type": "object",
+        "properties": {"fairlib_conformance_answer": {"type": "string"}},
+        "required": ["fairlib_conformance_answer"],
+        "additionalProperties": False,
+    },
 }
 
 
@@ -854,7 +879,8 @@ async def _check_option_synonym_handling(
         carried = {
             name
             for name in entries
-            if type(name) is str and name in GENERATION_OPTION_NAMES
+            if type(name) is str
+            and name in GENERATION_OPTION_NAMES | CALL_ONLY_OPTION_NAMES
         }
         return "", aliases, carried
 
@@ -1433,8 +1459,12 @@ async def _check_model_invocation_event(
 ) -> ConformanceFinding:
     """Pin one ModelInvocationEvent per one-shot call on every adapter.
 
-    The check binds its own bus for the call and unbinds it after; a bus
-    the case bound beforehand stays bound and receives the same events.
+    Under the case's failure_mode the one event is FAILED, names its error
+    type, and records the usage the failure carries (DegradedResponse.usage),
+    none otherwise; that the adapter attaches a billed reply's usage is
+    billed_failure_accounting's to check. The check binds its own bus for
+    the call and unbinds it after; a bus the case bound beforehand stays
+    bound and receives the same events.
     """
     check = "model_invocation_event"
     bus = AgentEventBus()
@@ -1488,8 +1518,12 @@ async def _check_model_invocation_event(
         if case.failure_mode is not None:
             seen.clear()
             # The failure is the point; the event it leaves behind is checked.
-            with contextlib.suppress(Exception), case.failure_mode():
-                await _acall(case, lambda: case.model.ainvoke(case.messages))
+            raised: Optional[BaseException] = None
+            with case.failure_mode():
+                try:
+                    await _acall(case, lambda: case.model.ainvoke(case.messages))
+                except Exception as exc:  # noqa: BLE001 - the adapter's failure
+                    raised = exc
             if len(seen) != 1 or seen[0].outcome is not ModelInvocationOutcome.FAILED:
                 return _failed(
                     check,
@@ -1499,11 +1533,138 @@ async def _check_model_invocation_event(
             error_type = seen[0].error_type
             if not exact_isinstance(error_type, str) or not error_type:
                 return _failed(check, "the FAILED event names no error_type")
+            # A failure records the usage of a reply the provider billed
+            # (DegradedResponse.usage) and none otherwise.
+            if seen[0].usage != failure_usage(raised):
+                return _failed(
+                    check,
+                    "the FAILED event's usage is not the billed usage its "
+                    "failure carries",
+                )
         return _passed(
             check, f"one event per call for {bounded(identity, _SNIPPET_CHARS)}"
         )
     finally:
         await _off_loop(case, lambda: case.model.unbind_event_bus(bus))
+
+
+# The rates the billed-failure check charges at; any positive rates do.
+_BILLED_RATES = CostRates(usd_per_prompt_token=0.001, usd_per_completion_token=0.002)
+
+
+def _token_counts(usage: Usage) -> Tuple[Optional[int], Optional[int]]:
+    prompt = usage.prompt_tokens
+    completion = usage.completion_tokens
+    return (
+        int(prompt) if exact_isinstance(prompt, int) else None,
+        int(completion) if exact_isinstance(completion, int) else None,
+    )
+
+
+def _billed_failure_verdict(
+    caught: Optional[BaseException],
+    handled: bool,
+    billed: Tuple[Optional[int], Optional[int]],
+    budget: CostBudget,
+) -> Tuple[bool, str]:
+    """Whether a billed refusal was raised with its usage and charged once, and why not."""
+    if caught is None or handled:
+        return False, "the billed refusal produced a reply instead of a typed error"
+    if not exact_isinstance(caught, DegradedResponse):
+        return False, (
+            f"the billed refusal raised {_failure_text(caught)}; the contract "
+            "is a DegradedResponse carrying the reply's usage"
+        )
+    usage = failure_usage(caught)
+    if usage is None:
+        return False, (
+            "the DegradedResponse carries no usage; a reply the provider "
+            "billed is charged through DegradedResponse.usage"
+        )
+    carried = _token_counts(usage)
+    if carried != billed:
+        return False, (
+            f"the failure carries {carried[0]}/{carried[1]} prompt/completion "
+            f"tokens; the billed reply reported {billed[0]}/{billed[1]}"
+        )
+    owed = budget.cost_usd(billed[0] or 0, billed[1] or 0)
+    spent = budget.session_spent_usd
+    if abs(spent - owed) > 1e-9:
+        return False, (
+            f"the bound CostBudget was charged {spent!r} USD for a billed "
+            f"reply costing {owed!r} USD; it is charged once"
+        )
+    if budget.reserved_usd != 0.0:
+        return False, "the bound CostBudget holds a reservation after the call"
+    return True, (
+        f"{exception_type_name(caught)} carries {billed[0]}/{billed[1]} "
+        "prompt/completion tokens, charged once"
+    )
+
+
+async def _check_billed_failure(case: ChatModelConformanceCase) -> ConformanceFinding:
+    """Pin the usage of a billed reply the model refuses: on the failure, charged once.
+
+    Under the case's billed_failure_mode the transport answers with a reply
+    the provider billed that the model refuses; the call must raise a
+    DegradedResponse whose usage carries the reply's token counts
+    (DegradedResponse.usage), and a CostBudget the check binds for the call
+    must be charged for them once with nothing left reserved. An adapter
+    that drops the usage of a reply it refuses leaves the call uncharged,
+    which this check reports.
+    """
+    check = "billed_failure_accounting"
+    hook = case.billed_failure_mode
+    if hook is None:
+        return _skipped(
+            check, "no billed_failure_mode hook to answer with a billed reply"
+        )
+    try:
+        bound = await _off_loop(case, lambda: case.model.cost_budget)
+    except Exception as exc:
+        return _failed(check, f"cost_budget raised {_failure_text(exc)}")
+    if bound is not None:
+        return _skipped(check, "the case bound a CostBudget; the check binds its own")
+    budget = CostBudget(rates=_BILLED_RATES)
+    try:
+        await _off_loop(case, lambda: case.model.bind_cost_budget(budget))
+    except Exception as exc:
+        return _failed(check, f"bind_cost_budget raised {_failure_text(exc)}")
+    try:
+        # The hook is wired to the transport under test, so each stage of
+        # its context-manager protocol is a touch and runs off the loop.
+        cm = await _off_loop(case, hook)
+        expected = await _off_loop(case, lambda: cm.__enter__())
+        caught: Optional[BaseException] = None
+        try:
+            await _acall(case, lambda: case.model.ainvoke(case.messages))
+        except BaseException as exc:
+            caught = exc
+        handled = await _off_loop(
+            case,
+            lambda: bool(
+                cm.__exit__(
+                    type(caught) if caught is not None else None,
+                    caught,
+                    caught.__traceback__ if caught is not None else None,
+                )
+            ),
+        )
+        if caught is not None and not exact_isinstance(caught, Exception):
+            raise caught
+        if not exact_isinstance(expected, Usage):
+            return _failed(
+                check, "the billed_failure_mode hook yielded no Usage to compare"
+            )
+        billed = _token_counts(expected)
+        if not (billed[0] or billed[1]):
+            return _skipped(check, "the billed reply reports no tokens to charge")
+        passed, detail = await _off_loop(
+            case, lambda: _billed_failure_verdict(caught, handled, billed, budget)
+        )
+        return _passed(check, detail) if passed else _failed(check, detail)
+    finally:
+        await _off_loop(case, lambda: case.model.bind_cost_budget(None))
 
 
 def _request_event_problem(request: ModelRequestEvent, captures: bool) -> Optional[str]:
@@ -1531,6 +1692,11 @@ def _request_event_problem(request: ModelRequestEvent, captures: bool) -> Option
         )
     if rendered is not None and not exact_isinstance(rendered, str):
         return "the request event's rendered text is not a str"
+    if request.response_schema_digest is not None:
+        return (
+            "the request event states a response_schema digest for a call that "
+            "carried no schema"
+        )
     return None
 
 
@@ -1554,9 +1720,11 @@ async def _check_request_event(case: ChatModelConformanceCase) -> ConformanceFin
 
     One ainvoke must publish exactly one request event whose request_digest,
     model_name and provider equal the invocation event's, whose roles are a
-    non-empty tuple drawn from fairlib's Role vocabulary, and whose rendered
+    non-empty tuple drawn from fairlib's Role vocabulary, whose rendered
     text is None unless the model's capture_rendered_prompt is True (a str
-    when it is). When the model declares streaming, one astream over the
+    when it is), and whose response_schema_digest is None, since the call
+    carried no schema (response_schema_handling checks a call that carries
+    one). When the model declares streaming, one astream over the
     same messages must publish exactly one request event held to the same
     roles and rendered rules; a stream has no invocation event, so there is
     no digest join. The check's bus is bound and unbound as in
@@ -1648,6 +1816,279 @@ async def _check_request_event(case: ChatModelConformanceCase) -> ConformanceFin
         return _passed(check, f"{detail}; astream publishes one event too")
     finally:
         await _off_loop(case, lambda: case.model.unbind_event_bus(bus))
+
+
+# The schemas response_schema_handling drives: a plain closed object every
+# dialect expresses, then a fixed probe set of shapes some dialects cannot
+# express. Each holds one distinctive property name, the needle its carriage
+# is looked for by in the recorded request.
+_SCHEMA_SENTINEL: Dict[str, Any] = _OPTION_SENTINELS["response_schema"]
+_SCHEMA_PROBES: Tuple[Tuple[str, Dict[str, Any], str], ...] = (
+    (
+        "open bag",
+        {
+            "type": "object",
+            "properties": {
+                "fairlib_conformance_open_bag": {
+                    "type": "object",
+                    "additionalProperties": True,
+                }
+            },
+            "required": ["fairlib_conformance_open_bag"],
+            "additionalProperties": False,
+        },
+        "fairlib_conformance_open_bag",
+    ),
+    (
+        "recursion",
+        {
+            "type": "object",
+            "properties": {
+                "fairlib_conformance_next": {"anyOf": [{"$ref": "#"}, {"type": "null"}]}
+            },
+            "required": ["fairlib_conformance_next"],
+            "additionalProperties": False,
+        },
+        "fairlib_conformance_next",
+    ),
+    (
+        "pattern-keyed map",
+        {
+            "type": "object",
+            "properties": {
+                "fairlib_conformance_map": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string"},
+                    "propertyNames": {"pattern": "^[0-9]+$"},
+                }
+            },
+            "required": ["fairlib_conformance_map"],
+            "additionalProperties": False,
+        },
+        "fairlib_conformance_map",
+    ),
+    (
+        "non-structural extra keyword",
+        {
+            "type": "object",
+            "properties": {
+                "fairlib_conformance_extra": {
+                    "type": "string",
+                    "x-fairlib-conformance": "note",
+                }
+            },
+            "required": ["fairlib_conformance_extra"],
+            "additionalProperties": False,
+        },
+        "fairlib_conformance_extra",
+    ),
+    (
+        "nullable field with a non-null default",
+        {
+            "type": "object",
+            "properties": {
+                "fairlib_conformance_nullable": {
+                    "anyOf": [{"type": "integer"}, {"type": "null"}],
+                    "default": 5,
+                }
+            },
+            "additionalProperties": False,
+        },
+        "fairlib_conformance_nullable",
+    ),
+)
+
+
+async def _check_response_schema_handling(
+    case: ChatModelConformanceCase,
+) -> ConformanceFinding:
+    """Pin the response_schema contract: declared and judged, or refused.
+
+    response_schema is a call-only option, so construction options refuse it
+    under every spelling (through _checked_persisted_options). A model that
+    does not declare it answers response_schema_refusal with a reason and
+    refuses a call carrying a schema on every entry before any transport
+    call. A model that declares it names its dialect: it carries a plain
+    closed object, and gives each schema of a fixed probe set (an open bag,
+    recursion, a pattern-keyed map, a non-structural keyword, a nullable
+    field with a non-null default) a verdict that its calls agree with: a
+    schema it accepts reaches the request and the call's ModelRequestEvent
+    states the schema's digest, and one it refuses is refused with
+    ConfigurationError before any transport call. Every declared synonym of
+    response_schema is driven the same way.
+    """
+    check = "response_schema_handling"
+
+    def _declared() -> Tuple[str, bool, List[str]]:
+        model = case.model
+        try:
+            aliases = _provider_option_aliases(model, _provider_option_names(model))
+        except ConfigurationError as exc:
+            return (
+                f"provider_option_aliases is refused: {exception_text(exc)}",
+                False,
+                [],
+            )
+        capabilities = model.get_model_capabilities()
+        if not exact_isinstance(capabilities, ModelCapabilities):
+            return (
+                "get_model_capabilities() did not return a ModelCapabilities",
+                False,
+                [],
+            )
+        declared = declares_response_schema(model)
+        synonyms = sorted(
+            name for name, target in aliases.items() if target == "response_schema"
+        )
+        return "", declared, synonyms
+
+    error, declared, synonyms = await _off_loop(case, _declared)
+    if error:
+        return _failed(check, error)
+    spellings = ("response_schema", *synonyms)
+    for spelling in spellings:
+        caught: Optional[BaseException] = None
+
+        def _persist(name: str = spelling) -> object:
+            return case.model._checked_persisted_options({name: dict(_SCHEMA_SENTINEL)})
+
+        try:
+            await _off_loop(case, _persist)
+        except BaseException as exc:  # noqa: BLE001 - classified below
+            caught = exc
+        label = bounded(spelling, _SNIPPET_CHARS)
+        if caught is None:
+            return _failed(
+                check,
+                f"{label} is accepted as a construction option; a schema is one "
+                "call's, refused by _checked_persisted_options",
+            )
+        if not exact_isinstance(caught, Exception):
+            raise caught
+        if not exact_isinstance(caught, ConfigurationError):
+            return _failed(
+                check,
+                f"the construction refusal of {label} surfaced as "
+                f"{_failure_text(caught)}; the contract is ConfigurationError",
+            )
+
+    def _verdict(schema: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+        reason = case.model.response_schema_refusal(schema)
+        if reason is None:
+            return True, None
+        if exact_isinstance(reason, str):
+            return True, bounded(exact_str(reason), _SNIPPET_CHARS * 2)
+        return False, None
+
+    async def _judged(schema: Dict[str, Any]) -> Tuple[str, Optional[str]]:
+        try:
+            ok, reason = await _off_loop(case, lambda: _verdict(schema))
+        except Exception as exc:
+            return f"response_schema_refusal raised {_failure_text(exc)}", None
+        if not ok:
+            return "response_schema_refusal returned neither None nor a str", None
+        return "", reason
+
+    if not declared:
+        problem, reason = await _judged(dict(_SCHEMA_SENTINEL))
+        if problem:
+            return _failed(check, problem)
+        if reason is None:
+            return _failed(
+                check,
+                "the model does not declare response_schema, yet "
+                "response_schema_refusal gives no reason to refuse one",
+            )
+        problem_text = await _refused_on_every_entry(
+            case,
+            case.messages,
+            {"response_schema": dict(_SCHEMA_SENTINEL)},
+            ConfigurationError,
+            "a response_schema the model does not declare",
+        )
+        if problem_text is not None:
+            return _failed(check, problem_text)
+        return _passed(
+            check,
+            "does not declare response_schema; refused at construction and on "
+            "every entry",
+        )
+    hook = case.recorded_request
+    schemas = (("plain closed object", _SCHEMA_SENTINEL, "fairlib_conformance_answer"),)
+    verdicts: List[str] = []
+    for spelling in spellings:
+        label = bounded(spelling, _SNIPPET_CHARS)
+        for what, schema, needle in schemas + _SCHEMA_PROBES:
+            problem, reason = await _judged(dict(schema))
+            if problem:
+                return _failed(check, problem)
+            if what == "plain closed object" and reason is not None:
+                return _failed(
+                    check,
+                    "the model declares response_schema but refuses a plain closed "
+                    f"object: {reason}; a declarer names a schema dialect",
+                )
+            if reason is not None:
+                problem_text = await _refused_on_every_entry(
+                    case,
+                    case.messages,
+                    {spelling: dict(schema)},
+                    ConfigurationError,
+                    f"the {what} schema its response_schema_refusal refuses",
+                    ("ainvoke",),
+                )
+                if problem_text is not None:
+                    return _failed(check, f"{label}: {problem_text}")
+                verdicts.append(f"{what} refused")
+                continue
+            requests: List[ModelRequestEvent] = []
+            try:
+                async with _private_bus(case, requests):
+
+                    def _call(
+                        n: str = spelling, v: Dict[str, Any] = schema
+                    ) -> Awaitable[Message]:
+                        return case.model.ainvoke(case.messages, **{n: dict(v)})
+
+                    await _acall(case, _call)
+            except Exception as exc:
+                return _failed(
+                    check,
+                    f"{label} carrying the {what} schema, which the model's verdict "
+                    f"accepts, raised {_failure_text(exc)}",
+                )
+            if len(requests) != 1:
+                return _failed(check, _count_problem("ainvoke", len(requests)))
+            if requests[0].response_schema_digest != response_schema_digest(schema):
+                return _failed(
+                    check,
+                    f"the request event of a call carrying the {what} schema under "
+                    f"{label} does not state its digest; pass the schema to "
+                    "_emit_request (response_schema=)",
+                )
+            if hook is not None:
+                payload = await _off_loop(case, lambda: exact_str(repr(hook())))
+                if needle not in payload:
+                    return _failed(
+                        check,
+                        f"the {what} schema carried under {label} does not reach "
+                        "the request payload; a schema the model accepts is sent",
+                    )
+            verdicts.append(f"{what} carried")
+    probes = ", ".join(verdicts[: len(_SCHEMA_PROBES) + 1])
+    if hook is None and any(verdict.endswith("carried") for verdict in verdicts):
+        # The request events state the digest, but the payload half of the
+        # check cannot run, so the check does not pass on half its evidence.
+        return _skipped(
+            check,
+            f"the request events state the digest under {len(spellings)} "
+            f"spelling(s) ({probes}); no recorded_request hook to observe the "
+            "payload",
+        )
+    return _passed(
+        check,
+        f"carries response_schema under {len(spellings)} spelling(s); {probes}",
+    )
 
 
 # The message-role contract.
@@ -2180,7 +2621,9 @@ _CHECKS: Tuple[Tuple[str, _Check], ...] = (
     ("stop_sequence_limit", _check_stop_sequence_limit),
     ("construction_stop_merge", _check_construction_stop_merge),
     ("option_synonym_handling", _check_option_synonym_handling),
+    ("response_schema_handling", _check_response_schema_handling),
     ("model_invocation_event", _check_model_invocation_event),
+    ("billed_failure_accounting", _check_billed_failure),
     ("request_event", _check_request_event),
     ("bus_fan_out", _check_bus_fan_out),
     ("sync_async_parity", _check_sync_async_parity),

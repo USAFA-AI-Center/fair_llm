@@ -14,13 +14,16 @@ MAX_JSON_DEPTH. safe_json_loads and read_json_value raise only
 json.JSONDecodeError (no JSON value here) or PlannerParseError (a JSON
 value it refuses to read); read_first_json_value and read_leading_json
 raise NoJsonValueError (a PlannerParseError) when there is no JSON value to
-read and PlannerParseError for a value they refuse. plain_data is the one
+read and PlannerParseError for a value they refuse. read_json_strict is the
+same decoder with nothing repaired: exactly one JSON value, no raw control
+character, invalid escape, NaN or Infinity. plain_data is the one
 conversion fairlib's JSON writers use to turn dataclasses, mappings and
 enum members into plain data.
 """
 
 import copy
 import json
+import math
 import re
 from bisect import bisect_left
 from dataclasses import fields, is_dataclass
@@ -186,8 +189,8 @@ MAX_QUOTED_KEY_CHARS = 80
 # a level and fails near 500 levels at the default limit of 1000 from a
 # shallow stack, so 256 leaves room for the agent loop's own frames; the
 # stored-turn writer and schema validation need less, and the escape scan
-# here and the tool-input key check (undeclared_input_keys) keep their own
-# stacks. Deeper JSON is refused as too deep.
+# here and the tool-input wire dump (input_wire_dump, the same count with
+# the root as 1) keep their own stacks. Deeper JSON is refused as too deep.
 MAX_JSON_DEPTH = 256
 _TOO_DEEP = "JSON nesting too deep to parse safely."
 
@@ -213,14 +216,52 @@ def _refusing_repeated_keys(
     return build
 
 
-def _decode_once(candidate: str, first_only: bool, text: str) -> Tuple[Any, int]:
+def _refusing_constant(text: str) -> Callable[[str], Any]:
+    """A parse_constant hook that refuses NaN, Infinity and -Infinity, which JSON does not have."""
+
+    def refuse(name: str) -> Any:
+        raise PlannerParseError(
+            f"The JSON text holds {name}, which is not a JSON number.",
+            raw_output=text,
+        )
+
+    return refuse
+
+
+def _finite_float(text: str) -> Callable[[str], float]:
+    """A parse_float hook that refuses a number too large for a float (it would read as infinity)."""
+
+    def read(literal: str) -> float:
+        number = float(literal)
+        if not math.isfinite(number):
+            raise PlannerParseError(
+                "The JSON text holds a number too large to read.", raw_output=text
+            )
+        return number
+
+    return read
+
+
+def _decode_once(
+    candidate: str, first_only: bool, text: str, strict: bool = False
+) -> Tuple[Any, int]:
     """One decoder pass over candidate: the value and the index just past it.
 
-    text is the model's text a refusal carries on raw_output.
+    text is the model's text a refusal carries on raw_output. strict is
+    the non-repairing mode: a raw control character inside a string, NaN,
+    Infinity and a number too large for a float are refused.
     """
-    decoder = json.JSONDecoder(
-        strict=False, object_pairs_hook=_refusing_repeated_keys(text)
-    )
+    if strict:
+        decoder = json.JSONDecoder(
+            strict=True,
+            object_pairs_hook=_refusing_repeated_keys(text),
+            parse_constant=_refusing_constant(text),
+            parse_float=_finite_float(text),
+        )
+    else:
+        decoder = json.JSONDecoder(
+            strict=False, object_pairs_hook=_refusing_repeated_keys(text)
+        )
     if first_only:
         return decoder.raw_decode(candidate)
     return decoder.decode(candidate), len(candidate)
@@ -407,8 +448,17 @@ def _escape_mix(text: str) -> EscapeMix:
     return EscapeMix(root)
 
 
-def _decode(text: str, *, first_only: bool) -> Tuple[Any, int, EscapeMix]:
+def _decode(
+    text: str, *, first_only: bool, strict: bool = False
+) -> Tuple[Any, int, EscapeMix]:
     """The one decoder for JSON a model wrote: the value, where it ends in text, and its escape mix.
+
+    It has two modes. The strict mode (read_json_strict) repairs nothing:
+    the text must be exactly one JSON value, with only whitespace around
+    it, and a raw control character inside a string, an invalid escape,
+    NaN, Infinity and a number too large for a float are refused like a
+    repeated key or nesting deeper than MAX_JSON_DEPTH. The repairing mode
+    below is every other reader's.
 
     A raw control character inside a string is accepted: a model writing a
     multi-paragraph value emits them, and they carry no ambiguity. When the
@@ -435,9 +485,13 @@ def _decode(text: str, *, first_only: bool) -> Tuple[Any, int, EscapeMix]:
     """
     try:
         try:
-            value, end = _decode_once(text, first_only, text)
+            value, end = _decode_once(text, first_only, text, strict)
         except ValueError as exc:
-            if not exact_isinstance(exc, json.JSONDecodeError) or "\\" not in text:
+            if (
+                strict
+                or not exact_isinstance(exc, json.JSONDecodeError)
+                or "\\" not in text
+            ):
                 raise
             text_error = exc
         else:
@@ -511,6 +565,29 @@ def read_json_value(text: str) -> Tuple[Any, EscapeMix]:
     """
     value, _, mix = _decode(text, first_only=False)
     return value, mix
+
+
+def read_json_strict(text: str) -> Any:
+    """Read text that is exactly one JSON value, repairing nothing (the strict mode of the one decoder).
+
+    Only whitespace may surround the value. A raw control character inside
+    a string, an invalid escape, NaN, Infinity, a number too large for a
+    float or too long to convert, a repeated key and nesting deeper than
+    MAX_JSON_DEPTH are refused; nothing is sanitized and no fence or
+    preamble is read past.
+
+    Raises:
+        NoJsonValueError: If the text is not one JSON value.
+        PlannerParseError: If the decoder refuses the value.
+    """
+    try:
+        return _decode(text, first_only=False, strict=True)[0]
+    except json.JSONDecodeError as exc:
+        raise NoJsonValueError(
+            f"The text is not one JSON value: {exc.msg}: line {exc.lineno} "
+            f"column {exc.colno}.",
+            raw_output=text,
+        ) from exc
 
 
 # Leading fence only (opening line + body + closing fence). Trailing text after

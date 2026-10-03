@@ -180,6 +180,7 @@ class OpenAIStreamTally:
         self._finish: object = None
         self._usage: object = None
         self._model: object = None
+        self._refusal: list[str] = []
 
     def text(self, chunk: object) -> str:
         """The chunk's content delta ("" for none), recording what else it reports."""
@@ -195,8 +196,16 @@ class OpenAIStreamTally:
         finish = _attr(choice, "finish_reason")
         if finish is not None:
             self._finish = finish
-        content = _attr(_attr(choice, "delta"), "content")
+        delta = _attr(choice, "delta")
+        refusal = _attr(delta, "refusal")
+        if exact_isinstance(refusal, str):
+            self._refusal.append(exact_str(refusal))
+        content = _attr(delta, "content")
         return exact_str(content) if exact_isinstance(content, str) else ""
+
+    def refusal(self) -> Optional[str]:
+        """The refusal text the stream's deltas carried, or None when they carried none."""
+        return "".join(self._refusal) or None
 
     def usage(self) -> Optional[Usage]:
         """The stream's Usage, or None when it reported nothing usable."""

@@ -1535,15 +1535,18 @@ class TestToolResultsProbe:
 
 class TestGetModelCapabilities:
     def test_capabilities_no_streaming(self):
+        from fairlib.modules.mal.huggingface_adapter import GRAMMAR_INSTALLED
+
         adapter, _ = _make_adapter(stream=False)
         caps = adapter.get_model_capabilities()
+        grammar = ("response_schema",) if GRAMMAR_INSTALLED else ()
         assert caps == ModelCapabilities(
             streaming=False,
             tool_calling=False,
             vision=False,
             max_context_window=None,
             generation_options=frozenset(
-                {"max_tokens", "stop", "temperature", "top_k", "top_p"}
+                {"max_tokens", "stop", "temperature", "top_k", "top_p", *grammar}
             ),
             tool_results=False,
             max_stop_sequences=None,
@@ -2667,17 +2670,45 @@ class TestGreedyDecoding:
         assert captured["do_sample"] is False
         assert _non_neutral_sampling(captured) == {}
 
-    def test_greedy_declares_only_the_budget(self):
-        adapter, _ = _make_adapter(do_sample=False)
-        assert adapter.get_model_capabilities().generation_options == frozenset(
-            {"max_tokens", "stop"}
+    @pytest.mark.parametrize("grammar", [True, False], ids=["grammar", "slim"])
+    def test_greedy_declares_only_the_budget(self, grammar):
+        with patch(
+            "fairlib.modules.mal.huggingface_adapter.GRAMMAR_INSTALLED", grammar
+        ):
+            adapter, _ = _make_adapter(do_sample=False)
+            declared = adapter.get_model_capabilities().generation_options
+        assert declared == frozenset(
+            {"max_tokens", "stop", *(("response_schema",) if grammar else ())}
         )
 
-    def test_sampling_declares_the_sampling_names(self):
-        adapter, _ = _make_adapter(do_sample=True)
-        assert adapter.get_model_capabilities().generation_options == frozenset(
-            {"max_tokens", "stop", "temperature", "top_k", "top_p"}
+    @pytest.mark.parametrize("grammar", [True, False], ids=["grammar", "slim"])
+    def test_sampling_declares_the_sampling_names(self, grammar):
+        with patch(
+            "fairlib.modules.mal.huggingface_adapter.GRAMMAR_INSTALLED", grammar
+        ):
+            adapter, _ = _make_adapter(do_sample=True)
+            declared = adapter.get_model_capabilities().generation_options
+        assert declared == frozenset(
+            {
+                "max_tokens",
+                "stop",
+                "temperature",
+                "top_k",
+                "top_p",
+                *(("response_schema",) if grammar else ()),
+            }
         )
+
+    def test_the_declared_set_follows_whether_the_grammar_backend_imports(self):
+        import importlib.util
+
+        from fairlib.modules.mal import huggingface_adapter
+
+        installed = importlib.util.find_spec("xgrammar") is not None
+        assert huggingface_adapter.GRAMMAR_INSTALLED is installed
+        adapter, _ = _make_adapter()
+        declared = adapter.get_model_capabilities().generation_options
+        assert ("response_schema" in declared) is installed
 
     @pytest.mark.parametrize("name", _SAMPLING_NAMES)
     def test_greedy_call_refuses_a_sampling_option(self, name):

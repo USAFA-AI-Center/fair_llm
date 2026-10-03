@@ -1,16 +1,19 @@
 """The tool conformance suite, proven against tools that break one rule each."""
 
 import asyncio
+import datetime
+import enum
 import os
 import sys
 import time
-from typing import Mapping, Optional
+from typing import Annotated, Mapping, Optional
 
 import pytest
 from pydantic import (
     AliasChoices,
     AliasPath,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     RootModel,
@@ -910,10 +913,9 @@ def test_a_field_read_from_a_nested_path_fails_the_input_schema_check():
     assert "reads its value from a path (AliasPath)" in _detail(report, "input_schema")
 
 
-def test_an_aliased_required_field_is_unobserved_never_failed():
-    # An alias opens population routes the probe does not model, so an
-    # aliased field's enforcement is reported unobserved: skipped, never
-    # failed for honest schemas and never passed on inferred evidence.
+def test_an_aliased_required_field_is_observed_at_its_wire_key():
+    # The probe reads pydantic's required set by the key validation reads
+    # each field under, so an aliased field's enforcement is observed.
     for tool in (_AliasedTool(), _ChoicesTool()):
         report = check_tool_conformance(
             _case(
@@ -923,8 +925,140 @@ def test_an_aliased_required_field_is_unobserved_never_failed():
                 failing_input=None,
             )
         )
-        assert _status(report, "input_schema") is CheckStatus.SKIPPED, report.render()
-        assert "unobserved" in _detail(report, "input_schema")
+        assert _status(report, "input_schema") is CheckStatus.PASSED, report.render()
+        assert "1 required field(s)" in _detail(report, "input_schema")
+
+
+class _ScalarBeforeInput(BaseModel):
+    value: Annotated[str, BeforeValidator(lambda raw: raw)]
+    count: int
+
+
+class _ScalarBeforeTool(EchoTool):
+    input_schema = _ScalarBeforeInput
+
+
+def test_a_required_field_with_a_scalar_before_validator_is_observed():
+    report = check_tool_conformance(
+        _case(
+            _ScalarBeforeTool(),
+            sample_input=None,
+            expected_fragment=None,
+            failing_input=None,
+        )
+    )
+    assert _status(report, "input_schema") is CheckStatus.PASSED, report.render()
+    assert "2 required field(s)" in _detail(report, "input_schema")
+
+
+class _OpenBagInput(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    value: str = ""
+
+
+class _OpenBagTool(EchoTool):
+    input_schema = _OpenBagInput
+
+
+def test_an_undeclared_key_is_refused_before_dispatch_and_an_open_bag_is_skipped():
+    closed = check_tool_conformance(
+        _case(
+            _AliasedTool(),
+            sample_input=None,
+            expected_fragment=None,
+            failing_input=None,
+        )
+    )
+    assert _status(closed, "undeclared_key_refused") is CheckStatus.PASSED
+    assert "naming the key" in _detail(closed, "undeclared_key_refused")
+    open_bag = check_tool_conformance(
+        _case(
+            _OpenBagTool(),
+            sample_input=None,
+            expected_fragment=None,
+            failing_input=None,
+        )
+    )
+    assert _status(open_bag, "undeclared_key_refused") is CheckStatus.SKIPPED
+
+
+class _WhenInput(BaseModel):
+    when: datetime.datetime
+    text: str
+
+
+class _WhenTool(EchoTool):
+    input_schema = _WhenInput
+
+    async def acall(self, tool_input: _WhenInput) -> ToolOutput:  # type: ignore[override]
+        await asyncio.sleep(0.06)
+        if tool_input.text == "fail":
+            raise ToolInvocationError("asked to fail", tool_name=self.name)
+        return TextResult(result=f"echo: {tool_input.when.isoformat()} " * 4)
+
+
+class _Speed(str, enum.Enum):
+    FAST = "fast"
+    FAIL = "fail"
+
+
+class _SpeedInput(BaseModel):
+    speed: _Speed
+
+
+class _SpeedTool(EchoTool):
+    input_schema = _SpeedInput
+
+    async def acall(self, tool_input: _SpeedInput) -> ToolOutput:  # type: ignore[override]
+        await asyncio.sleep(0.06)
+        if tool_input.speed is _Speed.FAIL:
+            raise ToolInvocationError("asked to fail", tool_name=self.name)
+        return TextResult(result=f"echo: {tool_input.speed.value} " * 4)
+
+
+@pytest.mark.parametrize(
+    ("tool", "sample", "failing", "fragment", "known"),
+    [
+        (
+            _WhenTool(),
+            _WhenInput(when=datetime.datetime(2026, 10, 2, 12), text="x"),
+            _WhenInput(when=datetime.datetime(2026, 10, 2, 12), text="fail"),
+            "echo: 2026-10-02T12:00:00",
+            # The catalog's example call writes a bracket placeholder where
+            # a datetime goes, which validation refuses; the sample's own
+            # checks are what this row holds.
+            {"catalog_from_schema"},
+        ),
+        (
+            _SpeedTool(),
+            _SpeedInput(speed=_Speed.FAST),
+            _SpeedInput(speed=_Speed.FAIL),
+            "echo: fast",
+            set(),
+        ),
+    ],
+    ids=["datetime_field", "str_enum_field"],
+)
+def test_an_adopter_sample_with_a_typed_leaf_passes_the_suite(
+    tool, sample, failing, fragment, known, tmp_path
+):
+    report = check_tool_conformance(
+        _case(
+            tool,
+            sample_input=sample,
+            failing_input=failing,
+            expected_fragment=fragment,
+            watched_root=tmp_path,
+        )
+    )
+    failed = {
+        finding.check
+        for finding in report.findings
+        if finding.status is CheckStatus.FAILED
+    }
+    assert failed == known, report.render()
+    assert _status(report, "observation_backstop") is CheckStatus.PASSED
 
 
 class _MaskedByAliasedSiblingInput(BaseModel):
@@ -1048,7 +1182,7 @@ class _ThreeFieldTool(EchoTool):
 def test_the_required_field_probe_validates_the_schema_once():
     # The schema's size is the tool author's choice, so the probe's cost
     # must stay linear in it: one validation of an empty payload. The
-    # catalog check validates the entry's example call once more.
+    # undeclared-key check and the catalog check validate once more each.
     _VALIDATE_CALLS.clear()
     report = check_tool_conformance(
         _case(
@@ -1059,7 +1193,7 @@ def test_the_required_field_probe_validates_the_schema_once():
         )
     )
     assert _status(report, "input_schema") is CheckStatus.PASSED
-    assert len(_VALIDATE_CALLS) == 2
+    assert len(_VALIDATE_CALLS) == 3
 
 
 class _BoundedEchoTool(EchoTool):

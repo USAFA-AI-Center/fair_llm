@@ -206,7 +206,7 @@ def test_a_tool_call_that_stopped_normally_is_a_batch(kind, stream, usage):
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("kind", sorted(_PLANNERS))
 def test_a_final_answer_cut_off_on_length_is_still_returned(kind, stream):
-    """A truncated final answer reaches the caller, not a tool; the rule leaves it."""
+    """The planner returns a cut final answer with its usage; the agent judges it."""
     step = _plan(kind, _call(kind, "final_answer", "forty"), _CUT, stream)
     assert isinstance(step, FinalAnswer)
     assert step.usage == _CUT
@@ -254,3 +254,49 @@ def test_a_json_tool_call_cut_off_through_a_simple_agent_is_retried():
     )
     assert asyncio.run(agent.arun("Write a.py.")) == "done"
     assert tool.received == []
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("kind", sorted(_PLANNERS))
+@pytest.mark.parametrize("tool", ["write_file", "final_answer"])
+def test_a_step_carries_the_reply_text_it_was_parsed_from(kind, stream, tool):
+    """raw_text is the reply the model returned, whole, on a batch and on a final answer."""
+    tool_input = _WRITE if tool == "write_file" else {"text": "forty"}
+    reply = _call(kind, tool, tool_input)
+    step = _plan(kind, reply, _STOP, stream)
+    assert isinstance(step, ToolCallBatch if tool == "write_file" else FinalAnswer)
+    assert step.raw_text == reply
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("kind", sorted(_PLANNERS))
+def test_the_length_refusal_carries_the_models_own_text(kind, stream):
+    """The cut batch's PlannerParseError raw_output is the reply the model wrote, not a rendering."""
+    registry, _ = _registry()
+    cut = _call(kind, "write_file", _WRITE)
+    llm = _UsageModel([(cut, _CUT), (cut, _CUT)])
+    bus = AgentEventBus()
+    errors: List[PlannerParseErrorEvent] = []
+    bus.subscribe(PlannerParseErrorEvent, errors.append)
+    agent = SimpleAgent(
+        llm=llm,
+        planner=_PLANNERS[kind](llm, registry, stream=stream),
+        tool_executor=ToolExecutor(registry),
+        memory=WorkingMemory(),
+        events=bus,
+    )
+
+    with pytest.raises(PlannerParseError, match="cut off") as caught:
+        asyncio.run(agent.arun("Write a.py."))
+
+    assert caught.value.raw_output == cut
+    assert [e.raw_output for e in errors] == [cut, cut]
+
+
+def test_raw_text_is_left_out_of_equality_and_repr():
+    """Two steps that say the same thing are equal whatever text they were read from."""
+    plain = FinalAnswer(text="done")
+    read = FinalAnswer(text="done", raw_text="Thought: t\nAction: ...")
+    assert plain == read
+    assert "raw_text" not in repr(read)
+    assert read.raw_text == "Thought: t\nAction: ..."

@@ -70,11 +70,10 @@ def test_multi_action_planner_advertises_final_answer():
 
 
 # The call shape of the final_answer sentinel, stated once, in its catalog
-# entry. A model that sees a JSON example call on every other catalog entry
-# and no shape on final_answer answers with a JSON object, and the user reads
-# that object as the answer.
-_SHAPE = "the complete answer for the user as plain text, not a JSON object"
-_SHAPE_LINE = f"    tool_input: {_SHAPE}"
+# entry, generated from FinalAnswerInput like every other entry: the text
+# field and the Example call {"text": "[text]"}.
+_FIELD_LINE = "    text (string, required): The complete answer for the user."
+_EXAMPLE_LINE = '    Example call: {"text": "[text]"}'
 
 
 def _planners():
@@ -100,25 +99,25 @@ def _response_format(planner) -> str:
 
 
 @pytest.mark.parametrize("planner", _planners(), ids=_PLANNER_IDS)
-def test_final_answer_catalog_entry_states_the_plain_text_shape(planner) -> None:
+def test_final_answer_catalog_entry_shows_the_text_field_and_its_example_call(
+    planner,
+) -> None:
     lines = _system_prompt(planner).splitlines()
     (index,) = [i for i, line in enumerate(lines) if line.startswith("- final_answer:")]
-    assert lines[index + 1] == _SHAPE_LINE
-    # The shape is the entry's only hint line: no JSON example call follows.
-    assert not lines[index + 2].startswith("    ")
+    assert lines[index + 1] == _FIELD_LINE
+    assert lines[index + 2] == _EXAMPLE_LINE
 
 
 @pytest.mark.parametrize("planner", _planners(), ids=_PLANNER_IDS)
 def test_final_answer_shape_renders_through_the_tool_catalog(planner) -> None:
-    from fairlib.core.prompts import render_text_input_hint
+    from fairlib.core.prompts import render_schema_hint
+    from fairlib.core.tool_input_schema import FinalAnswerInput
 
     entry = planner._final_answer_instruction()
     assert entry is not None
     head, _, body = entry.render().partition("\n")
     assert head == f"- {FINAL_ANSWER_TOOL}: {entry.description}"
-    assert body == render_text_input_hint(
-        "the complete answer for the user as plain text, not a JSON object"
-    )
+    assert body == render_schema_hint(FinalAnswerInput)
     assert "\n" not in entry.description
 
 
@@ -127,7 +126,8 @@ def test_format_instruction_leaves_the_final_answer_shape_to_the_catalog(
     planner,
 ) -> None:
     text = " ".join(_response_format(planner).split())
-    assert _SHAPE not in text
+    assert "plain text" not in text
+    assert '{"text"' not in text
     assert "complete answer as a string" not in text
     assert "whose tool_input is the complete answer." not in text
 
@@ -135,8 +135,9 @@ def test_format_instruction_leaves_the_final_answer_shape_to_the_catalog(
 def test_every_system_prompt_states_the_final_answer_shape_once() -> None:
     for planner in _planners():
         system_prompt = _system_prompt(planner)
-        assert system_prompt.count(_SHAPE) == 1, type(planner).__name__
-        assert system_prompt.count(_SHAPE_LINE) == 1, type(planner).__name__
+        assert system_prompt.count(_EXAMPLE_LINE) == 1, type(planner).__name__
+        assert system_prompt.count(_FIELD_LINE) == 1, type(planner).__name__
+        assert "plain text" not in system_prompt, type(planner).__name__
 
 
 def _shipped_tool_names() -> set[str]:

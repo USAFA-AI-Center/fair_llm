@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from pathlib import Path
 from typing import Any, AsyncIterator, Iterator, List
@@ -743,3 +744,206 @@ def test_a_run_cell_refused_by_an_active_overlay_leaves_the_cell_untouched(
             _run(ScriptedChatModel([_final("49")]), [task_by_id("T01")], tmp_path)
     after = {name: (directory / name).read_bytes() for name in before}
     assert after == before
+
+
+class _DeclaringScriptedModel(ScriptedChatModel):
+    """A scripted route that declares response_schema and carries any schema."""
+
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        schema = kwargs.get("response_schema")
+        with self._invocation(messages) as call:
+            self._emit_request(
+                messages, tuple(m.role for m in messages), response_schema=schema
+            )
+            reply = self.replies[min(self.calls, len(self.replies) - 1)]
+            self.calls += 1
+            return call.completed(Message(role="assistant", content=str(reply)))
+
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return dataclasses.replace(
+            super().get_model_capabilities(),
+            generation_options=frozenset(GENERATION_OPTION_NAMES) | {"response_schema"},
+        )
+
+    def response_schema_refusal(self, schema: Any) -> Any:
+        return None
+
+
+def _json_call(tool_name: str, tool_input: object) -> str:
+    return json.dumps(
+        {"thought": "t", "action": {"tool_name": tool_name, "tool_input": tool_input}}
+    )
+
+
+def test_a_route_that_does_not_declare_response_schema_is_recorded_not_declared(
+    tmp_path: Path,
+) -> None:
+    llm = ScriptedChatModel([_call("2 + 3"), _final("5")])
+    asyncio.run(
+        run_cell(
+            CalculatorComposition(),
+            llm,
+            route="scripted",
+            planner_name="simple_react",
+            tasks=[task_by_id("T01")],
+            condition=condition_by_name("C3"),
+            out_dir=tmp_path,
+        )
+    )
+    directory = cell_directory(tmp_path, "C3", "scripted", "simple_react", 1)
+    (row,) = _lines(directory / "tasks.jsonl")
+    assert row["schema_declared"] is False
+    assert row["schema_calls"] == 0
+    assert row["declined_calls"] == 0
+
+
+def test_a_declaring_route_counts_the_calls_that_carried_the_schema(
+    tmp_path: Path,
+) -> None:
+    llm = _DeclaringScriptedModel(
+        [
+            _json_call("safe_calculator", {"expression": "100 - 3 * 17"}),
+            _json_call("final_answer", {"text": "49"}),
+        ]
+    )
+    cell = asyncio.run(
+        run_cell(
+            CalculatorComposition(),
+            llm,
+            route="scripted",
+            planner_name="simple_react",
+            condition=condition_by_name("C3"),
+            tasks=[task_by_id("T01")],
+            out_dir=tmp_path,
+        )
+    )
+    (row,) = _lines(cell.directory / "tasks.jsonl")
+    assert row["success"] is True
+    assert row["schema_declared"] is True
+    assert row["schema_calls"] == row["model_calls"] == 2
+
+
+def test_a_tool_input_copying_its_example_placeholder_is_counted(
+    tmp_path: Path,
+) -> None:
+    from fairlib.core.prompts.schema_render import render_schema_example
+
+    # The placeholder is the one the catalog's Example call writes.
+    shown = json.loads(render_schema_example(SafeCalculatorTool.input_schema))
+    placeholder = shown["expression"]
+    llm = ScriptedChatModel(
+        [
+            _call(placeholder),
+            "Thought: t\nAction:\ntool_name: safe_calculator\n"
+            f"tool_input: {placeholder}",
+            _call("2 + 3"),
+            _final("5"),
+        ]
+    )
+    cell = _run(llm, [task_by_id("T01")], tmp_path)
+    (row,) = _lines(cell.directory / "tasks.jsonl")
+    assert row["tool_calls"] == 3
+    assert row["placeholder_inputs"] == 2
+
+
+def test_a_cut_final_answer_and_a_declined_call_are_counted(tmp_path: Path) -> None:
+    from fairlib.core.events import (
+        ConstrainedDecodingDeclinedEvent,
+        TruncatedFinalAnswerEvent,
+    )
+    from fairlib.evaluation.runner import COUNTED_EVENTS
+
+    class _CutAnswer(ScriptedChatModel):
+        async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+            reply = await super().ainvoke(messages, **kwargs)
+            return dataclasses.replace(
+                reply,
+                usage=Usage(
+                    prompt_tokens=10, completion_tokens=3, done_reason=DoneReason.LENGTH
+                ),
+            )
+
+    assert TruncatedFinalAnswerEvent in COUNTED_EVENTS
+    assert ConstrainedDecodingDeclinedEvent in COUNTED_EVENTS
+    cell = _run(_CutAnswer([_final("4")]), [task_by_id("T01")], tmp_path)
+    (row,) = _lines(cell.directory / "tasks.jsonl")
+    assert row["truncated_final_answers"] == 1
+
+    declining = _DeclaringScriptedModel([_call("2 + 3"), _final("5")])
+    declining.response_schema_refusal = lambda schema: "no recursion"  # type: ignore[method-assign]
+    other = tmp_path / "declined"
+    cell = _run(declining, [task_by_id("T01")], other)
+    (row,) = _lines(cell.directory / "tasks.jsonl")
+    assert row["declined_calls"] == row["model_calls"] == 2
+    assert row["schema_calls"] == 0
+
+
+def test_placeholder_copies_that_cannot_be_judged_are_recorded_as_none() -> None:
+    from fairlib.evaluation import runner
+
+    class _NoExecutor:
+        tool_executor = object()
+
+    assert runner._tool_fields(_NoExecutor()) is None
+    result = runner._task_result(
+        task_by_id("T01"), [], "49", None, True, 0.1, tool_fields=None
+    )
+    assert result.placeholder_inputs is None
+    judged = runner._task_result(
+        task_by_id("T01"), [], "49", None, True, 0.1, tool_fields={}
+    )
+    assert judged.placeholder_inputs == 0
+
+
+def test_a_tool_whose_schema_cannot_be_read_leaves_the_copies_unjudged(
+    monkeypatch,
+) -> None:
+    from fairlib.evaluation import runner
+
+    def unreadable(schema: Any) -> Any:
+        raise ConfigurationError("no JSON Schema")
+
+    monkeypatch.setattr(runner, "input_json_schema", unreadable)
+    registry = ToolRegistry()
+    registry.register_tool(SafeCalculatorTool())
+
+    class _Agent:
+        tool_executor = ToolExecutor(registry)
+
+    assert runner._tool_fields(_Agent()) is None
+
+
+def test_the_report_shows_an_unjudged_placeholder_total_as_unknown() -> None:
+    from fairlib.evaluation import report
+
+    rows = [{"placeholder_inputs": 1}, {"placeholder_inputs": None}]
+    assert report._optional_total(rows, "placeholder_inputs") is None
+    assert report._optional_total(rows[:1], "placeholder_inputs") == 1
+
+
+def test_the_strict_condition_reaches_the_planner_of_a_real_cell(
+    tmp_path: Path,
+) -> None:
+    bare = "Thought: t\nAction:\ntool_name: safe_calculator\ntool_input: 2 + 3"
+    script = [bare, _call("2 + 3"), _final('{"text": "5"}')]
+
+    def run(condition: str) -> dict:
+        cell = asyncio.run(
+            run_cell(
+                CalculatorComposition(),
+                ScriptedChatModel(list(script)),
+                route="scripted",
+                planner_name="simple_react",
+                condition=condition_by_name(condition),
+                tasks=[task_by_id("T01")],
+                out_dir=tmp_path / condition,
+            )
+        )
+        (row,) = _lines(cell.directory / "tasks.jsonl")
+        return row
+
+    strict = run("C2")
+    assert strict["parse_failures"] == 1
+    assert strict["first_attempt_parse_failures"] == 1
+    lenient = run("C1")
+    assert lenient["parse_failures"] == 0

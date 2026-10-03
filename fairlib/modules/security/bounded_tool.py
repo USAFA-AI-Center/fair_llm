@@ -5,7 +5,8 @@ IsolationLevel.ISOLATED), or is named under limits.compute.tools, is
 dispatched by the executor through the security manager's bounded run, and
 this module is what the child calls. It rebuilds
 the tool from its class and its construction arguments, validates the input
-through the tool's own input_schema, runs acall on a loop of its own, and
+against the tool's own input_schema with validate_tool_input (the one
+validation every dispatch runs), runs acall on a loop of its own, and
 returns the output_schema value as JSON. The tool writes none of this.
 
 The child is a clean interpreter. When the dispatching manager holds a
@@ -25,6 +26,8 @@ import asyncio
 import importlib
 from typing import TYPE_CHECKING, Any, Coroutine, Mapping, Optional
 
+from pydantic import BaseModel
+
 from fairlib.core.capability_bag import CapabilityBag, bag_from_wire
 from fairlib.core.errors import (
     ConfigurationError,
@@ -32,9 +35,10 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.interfaces.tools import AbstractTool, ToolOutput
-from fairlib.core.limits import exception_text, exception_type_name, type_name
+from fairlib.core.limits import exception_text, type_name
 from fairlib.core.sandbox import JsonValue, bounded_entry_point
 from fairlib.core.security_context import reset_security_manager, set_security_manager
+from fairlib.core.tool_input_schema import validate_tool_input
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.security import AbstractSecurityManager
@@ -98,9 +102,9 @@ def run_tool(
         tool: The tool's class as package.module:ClassName.
         construction: The keyword arguments that rebuild the tool, from its
             bounded_construction().
-        tool_input: The validated input as JSON data; the tool's own
-            input_schema validates it again here, so the child trusts
-            nothing it was sent.
+        tool_input: The validated input's wire form as JSON data;
+            validate_tool_input validates it again here against the tool's
+            own input_schema, so the child trusts nothing it was sent.
         capability_bag: The dispatching manager's bag as four sorted lists,
             or None when it holds none. A manager built from it alone is
             bound around acall.
@@ -124,17 +128,16 @@ def run_tool(
     name = getattr(instance, "name", None)
     tool_name = name if type(name) is str else type_name(instance, "tool")
     schema = getattr(instance, "input_schema", None)
-    validate = getattr(schema, "model_validate", None)
-    if not callable(validate):
+    if not (isinstance(schema, type) and issubclass(schema, BaseModel)):
         raise ConfigurationError(
             f"Tool {tool_name!r} declares no input_schema the bounded child can validate with."
         )
     try:
-        model = validate(tool_input)
-    except Exception as exc:
+        model = validate_tool_input(schema, tool_input, tool_name=tool_name)
+    except ToolInputValidationError as exc:
         raise ToolInputValidationError(
             f"Tool {tool_name!r} refused its input inside the bounded child: "
-            f"{exception_type_name(exc)}: {exception_text(exc)}",
+            f"{exception_text(exc)}",
             tool_name=tool_name,
         ) from exc
     token = set_security_manager(manager)

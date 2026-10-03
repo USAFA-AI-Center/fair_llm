@@ -8,6 +8,7 @@ annotated-doc==0.0.5
 annotated-types==0.7.0
 anthropic==1.2.0
 anyio==4.15.1
+apache-tvm-ffi==0.1.14.post1
 attrs==25.3.0
 backoff==2.2.1
 bcrypt==4.3.0
@@ -200,6 +201,7 @@ uvloop==0.21.0 ; platform_python_implementation != 'PyPy' and sys_platform != 'c
 watchfiles==1.2.0
 websocket-client==1.8.0
 websockets==15.0.1
+xgrammar==0.2.8
 xlsxwriter==3.2.5
 xxhash==3.5.0
 yarl==1.20.1

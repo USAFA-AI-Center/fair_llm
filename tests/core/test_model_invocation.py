@@ -102,6 +102,47 @@ class TestFailedCall:
         assert seen[0].error_type == "DegradedResponse"
         assert seen[0].usage is None
 
+    def test_a_failure_carrying_a_billed_reply_settles_it_once(self):
+        bus = AgentEventBus()
+        seen = _collect(bus)
+        budget = _RecordingBudget(reserve=2.0)
+        usage = Usage(prompt_tokens=7, completion_tokens=3, done_reason=DoneReason.STOP)
+        with pytest.raises(DegradedResponse):
+            with ModelInvocation(
+                bus.emit,
+                identity=_IDENTITY,
+                messages=_messages(),
+                budget=budget,
+                llm=object(),
+            ):
+                raise DegradedResponse.for_kind(
+                    DegradedResponse.Kind.MALFORMED_RESPONSE,
+                    "refused",
+                    provider="fake",
+                    usage=usage,
+                )
+        assert budget.calls == [("reserve", 2.0), ("consume", 2.0)]
+        assert len(seen) == 1
+        assert seen[0].outcome is ModelInvocationOutcome.FAILED
+        assert seen[0].usage == usage
+        assert seen[0].reserved_usd == 0.0
+
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            DegradedResponse.for_kind(DegradedResponse.Kind.TIMEOUT, "slow"),
+            ConfigurationError("not a billed reply"),
+        ],
+    )
+    def test_a_failure_without_a_billed_reply_releases_uncharged(self, failure):
+        budget = _RecordingBudget(reserve=2.0)
+        with pytest.raises(type(failure)):
+            with ModelInvocation(
+                None, identity=None, messages=_messages(), budget=budget, llm=object()
+            ):
+                raise failure
+        assert budget.calls == [("reserve", 2.0), ("release", 2.0)]
+
 
 class TestNoBus:
     def test_no_bus_means_no_emission_and_no_identity_needed(self):

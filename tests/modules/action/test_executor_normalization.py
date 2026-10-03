@@ -534,6 +534,20 @@ class _Nested(BaseModel):
     maybe: Optional[_Job] = None
     named: dict[str, _Job] = {}
     either: Union[_Job, _Other, None] = None
+
+
+class _DeclaredJob(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    cmd: str
+
+
+class _DeclaredNested(BaseModel):
+    """A schema with an open level declares extra at every level."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    job: _DeclaredJob
     open_job: Optional[_OpenJob] = None
 
 
@@ -566,10 +580,17 @@ def test_a_clean_nested_input_and_an_open_nested_model_are_read():
             "jobs": [{"cmd": "a"}],
             "named": {"k": {"cmd": "b"}},
             "either": {"name": "n"},
-            "open_job": {"cmd": "c", "extra": 1},
         },
     )
+    assert tool.received[0].either == _Other(name="n")
+    tool, _ = _run(
+        _DeclaredNested,
+        {"job": {"cmd": "ls"}, "open_job": {"cmd": "c", "extra": 1}},
+    )
     assert tool.received[0].open_job.model_dump() == {"cmd": "c", "extra": 1}
+    assert "'job.sudo'" in str(
+        _refused(_DeclaredNested, {"job": {"cmd": "ls", "sudo": True}})
+    )
 
 
 def test_a_refusal_names_a_bounded_key_and_counts_the_rest():
@@ -721,21 +742,18 @@ def _chain(depth: int) -> dict:
     return given
 
 
-def test_a_deep_programmatic_input_is_walked_without_recursion():
-    """The walk keeps its own stack, so a recursion limit below the depth does not stop it."""
+def test_a_deep_programmatic_input_is_refused_typed_under_a_small_recursion_limit():
+    """A recursion limit below the depth is a typed refusal, never a raw RecursionError."""
     import sys
 
-    from fairlib.core.tool_input_schema import input_json_schema, undeclared_input_keys
-
     given = _chain(150)
-    input_json_schema(_Node)
     limit = sys.getrecursionlimit()
-    sys.setrecursionlimit(80)
+    sys.setrecursionlimit(120)
     try:
-        refused = undeclared_input_keys(given, _Node)
+        error = _refused(_Node, given)
     finally:
         sys.setrecursionlimit(limit)
-    assert refused == (".".join(["child"] * 150 + ["extra"]),)
+    assert "cannot be read as a tool input" in str(error)
     assert "'child.child." in str(_refused(_Node, given))
 
 
@@ -744,7 +762,7 @@ def test_an_input_deeper_than_validation_takes_is_refused_typed():
     for level in range(900):
         given = {"name": f"n{level}", "child": given}
     error = _refused(_Node, given)
-    assert "did not match its schema" in str(error)
+    assert "nests deeper than 256 levels" in str(error)
 
 
 class _Env(RootModel[Dict[str, str]]):
@@ -816,7 +834,6 @@ class _JobOrMap(BaseModel):
 class _OptionalContainers(BaseModel):
     maybe_jobs: Optional[List[_Job]] = None
     maybe_named: Optional[Dict[str, _Job]] = None
-    either_open: Union[_Job, _OpenJob, None] = None
 
 
 @pytest.mark.parametrize(
@@ -858,16 +875,22 @@ class _OpenTagged(BaseModel):
 
 
 class _JobOrOpen(BaseModel):
-    x: Union[_Job, _OpenTagged]
+    model_config = ConfigDict(extra="forbid")
+
+    x: Union[_DeclaredJob, _OpenTagged]
+    either_open: Union[_DeclaredJob, _OpenJob, None] = None
 
 
-def test_an_open_union_member_takes_extra_keys_only_when_it_is_the_one_chosen():
+def test_an_open_union_member_takes_extra_keys_when_it_is_a_member_that_validates():
     tool, _ = _run(_JobOrOpen, {"x": {"tag": "open", "extra": 1}})
     assert tool.received[0].x.model_dump() == {"tag": "open", "extra": 1}
-    # Validation chooses the closed member here, so the extra key is refused.
-    assert "'either_open.extra'" in str(
-        _refused(_OptionalContainers, {"either_open": {"cmd": "a", "extra": 1}})
+    # The closed member refuses the extra key and the open one takes it, so
+    # the union takes the input as the open member.
+    tool, _ = _run(
+        _JobOrOpen, {"x": {"cmd": "a"}, "either_open": {"cmd": "a", "extra": 1}}
     )
+    assert tool.received[0].either_open == _OpenJob(cmd="a", extra=1)
+    assert "'x.extra'" in str(_refused(_JobOrOpen, {"x": {"cmd": "a", "extra": 1}}))
 
 
 def test_a_lone_bracket_is_free_text_never_an_index_error():
@@ -919,7 +942,7 @@ def test_a_typed_dict_written_out_of_order_is_compared_key_by_key():
     assert tool.received[0].td == {"a": 1, "s": _Sub(x=1)}
 
 
-@pydantic_dataclass
+@pydantic_dataclass(config=ConfigDict(extra="forbid"))
 class _AliasedData:
     path: str = Field(alias="file")
 
@@ -930,6 +953,8 @@ class _OpenData:
 
 
 class _WithData(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     aliased: Optional[_AliasedData] = None
     open_data: Optional[_OpenData] = None
 
@@ -956,7 +981,7 @@ class _WithJson(BaseModel):
             {"cfg": '{"x": 1}', "many": '[{"x": 1}, {"x": 2, "junk": 3}]'},
             "'many.1.junk'",
         ),
-        ({"cfg": '{"x": 1, "x": 2}'}, "'cfg'"),
+        ({"cfg": '{"x": 1, "x": 2}'}, "repeats the key 'x'"),
     ],
 )
 def test_a_json_text_field_is_read_as_json_and_its_keys_compared(tool_input, path):
@@ -1070,9 +1095,10 @@ def test_every_schema_accepts_its_own_example_call_as_text():
 def test_a_list_tool_input_is_refused_typed():
     error = _refused(GrepInput, [{"pattern": "a"}])
     assert "did not match its schema" in str(error)
-    # Where the schema takes no array, each member is read against it.
+    # Where the schema takes no array, pydantic refuses the array itself.
     error = _refused(GrepInput, [{"pattern": "a", "junk": 1}])
-    assert "'0.junk'" in str(error)
+    assert "valid dictionary" in str(error)
+    assert "junk" not in str(error)
 
 
 class _AliasedOther(BaseModel):
@@ -1198,10 +1224,11 @@ def test_a_model_of_another_class_is_read_under_its_wire_keys():
     assert tool.received[0].pattern == "needle"
 
 
-def test_an_object_where_a_field_takes_text_is_refused_naming_its_keys():
+def test_an_object_where_a_field_takes_text_is_refused_naming_the_field():
+    """Pydantic's own refusal (string_type), named by the field, with the schema hint."""
     error = _refused(GrepInput, {"pattern": {"regex": "a", "flags": "i"}})
-    assert "'pattern.regex'" in str(error)
-    assert "'pattern.flags'" in str(error)
+    assert "'pattern': Input should be a valid string" in str(error)
+    assert '"pattern"' in error.schema_hint
 
 
 def test_a_mapping_that_is_not_a_dict_is_refused_never_read():

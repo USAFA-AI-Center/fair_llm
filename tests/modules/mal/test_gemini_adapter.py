@@ -145,17 +145,29 @@ class TestConstructionOptions:
                 options={"safety_settings": [{"refresh_token": "do-not-export"}]}
             )
 
-    def test_response_schema_may_define_credential_named_fields(self):
+    @pytest.mark.parametrize("name", ["response_schema", "response_json_schema"])
+    def test_a_schema_is_refused_as_a_construction_option(self, name):
         schema = {
             "type": "object",
             "properties": {"token": {"type": "string"}},
         }
-        adapter, _, _ = _make_adapter(options={"response_json_schema": schema})
+        with pytest.raises(ConfigurationError, match="per-call option"):
+            _make_adapter(options={name: schema})
 
-        assert (
-            adapter.describe_config().adapter_kwargs["options"]["response_json_schema"]
-            == schema
-        )
+    def test_a_schema_with_credential_named_fields_is_carried_per_call(self):
+        schema = {
+            "type": "object",
+            "properties": {"token": {"type": "string"}},
+            "required": ["token"],
+            "additionalProperties": False,
+        }
+        adapter, client, _ = _make_adapter()
+        client.models.generate_content.return_value = _response()
+        adapter.invoke([Message(role="user", content="hi")], response_schema=schema)
+        config = client.models.generate_content.call_args.kwargs["config"]
+        assert config.response_json_schema == schema
+        assert config.response_mime_type == "application/json"
+        assert adapter.describe_config().adapter_kwargs["options"] == {}
 
     def test_a_lying_str_key_cannot_pass_the_allowlist(self):
         class _Lying(str):

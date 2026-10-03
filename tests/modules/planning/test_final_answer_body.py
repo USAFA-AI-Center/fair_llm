@@ -1,13 +1,15 @@
 """A key-value final answer's body, read by the parser and the stream filter alike.
 
-The format has no terminator for tool_input other than the end of the
-response, and the mandatory rules say the response ends right after the
-Action block. So a final answer's body is every line after tool_input:
-through the end of the response: a lead-in line, a list under it, blank
-lines, and any closing prose all belong to the answer. The parser commits
-that text and the stream filter passes exactly the same text through,
-whatever the chunking, for SimpleReActPlanner (unanchored) and for
-ReActPlanner's key-value fallback (anchored).
+The taught body is one {"text": "..."} object, which is its text. Under the
+lenient tool-input mode the key-value format has no terminator for any
+other body than the end of the response, and the mandatory rules say the
+response ends right after the Action block. So such a body is every line
+after tool_input: through the end of the response: a lead-in line, a list
+under it, blank lines, and any closing prose all belong to the answer. The
+parser commits that text and the stream filter passes exactly the same text
+through, whatever the chunking, for SimpleReActPlanner (unanchored) and for
+ReActPlanner's key-value fallback (anchored). Under the strict mode only the
+object is read, and anything after it is refused.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ import json
 
 import pytest
 
+from fairlib.core.errors import PlannerParseError
 from fairlib.core.message import FinalAnswer
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.react_planner import ReActPlanner
@@ -97,6 +100,16 @@ CASES = [
         "lone_surrogate_literal_is_kept_as_written",
         HEAD + 'tool_input: "\\ud800"\n',
         '"\\ud800"',
+    ),
+    (
+        "text_object_is_its_text",
+        HEAD + 'tool_input: {"text": "Two lines:\\n- a.py \\"x\\""}\n',
+        'Two lines:\n- a.py "x"',
+    ),
+    (
+        "text_object_across_lines",
+        HEAD + 'tool_input:\n{\n  "text": "Paris."\n}\n',
+        "Paris.",
     ),
 ]
 
@@ -219,3 +232,30 @@ def test_a_whitespace_only_body_commits_what_both_streams_send(body):
     for chunks in _chunkings(text):
         assert _stream(text, chunks, anchored=False) == ""
         assert _stream(text, chunks, anchored=True) == ""
+
+
+# Under the strict tool-input mode the body is one {"text": "..."} object.
+
+_STRICT_READ = {"text_object_is_its_text", "text_object_across_lines"}
+
+
+@pytest.mark.parametrize(
+    ("case_id", "text", "answer"), CASES, ids=[c[0] for c in CASES]
+)
+def test_strict_reads_only_the_text_object(case_id, text, answer):
+    planner = SimpleReActPlanner(llm=None, tool_registry=ToolRegistry())
+    if case_id in _STRICT_READ:
+        assert planner._parse_strict(text).text == answer
+        return
+    with pytest.raises(PlannerParseError):
+        planner._parse_strict(text)
+
+
+@pytest.mark.parametrize("parse", [_simple_parse, _react_parse])
+def test_a_text_object_followed_by_more_text_is_refused_and_streams_its_text(parse):
+    text = HEAD + 'tool_input: {"text": "Paris."}\nIt is the capital.\n'
+    with pytest.raises(PlannerParseError):
+        parse(text)
+    for chunks in _chunkings(text):
+        assert _stream(text, chunks, anchored=False) == "Paris.", chunks
+        assert _stream(text, chunks, anchored=True) == "Paris.", chunks

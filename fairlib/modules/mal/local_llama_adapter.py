@@ -15,6 +15,7 @@ from typing import (
     Dict,
     Iterator,
     List,
+    Mapping,
     Optional,
     cast,
 )
@@ -30,8 +31,13 @@ from fairlib.core.interfaces.llm import (
 from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import exception_text, exception_type_name
 from fairlib.core.log import get_logger
-from fairlib.core.message import Message, Role
+from fairlib.core.message import Message, Role, Usage
 from fairlib.modules.mal.resilience import Resilience
+from fairlib.modules.mal.schema_dialects import (
+    GRAMMAR,
+    prepared_schema,
+    schema_refusal,
+)
 from fairlib.modules.mal.usage_mapping import usage_from_ollama_json
 
 logger = get_logger(__name__)
@@ -125,21 +131,27 @@ def _ollama_options(options: Dict[str, Any]) -> Dict[str, Any]:
     return mapped
 
 
-def _malformed(what: str) -> DegradedResponse:
-    """The typed failure for a body or stream line the adapter cannot read."""
+def _malformed(what: str, usage: Optional[Usage] = None) -> DegradedResponse:
+    """The typed failure for a body or stream line the adapter cannot read.
+
+    usage is what the body reports, so a reply the server counted is
+    charged even though its content cannot be read.
+    """
     return DegradedResponse.for_kind(
         DegradedResponse.Kind.MALFORMED_RESPONSE,
         f"the Ollama server answered with a {what} the adapter cannot read",
         provider="ollama",
+        usage=usage,
     )
 
 
-def _reply_content(body: object, what: str) -> str:
+def _reply_content(body: object, what: str, usage: Optional[Usage] = None) -> str:
     """The message content of a chat reply or stream line, read by exact type.
 
     A body that is not a JSON object, a message that is present but not an
     object, and content that is present but not a str are malformed; a
-    missing message or content reads as empty text.
+    missing message or content reads as empty text. usage is the record
+    the body reports, carried by the failure of a body that reports one.
 
     Raises:
         DegradedResponse: MALFORMED_RESPONSE for an unreadable body.
@@ -150,10 +162,10 @@ def _reply_content(body: object, what: str) -> str:
     if message is None:
         return ""
     if type(message) is not dict:
-        raise _malformed(what)
+        raise _malformed(what, usage)
     content = message.get("content", "")
     if type(content) is not str:
-        raise _malformed(what)
+        raise _malformed(what, usage)
     return content
 
 
@@ -189,7 +201,11 @@ def _carries_tool_turn(messages: List[Message]) -> bool:
 class OllamaAdapter(AbstractChatModel):
     """Chat adapter for an Ollama server's /api/chat endpoint.
 
-    Supports single-shot and streaming calls, both sync and async.
+    Supports single-shot and streaming calls, both sync and async. A call's
+    response_schema is sent as the request's top-level format field, in the
+    grammar schema dialect (fairlib.modules.mal.schema_dialects), and the
+    server constrains the reply to it; every other option is sent under
+    options.
     """
 
     # Ollama's own context size and output budget.
@@ -388,8 +404,16 @@ class OllamaAdapter(AbstractChatModel):
             _show, operation="show"
         )
 
+    def response_schema_refusal(self, schema: Mapping[str, Any]) -> Optional[str]:
+        """Why the server cannot constrain a reply to schema, in the grammar dialect."""
+        return schema_refusal(schema, GRAMMAR)
+
     def _payload_body(
-        self, messages: List[Message], stream: bool, options: Dict[str, Any]
+        self,
+        messages: List[Message],
+        stream: bool,
+        options: Dict[str, Any],
+        schema: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Build the JSON payload from the options _payload_options returned.
 
@@ -398,7 +422,8 @@ class OllamaAdapter(AbstractChatModel):
         served template renders a paired tool turn, an assistant message's
         tool_calls go to the server as [{"function": {"name", "arguments"}}]
         with the arguments as a JSON object, and a tool message is sent as
-        role "tool" in position; otherwise both are refused.
+        role "tool" in position; otherwise both are refused. A schema is sent
+        as the top-level format field, as the grammar dialect writes it.
         """
         self._checked_messages(messages)
         self._refuse_images_without_vision(messages)
@@ -424,15 +449,22 @@ class OllamaAdapter(AbstractChatModel):
                 ]
             dict_messages.append(entry)
 
-        return {
+        body: Dict[str, Any] = {
             "model": self.model_name,
             "messages": dict_messages,
             "stream": stream,
             "options": options,
         }
+        if schema is not None:
+            body["format"] = prepared_schema(schema, GRAMMAR).schema
+        return body
 
     async def _publish_request(
-        self, messages: List[Message], payload: Dict[str, Any], client: Any
+        self,
+        messages: List[Message],
+        payload: Dict[str, Any],
+        client: Any,
+        schema: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Publish the request's ModelRequestEvent, with the server's render when captured.
 
@@ -452,7 +484,7 @@ class OllamaAdapter(AbstractChatModel):
         roles: List[Role] = [
             cast(Role, str(entry["role"])) for entry in payload["messages"]
         ]
-        self._emit_request(messages, roles, rendered)
+        self._emit_request(messages, roles, rendered, response_schema=schema)
 
     async def _server_render(
         self, payload: Dict[str, Any], client: Any
@@ -506,10 +538,11 @@ class OllamaAdapter(AbstractChatModel):
             # A refused option sends nothing; a request carrying a tool turn
             # reads /api/show before the payload is built, so the record the
             # payload is checked against is settled.
+            schema = self._call_response_schema(kwargs)
             options = self._payload_options(kwargs)
             await self._settle_record(messages, client)
-            payload = self._payload_body(messages, False, options)
-            await self._publish_request(messages, payload, client)
+            payload = self._payload_body(messages, False, options, schema)
+            await self._publish_request(messages, payload, client, schema)
 
             async def _call() -> Message:
                 try:
@@ -519,11 +552,10 @@ class OllamaAdapter(AbstractChatModel):
                         response_data = response.json()
                     except ValueError:
                         response_data = None
-                    content = _reply_content(response_data, "reply body")
+                    usage = usage_from_ollama_json(response_data)
+                    content = _reply_content(response_data, "reply body", usage)
                     return Message(
-                        role="assistant",
-                        content=content.strip(),
-                        usage=usage_from_ollama_json(response_data),
+                        role="assistant", content=content.strip(), usage=usage
                     )
                 # Every httpx failure is typed; httpx's own timeout surfaces
                 # as the same TIMEOUT as the outer wait_for deadline.
@@ -539,6 +571,8 @@ class OllamaAdapter(AbstractChatModel):
         Raises:
             DegradedResponse: on connection failure, transport timeout, or
                 a non-2xx response; the original exception is chained.
+                MALFORMED_RESPONSE, carrying the usage the body reports,
+                for a body whose content cannot be read.
         """
         self._enforce_model_capability()
         kwargs = self._checked_call_options(kwargs)
@@ -582,10 +616,11 @@ class OllamaAdapter(AbstractChatModel):
         self, messages: List[Message], client: Any, **kwargs: Any
     ) -> AsyncIterator[Message]:
         """Stream one chat call on the given client, resilience included."""
+        schema = self._call_response_schema(kwargs)
         options = self._payload_options(kwargs)
         await self._settle_record(messages, client)
-        payload = self._payload_body(messages, True, options)
-        await self._publish_request(messages, payload, client)
+        payload = self._payload_body(messages, True, options, schema)
+        await self._publish_request(messages, payload, client, schema)
 
         async def _call() -> AsyncIterator[Message]:
             try:
@@ -600,15 +635,15 @@ class OllamaAdapter(AbstractChatModel):
                                 chunk = json.loads(line)
                             except ValueError:
                                 chunk = None
-                            delta = _reply_content(chunk, "stream line")
                             # The terminal frame (done true) carries the
                             # usage fields; it is yielded as the final
                             # chunk so the record reaches the consumer.
                             usage = (
                                 usage_from_ollama_json(chunk)
-                                if chunk.get("done") is True
+                                if type(chunk) is dict and chunk.get("done") is True
                                 else None
                             )
+                            delta = _reply_content(chunk, "stream line", usage)
                             if delta or usage is not None:
                                 yield Message(
                                     role="assistant", content=delta, usage=usage
@@ -634,6 +669,8 @@ class OllamaAdapter(AbstractChatModel):
         Raises:
             DegradedResponse: on connection failure, transport timeout, or
                 a non-2xx response, rather than yielding an error chunk.
+                MALFORMED_RESPONSE for a line whose content cannot be read,
+                carrying the usage of a terminal frame.
         """
         self._enforce_model_capability()
         kwargs = self._checked_call_options(kwargs)
@@ -706,7 +743,9 @@ class OllamaAdapter(AbstractChatModel):
             tool_calling=False,
             vision=self.vision,
             max_context_window=None,
-            generation_options=frozenset(GENERATION_OPTION_NAMES),
+            # Every neutral option, and response_schema, which the server
+            # takes as its format field.
+            generation_options=GENERATION_OPTION_NAMES | {"response_schema"},
             tool_results=self._tool_results is True,
             # Ollama's options.stop states no limit.
             max_stop_sequences=None,

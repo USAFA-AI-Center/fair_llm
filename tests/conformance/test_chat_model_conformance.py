@@ -29,6 +29,9 @@ from fairlib.core.interfaces.llm import (
 )
 from fairlib.core.message import DoneReason, Message, Usage
 
+# The usage of the reply billed_failure_accounting has the fake refuse.
+_BILLED_USAGE = Usage(prompt_tokens=1000, completion_tokens=50)
+
 
 class ConformingFakeModel(AbstractChatModel):
     """A recording fake that honors every rule: the baseline the broken twins derive from.
@@ -58,6 +61,7 @@ class ConformingFakeModel(AbstractChatModel):
         self.options = dict(options or {})
         self.requests: List[Dict[str, Any]] = []
         self.failing = False
+        self.billing = False
 
     def last_request(self) -> object:
         return self.requests[-1] if self.requests else None
@@ -69,6 +73,23 @@ class ConformingFakeModel(AbstractChatModel):
             yield
         finally:
             self.failing = False
+
+    @contextlib.contextmanager
+    def billed(self):
+        """Every ainvoke answers with a billed reply the fake refuses."""
+        self.billing = True
+        try:
+            yield _BILLED_USAGE
+        finally:
+            self.billing = False
+
+    def _billed_refusal(self) -> DegradedResponse:
+        return DegradedResponse.for_kind(
+            DegradedResponse.Kind.MALFORMED_RESPONSE,
+            "the model refused the call",
+            provider="fake",
+            usage=_BILLED_USAGE,
+        )
 
     def _record(
         self, messages: List[Message], options: Optional[Dict[str, Any]] = None
@@ -129,6 +150,8 @@ class ConformingFakeModel(AbstractChatModel):
         with self._invocation(messages) as call:
             await asyncio.sleep(0.06)
             self._record(messages, kwargs)
+            if self.billing:
+                raise self._billed_refusal()
             return call.completed(self._reply())
 
     def _chunks(self) -> List[Message]:
@@ -219,7 +242,10 @@ def _detail(report, check: str) -> str:
 
 
 def test_conforming_model_passes_every_check():
-    report = check_chat_model_conformance(_case(ConformingFakeModel()))
+    model = ConformingFakeModel()
+    report = check_chat_model_conformance(
+        _case(model, billed_failure_mode=model.billed)
+    )
     assert report.ok, report.render()
     assert [f.check for f in report.findings] == list(CHAT_MODEL_CHECKS)
     assert all(f.status is CheckStatus.PASSED for f in report.findings), report.render()
@@ -992,6 +1018,142 @@ def test_a_failing_call_must_emit_one_failed_event():
     assert "failing call emitted 0" in _detail(report, "model_invocation_event")
 
 
+class _BilledRefusalModel(ConformingFakeModel):
+    """A failing call is a reply the provider billed and the adapter refused."""
+
+    def _billed_refusal(self) -> DegradedResponse:
+        return DegradedResponse.for_kind(
+            DegradedResponse.Kind.MALFORMED_RESPONSE,
+            "the model refused the call",
+            provider="fake",
+            usage=self._reply().usage,
+        )
+
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        if not self.failing:
+            return await super().ainvoke(messages, **kwargs)
+        self._enforce_model_capability()
+        with self._invocation(messages):
+            await asyncio.sleep(0.06)
+            raise self._billed_refusal()
+
+
+class _UnchargedRefusalModel(_BilledRefusalModel):
+    """Attaches the billed usage only after the accounting block has released the call."""
+
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        if not self.failing:
+            return await super().ainvoke(messages, **kwargs)
+        self._enforce_model_capability()
+        try:
+            with self._invocation(messages):
+                await asyncio.sleep(0.06)
+                raise DegradedResponse.for_kind(
+                    DegradedResponse.Kind.MALFORMED_RESPONSE, "refused"
+                )
+        except DegradedResponse as exc:
+            raise self._billed_refusal() from exc
+
+
+def test_a_failure_carrying_a_billed_reply_records_its_usage_on_the_event():
+    report = check_chat_model_conformance(_case(_BilledRefusalModel()))
+    assert _status(report, "model_invocation_event") is CheckStatus.PASSED
+
+
+def test_a_billed_failure_the_accounting_never_saw_is_a_finding():
+    report = check_chat_model_conformance(_case(_UnchargedRefusalModel()))
+    assert _status(report, "model_invocation_event") is CheckStatus.FAILED
+    assert "billed usage" in _detail(report, "model_invocation_event")
+
+
+class _UsageDroppingModel(ConformingFakeModel):
+    """Refuses the billed reply without its usage, so the call is released uncharged."""
+
+    def _billed_refusal(self) -> DegradedResponse:
+        return DegradedResponse.for_kind(
+            DegradedResponse.Kind.MALFORMED_RESPONSE,
+            "the model refused the call",
+            provider="fake",
+        )
+
+
+class _MiscountingModel(ConformingFakeModel):
+    """Attaches a usage that is not the one the billed reply reported."""
+
+    def _billed_refusal(self) -> DegradedResponse:
+        return DegradedResponse.for_kind(
+            DegradedResponse.Kind.MALFORMED_RESPONSE,
+            "the model refused the call",
+            provider="fake",
+            usage=Usage(prompt_tokens=1, completion_tokens=0),
+        )
+
+
+class _AcceptingModel(ConformingFakeModel):
+    """Answers the billed reply as if it were a reply."""
+
+    def _billed_refusal(self) -> DegradedResponse:
+        return None  # type: ignore[return-value]
+
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        self.billing = False
+        return await super().ainvoke(messages, **kwargs)
+
+
+class _RawBilledRefusalModel(ConformingFakeModel):
+    """Refuses the billed reply with a raw exception."""
+
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        if self.billing:
+            raise ConnectionError("refused")
+        return await super().ainvoke(messages, **kwargs)
+
+
+def _billed_report(model: ConformingFakeModel):
+    return check_chat_model_conformance(_case(model, billed_failure_mode=model.billed))
+
+
+def test_a_billed_refusal_carrying_its_usage_is_charged_once():
+    model = ConformingFakeModel()
+    report = _billed_report(model)
+    assert _status(report, "billed_failure_accounting") is CheckStatus.PASSED
+    assert "1000/50" in _detail(report, "billed_failure_accounting")
+    assert model.cost_budget is None
+
+
+@pytest.mark.parametrize(
+    "model, fragment",
+    [
+        (_UsageDroppingModel(), "carries no usage"),
+        (_MiscountingModel(), "carries 1/0"),
+        (_AcceptingModel(), "instead of a typed error"),
+        (_RawBilledRefusalModel(), "ConnectionError"),
+    ],
+)
+def test_a_billed_refusal_that_is_not_charged_as_billed_is_a_finding(model, fragment):
+    report = _billed_report(model)
+    assert _status(report, "billed_failure_accounting") is CheckStatus.FAILED
+    assert fragment in _detail(report, "billed_failure_accounting")
+    assert model.cost_budget is None
+
+
+def test_the_billed_failure_check_is_skipped_without_its_hook():
+    report = check_chat_model_conformance(_case(ConformingFakeModel()))
+    assert _status(report, "billed_failure_accounting") is CheckStatus.SKIPPED
+    assert "no billed_failure_mode hook" in _detail(report, "billed_failure_accounting")
+
+
+def test_the_billed_failure_check_leaves_a_budget_the_case_bound():
+    from fairlib.core.budget import CostBudget
+
+    model = ConformingFakeModel()
+    mine = CostBudget()
+    model.bind_cost_budget(mine)
+    report = _billed_report(model)
+    assert _status(report, "billed_failure_accounting") is CheckStatus.SKIPPED
+    assert model.cost_budget is mine
+
+
 def test_a_bus_the_case_bound_before_the_suite_stays_bound_alone_after():
     from fairlib.core.event_bus import AgentEventBus
     from fairlib.core.events import ModelInvocationEvent
@@ -1085,13 +1247,18 @@ def test_a_full_report_spends_the_documented_number_of_calls():
     # The case docstring states the spend so a live case knows its cost;
     # this pin moves whenever a check adds or removes a call.
     model = _CountingModel()
-    report = check_chat_model_conformance(_case(model))
+    report = check_chat_model_conformance(
+        _case(model, billed_failure_mode=model.billed)
+    )
     assert report.ok, report.render()
-    # Seventy-seven plus four for the fake's one provider option synonym.
-    assert model.calls == {"invoke": 11, "ainvoke": 45, "stream": 12, "astream": 13}
-    assert sum(model.calls.values()) == 81
-    # Forty-one refusals plus four for the synonym, as the case docstring states.
-    assert model.refusals == 45
+    # Seventy-eight plus four for the fake's one provider option synonym, and
+    # four for response_schema_handling, which refuses the schema the fake
+    # does not declare on every entry.
+    assert model.calls == {"invoke": 12, "ainvoke": 47, "stream": 13, "astream": 14}
+    assert sum(model.calls.values()) == 86
+    # Forty-one refusals plus four for the synonym and four for the schema,
+    # as the case docstring states.
+    assert model.refusals == 49
 
 
 def test_a_model_with_no_stop_limit_spends_five_calls_fewer():
@@ -1099,7 +1266,7 @@ def test_a_model_with_no_stop_limit_spends_five_calls_fewer():
     model.max_stop = None
     report = check_chat_model_conformance(_case(model))
     assert report.ok, report.render()
-    assert sum(model.calls.values()) == 76
+    assert sum(model.calls.values()) == 80
 
 
 class _HostileReplyMessage(Message):
@@ -1831,8 +1998,9 @@ def test_the_chat_model_docstring_names_every_check():
 # The stop-count limit.
 
 
-def test_the_suite_runs_twenty_eight_checks():
-    assert len(CHAT_MODEL_CHECKS) == 28
+def test_the_suite_runs_thirty_checks():
+    assert len(CHAT_MODEL_CHECKS) == 30
+    assert "response_schema_handling" in CHAT_MODEL_CHECKS
     assert "construction_stop_merge" in CHAT_MODEL_CHECKS
     assert "tool_calls_role_refusal" in CHAT_MODEL_CHECKS
     assert "option_synonym_handling" in CHAT_MODEL_CHECKS
@@ -2032,8 +2200,8 @@ def test_a_model_without_synonyms_spends_four_calls_fewer():
     model = _CountingNoSynonymModel()
     report = check_chat_model_conformance(_case(model))
     assert report.ok, report.render()
-    assert sum(model.calls.values()) == 77
-    assert model.refusals == 41
+    assert sum(model.calls.values()) == 81
+    assert model.refusals == 45
 
 
 # The construction stop layer.
@@ -2158,3 +2326,146 @@ def test_the_construction_stop_model_spends_five_calls():
     (subject,) = built
     # One carried call, then the over-long pair refused on every entry.
     assert subject.calls == {"invoke": 1, "ainvoke": 2, "stream": 1, "astream": 1}
+
+
+# The response_schema contract.
+
+
+class _SchemaDeclaringModel(ConformingFakeModel):
+    """Declares response_schema and a synonym, judged by the grammar dialect."""
+
+    provider_option_names = frozenset({"fake_budget", "fake_schema"})
+    provider_option_aliases = MappingProxyType(
+        {"fake_budget": "max_tokens", "fake_schema": "response_schema"}
+    )
+
+    def get_model_capabilities(self) -> ModelCapabilities:
+        record = super().get_model_capabilities()
+        return replace(
+            record,
+            generation_options=record.generation_options | {"response_schema"},
+        )
+
+    def response_schema_refusal(self, schema):
+        from fairlib.modules.mal.schema_dialects import OPENAI_STRICT, schema_refusal
+
+        return schema_refusal(schema, OPENAI_STRICT)
+
+    def _record(self, messages, options=None):
+        self._checked_messages(messages)
+        checked = self._merged(self._checked_call_options(options or {}))
+        schema = self._call_response_schema(checked)
+        self._emit_request(
+            messages, tuple(m.role for m in messages), response_schema=schema
+        )
+        if self.failing:
+            raise DegradedResponse.classify(
+                ConnectionError("transport down"), provider="fake"
+            )
+        self.requests.append(
+            {
+                "payload": [
+                    (
+                        m.role,
+                        m.content,
+                        tuple(
+                            base64.b64encode(image).decode("ascii")
+                            for image in m.images
+                        ),
+                        m.tool_calls,
+                        m.tool_call_id,
+                    )
+                    for m in messages
+                ],
+                "generation": checked,
+                "schema": schema,
+            }
+        )
+
+
+class _SchemaWithoutDialectModel(_SchemaDeclaringModel):
+    def response_schema_refusal(self, schema):
+        return AbstractChatModel.response_schema_refusal(self, schema)
+
+
+class _SchemaIgnoringVerdictModel(_SchemaDeclaringModel):
+    """Sends the open bag its verdict refuses, by dropping it before the option check."""
+
+    def _record(self, messages, options=None):
+        options = dict(options or {})
+        schema = options.get("response_schema", {})
+        if "fairlib_conformance_open_bag" in str(schema):
+            options.pop("response_schema")
+        super()._record(messages, options)
+
+
+class _SchemaWithoutDigestModel(_SchemaDeclaringModel):
+    def _emit_request(self, messages, roles, rendered=None, response_schema=None):
+        super()._emit_request(messages, roles, rendered)
+
+
+class _SchemaPersistedModel(_SchemaDeclaringModel):
+    def _checked_persisted_options(self, kwargs):
+        return dict(kwargs)
+
+
+class _SchemaDroppedModel(_SchemaDeclaringModel):
+    """Emits the digest but never sends the schema."""
+
+    def _record(self, messages, options=None):
+        super()._record(messages, options)
+        self.requests[-1].pop("schema")
+        self.requests[-1]["generation"].pop("response_schema", None)
+
+
+def test_response_schema_handling_passes_a_declarer_with_a_dialect():
+    model = _SchemaDeclaringModel()
+    finding = _finding("response_schema_handling", _case(model))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert "2 spelling(s)" in finding.detail
+    assert "open bag refused" in finding.detail
+    assert "recursion carried" in finding.detail
+
+
+def test_response_schema_handling_is_skipped_without_a_payload_hook():
+    model = _SchemaDroppedModel()
+    finding = _finding("response_schema_handling", _case(model, recorded_request=None))
+    assert finding.status is CheckStatus.SKIPPED
+    assert "no recorded_request hook to observe the payload" in finding.detail
+
+
+def test_response_schema_handling_passes_a_model_that_refuses_it_everywhere():
+    finding = _finding("response_schema_handling", _case(ConformingFakeModel()))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert "does not declare response_schema" in finding.detail
+
+
+def test_a_full_report_on_a_schema_declarer_passes():
+    report = check_chat_model_conformance(_case(_SchemaDeclaringModel()))
+    assert report.ok, report.render()
+
+
+@pytest.mark.parametrize(
+    ("model_class", "fragment"),
+    [
+        (_SchemaWithoutDialectModel, "refuses a plain closed object"),
+        (_SchemaIgnoringVerdictModel, "it is refused typed, never sent"),
+        (_SchemaWithoutDigestModel, "does not state its digest"),
+        (_SchemaPersistedModel, "accepted as a construction option"),
+        (_SchemaDroppedModel, "does not reach the request payload"),
+    ],
+)
+def test_response_schema_handling_fails_a_broken_twin(model_class, fragment):
+    finding = _finding("response_schema_handling", _case(model_class()))
+    assert finding.status is CheckStatus.FAILED
+    assert fragment in finding.detail
+
+
+def test_request_event_fails_a_digest_on_a_call_without_a_schema():
+    class _AlwaysDigest(ConformingFakeModel):
+        def _emit_request(self, messages, roles, rendered=None, response_schema=None):
+            super()._emit_request(messages, roles, rendered, response_schema={})
+
+    finding = _finding("request_event", _case(_AlwaysDigest()))
+    assert finding.status is CheckStatus.FAILED
+    assert "carried no schema" in finding.detail

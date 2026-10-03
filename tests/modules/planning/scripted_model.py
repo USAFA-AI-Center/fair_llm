@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any, AsyncIterator, Iterator, List, Optional
+from typing import Any, AsyncIterator, Dict, Iterator, List, Mapping, Optional
 
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.event_bus import AbstractEventBus
@@ -50,6 +50,50 @@ class ReplyModel(AbstractChatModel):
         return ModelDescription(
             adapter="fake", model_name="fake", provider="fake", adapter_kwargs={}
         )
+
+
+class SchemaReplyModel(ReplyModel):
+    """Returns fixed completions and declares response_schema, recording each call's options.
+
+    texts are returned in order, the last one repeating. refusal is what
+    response_schema_refusal answers (None: the model carries any schema).
+    """
+
+    def __init__(self, *texts: str, refusal: Optional[str] = None) -> None:
+        super().__init__(texts[0] if texts else "")
+        self.texts = list(texts) or [""]
+        self.refusal = refusal
+        self.calls: List[Dict[str, Any]] = []
+
+    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        self.calls.append(dict(kwargs))
+        index = min(len(self.calls) - 1, len(self.texts) - 1)
+        return Message(role="assistant", content=self.texts[index])
+
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        return self.invoke(messages, **kwargs)
+
+    async def astream(
+        self, messages: List[Message], **kwargs: Any
+    ) -> AsyncIterator[Message]:
+        reply = self.invoke(messages, **kwargs)
+        text = reply.content if isinstance(reply.content, str) else ""
+        for start in range(0, len(text), 7):
+            yield Message(role="assistant", content=text[start : start + 7])
+
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return ModelCapabilities(
+            streaming=True,
+            tool_calling=False,
+            vision=False,
+            max_context_window=None,
+            generation_options=frozenset({"max_tokens", "stop", "response_schema"}),
+            tool_results=False,
+            max_stop_sequences=None,
+        )
+
+    def response_schema_refusal(self, schema: Mapping[str, Any]) -> Optional[str]:
+        return self.refusal
 
 
 def plan_text(

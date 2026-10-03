@@ -265,3 +265,81 @@ def test_evidence_that_is_not_utf8_is_a_configuration_error(
     (cell / name).write_bytes(b"\xff\xfe\n")
     with pytest.raises(ConfigurationError, match="not UTF-8"):
         load_cells(tmp_path)
+
+
+def test_the_summary_shows_the_decoding_and_placeholder_columns(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "C3",
+        "hf",
+        "react",
+        1,
+        [
+            _row(
+                "T01",
+                True,
+                schema_declared=True,
+                schema_calls=3,
+                declined_calls=1,
+                truncated_final_answers=1,
+                placeholder_inputs=2,
+            )
+        ],
+    )
+    _write(
+        tmp_path,
+        "C3",
+        "ollama",
+        "react",
+        1,
+        [
+            _row(
+                "T01",
+                True,
+                schema_declared=False,
+                schema_calls=0,
+                declined_calls=0,
+                truncated_final_answers=0,
+                placeholder_inputs=0,
+            )
+        ],
+    )
+    summary = render_summary(load_cells(tmp_path))
+    header = next(
+        line for line in summary.splitlines() if line.startswith("| condition")
+    )
+    for column in (
+        "constrained",
+        "declined_calls",
+        "truncated_final_answers",
+        "placeholder_inputs",
+    ):
+        assert f"| {column} |" in header
+    hf = next(line for line in summary.splitlines() if "| hf |" in line)
+    ollama = next(line for line in summary.splitlines() if "| ollama |" in line)
+    assert "| 3/3 | 1 | 1 | 2 |" in hf
+    assert "| not declared | 0 | 0 | 0 |" in ollama
+
+
+def test_evidence_without_the_new_columns_still_loads_and_shows_a_dash(
+    tmp_path: Path,
+) -> None:
+    """A control run written before the columns existed still reports and diffs."""
+    _baseline(tmp_path)
+    summary = render_summary(load_cells(tmp_path))
+    row = next(line for line in summary.splitlines() if "| simple_react |" in line)
+    assert row.endswith("| - | - | - | - |")
+
+
+@pytest.mark.parametrize(
+    "field_value",
+    [
+        {"placeholder_inputs": "2"},
+        {"declined_calls": True},
+        {"schema_declared": 1},
+    ],
+)
+def test_an_ill_typed_new_column_is_refused(tmp_path: Path, field_value) -> None:
+    _write(tmp_path, "C3", "hf", "react", 1, [_row("T01", True, **field_value)])
+    with pytest.raises(ConfigurationError, match=next(iter(field_value))):
+        load_cells(tmp_path)

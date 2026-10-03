@@ -72,7 +72,7 @@ from fairlib.modules.action.tools.rag_tool import RAGQueryInput, RAGQueryTool
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
-from fairlib.modules.security.sandbox_selftest import SelftestTool
+from fairlib.modules.security.sandbox_selftest import SelftestTool, _InputSelftestTool
 from tests.modules.conftest import _HOST_SUPPORT
 
 _GRADE_JSON = json.dumps(
@@ -278,6 +278,12 @@ CASES: Dict[str, Callable] = {
         StringInput(input="echo:conformance suite output"),
         "conformance suite output",
         failing_input=StringInput(input="raise_tool:asked to fail"),
+    ),
+    "input_selftest": lambda tmp: ToolConformanceCase(
+        _InputSelftestTool(),
+        _InputSelftestTool().input_schema(f="conformance suite output"),
+        "conformance suite output",
+        failing_input=_InputSelftestTool().input_schema(f="selftest:fail"),
     ),
     "weather": lambda tmp: ToolConformanceCase(
         WeatherTool(), WeatherInput(query="What is the weather in Denver?"), "Denver"

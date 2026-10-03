@@ -17,6 +17,7 @@ from typing import (
     Iterable,
     Iterator,
     List,
+    Mapping,
     Optional,
     cast,
 )
@@ -29,8 +30,10 @@ from fairlib.core.interfaces.llm import (
     AbstractChatModel,
     ModelCapabilities,
     ModelDescription,
+    declares_response_schema,
 )
 from fairlib.core.limits import (
+    bounded,
     clamp_retry_after_seconds,
     exact_isinstance,
     exact_str,
@@ -38,8 +41,17 @@ from fairlib.core.limits import (
     limit_float,
 )
 from fairlib.core.log import get_logger
-from fairlib.core.message import Message, Role
+from fairlib.core.message import Message, Role, Usage
 from fairlib.modules.mal.resilience import Resilience
+from fairlib.modules.mal.schema_dialects import (
+    OPENAI_STRICT,
+    RAW_OUTPUT_CHARS,
+    prepared_schema,
+    refused_reply,
+    reply_without_added_nulls,
+    schema_refusal,
+    strict_response_format,
+)
 from fairlib.modules.mal.usage_mapping import usage_from_openai_json
 
 logger = get_logger(__name__)
@@ -67,6 +79,43 @@ def _json_dict(response: Any, what: str) -> Dict[str, Any]:
             provider="load_balancer",
         )
     return data
+
+
+def _reply_message(body: Dict[str, Any], usage: Optional[Usage]) -> Dict[str, Any]:
+    """The message object of a chat body's first choice, read by exact type.
+
+    A body with no choice, a choices entry that is not a list, a first
+    choice that is not an object, and a message that is present but not an
+    object are malformed; a missing or null message reads as the empty
+    message.
+    The failure carries usage, the record the body reports, so a reply the
+    server counted is charged even though it cannot be read, and the body,
+    cut to RAW_OUTPUT_CHARS.
+
+    Raises:
+        DegradedResponse: MALFORMED_RESPONSE, as above.
+    """
+    choices = body.get("choices")
+    # Length and the first item are read through the base list, so a list
+    # subclass cannot lie about either.
+    if not exact_isinstance(choices, list) or list.__len__(choices) == 0:
+        problem = "no choices"
+    else:
+        choice = list.__getitem__(choices, 0)
+        if exact_isinstance(choice, dict):
+            message = choice.get("message")
+            if message is None:
+                return {}
+            if exact_isinstance(message, dict):
+                return message
+        problem = "a choice the adapter cannot read"
+    raise DegradedResponse.for_kind(
+        DegradedResponse.Kind.MALFORMED_RESPONSE,
+        f"Load balancer returned a response with {problem}.",
+        provider="load_balancer",
+        raw_output=bounded(str(body), RAW_OUTPUT_CHARS),
+        usage=usage,
+    )
 
 
 def _model_list(data: Dict[str, Any]) -> List[str]:
@@ -197,7 +246,11 @@ class LoadBalancerAdapter(AbstractChatModel):
 
     Forwards chat requests in OpenAI-compatible format, with model
     validation, optional pre-loading, and a single retry on transient
-    failures.
+    failures. When the deployer declares response_schema among the
+    generation_options, a call's schema is sent as a strict json_schema
+    response_format in the openai_strict dialect
+    (fairlib.modules.mal.schema_dialects), and the nulls strict mode makes
+    the model write for unset optional fields are removed from the reply.
     """
 
     def __init__(
@@ -228,7 +281,8 @@ class LoadBalancerAdapter(AbstractChatModel):
                 fronted server carries. The adapter fronts an arbitrary
                 OpenAI-compatible server, so the wirer declares what their
                 backend takes; the default is the portable set every such
-                server accepts.
+                server accepts. response_schema is declared only for a
+                backend that takes a strict json_schema response_format.
             options: Generation defaults under the neutral names; merged into
                 the keyword defaults before the unsupported-option check.
             model_name: Shared spelling of model; exactly one of the two.
@@ -508,6 +562,17 @@ class LoadBalancerAdapter(AbstractChatModel):
             provider="load_balancer",
         )
 
+    def response_schema_refusal(self, schema: Mapping[str, Any]) -> Optional[str]:
+        """Why the fronted server cannot constrain a reply to schema.
+
+        A balancer whose deployer declared response_schema answers in the
+        openai_strict dialect; one that did not answers that it does not
+        declare it.
+        """
+        if not declares_response_schema(self):
+            return super().response_schema_refusal(schema)
+        return schema_refusal(schema, OPENAI_STRICT)
+
     def _messages_to_api_format(self, messages: List[Message]) -> List[Dict[str, Any]]:
         """Convert Message objects to OpenAI-compatible message dicts, in order.
 
@@ -536,14 +601,22 @@ class LoadBalancerAdapter(AbstractChatModel):
             The assistant's response as a Message.
 
         Raises:
-            DegradedResponse: on transport failure, retry exhaustion, or a
-                response with no choices; any request exception is chained.
+            DegradedResponse: on transport failure or retry exhaustion; any
+                request exception is chained. MALFORMED_RESPONSE, carrying
+                the reply's usage, when the reply is the model's refusal,
+                has no choices, or carries a choice or message that is not
+                an object.
         """
         self._enforce_model_capability()
         kwargs = self._checked_call_options(kwargs)
+        schema = self._call_response_schema(kwargs)
         # The construction defaults under the call's options, a call's stop
         # sequences added to the construction ones; refused before any event.
         gen_kwargs = self._merged_option_layers(self.default_gen_kwargs, kwargs)
+        prepared = None
+        if schema is not None:
+            prepared = prepared_schema(schema, OPENAI_STRICT)
+            gen_kwargs["response_format"] = strict_response_format(prepared)
         api_messages = self._messages_to_api_format(messages)
 
         # The per-attempt requests timeout is the wall-clock bound, so one
@@ -553,26 +626,34 @@ class LoadBalancerAdapter(AbstractChatModel):
             # Each name is passed as read; _emit_request refuses one outside
             # the Role vocabulary at run time.
             self._emit_request(
-                messages, [cast(Role, str(entry["role"])) for entry in api_messages]
+                messages,
+                [cast(Role, str(entry["role"])) for entry in api_messages],
+                response_schema=schema,
             )
             response = self._send_chat_request(api_messages, **gen_kwargs)
 
-            choices = response.get("choices", [])
-            if not choices:
-                raise DegradedResponse.for_kind(
-                    DegradedResponse.Kind.MALFORMED_RESPONSE,
-                    "Load balancer returned a response with no choices.",
-                    provider="load_balancer",
-                    raw_output=str(response),
-                )
-
-            assistant_message = choices[0].get("message", {})
-            content = assistant_message.get("content", "")
+            # The usage is read once: a reply the server counted is charged
+            # whether it is answered, refused, or carries no choice.
+            usage = usage_from_openai_json(response)
+            assistant_message = _reply_message(response, usage)
+            refused = refused_reply(
+                assistant_message.get("refusal"), "load_balancer", usage=usage
+            )
+            if refused is not None:
+                raise refused
+            raw_content = assistant_message.get("content", "")
+            # Content that is not text is read as the empty text.
+            content = reply_without_added_nulls(
+                exact_str(raw_content) if exact_isinstance(raw_content, str) else "",
+                prepared,
+                "load_balancer",
+                self._emit_event,
+            )
             return call.completed(
                 Message(
                     role="assistant",
                     content=content,
-                    usage=usage_from_openai_json(response),
+                    usage=usage,
                 )
             )
 

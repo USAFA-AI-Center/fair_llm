@@ -58,6 +58,9 @@ __all__ = [
     "ScheduledGroup",
     "StreamFinishReason",
     "StreamSource",
+    "ReplyFormat",
+    "ConstrainedDecodingDeclinedEvent",
+    "AddedNullsRemovedEvent",
     "SummarizationReason",
     "ToolBatchScheduledEvent",
     "NetworkEgressDeniedEvent",
@@ -74,6 +77,7 @@ __all__ = [
     "ToolCallPostEvent",
     "ToolCallPreEvent",
     "ToolCallRetryEvent",
+    "TruncatedFinalAnswerEvent",
     "UnverifiedCompletionEvent",
     "Validator",
     "Verdict",
@@ -251,7 +255,7 @@ class AgentStepEvent(FairlibEvent):
 
 @dataclass(frozen=True)
 class PlannerParseErrorEvent(FairlibEvent):
-    """Fired on every PlannerParseError inside the agent loop, including the automatic retry.
+    """Fired on every PlannerParseError inside the agent loop or a cut validator rewrite, including the retry.
 
     Attributes:
         attempt: 1 on the first consecutive parse failure of the turn, 2 on the second.
@@ -419,6 +423,21 @@ class StreamSource(Enum):
     VALIDATOR_REWRITE = "validator_rewrite"
 
 
+class ReplyFormat(Enum):
+    """The wire format a planner's model call is asked to write.
+
+    The planner that opens a PLANNER stream states it on the start event,
+    so a consumer chooses the stream filter for that stream from the event
+    (final_answer_stream_filter) rather than from the planner's class.
+    KEY_VALUE: the Thought / Action / tool_name / tool_input lines.
+    JSON_ACTION: one JSON object holding a thought and the action, or the
+    actions, the planner parses.
+    """
+
+    KEY_VALUE = "key_value"
+    JSON_ACTION = "json_action"
+
+
 class StreamFinishReason(Enum):
     """How a model stream terminated.
 
@@ -449,6 +468,9 @@ class ModelStreamStartEvent(FairlibEvent):
         provider: The adapter's provider label, alike.
         request_digest: Hex digest of the request messages, equal to the
             stream's ModelRequestEvent digest, alike.
+        reply_format: The wire format the call asked for, stated by the
+            planner that opened the stream; None for a stream whose
+            producer states none (every VALIDATOR_REWRITE stream).
     """
 
     stream_id: int
@@ -458,6 +480,7 @@ class ModelStreamStartEvent(FairlibEvent):
     model_name: Optional[str] = None
     provider: Optional[str] = None
     request_digest: Optional[str] = None
+    reply_format: Optional[ReplyFormat] = None
 
 
 @dataclass(frozen=True)
@@ -495,8 +518,10 @@ class ModelStreamEndEvent(FairlibEvent):
         step: The agent loop step when known; None otherwise.
         simulated: Mirrors the start event's flag.
         usage: The provider usage record when the stream's final chunk
-            (or the replayed reply, when simulated) carried one; None for
-            a stream that reports no usage or did not complete.
+            (or the replayed reply, when simulated) carried one, or the
+            billed reply's usage a DEGRADED stream's failure carries
+            (DegradedResponse.usage); None for a stream that reports no
+            usage or did not complete otherwise.
         model_name: The model the adapter reports in describe_config, when
             a bus observes the stream; None otherwise.
         provider: The adapter's provider label, alike.
@@ -550,8 +575,9 @@ class ModelInvocationEvent(FairlibEvent):
         outcome: COMPLETED or FAILED.
         request_digest: Hex digest of the request messages.
         message_count: Number of messages in the request.
-        usage: The reply's provider usage record; None on failure or when
-            the provider reports none.
+        usage: The reply's provider usage record; None when the provider
+            reports none, and on a failure unless it carries the usage of a
+            reply the provider billed (DegradedResponse.usage).
         error_type: The typed error class name on failure; None otherwise.
     """
 
@@ -592,12 +618,20 @@ class ModelRequestEvent(FairlibEvent):
     render request), and the adapter logs why; OllamaAdapter's render round
     trip is part of the call's ModelInvocationEvent duration.
 
+    response_schema_digest states that the call carried a response_schema
+    option: a hex digest of the schema as the caller passed it, before any
+    adapter rewrote it for its provider, so two calls that carried the same
+    schema share it. It is None when the call carried no schema. The event
+    never carries the schema itself.
+
     Attributes:
         model_name: The model the adapter reports in describe_config.
         provider: The adapter's provider label.
         request_digest: Hex digest of the request messages.
         roles: The provider-side role sequence, in fairlib's vocabulary.
         rendered: The rendered prompt text, or None when not captured.
+        response_schema_digest: Hex digest of the carried response_schema,
+            or None when the call carried none.
     """
 
     model_name: str
@@ -605,6 +639,7 @@ class ModelRequestEvent(FairlibEvent):
     request_digest: str
     roles: tuple[Role, ...]
     rendered: Optional[str] = None
+    response_schema_digest: Optional[str] = None
 
 
 class ChatTemplateFallbackReason(Enum):
@@ -1047,6 +1082,69 @@ class CitationVerificationEvent(FairlibEvent):
     could_not_check_count: int
     source_unreachable_count: int
     fabrication_rate: Optional[float]
+
+
+@dataclass(frozen=True)
+class ConstrainedDecodingDeclinedEvent(FairlibEvent):
+    """Fired when a planner's call takes the text path because the model cannot express its action schema.
+
+    Detection only: the call is still made, on the text path, so a
+    consumer can count the calls a route that declares response_schema
+    did not constrain. A route that does not declare response_schema
+    fires nothing; it has no constrained path to decline.
+
+    Attributes:
+        model_name: The model the adapter reports in describe_config.
+        provider: The adapter's provider label.
+        reason: The model's own reason (response_schema_refusal), bounded.
+        step: The agent loop step when known; None otherwise.
+    """
+
+    model_name: str
+    provider: str
+    reason: str
+    step: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class AddedNullsRemovedEvent(FairlibEvent):
+    """Fired when an adapter removes from a reply the nulls its strict schema dialect added.
+
+    OpenAI strict mode makes every optional field required and nullable; a
+    model writes null for one it leaves unset, and the adapter removes that
+    key so validation applies the field's default. The reply the call
+    returns is the rewritten text; the model wrote null at each path.
+
+    Attributes:
+        provider: The adapter's provider label.
+        paths: The JSON pointers of the keys removed, in reply order.
+    """
+
+    provider: str
+    paths: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class TruncatedFinalAnswerEvent(FairlibEvent):
+    """Fired when the agent returns a final answer whose model call stopped on LENGTH.
+
+    Detection only: with the length-retry policy off (the
+    limits.agent.length_retry_* settings at 0) the answer the output budget
+    cut off is still returned, so a consumer can flag or discard an answer
+    that may end mid-sentence. With the policy on the answer is re-planned
+    (a validator rewrite is asked again) instead and this event does not
+    fire. An approved validator rewrite cut off the same way fires it too.
+
+    Attributes:
+        step: The step at which the final answer was produced; for a
+            validator rewrite, the step of the answer it rewrote.
+        output: The final answer text, as returned.
+        usage: The usage record of the model call that wrote it.
+    """
+
+    step: int
+    output: str
+    usage: Usage
 
 
 @dataclass(frozen=True)

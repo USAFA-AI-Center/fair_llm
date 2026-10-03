@@ -21,7 +21,7 @@ from fairlib.conformance import (
     CheckStatus,
     acheck_chat_model_conformance,
 )
-from fairlib.core.message import Message
+from fairlib.core.message import Message, Usage
 from fairlib.modules.mal.gemini_adapter import GeminiAdapter
 
 _REPLY = "ready."
@@ -105,10 +105,27 @@ def _conforming_case(options=None) -> ChatModelConformanceCase:
         finally:
             client.aio.models.generate_content = healthy
 
+    @contextlib.contextmanager
+    def billed_failure_mode():
+        # A blocked prompt: no candidate, and the prompt counted.
+        blocked = genai_types.GenerateContentResponse(
+            candidates=[],
+            usage_metadata=genai_types.GenerateContentResponseUsageMetadata(
+                prompt_token_count=1000, candidates_token_count=50
+            ),
+        )
+        healthy = client.aio.models.generate_content
+        client.aio.models.generate_content = AsyncMock(return_value=blocked)
+        try:
+            yield Usage(prompt_tokens=1000, completion_tokens=50)
+        finally:
+            client.aio.models.generate_content = healthy
+
     return ChatModelConformanceCase(
         model=adapter,
         recorded_request=recorded_request,
         failure_mode=failure_mode,
+        billed_failure_mode=billed_failure_mode,
         vision_sample=Message(
             role="user",
             content="what is in this image?",
@@ -130,6 +147,8 @@ def test_gemini_adapter_conforms():
     assert report.ok, report.render()
     merge = next(f for f in report.findings if f.check == "construction_stop_merge")
     assert merge.status is CheckStatus.PASSED, report.render()
+    billed = next(f for f in report.findings if f.check == "billed_failure_accounting")
+    assert billed.status is CheckStatus.PASSED, report.render()
 
 
 def test_gemini_system_message_reaches_the_payload():

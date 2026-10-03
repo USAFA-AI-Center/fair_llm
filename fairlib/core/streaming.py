@@ -27,6 +27,7 @@ from fairlib.core.events import (
     ModelStreamChunkEvent,
     ModelStreamEndEvent,
     ModelStreamStartEvent,
+    ReplyFormat,
     StreamFinishReason,
     StreamSource,
 )
@@ -36,6 +37,7 @@ from fairlib.core.message import Message, Usage
 from fairlib.core.model_invocation import (
     DIGEST_UNAVAILABLE,
     StreamBudgetHold,
+    failure_usage,
     reply_usage,
     request_digest,
     reserved_usd,
@@ -85,6 +87,26 @@ def _stream_budget_consume(
         budget.consume_reservation(amount, usage)
 
 
+def _stream_budget_settle(
+    budget: "CostBudget", hold: StreamBudgetHold, usage: Optional[Usage]
+) -> None:
+    """Charge the streamed call's usage once, against whichever party owns its reservation.
+
+    Taking the hold resolves ownership before the stream decides whether
+    to settle: once taken it is no longer the stream's to claim, so the
+    decision reads a settled owner rather than a snapshot a claim running
+    in another thread can invalidate between the two calls. A
+    ModelInvocation that claimed the hold inside the stream settles the
+    call itself (usage None => estimate floor).
+    """
+    reserved = hold.take()
+    if reserved > 0.0:
+        _stream_budget_consume(budget, reserved, usage)
+    elif not hold.claimed and usage is not None:
+        with budget.ledger_fail_soft("stream settle_usage"):
+            budget.settle_usage(usage)
+
+
 async def consume_model_stream(
     llm: AbstractChatModel,
     messages: List[Message],
@@ -93,13 +115,16 @@ async def consume_model_stream(
     source: StreamSource,
     step: Optional[int] = None,
     generation_options: Optional[Mapping[str, Any]] = None,
+    reply_format: Optional[ReplyFormat] = None,
 ) -> StreamResult:
     """Consume llm.astream to exhaustion, emitting typed stream events, and return the result.
 
-    generation_options are the call's provider-neutral generation options
-    (max_tokens, temperature, ...), forwarded to the adapter as keyword
-    arguments on the stream, or on the one-shot call a simulated stream
-    replays.
+    generation_options are the call's options (max_tokens, temperature,
+    response_schema, ...), forwarded to the adapter as keyword arguments on
+    the stream, or on the one-shot call a simulated stream replays.
+    reply_format is the wire format the caller asked the model to write;
+    the start event carries it, so a consumer picks the stream's filter
+    from the event (None when the caller states none).
 
     When events is None the model is still consumed via astream but nothing
     is emitted. The start event fires once the first chunk attempt resolves
@@ -111,7 +136,10 @@ async def consume_model_stream(
     replayed via ainvoke as a single chunk with simulated=True; raised after
     the first chunk it propagates, since a replay would invoke the model
     twice. A mid-stream DegradedResponse emits end(DEGRADED), discards the
-    partial text, and propagates. Cancellation emits end(CANCELLED) and
+    partial text, and propagates. A DegradedResponse carrying the usage of
+    a reply the provider billed (a refusal) is charged to the budget as a
+    completed stream is, before or after the start event, and an end event
+    that follows carries that usage. Cancellation emits end(CANCELLED) and
     re-raises; any other exception emits end(ERROR) and propagates unwrapped.
 
     A CostBudget bound on the model reserves before provider I/O. Native
@@ -167,7 +195,9 @@ async def consume_model_stream(
                 emit=_emit,
                 budget=budget,
                 hold=hold,
-                start_event=functools.partial(ModelStreamStartEvent, **identity),
+                start_event=functools.partial(
+                    ModelStreamStartEvent, reply_format=reply_format, **identity
+                ),
                 end_event=functools.partial(ModelStreamEndEvent, **identity),
             )
     finally:
@@ -196,6 +226,12 @@ async def _consume_model_stream_body(
             first_chunk = await iterator.__anext__()
         except StopAsyncIteration:
             first_chunk = _STREAM_EXHAUSTED
+    except DegradedResponse as exc:
+        # Before any start event; a billed reply's usage is still charged.
+        billed = failure_usage(exc)
+        if budget is not None and billed is not None:
+            _stream_budget_settle(budget, hold, billed)
+        raise
     except NotImplementedError:
         # The replay is a call of its own: taking the reservation back
         # retires the hold, so ainvoke's ModelInvocation reserves and is
@@ -339,7 +375,12 @@ async def _consume_model_stream_body(
             )
         )
         raise
-    except DegradedResponse:
+    except DegradedResponse as exc:
+        # A failure carrying a billed reply's usage (a refusal the adapter
+        # raised) is charged as a completed stream is; any other releases.
+        billed = failure_usage(exc)
+        if budget is not None and billed is not None:
+            _stream_budget_settle(budget, hold, billed)
         emit(
             end_event(
                 stream_id=stream_id,
@@ -348,6 +389,7 @@ async def _consume_model_stream_body(
                 chunk_count=chunk_count,
                 total_chars=0,
                 step=step,
+                usage=billed,
             )
         )
         raise
@@ -376,17 +418,6 @@ async def _consume_model_stream_body(
             usage=usage,
         )
     )
-    # Taking the hold resolves ownership before the stream decides whether
-    # to settle: once taken it is no longer the stream's to claim, so the
-    # decision reads a settled owner rather than a snapshot a claim running
-    # in another thread can invalidate between the two calls. A
-    # ModelInvocation that claimed the hold inside the stream settles this
-    # call itself (usage None => estimate floor).
     if budget is not None:
-        reserved = hold.take()
-        if reserved > 0.0:
-            _stream_budget_consume(budget, reserved, usage)
-        elif not hold.claimed and usage is not None:
-            with budget.ledger_fail_soft("stream settle_usage"):
-                budget.settle_usage(usage)
+        _stream_budget_settle(budget, hold, usage)
     return StreamResult(text, usage)

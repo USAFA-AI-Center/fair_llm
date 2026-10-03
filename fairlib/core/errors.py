@@ -30,6 +30,7 @@ Hierarchy:
         ConfigurationError
             CapabilityAttenuationError
             SandboxUnavailableError
+            PromptConfigurationUnsupportedError
         DocumentProcessingError
         CitationVerificationError
         ToolLookupError
@@ -89,6 +90,7 @@ __all__ = [
     "LifecycleHookError",
     "EventBusError",
     "ConfigurationError",
+    "PromptConfigurationUnsupportedError",
     "DayLedgerBusyError",
     "DocumentProcessingError",
     "CitationVerificationError",
@@ -205,6 +207,10 @@ class DegradedResponse(AdapterError):
         should_compress: True for context-length overflow and local resource exhaustion.
         retry_after: Provider-suggested back-off in seconds, when supplied.
         status_code: The HTTP status behind the failure, when available.
+        usage: The Usage record of a reply the provider billed and the
+            adapter refused (a strict-mode refusal, a reply with no text),
+            so the call's cost budget charges it; None when no reply was
+            billed or the raiser did not pass one.
     """
 
     class Kind(Enum):
@@ -257,12 +263,14 @@ class DegradedResponse(AdapterError):
         status_code: Optional[int] = None,
         raw_output: Optional[str] = None,
         provider: Optional[str] = None,
+        usage: Optional["Usage"] = None,
     ) -> None:
         super().__init__(message, raw_output=raw_output, provider=provider)
         self.kind = kind
         self.retryable, self.should_compress = self._POLICY[kind]
         self.retry_after = retry_after
         self.status_code = status_code
+        self.usage = usage
 
     @classmethod
     def for_kind(
@@ -274,8 +282,13 @@ class DegradedResponse(AdapterError):
         raw_output: Optional[str] = None,
         retry_after: Optional[float] = None,
         status_code: Optional[int] = None,
+        usage: Optional["Usage"] = None,
     ) -> "DegradedResponse":
-        """Build a DegradedResponse for a kind the caller already resolved."""
+        """Build a DegradedResponse for a kind the caller already resolved.
+
+        usage is the billed reply's record when the failure is a reply the
+        adapter refused; a raw provider exception (classify) carries none.
+        """
         return cls(
             message,
             kind=kind,
@@ -283,6 +296,7 @@ class DegradedResponse(AdapterError):
             status_code=status_code,
             raw_output=raw_output,
             provider=provider,
+            usage=usage,
         )
 
     @classmethod
@@ -1027,6 +1041,16 @@ class ConfigurationError(FairlibError):
 
     A setup problem the caller must fix before a call can succeed, as
     opposed to AdapterError, which is a runtime provider failure.
+    """
+
+
+class PromptConfigurationUnsupportedError(ConfigurationError):
+    """Raised by a planner that has no prompt configuration to capture or apply.
+
+    AbstractPlanner's capture_prompt_configuration and
+    apply_prompt_configuration refuse with it by default, so a caller can
+    tell a planner without prompt configuration from one whose
+    configuration is broken (any other ConfigurationError).
     """
 
 

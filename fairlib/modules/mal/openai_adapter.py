@@ -10,10 +10,13 @@ from typing import (
     TYPE_CHECKING,
     Any,
     AsyncIterator,
+    Callable,
     Dict,
     Iterator,
     List,
+    Mapping,
     Optional,
+    Tuple,
     cast,
 )
 
@@ -36,14 +39,25 @@ else:
         OPENAI_INSTALLED = False
 
 from fairlib.core.errors import AdapterError, DegradedResponse
+from fairlib.core.events import FairlibEvent
 from fairlib.core.interfaces.llm import (
     AbstractChatModel,
     ModelCapabilities,
     ModelDescription,
 )
+from fairlib.core.limits import exact_isinstance, exact_str
 from fairlib.core.log import get_logger
-from fairlib.core.message import Message, Role
+from fairlib.core.message import Message, Role, Usage
 from fairlib.modules.mal.resilience import Resilience
+from fairlib.modules.mal.schema_dialects import (
+    OPENAI_STRICT,
+    PreparedSchema,
+    prepared_schema,
+    refused_reply,
+    reply_without_added_nulls,
+    schema_refusal,
+    strict_response_format,
+)
 from fairlib.modules.mal.usage_mapping import (
     OpenAIStreamTally,
     usage_from_openai_response,
@@ -61,13 +75,73 @@ def _payload_roles(prepared: List["ChatCompletionMessageParam"]) -> List[Role]:
     return [cast(Role, str(entry["role"])) for entry in prepared]
 
 
+# Marks a field the SDK object does not carry at all.
+_ABSENT = object()
+
+
+def _unreadable(
+    usage: Optional[Usage], what: str
+) -> Tuple[Message, Optional[DegradedResponse]]:
+    """The empty reply and the MALFORMED_RESPONSE failure, carrying usage, for a reply with what."""
+    return Message(role="assistant", content="", usage=usage), (
+        DegradedResponse.for_kind(
+            DegradedResponse.Kind.MALFORMED_RESPONSE,
+            f"openai: the reply carries {what}",
+            provider="openai",
+            usage=usage,
+        )
+    )
+
+
+def _reply_message(
+    response: Any,
+    prepared: Optional[PreparedSchema],
+    emit: Callable[[FairlibEvent], None],
+) -> Tuple[Message, Optional[DegradedResponse]]:
+    """The reply as a Message, and the failure to raise when the model refused the call.
+
+    A reply with a refusal (refused_reply), with no choice, or whose first
+    choice carries no message field or a message with no content field
+    (the SDK keeps a body's non-object choice or message as it came) is
+    that failure, carrying the reply's usage; a message of None and
+    content that is not text are read as the empty text.
+    """
+    usage = usage_from_openai_response(response)
+    choices = getattr(response, "choices", None)
+    # Length and the first item are read through the base list, so a list
+    # subclass cannot lie about either.
+    if not exact_isinstance(choices, list) or list.__len__(choices) == 0:
+        return _unreadable(usage, "no choice")
+    response_message = getattr(list.__getitem__(choices, 0), "message", _ABSENT)
+    if response_message is None:
+        return Message(role="assistant", content="", usage=usage), None
+    content = getattr(response_message, "content", _ABSENT)
+    if response_message is _ABSENT or content is _ABSENT:
+        return _unreadable(usage, "a choice the adapter cannot read")
+    refused = refused_reply(
+        getattr(response_message, "refusal", None), "openai", usage=usage
+    )
+    text = exact_str(content) if exact_isinstance(content, str) else ""
+    reply = Message(
+        role="assistant",
+        content=reply_without_added_nulls(text, prepared, "openai", emit),
+        usage=usage,
+    )
+    return reply, refused
+
+
 class OpenAIAdapter(AbstractChatModel):
     """Adapter for OpenAI chat models via the official openai library.
 
     Supports sync and async invocation and streaming. It declares neither
     tool_calling nor tool_results: it sends no tool definitions, and it
     refuses a role "tool" message and an assistant message carrying
-    tool_calls (AbstractChatModel._checked_messages).
+    tool_calls (AbstractChatModel._checked_messages). A call's
+    response_schema is sent as a strict json_schema response_format in the
+    openai_strict dialect (fairlib.modules.mal.schema_dialects); the nulls
+    strict mode makes the model write for unset optional fields are removed
+    from the reply, and a stream carrying such a schema yields its text as
+    one chunk, once they are removed.
     """
 
     # The API's own output-budget name, which max_tokens aliases onto.
@@ -163,14 +237,28 @@ class OpenAIAdapter(AbstractChatModel):
             prepared_messages.append(msg_dict)
         return cast("List[ChatCompletionMessageParam]", prepared_messages)
 
-    def _request_options(self, kwargs: Dict[str, Any]) -> Dict[str, Any]:
+    def response_schema_refusal(self, schema: Mapping[str, Any]) -> Optional[str]:
+        """Why strict mode cannot constrain a reply to schema (the openai_strict dialect)."""
+        return schema_refusal(schema, OPENAI_STRICT)
+
+    def _request_options(
+        self, kwargs: Dict[str, Any]
+    ) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]], Optional[PreparedSchema]]:
         """Merge call options over the stored ones; stop sequences add up.
 
         A call-time max_tokens overrides a stored budget; a call's stop
-        sequences add to the construction stop (_merged_option_layers).
+        sequences add to the construction stop (_merged_option_layers). A
+        call's response_schema becomes the strict response_format; the
+        schema as passed and as sent are returned beside the options.
         """
         call = self._normalize_token_budget(self._checked_call_options(kwargs))
-        return self._merged_option_layers(self.options, call)
+        schema = self._call_response_schema(call)
+        options = self._merged_option_layers(self.options, call)
+        prepared = None
+        if schema is not None:
+            prepared = prepared_schema(schema, OPENAI_STRICT)
+            options["response_format"] = strict_response_format(prepared)
+        return options, schema, prepared
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         """
@@ -178,28 +266,28 @@ class OpenAIAdapter(AbstractChatModel):
 
         Raises:
             DegradedResponse: when the OpenAI client raises; the original
-                exception is chained.
+                exception is chained. MALFORMED_RESPONSE, carrying the
+                reply's usage, when the reply is the model's refusal or
+                carries no choice.
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
-        kwargs = self._request_options(kwargs)
+        kwargs, schema, prepared = self._request_options(kwargs)
         openai_messages = self._prepare_messages(messages)
         with self._invocation(messages) as call:
-            self._emit_request(messages, _payload_roles(openai_messages))
+            self._emit_request(
+                messages, _payload_roles(openai_messages), response_schema=schema
+            )
             try:
                 response = self.sync_client.chat.completions.create(
                     model=self.model_name, messages=openai_messages, **kwargs
                 )
-                response_message = response.choices[0].message
-                return call.completed(
-                    Message(
-                        role="assistant",
-                        content=response_message.content,
-                        usage=usage_from_openai_response(response),
-                    )
-                )
+                reply, refused = _reply_message(response, prepared, self._emit_event)
             except Exception as e:
                 raise DegradedResponse.classify(e, provider="openai") from e
+            if refused is not None:
+                raise refused
+            return call.completed(reply)
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         """
@@ -207,29 +295,33 @@ class OpenAIAdapter(AbstractChatModel):
 
         Raises:
             DegradedResponse: when the OpenAI client raises; the original
-                exception is chained.
+                exception is chained. MALFORMED_RESPONSE, carrying the
+                reply's usage, when the reply is the model's refusal or
+                carries no choice.
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
-        kwargs = self._request_options(kwargs)
+        kwargs, schema, prepared = self._request_options(kwargs)
 
         with self._invocation(messages) as call:
             openai_messages = self._prepare_messages(messages)
-            self._emit_request(messages, _payload_roles(openai_messages))
+            self._emit_request(
+                messages, _payload_roles(openai_messages), response_schema=schema
+            )
 
             async def _call() -> Message:
                 try:
                     response = await self.async_client.chat.completions.create(
                         model=self.model_name, messages=openai_messages, **kwargs
                     )
-                    response_message = response.choices[0].message
-                    return Message(
-                        role="assistant",
-                        content=response_message.content,
-                        usage=usage_from_openai_response(response),
+                    reply, refused = _reply_message(
+                        response, prepared, self._emit_event
                     )
                 except Exception as e:
                     raise DegradedResponse.classify(e, provider="openai") from e
+                if refused is not None:
+                    raise refused
+                return reply
 
             return call.completed(await self._resilience.invoke_async(_call))
 
@@ -242,13 +334,18 @@ class OpenAIAdapter(AbstractChatModel):
 
         Raises:
             DegradedResponse: when the OpenAI client raises, rather than
-                yielding an error chunk.
+                yielding an error chunk. MALFORMED_RESPONSE, carrying the
+                stream's usage, when the reply is the model's refusal.
         """
         self._enforce_model_capability()
-        kwargs = self._request_options(kwargs)
+        kwargs, schema, prepared = self._request_options(kwargs)
         openai_messages = self._prepare_messages(messages)
-        self._emit_request(messages, _payload_roles(openai_messages))
+        self._emit_request(
+            messages, _payload_roles(openai_messages), response_schema=schema
+        )
         tally = OpenAIStreamTally()
+        held = prepared is not None and prepared.adds_nulls
+        parts: List[str] = []
         try:
             stream = self.sync_client.chat.completions.create(
                 model=self.model_name,
@@ -259,10 +356,20 @@ class OpenAIAdapter(AbstractChatModel):
             )
             for chunk in stream:
                 text = tally.text(chunk)
-                if text:
+                if text and held:
+                    parts.append(text)
+                elif text:
                     yield Message(role="assistant", content=text)
         except Exception as e:
             raise DegradedResponse.classify(e, provider="openai") from e
+        refused = refused_reply(tally.refusal(), "openai", usage=tally.usage())
+        if refused is not None:
+            raise refused
+        if parts:
+            whole = reply_without_added_nulls(
+                "".join(parts), prepared, "openai", self._emit_event
+            )
+            yield Message(role="assistant", content=whole or "")
         usage = tally.usage()
         if usage is not None:
             yield Message(role="assistant", content="", usage=usage)
@@ -276,15 +383,20 @@ class OpenAIAdapter(AbstractChatModel):
 
         Raises:
             DegradedResponse: when the OpenAI client raises, rather than
-                yielding an error chunk.
+                yielding an error chunk. MALFORMED_RESPONSE, carrying the
+                stream's usage, when the reply is the model's refusal.
         """
         self._enforce_model_capability()
-        kwargs = self._request_options(kwargs)
+        kwargs, schema, prepared = self._request_options(kwargs)
         openai_messages = self._prepare_messages(messages)
-        self._emit_request(messages, _payload_roles(openai_messages))
+        self._emit_request(
+            messages, _payload_roles(openai_messages), response_schema=schema
+        )
+        held = prepared is not None and prepared.adds_nulls
 
         async def _call() -> AsyncIterator[Message]:
             tally = OpenAIStreamTally()
+            parts: List[str] = []
             try:
                 stream = await self.async_client.chat.completions.create(
                     model=self.model_name,
@@ -295,10 +407,20 @@ class OpenAIAdapter(AbstractChatModel):
                 )
                 async for chunk in stream:
                     text = tally.text(chunk)
-                    if text:
+                    if text and held:
+                        parts.append(text)
+                    elif text:
                         yield Message(role="assistant", content=text)
             except Exception as e:
                 raise DegradedResponse.classify(e, provider="openai") from e
+            refused = refused_reply(tally.refusal(), "openai", usage=tally.usage())
+            if refused is not None:
+                raise refused
+            if parts:
+                whole = reply_without_added_nulls(
+                    "".join(parts), prepared, "openai", self._emit_event
+                )
+                yield Message(role="assistant", content=whole or "")
             usage = tally.usage()
             if usage is not None:
                 yield Message(role="assistant", content="", usage=usage)
@@ -319,6 +441,7 @@ class OpenAIAdapter(AbstractChatModel):
                     "frequency_penalty",
                     "max_tokens",
                     "presence_penalty",
+                    "response_schema",
                     "seed",
                     "stop",
                     "temperature",

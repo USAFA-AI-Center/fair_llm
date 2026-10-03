@@ -10,6 +10,8 @@ an interactive command-line loop.
 
 import argparse
 import asyncio
+import importlib.util
+import json
 import os
 import queue
 import time
@@ -96,7 +98,24 @@ from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Role, Usage
 from fairlib.core.model_invocation import request_digest
 from fairlib.modules.mal.resilience import Resilience
+from fairlib.modules.mal.schema_dialects import (
+    GRAMMAR,
+    prepared_schema,
+    schema_refusal,
+)
 from fairlib.modules.mal.usage_mapping import usage_from_local_counts
+
+if TYPE_CHECKING:
+    import xgrammar
+
+# Whether the optional grammar backend (fair-llm[grammar]) is installed:
+# with it the adapter declares response_schema. It is imported at the first
+# call that carries a schema, so loading the adapter never pays its import.
+GRAMMAR_INSTALLED = importlib.util.find_spec("xgrammar") is not None
+
+# The byte ceiling of the compiled grammars one adapter keeps; a schema is
+# compiled once per tokenizer while it stays under it.
+_GRAMMAR_CACHE_BYTES = 64 * 1024 * 1024
 
 # Transformers v5 differs from v4 in ways this module branches on:
 # apply_chat_template may return a BatchEncoding, chat templates reject
@@ -466,7 +485,16 @@ def _renders_paired_tool_turn(tokenizer: Any) -> bool:
 
 
 class HuggingFaceAdapter(AbstractChatModel):
-    """Chat adapter for local HuggingFace causal language models on transformers v4 or v5."""
+    """Chat adapter for local HuggingFace causal language models on transformers v4 or v5.
+
+    With the optional grammar backend installed (fair-llm[grammar]) the
+    adapter declares response_schema: a call's schema, in the grammar
+    dialect (fairlib.modules.mal.schema_dialects), is compiled once per
+    tokenizer into a grammar (cached under a fixed byte ceiling, with no
+    free whitespace) and each call gets a fresh logits processor that lets
+    the model write only replies the schema takes. Without it the adapter
+    does not declare the option, and a call naming it is refused typed.
+    """
 
     # transformers' own decoding switch and output budget.
     provider_option_names = frozenset({"do_sample", "max_new_tokens"})
@@ -478,6 +506,9 @@ class HuggingFaceAdapter(AbstractChatModel):
     # Whether the tokenizer has a chat template: decided at load, or at the
     # first render of an adapter built without a load.
     _chat_template_present: Optional[bool] = None
+    # The grammar compiler over the tokenizer, built at the first constrained
+    # call (_grammar_compiler).
+    _compiler: Optional["xgrammar.GrammarCompiler"] = None
 
     def __init__(
         self,
@@ -660,6 +691,7 @@ class HuggingFaceAdapter(AbstractChatModel):
         # its join must not overlap a second generate on the same model.
         self._generation_lock = Lock()
         self._active_generation_thread: Optional[Thread] = None
+        self._compiler = None
 
     def _lock_wait_timeout(self) -> DegradedResponse:
         """TIMEOUT refusal when the generation lock cannot be claimed in time."""
@@ -830,7 +862,121 @@ class HuggingFaceAdapter(AbstractChatModel):
             adapter_kwargs=adapter_kwargs,
         )
 
-    def _publish_request(self, messages: List[Message], prompt_string: str) -> None:
+    def response_schema_refusal(self, schema: Mapping[str, Any]) -> Optional[str]:
+        """Why the grammar backend cannot constrain a reply to schema.
+
+        Without the backend installed the adapter does not declare
+        response_schema and answers so; with it, the grammar dialect judges.
+        """
+        if not GRAMMAR_INSTALLED:
+            return super().response_schema_refusal(schema)
+        return schema_refusal(schema, GRAMMAR)
+
+    def _grammar_compiler(self) -> "xgrammar.GrammarCompiler":
+        """The adapter's grammar compiler over its tokenizer, built once.
+
+        Its cache keeps each compiled schema under _GRAMMAR_CACHE_BYTES, so a
+        schema a planner sends on every call compiles once. The compiler's
+        vocabulary is the model's (_vocabulary_size).
+
+        Raises:
+            ConfigurationError: When the model's vocabulary size cannot be
+                read, or the grammar backend cannot be built over the
+                tokenizer (a backend version the adapter does not read).
+        """
+        compiler = self._compiler
+        if compiler is None:
+            vocab_size = self._vocabulary_size()
+            try:
+                import xgrammar
+
+                info = xgrammar.TokenizerInfo.from_huggingface(
+                    self.tokenizer, vocab_size=vocab_size
+                )
+                compiler = xgrammar.GrammarCompiler(
+                    info, cache_limit_bytes=_GRAMMAR_CACHE_BYTES
+                )
+            except Exception as exc:  # noqa: BLE001 - the backend is third-party code
+                raise ConfigurationError(
+                    f"{type(self).__name__} could not build the grammar backend "
+                    f"over its tokenizer: {exception_type_name(exc)}: "
+                    f"{exception_text(exc)}"
+                ) from exc
+            self._compiler = compiler
+        return compiler
+
+    def _vocabulary_size(self) -> int:
+        """The model's vocabulary size: its config's, its text config's, or its output embedding's rows.
+
+        The grammar mask must cover every token the model can write, so the
+        size is read from the model, never guessed from the tokenizer.
+
+        Raises:
+            ConfigurationError: When none of them gives a positive int.
+        """
+        model = getattr(self, "model", None)
+        config = getattr(model, "config", None)
+        candidates = [getattr(config, "vocab_size", None)]
+        text_config = getattr(config, "get_text_config", None)
+        if callable(text_config):
+            try:
+                candidates.append(getattr(text_config(), "vocab_size", None))
+            except Exception:  # noqa: BLE001 - a config is model code
+                pass
+        embeddings = getattr(model, "get_output_embeddings", None)
+        if callable(embeddings):
+            try:
+                weight = getattr(embeddings(), "weight", None)
+                candidates.append(int(getattr(weight, "shape")[0]))
+            except Exception:  # noqa: BLE001 - a model without a weight shape
+                pass
+        for size in candidates:
+            if type(size) is int and size > 0:
+                return size
+        raise ConfigurationError(
+            f"{type(self).__name__} cannot read the model's vocabulary size, so "
+            "it cannot build a grammar for response_schema."
+        )
+
+    def _schema_processors(self, schema: Optional[Dict[str, Any]]) -> Any:
+        """A fresh logits processor list that constrains one generation to schema.
+
+        None when the call carries no schema. The compiled grammar is shared
+        through the compiler's cache; the processor holds one generation's
+        matcher state, so it is never reused across calls.
+
+        Raises:
+            ConfigurationError: When the grammar backend cannot compile the
+                schema the dialect sends.
+        """
+        if schema is None:
+            return None
+        try:
+            from xgrammar.contrib.hf import LogitsProcessor
+        except Exception as exc:  # noqa: BLE001 - the backend is third-party code
+            raise ConfigurationError(
+                f"{type(self).__name__} could not load the grammar logits "
+                f"processor: {exception_type_name(exc)}: {exception_text(exc)}"
+            ) from exc
+
+        sent = json.dumps(prepared_schema(schema, GRAMMAR).schema)
+        try:
+            compiled = self._grammar_compiler().compile_json_schema(
+                sent, any_whitespace=False
+            )
+        except Exception as exc:  # noqa: BLE001 - the backend is third-party code
+            raise ConfigurationError(
+                f"{type(self).__name__} could not compile the response_schema "
+                f"grammar: {exception_type_name(exc)}: {exception_text(exc)}"
+            ) from exc
+        return transformers.LogitsProcessorList([LogitsProcessor(compiled)])
+
+    def _publish_request(
+        self,
+        messages: List[Message],
+        prompt_string: str,
+        schema: Optional[Dict[str, Any]] = None,
+    ) -> None:
         """Publish the call's ModelRequestEvent: the role order the prompt carries.
 
         The messages reach the template, or the plain transcript, as given
@@ -842,7 +988,7 @@ class HuggingFaceAdapter(AbstractChatModel):
         if not self._observed():
             return
         roles: List[Role] = [m.role for m in messages]
-        self._emit_request(messages, roles, prompt_string)
+        self._emit_request(messages, roles, prompt_string, response_schema=schema)
 
     def _log_and_raise(self, msg: str, cause=None):
         """Log the message when verbose and raise a typed error.
@@ -1268,10 +1414,12 @@ class HuggingFaceAdapter(AbstractChatModel):
         self._claim_generation()
         try:
             try:
-                prompt_string, used_chat_template = self._format_prompt(messages)
-                self._publish_request(messages, prompt_string)
-                add_special_tokens = not used_chat_template
                 generation = dict(generation)
+                schema = self._call_response_schema(generation)
+                processors = self._schema_processors(schema)
+                prompt_string, used_chat_template = self._format_prompt(messages)
+                self._publish_request(messages, prompt_string, schema)
+                add_special_tokens = not used_chat_template
                 stops = _stop_strings(generation.pop("stop", None))
                 budget = generation.get("max_new_tokens")
                 # The pipeline tokenizes the prompt this same way, so the
@@ -1294,13 +1442,15 @@ class HuggingFaceAdapter(AbstractChatModel):
                     if self.timeout is not None:
                         merged_kwargs.setdefault("max_time", self.timeout)
                     gen_config = GenerationConfig(**merged_kwargs)
-                    result = self.generator(
-                        prompt_string,
-                        generation_config=gen_config,
-                        return_full_text=False,
-                        add_special_tokens=add_special_tokens,
-                        stopping_criteria=stopping_criteria,
-                    )
+                    call_args: Dict[str, Any] = {
+                        "generation_config": gen_config,
+                        "return_full_text": False,
+                        "add_special_tokens": add_special_tokens,
+                        "stopping_criteria": stopping_criteria,
+                    }
+                    if processors is not None:
+                        call_args["logits_processor"] = processors
+                    result = self.generator(prompt_string, **call_args)
                 else:
                     generation_args = {
                         **generation,
@@ -1308,6 +1458,8 @@ class HuggingFaceAdapter(AbstractChatModel):
                         "add_special_tokens": add_special_tokens,
                         "stopping_criteria": stopping_criteria,
                     }
+                    if processors is not None:
+                        generation_args["logits_processor"] = processors
                     if self.timeout is not None:
                         generation_args.setdefault("max_time", self.timeout)
                     result = self.generator(prompt_string, **generation_args)
@@ -1429,8 +1581,11 @@ class HuggingFaceAdapter(AbstractChatModel):
         self._claim_generation()
         try:
             try:
+                generation_args = dict(kwargs)
+                schema = self._call_response_schema(generation_args)
+                processors = self._schema_processors(schema)
                 prompt_string, used_chat_template = self._format_prompt(messages)
-                self._publish_request(messages, prompt_string)
+                self._publish_request(messages, prompt_string, schema)
                 inputs = self.tokenizer(
                     prompt_string,
                     return_tensors="pt",
@@ -1444,12 +1599,13 @@ class HuggingFaceAdapter(AbstractChatModel):
                     skip_special_tokens=True,
                     timeout=self.timeout,
                 )
-                generation_args = dict(kwargs)
                 stops = _stop_strings(generation_args.pop("stop", None))
                 cutter = _StopCutter(stops)
                 generation_args.pop("return_full_text", None)
                 if self.timeout is not None:
                     generation_args.setdefault("max_time", self.timeout)
+                if processors is not None:
+                    generation_args["logits_processor"] = processors
                 generation_args["streamer"] = streamer
                 observed = _GeneratedLength()
                 generation_args["stopping_criteria"] = [observed] + (
@@ -1533,8 +1689,12 @@ class HuggingFaceAdapter(AbstractChatModel):
             try:
                 from transformers import AsyncTextIteratorStreamer
 
+                generation_args = dict(kwargs)
+                schema = self._call_response_schema(generation_args)
+                # The grammar compiles off the event loop.
+                processors = await asyncio.to_thread(self._schema_processors, schema)
                 prompt_string, used_chat_template = self._format_prompt(messages)
-                self._publish_request(messages, prompt_string)
+                self._publish_request(messages, prompt_string, schema)
                 inputs = self.tokenizer(
                     prompt_string,
                     return_tensors="pt",
@@ -1548,12 +1708,13 @@ class HuggingFaceAdapter(AbstractChatModel):
                     skip_special_tokens=True,
                     timeout=self.timeout,
                 )
-                generation_args = dict(kwargs)
                 stops = _stop_strings(generation_args.pop("stop", None))
                 cutter = _StopCutter(stops)
                 generation_args.pop("return_full_text", None)
                 if self.timeout is not None:
                     generation_args.setdefault("max_time", self.timeout)
+                if processors is not None:
+                    generation_args["logits_processor"] = processors
                 generation_args["streamer"] = async_streamer
                 observed = _GeneratedLength()
                 generation_args["stopping_criteria"] = [observed] + (
@@ -1620,8 +1781,14 @@ class HuggingFaceAdapter(AbstractChatModel):
         # transformers reads the sampling names only while do_sample is on,
         # so a greedy adapter carries the output budget alone and refuses
         # the rest on the typed channel.
+        # response_schema is declared while the grammar backend is installed.
         generation_options = frozenset(
-            {"max_tokens", "stop", *(_SAMPLING_OPTIONS if self._do_sample else ())}
+            {
+                "max_tokens",
+                "stop",
+                *(_SAMPLING_OPTIONS if self._do_sample else ()),
+                *(("response_schema",) if GRAMMAR_INSTALLED else ()),
+            }
         )
         if tokenizer is None or model is None:
             return ModelCapabilities(

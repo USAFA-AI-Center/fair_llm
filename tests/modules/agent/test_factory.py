@@ -15,7 +15,7 @@ import json
 import pytest
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.llm import ModelDescription
+from fairlib.core.interfaces.llm import ModelCapabilities, ModelDescription
 from fairlib.modules.agent.factory import AgentFactory, load_agent, load_multi_agent
 
 
@@ -35,6 +35,19 @@ class _FakeLLM:
             model_name="fake-model",
             provider="mal",
             adapter_kwargs={},
+        )
+
+    def get_model_capabilities(self) -> ModelCapabilities:
+        # The planner reads the record to choose the call path its prompt
+        # renders for; this stand-in declares no generation option.
+        return ModelCapabilities(
+            streaming=False,
+            tool_calling=False,
+            vision=False,
+            max_context_window=None,
+            generation_options=frozenset(),
+            tool_results=False,
+            max_stop_sequences=None,
         )
 
 

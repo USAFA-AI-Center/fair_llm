@@ -22,6 +22,7 @@ import json
 from typing import List, Optional, Union
 
 from fairlib.core.errors import PlannerParseError
+from fairlib.core.events import ReplyFormat
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
@@ -38,6 +39,8 @@ from fairlib.core.message import (
     ToolCallBatch,
 )
 from fairlib.core.prompts import FormatInstruction, PromptBuilder
+from fairlib.core.prompts.schema_render import render_schema_example
+from fairlib.core.tool_input_schema import FinalAnswerInput
 from fairlib.modules.planning.base_text_planner import (
     BaseTextPlanner,
     final_answer_text,
@@ -70,6 +73,9 @@ class MultiActionReActPlanner(BaseTextPlanner):
     # The base tool_registry setter rejects None.
     _registry_required = True
 
+    # Every call, on either path, asks for the JSON action object.
+    _text_reply_format = ReplyFormat.JSON_ACTION
+
     def __init__(
         self,
         llm: AbstractChatModel,
@@ -79,7 +85,11 @@ class MultiActionReActPlanner(BaseTextPlanner):
         sanitizer_enabled: Optional[bool] = None,
         provider: Optional[str] = None,
         stream: Optional[bool] = None,
+        *,
+        constrained_decoding: Optional[bool] = None,
+        tool_input_mode: Optional[str] = None,
     ):
+        """Build the planner; see BaseTextPlanner for the keywords."""
         # Resolve the per-turn ceiling from the centralized config;
         # required=True turns a missing value into a typed ConfigurationError.
         from fairlib.core.config import resolve_setting
@@ -100,6 +110,8 @@ class MultiActionReActPlanner(BaseTextPlanner):
             sanitizer_enabled=sanitizer_enabled,
             provider=provider,
             stream=stream,
+            constrained_decoding=constrained_decoding,
+            tool_input_mode=tool_input_mode,
         )
         self._max_actions_per_turn = ceiling
 
@@ -119,7 +131,7 @@ class MultiActionReActPlanner(BaseTextPlanner):
                 "2.  actions: a non-empty array. Each element is an object with "
                 "'tool_name' (string) and 'tool_input': exactly the input that tool's "
                 "entry in the tool list shows (its 'Example call' object with your "
-                "values, or plain text where the entry says so).\n\n"
+                "values).\n\n"
                 f"A turn holds at most {self._max_actions_per_turn} actions. "
                 "An input can use only results you have already seen in an "
                 "Observation.",
@@ -144,8 +156,9 @@ class MultiActionReActPlanner(BaseTextPlanner):
     ) -> Message:
         """Serialize a step as the JSON shape this planner's parser round-trips.
 
-        A final answer is stored through final_answer_tool_input, so it
-        reparses to the same text.
+        A final answer is stored as its {"text": "..."} input
+        (final_answer_tool_input), so it reparses to the same text. The JSON
+        is written on one line.
         """
         if isinstance(step, FinalAnswer):
             payload = {
@@ -221,7 +234,8 @@ class MultiActionReActPlanner(BaseTextPlanner):
                 message = (
                     foreign_final_answer_refusal(
                         "a final answer is the one action "
-                        '{"tool_name": "final_answer", "tool_input": "<the answer>"} '
+                        '{"tool_name": "final_answer", "tool_input": '
+                        f"{render_schema_example(FinalAnswerInput)}}} "
                         "in 'actions'"
                     )
                     + " "
@@ -275,10 +289,9 @@ class MultiActionReActPlanner(BaseTextPlanner):
                 )
             tool_name = element.get("tool_name")
             tool_input = element.get("tool_input")
-            if not tool_name or tool_input is None:
+            if not tool_name:
                 raise PlannerParseError(
-                    "MultiActionReActPlanner: an action is missing 'tool_name' "
-                    "or 'tool_input'.",
+                    "MultiActionReActPlanner: an action is missing its 'tool_name'.",
                     raw_output=response_text,
                 )
             if not isinstance(tool_name, str):
@@ -287,6 +300,10 @@ class MultiActionReActPlanner(BaseTextPlanner):
                     f"got {type(tool_name).__name__}.",
                     raw_output=response_text,
                 )
+            if tool_input is None:
+                # A missing or null tool_input is {} for a tool with no input
+                # fields and refused, naming the input, for any other.
+                tool_input = self._lenient_tool_input(tool_name.strip(), response_text)
             # The sentinel comparison strips whitespace, so a padded tool
             # name must dispatch equally cleanly instead of missing the
             # registry.
@@ -308,7 +325,9 @@ class MultiActionReActPlanner(BaseTextPlanner):
                 original=response_text,
                 retained=leading_retained or response_text,
             )
-            return FinalAnswer(text=final_answer_text(final_answers[0].tool_input))
+            return FinalAnswer(
+                text=final_answer_text(final_answers[0].tool_input, response_text)
+            )
 
         for index in range(len(parsed)):
             self._refuse_mixed_tool_input(

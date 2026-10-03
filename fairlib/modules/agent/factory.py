@@ -25,6 +25,7 @@ from fairlib.core.agent_config import (
     DefaultModelOverlay,
     ModelSection,
     MultiAgentConfigDocument,
+    PlannerRecord,
     PromptsRecord,
     ResolvedSettings,
     SanitizerRecord,
@@ -47,7 +48,7 @@ from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.limits import exception_text, limit, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.prompts import PromptBuilder
-from fairlib.core.prompts.models import PromptCapture, PromptContent
+from fairlib.core.prompts.models import PromptCapture, PromptContent, PromptsSection
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
     SafeCalculatorTool,
@@ -106,6 +107,57 @@ def _prompts_record_from_capture(capture: PromptCapture) -> Optional[PromptsReco
     )
 
 
+def _planner_record_from_capture(capture: PromptCapture) -> Optional[PlannerRecord]:
+    """The planner record a capture reports, or None unless it reports both switches."""
+    if capture.constrained_decoding is None or capture.tool_input_mode is None:
+        return None
+    return PlannerRecord.model_validate(
+        {
+            "constrained_decoding": capture.constrained_decoding,
+            "tool_input_mode": capture.tool_input_mode,
+        }
+    )
+
+
+def _exported_prompts(capture: PromptCapture) -> PromptsSection:
+    """The prompts section an export writes: the capture's, its content pinned to the resolved switches.
+
+    A loaded agent takes the constrained-decoding switch and the tool-input
+    mode the exported agent resolved, whatever the settings say at load.
+    """
+    record = _planner_record_from_capture(capture)
+    if record is None:
+        return capture.to_prompts_section()
+    pinned = capture.content.model_copy(
+        update={
+            "constrained_decoding": record.constrained_decoding,
+            "tool_input_mode": record.tool_input_mode,
+        }
+    )
+    return capture.model_copy(update={"content": pinned}).to_prompts_section()
+
+
+def _apply_planner_switches(planner: AbstractPlanner, content: PromptContent) -> None:
+    """Give planner the constrained-decoding switch and tool-input mode content records.
+
+    A manager's planner is built by build_worker_manager, which takes the
+    prompt builder only; the switches reach it through its own prompt
+    configuration, its other content kept as captured. A switch content
+    leaves None is not recorded, and the planner keeps its own.
+    """
+    if content.constrained_decoding is None and content.tool_input_mode is None:
+        return
+    current = planner.capture_prompt_configuration().content
+    planner.apply_prompt_configuration(
+        current.model_copy(
+            update={
+                "constrained_decoding": content.constrained_decoding,
+                "tool_input_mode": content.tool_input_mode,
+            }
+        )
+    )
+
+
 def _resolved_settings_from_capture(capture: PromptCapture) -> ResolvedSettings:
     """Build resolved_settings from planner capture plus global AppSettings."""
     if capture.sanitizer_enabled is None:
@@ -142,6 +194,7 @@ def _resolved_settings_from_capture(capture: PromptCapture) -> ResolvedSettings:
             ),
             default_model=overlay,
             prompts=_prompts_record_from_capture(capture),
+            planner=_planner_record_from_capture(capture),
         )
     except AttributeError as exc:
         raise ConfigurationError(
@@ -401,14 +454,14 @@ class AgentFactory:
             security_manager=worker_security,
             budget=worker_budget,
         )
+        _apply_planner_switches(manager.planner, doc.manager.prompts.content)
         return manager
 
     def load_prompts_into(self, agent: SimpleAgent, path: str) -> None:
         """Hot-reload prompt content from a config file into a running agent.
 
-        When the file gives a role_definition, the agent's role_description
-        reads the planner's role from then on, replacing a value set on the
-        agent.
+        The agent's role_description reads the planner's role, so a
+        role_definition the file gives is the agent's role from then on.
         """
         doc = self.read_document(path)
         if isinstance(doc, MultiAgentConfigDocument):
@@ -419,7 +472,6 @@ class AgentFactory:
             )
         content = doc.prompts.content
         agent.planner.apply_prompt_configuration(content)
-        self._derive_role_description_from_planner(agent, content)
         agent.events.emit(
             PromptsReloadedEvent(
                 agent_type=agent.__class__.__name__,
@@ -463,7 +515,7 @@ class AgentFactory:
                     f"got {type(capture).__name__}."
                 )
             capture = _enrich_capture(agent, capture)
-            prompts = capture.to_prompts_section()
+            prompts = _exported_prompts(capture)
             if for_multi_agent_manager:
                 agent_spec = AgentSpec(tools=tools)
             else:
@@ -685,20 +737,6 @@ class AgentFactory:
             raise ConfigurationError(
                 f"Cannot construct planner {planner_type!r}: {exception_text(exc)}"
             ) from exc
-
-    def _derive_role_description_from_planner(
-        self,
-        agent: SimpleAgent,
-        content: PromptContent,
-    ) -> None:
-        """Let agent.role_description follow the planner's loaded role.
-
-        When the loaded content carries a role_definition, the value set on
-        the agent is cleared, so role_description reads the planner's
-        role_definition: the loaded one, and any later change to it.
-        """
-        if content.role_definition is not None:
-            agent.role_description = None
 
     def _force_worker_stateless(
         self,

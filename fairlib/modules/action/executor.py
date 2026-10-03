@@ -64,7 +64,6 @@ from fairlib.core.prompts.schema_render import (
     ToolInputShape,
     read_tool_input_text,
     render_schema_hint,
-    undeclared_keys_message,
 )
 from fairlib.core.sandbox import BoundedDispatch, IsolationLevel, isolation_satisfies
 from fairlib.core.security_context import (
@@ -77,7 +76,7 @@ from fairlib.core.tool_input_schema import (
     input_wire_dump,
     is_json_text,
     resolve_ref,
-    undeclared_input_keys,
+    validate_tool_input,
 )
 from fairlib.core.tool_observations import synthetic_tool_observation
 
@@ -411,10 +410,16 @@ class ToolExecutor(AbstractToolExecutor):
             try:
                 serialized = model.model_dump_json()
             except Exception as exc:
-                # Serializing the input is part of the scan: a field the JSON
-                # encoder rejects (a lone surrogate the model emitted) is a
-                # typed tool failure, not an untyped crash out of the executor.
-                raise ToolInvocationError.wrap(tool_name, exc) from exc
+                # Serializing the input is part of the scan: a value the JSON
+                # encoder rejects (bytes that are not UTF-8 text) is an input
+                # the tool cannot be given, refused like any other input.
+                raise ToolInputValidationError(
+                    f"Input for tool '{tool_name}' holds a value the security "
+                    "scan cannot read as JSON text: "
+                    f"{exception_type_name(exc)}",
+                    tool_name=tool_name,
+                    schema_hint=render_schema_hint(tool.input_schema),
+                ) from exc
             if not self.security_manager.validate_input(serialized):
                 raise ToolInvocationError(
                     f"Input validation failed for tool '{tool_name}'.",
@@ -1131,9 +1136,9 @@ class ToolExecutor(AbstractToolExecutor):
         """Turn the planner's raw tool_input into an instance of the tool's input schema.
 
         The conversion rules are AbstractToolExecutor's (its class
-        docstring). Every value validated here was compared first with the
-        tool's input JSON Schema (_validated, the one place model-written
-        data is validated): a dict, a model of another class (read under
+        docstring). Every value is validated by validate_tool_input
+        (_validated, the one place a tool input is validated): a dict, a
+        model instance of any class, the tool's own included (read under
         its wire keys, input_wire_dump), a string holding one JSON object,
         and text wrapped into the schema's single plain-text field. A blank
         string is a no-argument call only for a schema with no required
@@ -1160,8 +1165,6 @@ class ToolExecutor(AbstractToolExecutor):
                 or (isinstance(tool_input, str) and not tool_input.strip())
             ):
                 return self._validated(tool, {})
-            if isinstance(tool_input, schema):
-                return tool_input
             if isinstance(tool_input, BaseModel):
                 return self._model_input(tool, tool_input)
 
@@ -1188,7 +1191,7 @@ class ToolExecutor(AbstractToolExecutor):
             ) from exc
 
     def _model_input(self, tool: AbstractTool, model: BaseModel) -> BaseModel:
-        """Convert a model of another class: checked like the object it holds, under its wire keys (input_wire_dump)."""
+        """Convert a model instance, the tool's own class included: checked like the object it holds, under its wire keys (input_wire_dump)."""
         schema = tool.input_schema
         try:
             dumped = input_wire_dump(model)
@@ -1279,30 +1282,15 @@ class ToolExecutor(AbstractToolExecutor):
         its own payload) takes an object without the input key as JSON text
         (payload_text gives it), since the object is the payload. Otherwise
         the object itself is validated (_validated), so the tool runs only
-        on what the model wrote. Raises ValidationError, or
-        ToolInputValidationError for an undeclared key, for _normalize_input
-        to report.
+        on what the model wrote. Raises ToolInputValidationError.
         """
         if is_payload_schema(tool.input_schema) and "input" not in obj:
             return self._validated(tool, {"input": payload_text()})
         return self._validated(tool, obj)
 
     def _validated(self, tool: AbstractTool, value: object) -> BaseModel:
-        """The one validation of model-written data: value's keys compared with the tool's input JSON Schema, then value validated.
-
-        Raises ValidationError, or ToolInputValidationError naming each key
-        the schema does not declare (undeclared_input_keys), for
-        _normalize_input to report.
-        """
-        paths = undeclared_input_keys(value, tool.input_schema)
-        if paths:
-            raise ToolInputValidationError(
-                undeclared_keys_message(tool.name, paths),
-                tool_name=tool.name,
-                raw_output=json.dumps(value, default=str),
-                schema_hint=render_schema_hint(tool.input_schema),
-            )
-        return tool.input_schema.model_validate(value)
+        """The one validation of model-written data: validate_tool_input, whose refusal is a ToolInputValidationError naming each undeclared key."""
+        return validate_tool_input(tool.input_schema, value, tool_name=tool.name)
 
     @staticmethod
     def _single_text_target(schema: type[BaseModel]) -> Optional[str]:

@@ -9,6 +9,98 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** pydantic refuses undeclared tool-input keys. `validate_tool_input(schema, value, *, tool_name)`
+  (fairlib.core.tool_input_schema, exported) is the one validation `ToolExecutor`, the bounded child and the tool
+  conformance suite run. It takes a dict, a model instance or JSON text (`read_json_strict`: exactly one JSON value; a
+  repeated key, an invalid escape, a raw control character, NaN, Infinity, an overflowing number, an over-long integer
+  or text nested deeper than 256 containers is refused), reads it as `input_wire_dump` writes it (every key under the
+  key validation reads; nested and own-class model instances as their fields; subclasses of dict, list, tuple, set,
+  frozenset and deque as their base; dict keys as JSON scalars; str and bytes subclasses and other non-iterable values
+  as leaves; enum members per the input language below; IPv4Network and IPv6Network as their text form), validates
+  that once with pydantic's validation-time `extra="forbid"`, and hands the tool the validated instance. Serializers,
+  serialization aliases, `exclude` and secret types play no part in input validity, and a validator runs once per
+  dict input. `read_json_strict` names where its decoder stopped as `<reason>: line L column C`. Refused with `ToolInputValidationError` (tool name and schema hint): an undeclared key at any depth,
+  named by its dotted path (a union member's label is not part of the path); the refusal text names the input's paths
+  and keys and none of its values: a pydantic message that carries input text (a parser's error, the tag a
+  discriminated union read, the time zone, import path, byte unit or base64 error pydantic's own validators quote) is
+  written from its error type, pydantic's email check is stated without its reason, an empty message is named by its type, and a count past
+  the errors read is stated as a lower bound; an adopter validator's own message is quoted as it wrote it; a model instance that never passed
+  validation (`model_construct`), anywhere in the value or as the input itself; any iterable value outside the input
+  language (the language is text, dict, list, tuple, set, frozenset and deque with their subclasses, models and
+  dataclasses, enum members (a container- or iteration-mixin member is read as its base or refused), IPv4Network and
+  IPv6Network, and non-iterable values; so a mapping proxy, a UserDict, a dict view, a
+  generator or a class with its own iteration is refused, by type, without calling it); a value nested deeper than 256
+  containers or referring to itself; a string, value or key, that is not valid UTF-8 text (a lone surrogate); a value
+  the security scan cannot serialize. Accepted: every value in the input language above that pydantic validates, a
+  valid nested model instance included; NaN and infinity follow the field's pydantic settings. A field typed Any receives the JSON shape of what it
+  held (a tuple, set or deque as a list; a mapping or a model instance as a dict); a non-container value in an Any
+  field is passed through as given and pydantic does not validate inside it. A `__getitem__`-only object is an
+  iterable outside the language and is refused. An own-class instance is validated
+  again, so its non-idempotent validators run once more and its `model_fields_set` is every field it stores. An input
+  that one member of an overlapping union takes is accepted. A tool that runs isolated receives the validated input as
+  its wire form (validation keys, JSON values) and validates it again in the child; a secret field crosses as its
+  value; NaN, infinity, an integer longer than `sys.get_int_max_str_digits()` digits (4300 by default), non-UTF-8 bytes (a SecretBytes value included) and two keys of one map that JSON writes as the same text (`1` and `"1"`, `None` and `"null"`) are refused with `ToolInputValidationError`
+  naming the field before any child starts. `register_tool` refuses a schema level that declares `from_attributes=True`. A schema that declares
+  `extra="allow"` at any level validates with its declared configuration and declares `extra` at every model,
+  TypedDict and dataclass level, or `register_tool` refuses it naming the level. Registration refuses aliased fields
+  under by-name settings, before/wrap/plain validators on containers, validator-wrapped map keys and integer-literal map
+  keys. `read_json_strict` (fairlib.core.json_utils) is the non-repairing reader. Removed: `undeclared_input_keys`.
+  Migration: none for a model that leaves `extra` at the default; a model that declares `allow` declares every level;
+  code that builds tool input with `model_construct` validates it; a caller that passes a mapping proxy, a UserDict or
+  a generator passes a dict or a list; a tool that reads an Any-typed field reads JSON shapes; an own-class instance
+  with a validator that is not idempotent, or a tool that reads `model_fields_set`, passes a dict instead; a schema
+  that reads attributes declares its levels without `from_attributes`; a caller that passes a dict view or a custom
+  iterable passes a list; a tool receives a
+  validated instance, never the caller's object, except a non-container value inside an Any field; an Enum whose
+  members mix in tuple or frozenset, or a plain Enum whose values are tuples, passes the member's name or value, or
+  declares a plain Enum with scalar values; a tool that reads a network from an Any field parses its text; a dict
+  keyed by objects passes JSON-scalar keys. A Flag or IntFlag member is accepted.
+
+- **Breaking:** `final_answer` is a catalog entry with the input schema `{text: string}`; every text planner teaches
+  `{"text": "..."}` and a SimpleReAct final answer is `tool_input: {"text": "..."}` (a multi-line answer is
+  JSON-escaped). Under `planner.tool_input_mode: strict` and on a constrained call, text after the final answer's object
+  is refused and a `tool_input` that is not one JSON object is a parse error the planner retries; under `lenient` a
+  key-value final-answer body runs to the end of the response and a string `tool_input` for `final_answer` is the
+  answer text (a key-value body or a JSON planner's string `tool_input` that is one `{"text": ...}` object is that
+  text; one that opens with that object and goes on, or opens it and is not complete JSON, is a parse error the
+  planner retries). Strict and constrained replies are read by `read_json_strict`, never repaired.
+  Stored SimpleReAct text turns keep the key-value shape whatever the answer's line count, and a thought that shape
+  cannot carry is stored as JSON; on a constrained call SimpleReAct teaches and stores the JSON action object. ReAct and
+  MultiAction store compact JSON. `ReActPlanner` (and `SimpleReActPlanner` on a constrained call) states the
+  JSON-only rule once, in one sentence that names the reply's first character `{` and its last `}`;
+  `MultiActionReActPlanner`'s format rules are unchanged. A null or missing `tool_input` is `{}`
+  for a tool with no input fields under `lenient`, and a parse error naming `tool_input` under `strict`. A final answer
+  whose model call reports done_reason LENGTH is not complete: with `limits.agent.length_retry_*` set it is re-planned
+  at a larger budget, otherwise it is returned and `TruncatedFinalAnswerEvent` fires; a validator rewrite cut off the
+  same way takes the same path under the policy (a `PlannerParseErrorEvent` per cut with the step of the answer it
+  rewrites, asked again within `max_parse_attempts` calls at a larger budget when the run set `max_tokens` and at the
+  adapter's own budget otherwise, and a `PlannerParseError` carrying its usage when it is still cut off), and an
+  approved one fires the event otherwise, with the step of the answer it rewrote. Removed:
+  `render_text_input_hint`, `FINAL_ANSWER_SHAPE`. Migration: read the final answer's `text` field; subscribe to
+  `TruncatedFinalAnswerEvent` or set the length policy.
+
+- The key-value stream filter reads its labels from the SimpleReAct parser and streams the decoded text of a
+  `{"text": ...}` final answer. The key-value finders fold only ASCII letters to match a label in any case, so a
+  character whose lowercase is longer (U+0130) leaves the offsets they read unchanged.
+
+- **Breaking:** on Gemini the call option `response_schema` is fairlib's neutral JSON Schema option, carried as
+  `response_json_schema` with `response_mime_type: application/json`; the SDK's OpenAPI-subset schema field is not a
+  call option. Migration: pass a JSON Schema as `response_schema`.
+
+- **Breaking:** `SimpleAgent.role_description` sets the planner's role definition and the validator rewrite's system
+  message together. A planner with no prompt configuration refuses with `PromptConfigurationUnsupportedError` (a
+  `ConfigurationError`; the `AbstractPlanner` default for capture and apply), and the agent then holds the role
+  itself; any other `ConfigurationError` from the planner's capture is raised when the role is set or read. Migration:
+  pass a `PromptBuilder` to the planner to keep them apart; a planner that has no prompt configuration inherits the
+  default or raises `PromptConfigurationUnsupportedError`.
+
+- **Breaking:** assigning `SimpleAgent.tool_executor` runs the construction guards and refuses an executor whose registry
+  differs from the planner's. Migration: assign a planner and executor built on one registry.
+
+- **Breaking:** `SimpleAgent(max_tool_retries=None)` is the default and reads `tool_dispatch.max_tool_retries`
+  (default 0); an explicit value is an exact non-negative int, and a string is refused with `ConfigurationError`.
+  Migration: pass an int, or set `tool_dispatch.max_tool_retries`.
+
 - **Breaking:** the prompt's time line is `PromptBuilder.temporal_context`
   (default off; `None` follows the setting `prompts.temporal_context`). When
   on, the system prompt carries `Current time: <local ISO-8601 to the second
@@ -31,7 +123,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `resolved_settings.prompts` records the resolved switch and the configured
   pin (null when the clock is read; never a clock reading), and is absent when
   the planner's capture reports neither, and its `temporal_context_time` is
-  printable ASCII; a `prompts.rendered.date_context` key loads and is dropped
+  printable ASCII; `prompts.content.constrained_decoding` (a strict bool or
+  null) and `prompts.content.tool_input_mode` (`lenient`, `strict` or null)
+  load as the planner's keywords (null records none: a built planner follows `planner.*`, and a hot reload or
+  `apply_prompt_configuration` keeps the planner's own), on a single
+  agent, on hot reload and on a multi-agent manager, and an export writes
+  there, and in `resolved_settings.planner` (`PlannerRecord`), the values the
+  planner resolved, so a loaded agent decodes as the exported one did
+  whatever the settings at load; a `prompts.rendered.date_context` key loads and is dropped
   in a 1.0-1.2 document and is refused in a 1.3 or version-less document, the
   root document's version deciding for every node it holds (a document whose
   version is unsupported reports the version); a worker chain too deep to
@@ -128,7 +227,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on the interface. `AbstractChatModel.provider_option_aliases` maps a
   provider option name to the neutral option it spells (empty by default);
   each synonym is one of the adapter's `provider_option_names` and each target
-  a name in `GENERATION_OPTION_NAMES`, and a malformed declaration is refused
+  a name in `GENERATION_OPTION_NAMES` or `CALL_ONLY_OPTION_NAMES`, and a malformed declaration is refused
   with `ConfigurationError` on every option check. The option rule applies the
   neutral option's checks to a synonym's value (a `stop_sequences` value gets
   the stop shape and `max_stop_sequences` count checks) and refuses a call, or
@@ -136,7 +235,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   synonym of it, or two synonyms of one neutral option, with
   `ConfigurationError` naming both, before any transport call. A run's options
   count as named in the call they apply to. Declarations: `GeminiAdapter`
-  `stop_sequences` -> `stop` and `max_output_tokens` -> `max_tokens`;
+  `stop_sequences` -> `stop`, `max_output_tokens` -> `max_tokens` and
+  `response_json_schema` -> `response_schema`;
   `AnthropicAdapter` `stop_sequences` -> `stop`; `OpenAIAdapter`
   `max_completion_tokens` -> `max_tokens`; `HuggingFaceAdapter`
   `max_new_tokens` -> `max_tokens`; `OllamaAdapter` `num_predict` ->
@@ -317,10 +417,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `AbstractChatModel` docstring states the surface, reply, role,
   tool-turn, option, usage, event and bind contracts, each with its
   conformance check; conformance check `construction`. A full chat-model
-  report runs 28 checks and calls the model up to 77 times, of which 41 are
-  refusals that never reach the provider, plus four refusals per provider
-  option synonym the model declares, and up to five calls (four of them
-  refusals) on the model that `construction_stop_case` builds.
+  report runs 30 checks and calls the model up to 84 times: 78 outside
+  `response_schema_handling`, of which 41 are refusals that never reach the
+  provider, and six there on a model that declares `response_schema` (each
+  probe schema it refuses is a refusal) or four refusals on one that does
+  not; plus four refusals per provider option synonym the model declares, six
+  more calls per synonym of `response_schema`, and up to five calls (four of
+  them refusals) on the model that `construction_stop_case` builds.
 
 - `AnthropicAdapter.invoke` and `.stream` call the provider through the sync
   client.
@@ -417,8 +520,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   key, an `AliasPath` of any length, an `AliasChoices` with more than one
   choice, an aliased field under `populate_by_name`, `validate_by_name` or
   `validate_by_alias=False`, an aliased TypedDict field, two fields that read
-  one key, a config-less TypedDict or stdlib dataclass validated under two
-  parents with different `extra` settings, a custom `__init__`, a callable
+  one key, a level that declares no `extra` of its own (forbid or allow) in
+  a schema that declares `extra="allow"` at another level, a level that
+  reads object attributes (`from_attributes=True`), a custom `__init__`, a callable
   `Discriminator`, and a custom JSON Schema hook (`WithJsonSchema`,
   `SkipJsonSchema`, `Examples`, a custom `__get_pydantic_json_schema__`, a
   `json_schema_extra` that is callable or sets a structural keyword such as
@@ -436,8 +540,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `AliasPath` or several `AliasChoices` one `alias=`; an alias under
   `populate_by_name`, `validate_by_name` or `validate_by_alias=False` one
   `alias=` and neither setting; an aliased TypedDict field a key named
-  itself, or a model; a config-less TypedDict or dataclass reused under
-  parents with different `extra` its own `__pydantic_config__`; a custom
+  itself, or a model; each level of a schema that declares `extra="allow"`
+  its own `extra` in `model_config` or `__pydantic_config__`; a custom
   `__init__` fields only; a JSON Schema hook `Field(description=...)`; a
   callable `Discriminator` a field discriminator. A tool takes bare text only
   into a single plain-text field (see the text bullet).
@@ -445,28 +549,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** an integer-keyed map (`Dict[int, X]`, or keyed by an
   `IntEnum`) takes each integer once, written in plain form (`1`, `-20`) or
   as an int: `"01"`, `"+1"`, `" 2"`, and one integer under two spellings,
-  are refused as undeclared keys. Its published JSON Schema names the keys
+  are refused when the input is read (`input_wire_dump`), before
+  validation could read two of them as one entry. Its published JSON Schema names the keys
   by the pattern of a plain integer (`propertyNames: {"pattern":
   "^-?(0|[1-9][0-9]*)$"}`), standard JSON Schema an MCP client and the MCP
   SDK's own argument check validate against.
   **Migration:** write each map key as a plain integer.
 
 - `fairlib.core.tool_input_schema` (`input_json_schema`,
-  `input_schema_keys`, `input_schema_required`, `undeclared_input_keys`,
+  `input_schema_keys`, `input_schema_required`, `validate_tool_input`,
   `input_wire_dump`, `resolve_ref`, `is_json_text`) builds a tool's input
   JSON Schema once per class from pydantic's generator after the grammar
   check, in standard JSON Schema: each property is named by the one key
   validation reads (its alias, or its name), a dataclass field with no init
   argument is not a property, every object level states
-  `additionalProperties` (false unless validation keeps other keys, true or
-  the extra keys' schema under `extra="allow"`; a TypedDict or stdlib
-  dataclass without its own config takes its parent's), no level has
+  `additionalProperties` (false unless the level declares `extra="allow"`,
+  then true or the extra keys' schema), no level has
   `patternProperties`, and a model that refers to itself has its properties
   at the top. `input_schema_required` reads the top-level required keys,
-  `resolve_ref` follows a local `$ref` (the renderer, the walker and the
-  executor share it), `is_json_text` tells a `Json` field, and
-  `input_wire_dump` dumps an input model under its wire keys (a `Json`
-  field as JSON text again).
+  `resolve_ref` follows a local `$ref` (the renderer and the executor share
+  it), `is_json_text` tells a `Json` field, and `input_wire_dump` writes a
+  tool input in the input language under its wire keys (a validated
+  `Json` field as JSON text again).
 
 - The tool catalog (`render_schema_fields`, `render_schema_example`,
   `render_schema_hint`) renders from the input JSON Schema, the schema the
@@ -552,12 +656,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never dispatched: the agent raises `PlannerParseError` carrying that usage,
   so a cut tool call (a `write_file` whose content was cut mid-line) is never
   run, and the length-retry path asks again (`PlannerParseErrorEvent.truncated`
-  is True; its `raw_output` renders the refused step). The rule is the agent
-  loop's, so every `AbstractPlanner` is covered; a planner carries the usage of
-  its model call on the step it returns (`ToolCallBatch.usage`), and
-  `AbstractPlanner`'s docstring states that contract. A step whose model call
-  reports no usage cannot be judged and is dispatched. A final answer cut off
-  the same way is returned with its usage.
+  is True; its `raw_output` is the reply text the step was parsed from). The
+  rule is the agent loop's, so every `AbstractPlanner` is covered; a planner
+  carries the usage of its model call on the step it returns
+  (`ToolCallBatch.usage`), and `AbstractPlanner`'s docstring states that
+  contract. A step whose model call reports no usage cannot be judged and is
+  dispatched. A final answer cut off the same way is re-planned under the
+  length-retry policy, or returned with `TruncatedFinalAnswerEvent`.
 
 - A foreign `Final Answer:` label is refused. In the key-value tool_input
   reader (SimpleReAct, and ReAct's key-value fallback) a `Final Answer:`
@@ -634,58 +739,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PlannerKvFallbackEvent` and `ToolInputRepairedEvent`, so a subscriber
   imports every event it subscribes to from the package root.
 
-- **Breaking:** A dict, an already-built model of another class (read under
-  its wire keys, `input_wire_dump`), a JSON-object tool_input, or text
-  wrapped into a field, with a key the tool's input JSON Schema does not
-  take, is refused by `ToolExecutor` with `ToolInputValidationError` naming
-  the key's dotted path and carrying the schema hint, before validation and
-  never dropped: the planners pass every key the model wrote, so
-  `{"pattern": "TODO", "file_glob": "*.py"}` to grep is refused instead of
-  searching every file. Every value the executor validates goes through
-  this one check first. The input JSON Schema is
-  `fairlib.core.tool_input_schema.input_json_schema(input_schema)`, the
-  schema the tool catalog renders and an MCP server publishes, and
-  `undeclared_input_keys(value, input_schema)` compares the input with it
-  key by key at every depth, by the standard reading: an object level takes
-  the keys its properties name, and any other key unless it states
-  `additionalProperties: false` (the published schema states it at every
-  level that does not declare `extra="allow"`); a map takes any key, and an
-  integer-keyed map each integer once, in plain form; a list's, tuple's,
-  set's and deque's members are compared by position; a `Json` field's text
-  is decoded and its keys compared (`cfg.junk`); a union takes a key only
-  when every member the value could be (by its JSON type, its required keys
-  and its constant tag) declares it, and a discriminated union reads the
-  member its tag names (`job.sudo`, `jobs.1.as_root`, `op.path`,
-  `td.s.junk`, `items.0.junk`). An object where the schema takes a scalar
-  (a text, number or boolean field, or a union with no object member) has
-  each of its keys refused (`pattern.regex`), and an array there has its
-  members read against the same schema. A container that is not a dict,
-  list, tuple, set, frozenset or deque (a mapping proxy, a `UserDict`, a
-  generator, a model instance inside a dict) is refused at its path, never
-  passed unread. A refusal names at most eight keys, each quoted and
-  bounded, and counts the rest, in the one wording
+- **Breaking:** A dict, an already-built model (read under its wire keys,
+  `input_wire_dump`), a JSON-object tool_input, or text wrapped into a
+  field, with a key the tool's input schema does not declare, is refused by
+  `ToolExecutor` with `ToolInputValidationError` naming the key's dotted
+  path and carrying the schema hint, never dropped: the planners pass every
+  key the model wrote, so `{"pattern": "TODO", "file_glob": "*.py"}` to grep
+  is refused instead of searching every file. Every value the executor
+  validates goes through `validate_tool_input`, whose validation-time
+  `extra="forbid"` refuses the key at any depth (`cfg.junk`, `job.sudo`,
+  `jobs.1.as_root`, `op.path`, `td.s.junk`, `items.0.junk`); the input
+  JSON Schema, `fairlib.core.tool_input_schema.input_json_schema(input_schema)`,
+  the schema the tool catalog renders and an MCP server publishes, states
+  `additionalProperties: false` at every level that does not declare
+  `extra="allow"`. An object where the schema takes a scalar is pydantic's
+  refusal at that field (`pattern`). A refusal names at most eight keys,
+  each quoted and bounded, and counts the rest, in the one wording
   `fairlib.core.prompts.schema_render.undeclared_keys_message` renders for
-  the executor and the MCP adapter. The walk keeps its own stack and reads
-  each container once against each schema node, so neither input depth nor
-  nested unions recurse or repeat. A tool that takes no input is refused
-  any key. A model of another class whose value is not a dict is refused
-  with the hint, or goes to a `StringInput` tool as JSON text. A
-  `StringInput` tool still receives an object without the `input` key as
-  JSON text; an object with the `input` key and other keys is refused. An
-  MCP tool's synthesized schema names the server's declared properties
-  only, so an undeclared key is refused; a tool whose schema could not be
-  synthesized is an open bag whose adapter forwards only the server's
-  declared properties and refuses any other key with
-  `ToolInputValidationError` naming the keys, its hint listing the keys the
-  server's schema declares; the server is not called.
+  the executor and the MCP adapter; `input_errors_message` writes every
+  refusal from pydantic's errors with no input value in it, a union
+  member's label left out of the path and, of a union's members, the one
+  with the fewest errors reported. A tool that takes no input is refused
+  any key. A model whose value is not a dict is refused with the hint, or
+  goes to a `StringInput` tool as JSON text. A `StringInput` tool still
+  receives an object without the `input` key as JSON text; an object with
+  the `input` key and other keys is refused. An MCP tool's synthesized
+  schema names the server's declared properties only, so an undeclared key
+  is refused; a tool whose schema could not be synthesized is an open bag
+  whose adapter forwards only the server's declared properties and refuses
+  any other key with `ToolInputValidationError` naming the keys, its hint
+  listing the keys the server's schema declares; the server is not called.
   `filter_tool_input_to_schema` is removed from
   `fairlib.modules.planning.kv_repair`.
   **Migration:** send only the tool's declared fields, each once, under the
   key the catalog shows; a caller of `filter_tool_input_to_schema` drops the
   call and lets the executor refuse an undeclared key; a schema that means
   to take other keys declares `extra="allow"`; a Python caller passes a
-  dict, list or tuple, not a mapping proxy, `UserDict`, generator or nested
-  model instance.
+  dict, list or tuple, not a mapping proxy, `UserDict` or generator.
 
 - **Breaking:** `match_simple_react_kv` in
   `fairlib.modules.planning.simple_react_kv` returns a `SimpleReactKVMatch`
@@ -886,12 +976,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at their concrete defaults; an optional field without one is omitted.
   Planner prompt snapshots gain these lines.
 
-- The final_answer catalog entry of every text planner states its call
-  shape ("tool_input: the complete answer for the user as plain text, not a
-  JSON object"), and the SimpleReAct, ReAct and MultiAction format
-  instructions state the same rule from one shared definition, so a model
-  that sees a JSON example call on every other tool answers in text. New
-  `render_text_input_hint` in `fairlib.core.prompts` renders the hint line;
+- The final_answer catalog entry of every text planner is generated like
+  every other entry: its text field and the Example call `{"text": "[text]"}`.
   `SimpleReActPlanner`'s final_answer summary reads "Use this tool to provide
   the final answer when the task is complete." like `ReActPlanner`'s.
 
@@ -1274,20 +1360,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `BaseAgent.role_description` is a property: a value set on the agent
   (in a constructor or assigned later) wins, and unset (never set, or set
   to `None`) it reads as the agent's `_default_role_description()`, "An AI
-  agent." on `BaseAgent`. On `SimpleAgent` it is the system message of the
-  validator rewrite, and the description a manager sees for the agent as a
-  worker when its config gives none; the agent's role in the planner's
-  prompt is the planner's `role_definition`
-  (`planner.prompt_builder.role_definition` on a text planner), which
-  `role_description` does not reach. `SimpleAgent`'s unset default is the
-  planner's `role_definition` through `capture_prompt_configuration`, or "A
-  helpful AI assistant." when the planner has none, so a validator rewrite
-  runs under the role the agent answered under. `AgentFactory`
-  (`load_agent`, `load_multi_agent` and the hot-reload `load_prompts_into`)
-  leaves `role_description` unset when the loaded prompts carry a
-  `role_definition` (clearing a value set on a hot-reloaded agent), so it
-  reads the planner's loaded role and follows a later change to it; a
-  loaded empty `role_definition` reads as "A helpful AI assistant.".
+  agent." on `BaseAgent`. On `SimpleAgent` it is one text: the planner's
+  `role_definition` (set through `apply_prompt_configuration`), the system
+  message of the validator rewrite, and the description a manager sees for
+  the agent as a worker when its config gives none. It reads the planner's
+  `role_definition` through `capture_prompt_configuration`, or "A helpful AI
+  assistant." when the planner has none, so a validator rewrite runs under
+  the role the agent answered under; a planner that captures no prompt
+  configuration leaves the value on the agent. `AgentFactory` (`load_agent`,
+  `load_multi_agent` and the hot-reload `load_prompts_into`) loads the
+  planner's `role_definition`, so `role_description` reads the loaded role
+  and follows a later change to it; a loaded empty `role_definition` reads
+  as "A helpful AI assistant.".
   **Migration:** a `BaseAgent` subclass that declared `role_description` as
   a class attribute overrides `_default_role_description` instead (or sets
   `role_description` in its constructor).
@@ -1454,11 +1538,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the research-team demo prints each delegation's subtask.
 
 - `format_turn_for_memory` in all three text planners stores a final answer
-  whose text is itself one JSON string literal (such as `"hi"`) as its JSON
-  rendering, so the stored turn reads back to the same text; SimpleReAct
-  stores a tool call in the key-value form only when its tool_input is one
-  line equal to its strip that the parser would not read as a format label,
-  and in the JSON form otherwise.
+  as its `{"text": "..."}` input, so the stored turn reads back to the same
+  text whatever the answer holds; SimpleReAct stores an object tool_input in
+  the key-value form as one JSON object on one line, a text tool_input there
+  only when it is one line equal to its strip that the parser would not read
+  as a format label, and the turn in the JSON form otherwise.
 - SimpleReAct's worked-example splitter ends a turn at a line-start
   `Observation:` after its `tool_input:` line, as well as at the next
   `Thought:`.
@@ -1559,6 +1643,79 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `response_schema`, a call-only neutral generation option: a JSON Schema (a dict whose root type is object) the
+  model's reply is constrained to (`CALL_ONLY_OPTION_NAMES`). A run's `generation_options` and a model's construction
+  options refuse it. Ollama carries it as `format`, OpenAI as strict `json_schema`, Anthropic as `output_config.format`,
+  Gemini as `response_json_schema`, the load balancer as strict `json_schema` when declared, HuggingFace through an
+  xgrammar logits processor under the optional extra `fair-llm[grammar]` (part of `all`; without it HuggingFaceAdapter
+  does not declare the option). `AbstractChatModel.response_schema_refusal(schema)` returns why a route cannot express a
+  schema, or None; a model that declares `response_schema` names its schema dialect; such a call is refused with
+  `ConfigurationError` before transport, and constraints a provider cannot enforce but validation judges are left out
+  of what is sent. `ModelRequestEvent.response_schema_digest` states that a call carried a schema. The chat-model
+  conformance suite checks `response_schema_handling` (SKIPPED, not passed, when a carried schema's payload cannot be
+  observed because the case gives no `recorded_request` hook). `declares_response_schema(model)`
+  (fairlib.core.interfaces.llm) is the one reading of the declaration. A strict-mode reply the model refused (its
+  `refusal` field) on OpenAI and the load balancer raises `DegradedResponse` (kind `MALFORMED_RESPONSE`) carrying the
+  refusal text, bounded, and the reply's usage, on every entry point; reply content that is not text reads as the empty text. When the null
+  removal removes a key, `AddedNullsRemovedEvent(provider, paths)` fires and the trace records it (a path is cut at
+  1,000 characters with the bounded marker). On HuggingFace the
+  grammar's vocabulary is the model's (its config's, its text config's or its output embedding's size; a model whose
+  size cannot be read is refused with `ConfigurationError`), and a grammar backend that cannot be loaded or built
+  over the tokenizer is a `ConfigurationError`. Every dialect's reading of a schema takes steps that grow with the
+  schema's size: each `$ref` is followed to its end once per reading (a chain of references that names no schema is
+  refused), the OpenAI strict dialect reads each schema node once, so unions that share their targets cost one reading
+  per node (every node of a reference cycle takes null when one of them does, whichever is read first), and a schema
+  whose reading takes more than 100,000 steps (a node, a reference followed, an item of a node's list) is refused, as
+  is a `properties` or `$defs` name that is not text. The null removal reads each reply value against each node once,
+  counts each union member a value is asked against as a step and each comparison with a `const` or `enum` by that
+  value's size, and returns a reply past the same cap as written.
+
+- `DegradedResponse.usage` (optional keyword of the constructor and `for_kind`): the usage of a reply the provider
+  billed and the adapter refused: an OpenAI or load-balancer strict-mode refusal; a reply with no choice, or one whose
+  first choice or its message is not an object (read by exact type; a missing or null message reads as the empty
+  reply); an Anthropic reply with no text block; a Gemini response with no candidate; an Ollama body or terminal
+  stream frame whose content is not text. `ModelInvocation` and the stream consumer charge such a failure to the
+  bound `CostBudget` as they charge a completed reply, once, before or after the stream's first chunk, and its FAILED
+  `ModelInvocationEvent` (or DEGRADED stream end event) records the usage; any other failure releases its reservation
+  uncharged.
+  `failure_usage(exc)` (fairlib.core.model_invocation) is the one reading. The chat-model conformance check
+  `model_invocation_event` checks that a failing call's event records the usage its failure carries, and the check
+  `billed_failure_accounting` that an adapter attaches it: under the case's `billed_failure_mode` hook
+  (`ChatModelConformanceCase.billed_failure_mode`, a context manager whose transport answers with a billed reply the
+  model refuses and which yields that reply's `Usage`) the call raises a `DegradedResponse` carrying that usage and a
+  `CostBudget` the check binds is charged for it once (SKIPPED without the hook). Every shipped adapter with such a
+  refusal supplies the hook in its conformance case. A malformed-response failure that keeps the reply as
+  `raw_output` (load balancer, Anthropic, Gemini) cuts it to 2,000 characters (`RAW_OUTPUT_CHARS`,
+  fairlib.modules.mal.schema_dialects).
+
+- `demos/demo_constrained_tool_input.py`: one planner step on an Ollama and a HuggingFace route printing whether the
+  call carried the action schema (from `ModelRequestEvent`), the raw JSON action object and the executor accepting its
+  input, then the same planner with `constrained_decoding=False` writing the key-value text shape.
+
+- `planner.constrained_decoding` (default true): a text planner whose model declares `response_schema` and can express
+  the action schema requests its action object under a schema generated from the tool catalog (single-value `enum` tool
+  tags; MultiAction's final answer alone in its batch); otherwise it uses the text path, and when the route declines
+  the schema `ConstrainedDecodingDeclinedEvent` fires (a warning log line when no bus is bound). `planner.tool_input_mode` (`lenient` | `strict`, default
+  `lenient`); each text planner takes `constrained_decoding` and `tool_input_mode` keywords that beat the settings
+  (None follows them); both are read on every call, while `stream` and the sanitizer switch are read when the planner is
+  built. `tool_dispatch.max_tool_retries`.
+
+- `ModelStreamStartEvent.reply_format` (`ReplyFormat`: `KEY_VALUE`, `JSON_ACTION`), stated by the planner for each
+  stream it opens (SimpleReAct's text path: `KEY_VALUE`; ReAct, MultiAction and every constrained call:
+  `JSON_ACTION`) through `consume_model_stream(..., reply_format=...)`; `final_answer_stream_filter(reply_format)`
+  (None for None) and `JsonFinalAnswerStreamFilter`, which streams a final answer from a reply that opens with `{` and
+  nothing otherwise; it does constant work per character, counts the text it holds against
+  `limits.planner.max_stream_hold_chars`, and streams nothing more from a reply nested deeper than `MAX_JSON_DEPTH`. `FinalAnswer.raw_text` and `ToolCallBatch.raw_text` (the reply text the step was parsed from; a
+  LENGTH refusal's `raw_output` is that text); `TruncatedFinalAnswerEvent`.
+
+- The tool conformance suite checks that an undeclared key is refused
+  (`undeclared_key_refused`); the generative closure harness
+  (tests/core/test_tool_input_closure.py) runs in CI: generated schemas,
+  where validation and the published JSON Schema agree on every injected
+  key, and generated values of many kinds through every dispatch path,
+  where no unvalidated instance reaches a tool and no value's own methods
+  run.
+
 - `SideEffect.parallel_safe`: true for `READ_ONLY` and `EXTERNAL_READ`; the one
   predicate `ToolExecutor` schedules by and the catalog renders from.
   `scheduling_side_effect(tool)` (fairlib.core.interfaces.tools): the declared
@@ -1573,11 +1730,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `temporal_context_time`); `PromptContent.temporal_context`;
   `PromptCapture.temporal_context` and `PromptCapture.temporal_context_time`
   (Optional); `ResolvedSettings.prompts` (`PromptsRecord`).
+  `PromptContent.constrained_decoding` and `PromptContent.tool_input_mode`
+  (the planner's keywords), `PromptCapture.constrained_decoding` and
+  `PromptCapture.tool_input_mode` (the values the planner resolved), and
+  `ResolvedSettings.planner` (`PlannerRecord`).
 
 - The evaluation condition `C0P`: C0 with every prompt feature fairlib ships
   turned on, the time pinned (`PROMPT_FEATURES` in
   `fairlib.evaluation.conditions`, the overlay a condition spreads to turn
   them on).
+
+- Evaluation conditions `C1` (lenient, constrained off), `C2` (strict, constrained off), `C3` (constrained on, reported
+  "not declared" where a route lacks `response_schema`), each with every prompt feature on; the report's
+  `placeholder_inputs`, `declined_calls` and `truncated_final_answers` columns, and a `constrained` column (the calls
+  that carried a schema, read from `ModelRequestEvent.response_schema_digest`, or "not declared"); evidence written
+  before the columns reports them as "-", and so does `placeholder_inputs` for a run whose tools' inputs cannot be
+  judged (no `AbstractToolExecutor`, or a tool input schema with no JSON Schema). `placeholder_inputs` compares with
+  `example_placeholder(slot)` (fairlib.core.prompts.schema_render), the text the catalog's Example call writes. Two
+  conditions with one name are refused with `ConfigurationError` at import. The trace records `TruncatedFinalAnswerEvent` and
+  `ConstrainedDecodingDeclinedEvent`.
+
+- `docs/evaluation/`: the tool-input grid at 15176177 against same-day controls at 91257e83. Under C0 (the shipped
+  settings: constrained decoding on every route that declares `response_schema`, tool input lenient) all 18 cells are
+  within the regression rule, every call is constrained and none is declined. Under C1 (the text path, lenient, every
+  prompt feature on) against the control under C0P, 12 of 18 cells are within the rule; six regressed, accepted as
+  residue: gemini-flash and ollama-llama31-8b on the nested JSON object a text-path action closes (gemini-flash
+  multi_action 24 -> 19, ollama-llama31-8b react 18 -> 12), and hf-gemma3-12b react, hf-qwen25-7b simple_react,
+  ollama-llama31-8b multi_action and ollama-qwen25-14b simple_react within two tasks.
 
 - `docs/evaluation/`: the measured grid summary at the C0 baseline (bef007bc)
   and at the portable message shape (67bfa904), and their diff under the
@@ -1824,7 +2003,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   program names and a tool that declares programs without isolation
   `ISOLATED`, skips a program not installed on this host (and every program
   off Linux), and fails one that is found but refused.
-  `TOOL_CHECKS` lists 16 checks.
+  The `undeclared_key_refused` check validates the tool's input with one
+  key the schema does not declare and fails unless it is refused, naming
+  the key, before the tool runs; a schema that declares `extra="allow"` is
+  skipped. The `input_schema` check reads pydantic's required set by the
+  key validation reads each field under, so an aliased required field is
+  observed. `TOOL_CHECKS` lists 17 checks.
 
 - Capability-enforcement design record for 1.0 (issue 224): enforcement is
   opt-in by design, and changing the default requires a major version.

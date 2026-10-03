@@ -2,6 +2,8 @@
 import asyncio
 from unittest.mock import AsyncMock
 
+import pytest
+
 from fairlib.core.message import Action, FinalAnswer, Thought, ToolCallBatch
 from fairlib.modules.agent.simple_agent import SimpleAgent
 
@@ -66,17 +68,66 @@ def test_agent_calls_aget_history_not_get_history(mock_components):
     mock_components["memory"].get_history.assert_not_called()
 
 
-def test_role_description_constructor_parameter_is_honored(mock_components):
-    # role_description is the system message of the validator rewrite and
-    # the description a manager sees for this agent as a worker.
+def _real_agent(role_description=None, **overrides):
+    from fairlib.modules.action.executor import ToolExecutor
+    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.modules.memory.base import WorkingMemory
+    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+    from tests.modules.planning.scripted_model import ReplyModel
+
+    llm = ReplyModel("Thought: t\nAction:\ntool_name: final_answer\ntool_input: done")
+    registry = ToolRegistry()
+    return SimpleAgent(
+        llm=llm,
+        planner=SimpleReActPlanner(llm, registry),
+        tool_executor=ToolExecutor(registry),
+        memory=WorkingMemory(),
+        role_description=role_description,
+        **overrides,
+    )
+
+
+def test_role_description_constructor_parameter_is_the_planners_role():
+    # role_description is one source: the planner's role definition, the
+    # validator rewrite's system message, and a manager's view of a worker.
+    agent = _real_agent(role_description="A Mars rover operator.")
+    assert agent.role_description == "A Mars rover operator."
+    assert agent.planner.prompt_builder.role_definition.text == (
+        "A Mars rover operator."
+    )
+    assert "A Mars rover operator." in agent.planner.render_system_prompt()
+
+
+def test_an_assigned_role_description_reaches_the_planner_prompt():
+    agent = _real_agent()
+    before = agent.planner.render_system_prompt()
+    agent.role_description = "A careful librarian."
+    assert agent.role_description == "A careful librarian."
+    assert "A careful librarian." not in before
+    assert "A careful librarian." in agent.planner.render_system_prompt()
+    # Assigning None leaves the planner's role as it is.
+    agent.role_description = None
+    assert agent.role_description == "A careful librarian."
+
+
+def test_a_role_description_beside_a_planner_without_prompt_configuration_is_held_by_the_agent(
+    mock_components,
+):
+    from fairlib.core.errors import PromptConfigurationUnsupportedError
+
+    planner = mock_components["planner"]
+    planner.capture_prompt_configuration.side_effect = (
+        PromptConfigurationUnsupportedError("none")
+    )
     agent = SimpleAgent(
         llm=mock_components["llm"],
-        planner=mock_components["planner"],
+        planner=planner,
         tool_executor=mock_components["tool_executor"],
         memory=mock_components["memory"],
         role_description="A Mars rover operator.",
     )
     assert agent.role_description == "A Mars rover operator."
+    planner.apply_prompt_configuration.assert_not_called()
 
 
 def test_role_description_defaults_when_not_given(mock_components):
@@ -87,3 +138,86 @@ def test_role_description_defaults_when_not_given(mock_components):
         memory=mock_components["memory"],
     )
     assert agent.role_description == "A helpful AI assistant."
+
+
+def test_an_executor_over_another_registry_is_refused_at_assignment():
+    import pytest
+
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.action.executor import ToolExecutor
+    from fairlib.modules.action.tools.registry import ToolRegistry
+
+    agent = _real_agent()
+    kept = agent.tool_executor
+    with pytest.raises(ConfigurationError, match="different objects"):
+        agent.tool_executor = ToolExecutor(ToolRegistry())
+    assert agent.tool_executor is kept
+
+
+def test_an_executor_bound_to_another_bus_is_refused_at_assignment():
+    import pytest
+
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.core.event_bus import AgentEventBus
+    from fairlib.modules.action.executor import ToolExecutor
+
+    agent = _real_agent()
+    kept = agent.tool_executor
+    other = ToolExecutor(agent.planner.tool_registry)
+    other.bind_event_bus(AgentEventBus())
+    with pytest.raises(ConfigurationError, match="different event buses"):
+        agent.tool_executor = other
+    assert agent.tool_executor is kept
+
+
+def test_an_assigned_executor_is_bound_to_the_agents_bus():
+    from fairlib.modules.action.executor import ToolExecutor
+
+    agent = _real_agent()
+    replacement = ToolExecutor(agent.planner.tool_registry)
+    assert replacement.event_bus is None
+    agent.tool_executor = replacement
+    assert agent.tool_executor is replacement
+    assert replacement.event_bus is agent.events
+
+
+def test_a_planner_whose_prompt_configuration_cannot_be_captured_refuses_the_role(
+    mock_components,
+):
+    from fairlib.core.errors import ConfigurationError
+
+    planner = mock_components["planner"]
+    planner.capture_prompt_configuration.side_effect = ConfigurationError(
+        "the action schema cannot be built"
+    )
+    with pytest.raises(ConfigurationError, match="action schema cannot be built"):
+        SimpleAgent(
+            llm=mock_components["llm"],
+            planner=planner,
+            tool_executor=mock_components["tool_executor"],
+            memory=mock_components["memory"],
+            role_description="A Mars rover operator.",
+        )
+    agent = SimpleAgent(
+        llm=mock_components["llm"],
+        planner=planner,
+        tool_executor=mock_components["tool_executor"],
+        memory=mock_components["memory"],
+    )
+    with pytest.raises(ConfigurationError, match="action schema cannot be built"):
+        agent.role_description
+    with pytest.raises(ConfigurationError, match="action schema cannot be built"):
+        agent.role_description = "A Mars rover operator."
+
+
+def test_the_new_error_and_event_are_exported_from_fairlib():
+    import fairlib
+    from fairlib.core import errors, events
+
+    assert fairlib.PromptConfigurationUnsupportedError is (
+        errors.PromptConfigurationUnsupportedError
+    )
+    assert issubclass(
+        errors.PromptConfigurationUnsupportedError, errors.ConfigurationError
+    )
+    assert fairlib.AddedNullsRemovedEvent is events.AddedNullsRemovedEvent

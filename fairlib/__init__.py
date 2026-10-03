@@ -56,6 +56,7 @@ from fairlib.core.errors import (
     SandboxWorkerError,
     CapabilityDeniedError,
     CapabilityAttenuationError,
+    PromptConfigurationUnsupportedError,
     MaxStepsExceeded,
     InvalidAgentInputError,
     ValidatorRejectedError,
@@ -103,6 +104,9 @@ from fairlib.core.events import (
     ScheduledGroup,
     StreamFinishReason,
     StreamSource,
+    ReplyFormat,
+    ConstrainedDecodingDeclinedEvent,
+    AddedNullsRemovedEvent,
     SummarizationReason,
     ToolBatchScheduledEvent,
     NetworkEgressDeniedEvent,
@@ -119,6 +123,7 @@ from fairlib.core.events import (
     ToolCallPostEvent,
     ToolCallPreEvent,
     ToolCallRetryEvent,
+    TruncatedFinalAnswerEvent,
     UnverifiedCompletionEvent,
     BreakerStateChangeEvent,
     DegenerateOutputTrimmedEvent,
@@ -239,6 +244,8 @@ _LAZY_LOAD_MAP = {
     "SimpleReActPlanner": "fairlib.modules.planning.simple_react_planner",
     "MultiActionReActPlanner": "fairlib.modules.planning.multi_action_planner",
     "KVFinalAnswerStreamFilter": "fairlib.modules.planning.streaming",
+    "JsonFinalAnswerStreamFilter": "fairlib.modules.planning.streaming",
+    "final_answer_stream_filter": "fairlib.modules.planning.streaming",
     # Memory & RAG Components
     "WorkingMemory": "fairlib.modules.memory.base",
     "LongTermMemory": "fairlib.modules.memory.base",
@@ -393,6 +400,7 @@ __all__ = [
     "DuplicateJobError",
     "WorkQueueBusyError",
     "CapabilityAttenuationError",
+    "PromptConfigurationUnsupportedError",
     "MaxStepsExceeded",
     "InvalidAgentInputError",
     "ValidatorRejectedError",
@@ -433,6 +441,9 @@ __all__ = [
     "ScheduledGroup",
     "StreamFinishReason",
     "StreamSource",
+    "ReplyFormat",
+    "ConstrainedDecodingDeclinedEvent",
+    "AddedNullsRemovedEvent",
     "SummarizationReason",
     "ToolBatchScheduledEvent",
     "ToolCallPostEvent",
@@ -449,6 +460,7 @@ __all__ = [
     "JobCompletedEvent",
     "ToolCallPreEvent",
     "ToolCallRetryEvent",
+    "TruncatedFinalAnswerEvent",
     "UnverifiedCompletionEvent",
     "BreakerStateChangeEvent",
     "DegenerateOutputTrimmedEvent",
@@ -561,6 +573,8 @@ __all__ = [
     "SimpleReActPlanner",
     "MultiActionReActPlanner",
     "KVFinalAnswerStreamFilter",
+    "JsonFinalAnswerStreamFilter",
+    "final_answer_stream_filter",
     # Memory & RAG Components
     "WorkingMemory",
     "LongTermMemory",
@@ -813,7 +827,11 @@ if TYPE_CHECKING:
     from fairlib.modules.planning.react_planner import ReActPlanner
     from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
     from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
-    from fairlib.modules.planning.streaming import KVFinalAnswerStreamFilter
+    from fairlib.modules.planning.streaming import (
+        JsonFinalAnswerStreamFilter,
+        KVFinalAnswerStreamFilter,
+        final_answer_stream_filter,
+    )
 
     # Memory & RAG Components
     from fairlib.modules.memory.base import LongTermMemory, WorkingMemory

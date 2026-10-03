@@ -8,6 +8,11 @@ block, and every field is restored afterwards, so the grid never leaves a
 switch behind and a value the schema refuses is a typed error before any
 model call. C0 is the baseline: the settings as loaded, with no overlay.
 C0P is C0 with every prompt feature on (PROMPT_FEATURES), the time pinned.
+C1, C2 and C3 set the planner's two decoding switches, each with every
+prompt feature on: C1 the text path with lenient tool input, C2 the text
+path with strict tool input, C3 constrained decoding wherever the route
+declares response_schema (a route that does not declare it runs the lenient
+text path, and the report shows it as not declared).
 """
 
 from __future__ import annotations
@@ -71,10 +76,55 @@ CONDITIONS: Tuple[Condition, ...] = (
         "C0 with every prompt feature fairlib ships turned on, the time pinned",
         PROMPT_FEATURES,
     ),
+    Condition(
+        "C1",
+        "C0P on the text path: constrained decoding off, lenient tool input",
+        {
+            **PROMPT_FEATURES,
+            "planner.constrained_decoding": False,
+            "planner.tool_input_mode": "lenient",
+        },
+    ),
+    Condition(
+        "C2",
+        "C0P on the text path: constrained decoding off, strict tool input",
+        {
+            **PROMPT_FEATURES,
+            "planner.constrained_decoding": False,
+            "planner.tool_input_mode": "strict",
+        },
+    ),
+    Condition(
+        "C3",
+        "C0P with constrained decoding on; a route that does not declare "
+        "response_schema runs the lenient text path and is reported not declared",
+        {
+            **PROMPT_FEATURES,
+            "planner.constrained_decoding": True,
+            "planner.tool_input_mode": "lenient",
+        },
+    ),
 )
 """The conditions the grid can run, in report order."""
 
-_BY_NAME: Dict[str, Condition] = {condition.name: condition for condition in CONDITIONS}
+
+def _by_name(conditions: Tuple[Condition, ...]) -> Dict[str, Condition]:
+    """The conditions keyed by name, refusing two that share one.
+
+    Raises:
+        ConfigurationError: When two conditions have the same name.
+    """
+    by_name: Dict[str, Condition] = {}
+    for condition in conditions:
+        if condition.name in by_name:
+            raise ConfigurationError(
+                f"Two evaluation conditions are named {condition.name!r}."
+            )
+        by_name[condition.name] = condition
+    return by_name
+
+
+_BY_NAME: Dict[str, Condition] = _by_name(CONDITIONS)
 
 
 def condition_by_name(name: str) -> Condition:

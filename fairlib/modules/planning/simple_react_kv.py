@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import string
 from collections.abc import Collection
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
@@ -15,11 +16,32 @@ from fairlib.core.message import OBSERVATION_PREFIX
 from fairlib.core.prompts.schema_render import (
     ToolInputShape,
     read_tool_input_text,
+    render_schema_example,
     render_schema_hint,
 )
-from fairlib.core.tool_input_schema import input_schema_keys
+from fairlib.core.tool_input_schema import FinalAnswerInput, input_schema_keys
 
 _CHAT_ROLE_PREFIX_RE = re.compile(r"(?is)^(?:\s|assistant|user|system|tool|:|\*)+\n+")
+
+# The labels are ASCII, so they are matched in any case by folding only the
+# ASCII letters: the fold keeps every offset, where str.lower() can lengthen
+# a character (U+0130 lowers to two code points) and move every offset after
+# it.
+_ASCII_FOLD = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
+def fold_label_case(text: str) -> str:
+    """text with its ASCII letters lowercased, every other character kept, so offsets match text's."""
+    return text.translate(_ASCII_FOLD)
+
+
+def label_end_after_whitespace(text: str, label: str) -> int:
+    """The offset after label when text is only whitespace and then label (in any case), else -1."""
+    start = len(text) - len(text.lstrip())
+    end = start + len(label)
+    if fold_label_case(text[start:end]) == fold_label_case(label):
+        return end
+    return -1
 
 
 def strip_chat_role_prefix(text: str) -> str:
@@ -65,15 +87,15 @@ def _find_line_label(
 
     Only whitespace may sit between the previous newline and the label,
     which accepts indented Action blocks and rejects JSON lines where a
-    quote precedes the key name. lower, when given, is text.lower(): a
+    quote precedes the key name. lower, when given, is fold_label_case(text): a
     caller that searches the same text many times passes it, so the text
-    is lowercased once and each search costs only the distance it covers.
+    is folded once and each search costs only the distance it covers.
     The other finders take lower the same way. end, when given, bounds the
     search to text[:end].
     """
     if lower is None:
-        lower = text.lower()
-    needle = label.lower()
+        lower = fold_label_case(text)
+    needle = fold_label_case(label)
     stop = len(lower) if end is None else end
     pos = start
     while True:
@@ -90,8 +112,8 @@ def _find_label_after_ws(
 ) -> int:
     """Find label when only whitespace separates start from the label."""
     if lower is None:
-        lower = text.lower()
-    needle = label.lower()
+        lower = fold_label_case(text)
+    needle = fold_label_case(label)
     pos = start
     while True:
         idx = lower.find(needle, pos)
@@ -115,7 +137,7 @@ def _find_tool_input_label(
     rejected.
     """
     if lower is None:
-        lower = text.lower()
+        lower = fold_label_case(text)
     needle = "tool_input:"
     # A candidate before the first newline after start is on the same line.
     first_newline = text.find("\n", start)
@@ -149,7 +171,7 @@ def _locate_kv_fields(
     text = response_text
     if anchored:
         text = strip_chat_role_prefix(response_text).lstrip()
-        if not text.lower().startswith("thought:"):
+        if not fold_label_case(text).startswith("thought:"):
             return None
 
     offsets = _kv_label_offsets(text, thought_at=0 if anchored else None)
@@ -183,11 +205,11 @@ def _kv_label_offsets(
     follows the tool name. An absent label reads as -1 and leaves the
     cursor where it was; tool_name: then has no Action: to follow, so it
     is searched as a line label instead. A thought_at the caller already
-    knows (the anchored form) is taken as found. lower is text.lower() when
+    knows (the anchored form) is taken as found. lower is fold_label_case(text) when
     the caller walks the same text more than once.
     """
     if lower is None:
-        lower = text.lower()
+        lower = fold_label_case(text)
     if thought_at is None:
         thought_at = _find_line_label(text, "Thought:", lower=lower)
     cursor = 0 if thought_at < 0 else thought_at + len("Thought:")
@@ -227,7 +249,7 @@ _SCAFFOLDING_LABELS: Tuple[str, ...] = SIMPLE_REACT_KV_LABELS + (
 # tells the model.
 KV_FINAL_ANSWER_FORMAT = (
     "a final answer is an Action of its own, with tool_name: final_answer "
-    "and the answer as tool_input"
+    f"and tool_input: {render_schema_example(FinalAnswerInput)}"
 )
 
 
@@ -263,9 +285,9 @@ def kv_scaffolding_label(line: str, field_names: Collection[str]) -> Optional[st
     field_names is the tool's own field line, not scaffolding.
     """
     stripped = line.lstrip()
-    lowered = stripped.lower()
+    lowered = fold_label_case(stripped)
     for label in _SCAFFOLDING_LABELS:
-        if lowered.startswith(label.lower()):
+        if lowered.startswith(fold_label_case(label)):
             if stripped[: len(label) - 1] in field_names:
                 return None
             return label
@@ -306,7 +328,7 @@ def simple_react_kv_blocks(text: str) -> List[str]:
         return [text]
     # Lowercased once for the whole walk, so each turn costs only its own
     # search distance and many turns stay linear in the text's length.
-    lower = text.lower()
+    lower = fold_label_case(text)
     blocks: List[str] = []
     start = _find_line_label(text, "Thought:", lower=lower)
     while start >= 0:

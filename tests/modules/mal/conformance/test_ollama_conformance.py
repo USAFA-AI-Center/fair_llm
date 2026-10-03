@@ -16,7 +16,7 @@ from fairlib.conformance import (
     CheckStatus,
     acheck_chat_model_conformance,
 )
-from fairlib.core.message import Message
+from fairlib.core.message import Message, Usage
 from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 
 _REPLY = "ready."
@@ -100,10 +100,35 @@ def _conforming_case(options=None) -> ChatModelConformanceCase:
         finally:
             client.post = healthy
 
+    @contextlib.contextmanager
+    def billed_failure_mode():
+        # A counted reply whose content the adapter cannot read.
+        unreadable = MagicMock()
+        unreadable.raise_for_status = MagicMock()
+        unreadable.json.return_value = {
+            "model": "conformance-llama",
+            "message": {"role": "assistant", "content": ["not", "text"]},
+            "prompt_eval_count": 1000,
+            "eval_count": 50,
+            "done": True,
+            "done_reason": "stop",
+        }
+
+        async def counted(url: str, **kwargs: object) -> MagicMock:
+            return show if url.endswith("/api/show") else unreadable
+
+        healthy = client.post
+        client.post = AsyncMock(side_effect=counted)
+        try:
+            yield Usage(prompt_tokens=1000, completion_tokens=50)
+        finally:
+            client.post = healthy
+
     return ChatModelConformanceCase(
         model=adapter,
         recorded_request=recorded_request,
         failure_mode=failure_mode,
+        billed_failure_mode=billed_failure_mode,
         vision_sample=Message(
             role="user",
             content="what is in this image?",
@@ -123,3 +148,5 @@ def test_ollama_adapter_conforms():
     assert report.ok, report.render()
     merge = next(f for f in report.findings if f.check == "construction_stop_merge")
     assert merge.status is CheckStatus.PASSED, report.render()
+    billed = next(f for f in report.findings if f.check == "billed_failure_accounting")
+    assert billed.status is CheckStatus.PASSED, report.render()

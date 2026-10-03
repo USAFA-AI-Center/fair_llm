@@ -24,9 +24,31 @@ from fairlib.conformance import (
     acheck_chat_model_conformance,
 )
 from fairlib.core.message import Message
+from fairlib.modules.mal.huggingface_adapter import GRAMMAR_INSTALLED
 
 _MODULE = "fairlib.modules.mal.huggingface_adapter"
 _REPLY = "Hello from the model"
+
+
+class _RecordingCompiler:
+    """A real grammar compiler over a minimal real vocabulary, recording each schema.
+
+    The tokenizer double has no vocabulary the grammar backend can read, so
+    the case gives the adapter a compiler over printable ASCII; the schema
+    text it compiles is the request's evidence that the schema was carried.
+    """
+
+    def __init__(self) -> None:
+        import xgrammar
+
+        vocab = [chr(code) for code in range(32, 127)] + ["<eos>"]
+        info = xgrammar.TokenizerInfo(vocab, stop_token_ids=[len(vocab) - 1])
+        self._compiler = xgrammar.GrammarCompiler(info)
+        self.last = None
+
+    def compile_json_schema(self, text, **kwargs):
+        self.last = text
+        return self._compiler.compile_json_schema(text, **kwargs)
 
 
 @pytest.mark.parametrize("do_sample", [True, False], ids=["sampling", "greedy"])
@@ -98,6 +120,9 @@ def test_huggingface_adapter_conforms(do_sample):
         # A greedy adapter declares the output budget alone, so the option
         # check sees the sampling names refused typed rather than dropped.
         adapter = HuggingFaceAdapter(verbose=False, stream=True, do_sample=do_sample)
+        compiler = _RecordingCompiler() if GRAMMAR_INSTALLED else None
+        if compiler is not None:
+            adapter._grammar_compiler = lambda: compiler
 
         def recorded_request() -> object:
             # The prompt and the generation call are two halves of one
@@ -107,7 +132,11 @@ def test_huggingface_adapter_conforms(do_sample):
             prompt = (
                 call.args[0] if call and call.args else call.kwargs if call else None
             )
-            return {"prompt": prompt, "generation": generator.call_args}
+            return {
+                "prompt": prompt,
+                "generation": generator.call_args,
+                "grammar": compiler.last if compiler is not None else None,
+            }
 
         @contextlib.contextmanager
         def failure_mode():
@@ -124,6 +153,8 @@ def test_huggingface_adapter_conforms(do_sample):
             built = HuggingFaceAdapter(
                 verbose=False, stream=True, do_sample=do_sample, stop=[stop]
             )
+            if compiler is not None:
+                built._grammar_compiler = lambda: compiler
             return ChatModelConformanceCase(
                 model=built, recorded_request=recorded_request
             )
@@ -142,5 +173,10 @@ def test_huggingface_adapter_conforms(do_sample):
         )
         report = asyncio.run(asyncio.wait_for(acheck_chat_model_conformance(case), 60))
         assert report.ok, report.render()
+        schema = next(
+            f for f in report.findings if f.check == "response_schema_handling"
+        )
+        assert schema.status is CheckStatus.PASSED, report.render()
+        assert ("carries response_schema" in schema.detail) is GRAMMAR_INSTALLED
         merge = next(f for f in report.findings if f.check == "construction_stop_merge")
         assert merge.status is CheckStatus.PASSED, report.render()

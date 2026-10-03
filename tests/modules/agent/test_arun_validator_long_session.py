@@ -30,7 +30,7 @@ from fairlib import (
     ResponseRepeatEvent,
     Verdict,
 )
-from fairlib.core.errors import ConfigurationError
+from fairlib.core.errors import PromptConfigurationUnsupportedError
 from fairlib.core.message import FinalAnswer, Message
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.summarization import SummarizingMemory
@@ -88,7 +88,7 @@ class _ScriptedPlanner:
     def capture_prompt_configuration(self):
         # Refuses, matching the AbstractPlanner default: this planner has no
         # prompt configuration, so the validator rewrite uses its default role.
-        raise ConfigurationError(
+        raise PromptConfigurationUnsupportedError(
             "Planner does not support prompt configuration capture."
         )
 

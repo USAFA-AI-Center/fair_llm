@@ -127,8 +127,9 @@ def test_ten_step_run_prepares_the_builder_once(monkeypatch):
         planner._prepare_and_build_messages(HISTORY, "go")
 
     assert clone_calls["n"] == 1, "builder must be prepared once, not per step"
-    assert 1 <= schema_renders["n"] <= 12, (
-        "each tool's schema renders at most once across the run"
+    # Twelve tools and the final_answer entry, each rendered once.
+    assert 1 <= schema_renders["n"] <= 13, (
+        "each catalog entry's schema renders at most once across the run"
     )
 
 
@@ -180,7 +181,7 @@ def test_cache_invalidates_on_prompt_builder_assignment():
     assert "A very different role." in prompt
     # The mandatory rules survive the swap - the parser contract cannot be
     # customized away.
-    assert "Your entire response MUST be a single, valid JSON object" in prompt
+    assert "Your entire response is exactly one JSON object" in prompt
 
 
 def test_prepared_builder_is_not_mutated_by_repeat_builds():
@@ -190,8 +191,8 @@ def test_prepared_builder_is_not_mutated_by_repeat_builds():
     first = planner._prepare_and_build_messages(HISTORY, "go")[0].content
     for _ in range(5):
         again = planner._prepare_and_build_messages(HISTORY, "go")[0].content
-    assert first.count("Your entire response MUST be a single, valid JSON object") == 1
-    assert again.count("Your entire response MUST be a single, valid JSON object") == 1
+    assert first.count("Your entire response is exactly one JSON object") == 1
+    assert again.count("Your entire response is exactly one JSON object") == 1
     assert again.count("- tool_00:") == 1
 
 

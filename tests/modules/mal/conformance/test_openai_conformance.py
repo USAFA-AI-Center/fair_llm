@@ -4,6 +4,7 @@
 
 import asyncio
 import contextlib
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -16,7 +17,7 @@ from fairlib.conformance import (
     CheckStatus,
     acheck_chat_model_conformance,
 )
-from fairlib.core.message import Message
+from fairlib.core.message import Message, Usage
 from fairlib.modules.mal.openai_adapter import OpenAIAdapter
 
 _REPLY = "ready."
@@ -111,10 +112,42 @@ def _conforming_case(options=None) -> ChatModelConformanceCase:
                 side_effect=async_create
             )
 
+    @contextlib.contextmanager
+    def billed_failure_mode():
+        # A strict-mode refusal: the provider counted the call.
+        refusal = SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content=None, refusal="No."),
+                    finish_reason="stop",
+                )
+            ],
+            usage=SimpleNamespace(
+                prompt_tokens=1000,
+                completion_tokens=50,
+                total_tokens=1050,
+                prompt_tokens_details=None,
+                completion_tokens_details=None,
+            ),
+            model="gpt-conformance",
+        )
+
+        async def refused(**kwargs):
+            return refusal
+
+        adapter.async_client.chat.completions.create = MagicMock(side_effect=refused)
+        try:
+            yield Usage(prompt_tokens=1000, completion_tokens=50)
+        finally:
+            adapter.async_client.chat.completions.create = MagicMock(
+                side_effect=async_create
+            )
+
     return ChatModelConformanceCase(
         model=adapter,
         recorded_request=recorded_request,
         failure_mode=failure_mode,
+        billed_failure_mode=billed_failure_mode,
         vision_sample=Message(
             role="user",
             content="what is in this image?",
@@ -134,3 +167,5 @@ def test_openai_adapter_conforms():
     assert report.ok, report.render()
     merge = next(f for f in report.findings if f.check == "construction_stop_merge")
     assert merge.status is CheckStatus.PASSED, report.render()
+    billed = next(f for f in report.findings if f.check == "billed_failure_accounting")
+    assert billed.status is CheckStatus.PASSED, report.render()

@@ -1,6 +1,14 @@
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    field_validator,
+)
 from pydantic_core import PydanticCustomError
 
 from fairlib.core.limits import optional_float
@@ -269,6 +277,9 @@ class ToolDispatchSettings(BaseModel):
     max_actions_per_turn: int = Field(default=16, ge=1)
     """Upper bound on actions per planner turn; an oversized turn raises PlannerParseError before dispatch."""
 
+    max_tool_retries: StrictInt = Field(default=0, ge=0)
+    """Re-dispatch budget for retryable read-only tool failures within one turn; 0 disables. SimpleAgent's max_tool_retries None reads it."""
+
 
 class BreakerSettings(BaseModel):
     """Per-provider circuit breaker knobs for the MAL adapters' async paths."""
@@ -291,6 +302,23 @@ class SanitizerSettings(BaseModel):
 
     enabled: bool = False
     """If False, planner parse failures do not attempt degenerate trim."""
+
+
+class PlannerSettings(BaseModel):
+    """How a text planner asks its model for the next action.
+
+    Both switches are read on every planner call, so a settings change
+    reaches a planner already built; a planner keyword given at
+    construction beats the setting.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    constrained_decoding: StrictBool = True
+    """If True, a call on a model that declares response_schema and can express the planner's action schema is constrained to it; otherwise the call takes the text path."""
+
+    tool_input_mode: Literal["lenient", "strict"] = "lenient"
+    """How a text-path reply is read: strict reads one JSON object as each tool_input and repairs nothing; lenient also reads key-value field text, bare text and a repaired JSON reply."""
 
 
 class StreamingSettings(BaseModel):
@@ -707,6 +735,9 @@ class AppSettings(BaseModel):
 
     streaming: StreamingSettings = Field(default_factory=StreamingSettings)
     """Streaming model calls through the agent loop as typed events (opt-in)."""
+
+    planner: PlannerSettings = Field(default_factory=PlannerSettings)
+    """How a text planner asks for and reads the next action (constrained decoding, tool-input mode)."""
 
     limits: LimitsSettings = Field(default_factory=LimitsSettings)
     """Every cap, grouped by component; 0 means unlimited (opt-in hardening)."""

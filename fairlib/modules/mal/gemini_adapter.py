@@ -16,6 +16,7 @@ from typing import (
     Dict,
     Iterator,
     List,
+    Mapping,
     Optional,
     Tuple,
     Union,
@@ -38,6 +39,7 @@ else:
 
 from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
 from fairlib.core.generation_options import (
+    CALL_ONLY_OPTION_NAMES,
     GENERATION_OPTION_NAMES,
     canonical_option_names,
 )
@@ -57,6 +59,12 @@ from fairlib.core.limits import (
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Role, Usage
 from fairlib.modules.mal.resilience import Resilience
+from fairlib.modules.mal.schema_dialects import (
+    GEMINI,
+    RAW_OUTPUT_CHARS,
+    prepared_schema,
+    schema_refusal,
+)
 from fairlib.modules.mal.usage_mapping import usage_from_gemini_response
 
 logger = get_logger(__name__)
@@ -86,7 +94,9 @@ _OPTION_ALIASES: Dict[str, str] = {
 }
 
 # The request options a call may set: sampling, budget, stop, seed, output
-# shape, thinking, and safety. Every other field of the SDK's request config
+# shape, thinking, and safety. response_schema is fairlib's neutral JSON
+# Schema option, sent as response_json_schema; the SDK's own OpenAPI-subset
+# response_schema field is not a call option. Every other field of the SDK's request config
 # is refused, because some of them (http_options, and whatever a later SDK
 # adds) change where or how the request travels rather than what the model
 # generates, and the destination is fixed by this class, not by a call.
@@ -108,8 +118,6 @@ GENERATION_OPTIONS: frozenset[str] = frozenset(
         "top_p",
     }
 )
-
-_RAW_OUTPUT_CHARS = 2000
 
 # The real types an image entry may have; exact_isinstance verifies one of
 # them before the buffer is read.
@@ -180,17 +188,28 @@ class GeminiAdapter(AbstractChatModel):
 
     One client serves the synchronous and asynchronous paths; the SDK's
     own request timeout bounds a hung call and the shared Resilience
-    deadline and breaker sit on top of it for the async paths.
+    deadline and breaker sit on top of it for the async paths. A call's
+    response_schema (or its synonym response_json_schema) is sent as
+    response_json_schema in the gemini dialect
+    (fairlib.modules.mal.schema_dialects), with response_mime_type
+    application/json.
     """
 
     # The request config fields a call may set beyond the neutral options:
     # output shape, thinking, safety, candidate count and the API's own
-    # budget and stop names.
-    provider_option_names = GENERATION_OPTIONS - GENERATION_OPTION_NAMES
-    # The API's own budget and stop names spell the neutral max_tokens and
-    # stop, so they get those options' checks and never ride beside them.
+    # budget, stop and JSON Schema names.
+    provider_option_names = GENERATION_OPTIONS - (
+        GENERATION_OPTION_NAMES | CALL_ONLY_OPTION_NAMES
+    )
+    # The API's own budget, stop and JSON Schema names spell the neutral
+    # max_tokens, stop and response_schema, so they get those options'
+    # checks and never ride beside them.
     provider_option_aliases = MappingProxyType(
-        {"max_output_tokens": "max_tokens", "stop_sequences": "stop"}
+        {
+            "max_output_tokens": "max_tokens",
+            "response_json_schema": "response_schema",
+            "stop_sequences": "stop",
+        }
     )
 
     def __init__(
@@ -285,6 +304,10 @@ class GeminiAdapter(AbstractChatModel):
                 value = [value]
             aliased[field] = value
         return aliased
+
+    def response_schema_refusal(self, schema: Mapping[str, Any]) -> Optional[str]:
+        """Why the API cannot constrain a reply to schema (the gemini dialect)."""
+        return schema_refusal(schema, GEMINI)
 
     def _image_part(self, image: object) -> Any:
         """Build the inline image part, refusing bytes of an unknown format.
@@ -395,14 +418,37 @@ class GeminiAdapter(AbstractChatModel):
             ) from exc
 
     def _request(
-        self, messages: List[Message], kwargs: Dict[str, Any]
+        self,
+        messages: List[Message],
+        kwargs: Dict[str, Any],
+        schema: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """The keyword arguments of one generate_content call."""
+        """The keyword arguments of one generate_content call.
+
+        kwargs are the call's checked options with its response_schema
+        popped (_call_response_schema); a schema is sent as
+        response_json_schema with response_mime_type application/json.
+
+        Raises:
+            ConfigurationError: When a call names a response_schema beside a
+                response_mime_type other than application/json.
+        """
+        options = dict(kwargs)
+        if schema is not None:
+            mime = options.get("response_mime_type", "application/json")
+            if mime != "application/json":
+                raise ConfigurationError(
+                    f"{type(self).__name__} sends a response_schema as JSON; a "
+                    "call naming one sets no response_mime_type but "
+                    "application/json."
+                )
+            options["response_json_schema"] = prepared_schema(schema, GEMINI).schema
+            options["response_mime_type"] = "application/json"
         system_instruction, contents = self._prepare_messages(messages)
         return {
             "model": self.model_name,
             "contents": contents,
-            "config": self._generation_config(system_instruction, kwargs),
+            "config": self._generation_config(system_instruction, options),
         }
 
     def _reply(self, response: Any) -> Message:
@@ -417,7 +463,8 @@ class GeminiAdapter(AbstractChatModel):
         Raises:
             DegradedResponse: When the response carries no candidate with
                 a stop reason at all (a blocked prompt, or a body the SDK
-                could not shape).
+                could not shape), carrying the usage the response reports
+                (a blocked prompt is counted), so the call is charged.
         """
         text = _text_of(response)
         usage = usage_from_gemini_response(response)
@@ -427,7 +474,8 @@ class GeminiAdapter(AbstractChatModel):
                     DegradedResponse.Kind.MALFORMED_RESPONSE,
                     "Gemini returned a response with no candidate.",
                     provider="gemini",
-                    raw_output=bounded(repr(response), _RAW_OUTPUT_CHARS),
+                    raw_output=bounded(repr(response), RAW_OUTPUT_CHARS),
+                    usage=usage,
                 )
             text = ""
         return Message(role="assistant", content=text, usage=usage)
@@ -442,15 +490,19 @@ class GeminiAdapter(AbstractChatModel):
         Invoke the model synchronously; the SDK-native timeout bounds the call.
 
         Raises:
-            DegradedResponse: when the Gemini client raises or returns no
-                text; the original exception is chained.
+            DegradedResponse: when the Gemini client raises, the original
+                exception chained; MALFORMED_RESPONSE, carrying the usage
+                the response reports, when it carries no candidate.
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
         kwargs = self._checked_call_options(kwargs)
-        request = self._request(messages, kwargs)
+        schema = self._call_response_schema(kwargs)
+        request = self._request(messages, kwargs, schema)
         with self._invocation(messages) as call:
-            self._emit_request(messages, _payload_roles(request))
+            self._emit_request(
+                messages, _payload_roles(request), response_schema=schema
+            )
             try:
                 response = self.client.models.generate_content(**request)
             except Exception as e:
@@ -462,13 +514,15 @@ class GeminiAdapter(AbstractChatModel):
         Invoke the model with the async client.
 
         Raises:
-            DegradedResponse: when the Gemini client raises or returns no
-                text; the original exception is chained.
+            DegradedResponse: when the Gemini client raises, the original
+                exception chained; MALFORMED_RESPONSE, carrying the usage
+                the response reports, when it carries no candidate.
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
         kwargs = self._checked_call_options(kwargs)
-        request = self._request(messages, kwargs)
+        schema = self._call_response_schema(kwargs)
+        request = self._request(messages, kwargs, schema)
 
         async def _call() -> Message:
             try:
@@ -478,7 +532,9 @@ class GeminiAdapter(AbstractChatModel):
             return self._reply(response)
 
         with self._invocation(messages) as call:
-            self._emit_request(messages, _payload_roles(request))
+            self._emit_request(
+                messages, _payload_roles(request), response_schema=schema
+            )
             return call.completed(await self._resilience.invoke_async(_call))
 
     def _chunk(self, response: Any) -> Tuple[str, Optional[Usage]]:
@@ -501,8 +557,9 @@ class GeminiAdapter(AbstractChatModel):
         """
         self._enforce_model_capability()
         kwargs = self._checked_call_options(kwargs)
-        request = self._request(messages, kwargs)
-        self._emit_request(messages, _payload_roles(request))
+        schema = self._call_response_schema(kwargs)
+        request = self._request(messages, kwargs, schema)
+        self._emit_request(messages, _payload_roles(request), response_schema=schema)
         usage: Optional[Usage] = None
         try:
             for chunk in self.client.models.generate_content_stream(**request):
@@ -527,8 +584,9 @@ class GeminiAdapter(AbstractChatModel):
         """
         self._enforce_model_capability()
         kwargs = self._checked_call_options(kwargs)
-        request = self._request(messages, kwargs)
-        self._emit_request(messages, _payload_roles(request))
+        schema = self._call_response_schema(kwargs)
+        request = self._request(messages, kwargs, schema)
+        self._emit_request(messages, _payload_roles(request), response_schema=schema)
 
         async def _call() -> AsyncIterator[Message]:
             usage: Optional[Usage] = None
@@ -562,7 +620,15 @@ class GeminiAdapter(AbstractChatModel):
             # for the two penalties, so they are refused before the call
             # rather than reported as a provider failure.
             generation_options=frozenset(
-                {"max_tokens", "seed", "stop", "temperature", "top_k", "top_p"}
+                {
+                    "max_tokens",
+                    "response_schema",
+                    "seed",
+                    "stop",
+                    "temperature",
+                    "top_k",
+                    "top_p",
+                }
             ),
             tool_results=False,
             # The Gemini API refuses more than 5 stop sequences.

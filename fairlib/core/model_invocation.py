@@ -7,7 +7,8 @@ bus is bound. With no bus bound it costs nothing beyond a clock read and
 resolves nothing, so an adapter used outside an agent never pays for
 observability it did not ask for. A bound CostBudget reserves against the
 exact transported messages on enter and settles via consume_reservation on
-exit (failure releases); the bus event is telemetry after settle.
+exit (failure releases, unless it carries a billed reply's usage, which
+settles); the bus event is telemetry after settle.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Callable, Iterator, List, Optional, Sequence, Tuple
 
 from fairlib.core.budget import CostBudget, require_cost_budget
-from fairlib.core.errors import ConfigurationError, FairlibError
+from fairlib.core.errors import ConfigurationError, DegradedResponse, FairlibError
 from fairlib.core.events import (
     FairlibEvent,
     ModelInvocationEvent,
@@ -48,10 +49,12 @@ __all__ = [
     "ModelIdentity",
     "ModelInvocation",
     "StreamBudgetHold",
+    "failure_usage",
     "reply_usage",
     "request_digest",
     "reserved_usd",
     "resolve_model_identity",
+    "response_schema_digest",
     "stream_budget_scope",
 ]
 
@@ -84,6 +87,29 @@ def request_digest(messages: Sequence[Message]) -> str:
             exact_str(payload).encode("utf-8"), digest_size=_DIGEST_BYTES
         ).hexdigest()
     except Exception:  # noqa: BLE001 - message metadata is caller data
+        return DIGEST_UNAVAILABLE
+
+
+def response_schema_digest(schema: object) -> str:
+    """Return a stable hex digest of a response_schema, never the schema.
+
+    The schema is written as canonical JSON (sorted keys, no spaces), so two
+    equal schemas share a digest whatever their key order. Like
+    request_digest it never fails the call it describes: a schema that
+    cannot be written digests to DIGEST_UNAVAILABLE.
+    """
+    try:
+        payload = json.dumps(
+            schema,
+            sort_keys=True,
+            ensure_ascii=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+        return hashlib.blake2b(
+            exact_str(payload).encode("utf-8"), digest_size=_DIGEST_BYTES
+        ).hexdigest()
+    except Exception:  # noqa: BLE001 - the schema is caller data
         return DIGEST_UNAVAILABLE
 
 
@@ -172,6 +198,25 @@ def reply_usage(reply: object) -> Optional[Usage]:
             return None
         usage = reply.usage
     except Exception:  # noqa: BLE001 - the reply is adapter data
+        return None
+    return usage if exact_isinstance(usage, Usage) else None
+
+
+def failure_usage(exc: object) -> Optional[Usage]:
+    """Read the usage of a billed reply off a call's failure, once, totally.
+
+    A DegradedResponse whose usage is set stands for a reply the provider
+    billed and the adapter refused (a strict-mode refusal, a reply with no
+    text); the one-shot and stream accounting seams charge it as they
+    charge a completed reply. Any other failure, and a usage that is not a
+    Usage, is None: that call is released uncharged. The read never fails
+    the error path it sits on.
+    """
+    try:
+        if not exact_isinstance(exc, DegradedResponse):
+            return None
+        usage = exc.usage
+    except Exception:  # noqa: BLE001 - the failure may be a plugin's subclass
         return None
     return usage if exact_isinstance(usage, Usage) else None
 
@@ -356,15 +401,19 @@ class ModelInvocation:
 
     def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
         # Keep the reserve until settle on success so concurrent callers still
-        # see the hold. Failure releases without charging. Settle here (not in
-        # a bus subscriber) so BudgetExceededError reaches the caller.
+        # see the hold. Failure releases without charging, except a failure
+        # carrying the usage of a reply the provider billed (failure_usage),
+        # which settles that usage as a completed reply would. Settle here
+        # (not in a bus subscriber) so BudgetExceededError reaches the caller.
         # Ledger I/O failures at settle/release must not discard a paid reply
         # or mask the original provider exception.
-        reserved_for_event = 0.0
         failed = isinstance(exc, BaseException)
-        if failed:
+        billed = failure_usage(exc) if failed else None
+        if failed and billed is None:
             self._safe_release_budget()
         else:
+            if billed is not None:
+                self._usage = billed
             reserved_for_event = self._reserved_usd
             self._reserved_usd = 0.0
             self._safe_settle_budget(reserved_for_event)
@@ -376,15 +425,15 @@ class ModelInvocation:
             if failed:
                 outcome = ModelInvocationOutcome.FAILED
                 error_type: Optional[str] = exception_type_name(exc)
-                usage: Optional[Usage] = None
-                reserved_usd = 0.0
+                # The billed reply's usage, settled above, or None.
+                usage: Optional[Usage] = billed
             else:
                 outcome = ModelInvocationOutcome.COMPLETED
                 error_type = None
                 usage = self._usage
-                # Already settled above; zero so the bus subscriber does not
-                # double-charge.
-                reserved_usd = 0.0
+            # Already settled or released above; zero so the bus subscriber
+            # does not double-charge.
+            reserved_usd = 0.0
             self._emit(
                 ModelInvocationEvent(
                     model_name=model_name,

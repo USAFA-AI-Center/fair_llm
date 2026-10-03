@@ -1,7 +1,7 @@
 import abc
 from typing import TYPE_CHECKING, List, Optional, Union
 
-from fairlib.core.errors import ConfigurationError
+from fairlib.core.errors import PromptConfigurationUnsupportedError
 from fairlib.core.message import (
     OBSERVATION_MARKER_KEY,
     OBSERVATION_PREFIX,
@@ -35,10 +35,19 @@ class AbstractPlanner(abc.ABC):
     step whose model call reports done_reason LENGTH is refused when it
     would call tools, never dispatched, because its last value runs to
     where the model was stopped; the agent's length-retry path asks again.
-    A final answer cut off the same way is returned with its usage; it
-    reaches the caller, not a tool. A step with no usage cannot be judged,
-    so an adapter whose stream reports no usage leaves a cut tool call
-    undetected.
+    A final answer cut off the same way is not complete either: with the
+    agent's length-retry policy on it is re-planned at a larger budget, and
+    with the policy off it is returned and TruncatedFinalAnswerEvent fires.
+    A planner also carries the reply text it parsed a step from
+    (ToolCallBatch.raw_text, FinalAnswer.raw_text), which a refusal of the
+    step quotes. A step with no usage cannot be judged, so an adapter whose
+    stream reports no usage leaves a cut step undetected.
+
+    A planner that opens a PLANNER stream states the wire format it asked
+    the model for on the stream's start event (ModelStreamStartEvent
+    reply_format), so a consumer chooses that stream's filter from the
+    event; a planner that states none leaves the consumer to print the
+    returned answer.
     """
 
     @property
@@ -137,14 +146,25 @@ class AbstractPlanner(abc.ABC):
         """
 
     def capture_prompt_configuration(self) -> "PromptCapture":
-        """Return structured prompt content for agent config export."""
-        raise ConfigurationError(
+        """Return structured prompt content for agent config export.
+
+        A planner with no prompt configuration refuses with
+        PromptConfigurationUnsupportedError (the default); any other
+        ConfigurationError means its configuration cannot be captured.
+        """
+        raise PromptConfigurationUnsupportedError(
             "Planner does not support prompt configuration capture."
         )
 
     def apply_prompt_configuration(self, content: "PromptContent") -> None:
-        """Apply loadable prompt content onto this planner."""
-        raise ConfigurationError("Planner does not support prompt configuration apply.")
+        """Apply loadable prompt content onto this planner.
+
+        A planner with no prompt configuration refuses with
+        PromptConfigurationUnsupportedError (the default).
+        """
+        raise PromptConfigurationUnsupportedError(
+            "Planner does not support prompt configuration apply."
+        )
 
     @abc.abstractmethod
     def format_turn_for_memory(
