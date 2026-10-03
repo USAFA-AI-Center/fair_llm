@@ -1,15 +1,11 @@
 """A key-value final answer's body, read by the parser and the stream filter alike.
 
-The taught body is one {"text": "..."} object, which is its text. Under the
-lenient tool-input mode the key-value format has no terminator for any
-other body than the end of the response, and the mandatory rules say the
-response ends right after the Action block. So such a body is every line
-after tool_input: through the end of the response: a lead-in line, a list
-under it, blank lines, and any closing prose all belong to the answer. The
-parser commits that text and the stream filter passes exactly the same text
-through, whatever the chunking, for SimpleReActPlanner. ReActPlanner reads
-only its JSON object and refuses a key-value reply. Under the strict mode only
-the object is read, and anything after it is refused.
+The body is the text after tool_input: through the end of the response, and
+the parser reads it as exactly one {"text": "..."} object, the taught shape:
+anything else (bare text, a list, a JSON string literal, another object, text
+after the object) is refused. The stream filter passes exactly the text the
+parser reads, whatever the chunking, and nothing for a body it refuses.
+ReActPlanner reads only its JSON object and refuses a key-value reply.
 """
 
 from __future__ import annotations
@@ -27,7 +23,8 @@ from fairlib.modules.planning.streaming import KVFinalAnswerStreamFilter
 
 HEAD = "Thought: I have what I need.\nAction:\ntool_name: final_answer\n"
 
-# (id, completion, the answer SimpleReActPlanner commits)
+# (id, completion, the answer the body is or reads as); only the text-object
+# bodies (READ) are read, every other one is refused.
 CASES = [
     (
         "single_line",
@@ -114,6 +111,10 @@ CASES = [
 ]
 
 
+_STRICT_READ = {"text_object_is_its_text", "text_object_across_lines"}
+READ = [case for case in CASES if case[0] in _STRICT_READ]
+
+
 def _stream(text: str, chunks: list[str]) -> str:
     stream_filter = KVFinalAnswerStreamFilter()
     parts = [stream_filter.feed(chunk) for chunk in chunks]
@@ -143,14 +144,14 @@ def _react_parse(text: str) -> FinalAnswer:
 
 
 @pytest.mark.parametrize(
-    ("text", "answer"), [c[1:] for c in CASES], ids=[c[0] for c in CASES]
+    ("text", "answer"), [c[1:] for c in READ], ids=[c[0] for c in READ]
 )
-def test_simple_react_parser_keeps_the_whole_body(text, answer):
+def test_simple_react_parser_reads_the_text_object(text, answer):
     assert _simple_parse(text).text == answer
 
 
 @pytest.mark.parametrize(
-    ("text", "answer"), [c[1:] for c in CASES], ids=[c[0] for c in CASES]
+    ("text", "answer"), [c[1:] for c in READ], ids=[c[0] for c in READ]
 )
 def test_the_stream_matches_the_simple_react_parser(text, answer):
     for chunks in _chunkings(text):
@@ -161,7 +162,10 @@ def test_a_json_shaped_final_answer_streams_nothing_and_both_parsers_return_it()
     text = json.dumps(
         {
             "thought": "done",
-            "action": {"tool_name": "final_answer", "tool_input": "Line one\nLine two"},
+            "action": {
+                "tool_name": "final_answer",
+                "tool_input": {"text": "Line one\nLine two"},
+            },
         }
     )
     assert _simple_parse(text).text == "Line one\nLine two"
@@ -170,19 +174,19 @@ def test_a_json_shaped_final_answer_streams_nothing_and_both_parsers_return_it()
 
 
 def test_a_prose_preamble_does_not_change_the_body():
-    text = "Here is my answer.\n" + CASES[1][1]
-    assert _simple_parse(text).text == CASES[1][2]
+    text = "Here is my answer.\n" + READ[0][1]
+    assert _simple_parse(text).text == READ[0][2]
     for chunks in _chunkings(text):
-        assert _stream(text, chunks) == CASES[1][2], chunks
+        assert _stream(text, chunks) == READ[0][2], chunks
 
 
 ONE_LINE_HEAD = "Thought: done\nAction: tool_name: final_answer tool_input:"
 
 
 def _one_line_variants() -> list[tuple[str, str]]:
-    """Every CASES body behind the one-line Action head, with and without a final newline."""
+    """Every read body behind the one-line Action head, with and without a final newline."""
     variants = []
-    for case_id, text, _ in CASES:
+    for case_id, text, _ in READ:
         body = text[len(HEAD) + len("tool_input:") :]
         for suffix_id, completion in (
             ("newline", ONE_LINE_HEAD + body),
@@ -204,28 +208,24 @@ def test_one_line_action_head_streams_what_the_parser_commits(text):
 
 
 @pytest.mark.parametrize("body", [" \t\n", "\t\n", "   ", "\n\n"])
-def test_a_whitespace_only_body_commits_what_the_stream_sends(body):
+def test_a_whitespace_only_body_is_refused_and_streams_nothing(body):
     text = HEAD + "tool_input:" + body
-    assert _simple_parse(text).text == ""
+    with pytest.raises(PlannerParseError):
+        _simple_parse(text)
     for chunks in _chunkings(text):
         assert _stream(text, chunks) == ""
-
-
-# Under the strict tool-input mode the body is one {"text": "..."} object.
-
-_STRICT_READ = {"text_object_is_its_text", "text_object_across_lines"}
 
 
 @pytest.mark.parametrize(
     ("case_id", "text", "answer"), CASES, ids=[c[0] for c in CASES]
 )
-def test_strict_reads_only_the_text_object(case_id, text, answer):
+def test_the_parser_reads_only_the_text_object(case_id, text, answer):
     planner = SimpleReActPlanner(llm=None, tool_registry=ToolRegistry())
     if case_id in _STRICT_READ:
-        assert planner._parse_strict(text).text == answer
+        assert planner._parse_response(text).text == answer
         return
     with pytest.raises(PlannerParseError):
-        planner._parse_strict(text)
+        planner._parse_response(text)
 
 
 @pytest.mark.parametrize("parse", [_simple_parse, _react_parse])

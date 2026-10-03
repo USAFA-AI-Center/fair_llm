@@ -38,7 +38,7 @@ KV_COMPLETION = (
     "Thought: I know the answer.\n"
     "Action:\n"
     "tool_name: final_answer\n"
-    "tool_input: The answer is 42.\n"
+    'tool_input: {"text": "The answer is 42."}\n'
 )
 
 

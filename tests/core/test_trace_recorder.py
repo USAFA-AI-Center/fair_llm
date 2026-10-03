@@ -173,47 +173,28 @@ def test_a_bounded_run_with_no_tripped_bound_traces_a_null_bound():
     assert payload["achieved"] == "bounded"
 
 
-def _recovery_and_degraded_events():
-    from fairlib.core.events import (
-        DegradedResponseEvent,
-        LeadingJsonRecoveredEvent,
-        MarkdownFenceStrippedEvent,
-    )
+def test_a_degraded_run_is_reproducible_from_its_trace():
+    from fairlib.core.events import DegradedResponseEvent
 
-    return [
-        DegradedResponseEvent(
-            kind="rate_limit",
-            provider="p",
-            retryable=True,
-            should_compress=False,
-            retry_after=2.5,
-            status_code=429,
-            message="slow down",
-        ),
-        LeadingJsonRecoveredEvent(
-            provider="p", original_length=9, retained_length=2, original_text="{} tail"
-        ),
-        MarkdownFenceStrippedEvent(
-            provider="p", original_length=9, retained_length=2, original_text="```{}```"
-        ),
-    ]
-
-
-def test_a_degraded_or_recovered_run_is_reproducible_from_its_trace():
-    events = _recovery_and_degraded_events()
     bus = AgentEventBus()
     with TraceRecorder(bus) as recorder:
-        for event in events:
-            bus.emit(event)
+        bus.emit(
+            DegradedResponseEvent(
+                kind="rate_limit",
+                provider="p",
+                retryable=True,
+                should_compress=False,
+                retry_after=2.5,
+                status_code=429,
+                message="slow down",
+            )
+        )
     trace = recorder.finish(input_text="go")
 
-    assert [record.event_type for record in trace.events] == [
-        type(event).__name__ for event in events
-    ]
+    assert [record.event_type for record in trace.events] == ["DegradedResponseEvent"]
     degraded = trace.events[0].payload
     assert degraded["kind"] == "rate_limit"
     assert degraded["retry_after"] == 2.5
-    assert trace.events[1].payload["original_text"] == "{} tail"
 
 
 class _HostileError(Exception):
@@ -344,7 +325,6 @@ def test_a_traced_run_records_a_refused_reply_as_one_parse_error_event():
         tool_registry=registry,
         stream=False,
         constrained_decoding=False,
-        tool_input_mode="strict",
     )
     bus = AgentEventBus()
     agent = SimpleAgent(

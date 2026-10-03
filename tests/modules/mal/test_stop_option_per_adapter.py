@@ -399,7 +399,7 @@ def test_a_planner_run_on_a_model_with_a_construction_stop_keeps_it():
         async def post(self, url, json=None):
             if url.endswith("/api/chat"):
                 self.posts.append((url, json))
-                content = "Thought: t\nAction:\ntool_name: final_answer\ntool_input: d"
+                content = 'Thought: t\nAction:\ntool_name: final_answer\ntool_input: {"text": "d"}'
                 return _ShowReply(
                     {"message": {"role": "assistant", "content": content}}
                 )

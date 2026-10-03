@@ -110,10 +110,8 @@ class WorkerSubtaskInput(BaseModel):
 
     One required field: the subtask the manager delegates. A single-field
     schema means the executor's input normalization accepts a bare
-    tool_input string and wraps it into this model: that rule serves the
-    lenient text path (planner.tool_input_mode lenient), where a planner
-    may delegate without emitting structured input. Under strict and on a
-    constrained call the model writes {"subtask": "..."}. Authors who need extra
+    tool_input string from a direct executor caller and wraps it into this
+    model; a planner's model writes {"subtask": "..."}. Authors who need extra
     context fields subclass this model, keep subtask required and str, give
     every extra field a default (a second required field would break the
     bare-string path, so construction rejects it), and override
@@ -194,7 +192,7 @@ class WorkerAgentTool(AbstractTool):
                 WorkerSubtaskInput. A replacement must keep subtask as a
                 required str field and give every extra field a default,
                 so the executor's bare-string normalization, which serves
-                the lenient text path, keeps working; construction rejects
+                a direct executor caller, keeps working; construction rejects
                 anything else. Extra fields reach the
                 worker only through a _compose_task override.
             network_egress: Optional static egress declaration override.
@@ -254,11 +252,10 @@ class WorkerAgentTool(AbstractTool):
 
         The contract acall and the executor's bare-string normalization
         depend on is stronger than subtask merely existing: subtask must be
-        a required str, and it must be the only required field, or a text
-        planner's bare-string delegation on the lenient text path fails on
-        every call at runtime (under strict and on a constrained call the
-        model writes {"subtask": "..."}). Checking the real invariant here
-        keeps the failure at construction.
+        a required str, and it must be the only required field, or a direct
+        executor caller's bare-string delegation fails on every call at
+        runtime (a planner's model writes {"subtask": "..."}). Checking the
+        real invariant here keeps the failure at construction.
         """
         if not (isinstance(input_schema, type) and issubclass(input_schema, BaseModel)):
             raise ConfigurationError(

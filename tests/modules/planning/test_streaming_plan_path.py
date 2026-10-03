@@ -36,7 +36,7 @@ KV_COMPLETION = (
     "Thought: I know the answer.\n"
     "Action:\n"
     "tool_name: final_answer\n"
-    "tool_input: The answer is 42.\n"
+    'tool_input: {"text": "The answer is 42."}\n'
 )
 
 
@@ -191,7 +191,7 @@ async def test_stream_event_shapes():
     deltas = [
         "Thought: done\n",
         "Action:\ntool_name: final_answer\n",
-        "tool_input: ok\n",
+        'tool_input: {"text": "ok"}\n',
     ]
     llm = StreamStubModel(scripts=[deltas])
     bus = AgentEventBus()
@@ -396,7 +396,7 @@ async def test_empty_deltas_are_skipped_without_index_gaps():
         "",
         "Thought: done\n",
         "",
-        "Action:\ntool_name: final_answer\ntool_input: ok\n",
+        'Action:\ntool_name: final_answer\ntool_input: {"text": "ok"}\n',
     ]
     llm = StreamStubModel(scripts=[deltas])
     bus = AgentEventBus()
@@ -498,7 +498,7 @@ async def test_non_text_content_chunk_is_skipped_mid_stream():
             SimpleNamespace(content=None),
             Message(
                 role="assistant",
-                content="Action:\ntool_name: final_answer\ntool_input: ok\n",
+                content='Action:\ntool_name: final_answer\ntool_input: {"text": "ok"}\n',
             ),
         ]
     )

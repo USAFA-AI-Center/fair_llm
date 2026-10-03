@@ -95,7 +95,9 @@ class _RecordingShell(AbstractTool):
         return TextResult(result="ran")
 
 
-_FINAL = "Thought: done\nAction:\ntool_name: final_answer\ntool_input: finished"
+_FINAL = (
+    'Thought: done\nAction:\ntool_name: final_answer\ntool_input: {"text": "finished"}'
+)
 
 
 def _turn(tool_input: str) -> str:
@@ -152,7 +154,7 @@ async def test_a_json_tool_input_nested_too_deep_never_crashes_the_run(
     llm = _ScriptedModel(
         [
             _json_turn(planner_class, "shell", f'{{"command": {deep}}}'),
-            _json_turn(planner_class, "final_answer", '"finished"'),
+            _json_turn(planner_class, "final_answer", '{"text": "finished"}'),
         ]
     )
     agent = SimpleAgent(
@@ -180,7 +182,7 @@ async def test_a_misspelled_key_is_refused_so_grep_never_searches_everything(tmp
             _json_turn(
                 ReActPlanner, "grep", '{"pattern": "TODO", "file_glob": "*.py"}'
             ),
-            _json_turn(ReActPlanner, "final_answer", '"refused"'),
+            _json_turn(ReActPlanner, "final_answer", '{"text": "refused"}'),
         ]
     )
     bus = AgentEventBus()

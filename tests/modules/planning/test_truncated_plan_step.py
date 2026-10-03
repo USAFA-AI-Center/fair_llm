@@ -160,11 +160,11 @@ def test_a_tool_call_cut_off_on_length_carries_its_usage(kind, stream):
 
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("kind", ["simple"])
-def test_a_kv_tool_call_with_cut_content_carries_its_usage(kind, stream):
-    step = _plan(kind, _KV_CUT_CALL, _CUT, stream)
-    assert isinstance(step, ToolCallBatch)
-    assert step.usage is not None
-    assert step.usage.done_reason is DoneReason.LENGTH
+def test_a_kv_tool_call_with_cut_content_is_refused_carrying_its_usage(kind, stream):
+    with pytest.raises(PlannerParseError) as caught:
+        _plan(kind, _KV_CUT_CALL, _CUT, stream)
+    assert caught.value.usage is not None
+    assert caught.value.usage.done_reason is DoneReason.LENGTH
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -207,7 +207,7 @@ def test_a_tool_call_that_stopped_normally_is_a_batch(kind, stream, usage):
 @pytest.mark.parametrize("kind", sorted(_PLANNERS))
 def test_a_final_answer_cut_off_on_length_is_still_returned(kind, stream):
     """The planner returns a cut final answer with its usage; the agent judges it."""
-    step = _plan(kind, _call(kind, "final_answer", "forty"), _CUT, stream)
+    step = _plan(kind, _call(kind, "final_answer", {"text": "forty"}), _CUT, stream)
     assert isinstance(step, FinalAnswer)
     assert step.usage == _CUT
 
@@ -216,7 +216,7 @@ def test_a_final_answer_cut_off_on_length_is_still_returned(kind, stream):
 @pytest.mark.parametrize("kind", ["simple", "react"])
 def test_a_simple_agent_never_writes_the_cut_content(kind, stream):
     registry, tool = _registry()
-    final = _call(kind, "final_answer", "done")
+    final = _call(kind, "final_answer", {"text": "done"})
     llm = _UsageModel([(_KV_CUT_CALL, _CUT), (final, _STOP)])
     bus = AgentEventBus()
     errors: List[PlannerParseErrorEvent] = []
@@ -243,7 +243,7 @@ def test_a_json_tool_call_cut_off_through_a_simple_agent_is_retried():
     llm = _UsageModel(
         [
             (_call("multi", "write_file", _WRITE), _CUT),
-            (_call("multi", "final_answer", "done"), _STOP),
+            (_call("multi", "final_answer", {"text": "done"}), _STOP),
         ]
     )
     agent = SimpleAgent(

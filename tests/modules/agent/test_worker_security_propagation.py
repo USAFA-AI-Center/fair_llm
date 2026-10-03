@@ -99,7 +99,7 @@ def _manager_delegates(worker: str, subtask: str) -> str:
     return json.dumps(
         {
             "thought": "delegate",
-            "actions": [{"tool_name": worker, "tool_input": subtask}],
+            "actions": [{"tool_name": worker, "tool_input": {"subtask": subtask}}],
         }
     )
 
@@ -108,14 +108,17 @@ def _manager_final(text: str) -> str:
     return json.dumps(
         {
             "thought": "done",
-            "actions": [{"tool_name": "final_answer", "tool_input": text}],
+            "actions": [{"tool_name": "final_answer", "tool_input": {"text": text}}],
         }
     )
 
 
 def _worker_final(text: str) -> str:
     return json.dumps(
-        {"thought": "done", "action": {"tool_name": "final_answer", "tool_input": text}}
+        {
+            "thought": "done",
+            "action": {"tool_name": "final_answer", "tool_input": {"text": text}},
+        }
     )
 
 

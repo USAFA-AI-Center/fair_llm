@@ -79,17 +79,17 @@ _INSIDE_A_DOCUMENT: ContextVar[bool] = ContextVar(
 )
 
 
-def _validated_without_legacy_date_context(
+def _validated_without_retired_keys(
     data: Any, handler: ModelWrapValidatorHandler[Any]
 ) -> Any:
-    """Validate data once the root document has dropped or refused date_context.
+    """Validate data once the root document has dropped or refused its retired keys.
 
     The root document walks every node it holds, so a manager or worker
     document validated inside it is not walked again.
     """
     if _INSIDE_A_DOCUMENT.get():
         return handler(data)
-    walked = _legacy_date_context_dropped(data)
+    walked = _retired_keys_dropped(data)
     token = _INSIDE_A_DOCUMENT.set(True)
     try:
         return handler(walked)
@@ -97,57 +97,94 @@ def _validated_without_legacy_date_context(
         _INSIDE_A_DOCUMENT.reset(token)
 
 
-def _legacy_date_context_dropped(data: Any) -> Any:
-    """Drop rendered.date_context from a 1.0-1.2 document and every node it holds.
+def _retired_keys_dropped(data: Any) -> Any:
+    """Drop or refuse the retired keys of a document and every node it holds.
 
-    The document's own version decides for every manager and worker node
-    inside it, so a nested node without a version follows its document. A
-    1.3 document carrying the key at any node is refused.
+    rendered.date_context is dropped from a 1.0-1.2 document and refused at
+    1.3; the document's own version decides for every manager and worker
+    node inside it, so a nested node without a version follows its
+    document. resolved_settings.sanitizer, in every version, is dropped when
+    it turns nothing on (enabled false) and refused, naming the node's field
+    path, when it turns on the degenerate-output recovery fairlib does not
+    have.
     """
     if not isinstance(data, dict):
         return data
     version = _coerce_version(data.get("version"))
     if version is not None and version not in _SUPPORTED_VERSIONS:
-        # The version field reports an unsupported version; the key is
+        # The version field reports an unsupported version; the keys are
         # judged only against a version the document can have.
         return data
-    return _date_context_walk(data, legacy=version in _DATE_CONTEXT_VERSIONS)
+    return _retired_keys_walk(data, legacy=version in _DATE_CONTEXT_VERSIONS)
 
 
-def _child_documents(node: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """The manager and worker nodes directly inside node."""
-    children: List[Dict[str, Any]] = []
+def _child_documents(node: Dict[str, Any]) -> List[tuple[str, Dict[str, Any]]]:
+    """The manager and worker nodes directly inside node, each with its field path segment."""
+    children: List[tuple[str, Dict[str, Any]]] = []
     manager = node.get("manager")
     if isinstance(manager, dict):
-        children.append(manager)
+        children.append(("manager.", manager))
     workers = node.get("workers")
     if isinstance(workers, dict):
         children.extend(
-            worker for worker in workers.values() if isinstance(worker, dict)
+            (f"workers.{name}.", worker)
+            for name, worker in workers.items()
+            if isinstance(worker, dict)
         )
     return children
 
 
-def _date_context_node(
-    node: Dict[str, Any], walked: Dict[int, Dict[str, Any]], *, legacy: bool
-) -> Dict[str, Any]:
-    """Return node without its own date_context, holding its walked children."""
-    result = node
+def _without_date_context(node: Dict[str, Any], *, legacy: bool) -> Dict[str, Any]:
+    """node without its own rendered.date_context; refused unless legacy."""
     prompts = node.get("prompts")
-    if isinstance(prompts, dict):
-        rendered = prompts.get("rendered")
-        if isinstance(rendered, dict) and "date_context" in rendered:
-            if not legacy:
-                raise PydanticCustomError(
-                    "date_context_retired",
-                    "'prompts.rendered.date_context' is a 1.0-1.2 key; a 1.3 "
-                    "document does not carry it.",
-                    {},
-                )
-            kept = {
-                key: value for key, value in rendered.items() if key != "date_context"
-            }
-            result = {**node, "prompts": {**prompts, "rendered": kept}}
+    if not isinstance(prompts, dict):
+        return node
+    rendered = prompts.get("rendered")
+    if not isinstance(rendered, dict) or "date_context" not in rendered:
+        return node
+    if not legacy:
+        raise PydanticCustomError(
+            "date_context_retired",
+            "'prompts.rendered.date_context' is a 1.0-1.2 key; a 1.3 "
+            "document does not carry it.",
+            {},
+        )
+    kept = {key: value for key, value in rendered.items() if key != "date_context"}
+    return {**node, "prompts": {**prompts, "rendered": kept}}
+
+
+def _without_sanitizer(node: Dict[str, Any], path: str) -> Dict[str, Any]:
+    """node without its own resolved_settings.sanitizer record; refused when it is enabled.
+
+    path is the node's field path in the document, so a refusal names the
+    field it refuses.
+    """
+    resolved = node.get("resolved_settings")
+    if not isinstance(resolved, dict) or "sanitizer" not in resolved:
+        return node
+    record = resolved["sanitizer"]
+    enabled = record.get("enabled") if isinstance(record, dict) else record
+    if enabled is not None and enabled is not False:
+        raise PydanticCustomError(
+            "sanitizer_removed",
+            "'{path}resolved_settings.sanitizer.enabled' turns on the "
+            "degenerate-output recovery, which fairlib does not have; set it "
+            "to false or drop the record.",
+            {"path": path},
+        )
+    kept = {key: value for key, value in resolved.items() if key != "sanitizer"}
+    return {**node, "resolved_settings": kept}
+
+
+def _retired_keys_node(
+    node: Dict[str, Any],
+    walked: Dict[int, Dict[str, Any]],
+    path: str,
+    *,
+    legacy: bool,
+) -> Dict[str, Any]:
+    """Return node without its own retired keys, holding its walked children."""
+    result = _without_sanitizer(_without_date_context(node, legacy=legacy), path)
     manager = node.get("manager")
     if isinstance(manager, dict):
         walked_manager = walked.get(id(manager), manager)
@@ -164,30 +201,33 @@ def _date_context_node(
     return result
 
 
-def _date_context_walk(root: Dict[str, Any], *, legacy: bool) -> Dict[str, Any]:
-    """Return root without rendered.date_context at any depth, copying what changes.
+def _retired_keys_walk(root: Dict[str, Any], *, legacy: bool) -> Dict[str, Any]:
+    """Return root without its retired keys at any depth, copying what changes.
 
     The walk keeps its own stack, so a deep document never reaches the
     interpreter's recursion limit here. Children are walked before their
-    parent; a node shared by several parents is walked once and every parent
-    holds the same result. A node that holds one of its own ancestors is
-    left as it is for validation to refuse.
+    parent; a node shared by several parents is walked once, under the
+    path it is first reached by, and every parent holds the same result. A
+    node that holds one of its own ancestors is left as it is for
+    validation to refuse.
     """
     walked: Dict[int, Dict[str, Any]] = {}
     on_path: set[int] = set()
-    stack: List[tuple[Dict[str, Any], bool]] = [(root, False)]
+    stack: List[tuple[Dict[str, Any], str, bool]] = [(root, "", False)]
     while stack:
-        node, children_walked = stack.pop()
+        node, path, children_walked = stack.pop()
         key = id(node)
         if children_walked:
             on_path.discard(key)
-            walked[key] = _date_context_node(node, walked, legacy=legacy)
+            walked[key] = _retired_keys_node(node, walked, path, legacy=legacy)
             continue
         if key in walked or key in on_path:
             continue
         on_path.add(key)
-        stack.append((node, True))
-        stack.extend((child, False) for child in _child_documents(node))
+        stack.append((node, path, True))
+        stack.extend(
+            (child, path + segment, False) for segment, child in _child_documents(node)
+        )
     return walked[id(root)]
 
 
@@ -210,14 +250,6 @@ class DefaultModelOverlay(BaseModel):
     default_model: str
     provider: Optional[str] = None
     model_name: Optional[str] = None
-
-
-class SanitizerRecord(BaseModel):
-    """Wire-side sanitizer slice with strict validation."""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    enabled: bool
 
 
 class StreamingRecord(BaseModel):
@@ -280,12 +312,11 @@ class PromptsRecord(BaseModel):
 
 
 class PlannerRecord(BaseModel):
-    """Wire-side planner slice with strict validation: the decoding switches the planner resolved."""
+    """Wire-side planner slice with strict validation: the decoding switch the planner resolved."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
     constrained_decoding: bool
-    tool_input_mode: Literal["lenient", "strict"]
 
 
 class ResolvedSettings(BaseModel):
@@ -293,7 +324,6 @@ class ResolvedSettings(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    sanitizer: SanitizerRecord
     streaming: StreamingRecord
     tool_dispatch: ToolDispatchRecord
     default_model: DefaultModelOverlay
@@ -361,11 +391,11 @@ class AgentConfigDocument(BaseModel):
 
     @model_validator(mode="wrap")
     @classmethod
-    def _drop_legacy_date_context(
+    def _drop_retired_keys(
         cls, data: Any, handler: ModelWrapValidatorHandler[Any]
     ) -> Any:
-        """Drop rendered.date_context from a 1.0-1.2 document; refuse it at 1.3."""
-        return _validated_without_legacy_date_context(data, handler)
+        """Drop or refuse the retired keys (_retired_keys_dropped)."""
+        return _validated_without_retired_keys(data, handler)
 
     @field_validator("resolved_settings", mode="before")
     @classmethod
@@ -424,11 +454,11 @@ class MultiAgentConfigDocument(BaseModel):
 
     @model_validator(mode="wrap")
     @classmethod
-    def _drop_legacy_date_context(
+    def _drop_retired_keys(
         cls, data: Any, handler: ModelWrapValidatorHandler[Any]
     ) -> Any:
-        """Drop rendered.date_context from a 1.0-1.2 document; refuse it at 1.3."""
-        return _validated_without_legacy_date_context(data, handler)
+        """Drop or refuse the retired keys (_retired_keys_dropped)."""
+        return _validated_without_retired_keys(data, handler)
 
     @model_validator(mode="before")
     @classmethod
@@ -641,7 +671,6 @@ __all__ = [
     "PromptsRecord",
     "PlannerRecord",
     "ResolvedSettings",
-    "SanitizerRecord",
     "StreamingRecord",
     "ToolDispatchRecord",
     "deterministic_view",

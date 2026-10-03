@@ -601,8 +601,7 @@ def strip_markdown_fence(text: str) -> str:
     Small local models often fence an otherwise conformant JSON object.
     Unwrapping applies only when the whole response is one fenced block
     with an opening-fence line, content, and a closing fence; anything
-    else is returned unchanged. Callers that parse the unwrapped text
-    emit MarkdownFenceStrippedEvent.
+    else is returned unchanged.
     """
     stripped = text.strip()
     if not stripped.startswith("```") or not stripped.endswith("```"):

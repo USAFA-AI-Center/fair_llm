@@ -8,6 +8,7 @@ from pydantic import (
     StrictBool,
     StrictInt,
     field_validator,
+    model_validator,
 )
 from pydantic_core import PydanticCustomError
 
@@ -297,28 +298,18 @@ class BreakerSettings(BaseModel):
     """How long the breaker stays open before a single half-open probe."""
 
 
-class SanitizerSettings(BaseModel):
-    """Degenerate-output recovery: retry the parse on a trimmed completion and emit DegenerateOutputTrimmedEvent."""
-
-    enabled: bool = False
-    """If False, planner parse failures do not attempt degenerate trim."""
-
-
 class PlannerSettings(BaseModel):
     """How a text planner asks its model for the next action.
 
-    Both switches are read on every planner call, so a settings change
-    reaches a planner already built; a planner keyword given at
-    construction beats the setting.
+    The switch is read on every planner call, so a settings change reaches
+    a planner already built; a planner keyword given at construction beats
+    the setting.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     constrained_decoding: StrictBool = True
-    """If True, a call on a model that declares response_schema and can express the planner's action schema is constrained to it; otherwise the call takes the text path."""
-
-    tool_input_mode: Literal["lenient", "strict"] = "lenient"
-    """How a text-path reply is read: strict reads one JSON object as each tool_input and repairs nothing; lenient also reads bare text and a repaired JSON reply."""
+    """If True, a call on a model that declares response_schema and can express the planner's action schema is constrained to it; otherwise the call takes the text path, which reads the reply as exactly one JSON action object."""
 
 
 class StreamingSettings(BaseModel):
@@ -351,9 +342,6 @@ class PlannerLimits(BaseModel):
 
     max_raw_output_chars: int = Field(default=0, ge=0)
     """Characters of raw model output kept on a PlannerParseError."""
-
-    max_event_text_chars: int = Field(default=0, ge=0)
-    """Characters of recovered text carried on planner repair events."""
 
     max_stream_hold_chars: int = Field(default=0, ge=0)
     """Characters the streaming parser may buffer while waiting for a delimiter."""
@@ -730,14 +718,11 @@ class AppSettings(BaseModel):
     breaker: BreakerSettings = Field(default_factory=BreakerSettings)
     """Per-provider MAL circuit breaker thresholds (async ainvoke/astream only)."""
 
-    sanitizer: SanitizerSettings = Field(default_factory=SanitizerSettings)
-    """Degenerate-output recovery on planner parse failure (opt-in)."""
-
     streaming: StreamingSettings = Field(default_factory=StreamingSettings)
     """Streaming model calls through the agent loop as typed events (opt-in)."""
 
     planner: PlannerSettings = Field(default_factory=PlannerSettings)
-    """How a text planner asks for and reads the next action (constrained decoding, tool-input mode)."""
+    """How a text planner asks for the next action (constrained decoding)."""
 
     limits: LimitsSettings = Field(default_factory=LimitsSettings)
     """Every cap, grouped by component; 0 means unlimited (opt-in hardening)."""
@@ -750,3 +735,28 @@ class AppSettings(BaseModel):
 
     prompts: PromptsSettings = Field(default_factory=PromptsSettings)
     """Prompt features the builder renders (opt-in)."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_or_refuse_the_retired_sanitizer(cls, data: Any) -> Any:
+        """Drop a sanitizer section that turns nothing on; refuse one that enables it.
+
+        The degenerate-output recovery the section switched on is removed. A
+        file recording sanitizer.enabled false (or no value) still loads, the
+        section dropped; one recording any other value is refused naming the
+        key. A limits.planner.max_event_text_chars cap bounded only the
+        removed recovery events' text and is ignored like any key the planner
+        limits do not declare.
+        """
+        if not isinstance(data, dict) or "sanitizer" not in data:
+            return data
+        section = data["sanitizer"]
+        enabled = section.get("enabled") if isinstance(section, dict) else section
+        if enabled is not None and enabled is not False:
+            raise PydanticCustomError(
+                "sanitizer_removed",
+                "'sanitizer.enabled' turns on the degenerate-output recovery, "
+                "which fairlib does not have; remove the sanitizer section.",
+                {},
+            )
+        return {key: value for key, value in data.items() if key != "sanitizer"}

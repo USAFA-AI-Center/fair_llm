@@ -16,12 +16,12 @@ class TestPlannerParseError:
         assert issubclass(PlannerParseError, FairlibError)
         assert not issubclass(PlannerParseError, ValueError)
 
-    def test_parse_simplified_raises_planner_parse_error_on_garbage(self):
+    def test_parse_raises_planner_parse_error_on_garbage(self):
         planner = SimpleReActPlanner.__new__(SimpleReActPlanner)
         with pytest.raises(PlannerParseError):
-            planner._parse_simplified_response("")
+            planner._parse_response("")
 
-    def test_parse_simplified_raises_on_conversational_fallback(self):
+    def test_parse_raises_on_conversational_fallback(self):
         """Conversational text that does not match the contract must raise.
 
         Pre-strict-parsing this returned a FinalAnswer; that silently
@@ -30,7 +30,7 @@ class TestPlannerParseError:
         planner = SimpleReActPlanner.__new__(SimpleReActPlanner)
         raw = "I think you should review the chain rule concept more carefully."
         with pytest.raises(PlannerParseError) as ei:
-            planner._parse_simplified_response(raw)
+            planner._parse_response(raw)
         assert ei.value.raw_output == raw
 
     def test_well_formed_kv_block_returns_thought_action(self):
@@ -40,39 +40,36 @@ class TestPlannerParseError:
             "Thought: I will use the calculator.\n"
             "Action:\n"
             "tool_name: safe_calculator\n"
-            "tool_input: 2+2"
+            'tool_input: {"expression": "2+2"}'
         )
-        result = planner._parse_simplified_response(text)
+        result = planner._parse_response(text)
         assert not isinstance(result, FinalAnswer)
         thought, action = result.thought, result.actions[0]
         assert "calculator" in thought.text.lower()
         assert action.tool_name == "safe_calculator"
-        assert action.tool_input == "2+2"
+        assert action.tool_input == {"expression": "2+2"}
 
 
 def test_parse_json_degenerate_brace_flood_fails_fast():
     """A brace-heavy degenerate completion (local-model repetition collapse)
     must be rejected in linear time. A greedy DOTALL regex backtracks
     quadratically here - a megabyte of '{' pins the event loop for minutes -
-    so on a regression this test hangs rather than passes. ReActPlanner's
-    JSON parse rides the load_json_with_degenerate_fallback path this
-    guards.
+    so on a regression this test hangs rather than passes. ReActPlanner
+    reads the reply with read_json_strict, which this guards.
     """
     from fairlib.modules.planning.react_planner import ReActPlanner
 
     planner = ReActPlanner.__new__(ReActPlanner)
-    planner._sanitizer_enabled = False
     planner._provider = "mal"
     planner._event_bus = None
     with pytest.raises(PlannerParseError):
-        planner._parse_json_response("{" * 1_000_000)
+        planner._parse_response("{" * 1_000_000)
 
 
 def _bare_react_planner():
     from fairlib.modules.planning.react_planner import ReActPlanner
 
     planner = ReActPlanner.__new__(ReActPlanner)
-    planner._sanitizer_enabled = False
     planner._provider = "mal"
     planner._event_bus = None
     return planner
@@ -85,41 +82,10 @@ def test_react_planner_accepts_empty_thought():
 
     planner = _bare_react_planner()
     step = planner._parse_response(
-        '{"thought": "", "action": {"tool_name": "calc", "tool_input": "2+2"}}'
+        '{"thought": "", "action": {"tool_name": "calc", "tool_input": {"e": "2+2"}}}'
     )
     assert isinstance(step, ToolCallBatch)
     assert step.thought.text == ""
-
-
-def test_react_planner_strips_tool_name_whitespace():
-    # The sentinel comparison strips, so a padded tool name must dispatch
-    # equally cleanly instead of missing the registry.
-    from fairlib.core.message import ToolCallBatch
-
-    planner = _bare_react_planner()
-    step = planner._parse_response(
-        '{"thought": "t", "action": {"tool_name": " calc ", "tool_input": "2+2"}}'
-    )
-    assert isinstance(step, ToolCallBatch)
-    assert step.actions[0].tool_name == "calc"
-
-
-def test_multi_action_planner_strips_tool_name_whitespace():
-    from fairlib.core.message import ToolCallBatch
-    from fairlib.modules.planning.multi_action_planner import (
-        MultiActionReActPlanner,
-    )
-
-    planner = MultiActionReActPlanner.__new__(MultiActionReActPlanner)
-    planner._sanitizer_enabled = False
-    planner._provider = "mal"
-    planner._event_bus = None
-    planner._max_actions_per_turn = 5
-    step = planner._parse_response(
-        '{"thought": "t", "actions": [{"tool_name": " read_a ", "tool_input": "x"}]}'
-    )
-    assert isinstance(step, ToolCallBatch)
-    assert step.actions[0].tool_name == "read_a"
 
 
 def test_sync_plan_inside_running_loop_raises_typed_error():
@@ -153,7 +119,7 @@ class TestParseErrorNamesTheMissingLine:
             'tool_input: {"uid": "u001", "judgments": {}}\n'
         )
         with pytest.raises(PlannerParseError) as ei:
-            self._planner()._parse_simplified_response(raw)
+            self._planner()._parse_response(raw)
         text = str(ei.value)
         assert "omitted the 'tool_name:' line" in text
         assert "present: 'Thought:', 'Action:', 'tool_input:'" in text
@@ -162,19 +128,19 @@ class TestParseErrorNamesTheMissingLine:
     def test_missing_thought_is_named(self):
         raw = "Action:\ntool_name: final_answer\ntool_input: done\n"
         with pytest.raises(PlannerParseError) as ei:
-            self._planner()._parse_simplified_response(raw)
+            self._planner()._parse_response(raw)
         assert "omitted the 'Thought:' line" in str(ei.value)
 
     def test_two_missing_lines_are_both_named(self):
         raw = "Thought: only thinking\ntool_input: x\n"
         with pytest.raises(PlannerParseError) as ei:
-            self._planner()._parse_simplified_response(raw)
+            self._planner()._parse_response(raw)
         assert "omitted the 'Action:' and 'tool_name:' lines" in str(ei.value)
 
     def test_prose_with_no_label_keeps_the_general_wording(self):
         raw = "I think you should review the chain rule."
         with pytest.raises(PlannerParseError) as ei:
-            self._planner()._parse_simplified_response(raw)
+            self._planner()._parse_response(raw)
         assert "omitted" not in str(ei.value)
         assert "requires 'Thought:', 'Action:', 'tool_name:', and 'tool_input:'" in str(
             ei.value
@@ -215,12 +181,12 @@ class TestMissingLabelsAsData:
     def test_the_error_carries_the_omitted_label(self):
         raw = "Thought: t\nAction:\ntool_input: {}\n"
         with pytest.raises(PlannerParseError) as ei:
-            self._planner()._parse_simplified_response(raw)
+            self._planner()._parse_response(raw)
         assert ei.value.missing_labels == ("tool_name:",)
 
     def test_a_response_with_no_label_carries_all_four(self):
         with pytest.raises(PlannerParseError) as ei:
-            self._planner()._parse_simplified_response("plain prose, no labels")
+            self._planner()._parse_response("plain prose, no labels")
         assert ei.value.missing_labels == (
             "Thought:",
             "Action:",
@@ -240,7 +206,7 @@ class TestMissingLabelsAsData:
         with patch.object(kv, "limit", lambda *path: 1000):
             assert kv.missing_simple_react_kv_labels(raw) == ()
             with pytest.raises(PlannerParseError) as ei:
-                self._planner()._parse_simplified_response(raw)
+                self._planner()._parse_response(raw)
         assert ei.value.missing_labels == ()
         assert "omitted" not in str(ei.value)
 
@@ -270,13 +236,13 @@ class TestMissingLabelsAsData:
         # so the model is not told to add a line it already wrote.
         raw = "Thought: the reasoning\ntool_name: calc\ntool_input: 2+2\n"
         with pytest.raises(PlannerParseError) as ei:
-            self._planner()._parse_simplified_response(raw)
+            self._planner()._parse_response(raw)
         assert ei.value.missing_labels == ("Action:",)
         assert "omitted the 'Action:' line (present:" in str(ei.value)
 
     def test_three_omitted_lines_read_as_an_english_list(self):
         with pytest.raises(PlannerParseError) as ei:
-            self._planner()._parse_simplified_response("Thought: only this\n")
+            self._planner()._parse_response("Thought: only this\n")
         assert "omitted the 'Action:', 'tool_name:', and 'tool_input:' lines" in str(
             ei.value
         )

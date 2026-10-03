@@ -9,13 +9,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** text-path replies are read one way. SimpleReActPlanner's `tool_input` line is one JSON object (a
+  final answer's is `{"text": "..."}`), and a ReActPlanner or MultiActionReActPlanner reply is one JSON object.
+  Anything else (field=value text, bare text, a quoted string, a markdown fence, text before or after the object, a
+  second action, an invalid escape, a raw control character inside a string) is refused with the tool's schema
+  hint and retried. The text path is what a model that does not declare `response_schema` gets (the load balancer
+  by default, HF without the grammar extra, a custom adapter), and what a call declined by the provider or
+  `planner.constrained_decoding: false` gets. A streamed final answer streams the text of its `{"text": "..."}`
+  object and nothing for any other reply.
+
 - **Breaking:** the lenient recovery readers are removed with their events and settings:
-  `fairlib.modules.planning.kv_repair` (`read_field_pairs`); `ToolInputRepairedEvent` and `PlannerKvFallbackEvent`
-  (`fairlib.core.events`); the `anchored` keyword of `KVFinalAnswerStreamFilter`, `match_simple_react_kv` and
-  `simple_react_kv_tool_input_remainder`. No planner reads tool_input written as field=value or field: value text into
-  the tool's fields, and `ReActPlanner` refuses a reply in SimpleReAct's key-value format instead of reading it.
-  **Migration:** a consumer subscribed to a removed event subscribes to `PlannerParseErrorEvent`; a tool input the
-  model writes as field text is refused with the tool's schema hint and retried.
+  `fairlib.modules.planning.kv_repair` and `fairlib.modules.planning.json_recovery`; `ToolInputRepairedEvent`,
+  `PlannerKvFallbackEvent`, `LeadingJsonRecoveredEvent`, `MarkdownFenceStrippedEvent` and
+  `DegenerateOutputTrimmedEvent` (`fairlib.core.events`); `fairlib.modules.mal.degenerate_output`; the `sanitizer`
+  settings section (`SanitizerSettings`); `limits.planner.max_event_text_chars`; the planners'
+  `sanitizer_enabled` keyword and `parse_helpers.sanitizer_enabled_from_settings`; `SanitizerRecord`,
+  `ResolvedSettings.sanitizer` and `PromptCapture.sanitizer_enabled`; the `anchored` keyword of
+  `KVFinalAnswerStreamFilter`, `match_simple_react_kv` and `simple_react_kv_tool_input_remainder`.
+
+- **Breaking:** ReActPlanner and MultiActionReActPlanner take `provider` and `stream` by keyword only. A positional
+  call that passed `sanitizer_enabled` raises TypeError instead of binding the next value to the wrong parameter.
+
+- Migration: a consumer subscribed to a removed event subscribes to `PlannerParseErrorEvent`; a prompt example in
+  key-value field text, bare text or a plain-string final answer is rewritten in the one shape (an example that
+  does not parse is refused when the prompt is prepared); a model that fences or writes prose around its JSON takes
+  the constrained path where it declares `response_schema`, else it is retried; a positional planner call names
+  `provider=` and `stream=`. An agent config document recording `sanitizer: {enabled: false}` or
+  `sanitizer_enabled: false` loads and drops the record; one recording `enabled: true` is refused with a
+  ConfigurationError naming the field. A settings file carrying `sanitizer.enabled: false` or
+  `limits.planner.max_event_text_chars` loads and drops the key; `sanitizer.enabled: true` is refused with a
+  ConfigurationError naming it.
 
 - **Breaking:** pydantic refuses undeclared tool-input keys. `validate_tool_input(schema, value, *, tool_name)`
   (fairlib.core.tool_input_schema, exported) is the one validation `ToolExecutor`, the bounded child and the tool
@@ -66,18 +89,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Breaking:** `final_answer` is a catalog entry with the input schema `{text: string}`; every text planner teaches
   `{"text": "..."}` and a SimpleReAct final answer is `tool_input: {"text": "..."}` (a multi-line answer is
-  JSON-escaped). Under `planner.tool_input_mode: strict` and on a constrained call, text after the final answer's object
-  is refused and a `tool_input` that is not one JSON object is a parse error the planner retries; under `lenient` a
-  key-value final-answer body runs to the end of the response and a string `tool_input` for `final_answer` is the
-  answer text (a key-value body or a JSON planner's string `tool_input` that is one `{"text": ...}` object is that
-  text; one that opens with that object and goes on, or opens it and is not complete JSON, is a parse error the
-  planner retries). Strict and constrained replies are read by `read_json_strict`, never repaired.
+  JSON-escaped). Text after the final answer's object is refused and a `tool_input` that is not one JSON object is a
+  parse error the planner retries; every reply is read by `read_json_strict`, never repaired.
   Stored SimpleReAct text turns keep the key-value shape whatever the answer's line count, and a thought that shape
   cannot carry is stored as JSON; on a constrained call SimpleReAct teaches and stores the JSON action object. ReAct and
   MultiAction store compact JSON. `ReActPlanner` (and `SimpleReActPlanner` on a constrained call) states the
   JSON-only rule once, in one sentence that names the reply's first character `{` and its last `}`;
-  `MultiActionReActPlanner`'s format rules are unchanged. A null or missing `tool_input` is `{}`
-  for a tool with no input fields under `lenient`, and a parse error naming `tool_input` under `strict`. A final answer
+  `MultiActionReActPlanner`'s format rules are unchanged. A null or missing `tool_input` is a parse error naming
+  `tool_input`. A final answer
   whose model call reports done_reason LENGTH is not complete: with `limits.agent.length_retry_*` set it is re-planned
   at a larger budget, otherwise it is returned and `TruncatedFinalAnswerEvent` fires; a validator rewrite cut off the
   same way takes the same path under the policy (a `PlannerParseErrorEvent` per cut with the step of the answer it
@@ -132,11 +151,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pin (null when the clock is read; never a clock reading), and is absent when
   the planner's capture reports neither, and its `temporal_context_time` is
   printable ASCII; `prompts.content.constrained_decoding` (a strict bool or
-  null) and `prompts.content.tool_input_mode` (`lenient`, `strict` or null)
-  load as the planner's keywords (null records none: a built planner follows `planner.*`, and a hot reload or
-  `apply_prompt_configuration` keeps the planner's own), on a single
+  null) loads as the planner's keyword (null records none: a built planner follows `planner.constrained_decoding`,
+  and a hot reload or `apply_prompt_configuration` keeps the planner's own), on a single
   agent, on hot reload and on a multi-agent manager, and an export writes
-  there, and in `resolved_settings.planner` (`PlannerRecord`), the values the
+  there, and in `resolved_settings.planner` (`PlannerRecord`), the value the
   planner resolved, so a loaded agent decodes as the exported one did
   whatever the settings at load; a `prompts.rendered.date_context` key loads and is dropped
   in a 1.0-1.2 document and is refused in a 1.3 or version-less document, the
@@ -441,9 +459,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unless the provider's text reports a context-length overflow.
 
 - The run trace (`TraceRecorder`, `BaseAgent.arun_with_trace`) records
-  `DegradedResponseEvent`, `LeadingJsonRecoveredEvent` and
-  `MarkdownFenceStrippedEvent`, so a degraded or recovered run is
-  reproducible from its trace, and renders an exception (in an event payload
+  `DegradedResponseEvent`, so a degraded run is reproducible from its
+  trace, and renders an exception (in an event payload
   and as the run's `error_type` / `error_message`) through
   `exception_type_name` and `exception_text`, classified with
   `exact_isinstance`. `BaseAgent.arun_with_trace` stores `last_trace` when the
@@ -603,9 +620,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   itself, or one JSON object.
 
 - A tool_input that is exactly one JSON string literal
-  (`tool_input: "def add(a, b): ..."`) is its decoded value for a tool with
-  a single plain-text target, as a final answer's literal is, in every
-  planner; a literal for any other schema is refused with the hint.
+  (`tool_input: "def add(a, b): ..."`) sent to `ToolExecutor` is its
+  decoded value for a tool with a single plain-text target; a literal for any
+  other schema is refused with the hint.
   `json_string_literal_text` lives in `fairlib.core.json_utils` and reads
   through the one decoder: an invalid escape such as `\d` reads as a
   literal backslash, and a literal mixing such a backslash with a letter
@@ -645,19 +662,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **Migration:** catch `PlannerParseError` from the two readers, or
   `NoJsonValueError` for "no JSON value here" apart from a refusal.
 
-- **Breaking:** The planning layer keeps one JSON reader per shape in
-  `fairlib.modules.planning.json_recovery`: `load_json_with_degenerate_fallback`
-  (the whole response) returns `(data, leading_retained, escapes)` and
-  `try_load_leading_json_value` (a leading value) returns
-  `(parsed_value, retained_text, escapes)` or None, where `escapes` is the
-  read's `EscapeMix`; the three text planners call the two readers.
-  `load_json_with_degenerate_fallback` raises `json.JSONDecodeError` for text
-  with no JSON value and `PlannerParseError` for a value the decoder refuses;
-  `try_load_leading_json_value` returns None for text with no leading value
-  and raises `PlannerParseError` for a refused one.
-  **Migration:** unpack a third element (`data, retained, _ = ...`) from both
-  readers.
-
 - A tool call whose model call reports the output budget was reached
   (`Usage.done_reason` is `DoneReason.LENGTH`) is refused by `SimpleAgent`,
   never dispatched: the agent raises `PlannerParseError` carrying that usage,
@@ -670,15 +674,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   contract. A step whose model call reports no usage cannot be judged and is
   dispatched. A final answer cut off the same way is re-planned under the
   length-retry policy, or returned with `TruncatedFinalAnswerEvent`.
-
-- A foreign `Final Answer:` label is refused. In the key-value tool_input
-  reader (SimpleReAct) a `Final Answer:`
-  line, in any case, is a format label: after tool_input it refuses the turn
-  with `PlannerParseError` that states the format's own final answer (an
-  Action with `tool_name: final_answer`). A response the planner cannot read
-  that writes its answer under a `Final Answer:` line is refused with a
-  `PlannerParseError` that opens by naming the label and stating the
-  planner's own final-answer format (SimpleReAct, ReAct and MultiAction).
 
 - `GradeAggregator.aggregate_from_json` reads each grade with the core
   decoder (`read_leading_json`, as the grading tools read a model's grade)
@@ -736,13 +731,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   isError detail is cleaned before its 4000-character bound.
 
 - **Breaking:** `extract_leading_markdown_fence` lives in
-  `fairlib.core.json_utils` only; `fairlib.modules.planning.json_recovery`
-  does not re-export it.
+  `fairlib.core.json_utils` only.
   **Migration:** import it from `fairlib.core.json_utils`.
 
 - Every `FairlibEvent` subclass is exported from `fairlib`, including
-  `BreakerStateChangeEvent`, `DegenerateOutputTrimmedEvent`,
-  `LeadingJsonRecoveredEvent` and `MarkdownFenceStrippedEvent`, so a subscriber
+  `BreakerStateChangeEvent`, so a subscriber
   imports every event it subscribes to from the package root.
 
 - **Breaking:** A dict, an already-built model (read under its wire keys,
@@ -785,9 +778,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Breaking:** `match_simple_react_kv` in
   `fairlib.modules.planning.simple_react_kv` returns a `SimpleReactKVMatch`
-  (its `thought` and `tool_name`), whose `tool_input_value(schema)` reads a
-  tool call's tool_input and `tool_input_remainder()` a final answer's
-  body, so no caller decides where tool_input ends;
+  (its `thought` and `tool_name`), whose `tool_input_remainder()` reads the
+  tool_input's text, so no caller decides where tool_input ends;
   `simple_react_kv_tool_input_remainder` reads the same body from a
   response.
   **Migration:** read `match.thought` and `match.tool_name` instead of
@@ -812,21 +804,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   kept backslashes literal and where it decoded letter escapes
   (`EscapeMix.mixed_within(path)`), found by one linear scan of the JSON
   text's tokens after the depth check, with memory linear in the text and no
-  marker characters. The executor, every text planner, the grading tools
-  and `format_report` read through it: `ToolExecutor` accepts a JSON-object tool_input with an invalid backslash
+  marker characters. The executor, the grading tools and `format_report`
+  read through it: `ToolExecutor` accepts a JSON-object tool_input with an invalid backslash
   escape (a regex, a Windows path, LaTeX) as the planners do, refuses one
   that also holds a letter escape (`{"pattern": "\d+\b"}` would send a
-  backspace), and refuses the decoder's refusals with the schema hint. The JSON planners
-  (ReAct, MultiAction, and SimpleReAct's JSON shape) refuse a tool call
-  whose tool_input mixes the two with `PlannerParseError`, so the model is
-  asked again; the decoder's `EscapeMix` says whether the tool call's own tool_input
-  mixes them, whatever the rest of the response holds. A
-  final answer keeps the lenient read. `MAX_QUOTED_KEY_CHARS` bounds a
+  backspace), and refuses the decoder's refusals with the schema hint. `MAX_QUOTED_KEY_CHARS` bounds a
   model-written key a refusal quotes (the repeated-key refusal and the
   executor's undeclared-key refusal). `read_first_json_value` and `read_leading_json` return `retained` as the model's own text (a prefix of the stripped
   text, or of a leading fence's stripped inner text), never the sanitized form, so
-  `LeadingJsonRecoveredEvent.retained_length` counts characters the model
-  wrote. `sanitize_json_string` runs in linear time.
+  its length counts characters the model wrote. `sanitize_json_string` runs in linear time.
   **Migration:** a caller that relied on the last of repeated keys receives
   `PlannerParseError`; catch it beside `json.JSONDecodeError` from
   `safe_json_loads`.
@@ -927,24 +913,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   key-checked like an object; text for any other schema is refused ("is
   plain text"). The comma-only repair
   helpers `repair_mangled_kv_tool_input` and `should_repair_kv_tool_input`
-  are removed. SimpleReAct reads a tool call's tool_input
-  from the text after `tool_input:` through the end of the response: the
-  value starts on the label's line, or on exactly the next line when only
-  whitespace follows the label (whitespace only is the empty value); a
-  blank line before the value, or a value line that begins with `Thought:`,
-  `Action:`, `tool_name:`, `tool_input:` or `Observation:` (any case, unless
-  that name is one of the tool's declared fields), refuses the turn with
-  `PlannerParseError`, so an invented Observation or a next turn is never
-  dispatched. The indentation of the `tool_input:` line is removed from the lines after
-  it, and a value that starts on the next line also has that line's
-  indentation removed, so an indented Action block and a field block nested
-  under its label read as one at column 0. A JSON-shaped value, a field
-  rendering and plain text on one line are sent whole for the executor to
-  decide on. Plain text on several lines refuses the
-  turn with `PlannerParseError` carrying the tool's schema hint, since the
-  key-value format cannot say where plain text ends (`cd build\nmake` never
-  dispatches `cd build`); a multi-line value opening with `{` that is not
-  one JSON object for a `StringInput` tool is such text. A final answer keeps its existing text. The
+  are removed. The
   SimpleReAct response-format instruction states the tool_input contract
   plainly (the value itself for a one-field tool, or a JSON object mapping
   field names to values), and the ReAct and MultiAction format instructions
@@ -955,9 +924,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ToolExecutor.aexecute` sends a dict or JSON object that matches the
   schema; a custom planner that passes field=value text receives the typed
   refusal with the hint; a test pinning the planner prompt regenerates its
-  snapshot; a SimpleReAct tool call with multi-line plain-text input sends
-  it as one JSON object (`{"command": "cd build\nmake"}`); a JSON planner's
-  string tool_input may hold several lines.
+  snapshot.
 
 - Every tool catalog entry ends with an "Example call: {...}" line generated
   from the tool's input schema by the same renderer as the executor's
@@ -972,14 +939,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SimpleReActPlanner`'s final_answer summary reads "Use this tool to provide
   the final answer when the task is complete." like `ReActPlanner`'s.
 
-- A final_answer whose tool_input a planner parsed as a JSON object, list
-  or number keeps that JSON text as the answer in every text planner, never
-  a Python repr of it.
-
-- The text planners' JSON parse accepts a literal newline or tab inside a
-  string value (`safe_json_loads` and the planners' first-value decoder parse
-  with `strict=False`), so a multi-paragraph final answer or tool_input a
-  model writes with raw line breaks parses instead of failing the turn.
+- `safe_json_loads` and the first-value decoder (`read_first_json_value`,
+  `read_leading_json`) accept a literal newline or tab inside a string value
+  (they parse with `strict=False`), so a grade a model writes with raw line
+  breaks parses.
 
 - **Breaking:** The model-invocation and streaming seams accept only
   `CostBudget` instances (including subclasses) or `None` (issue 226).
@@ -1541,14 +1504,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   LaTeX escape is read, and a repeated key, deep nesting or an over-long
   number degrades to the "Could not parse the final AI evaluation" report.
 
-- `KVFinalAnswerStreamFilter` streams a final answer written as one JSON
-  string literal on the one-line Action form with no trailing newline
-  (`Action: tool_name: final_answer tool_input: "..."`): the literal the
-  stream withheld is flushed at the end, as the parser commits it.
-
-- `SimpleReActPlanner` keeps a multi-line key-value final answer whole: its
-  body is everything after `tool_input:` through the end of the response,
-  and `KVFinalAnswerStreamFilter` streams the same body.
+- `SimpleReActPlanner` reads a key-value final answer's body, everything after `tool_input:` through the end of the
+  response, as one `{"text": "..."}` object, and `KVFinalAnswerStreamFilter` streams that object's text.
 - `SimpleReActPlanner`'s continuation prompt states no outcome of its own.
   It leads with finishing (when the observations already answer every part
   of the request, the only action is final_answer reporting that answer as
@@ -1585,17 +1542,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `AdvancedCalculusTool` splits a command's arguments at top-level commas
   only, so a nested call such as `derivative(log(x, 2), x)` is one
   argument.
-- A final_answer tool_input that is exactly one complete JSON string
-  literal (surrounding whitespace aside) is the JSON rendering of text, and
-  every text planner (SimpleReAct, ReAct, MultiAction) commits its decoded text, so the user reads the answer
-  without the quotes and escapes a model wrapped it in. Text that merely
-  contains quotes, opens with a quoted word followed by more text, holds
-  two literals, is unterminated or carries an invalid escape is kept as
-  written. `KVFinalAnswerStreamFilter` withholds a body that opens with a
-  double quote until the literal is settled: it streams as written once
-  other text follows the closing quote, and passes the decoded text at
-  `finish()` when the literal runs to the end (the withheld text counts
-  against `limits.planner.max_stream_hold_chars`).
 - The validator rewrite asks for only the rewritten answer: its request
   states the rejection reason and asks the model not to mention the
   previous response, the reason or the request; it carries no framing
@@ -1680,10 +1626,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `planner.constrained_decoding` (default true): a text planner whose model declares `response_schema` and can express
   the action schema requests its action object under a schema generated from the tool catalog (single-value `enum` tool
   tags; MultiAction's final answer alone in its batch); otherwise it uses the text path, and when the route declines
-  the schema `ConstrainedDecodingDeclinedEvent` fires (a warning log line when no bus is bound). `planner.tool_input_mode` (`lenient` | `strict`, default
-  `lenient`); each text planner takes `constrained_decoding` and `tool_input_mode` keywords that beat the settings
-  (None follows them); both are read on every call, while `stream` and the sanitizer switch are read when the planner is
-  built. `tool_dispatch.max_tool_retries`.
+  the schema `ConstrainedDecodingDeclinedEvent` fires (a warning log line when no bus is bound). Each text planner
+  takes a `constrained_decoding` keyword that beats the setting (None follows it); it is read on every call, while
+  `stream` is read when the planner is built. `tool_dispatch.max_tool_retries`.
 
 - `ModelStreamStartEvent.reply_format` (`ReplyFormat`: `KEY_VALUE`, `JSON_ACTION`), stated by the planner for each
   stream it opens (SimpleReAct's text path: `KEY_VALUE`; ReAct, MultiAction and every constrained call:
@@ -1715,9 +1660,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `temporal_context_time`); `PromptContent.temporal_context`;
   `PromptCapture.temporal_context` and `PromptCapture.temporal_context_time`
   (Optional); `ResolvedSettings.prompts` (`PromptsRecord`).
-  `PromptContent.constrained_decoding` and `PromptContent.tool_input_mode`
-  (the planner's keywords), `PromptCapture.constrained_decoding` and
-  `PromptCapture.tool_input_mode` (the values the planner resolved), and
+  `PromptContent.constrained_decoding` (the planner's keyword),
+  `PromptCapture.constrained_decoding` (the value the planner resolved), and
   `ResolvedSettings.planner` (`PlannerRecord`).
 
 - The evaluation condition `C0P`: C0 with every prompt feature fairlib ships
@@ -1725,8 +1669,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fairlib.evaluation.conditions`, the overlay a condition spreads to turn
   them on).
 
-- Evaluation conditions `C1` (lenient, constrained off), `C2` (strict, constrained off), `C3` (constrained on, reported
-  "not declared" where a route lacks `response_schema`), each with every prompt feature on; the report's
+- Evaluation conditions `C2` (the text path, constrained off) and `C3` (constrained on, reported "not declared" where a
+  route lacks `response_schema`), each with every prompt feature on; the report's
   `placeholder_inputs`, `declined_calls` and `truncated_final_answers` columns, and a `constrained` column (the calls
   that carried a schema, read from `ModelRequestEvent.response_schema_digest`, or "not declared"); evidence written
   before the columns reports them as "-", and so does `placeholder_inputs` for a run whose tools' inputs cannot be

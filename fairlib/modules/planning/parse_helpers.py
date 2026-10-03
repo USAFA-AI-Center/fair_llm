@@ -1,8 +1,8 @@
-"""Planner provider and sanitizer settings helpers."""
+"""Planner provider helper."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 
 from fairlib.core.model_invocation import resolve_model_identity
 
@@ -21,15 +21,3 @@ def provider_from_llm(llm: AbstractChatModel | None) -> str:
     if llm is None:
         return "mal"
     return resolve_model_identity(lambda: llm.describe_config())[1]
-
-
-def sanitizer_enabled_from_settings(explicit: Optional[bool] = None) -> bool:
-    """Resolve sanitizer enablement from an explicit override or fleet settings."""
-    if explicit is not None:
-        return explicit
-    try:
-        from fairlib.core.config import settings
-
-        return settings.sanitizer.enabled
-    except (ImportError, FileNotFoundError, AttributeError):
-        return False

@@ -181,8 +181,18 @@ def test_every_fairlib_event_is_importable_from_fairlib() -> None:
 # The readers the text path no longer has, with their events and modules:
 # each name is absent from the package root, its lazy map, core.events and
 # the run trace's event list, and each module does not import.
-_REMOVED_EVENTS = ("ToolInputRepairedEvent", "PlannerKvFallbackEvent")
-_REMOVED_MODULES = ("fairlib.modules.planning.kv_repair",)
+_REMOVED_EVENTS = (
+    "ToolInputRepairedEvent",
+    "PlannerKvFallbackEvent",
+    "LeadingJsonRecoveredEvent",
+    "MarkdownFenceStrippedEvent",
+    "DegenerateOutputTrimmedEvent",
+)
+_REMOVED_MODULES = (
+    "fairlib.modules.planning.kv_repair",
+    "fairlib.modules.planning.json_recovery",
+    "fairlib.modules.mal.degenerate_output",
+)
 
 
 @pytest.mark.parametrize("name", _REMOVED_EVENTS)
@@ -220,3 +230,18 @@ def test_the_kv_stream_filter_and_kv_matchers_take_no_anchored_keyword() -> None
         simple_react_kv_tool_input_remainder,
     ):
         assert "anchored" not in inspect.signature(callable_).parameters
+
+
+def test_the_sanitizer_lever_is_removed_from_every_surface() -> None:
+    from fairlib.core import agent_config, config_schemas
+    from fairlib.core.prompts.models import PromptCapture
+    from fairlib.modules.planning import parse_helpers
+
+    assert "SanitizerRecord" not in agent_config.__all__
+    assert not hasattr(agent_config, "SanitizerRecord")
+    assert "sanitizer" not in agent_config.ResolvedSettings.model_fields
+    assert "sanitizer_enabled" not in PromptCapture.model_fields
+    assert not hasattr(config_schemas, "SanitizerSettings")
+    assert "sanitizer" not in config_schemas.AppSettings.model_fields
+    assert "max_event_text_chars" not in config_schemas.PlannerLimits.model_fields
+    assert not hasattr(parse_helpers, "sanitizer_enabled_from_settings")

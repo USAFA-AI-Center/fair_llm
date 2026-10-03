@@ -8,18 +8,8 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
-from pydantic import BaseModel
-
-from fairlib.core.errors import PlannerParseError
 from fairlib.core.limits import limit
 from fairlib.core.message import OBSERVATION_PREFIX
-from fairlib.core.prompts.schema_render import (
-    ToolInputShape,
-    read_tool_input_text,
-    render_schema_example,
-    render_schema_hint,
-)
-from fairlib.core.tool_input_schema import FinalAnswerInput, input_schema_keys
 
 _CHAT_ROLE_PREFIX_RE = re.compile(r"(?is)^(?:\s|assistant|user|system|tool|:|\*)+\n+")
 
@@ -238,37 +228,6 @@ _SCAFFOLDING_LABELS: Tuple[str, ...] = SIMPLE_REACT_KV_LABELS + (
     FOREIGN_FINAL_ANSWER_LABEL,
 )
 
-# How a final answer is written in the key-value format, for a refusal that
-# tells the model.
-KV_FINAL_ANSWER_FORMAT = (
-    "a final answer is an Action of its own, with tool_name: final_answer "
-    f"and tool_input: {render_schema_example(FinalAnswerInput)}"
-)
-
-
-def writes_foreign_final_answer(response_text: str) -> bool:
-    """Whether a line of the response begins with Final Answer: (after whitespace, in any case).
-
-    Other ReAct formats write a final answer under that label; fairlib's
-    planners do not, so a planner that cannot read a response names the
-    label and states its own final-answer format. A response over the KV
-    matching cap is not searched.
-    """
-    if not isinstance(response_text, str) or not _within_kv_cap(response_text):
-        return False
-    return _find_line_label(response_text, FOREIGN_FINAL_ANSWER_LABEL) >= 0
-
-
-def foreign_final_answer_refusal(own_format: str) -> str:
-    """The sentence a parse error opens with when the response answers under Final Answer:.
-
-    own_format is the planner's own final-answer format, stated as a clause.
-    """
-    return (
-        "The response gives its final answer under a 'Final Answer:' line, "
-        f"which is not this planner's format; {own_format}."
-    )
-
 
 def kv_scaffolding_label(line: str, field_names: Collection[str]) -> Optional[str]:
     """The format label line begins with (after whitespace, in any case), or None.
@@ -347,11 +306,11 @@ def simple_react_kv_blocks(text: str) -> List[str]:
 
 @dataclass(frozen=True)
 class SimpleReactKVMatch:
-    """A key-value Action block found in a response, and the readers of its tool_input.
+    """A key-value Action block found in a response, and the reader of its tool_input.
 
-    thought and tool_name are the matched lines' text. tool_input is read
-    by tool_input_value for a tool call and tool_input_remainder for a
-    final answer, so no caller decides where it ends.
+    thought and tool_name are the matched lines' text. tool_input is
+    everything after tool_input: through the end of the response
+    (tool_input_remainder), so no caller decides where it ends.
     """
 
     thought: str
@@ -365,11 +324,10 @@ class SimpleReactKVMatch:
     def tool_input_remainder(self) -> str:
         """All text after tool_input: through the end of the response.
 
-        This is a final answer's body. The format ends tool_input only at
-        the end of the response (the mandatory rules end the response right
-        after the Action block), so every line after tool_input: belongs to
-        the answer: a lead-in line, a list under it, blank lines, closing
-        prose. One space after the label and one newline before a body that
+        This is the tool_input's text, a final answer's included. The format
+        ends tool_input only at the end of the response (the mandatory rules
+        end the response right after the Action block), so every line after
+        tool_input: belongs to it. One space after the label and one newline before a body that
         starts on the next line are dropped, and trailing newlines are
         removed; each planner applies its own whitespace rule to the rest.
         KVFinalAnswerStreamFilter streams the same text.
@@ -380,94 +338,6 @@ class SimpleReactKVMatch:
         if rest.startswith("\n"):
             rest = rest[1:]
         return rest.rstrip("\n")
-
-    def tool_input_value(self, schema: Optional[type[BaseModel]]) -> str:
-        """The tool_input this tool call carries, read against the tool's schema.
-
-        The format ends tool_input at the end of the response, so the value
-        is the text after tool_input: through the end, read by these rules:
-
-        It starts on the label's line when there is text after the label,
-        else on exactly the next line. Only whitespace after the label is
-        the empty value; a blank next line with more text after it is
-        refused, since the value's start is then a guess.
-
-        The indentation of the label's own line is removed from each
-        following line that starts with it, and lines indented less are
-        left alone, so an indented Action block reads as one written at
-        column 0. A value that starts on the next line also has that line's
-        own indentation removed from the lines after it, so a field block
-        nested under its label reads as one at the label's column; the field
-        reader measures a value's continuation against its key's line.
-
-        A value line that begins with a format label (Thought:, Action:,
-        tool_name:, tool_input:, Observation: or Final Answer:, in any case)
-        is refused: the response must end after tool_input, and such a line
-        is the model going on with a turn of its own (a Final Answer: line
-        is an answer written in another format). A label that is one of the
-        tool's declared field names is a field line.
-
-        The value is then classified against schema (read_tool_input_text;
-        None for a tool that is not registered) and sent whole: JSON-shaped
-        text and a field rendering go to the executor to decide on, and
-        free text on one line is the value. Free text on
-        several lines is refused: the key-value format cannot say where
-        plain text ends, so the model is told to send one JSON object, with
-        the tool's schema hint when the tool is registered. A final answer
-        is not read here: its body is tool_input_remainder.
-
-        Raises:
-            PlannerParseError: when the value starts after a blank line, a
-                value line is a format label, or the value is plain text on
-                several lines. The response rides on raw_output.
-        """
-        label_line_start = self.text.rfind("\n", 0, self.tool_input_at) + 1
-        label_line = self.text[label_line_start : self.tool_input_at]
-        indent = _indent_of(label_line)
-        first, newline, following = self.text[
-            self.tool_input_at + len("tool_input:") :
-        ].partition("\n")
-        lines = following.split("\n") if newline else []
-        lines = _without_indent(lines, indent)
-        if first.strip():
-            value_lines = [first.lstrip(), *lines]
-        elif not any(line.strip() for line in lines):
-            return ""
-        elif not lines[0].strip():
-            raise PlannerParseError(
-                "tool_input's value must start on its line or the next; it starts "
-                "after a blank line.",
-                raw_output=self.response_text,
-            )
-        else:
-            value_lines = _without_indent(lines, _indent_of(lines[0]))
-        names = () if schema is None else input_schema_keys(schema)
-        for line in value_lines:
-            label = kv_scaffolding_label(line, names)
-            if label is not None:
-                message = (
-                    f"The response goes on after tool_input with a '{label}' line; "
-                    "the response must end right after the tool_input value."
-                )
-                if label == FOREIGN_FINAL_ANSWER_LABEL:
-                    message += (
-                        " 'Final Answer:' is not this format's label; "
-                        f"{KV_FINAL_ANSWER_FORMAT}."
-                    )
-                raise PlannerParseError(message, raw_output=self.response_text)
-        value = "\n".join(value_lines).strip()
-        if "\n" in value and (
-            read_tool_input_text(value, schema).shape is ToolInputShape.FREE_TEXT
-        ):
-            message = (
-                "tool_input is plain text on several lines, and the key-value "
-                "format cannot say where plain text ends; send the input as one "
-                "JSON object instead."
-            )
-            if schema is not None:
-                message += f" The tool's fields:\n{render_schema_hint(schema)}"
-            raise PlannerParseError(message, raw_output=self.response_text)
-        return value
 
 
 def match_simple_react_kv(response_text: str) -> Optional[SimpleReactKVMatch]:
@@ -492,18 +362,6 @@ def match_simple_react_kv(response_text: str) -> Optional[SimpleReactKVMatch]:
 
 
 def simple_react_kv_tool_input_remainder(response_text: str) -> Optional[str]:
-    """A final answer's body (SimpleReactKVMatch.tool_input_remainder), or None without the KV shape."""
+    """The tool_input's text (SimpleReactKVMatch.tool_input_remainder), or None without the KV shape."""
     match = match_simple_react_kv(response_text)
     return None if match is None else match.tool_input_remainder()
-
-
-def _indent_of(line: str) -> str:
-    """The spaces and tabs that open line."""
-    return line[: len(line) - len(line.lstrip(" \t"))]
-
-
-def _without_indent(lines: List[str], indent: str) -> List[str]:
-    """lines with indent removed from each line that starts with it."""
-    if not indent:
-        return lines
-    return [line[len(indent) :] if line.startswith(indent) else line for line in lines]

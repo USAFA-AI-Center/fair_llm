@@ -42,7 +42,10 @@ def _call(expression: str) -> str:
 
 
 def _final(text: str) -> str:
-    return f"Thought: done\nAction:\ntool_name: final_answer\ntool_input: {text}"
+    return (
+        "Thought: done\nAction:\ntool_name: final_answer\n"
+        f"tool_input: {json.dumps({'text': text})}"
+    )
 
 
 class ScriptedChatModel(AbstractChatModel):
@@ -831,19 +834,11 @@ def test_a_tool_input_copying_its_example_placeholder_is_counted(
     # The placeholder is the one the catalog's Example call writes.
     shown = json.loads(render_schema_example(SafeCalculatorTool.input_schema))
     placeholder = shown["expression"]
-    llm = ScriptedChatModel(
-        [
-            _call(placeholder),
-            "Thought: t\nAction:\ntool_name: safe_calculator\n"
-            f"tool_input: {placeholder}",
-            _call("2 + 3"),
-            _final("5"),
-        ]
-    )
+    llm = ScriptedChatModel([_call(placeholder), _call("2 + 3"), _final("5")])
     cell = _run(llm, [task_by_id("T01")], tmp_path)
     (row,) = _lines(cell.directory / "tasks.jsonl")
-    assert row["tool_calls"] == 3
-    assert row["placeholder_inputs"] == 2
+    assert row["tool_calls"] == 2
+    assert row["placeholder_inputs"] == 1
 
 
 def test_a_cut_final_answer_and_a_declined_call_are_counted(tmp_path: Path) -> None:
@@ -925,7 +920,7 @@ def test_the_strict_condition_reaches_the_planner_of_a_real_cell(
     tmp_path: Path,
 ) -> None:
     bare = "Thought: t\nAction:\ntool_name: safe_calculator\ntool_input: 2 + 3"
-    script = [bare, _call("2 + 3"), _final('{"text": "5"}')]
+    script = [bare, _call("2 + 3"), _final("5")]
 
     def run(condition: str) -> dict:
         cell = asyncio.run(
@@ -945,5 +940,3 @@ def test_the_strict_condition_reaches_the_planner_of_a_real_cell(
     strict = run("C2")
     assert strict["parse_failures"] == 1
     assert strict["first_attempt_parse_failures"] == 1
-    lenient = run("C1")
-    assert lenient["parse_failures"] == 0

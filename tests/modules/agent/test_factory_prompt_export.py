@@ -1339,8 +1339,7 @@ def test_resolved_settings_nested_extra_rejected():
                 "version": "1.1",
                 "type": "agent",
                 "resolved_settings": {
-                    "sanitizer": {"enabled": False, "typo": True},
-                    "streaming": {"enabled": False},
+                    "streaming": {"enabled": False, "typo": True},
                     "tool_dispatch": {
                         "max_actions_per_turn": 16,
                         "parallel_read_only": True,
@@ -2368,7 +2367,7 @@ def test_a_deep_worker_chain_is_a_configuration_error_from_every_dict_api(versio
 
 
 def test_the_date_context_walk_has_no_recursion_and_copies_only_what_changes():
-    from fairlib.core.agent_config import _legacy_date_context_dropped
+    from fairlib.core.agent_config import _retired_keys_dropped
 
     rendered = {"system_prompt": "deep", "date_context": "Today is Monday"}
     leaf = {"prompts": {"content": {}, "rendered": rendered}}
@@ -2376,18 +2375,18 @@ def test_the_date_context_walk_has_no_recursion_and_copies_only_what_changes():
     node: dict = {"workers": {"leaf": leaf, "clean": untouched}}
     for _ in range(5000):
         node = {"workers": {"w": node}}
-    walked = _legacy_date_context_dropped({**node, "version": "1.2"})
+    walked = _retired_keys_dropped({**node, "version": "1.2"})
     for _ in range(5000):
         walked = walked["workers"]["w"]
     assert walked["workers"]["leaf"]["prompts"]["rendered"] == {"system_prompt": "deep"}
     assert walked["workers"]["clean"] is untouched
     assert rendered["date_context"] == "Today is Monday"
     clean_root = {"version": "1.2", "workers": {"clean": untouched}}
-    assert _legacy_date_context_dropped(clean_root) is clean_root
+    assert _retired_keys_dropped(clean_root) is clean_root
 
 
 def test_a_shared_worker_node_is_dropped_once_for_every_parent():
-    from fairlib.core.agent_config import _legacy_date_context_dropped
+    from fairlib.core.agent_config import _retired_keys_dropped
 
     shared = {
         "prompts": {
@@ -2396,7 +2395,7 @@ def test_a_shared_worker_node_is_dropped_once_for_every_parent():
         }
     }
     root = {"version": "1.2", "workers": {"a": shared, "b": {"workers": {"c": shared}}}}
-    walked = _legacy_date_context_dropped(root)
+    walked = _retired_keys_dropped(root)
     first = walked["workers"]["a"]
     second = walked["workers"]["b"]["workers"]["c"]
     assert first is second
@@ -2448,13 +2447,13 @@ def test_the_root_document_walks_its_nodes_once(monkeypatch):
     import fairlib.core.agent_config as agent_config
 
     calls = []
-    walk = agent_config._date_context_walk
+    walk = agent_config._retired_keys_walk
 
     def counting_walk(root, *, legacy):
         calls.append(legacy)
         return walk(root, legacy=legacy)
 
-    monkeypatch.setattr(agent_config, "_date_context_walk", counting_walk)
+    monkeypatch.setattr(agent_config, "_retired_keys_walk", counting_walk)
     chain = _worker_chain(20)
     agent_config.parse_agent_document({**chain, "version": "1.2"})
     assert calls == [True]
@@ -2480,25 +2479,18 @@ def test_the_decoding_switches_round_trip_as_the_values_the_planner_resolved(
 ):
     from fairlib.core.config import settings_overlay
 
-    agent = _agent_with_switches(constrained_decoding=False, tool_input_mode="strict")
+    agent = _agent_with_switches(constrained_decoding=False)
     path = tmp_path / "agent.json"
     save_agent_config(agent, str(path))
     raw = json.loads(path.read_text())
     assert raw["version"] == "1.3"
     assert raw["prompts"]["content"]["constrained_decoding"] is False
-    assert raw["prompts"]["content"]["tool_input_mode"] == "strict"
-    assert raw["resolved_settings"]["planner"] == {
-        "constrained_decoding": False,
-        "tool_input_mode": "strict",
-    }
+    assert raw["resolved_settings"]["planner"] == {"constrained_decoding": False}
     # The settings at load time do not move what the exported agent resolved.
-    with settings_overlay(
-        {"planner.constrained_decoding": True, "planner.tool_input_mode": "lenient"}
-    ):
+    with settings_overlay({"planner.constrained_decoding": True}):
         loaded = load_agent(str(path), _mock_llm())
         capture = loaded.planner.capture_prompt_configuration()
     assert capture.constrained_decoding is False
-    assert capture.tool_input_mode == "strict"
 
 
 def test_switches_that_follow_the_settings_export_the_values_they_resolve_to(
@@ -2506,14 +2498,10 @@ def test_switches_that_follow_the_settings_export_the_values_they_resolve_to(
 ):
     from fairlib.core.config import settings_overlay
 
-    with settings_overlay({"planner.tool_input_mode": "strict"}):
+    with settings_overlay({"planner.constrained_decoding": False}):
         config = extract_config(_agent_with_switches())
-    assert config["prompts"]["content"]["tool_input_mode"] == "strict"
-    assert config["prompts"]["content"]["constrained_decoding"] is True
-    assert config["resolved_settings"]["planner"] == {
-        "constrained_decoding": True,
-        "tool_input_mode": "strict",
-    }
+    assert config["prompts"]["content"]["constrained_decoding"] is False
+    assert config["resolved_settings"]["planner"] == {"constrained_decoding": False}
 
 
 def test_a_role_assignment_keeps_a_planner_that_follows_the_settings_following_them(
@@ -2523,20 +2511,21 @@ def test_a_role_assignment_keeps_a_planner_that_follows_the_settings_following_t
 
     agent = _agent_with_switches()
     agent.role_description = "A new role."
-    with settings_overlay({"planner.tool_input_mode": "strict"}):
-        assert agent.planner.capture_prompt_configuration().tool_input_mode == "strict"
+    with settings_overlay({"planner.constrained_decoding": False}):
+        capture = agent.planner.capture_prompt_configuration()
+        assert capture.constrained_decoding is False
 
 
 def test_hot_reload_applies_the_switches_and_refuses_a_wrong_kind(tmp_path):
-    source = _agent_with_switches(constrained_decoding=False, tool_input_mode="strict")
+    source = _agent_with_switches(constrained_decoding=False)
     path = tmp_path / "agent.json"
     save_agent_config(source, str(path))
     fresh = _agent_with_switches()
     load_prompts_into_agent(str(path), fresh)
     capture = fresh.planner.capture_prompt_configuration()
-    assert (capture.constrained_decoding, capture.tool_input_mode) == (False, "strict")
+    assert capture.constrained_decoding is False
     raw = json.loads(path.read_text())
-    for key, refused in (("constrained_decoding", "no"), ("tool_input_mode", "loose")):
+    for key, refused in (("constrained_decoding", "no"),):
         broken = json.loads(json.dumps(raw))
         broken["prompts"]["content"][key] = refused
         path.write_text(json.dumps(broken))
@@ -2552,12 +2541,7 @@ def test_a_multi_agent_manager_takes_the_switches_its_document_records(tmp_path)
                 "version": "1.3",
                 "type": "multi_agent",
                 "manager": {
-                    "prompts": {
-                        "content": {
-                            "constrained_decoding": False,
-                            "tool_input_mode": "strict",
-                        }
-                    },
+                    "prompts": {"content": {"constrained_decoding": False}},
                     "agent": {"tools": []},
                 },
                 "workers": {
@@ -2574,22 +2558,19 @@ def test_a_multi_agent_manager_takes_the_switches_its_document_records(tmp_path)
     )
     manager = load_multi_agent(str(path), _mock_llm())
     capture = manager.planner.capture_prompt_configuration()
-    assert (capture.constrained_decoding, capture.tool_input_mode) == (False, "strict")
+    assert capture.constrained_decoding is False
 
 
-def _planner_keywords(agent: SimpleAgent) -> tuple:
-    content = agent.planner.capture_prompt_configuration().content
-    return (content.constrained_decoding, content.tool_input_mode)
+def _planner_keyword(agent: SimpleAgent) -> object:
+    return agent.planner.capture_prompt_configuration().content.constrained_decoding
 
 
 def test_applied_content_that_records_no_switch_keeps_the_planners_own():
-    agent = _agent_with_switches(constrained_decoding=False, tool_input_mode="strict")
+    agent = _agent_with_switches(constrained_decoding=False)
     agent.planner.apply_prompt_configuration(PromptContent(role_definition="A role."))
-    assert _planner_keywords(agent) == (False, "strict")
+    assert _planner_keyword(agent) is False
     agent.planner.apply_prompt_configuration(PromptContent(constrained_decoding=True))
-    assert _planner_keywords(agent) == (True, "strict")
-    agent.planner.apply_prompt_configuration(PromptContent(tool_input_mode="lenient"))
-    assert _planner_keywords(agent) == (True, "lenient")
+    assert _planner_keyword(agent) is True
 
 
 def test_hot_reload_of_a_document_that_records_no_switch_keeps_the_planners_own(
@@ -2599,11 +2580,161 @@ def test_hot_reload_of_a_document_that_records_no_switch_keeps_the_planners_own(
     save_agent_config(_agent_with_switches(), str(path))
     raw = json.loads(path.read_text())
     raw["version"] = "1.2"
-    for key in ("constrained_decoding", "tool_input_mode"):
-        raw["prompts"]["content"].pop(key, None)
+    raw["prompts"]["content"].pop("constrained_decoding", None)
     raw["prompts"]["content"]["role_definition"] = "A reloaded role."
     path.write_text(json.dumps(raw))
-    agent = _agent_with_switches(constrained_decoding=False, tool_input_mode="strict")
+    agent = _agent_with_switches(constrained_decoding=False)
     load_prompts_into_agent(str(path), agent)
-    assert _planner_keywords(agent) == (False, "strict")
+    assert _planner_keyword(agent) is False
     assert agent.role_description == "A reloaded role."
+
+
+# Records of the removed tool-input mode and sanitizer lever.
+
+
+def _resolved(sanitizer=None) -> dict:
+    record = {
+        "streaming": {"enabled": False},
+        "tool_dispatch": {
+            "max_actions_per_turn": 1,
+            "parallel_read_only": True,
+            "max_parallel_tools": 4,
+        },
+        "default_model": {"default_model": "m"},
+    }
+    if sanitizer is not None:
+        record["sanitizer"] = sanitizer
+    return record
+
+
+@pytest.mark.parametrize("mode", ["lenient", "strict"])
+def test_a_document_recording_a_planner_tool_input_mode_is_refused(mode):
+    from fairlib.core import agent_config
+
+    resolved = _resolved()
+    resolved["planner"] = {"constrained_decoding": False, "tool_input_mode": mode}
+    with pytest.raises(ConfigurationError, match="tool_input_mode"):
+        agent_config.parse_agent_document(
+            {"version": "1.3", "type": "agent", "resolved_settings": resolved}
+        )
+
+
+def test_a_document_recording_a_content_tool_input_mode_is_refused():
+    from fairlib.core import agent_config
+
+    with pytest.raises(ConfigurationError, match="tool_input_mode"):
+        agent_config.parse_agent_document(
+            {
+                "version": "1.3",
+                "type": "agent",
+                "prompts": {"content": {"tool_input_mode": "strict"}},
+            }
+        )
+
+
+def test_a_capture_naming_a_tool_input_mode_is_refused():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="tool_input_mode"):
+        PromptCapture(content=PromptContent(), tool_input_mode="strict")
+
+
+@pytest.mark.parametrize("version", ["1.0", "1.1", "1.2", "1.3"])
+def test_a_disabled_sanitizer_record_loads_and_is_dropped(version):
+    from fairlib.core import agent_config
+
+    document = agent_config.parse_agent_document(
+        {
+            "version": version,
+            "type": "agent",
+            "resolved_settings": _resolved({"enabled": False}),
+        }
+    )
+    assert document.resolved_settings is not None
+    assert "sanitizer" not in document.resolved_settings.model_dump()
+
+
+def test_an_enabled_sanitizer_record_is_refused_naming_the_field():
+    from fairlib.core import agent_config
+
+    with pytest.raises(
+        ConfigurationError, match=r"resolved_settings\.sanitizer\.enabled"
+    ):
+        agent_config.parse_agent_document(
+            {
+                "version": "1.2",
+                "type": "agent",
+                "resolved_settings": _resolved({"enabled": True}),
+            }
+        )
+
+
+@pytest.mark.parametrize("value", [False, None])
+def test_a_capture_recording_no_sanitizer_drops_the_field(value):
+    capture = PromptCapture(content=PromptContent(), sanitizer_enabled=value)
+    assert "sanitizer_enabled" not in capture.model_dump()
+
+
+def test_a_capture_recording_an_enabled_sanitizer_is_refused():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="sanitizer_enabled"):
+        PromptCapture(content=PromptContent(), sanitizer_enabled=True)
+
+
+def test_an_export_writes_no_sanitizer_and_no_tool_input_mode():
+    config = extract_config(_agent_with_switches())
+    assert "sanitizer" not in config["resolved_settings"]
+    assert "tool_input_mode" not in config["prompts"]["content"]
+    assert "tool_input_mode" not in config["resolved_settings"]["planner"]
+
+
+def _team(worker_sanitizer: dict) -> dict:
+    worker = {
+        "version": "1.2",
+        "type": "agent",
+        "agent": {"tools": []},
+        "resolved_settings": _resolved(worker_sanitizer),
+    }
+    return {"version": "1.2", "type": "agent", "workers": {"Researcher": worker}}
+
+
+def test_a_multi_agent_worker_with_a_disabled_sanitizer_loads_dropped_at_its_node():
+    from fairlib.core import agent_config
+
+    document = agent_config.parse_multi_agent_document(
+        {
+            "version": "1.2",
+            "type": "multi_agent",
+            "manager": _team({"enabled": False}),
+        }
+    )
+    worker = document.manager.workers["Researcher"]
+    assert worker.resolved_settings is not None
+    assert "sanitizer" not in worker.resolved_settings.model_dump()
+
+
+def test_a_multi_agent_worker_with_an_enabled_sanitizer_is_refused_naming_its_path():
+    from fairlib.core import agent_config
+
+    with pytest.raises(
+        ConfigurationError,
+        match=r"manager\.workers\.Researcher\.resolved_settings\.sanitizer\.enabled",
+    ):
+        agent_config.parse_multi_agent_document(
+            {
+                "version": "1.2",
+                "type": "multi_agent",
+                "manager": _team({"enabled": True}),
+            }
+        )
+
+
+def test_an_agent_worker_with_an_enabled_sanitizer_is_refused_naming_its_path():
+    from fairlib.core import agent_config
+
+    with pytest.raises(
+        ConfigurationError,
+        match=r"workers\.Researcher\.resolved_settings\.sanitizer\.enabled",
+    ):
+        agent_config.parse_agent_document(_team({"enabled": True}))

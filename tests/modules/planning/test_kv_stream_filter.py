@@ -2,7 +2,8 @@
 
 The filter must produce exactly the final-answer text regardless of
 where chunk boundaries fall - including boundaries inside the markers
-themselves - and nothing at all for a tool-call turn.
+themselves - and nothing at all for a tool-call turn. A final answer's body
+is the taught {"text": "..."} object, the only body the parser reads.
 """
 
 import pytest
@@ -10,10 +11,10 @@ import pytest
 from fairlib.modules.planning.streaming import KVFinalAnswerStreamFilter
 
 FINAL_TURN = (
-    "Thought: I have everything I need.\n"
+    "Thought: I have it all\n"
     "Action:\n"
     "tool_name: final_answer\n"
-    "tool_input: The answer is 42.\n"
+    'tool_input: {"text": "The answer is 42."}\n'
 )
 ANSWER = "The answer is 42."
 
@@ -52,17 +53,17 @@ def test_no_trailing_newline_flushes_via_finish():
 
 
 TRAILING_WS_TURN = (
-    "Thought: I have everything I need.\n"
+    "Thought: I have it all\n"
     "Action:\n"
     "tool_name: final_answer\n"
-    "tool_input: The answer is 42.   \n"
+    'tool_input: {"text": "The answer is 42."}   \n'
 )
 
 
 @pytest.mark.parametrize("split_at", range(len(TRAILING_WS_TURN) + 1))
 def test_trailing_whitespace_stripped_at_every_split(split_at):
-    # The parser strips the resolved tool_input line; the filtered stream
-    # must match the committed FinalAnswer text exactly.
+    # Whitespace after the object is not part of the answer; the filtered
+    # stream must match the committed FinalAnswer text exactly.
     chunks = [TRAILING_WS_TURN[:split_at], TRAILING_WS_TURN[split_at:]]
     assert run_filter(chunks) == ANSWER
 
@@ -74,20 +75,12 @@ def test_trailing_whitespace_without_newline_dropped_at_finish():
     assert fed + stream_filter.finish() == ANSWER
 
 
-def test_interior_whitespace_is_released_once_proven_interior():
-    stream_filter = KVFinalAnswerStreamFilter()
-    head = "Thought: done\nAction:\ntool_name: final_answer\ntool_input: The answer "
-    out = stream_filter.feed(head)
-    out += stream_filter.feed("is 42.")
-    out += stream_filter.finish()
-    assert out == ANSWER
-
-
 def test_marker_split_mid_answer_line_streams_incrementally():
     stream_filter = KVFinalAnswerStreamFilter()
-    head = "Thought: done\nAction:\ntool_name: final_answer\ntool_input: The answer"
+    head = 'Thought: done\nAction:\ntool_name: final_answer\ntool_input: {"text": "The answer'
     out = stream_filter.feed(head)
-    out += stream_filter.feed(" is 42.")
+    assert out == "The answer"
+    out += stream_filter.feed(' is 42."}')
     out += stream_filter.finish()
     assert out == ANSWER
 
@@ -122,23 +115,13 @@ def test_second_action_binding_a_tool_call_yields_nothing():
     assert run_filter([turn]) == ""
 
 
-def test_text_after_the_answer_line_is_part_of_the_body():
-    # The body runs to the end of the response, as the parser reads it.
-    trailing = FINAL_TURN + "Observation: I made this up.\nMore text.\n"
-    assert run_filter([trailing]) == (
-        ANSWER + "\nObservation: I made this up.\nMore text."
-    )
-
-
 def test_case_insensitive_markers():
-    completion = (
-        "Thought: done\nAction:\nTool_Name: Final_Answer\nTool_Input: ok then\n"
-    )
+    completion = 'Thought: done\nAction:\nTool_Name: Final_Answer\nTool_Input: {"text": "ok then"}\n'
     assert run_filter([completion]) == "ok then"
 
 
 def test_action_and_tool_name_on_one_line():
-    completion = "Thought: done\nAction: tool_name: final_answer\ntool_input: compact\n"
+    completion = 'Thought: done\nAction: tool_name: final_answer\ntool_input: {"text": "compact"}\n'
     assert run_filter([completion]) == "compact"
 
 
@@ -165,7 +148,7 @@ def test_toolname_phrase_in_thought_cannot_suppress_a_real_answer():
         "Thought: earlier I used tool_name: web_search for this\n"
         "Action:\n"
         "tool_name: final_answer\n"
-        "tool_input: The capital of France is Paris.\n"
+        'tool_input: {"text": "The capital of France is Paris."}\n'
     )
     assert run_filter([completion]) == "The capital of France is Paris."
 
@@ -186,7 +169,8 @@ def test_garbage_between_tool_name_and_tool_input_streams_nothing():
 
 def test_one_line_action_name_input_clause():
     completion = (
-        "Thought: done\nAction: tool_name: final_answer tool_input: compact one-liner\n"
+        "Thought: done\nAction: tool_name: final_answer tool_input: "
+        '{"text": "compact one-liner"}\n'
     )
     assert run_filter([completion]) == "compact one-liner"
 
@@ -223,28 +207,36 @@ def test_pre_thought_action_block_is_ignored_not_binding():
     assert run_filter([phantom_first]) == ""
     real_second = (
         "Action:\ntool_name: search\ntool_input: q\n"
-        "Thought: x\nAction:\ntool_name: final_answer\ntool_input: hi\n"
+        'Thought: x\nAction:\ntool_name: final_answer\ntool_input: {"text": "hi"}\n'
     )
     assert run_filter([real_second]) == "hi"
 
 
 def test_one_line_form_without_trailing_newline():
-    completion = "Thought: x\nAction: tool_name: final_answer tool_input: hi"
+    completion = (
+        'Thought: x\nAction: tool_name: final_answer tool_input: {"text": "hi"}'
+    )
     assert run_filter([completion]) == "hi"
     assert run_filter(list(completion)) == "hi"
 
 
 def test_name_running_into_input_marker_without_separator():
-    completion = "Thought: x\nAction:\ntool_name: final_answertool_input: hi"
+    completion = (
+        'Thought: x\nAction:\ntool_name: final_answertool_input: {"text": "hi"}'
+    )
     assert run_filter([completion]) == "hi"
 
 
 def test_value_on_line_after_its_marker():
     # The parser's whitespace-crossing binds a value on the next line.
-    answer_next_line = "Thought: x\nAction:\ntool_name: final_answer\ntool_input:\nhi\n"
+    answer_next_line = (
+        'Thought: x\nAction:\ntool_name: final_answer\ntool_input:\n{"text": "hi"}\n'
+    )
     assert run_filter([answer_next_line]) == "hi"
     assert run_filter(list(answer_next_line)) == "hi"
-    name_next_line = "Thought: x\nAction:\ntool_name:\nfinal_answer\ntool_input: hi\n"
+    name_next_line = (
+        'Thought: x\nAction:\ntool_name:\nfinal_answer\ntool_input: {"text": "hi"}\n'
+    )
     assert run_filter([name_next_line]) == "hi"
 
 
@@ -260,26 +252,10 @@ def test_space_before_colon_does_not_bind():
 
 
 def test_unicode_whitespace_parity_is_chunking_independent():
-    completion = "Thought: x\nAction:\ntool_name: final_answer\ntool_input:\xa0hi\x0b\n"
+    completion = 'Thought: x\nAction:\ntool_name: final_answer\ntool_input:\xa0{"text": "hi"}\x0b\n'
     whole = run_filter([completion])
     charwise = run_filter(list(completion))
     assert whole == charwise == "hi"
-
-
-def test_streaming_whitespace_flood_is_capped(restore_settings_singleton):
-    import fairlib.core.config as config_mod
-
-    config_mod.settings.limits.planner.max_stream_hold_chars = 65536
-    stream_filter = KVFinalAnswerStreamFilter()
-    head = "Thought: x\nAction:\ntool_name: final_answer\ntool_input: hi"
-    out = stream_filter.feed(head)
-    for _ in range(4):
-        out += stream_filter.feed(" " * (1 << 20))
-    out += stream_filter.feed("never emitted")
-    out += stream_filter.finish()
-    assert out == "hi"
-    assert stream_filter._held_whitespace == ""
-    assert stream_filter._buffer == ""
 
 
 def test_used_filter_is_inert():
@@ -294,7 +270,7 @@ PROSE_PREFIXED_FINAL = (
     "Thought: I will answer directly.\n"
     "Action:\n"
     "tool_name: final_answer\n"
-    "tool_input: Paris is the capital of France."
+    'tool_input: {"text": "Paris is the capital of France."}'
 )
 
 
@@ -312,31 +288,38 @@ MULTILINE_FINAL = (
 MULTILINE_ANSWER = "Line one of answer\nLine two of answer"
 
 
-def test_the_filter_keeps_a_multiline_final_answer_body():
-    assert run_filter([MULTILINE_FINAL]) == MULTILINE_ANSWER
-    assert run_filter(list(MULTILINE_FINAL)) == MULTILINE_ANSWER
+# The stream shows what the strict parse returns: the text of a
+# {"text": "..."} body, and nothing for a body the parse refuses.
+
+_STRICT_HEAD = "Thought: done\nAction:\ntool_name: final_answer\ntool_input: "
 
 
-def test_a_withheld_quoted_body_is_capped(restore_settings_singleton):
-    """A body withheld as a possible JSON string literal counts against the
-    hold cap; past it the stream yields nothing and the run's answer stands."""
-    import fairlib.core.config as config_mod
+def _strict_parse(text: str):
+    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
-    config_mod.settings.limits.planner.max_stream_hold_chars = 64
-    stream_filter = KVFinalAnswerStreamFilter()
-    head = 'Thought: x\nAction:\ntool_name: final_answer\ntool_input: "'
-    out = stream_filter.feed(head)
-    out += stream_filter.feed("a" * 100)
-    out += stream_filter.feed('"')
-    out += stream_filter.finish()
-    assert out == ""
+    planner = SimpleReActPlanner(llm=None, tool_registry=ToolRegistry())
+    return planner._parse_response(text)
 
 
-def test_a_quoted_word_releases_the_body_as_soon_as_more_text_follows():
-    """Once the opening literal closes and other text follows, the body
-    streams as written without waiting for the end of the stream."""
-    stream_filter = KVFinalAnswerStreamFilter()
-    head = 'Thought: x\nAction:\ntool_name: final_answer\ntool_input: "Paris"'
-    assert stream_filter.feed(head) == ""
-    assert stream_filter.feed(" is the capital") == '"Paris" is the capital'
-    assert stream_filter.finish() == ""
+@pytest.mark.parametrize(
+    "body",
+    ["The answer is 42.", '"The answer is 42."', '{"answer": "42"}'],
+    ids=["bare_text", "quoted_string", "other_object"],
+)
+def test_a_body_the_parse_refuses_streams_nothing(body):
+    from fairlib.core.errors import PlannerParseError
+
+    text = _STRICT_HEAD + body
+    with pytest.raises(PlannerParseError):
+        _strict_parse(text)
+    assert run_filter([text]) == ""
+    assert run_filter(list(text)) == ""
+
+
+def test_a_text_object_body_streams_the_text_the_parse_returns():
+    text = _STRICT_HEAD + '{"text": "The answer\\n is \\"42\\"."}'
+    expected = 'The answer\n is "42".'
+    assert _strict_parse(text).text == expected
+    assert run_filter([text]) == expected
+    assert run_filter(list(text)) == expected

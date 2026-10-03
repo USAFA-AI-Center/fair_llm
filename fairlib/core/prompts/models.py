@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, List, Literal, Optional, Union
+from typing import Any, List, Optional, Union
 
 from pydantic import (
     BaseModel,
@@ -94,9 +94,6 @@ class PromptContent(BaseModel):
     keeps the planner's own keyword when it is None. A planner keyword of
     None follows planner.constrained_decoding.
     """
-
-    tool_input_mode: Optional[Literal["lenient", "strict"]] = None
-    """The planner's tool-input mode; None records none (applied as constrained_decoding is)."""
 
     @model_validator(mode="after")
     def _reject_repeated_entry_names(self) -> PromptContent:
@@ -239,7 +236,6 @@ class PromptCapture(BaseModel):
     system_prompt: str = ""
     planner_class: Optional[str] = None
     provider: Optional[str] = None
-    sanitizer_enabled: Optional[bool] = None
     stream_enabled: Optional[bool] = None
     max_actions_per_turn: Optional[int] = None
     temporal_context: Optional[bool] = None
@@ -251,8 +247,26 @@ class PromptCapture(BaseModel):
     constrained_decoding: Optional[bool] = None
     """The constrained-decoding switch the planner resolved; None when the planner reports none."""
 
-    tool_input_mode: Optional[str] = None
-    """The tool-input mode the planner resolved; None when the planner reports none."""
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_or_refuse_the_retired_sanitizer(cls, data: Any) -> Any:
+        """Drop a sanitizer_enabled that turns nothing on (false or None); refuse one that does.
+
+        The degenerate-output recovery the field reported is removed.
+        """
+        if not isinstance(data, dict) or "sanitizer_enabled" not in data:
+            return data
+        if (
+            data["sanitizer_enabled"] is not None
+            and data["sanitizer_enabled"] is not False
+        ):
+            raise PydanticCustomError(
+                "sanitizer_removed",
+                "'sanitizer_enabled' turns on the degenerate-output recovery, "
+                "which fairlib does not have; leave it out.",
+                {},
+            )
+        return {key: value for key, value in data.items() if key != "sanitizer_enabled"}
 
     @field_validator("mandatory_instructions", mode="before")
     @classmethod

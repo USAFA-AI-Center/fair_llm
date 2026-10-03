@@ -61,14 +61,14 @@ class TestSimpleReActPlannerHygiene:
     def test_malformed_raises_with_raw_output_preserved(self, raw):
         planner = SimpleReActPlanner.__new__(SimpleReActPlanner)
         with pytest.raises(PlannerParseError) as ei:
-            planner._parse_simplified_response(raw)
+            planner._parse_response(raw)
         assert ei.value.raw_output == raw
 
     @pytest.mark.parametrize("raw", GARBAGE_RESPONSES)
     def test_garbage_raises_with_raw_output_preserved(self, raw):
         planner = SimpleReActPlanner.__new__(SimpleReActPlanner)
         with pytest.raises(PlannerParseError) as ei:
-            planner._parse_simplified_response(raw)
+            planner._parse_response(raw)
         assert ei.value.raw_output == raw
 
 
@@ -77,12 +77,12 @@ class TestReActPlannerHygiene:
     def test_malformed_raises_with_raw_output_preserved(self, raw):
         planner = ReActPlanner.__new__(ReActPlanner)
         with pytest.raises(PlannerParseError) as ei:
-            planner._parse_json_response(raw)
+            planner._parse_response(raw)
         assert ei.value.raw_output == raw
 
     @pytest.mark.parametrize("raw", GARBAGE_RESPONSES)
     def test_garbage_raises_with_raw_output_preserved(self, raw):
         planner = ReActPlanner.__new__(ReActPlanner)
         with pytest.raises(PlannerParseError) as ei:
-            planner._parse_json_response(raw)
+            planner._parse_response(raw)
         assert ei.value.raw_output == raw

@@ -67,7 +67,15 @@ def _scripted_llm(*json_payloads):
 def _turn(thought, *actions):
     return {
         "thought": thought,
-        "actions": [{"tool_name": name, "tool_input": task} for name, task in actions],
+        "actions": [
+            {
+                "tool_name": name,
+                "tool_input": {"text": task}
+                if name == "final_answer"
+                else {"subtask": task},
+            }
+            for name, task in actions
+        ],
     }
 
 

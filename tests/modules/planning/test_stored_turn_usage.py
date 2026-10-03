@@ -77,11 +77,19 @@ class _ReplyModel(AbstractChatModel):
 
 
 _JSON_FINAL = json.dumps(
-    {"thought": "done", "action": {"tool_name": "final_answer", "tool_input": "42"}}
+    {
+        "thought": "done",
+        "action": {"tool_name": "final_answer", "tool_input": {"text": "42"}},
+    }
 )
-_KV_FINAL = "Thought: done\nAction:\ntool_name: final_answer\ntool_input: 42"
+_KV_FINAL = (
+    'Thought: done\nAction:\ntool_name: final_answer\ntool_input: {"text": "42"}'
+)
 _MULTI_FINAL = json.dumps(
-    {"thought": "done", "actions": [{"tool_name": "final_answer", "tool_input": "42"}]}
+    {
+        "thought": "done",
+        "actions": [{"tool_name": "final_answer", "tool_input": {"text": "42"}}],
+    }
 )
 
 

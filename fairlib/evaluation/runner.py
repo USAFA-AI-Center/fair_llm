@@ -343,8 +343,8 @@ def _copies_placeholder(tool_input: object, fields: FrozenSet[str]) -> bool:
     field's key). A string value equal to that text, at that key, is the
     placeholder copied; bare text equal to "[<field>]" for one of the tool's
     top-level fields is the same copy before the executor reads it. Text
-    that is one JSON value (the lenient key-value path hands the executor a
-    JSON object as its text) is read as that value.
+    that is one JSON value (the executor reads JSON text holding one object
+    as that object) is read as that value.
     """
     if exact_isinstance(tool_input, str):
         if any(tool_input == example_placeholder(name) for name in fields):

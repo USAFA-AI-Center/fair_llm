@@ -17,7 +17,7 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
-from fairlib.core.message import FinalAnswer, Message
+from fairlib.core.message import Message
 from fairlib.core.prompts import PromptBuilder
 from fairlib.core.prompts.items import ToolInstruction
 from fairlib.modules.action.tools.registry import ToolRegistry
@@ -216,33 +216,6 @@ def test_non_string_completion_raises_typed_error_for_every_planner(make_planner
         asyncio.run(planner.aplan(HISTORY, "go"))
 
 
-# The final_answer sentinel policy.
-
-
-def test_final_answer_sentinel_is_case_insensitive_everywhere():
-    """One documented policy: a model emitting 'Final_Answer'
-    finishes cleanly on every planner instead of dispatching a ghost tool."""
-    react = ReActPlanner(llm=None, tool_registry=_registry(1))
-    step = react._parse_response(
-        '{"thought": "done", "action": {"tool_name": "Final_Answer", "tool_input": "42"}}'
-    )
-    assert isinstance(step, FinalAnswer) and step.text == "42"
-
-    simple = SimpleReActPlanner(llm=None, tool_registry=_registry(1))
-    step = simple._parse_response(
-        "Thought: done\nAction:\ntool_name: FINAL_ANSWER\ntool_input: 42"
-    )
-    assert isinstance(step, FinalAnswer)
-
-    multi = MultiActionReActPlanner(
-        llm=None, tool_registry=_registry(1), max_actions_per_turn=4
-    )
-    step = multi._parse_response(
-        '{"thought": "done", "actions": [{"tool_name": "Final_answer", "tool_input": "42"}]}'
-    )
-    assert isinstance(step, FinalAnswer)
-
-
 # Independent-review regressions.
 
 
@@ -370,7 +343,7 @@ class _RecordingLLM(_EchoLLM):
 
 def test_generation_options_are_forwarded_to_the_model_call():
     llm = _RecordingLLM(
-        "Thought: t\nAction:\ntool_name: final_answer\ntool_input: done"
+        'Thought: t\nAction:\ntool_name: final_answer\ntool_input: {"text": "done"}'
     )
     planner = SimpleReActPlanner(llm, _registry(1))
     asyncio.run(
@@ -380,7 +353,9 @@ def test_generation_options_are_forwarded_to_the_model_call():
 
 
 def test_no_generation_options_means_a_bare_model_call():
-    llm = _RecordingLLM("Thought: t\nAction:\ntool_name: final_answer\ntool_input: d")
+    llm = _RecordingLLM(
+        'Thought: t\nAction:\ntool_name: final_answer\ntool_input: {"text": "d"}'
+    )
     planner = SimpleReActPlanner(llm, _registry(1))
     asyncio.run(planner.aplan(HISTORY, "q"))
     # Only the planner's own action boundary: the model declares stop.
@@ -400,7 +375,9 @@ def test_a_parse_failure_carries_the_usage_of_the_call():
 
 
 def test_the_planner_refuses_transport_options_before_the_model_call():
-    llm = _RecordingLLM("Thought: t\nAction:\ntool_name: final_answer\ntool_input: d")
+    llm = _RecordingLLM(
+        'Thought: t\nAction:\ntool_name: final_answer\ntool_input: {"text": "d"}'
+    )
     planner = SimpleReActPlanner(llm, _registry(1))
     with pytest.raises(ConfigurationError, match="refused: 'extra_body'"):
         asyncio.run(
@@ -412,7 +389,7 @@ def test_the_planner_refuses_transport_options_before_the_model_call():
 class TestActionBoundaryStop:
     """A text planner's own call stops at the observation label when the model declares stop."""
 
-    _FINAL = "Thought: t\nAction:\ntool_name: final_answer\ntool_input: d"
+    _FINAL = 'Thought: t\nAction:\ntool_name: final_answer\ntool_input: {"text": "d"}'
 
     def test_a_model_that_does_not_declare_stop_gets_none(self):
         llm = _RecordingLLM(self._FINAL)

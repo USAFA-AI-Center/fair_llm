@@ -119,11 +119,6 @@ def test_the_kv_filter_streams_the_decoded_text_of_a_text_object(step):
     assert _run(KVFinalAnswerStreamFilter(), chunks) == ANSWER
 
 
-def test_the_kv_filter_streams_an_object_without_a_text_key_as_written():
-    reply = 'Thought: t\nAction:\ntool_name: final_answer\ntool_input: {"a": 1} tail'
-    assert _run(KVFinalAnswerStreamFilter(), list(reply)) == '{"a": 1} tail'
-
-
 def test_the_kv_filter_stops_at_the_close_of_the_text_string():
     reply = (
         "Thought: t\nAction:\ntool_name: final_answer\n"

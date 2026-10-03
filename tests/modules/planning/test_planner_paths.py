@@ -1,10 +1,11 @@
-"""The text planners' two call paths: constrained (the action schema) and text (strict or lenient).
+"""The text planners' two call paths: constrained (the action schema) and text (one strict reader).
 
 A call is constrained when planner.constrained_decoding is on, the model
 declares response_schema and its response_schema_refusal gives no reason;
 it then carries the action schema, adds no boundary stop and is read as
-exactly one JSON object. Any other call takes the text path, read under
-planner.tool_input_mode.
+exactly one JSON object. Any other call takes the text path, which reads
+the reply as one JSON object (SimpleReAct: its key-value envelope with one
+JSON object as tool_input) and refuses anything else.
 """
 
 from __future__ import annotations
@@ -196,7 +197,7 @@ def test_a_constrained_reply_is_read_once_by_the_strict_reader(kind, monkeypatch
 @pytest.mark.parametrize("kind", KINDS)
 def test_strict_reads_one_json_object_as_the_tool_input(kind):
     reply = _strict_reply(kind, "calc", {"expression": "3*3"})
-    step = _plan(_planner(kind, ReplyModel(reply), tool_input_mode="strict"))
+    step = _plan(_planner(kind, ReplyModel(reply)))
     assert isinstance(step, ToolCallBatch)
     assert step.actions[0].tool_input == {"expression": "3*3"}
 
@@ -216,7 +217,7 @@ def test_strict_refuses_a_tool_input_that_is_not_one_object(kind, tool_input):
     else:
         reply = _json_reply(kind, "calc", tool_input)
     with pytest.raises(PlannerParseError) as caught:
-        _plan(_planner(kind, ReplyModel(reply), tool_input_mode="strict"))
+        _plan(_planner(kind, ReplyModel(reply)))
     assert "calc" in str(caught.value)
     assert 'Example call: {"expression": "[expression]"}' in str(caught.value)
 
@@ -231,7 +232,7 @@ def test_strict_refuses_a_tool_input_that_is_not_one_object(kind, tool_input):
     ],
     ids=["invalid_escape", "raw_control_character", "repeated_key"],
 )
-def test_strict_refuses_json_the_lenient_reader_would_repair(kind, raw):
+def test_the_text_path_refuses_json_it_would_have_to_repair(kind, raw):
     if kind == "simple_react":
         reply = _kv_reply("calc", raw)
     else:
@@ -242,7 +243,7 @@ def test_strict_refuses_json_the_lenient_reader_would_repair(kind, raw):
             else '{"thought": "t", "action": ' + action + "}"
         )
     with pytest.raises(PlannerParseError):
-        _plan(_planner(kind, ReplyModel(reply), tool_input_mode="strict"))
+        _plan(_planner(kind, ReplyModel(reply)))
 
 
 @pytest.mark.parametrize("kind", ["simple_react", "react", "multi_action"])
@@ -254,13 +255,13 @@ def test_text_after_the_final_answer_object_is_refused(kind, path):
         reply = _json_reply(kind, "final_answer", {"text": "Paris"}) + " and more"
     model = SchemaReplyModel(reply) if path == "constrained" else ReplyModel(reply)
     with pytest.raises(PlannerParseError):
-        _plan(_planner(kind, model, tool_input_mode="strict"))
+        _plan(_planner(kind, model))
 
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_strict_reads_the_final_answer_from_its_text_object(kind):
     reply = _strict_reply(kind, "final_answer", {"text": "Multi\nline"})
-    step = _plan(_planner(kind, ReplyModel(reply), tool_input_mode="strict"))
+    step = _plan(_planner(kind, ReplyModel(reply)))
     assert step == FinalAnswer(text="Multi\nline")
 
 
@@ -271,7 +272,7 @@ def test_strict_refuses_a_string_final_answer(kind):
     else:
         reply = _json_reply(kind, "final_answer", "Paris")
     with pytest.raises(PlannerParseError) as caught:
-        _plan(_planner(kind, ReplyModel(reply), tool_input_mode="strict"))
+        _plan(_planner(kind, ReplyModel(reply)))
     assert 'Example call: {"text": "[text]"}' in str(caught.value)
 
 
@@ -282,7 +283,7 @@ def test_strict_refuses_an_empty_input_to_a_required_field_tool(kind):
     else:
         reply = _json_reply(kind, "calc", "")
     with pytest.raises(PlannerParseError):
-        _plan(_planner(kind, ReplyModel(reply), tool_input_mode="strict"))
+        _plan(_planner(kind, ReplyModel(reply)))
 
 
 def test_a_constrained_schema_requires_each_tools_required_fields():
@@ -304,14 +305,7 @@ def _null_input_reply(kind: str, tool_name: str) -> str:
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_lenient_reads_a_null_tool_input_as_empty_for_a_tool_with_no_fields(kind):
-    step = _plan(_planner(kind, ReplyModel(_null_input_reply(kind, "clock"))))
-    assert isinstance(step, ToolCallBatch)
-    assert step.actions[0].tool_input == {}
-
-
-@pytest.mark.parametrize("kind", KINDS)
-def test_lenient_refuses_a_null_tool_input_naming_it_for_a_tool_with_fields(kind):
+def test_a_null_tool_input_is_refused_naming_it_for_a_tool_with_fields(kind):
     with pytest.raises(PlannerParseError) as caught:
         _plan(_planner(kind, ReplyModel(_null_input_reply(kind, "calc"))))
     message = str(caught.value)
@@ -327,70 +321,25 @@ def test_strict_refuses_a_null_tool_input_even_for_a_tool_with_no_fields(kind):
     else:
         reply = _json_reply(kind, "clock", None)
     with pytest.raises(PlannerParseError) as caught:
-        _plan(_planner(kind, ReplyModel(reply), tool_input_mode="strict"))
+        _plan(_planner(kind, ReplyModel(reply)))
     assert "has no tool_input" in str(caught.value)
     assert "Example call: {}" in str(caught.value)
 
 
-# The lenient path keeps its readers.
-
-
-@pytest.mark.parametrize("kind", ["react", "multi_action"])
-def test_lenient_reads_a_string_final_answer_as_the_text(kind):
-    reply = _json_reply(kind, "final_answer", "Paris is the capital.")
-    step = _plan(_planner(kind, ReplyModel(reply)))
-    assert step == FinalAnswer(text="Paris is the capital.")
-
-
-def test_lenient_reads_a_plain_key_value_final_answer_body_to_the_end():
-    reply = _kv_reply("final_answer", "Paris.\n\nIt is the capital.")
-    step = _plan(_planner("simple_react", ReplyModel(reply)))
-    assert step == FinalAnswer(text="Paris.\n\nIt is the capital.")
-
-
-def test_lenient_reads_a_key_value_body_that_is_one_text_object_as_its_text():
+def test_a_key_value_body_that_is_one_text_object_is_its_text():
     reply = _kv_reply("final_answer", '{"text": "Paris.\\nThe capital."}')
     step = _plan(_planner("simple_react", ReplyModel(reply)))
     assert step == FinalAnswer(text="Paris.\nThe capital.")
 
 
-@pytest.mark.parametrize("kind", ["simple_react"])
-def test_lenient_refuses_a_text_object_followed_by_more_text(kind):
-    reply = _kv_reply("final_answer", '{"text": "Paris."}\nMore prose.')
-    with pytest.raises(PlannerParseError) as caught:
-        _plan(_planner(kind, ReplyModel(reply)))
-    assert "followed by more text" in str(caught.value)
-
-
-@pytest.mark.parametrize("kind", ["simple_react"])
-def test_lenient_refuses_a_text_object_cut_off_inside_the_answer(kind):
-    reply = _kv_reply("final_answer", '{"text": "The answ')
-    with pytest.raises(PlannerParseError) as caught:
-        _plan(_planner(kind, ReplyModel(reply)))
-    assert "not complete JSON" in str(caught.value)
-
-
-def test_lenient_still_reads_a_body_opening_another_object_as_written():
-    reply = _kv_reply("final_answer", '{"a": 1')
-    assert _plan(_planner("simple_react", ReplyModel(reply))) == FinalAnswer(
-        text='{"a": 1'
-    )
-
-
 @pytest.mark.parametrize("kind", KINDS)
-def test_lenient_with_the_switch_off_does_not_constrain_a_declaring_model(kind):
+def test_the_switch_off_does_not_constrain_a_declaring_model(kind):
     model = SchemaReplyModel(_json_reply(kind, "calc", {"expression": "1"}))
     planner = _planner(kind, model, constrained_decoding=False)
     step = _plan(planner)
     assert "response_schema" not in model.calls[0]
     assert "\nObservation:" in model.calls[0]["stop"]
     assert isinstance(step, ToolCallBatch)
-
-
-def test_lenient_reads_a_json_encoded_string_tool_input_as_written():
-    reply = _json_reply("react", "calc", json.dumps({"expression": "13 * 7"}))
-    step = _plan(_planner("react", ReplyModel(reply)))
-    assert step.actions[0].tool_input == '{"expression": "13 * 7"}'
 
 
 # The switches: keyword, setting, read time.
@@ -401,8 +350,6 @@ def test_lenient_reads_a_json_encoded_string_tool_input_as_written():
     [
         ("constrained_decoding", 1),
         ("constrained_decoding", "yes"),
-        ("tool_input_mode", "loose"),
-        ("tool_input_mode", 0),
     ],
 )
 def test_a_planner_keyword_of_the_wrong_kind_is_refused(keyword, value):
@@ -421,7 +368,7 @@ def test_the_keyword_beats_the_setting_and_none_follows_it(restore_settings_sing
         assert not following._call_path().constrained
 
 
-def test_the_switches_are_read_per_call_and_stream_at_construction(
+def test_the_switch_is_read_per_call_and_stream_at_construction(
     restore_settings_singleton,
 ):
     from fairlib.core.config import settings_overlay
@@ -429,20 +376,12 @@ def test_the_switches_are_read_per_call_and_stream_at_construction(
     model = SchemaReplyModel(_json_reply("react", "calc", {"expression": "1"}))
     planner = ReActPlanner(llm=model, tool_registry=_registry())
     assert planner._call_path().constrained
-    assert planner._call_path().mode == "lenient"
     with settings_overlay(
-        {
-            "planner.constrained_decoding": False,
-            "planner.tool_input_mode": "strict",
-            "streaming.enabled": True,
-            "sanitizer.enabled": True,
-        }
+        {"planner.constrained_decoding": False, "streaming.enabled": True}
     ):
-        path = planner._call_path()
-        assert not path.constrained and path.mode == "strict"
-        # stream and the sanitizer were read when the planner was built.
+        assert not planner._call_path().constrained
+        # stream was read when the planner was built.
         assert planner._stream is False
-        assert planner._sanitizer_enabled is False
 
 
 # A route that declines the schema.
@@ -781,15 +720,19 @@ def test_the_boundary_stop_helper_and_the_continuation_are_unchanged():
 
 def test_a_kv_thought_holding_a_character_whose_lowercase_is_longer_parses():
     thought = "\u0130stanbul \u0130zmir \u0130"
-    reply = f"Thought: {thought}\nAction:\ntool_name: calc\ntool_input: 1+1"
+    reply = (
+        f"Thought: {thought}\nAction:\ntool_name: calc\n"
+        'tool_input: {"expression": "1+1"}'
+    )
     step = _planner("simple_react", None)._parse_response(reply)
     assert step.thought.text == thought
-    assert step.actions[0].tool_input == "1+1"
+    assert step.actions[0].tool_input == {"expression": "1+1"}
 
 
 def test_a_kv_final_answer_after_such_a_thought_streams_what_the_parser_reads():
     reply = (
-        "Thought: \u0130\u0130\u0130\nAction:\ntool_name: final_answer\ntool_input: ok"
+        "Thought: \u0130\u0130\u0130\nAction:\ntool_name: final_answer\n"
+        'tool_input: {"text": "ok"}'
     )
     stream_filter = KVFinalAnswerStreamFilter()
     streamed = stream_filter.feed(reply) + stream_filter.finish()
@@ -813,9 +756,9 @@ def test_the_stream_filter_reads_the_parsers_own_labels():
 @pytest.mark.parametrize(
     "reply",
     [
-        "THOUGHT: t\nACTION:\nTOOL_NAME: final_answer\nTOOL_INPUT: Shout",
-        "  thought: t\n  action:\n  tool_name: final_answer\n  tool_input: Indented",
-        "Thought: t\nAction: tool_name: final_answer tool_input: Same line",
+        'THOUGHT: t\nACTION:\nTOOL_NAME: final_answer\nTOOL_INPUT: {"text": "Shout"}',
+        '  thought: t\n  action:\n  tool_name: final_answer\n  tool_input: {"text": "In"}',
+        'Thought: t\nAction: tool_name: final_answer tool_input: {"text": "Same line"}',
     ],
 )
 def test_the_stream_filter_and_parser_agree_on_label_case_and_indent(reply):
@@ -826,54 +769,10 @@ def test_the_stream_filter_and_parser_agree_on_label_case_and_indent(reply):
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_a_foreign_final_answer_refusal_shows_the_generated_text_shape(kind):
-    reply = "I know it now.\nFinal Answer: Paris"
-    with pytest.raises(PlannerParseError) as caught:
-        _planner(kind, None)._parse_response(reply)
-    message = str(caught.value)
-    assert "'Final Answer:'" in message
-    assert '{"text": "[text]"}' in message
-    assert "<the answer>" not in message
-    assert "the answer as tool_input" not in message
-
-
-# A JSON planner's final_answer tool_input written as a string that is the
-# taught {"text": "..."} object (the object string-encoded) is read on the
-# lenient path by the exact-object rule a key-value body uses.
-
-
-@pytest.mark.parametrize("kind", KINDS)
-def test_lenient_reads_a_string_that_is_one_text_object_as_its_text(kind):
-    reply = _json_reply(kind, "final_answer", '{"text": "42\\n72"}')
-    step = _plan(_planner(kind, ReplyModel(reply)))
-    assert step == FinalAnswer(text="42\n72")
-
-
-@pytest.mark.parametrize("kind", KINDS)
-def test_lenient_refuses_a_string_text_object_followed_by_more_text(kind):
-    reply = _json_reply(kind, "final_answer", '{"text": "42"} and then 72.')
-    with pytest.raises(PlannerParseError) as caught:
-        _plan(_planner(kind, ReplyModel(reply)))
-    assert "followed by more text" in str(caught.value)
-    assert caught.value.raw_output == reply
-
-
-@pytest.mark.parametrize("kind", KINDS)
-@pytest.mark.parametrize(
-    "answer",
-    ['{"text": "42", "unit": "km"}', '{"text": 42}', '{"answer": "42"}'],
-    ids=["another_key", "non_string_text", "other_key_only"],
-)
-def test_lenient_keeps_a_string_holding_another_object_as_written(kind, answer):
-    reply = _json_reply(kind, "final_answer", answer)
-    assert _plan(_planner(kind, ReplyModel(reply))) == FinalAnswer(text=answer)
-
-
-@pytest.mark.parametrize("kind", KINDS)
 def test_strict_still_refuses_a_string_final_answer_tool_input(kind):
     reply = _json_reply(kind, "final_answer", '{"text": "42\\n72"}')
     with pytest.raises(PlannerParseError) as caught:
-        _plan(_planner(kind, ReplyModel(reply), tool_input_mode="strict"))
+        _plan(_planner(kind, ReplyModel(reply)))
     assert "holding only the answer's text" in str(caught.value)
 
 
@@ -924,7 +823,7 @@ def _field_text_reply(kind: str) -> str:
 @pytest.mark.parametrize("kind", KINDS)
 def test_field_text_tool_input_is_refused_typed_and_retried_once_with_no_dispatch(kind):
     result, errors, calls, llm = _run_refused_then_answered(
-        kind, _field_text_reply(kind), tool_input_mode="strict"
+        kind, _field_text_reply(kind)
     )
     assert result == "done"
     assert [(e.attempt, e.will_retry) for e in errors] == [(1, True)]
@@ -937,9 +836,36 @@ def test_field_text_tool_input_is_refused_typed_and_retried_once_with_no_dispatc
 # Readers the text path no longer has: nothing in fairlib defines, calls or
 # imports one.
 _REMOVED_READER_FUNCTIONS = frozenset(
-    {"read_field_pairs", "_parse_kv_fallback", "_emit_or_log_kv_fallback"}
+    {
+        "read_field_pairs",
+        "_parse_kv_fallback",
+        "_emit_or_log_kv_fallback",
+        "load_json_with_degenerate_fallback",
+        "try_load_leading_json_value",
+        "emit_leading_json_recovered",
+        "event_text",
+        "json_string_literal_end",
+        "sanitize_degenerate_output",
+        "sanitizer_enabled_from_settings",
+        "_lenient_tool_input",
+        "_refuse_mixed_tool_input",
+        "_is_final_answer_name",
+        "_string_text_object",
+        "_read_tool_input_fields",
+        "_parse_strict",
+        "_parse_text",
+        "_parse_simplified_response",
+        "_parse_json_response",
+        "_resolved_tool_input_mode",
+    }
 )
-_REMOVED_READER_MODULES = frozenset({"fairlib.modules.planning.kv_repair"})
+_REMOVED_READER_MODULES = frozenset(
+    {
+        "fairlib.modules.planning.kv_repair",
+        "fairlib.modules.planning.json_recovery",
+        "fairlib.modules.mal.degenerate_output",
+    }
+)
 
 
 def _removed_reader_uses(path: Path) -> List[str]:
@@ -981,3 +907,149 @@ def test_no_fairlib_module_defines_calls_or_imports_a_removed_reader():
         hit for path in sorted(root.rglob("*.py")) for hit in _removed_reader_uses(path)
     ]
     assert hits == []
+
+
+# The planner surface: no tool-input mode, no sanitizer, keyword-only routing.
+
+
+def test_no_text_planner_takes_a_tool_input_mode_or_a_sanitizer_keyword():
+    from fairlib.core.prompts.models import PromptContent
+
+    for planner_class in (
+        base_text_planner.BaseTextPlanner,
+        SimpleReActPlanner,
+        ReActPlanner,
+        MultiActionReActPlanner,
+    ):
+        parameters = inspect.signature(planner_class.__init__).parameters
+        assert "tool_input_mode" not in parameters, planner_class
+        assert "sanitizer_enabled" not in parameters, planner_class
+    assert "tool_input_mode" not in PromptContent.model_fields
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda llm, registry: ReActPlanner(llm, registry, None, None, "ollama"),
+        lambda llm, registry: MultiActionReActPlanner(
+            llm, registry, None, 4, None, "ollama"
+        ),
+    ],
+    ids=["react", "multi_action"],
+)
+def test_a_positional_provider_or_stream_is_a_type_error(build):
+    with pytest.raises(TypeError):
+        build(ReplyModel("x"), _registry())
+
+
+# The packaged settings read the text path strictly: each shape is refused
+# typed and retried once, and nothing reaches the executor.
+
+
+class _TextOnlyModel(ReplyModel):
+    """Returns its texts in order (the last repeating) and declares no response_schema."""
+
+    def __init__(self, *texts: str) -> None:
+        super().__init__(texts[0])
+        self.texts = list(texts)
+        self.calls = 0
+
+    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        index = min(self.calls, len(self.texts) - 1)
+        self.calls += 1
+        return Message(role="assistant", content=self.texts[index])
+
+
+_ACTION = {"tool_name": "calc", "tool_input": {"expression": "3*3"}}
+
+
+def _object_reply(kind: str, action: Any = None) -> str:
+    action = _ACTION if action is None else action
+    if kind == "multi_action":
+        return json.dumps({"thought": "t", "actions": [action]})
+    return json.dumps({"thought": "t", "action": action})
+
+
+def _refused_shape(kind: str, shape: str) -> str:
+    one = json.dumps(_ACTION["tool_input"])
+    if kind == "simple_react":
+        head = "Thought: t\nAction:\ntool_name: calc\n"
+        return {
+            "fence": head + f"tool_input: {_FENCE}json\n{one}\n{_FENCE}",
+            "extra_closing_brace": head + f"tool_input: {one}}}",
+            "string_tool_input": head + "tool_input: 3*3",
+            "missing_tool_input": "Thought: t\nAction:\ntool_name: calc",
+            "text_before": head + f"tool_input: Here it is: {one}",
+            "text_after": head + f"tool_input: {one}\nDone.",
+            "second_action": head
+            + f"tool_input: {one}\n"
+            + head
+            + f"tool_input: {one}",
+            "raw_newline_in_a_string": head + 'tool_input: {"expression": "3\n*3"}',
+        }[shape]
+    whole = _object_reply(kind)
+    return {
+        "fence": f"{_FENCE}json\n{whole}\n{_FENCE}",
+        "extra_closing_brace": whole + "}",
+        "string_tool_input": _object_reply(
+            kind, {"tool_name": "calc", "tool_input": "3*3"}
+        ),
+        "missing_tool_input": _object_reply(kind, {"tool_name": "calc"}),
+        "text_before": "Here it is:\n" + whole,
+        "text_after": whole + "\nDone.",
+        "second_action": whole + "\n" + whole,
+        "raw_newline_in_a_string": whole.replace('"thought": "t"', '"thought": "a\nb"'),
+    }[shape]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "fence",
+        "extra_closing_brace",
+        "string_tool_input",
+        "missing_tool_input",
+        "text_before",
+        "text_after",
+        "second_action",
+        "raw_newline_in_a_string",
+    ],
+)
+def test_the_packaged_settings_refuse_a_text_path_shape_typed_and_retry_once(
+    kind, shape
+):
+    llm = _TextOnlyModel(
+        _refused_shape(kind, shape),
+        _strict_reply(kind, "final_answer", {"text": "done"}),
+    )
+    bus = AgentEventBus()
+    errors: List[PlannerParseErrorEvent] = []
+    calls: List[ToolCallPreEvent] = []
+    bus.subscribe(PlannerParseErrorEvent, errors.append)
+    bus.subscribe(ToolCallPreEvent, calls.append)
+    registry = _registry()
+    planner = _planner(kind, llm)
+    planner.tool_registry = registry
+    agent = SimpleAgent(
+        llm=llm,
+        planner=planner,
+        tool_executor=ToolExecutor(registry),
+        memory=WorkingMemory(),
+        events=bus,
+    )
+    assert asyncio.run(agent.arun("go")) == "done"
+    assert [(e.attempt, e.will_retry) for e in errors] == [(1, True)]
+    assert calls == []
+
+
+def test_the_key_value_cap_bounds_the_simple_react_parse(restore_settings_singleton):
+    import fairlib.core.config as config_mod
+    from fairlib.modules.planning.simple_react_kv import match_simple_react_kv
+
+    huge = ("Thought: x\n" * 20000) + 'Action:\ntool_name: t\ntool_input: {"a": 1}'
+    assert match_simple_react_kv(huge) is not None
+    config_mod.settings.limits.planner.max_kv_response_chars = 65536
+    assert match_simple_react_kv(huge) is None
+    with pytest.raises(PlannerParseError):
+        _planner("simple_react", None)._parse_response(huge)

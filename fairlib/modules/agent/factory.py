@@ -28,7 +28,6 @@ from fairlib.core.agent_config import (
     PlannerRecord,
     PromptsRecord,
     ResolvedSettings,
-    SanitizerRecord,
     StreamingRecord,
     ToolDispatchRecord,
     _wrap_validation_error,
@@ -108,62 +107,49 @@ def _prompts_record_from_capture(capture: PromptCapture) -> Optional[PromptsReco
 
 
 def _planner_record_from_capture(capture: PromptCapture) -> Optional[PlannerRecord]:
-    """The planner record a capture reports, or None unless it reports both switches."""
-    if capture.constrained_decoding is None or capture.tool_input_mode is None:
+    """The planner record a capture reports, or None when it reports no switch."""
+    if capture.constrained_decoding is None:
         return None
     return PlannerRecord.model_validate(
-        {
-            "constrained_decoding": capture.constrained_decoding,
-            "tool_input_mode": capture.tool_input_mode,
-        }
+        {"constrained_decoding": capture.constrained_decoding}
     )
 
 
 def _exported_prompts(capture: PromptCapture) -> PromptsSection:
-    """The prompts section an export writes: the capture's, its content pinned to the resolved switches.
+    """The prompts section an export writes: the capture's, its content pinned to the resolved switch.
 
-    A loaded agent takes the constrained-decoding switch and the tool-input
-    mode the exported agent resolved, whatever the settings say at load.
+    A loaded agent takes the constrained-decoding switch the exported agent
+    resolved, whatever the settings say at load.
     """
     record = _planner_record_from_capture(capture)
     if record is None:
         return capture.to_prompts_section()
     pinned = capture.content.model_copy(
-        update={
-            "constrained_decoding": record.constrained_decoding,
-            "tool_input_mode": record.tool_input_mode,
-        }
+        update={"constrained_decoding": record.constrained_decoding}
     )
     return capture.model_copy(update={"content": pinned}).to_prompts_section()
 
 
 def _apply_planner_switches(planner: AbstractPlanner, content: PromptContent) -> None:
-    """Give planner the constrained-decoding switch and tool-input mode content records.
+    """Give planner the constrained-decoding switch content records.
 
     A manager's planner is built by build_worker_manager, which takes the
-    prompt builder only; the switches reach it through its own prompt
+    prompt builder only; the switch reaches it through its own prompt
     configuration, its other content kept as captured. A switch content
     leaves None is not recorded, and the planner keeps its own.
     """
-    if content.constrained_decoding is None and content.tool_input_mode is None:
+    if content.constrained_decoding is None:
         return
     current = planner.capture_prompt_configuration().content
     planner.apply_prompt_configuration(
         current.model_copy(
-            update={
-                "constrained_decoding": content.constrained_decoding,
-                "tool_input_mode": content.tool_input_mode,
-            }
+            update={"constrained_decoding": content.constrained_decoding}
         )
     )
 
 
 def _resolved_settings_from_capture(capture: PromptCapture) -> ResolvedSettings:
     """Build resolved_settings from planner capture plus global AppSettings."""
-    if capture.sanitizer_enabled is None:
-        raise ConfigurationError(
-            "Planner capture_prompt_configuration() must report sanitizer_enabled."
-        )
     if capture.stream_enabled is None:
         raise ConfigurationError(
             "Planner capture_prompt_configuration() must report stream_enabled."
@@ -185,7 +171,6 @@ def _resolved_settings_from_capture(capture: PromptCapture) -> ResolvedSettings:
                 model_name=model_entry.model_name,
             )
         return ResolvedSettings(
-            sanitizer=SanitizerRecord(enabled=capture.sanitizer_enabled),
             streaming=StreamingRecord(enabled=capture.stream_enabled),
             tool_dispatch=ToolDispatchRecord(
                 max_actions_per_turn=capture.max_actions_per_turn,
