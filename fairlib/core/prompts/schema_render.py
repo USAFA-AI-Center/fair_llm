@@ -473,8 +473,9 @@ _ERRORS_READ = 10000
 _UNDECLARED_KEY_ERRORS = frozenset({"extra_forbidden", "unexpected_keyword_argument"})
 
 # The pydantic error types whose message carries text read from the input
-# (a parser's own error text, the tag the input named, an offset it held).
-# A refusal writes each from its type and the schema's context alone.
+# (a parser's own error text, the tag the input named, an offset it held),
+# pydantic_core's and those pydantic's own validators raise. A refusal
+# writes each from its type and the schema's context alone.
 _TYPE_MESSAGES = {
     "uuid_parsing": "Input should be a valid UUID",
     "url_parsing": "Input should be a valid URL",
@@ -493,7 +494,16 @@ _TYPE_MESSAGES = {
     "iteration_error": "The input could not be iterated",
     "mapping_type": "Input should be a valid mapping",
     "no_such_attribute": "The input names an attribute the object does not have",
+    "zoneinfo_str": "Input should be a valid IANA time zone name",
+    "import_error": "Input should be an importable Python path",
+    "byte_size_unit": "Input should name a byte unit",
+    "base64_decode": "Input should be valid base64 data",
 }
+
+# pydantic's email check raises the value_error type, which an adopter's own
+# validator shares, with the email library's reason after this prefix; the
+# reason can quote the address, so the refusal states the prefix alone.
+_EMAIL_MESSAGE = "value is not a valid email address"
 
 
 def input_errors_message(
@@ -556,7 +566,8 @@ def _error_text(error: Mapping[str, Any]) -> str:
 
     A type whose message carries input text is written from _TYPE_MESSAGES;
     a discriminated union's tag error names the expected tags, not the one
-    read. An empty message is named by the error's type.
+    read; pydantic's email check is stated without its reason. An empty
+    message is named by the error's type.
     """
     kind = error.get("type")
     kind_text = exact_str(kind) if exact_isinstance(kind, str) else type_name(kind)
@@ -578,6 +589,8 @@ def _error_text(error: Mapping[str, Any]) -> str:
         return fixed
     message = error.get("msg")
     text = exact_str(message) if exact_isinstance(message, str) else ""
+    if kind_text == "value_error" and text.startswith(_EMAIL_MESSAGE):
+        return _EMAIL_MESSAGE
     return text or f"failed the check {kind_text!r}"
 
 

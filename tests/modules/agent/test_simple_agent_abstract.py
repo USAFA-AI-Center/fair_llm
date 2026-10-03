@@ -35,7 +35,7 @@ from fairlib.modules.memory.base import WorkingMemory
 
 
 class _DummyLLM(AbstractChatModel):
-    """Never actually called by the tests below — planners return pre-canned steps."""
+    """Never actually called by the tests below - planners return pre-canned steps."""
 
     def invoke(self, messages, **kwargs):
         return Message(role="assistant", content="")
@@ -595,6 +595,63 @@ class TestALengthCutFinalAnswerIsNotComplete:
         assert caught.value.usage == cut.usage
         assert caught.value.raw_output == "A rewri"
         assert seen["truncated"] == []
+
+    @pytest.mark.asyncio
+    async def test_policy_on_a_cut_rewrite_with_no_run_budget_is_asked_again_at_the_adapters(
+        self,
+    ):
+        from fairlib.core.config import settings_overlay
+        from fairlib.core.message import DoneReason
+
+        bus, seen = self._bus()
+        llm = self._RewriteLLM(
+            [
+                self._reply("A rewri", DoneReason.LENGTH),
+                self._reply("A rewrite.", DoneReason.STOP),
+            ]
+        )
+        agent = self._rewrite_agent(llm, bus)
+
+        with settings_overlay({"limits.agent.length_retry_max_tokens_step": 64}):
+            answer = await agent.arun(
+                "How many?", validator=self._second_wins, max_retries=1
+            )
+
+        assert answer == "A rewrite."
+        assert llm.budgets == [None, None]
+        assert [
+            (e.attempt, e.will_retry, e.truncated, e.retry_max_tokens, e.step)
+            for e in seen["errors"]
+        ] == [(1, True, True, None, 0)]
+        assert seen["errors"][0].raw_output == "A rewri"
+
+    @pytest.mark.asyncio
+    async def test_policy_on_each_cut_rewrite_fires_a_parse_error_event_the_last_without_retry(
+        self,
+    ):
+        from fairlib.core.config import settings_overlay
+        from fairlib.core.errors import PlannerParseError
+        from fairlib.core.message import DoneReason
+
+        bus, seen = self._bus()
+        cut = self._reply("A rewri", DoneReason.LENGTH)
+        llm = self._RewriteLLM([cut] * 5)
+        agent = self._rewrite_agent(llm, bus)
+
+        with settings_overlay({"limits.agent.length_retry_max_tokens_step": 64}):
+            with pytest.raises(PlannerParseError, match="rewrite was cut off"):
+                await agent.arun(
+                    "How many?",
+                    validator=self._second_wins,
+                    max_retries=1,
+                    generation_options={"max_tokens": 32},
+                )
+
+        assert llm.budgets == [32, 96]
+        assert [
+            (e.attempt, e.will_retry, e.truncated, e.retry_max_tokens, e.step)
+            for e in seen["errors"]
+        ] == [(1, True, True, 96, 0), (2, False, True, None, 0)]
 
     @pytest.mark.asyncio
     async def test_a_streamed_cut_final_answer_is_streamed_then_re_planned_in_order(

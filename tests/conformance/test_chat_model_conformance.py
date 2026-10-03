@@ -992,6 +992,54 @@ def test_a_failing_call_must_emit_one_failed_event():
     assert "failing call emitted 0" in _detail(report, "model_invocation_event")
 
 
+class _BilledRefusalModel(ConformingFakeModel):
+    """A failing call is a reply the provider billed and the adapter refused."""
+
+    def _billed_refusal(self) -> DegradedResponse:
+        return DegradedResponse.for_kind(
+            DegradedResponse.Kind.MALFORMED_RESPONSE,
+            "the model refused the call",
+            provider="fake",
+            usage=self._reply().usage,
+        )
+
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        if not self.failing:
+            return await super().ainvoke(messages, **kwargs)
+        self._enforce_model_capability()
+        with self._invocation(messages):
+            await asyncio.sleep(0.06)
+            raise self._billed_refusal()
+
+
+class _UnchargedRefusalModel(_BilledRefusalModel):
+    """Attaches the billed usage only after the accounting block has released the call."""
+
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        if not self.failing:
+            return await super().ainvoke(messages, **kwargs)
+        self._enforce_model_capability()
+        try:
+            with self._invocation(messages):
+                await asyncio.sleep(0.06)
+                raise DegradedResponse.for_kind(
+                    DegradedResponse.Kind.MALFORMED_RESPONSE, "refused"
+                )
+        except DegradedResponse as exc:
+            raise self._billed_refusal() from exc
+
+
+def test_a_failure_carrying_a_billed_reply_records_its_usage_on_the_event():
+    report = check_chat_model_conformance(_case(_BilledRefusalModel()))
+    assert _status(report, "model_invocation_event") is CheckStatus.PASSED
+
+
+def test_a_billed_failure_the_accounting_never_saw_is_a_finding():
+    report = check_chat_model_conformance(_case(_UnchargedRefusalModel()))
+    assert _status(report, "model_invocation_event") is CheckStatus.FAILED
+    assert "billed usage" in _detail(report, "model_invocation_event")
+
+
 def test_a_bus_the_case_bound_before_the_suite_stays_bound_alone_after():
     from fairlib.core.event_bus import AgentEventBus
     from fairlib.core.events import ModelInvocationEvent

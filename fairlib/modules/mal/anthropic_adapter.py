@@ -107,8 +107,10 @@ def _reply_of(response: Any) -> Message:
     an empty, thinking-only or tool_use-only response is malformed for chat.
 
     Raises:
-        DegradedResponse: MALFORMED_RESPONSE when there is no text block.
+        DegradedResponse: MALFORMED_RESPONSE when there is no text block,
+            carrying the response's usage, since the provider billed it.
     """
+    usage = usage_from_anthropic_response(response)
     text = _text_of_content(response.content)
     if text is None:
         stop_reason = getattr(response, "stop_reason", None)
@@ -120,12 +122,9 @@ def _reply_of(response: Any) -> Message:
             message,
             provider="anthropic",
             raw_output=f"{response.content!s} (stop_reason={stop_reason!r})",
+            usage=usage,
         )
-    return Message(
-        role="assistant",
-        content=text,
-        usage=usage_from_anthropic_response(response),
-    )
+    return Message(role="assistant", content=text, usage=usage)
 
 
 def _payload_roles(

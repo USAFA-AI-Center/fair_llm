@@ -806,8 +806,10 @@ class BaseTextPlanner(AbstractPlanner):
         """Apply loadable prompt content and invalidate the prepared-prompt cache.
 
         The builder takes the prompt fields (PromptContent.apply_to); this
-        planner takes content's constrained_decoding and tool_input_mode as
-        its keywords, None following the settings.
+        planner takes each of content's constrained_decoding and
+        tool_input_mode that the content records as its keyword. A switch the
+        content leaves None is not recorded there, and the planner keeps its
+        own (an exported document always records both).
 
         Raises:
             ConfigurationError: When a switch is not one the planner keyword
@@ -815,8 +817,10 @@ class BaseTextPlanner(AbstractPlanner):
         """
         _check_switches(content.constrained_decoding, content.tool_input_mode)
         content.apply_to(self.prompt_builder)
-        self._constrained_decoding = content.constrained_decoding
-        self._tool_input_mode = content.tool_input_mode
+        if content.constrained_decoding is not None:
+            self._constrained_decoding = content.constrained_decoding
+        if content.tool_input_mode is not None:
+            self._tool_input_mode = content.tool_input_mode
         self.invalidate_prompt_cache()
 
     def capture_prompt_configuration(self) -> PromptCapture:

@@ -108,7 +108,7 @@ def _prompts_record_from_capture(capture: PromptCapture) -> Optional[PromptsReco
 
 
 def _planner_record_from_capture(capture: PromptCapture) -> Optional[PlannerRecord]:
-    """The planner record a capture reports, or None when it reports neither switch."""
+    """The planner record a capture reports, or None unless it reports both switches."""
     if capture.constrained_decoding is None or capture.tool_input_mode is None:
         return None
     return PlannerRecord.model_validate(
@@ -142,8 +142,8 @@ def _apply_planner_switches(planner: AbstractPlanner, content: PromptContent) ->
 
     A manager's planner is built by build_worker_manager, which takes the
     prompt builder only; the switches reach it through its own prompt
-    configuration, its other content kept as captured. Content that
-    records neither switch changes nothing.
+    configuration, its other content kept as captured. A switch content
+    leaves None is not recorded, and the planner keeps its own.
     """
     if content.constrained_decoding is None and content.tool_input_mode is None:
         return

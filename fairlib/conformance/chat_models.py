@@ -95,6 +95,7 @@ from fairlib.core.interfaces.llm import (
     ModelDescription,
     _provider_option_aliases,
     _provider_option_names,
+    declares_response_schema,
 )
 from fairlib.core.limits import (
     bounded,
@@ -105,7 +106,7 @@ from fairlib.core.limits import (
     type_name,
 )
 from fairlib.core.message import ROLE_VOCABULARY, Message, Usage
-from fairlib.core.model_invocation import response_schema_digest
+from fairlib.core.model_invocation import failure_usage, response_schema_digest
 from fairlib.core.security_context import security_manager_scope
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
@@ -1447,7 +1448,9 @@ async def _check_model_invocation_event(
 ) -> ConformanceFinding:
     """Pin one ModelInvocationEvent per one-shot call on every adapter.
 
-    The check binds its own bus for the call and unbinds it after; a bus
+    Under the case's failure_mode the one event is FAILED, names its error
+    type, and records the usage of a reply the provider billed that the
+    failure carries (DegradedResponse.usage), none otherwise. The check binds its own bus for the call and unbinds it after; a bus
     the case bound beforehand stays bound and receives the same events.
     """
     check = "model_invocation_event"
@@ -1502,8 +1505,12 @@ async def _check_model_invocation_event(
         if case.failure_mode is not None:
             seen.clear()
             # The failure is the point; the event it leaves behind is checked.
-            with contextlib.suppress(Exception), case.failure_mode():
-                await _acall(case, lambda: case.model.ainvoke(case.messages))
+            raised: Optional[BaseException] = None
+            with case.failure_mode():
+                try:
+                    await _acall(case, lambda: case.model.ainvoke(case.messages))
+                except Exception as exc:  # noqa: BLE001 - the adapter's failure
+                    raised = exc
             if len(seen) != 1 or seen[0].outcome is not ModelInvocationOutcome.FAILED:
                 return _failed(
                     check,
@@ -1513,6 +1520,14 @@ async def _check_model_invocation_event(
             error_type = seen[0].error_type
             if not exact_isinstance(error_type, str) or not error_type:
                 return _failed(check, "the FAILED event names no error_type")
+            # A failure records the usage of a reply the provider billed
+            # (DegradedResponse.usage) and none otherwise.
+            if seen[0].usage != failure_usage(raised):
+                return _failed(
+                    check,
+                    "the FAILED event's usage is not the billed usage its "
+                    "failure carries",
+                )
         return _passed(
             check, f"one event per call for {bounded(identity, _SNIPPET_CHARS)}"
         )
@@ -1789,10 +1804,7 @@ async def _check_response_schema_handling(
                 False,
                 [],
             )
-        entries = capabilities.generation_options
-        declared = type(entries) is frozenset and any(
-            type(name) is str and name == "response_schema" for name in entries
-        )
+        declared = declares_response_schema(model)
         synonyms = sorted(
             name for name, target in aliases.items() if target == "response_schema"
         )

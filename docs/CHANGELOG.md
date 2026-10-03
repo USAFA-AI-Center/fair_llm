@@ -22,7 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dict input. `read_json_strict` names where its decoder stopped as `<reason>: line L column C`. Refused with `ToolInputValidationError` (tool name and schema hint): an undeclared key at any depth,
   named by its dotted path (a union member's label is not part of the path); the refusal text names the input's paths
   and keys and none of its values: a pydantic message that carries input text (a parser's error, the tag a
-  discriminated union read) is written from its error type, an empty message is named by its type, and a count past
+  discriminated union read, the time zone, import path, byte unit or base64 error pydantic's own validators quote) is
+  written from its error type, pydantic's email check is stated without its reason, an empty message is named by its type, and a count past
   the errors read is stated as a lower bound; an adopter validator's own message is quoted as it wrote it; a model instance that never passed
   validation (`model_construct`), anywhere in the value or as the input itself; any iterable value outside the input
   language (the language is text, dict, list, tuple, set, frozenset and deque with their subclasses, models and
@@ -68,9 +69,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for a tool with no input fields under `lenient`, and a parse error naming `tool_input` under `strict`. A final answer
   whose model call reports done_reason LENGTH is not complete: with `limits.agent.length_retry_*` set it is re-planned
   at a larger budget, otherwise it is returned and `TruncatedFinalAnswerEvent` fires; a validator rewrite cut off the
-  same way is asked again at a larger budget under the policy (a `PlannerParseError` carrying its usage when it is still
-  cut off after `max_parse_attempts` calls), and an approved one fires the event otherwise, with the step of the answer
-  it rewrote. Removed:
+  same way takes the same path under the policy (a `PlannerParseErrorEvent` per cut with the step of the answer it
+  rewrites, asked again within `max_parse_attempts` calls at a larger budget when the run set `max_tokens` and at the
+  adapter's own budget otherwise, and a `PlannerParseError` carrying its usage when it is still cut off), and an
+  approved one fires the event otherwise, with the step of the answer it rewrote. Removed:
   `render_text_input_hint`, `FINAL_ANSWER_SHAPE`. Migration: read the final answer's `text` field; subscribe to
   `TruncatedFinalAnswerEvent` or set the length policy.
 
@@ -120,7 +122,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the planner's capture reports neither, and its `temporal_context_time` is
   printable ASCII; `prompts.content.constrained_decoding` (a strict bool or
   null) and `prompts.content.tool_input_mode` (`lenient`, `strict` or null)
-  load as the planner's keywords (null follows `planner.*`), on a single
+  load as the planner's keywords (null records none: a built planner follows `planner.*`, and a hot reload or
+  `apply_prompt_configuration` keeps the planner's own), on a single
   agent, on hot reload and on a multi-agent manager, and an export writes
   there, and in `resolved_settings.planner` (`PlannerRecord`), the values the
   planner resolved, so a loaded agent decodes as the exported one did
@@ -1650,13 +1653,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   observed because the case gives no `recorded_request` hook). `declares_response_schema(model)`
   (fairlib.core.interfaces.llm) is the one reading of the declaration. A strict-mode reply the model refused (its
   `refusal` field) on OpenAI and the load balancer raises `DegradedResponse` (kind `MALFORMED_RESPONSE`) carrying the
-  refusal text, bounded, on every entry point; reply content that is not text reads as the empty text. When the null
+  refusal text, bounded, and the reply's usage, on every entry point; reply content that is not text reads as the empty text. When the null
   removal removes a key, `AddedNullsRemovedEvent(provider, paths)` fires and the trace records it. On HuggingFace the
   grammar's vocabulary is the model's (its config's, its text config's or its output embedding's size; a model whose
   size cannot be read is refused with `ConfigurationError`), and a grammar backend that cannot be loaded or built
   over the tokenizer is a `ConfigurationError`. The OpenAI strict dialect reads each schema node once, so unions
-  that share their targets cost one reading per node, and refuses a schema whose unions reach more than 100,000 nodes;
+  that share their targets cost one reading per node (every node of a reference cycle takes null when one of them
+  does, whichever is read first), and refuses a schema whose unions reach more than 100,000 nodes;
   its null removal reads each reply value against each node once, and a reply past that cap is returned as written.
+
+- `DegradedResponse.usage` (optional keyword of the constructor and `for_kind`): the usage of a reply the provider
+  billed and the adapter refused (an OpenAI or load-balancer strict-mode refusal, an Anthropic reply with no text
+  block). `ModelInvocation` and the stream consumer charge such a failure to the bound `CostBudget` as they charge a
+  completed reply, once, and its FAILED `ModelInvocationEvent` (or DEGRADED stream end event) records the usage; any
+  other failure releases its reservation uncharged. `failure_usage(exc)` (fairlib.core.model_invocation) is the one
+  reading. The chat-model conformance check `model_invocation_event` checks that a failing call's event records the
+  usage its failure carries.
 
 - `demos/demo_constrained_tool_input.py`: one planner step on an Ollama and a HuggingFace route printing whether the
   call carried the action schema (from `ModelRequestEvent`), the raw JSON action object and the executor accepting its

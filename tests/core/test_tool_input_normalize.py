@@ -366,6 +366,97 @@ def test_every_pydantic_message_that_carries_input_text_has_a_type_message():
     assert carrying - covered == set()
 
 
+def _python_side_templates() -> set:
+    """Every (type, template) pydantic's own Python code raises as a PydanticCustomError."""
+    import ast
+    import os
+
+    import pydantic
+
+    found = set()
+    for root, _, files in os.walk(os.path.dirname(pydantic.__file__)):
+        for name in files:
+            if not name.endswith(".py"):
+                continue
+            with open(os.path.join(root, name), encoding="utf-8") as handle:
+                tree = ast.parse(handle.read())
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call) or len(node.args) < 2:
+                    continue
+                func = node.func
+                called = func.attr if isinstance(func, ast.Attribute) else None
+                called = called or getattr(func, "id", None)
+                kind, template = node.args[0], node.args[1]
+                if (
+                    called == "PydanticCustomError"
+                    and isinstance(kind, ast.Constant)
+                    and isinstance(template, ast.Constant)
+                ):
+                    found.add((kind.value, template.value))
+    return found
+
+
+def test_every_python_side_pydantic_message_that_carries_input_text_is_written_without_it():
+    import string
+
+    from fairlib.core.prompts import schema_render
+
+    # Placeholders pydantic fills from the schema or a type, never from the
+    # input's text: a color range bound, a card brand and its length, a type's
+    # name.
+    schema_side = {"max_val", "brand", "required_length", "type_name"}
+    canary = "SECRET-CANARY-TEXT"
+    templates = _python_side_templates()
+    assert ("zoneinfo_str", "invalid timezone: {value}") in templates
+    checked = []
+    for kind, template in sorted(templates):
+        fields = {
+            field
+            for _, field, _, _ in string.Formatter().parse(template)
+            if field is not None
+        }
+        if not fields or fields <= schema_side:
+            continue
+        error = {
+            "type": kind,
+            "loc": ("x",),
+            "msg": template.format(**{field: canary for field in fields}),
+            "ctx": {field: canary for field in fields},
+        }
+        assert canary not in schema_render._error_text(error), kind
+        checked.append(kind)
+    assert {"zoneinfo_str", "import_error", "byte_size_unit", "value_error"} <= set(
+        checked
+    )
+
+
+def test_a_time_zone_an_import_path_and_a_byte_unit_are_refused_without_their_text():
+    from zoneinfo import ZoneInfo
+
+    from pydantic import ByteSize, ImportString
+
+    class _Zoned(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        tz: ZoneInfo
+
+    class _Imported(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        target: ImportString
+
+    class _Sized(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        n: ByteSize
+
+    for schema, value in (
+        (_Zoned, {"tz": "SECRET-CANARY-ZONE"}),
+        (_Imported, {"target": "SECRET-CANARY-MOD"}),
+        (_Sized, {"n": "1 SECRETCANARYUNIT"}),
+    ):
+        with pytest.raises(ToolInputValidationError) as caught:
+            validate_tool_input(schema, value, tool_name="probe")
+        assert "CANARY" not in str(caught.value)
+
+
 def test_an_adopter_validator_message_is_quoted_as_it_wrote_it():
     class _Checked(BaseModel):
         word: str

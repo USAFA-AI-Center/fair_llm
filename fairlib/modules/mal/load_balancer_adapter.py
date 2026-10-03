@@ -564,6 +564,8 @@ class LoadBalancerAdapter(AbstractChatModel):
         Raises:
             DegradedResponse: on transport failure, retry exhaustion, or a
                 response with no choices; any request exception is chained.
+                MALFORMED_RESPONSE, carrying the reply's usage, when the
+                reply is the model's refusal.
         """
         self._enforce_model_capability()
         kwargs = self._checked_call_options(kwargs)
@@ -600,7 +602,10 @@ class LoadBalancerAdapter(AbstractChatModel):
                 )
 
             assistant_message = choices[0].get("message", {})
-            refused = refused_reply(assistant_message.get("refusal"), "load_balancer")
+            usage = usage_from_openai_json(response)
+            refused = refused_reply(
+                assistant_message.get("refusal"), "load_balancer", usage=usage
+            )
             if refused is not None:
                 raise refused
             raw_content = assistant_message.get("content", "")
@@ -615,7 +620,7 @@ class LoadBalancerAdapter(AbstractChatModel):
                 Message(
                     role="assistant",
                     content=content,
-                    usage=usage_from_openai_json(response),
+                    usage=usage,
                 )
             )
 

@@ -667,6 +667,7 @@ class SimpleAgent(BaseAgent):
             retry_response, retry_usage = await self._whole_rewrite(
                 previous_response=last_response,
                 feedback=last_feedback,
+                step=ended.step,
                 generation_options=generation_options,
             )
 
@@ -830,29 +831,16 @@ class SimpleAgent(BaseAgent):
                     _consecutive_parse_failures < self._max_parse_attempts
                 )
                 will_retry = retry_budget_remaining and step < self.max_steps - 1
-                raw_output = getattr(exc, "raw_output", None)
-                if raw_output is not None:
-                    raw_output = bounded(
-                        raw_output,
-                        limit("limits", "agent", "max_event_raw_output_chars"),
-                    )
                 # A turn cut off on LENGTH is a budget failure, not a format
                 # failure: the event says so, the correction says so, and
                 # the opt-in policy raises the budget for the retry.
                 truncated = self._turn_was_truncated(exc)
-                retry_max_tokens: Optional[int] = None
-                if truncated and will_retry:
-                    retry_max_tokens = self._raise_length_budget(run_options)
-                self.events.emit(
-                    PlannerParseErrorEvent(
-                        attempt=_consecutive_parse_failures,
-                        raw_output=raw_output,
-                        will_retry=will_retry,
-                        step=step,
-                        truncated=truncated,
-                        retry_max_tokens=retry_max_tokens,
-                        missing_labels=getattr(exc, "missing_labels", ()),
-                    )
+                retry_max_tokens = self._report_parse_error(
+                    exc,
+                    attempt=_consecutive_parse_failures,
+                    will_retry=will_retry,
+                    step=step,
+                    run_options=run_options,
                 )
                 if retry_budget_remaining:
                     if truncated:
@@ -1187,10 +1175,11 @@ class SimpleAgent(BaseAgent):
         FinalAnswer converge here: emit the unverified-completion event when
         the run attempted tools and none succeeded, serialize the answer
         through the planner's memory format, flush the pending turn buffer,
-        and return the text, the message and the step (_TurnEnd). commit_final_answer decides whether the
-        final message is committed here or left for the validator path to
-        commit on approval; it is returned either way. veto only changes the
-        log line; the completion sequence is identical.
+        and return the text, the message and the step (_TurnEnd).
+        commit_final_answer decides whether the final message is committed
+        here or left for the validator path to commit on approval; it is
+        returned either way. veto only changes the log line; the completion
+        sequence is identical.
         """
         final_answer_text = final_answer.text
         logger.info("Thought: %s", final_answer_text)
@@ -1324,6 +1313,45 @@ class SimpleAgent(BaseAgent):
             TruncatedFinalAnswerEvent(step=step, output=answer.text, usage=usage)
         )
 
+    def _report_parse_error(
+        self,
+        exc: PlannerParseError,
+        *,
+        attempt: int,
+        will_retry: bool,
+        step: int,
+        run_options: Dict[str, Any],
+    ) -> Optional[int]:
+        """Fire PlannerParseErrorEvent for a failed turn, raising the budget of a cut one's retry.
+
+        A turn cut off on LENGTH that will be retried has its max_tokens
+        raised under the length-retry policy (_raise_length_budget). Shared
+        by the agent loop and the validator rewrite, so a cut turn reads
+        alike on the bus wherever it was written. Returns the budget the
+        retry runs with, or None when it is unchanged.
+        """
+        raw_output = getattr(exc, "raw_output", None)
+        if raw_output is not None:
+            raw_output = bounded(
+                raw_output, limit("limits", "agent", "max_event_raw_output_chars")
+            )
+        truncated = self._turn_was_truncated(exc)
+        retry_max_tokens: Optional[int] = None
+        if truncated and will_retry:
+            retry_max_tokens = self._raise_length_budget(run_options)
+        self.events.emit(
+            PlannerParseErrorEvent(
+                attempt=attempt,
+                raw_output=raw_output,
+                will_retry=will_retry,
+                step=step,
+                truncated=truncated,
+                retry_max_tokens=retry_max_tokens,
+                missing_labels=getattr(exc, "missing_labels", ()),
+            )
+        )
+        return retry_max_tokens
+
     @staticmethod
     def _turn_was_truncated(exc: PlannerParseError) -> bool:
         """True when the failed turn's model call stopped on LENGTH.
@@ -1416,20 +1444,24 @@ class SimpleAgent(BaseAgent):
         *,
         previous_response: str,
         feedback: str,
+        step: int,
         generation_options: Optional[Mapping[str, Any]] = None,
     ) -> Tuple[str, Optional[Usage]]:
         """A validator rewrite (_retry_via_direct_llm) judged by the final answer's LENGTH rule.
 
         A rewrite whose model call reports done_reason LENGTH is not
-        complete. With the length-retry policy on it is asked again at a
-        larger max_tokens, within max_parse_attempts calls; with the policy
-        off it is returned, and an approved one fires
+        complete. With the length-retry policy on it takes the agent loop's
+        path for a cut final answer: each cut fires PlannerParseErrorEvent
+        (truncated, with the step of the answer it rewrites), and it is
+        asked again within max_parse_attempts calls, at a larger max_tokens
+        when the run set one and at the adapter's own budget otherwise. With
+        the policy off it is returned, and an approved one fires
         TruncatedFinalAnswerEvent.
 
         Raises:
             PlannerParseError: When the policy is on and the rewrite is still
-                cut off after max_parse_attempts calls or at the budget
-                ceiling, carrying its usage and text.
+                cut off after max_parse_attempts calls, carrying its usage and
+                text.
         """
         options = dict(generation_options or {})
         calls = 0
@@ -1443,16 +1475,22 @@ class SimpleAgent(BaseAgent):
             cut = usage is not None and usage.done_reason is DoneReason.LENGTH
             if not cut or not self._length_retry_policy_on():
                 return text, usage
-            if (
-                calls >= self._max_parse_attempts
-                or self._raise_length_budget(options) is None
-            ):
-                raise PlannerParseError(
-                    "The validator rewrite was cut off by the output budget, "
-                    "so the answer is incomplete.",
-                    raw_output=text,
-                    usage=usage,
-                )
+            error = PlannerParseError(
+                "The validator rewrite was cut off by the output budget, "
+                "so the answer is incomplete.",
+                raw_output=text,
+                usage=usage,
+            )
+            will_retry = calls < self._max_parse_attempts
+            self._report_parse_error(
+                error,
+                attempt=calls,
+                will_retry=will_retry,
+                step=step,
+                run_options=options,
+            )
+            if not will_retry:
+                raise error
 
     async def _retry_via_direct_llm(
         self,

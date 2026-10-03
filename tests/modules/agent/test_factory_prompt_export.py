@@ -2575,3 +2575,35 @@ def test_a_multi_agent_manager_takes_the_switches_its_document_records(tmp_path)
     manager = load_multi_agent(str(path), _mock_llm())
     capture = manager.planner.capture_prompt_configuration()
     assert (capture.constrained_decoding, capture.tool_input_mode) == (False, "strict")
+
+
+def _planner_keywords(agent: SimpleAgent) -> tuple:
+    content = agent.planner.capture_prompt_configuration().content
+    return (content.constrained_decoding, content.tool_input_mode)
+
+
+def test_applied_content_that_records_no_switch_keeps_the_planners_own():
+    agent = _agent_with_switches(constrained_decoding=False, tool_input_mode="strict")
+    agent.planner.apply_prompt_configuration(PromptContent(role_definition="A role."))
+    assert _planner_keywords(agent) == (False, "strict")
+    agent.planner.apply_prompt_configuration(PromptContent(constrained_decoding=True))
+    assert _planner_keywords(agent) == (True, "strict")
+    agent.planner.apply_prompt_configuration(PromptContent(tool_input_mode="lenient"))
+    assert _planner_keywords(agent) == (True, "lenient")
+
+
+def test_hot_reload_of_a_document_that_records_no_switch_keeps_the_planners_own(
+    tmp_path,
+):
+    path = tmp_path / "agent.json"
+    save_agent_config(_agent_with_switches(), str(path))
+    raw = json.loads(path.read_text())
+    raw["version"] = "1.2"
+    for key in ("constrained_decoding", "tool_input_mode"):
+        raw["prompts"]["content"].pop(key, None)
+    raw["prompts"]["content"]["role_definition"] = "A reloaded role."
+    path.write_text(json.dumps(raw))
+    agent = _agent_with_switches(constrained_decoding=False, tool_input_mode="strict")
+    load_prompts_into_agent(str(path), agent)
+    assert _planner_keywords(agent) == (False, "strict")
+    assert agent.role_description == "A reloaded role."

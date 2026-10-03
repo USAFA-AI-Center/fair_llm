@@ -13,6 +13,7 @@ from fairlib.modules.planning.streaming import (
     JsonFinalAnswerStreamFilter,
     KVFinalAnswerStreamFilter,
 )
+from tests.wall_clock import within
 
 ANSWER = 'Line "one".\nLine two \u00e9 \U0001f600 \\ end'
 
@@ -230,26 +231,11 @@ def test_a_text_key_nested_below_the_input_is_not_the_answer():
     assert _run(JsonFinalAnswerStreamFilter(), list(reply)) == "real"
 
 
-def _within(seconds, call):
-    import signal
-
-    def expired(signum, frame):
-        raise AssertionError(f"took longer than {seconds} s")
-
-    previous = signal.signal(signal.SIGALRM, expired)
-    signal.setitimer(signal.ITIMER_REAL, seconds)
-    try:
-        return call()
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, previous)
-
-
 def test_a_long_held_text_is_counted_not_rejoined_per_delta():
     head = '{"thought": "x", "actions": [{"tool_input": {"text": "'
     tail = '"}, "tool_name": "final_answer"}]}'
     deltas = [head] + ["a"] * 200_000 + [tail]
-    out = _within(10.0, lambda: _run(JsonFinalAnswerStreamFilter(), deltas))
+    out = within(10.0, lambda: _run(JsonFinalAnswerStreamFilter(), deltas))
     assert out == "a" * 200_000
 
 

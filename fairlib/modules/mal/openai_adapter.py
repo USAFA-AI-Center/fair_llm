@@ -82,17 +82,20 @@ def _reply_message(
 ) -> Tuple[Message, Optional[DegradedResponse]]:
     """The reply as a Message, and the failure to raise when the model refused the call.
 
-    A reply with a refusal (refused_reply) is that failure; content that is
-    not text is read as the empty text.
+    A reply with a refusal (refused_reply) is that failure, carrying the
+    reply's usage; content that is not text is read as the empty text.
     """
+    usage = usage_from_openai_response(response)
     response_message = response.choices[0].message
-    refused = refused_reply(getattr(response_message, "refusal", None), "openai")
+    refused = refused_reply(
+        getattr(response_message, "refusal", None), "openai", usage=usage
+    )
     content = response_message.content
     text = exact_str(content) if exact_isinstance(content, str) else ""
     reply = Message(
         role="assistant",
         content=reply_without_added_nulls(text, prepared, "openai", emit),
-        usage=usage_from_openai_response(response),
+        usage=usage,
     )
     return reply, refused
 
@@ -233,7 +236,8 @@ class OpenAIAdapter(AbstractChatModel):
 
         Raises:
             DegradedResponse: when the OpenAI client raises; the original
-                exception is chained.
+                exception is chained. MALFORMED_RESPONSE, carrying the
+                reply's usage, when the reply is the model's refusal.
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
@@ -260,7 +264,8 @@ class OpenAIAdapter(AbstractChatModel):
 
         Raises:
             DegradedResponse: when the OpenAI client raises; the original
-                exception is chained.
+                exception is chained. MALFORMED_RESPONSE, carrying the
+                reply's usage, when the reply is the model's refusal.
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
@@ -297,7 +302,8 @@ class OpenAIAdapter(AbstractChatModel):
 
         Raises:
             DegradedResponse: when the OpenAI client raises, rather than
-                yielding an error chunk.
+                yielding an error chunk. MALFORMED_RESPONSE, carrying the
+                stream's usage, when the reply is the model's refusal.
         """
         self._enforce_model_capability()
         kwargs, schema, prepared = self._request_options(kwargs)
@@ -324,7 +330,7 @@ class OpenAIAdapter(AbstractChatModel):
                     yield Message(role="assistant", content=text)
         except Exception as e:
             raise DegradedResponse.classify(e, provider="openai") from e
-        refused = refused_reply(tally.refusal(), "openai")
+        refused = refused_reply(tally.refusal(), "openai", usage=tally.usage())
         if refused is not None:
             raise refused
         if parts:
@@ -345,7 +351,8 @@ class OpenAIAdapter(AbstractChatModel):
 
         Raises:
             DegradedResponse: when the OpenAI client raises, rather than
-                yielding an error chunk.
+                yielding an error chunk. MALFORMED_RESPONSE, carrying the
+                stream's usage, when the reply is the model's refusal.
         """
         self._enforce_model_capability()
         kwargs, schema, prepared = self._request_options(kwargs)
@@ -374,7 +381,7 @@ class OpenAIAdapter(AbstractChatModel):
                         yield Message(role="assistant", content=text)
             except Exception as e:
                 raise DegradedResponse.classify(e, provider="openai") from e
-            refused = refused_reply(tally.refusal(), "openai")
+            refused = refused_reply(tally.refusal(), "openai", usage=tally.usage())
             if refused is not None:
                 raise refused
             if parts:

@@ -14,6 +14,7 @@ from fairlib.modules.mal.schema_dialects import (
     schema_refusal,
     without_added_nulls,
 )
+from tests.wall_clock import within
 
 _DIALECTS = (OPENAI_STRICT, ANTHROPIC, GEMINI, GRAMMAR)
 
@@ -295,33 +296,17 @@ def _diamond_chain(length, *, optional):
     }
 
 
-def _within(seconds, call):
-    """call's result, or a failure when it runs longer than seconds."""
-    import signal
-
-    def expired(signum, frame):
-        raise AssertionError(f"took longer than {seconds} s")
-
-    previous = signal.signal(signal.SIGALRM, expired)
-    signal.setitimer(signal.ITIMER_REAL, seconds)
-    try:
-        return call()
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, previous)
-
-
 def test_unions_sharing_their_targets_are_read_once_per_node():
     schema = _diamond_chain(40, optional=True)
-    assert _within(5.0, lambda: schema_refusal(schema, OPENAI_STRICT)) is None
-    prepared = _within(5.0, lambda: prepared_schema(schema, OPENAI_STRICT))
+    assert within(5.0, lambda: schema_refusal(schema, OPENAI_STRICT)) is None
+    prepared = within(5.0, lambda: prepared_schema(schema, OPENAI_STRICT))
     assert prepared.schema["properties"]["chained"]["anyOf"][-1] == {"type": "null"}
 
 
 def test_a_reply_that_fits_no_member_of_shared_unions_is_read_once_per_node():
     prepared = prepared_schema(_diamond_chain(40, optional=False), OPENAI_STRICT)
     reply = json.dumps({"chained": 12345, "n": None})
-    text, removed = _within(5.0, lambda: without_added_nulls(reply, prepared))
+    text, removed = within(5.0, lambda: without_added_nulls(reply, prepared))
     assert json.loads(text) == {"chained": 12345}
     assert removed == ["#/n"]
 
@@ -335,6 +320,51 @@ def test_a_reference_cycle_adds_no_null_of_its_own():
     assert prepared.schema["properties"]["loop"] == {
         "anyOf": [{"$ref": "#/$defs/L"}, {"type": "null"}]
     }
+
+
+def _two_node_cycle(order):
+    """A takes null directly, B only through A; order is the property order."""
+    defs = {
+        "A": {"anyOf": [{"$ref": "#/$defs/B"}, {"type": "null"}]},
+        "B": {"anyOf": [{"$ref": "#/$defs/A"}, {"type": "string"}]},
+    }
+    properties = {
+        name.lower(): {"$ref": f"#/$defs/{name}", "default": None} for name in order
+    }
+    return defs, properties
+
+
+@pytest.mark.parametrize("order", [("A", "B"), ("B", "A")])
+def test_every_node_of_a_reference_cycle_takes_null_whichever_is_read_first(order):
+    from fairlib.modules.mal.schema_dialects import _Walk
+
+    defs, _ = _two_node_cycle(order)
+    walk = _Walk(GEMINI, {"type": "object", "properties": {}, "$defs": defs})
+    verdicts = {
+        name: walk.admits_null({"$ref": f"#/$defs/{name}"}, "#") for name in order
+    }
+    assert verdicts == {"A": True, "B": True}
+
+
+def test_property_order_does_not_change_the_nulls_added_to_a_reference_cycle():
+    sent = []
+    for order in (("A", "B"), ("B", "A")):
+        defs, properties = _two_node_cycle(order)
+        prepared = prepared_schema(
+            {**_closed(properties, required=[]), "$defs": defs}, OPENAI_STRICT
+        )
+        sent.append({key: prepared.schema["properties"][key] for key in ("a", "b")})
+        assert not prepared.adds_nulls
+        reply = '{"a": null, "b": null}'
+        assert without_added_nulls(reply, prepared) == (reply, [])
+    assert sent[0] == sent[1]
+    for order in (("A", "B"), ("B", "A")):
+        defs, properties = _two_node_cycle(order)
+        properties["b"] = {**properties["b"], "default": "x"}
+        reason = schema_refusal(
+            {**_closed(properties, required=[]), "$defs": defs}, OPENAI_STRICT
+        )
+        assert "admits null and has a default other than null" in reason
 
 
 def test_the_null_reading_refuses_past_its_visit_cap(monkeypatch):

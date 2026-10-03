@@ -255,7 +255,7 @@ class AgentStepEvent(FairlibEvent):
 
 @dataclass(frozen=True)
 class PlannerParseErrorEvent(FairlibEvent):
-    """Fired on every PlannerParseError inside the agent loop, including the automatic retry.
+    """Fired on every PlannerParseError inside the agent loop or a cut validator rewrite, including the retry.
 
     Attributes:
         attempt: 1 on the first consecutive parse failure of the turn, 2 on the second.
@@ -518,8 +518,10 @@ class ModelStreamEndEvent(FairlibEvent):
         step: The agent loop step when known; None otherwise.
         simulated: Mirrors the start event's flag.
         usage: The provider usage record when the stream's final chunk
-            (or the replayed reply, when simulated) carried one; None for
-            a stream that reports no usage or did not complete.
+            (or the replayed reply, when simulated) carried one, or the
+            billed reply's usage a DEGRADED stream's failure carries
+            (DegradedResponse.usage); None for a stream that reports no
+            usage or did not complete otherwise.
         model_name: The model the adapter reports in describe_config, when
             a bus observes the stream; None otherwise.
         provider: The adapter's provider label, alike.
@@ -573,8 +575,9 @@ class ModelInvocationEvent(FairlibEvent):
         outcome: COMPLETED or FAILED.
         request_digest: Hex digest of the request messages.
         message_count: Number of messages in the request.
-        usage: The reply's provider usage record; None on failure or when
-            the provider reports none.
+        usage: The reply's provider usage record; None when the provider
+            reports none, and on a failure unless it carries the usage of a
+            reply the provider billed (DegradedResponse.usage).
         error_type: The typed error class name on failure; None otherwise.
     """
 

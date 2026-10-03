@@ -48,6 +48,7 @@ from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.events import AddedNullsRemovedEvent, FairlibEvent
 from fairlib.core.limits import bounded, exact_isinstance, exact_str, type_name
 from fairlib.core.log import get_logger
+from fairlib.core.message import Usage
 
 logger = get_logger(__name__)
 
@@ -245,6 +246,24 @@ def _quoted(text: str) -> str:
     return repr(bounded(exact_str(text), _QUOTED_CHARS))
 
 
+# The reach of a node whose verdict is settled: past every node being read.
+_SETTLED = _MAX_VISITS + 1
+
+
+def _takes_null(schema: Dict[str, Any]) -> bool:
+    """Whether a schema node takes null by itself, its union members aside."""
+    kind = schema.get("type")
+    if kind == "null" or (type(kind) is list and "null" in kind):
+        return True
+    if type(schema.get("enum")) is list and None in schema["enum"]:
+        return True
+    if "const" in schema and schema["const"] is None:
+        return True
+    return not any(
+        key in schema for key in ("type", "anyOf", "oneOf", "$ref", "enum", "const")
+    )
+
+
 class _Walk:
     """One dialect's reading of one schema: the verdict and the schema it sends."""
 
@@ -258,9 +277,12 @@ class _Walk:
         self.defs = cast(Dict[str, Any], defs)
         self.root = root
         self.added: Dict[int, frozenset[str]] = {}
-        # A node's null verdict by its id; None while the node is being read,
-        # so a reference cycle adds no null of its own.
-        self.admits: Dict[int, Optional[bool]] = {}
+        # A node's settled null verdict by its id. A node being read is on
+        # the reading stack with its order; a reference cycle's verdict is
+        # settled once for the whole cycle (admits_null).
+        self.admits: Dict[int, bool] = {}
+        self.reading: Dict[int, int] = {}
+        self.stack: List[int] = []
         self.visits = 0
         if dialect == ANTHROPIC:
             self.recursion()
@@ -295,44 +317,68 @@ class _Walk:
     def admits_null(self, node: object, pointer: str, depth: int = 0) -> bool:
         """Whether a schema node takes null as a value.
 
-        Each node is read once: its verdict is kept by node, and a node met
-        again while it is being read (a reference cycle) adds no null.
+        A node takes null when it does itself or a member of its unions
+        does, through any chain of references. Each node is read once, and
+        the verdict does not depend on which node of a reference cycle is
+        asked first: every node of a cycle reaches the same members, so the
+        cycle is settled as one (the strongly connected reading of its
+        first node), True when any of them takes null.
+        """
+        return self._reach(node, pointer, depth)[0]
+
+    def _reach(self, node: object, pointer: str, depth: int) -> Tuple[bool, int]:
+        """The node's verdict and the earliest node being read that it reaches.
+
+        A False verdict of a node that reaches a node still being read is
+        that cycle's to settle and is not kept. A True verdict is the
+        node's own, and every node read after it and still being read
+        reaches it, so they are settled True with it.
         """
         if depth > _MAX_DEPTH:
             raise self.refuse("a schema nested this deep", pointer)
         node = self.resolved(node, pointer)
         if type(node) is not dict:
-            return node is True
+            return node is True, _SETTLED
         key = id(node)
-        if key in self.admits:
-            return bool(self.admits[key])
+        settled = self.admits.get(key)
+        if settled is not None:
+            return settled, _SETTLED
+        order = self.reading.get(key)
+        if order is not None:
+            return False, order
         self.visits += 1
         if self.visits > _MAX_VISITS:
             raise self.refuse(
                 f"a schema whose unions reach more than {_MAX_VISITS} nodes", pointer
             )
-        self.admits[key] = None
-        verdict = self._admits_null(cast(Dict[str, Any], node), pointer, depth)
-        self.admits[key] = verdict
-        return verdict
-
-    def _admits_null(self, schema: Dict[str, Any], pointer: str, depth: int) -> bool:
-        kind = schema.get("type")
-        if kind == "null" or (type(kind) is list and "null" in kind):
-            return True
+        order = len(self.reading)
+        self.reading[key] = order
+        self.stack.append(key)
+        schema = cast(Dict[str, Any], node)
+        verdict = _takes_null(schema)
+        earliest = order
         for union in ("anyOf", "oneOf"):
             members = schema.get(union)
-            if type(members) is list and any(
-                self.admits_null(member, pointer, depth + 1) for member in members
-            ):
-                return True
-        if type(schema.get("enum")) is list and None in schema["enum"]:
-            return True
-        if "const" in schema and schema["const"] is None:
-            return True
-        return not any(
-            key in schema for key in ("type", "anyOf", "oneOf", "$ref", "enum", "const")
-        )
+            if verdict or type(members) is not list:
+                continue
+            for member in members:
+                taken, reached = self._reach(member, pointer, depth + 1)
+                earliest = min(earliest, reached)
+                if taken:
+                    verdict = True
+                    break
+        if verdict or earliest == order:
+            self._settle(key, verdict)
+            return verdict, _SETTLED
+        return False, earliest
+
+    def _settle(self, key: int, verdict: bool) -> None:
+        """Settle key and every node read after it that is still being read."""
+        while True:
+            top = self.stack.pop()
+            self.admits[top] = verdict
+            if top == key:
+                return
 
     def node(self, node: object, pointer: str, depth: int) -> Dict[str, Any]:
         """The node as this dialect sends it, or a refusal."""
@@ -774,14 +820,17 @@ def reply_without_added_nulls(
 _REFUSAL_CHARS = 500
 
 
-def refused_reply(refusal: object, provider: str) -> Optional[DegradedResponse]:
+def refused_reply(
+    refusal: object, provider: str, *, usage: Optional[Usage] = None
+) -> Optional[DegradedResponse]:
     """The typed failure of a reply the model declined in strict mode, or None.
 
     An OpenAI-compatible strict-mode reply carries the model's refusal text
     in its refusal field and no content. The failure carries that text,
     bounded, in its message and raw_output (kind MALFORMED_RESPONSE, not
-    retryable), so the reason reaches the error, its event and the trace.
-    None when refusal is not a non-empty str.
+    retryable), so the reason reaches the error, its event and the trace,
+    and the reply's usage, so the provider-billed call is charged to the
+    cost budget. None when refusal is not a non-empty str.
     """
     if not exact_isinstance(refusal, str) or not exact_str(refusal):
         return None
@@ -791,4 +840,5 @@ def refused_reply(refusal: object, provider: str) -> Optional[DegradedResponse]:
         f"{provider}: the model refused the call: {text}",
         provider=provider,
         raw_output=text,
+        usage=usage,
     )

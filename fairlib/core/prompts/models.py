@@ -87,14 +87,16 @@ class PromptContent(BaseModel):
     """The builder's time-line switch; None follows the setting prompts.temporal_context."""
 
     constrained_decoding: Optional[StrictBool] = None
-    """The planner's constrained-decoding switch; None follows planner.constrained_decoding.
+    """The planner's constrained-decoding switch; None records none.
 
     A planner's own switch, not the builder's: apply_to leaves it, and the
-    planner's apply_prompt_configuration sets it.
+    planner's apply_prompt_configuration sets it when it is recorded and
+    keeps the planner's own keyword when it is None. A planner keyword of
+    None follows planner.constrained_decoding.
     """
 
     tool_input_mode: Optional[Literal["lenient", "strict"]] = None
-    """The planner's tool-input mode; None follows planner.tool_input_mode (applied as constrained_decoding is)."""
+    """The planner's tool-input mode; None records none (applied as constrained_decoding is)."""
 
     @model_validator(mode="after")
     def _reject_repeated_entry_names(self) -> PromptContent:
