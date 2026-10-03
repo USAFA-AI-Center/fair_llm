@@ -712,7 +712,10 @@ class AbstractChatModel(abc.ABC):
     send identical payloads, with no state carried between calls
     (stateless_calls). A provider failure raises a provider-tagged
     AdapterError (typically DegradedResponse), never a raw exception
-    (typed_failure).
+    (typed_failure). A reply the provider billed that the implementation
+    refuses (a refusal, a body with no text) raises a DegradedResponse
+    carrying that reply's usage, so a bound CostBudget is charged for it
+    once (billed_failure_accounting).
 
     Message roles: an implementation sends the messages as given. The
     leading run of system messages is the system instruction and reaches the

@@ -464,7 +464,8 @@ class GeminiAdapter(AbstractChatModel):
         Raises:
             DegradedResponse: When the response carries no candidate with
                 a stop reason at all (a blocked prompt, or a body the SDK
-                could not shape).
+                could not shape), carrying the usage the response reports
+                (a blocked prompt is counted), so the call is charged.
         """
         text = _text_of(response)
         usage = usage_from_gemini_response(response)
@@ -475,6 +476,7 @@ class GeminiAdapter(AbstractChatModel):
                     "Gemini returned a response with no candidate.",
                     provider="gemini",
                     raw_output=bounded(repr(response), _RAW_OUTPUT_CHARS),
+                    usage=usage,
                 )
             text = ""
         return Message(role="assistant", content=text, usage=usage)
@@ -489,8 +491,9 @@ class GeminiAdapter(AbstractChatModel):
         Invoke the model synchronously; the SDK-native timeout bounds the call.
 
         Raises:
-            DegradedResponse: when the Gemini client raises or returns no
-                text; the original exception is chained.
+            DegradedResponse: when the Gemini client raises, the original
+                exception chained; MALFORMED_RESPONSE, carrying the usage
+                the response reports, when it carries no candidate.
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
@@ -512,8 +515,9 @@ class GeminiAdapter(AbstractChatModel):
         Invoke the model with the async client.
 
         Raises:
-            DegradedResponse: when the Gemini client raises or returns no
-                text; the original exception is chained.
+            DegradedResponse: when the Gemini client raises, the original
+                exception chained; MALFORMED_RESPONSE, carrying the usage
+                the response reports, when it carries no candidate.
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()

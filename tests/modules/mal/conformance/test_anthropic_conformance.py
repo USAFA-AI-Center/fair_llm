@@ -20,7 +20,7 @@ from fairlib.conformance import (
     CheckStatus,
     acheck_chat_model_conformance,
 )
-from fairlib.core.message import Message
+from fairlib.core.message import Message, Usage
 from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
 
 _REPLY = "ready."
@@ -79,8 +79,15 @@ def _conforming_case(options=None) -> ChatModelConformanceCase:
     response.model = "claude-3-opus"
     # Both clients record into one list, so the recorded request is the most
     # recent call whichever entry made it.
+    # A reply with no text block (a thinking model that spent its budget
+    # thinking): the provider counted the call.
+    textless = MagicMock()
+    textless.content = [MagicMock(type="thinking", thinking="...")]
+    textless.usage = MagicMock(input_tokens=1000, output_tokens=50)
+    textless.stop_reason = "end_turn"
+    textless.model = "claude-3-opus"
     sent: list = []
-    failing = {"on": False}
+    failing = {"on": False, "billed": False}
 
     def _send(**kwargs):
         sent.append(kwargs)
@@ -88,7 +95,7 @@ def _conforming_case(options=None) -> ChatModelConformanceCase:
             raise anthropic.APIConnectionError(
                 request=httpx.Request("POST", "http://conformance.invalid")
             )
-        return response
+        return textless if failing["billed"] else response
 
     async def _asend(**kwargs):
         return _send(**kwargs)
@@ -123,10 +130,19 @@ def _conforming_case(options=None) -> ChatModelConformanceCase:
         finally:
             failing["on"] = False
 
+    @contextlib.contextmanager
+    def billed_failure_mode():
+        failing["billed"] = True
+        try:
+            yield Usage(prompt_tokens=1000, completion_tokens=50)
+        finally:
+            failing["billed"] = False
+
     return ChatModelConformanceCase(
         model=adapter,
         recorded_request=recorded_request,
         failure_mode=failure_mode,
+        billed_failure_mode=billed_failure_mode,
         vision_sample=Message(
             role="user",
             content="what is in this image?",
@@ -148,6 +164,8 @@ def test_anthropic_adapter_conforms():
     assert report.ok, report.render()
     merge = next(f for f in report.findings if f.check == "construction_stop_merge")
     assert merge.status is CheckStatus.PASSED, report.render()
+    billed = next(f for f in report.findings if f.check == "billed_failure_accounting")
+    assert billed.status is CheckStatus.PASSED, report.render()
 
 
 def test_anthropic_system_message_reaches_the_payload():

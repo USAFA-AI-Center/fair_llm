@@ -414,7 +414,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `AbstractChatModel` docstring states the surface, reply, role,
   tool-turn, option, usage, event and bind contracts, each with its
   conformance check; conformance check `construction`. A full chat-model
-  report runs 29 checks and calls the model up to 83 times: 77 outside
+  report runs 30 checks and calls the model up to 84 times: 78 outside
   `response_schema_handling`, of which 41 are refusals that never reach the
   provider, and six there on a model that declares `response_schema` (each
   probe schema it refuses is a refusal) or four refusals on one that does
@@ -1654,21 +1654,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (fairlib.core.interfaces.llm) is the one reading of the declaration. A strict-mode reply the model refused (its
   `refusal` field) on OpenAI and the load balancer raises `DegradedResponse` (kind `MALFORMED_RESPONSE`) carrying the
   refusal text, bounded, and the reply's usage, on every entry point; reply content that is not text reads as the empty text. When the null
-  removal removes a key, `AddedNullsRemovedEvent(provider, paths)` fires and the trace records it. On HuggingFace the
+  removal removes a key, `AddedNullsRemovedEvent(provider, paths)` fires and the trace records it (a path is cut at
+  1,000 characters with the bounded marker). On HuggingFace the
   grammar's vocabulary is the model's (its config's, its text config's or its output embedding's size; a model whose
   size cannot be read is refused with `ConfigurationError`), and a grammar backend that cannot be loaded or built
-  over the tokenizer is a `ConfigurationError`. The OpenAI strict dialect reads each schema node once, so unions
-  that share their targets cost one reading per node (every node of a reference cycle takes null when one of them
-  does, whichever is read first), and refuses a schema whose unions reach more than 100,000 nodes;
-  its null removal reads each reply value against each node once, and a reply past that cap is returned as written.
+  over the tokenizer is a `ConfigurationError`. Every dialect's reading of a schema takes steps that grow with the
+  schema's size: each `$ref` is followed to its end once per reading (a chain of references that names no schema is
+  refused), the OpenAI strict dialect reads each schema node once, so unions that share their targets cost one reading
+  per node (every node of a reference cycle takes null when one of them does, whichever is read first), and a schema
+  whose reading takes more than 100,000 steps (a node, a reference followed, an item of a node's list) is refused, as
+  is a `properties` or `$defs` name that is not text. The null removal reads each reply value against each node once,
+  counts each union member a value is asked against as a step and each comparison with a `const` or `enum` by that
+  value's size, and returns a reply past the same cap as written.
 
 - `DegradedResponse.usage` (optional keyword of the constructor and `for_kind`): the usage of a reply the provider
-  billed and the adapter refused (an OpenAI or load-balancer strict-mode refusal, an Anthropic reply with no text
-  block). `ModelInvocation` and the stream consumer charge such a failure to the bound `CostBudget` as they charge a
-  completed reply, once, and its FAILED `ModelInvocationEvent` (or DEGRADED stream end event) records the usage; any
-  other failure releases its reservation uncharged. `failure_usage(exc)` (fairlib.core.model_invocation) is the one
-  reading. The chat-model conformance check `model_invocation_event` checks that a failing call's event records the
-  usage its failure carries.
+  billed and the adapter refused (an OpenAI or load-balancer strict-mode refusal or reply with no choice, an Anthropic
+  reply with no text block, a Gemini response with no candidate, an Ollama body or terminal stream frame whose content
+  is not text). `ModelInvocation` and the stream consumer charge such a failure to the bound `CostBudget` as they
+  charge a completed reply, once, before or after the stream's first chunk, and its FAILED `ModelInvocationEvent` (or
+  DEGRADED stream end event) records the usage; any other failure releases its reservation uncharged.
+  `failure_usage(exc)` (fairlib.core.model_invocation) is the one reading. The chat-model conformance check
+  `model_invocation_event` checks that a failing call's event records the usage its failure carries, and the check
+  `billed_failure_accounting` that an adapter attaches it: under the case's `billed_failure_mode` hook
+  (`ChatModelConformanceCase.billed_failure_mode`, a context manager whose transport answers with a billed reply the
+  model refuses and which yields that reply's `Usage`) the call raises a `DegradedResponse` carrying that usage and a
+  `CostBudget` the check binds is charged for it once (SKIPPED without the hook). Every shipped adapter with such a
+  refusal supplies the hook in its conformance case.
 
 - `demos/demo_constrained_tool_input.py`: one planner step on an Ollama and a HuggingFace route printing whether the
   call carried the action schema (from `ModelRequestEvent`), the raw JSON action object and the executor accepting its

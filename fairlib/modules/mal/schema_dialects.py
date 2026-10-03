@@ -202,9 +202,11 @@ _MAX_DEPTH = 128
 # The most of a JSON pointer or a keyword a refusal quotes.
 _QUOTED_CHARS = 120
 
-# The most schema nodes one null reading visits. Each node's verdict is
-# kept, so a schema whose unions share their targets is read once per node;
-# the cap bounds the reading of a schema far larger than any tool's.
+# The most steps one reading of a schema or a reply takes. A step is a node
+# read, a reference followed, or an item of a list a node carries; each
+# reference is followed once per reading and each node's verdict is kept,
+# so the steps grow with the schema's size, and the cap bounds the reading
+# of a schema far larger than any tool's.
 _MAX_VISITS = 100_000
 
 
@@ -236,10 +238,26 @@ class PreparedSchema:
         return bool(self._added_nulls)
 
 
+# The most of a JSON pointer a refusal reads: a refusal quotes at most
+# _QUOTED_CHARS of it, so a longer pointer is cut here and every node of a
+# deep or long-named schema costs the same to point at.
+_POINTER_CHARS = _QUOTED_CHARS + 1
+
+
+def _escaped_join(base: str, segment: str) -> str:
+    """base extended by one segment, escaped as RFC 6901 writes it."""
+    return base + "/" + segment.replace("~", "~0").replace("/", "~1")
+
+
 def _pointer(base: str, *segments: str) -> str:
-    """base extended by segments, each escaped as RFC 6901 writes it."""
-    escaped = [segment.replace("~", "~0").replace("/", "~1") for segment in segments]
-    return "/".join([base, *escaped])
+    """base extended by segments, each escaped as RFC 6901 writes it, cut past what a refusal quotes."""
+    if len(base) >= _POINTER_CHARS:
+        return base
+    escaped = [
+        segment[:_POINTER_CHARS].replace("~", "~0").replace("/", "~1")
+        for segment in segments
+    ]
+    return "/".join([base, *escaped])[:_POINTER_CHARS]
 
 
 def _quoted(text: str) -> str:
@@ -283,6 +301,9 @@ class _Walk:
         self.admits: Dict[int, bool] = {}
         self.reading: Dict[int, int] = {}
         self.stack: List[int] = []
+        # Where each reference followed so far ends; a reference is followed
+        # once per reading, however many nodes name it (resolved).
+        self.targets: Dict[str, object] = {}
         self.visits = 0
         if dialect == ANTHROPIC:
             self.recursion()
@@ -294,25 +315,55 @@ class _Walk:
             f"{_quoted(pointer)}"
         )
 
+    def step(self, pointer: str, count: int = 1) -> None:
+        """Count count steps of this reading, refusing a schema past the cap."""
+        self.visits += count
+        if self.visits > _MAX_VISITS:
+            raise self.refuse(
+                f"a schema whose reading takes more than {_MAX_VISITS} steps", pointer
+            )
+
     def resolved(self, node: object, pointer: str) -> object:
-        """node with its local references followed, refusing one that names nothing."""
-        for _ in range(len(self.defs) + 1):
-            if type(node) is not dict:
-                return node
-            ref = cast(Dict[str, Any], node).get("$ref")
-            if ref is None:
-                return node
+        """node with its local references followed, refusing one that names nothing.
+
+        A reference is followed to its end once per reading: the end of
+        every reference met on the way is kept, so a chain of references
+        that many nodes name costs one walk of the chain, each link a step.
+        A chain that returns to a reference it already followed names no
+        schema and is refused.
+        """
+        if type(node) is not dict:
+            return node
+        ref = cast(Dict[str, Any], node).get("$ref")
+        if ref is None:
+            return node
+        chain: List[str] = []
+        on_chain: Set[str] = set()
+        target: object = node
+        while ref is not None:
             if type(ref) is not str:
                 raise self.refuse("a $ref that is not text", pointer)
+            if ref in self.targets:
+                target = self.targets[ref]
+                break
             if ref == "#":
-                return None
-            if (
-                not ref.startswith(_LOCAL_REF)
-                or ref[len(_LOCAL_REF) :] not in self.defs
-            ):
+                target = None
+                break
+            name = ref[len(_LOCAL_REF) :]
+            if not ref.startswith(_LOCAL_REF) or name not in self.defs:
                 raise self.refuse("a $ref outside #/$defs", pointer)
-            node = self.defs[ref[len(_LOCAL_REF) :]]
-        return node
+            if ref in on_chain:
+                raise self.refuse("a $ref cycle that names no schema", pointer)
+            self.step(pointer)
+            chain.append(ref)
+            on_chain.add(ref)
+            target = self.defs[name]
+            if type(target) is not dict:
+                break
+            ref = cast(Dict[str, Any], target).get("$ref")
+        for followed in chain:
+            self.targets[followed] = target
+        return target
 
     def admits_null(self, node: object, pointer: str, depth: int = 0) -> bool:
         """Whether a schema node takes null as a value.
@@ -346,11 +397,7 @@ class _Walk:
         order = self.reading.get(key)
         if order is not None:
             return False, order
-        self.visits += 1
-        if self.visits > _MAX_VISITS:
-            raise self.refuse(
-                f"a schema whose unions reach more than {_MAX_VISITS} nodes", pointer
-            )
+        self.step(pointer)
         order = len(self.reading)
         self.reading[key] = order
         self.stack.append(key)
@@ -384,6 +431,7 @@ class _Walk:
         """The node as this dialect sends it, or a refusal."""
         if depth > _MAX_DEPTH:
             raise self.refuse("a schema nested this deep", pointer)
+        self.step(pointer)
         if type(node) is not dict:
             raise self.refuse(f"a schema that is {type_name(node)}", pointer)
         schema = cast(Dict[str, Any], node)
@@ -405,10 +453,12 @@ class _Walk:
         if key in ("properties", "$defs"):
             if type(value) is not dict:
                 raise self.refuse(f"{key} that is not an object", here)
-            return {
-                name: self.node(sub, _pointer(here, name), depth + 1)
-                for name, sub in cast(Dict[str, Any], value).items()
-            }
+            sent: Dict[str, Any] = {}
+            for name, sub in cast(Dict[str, Any], value).items():
+                if type(name) is not str:
+                    raise self.refuse(f"{key} with a name that is not text", here)
+                sent[name] = self.node(sub, _pointer(here, name), depth + 1)
+            return sent
         if key in ("anyOf", "oneOf", "prefixItems"):
             if type(value) is not list or not value:
                 raise self.refuse(f"{key} that is not a non-empty list", here)
@@ -426,6 +476,7 @@ class _Walk:
             return self.node(value, here, depth + 1)
         if key == "type":
             names = value if type(value) is list else [value]
+            self.step(here, len(names))
             if not names or any(
                 type(name) is not str or name not in _TYPE_NAMES for name in names
             ):
@@ -436,6 +487,7 @@ class _Walk:
         if key in ("required", "enum"):
             if type(value) is not list:
                 raise self.refuse(f"{key} that is not a list", here)
+            self.step(here, len(value))
             return list(value)
         if key == "$ref":
             self.resolved({"$ref": value}, here)
@@ -463,7 +515,12 @@ class _Walk:
     ) -> None:
         """Make every property required, an optional one nullable, as strict mode needs."""
         properties = cast(Dict[str, Any], sent.get("properties", {}))
-        required = schema.get("required", [])
+        # The names read once, so each property's lookup is one step.
+        required = {
+            name
+            for name in cast(List[Any], schema.get("required", []))
+            if type(name) is str
+        }
         added: Set[str] = set()
         for name in properties:
             if name in required:
@@ -493,8 +550,14 @@ class _Walk:
         """Refuse a schema whose references form a cycle, for a dialect without recursion."""
         edges: Dict[str, Set[str]] = {}
 
-        def refs(node: object, into: Set[str]) -> None:
+        def refs(node: object, into: Set[str], depth: int) -> None:
+            # A container is two levels of the schema at most (a keyword's
+            # object, then its subschema), so the depth bound is twice the
+            # schema's; each container read is a step of the reading.
+            if depth > 2 * _MAX_DEPTH:
+                raise self.refuse("a schema nested this deep", "#")
             if type(node) is dict:
+                self.step("#")
                 for key, value in cast(Dict[str, Any], node).items():
                     if key == "$ref" and type(value) is str:
                         into.add(
@@ -507,17 +570,18 @@ class _Walk:
                     elif key in ("enum", "const", "default", "examples"):
                         continue
                     else:
-                        refs(value, into)
+                        refs(value, into, depth + 1)
             elif type(node) is list:
+                self.step("#", 1 + len(cast(List[Any], node)))
                 for item in cast(List[Any], node):
-                    refs(item, into)
+                    refs(item, into, depth + 1)
 
         root_refs: Set[str] = set()
-        refs({k: v for k, v in self.root.items() if k != "$defs"}, root_refs)
+        refs({k: v for k, v in self.root.items() if k != "$defs"}, root_refs, 0)
         edges["#"] = root_refs
         for name, definition in self.defs.items():
             edges[name] = set()
-            refs(definition, edges[name])
+            refs(definition, edges[name], 0)
         state: Dict[str, int] = {}
         for start in edges:
             if state.get(start):
@@ -623,6 +687,32 @@ def _json_kind(value: object) -> str:
     return "object"
 
 
+# The characters of text one step of a comparison stands for.
+_COMPARED_CHARS_PER_STEP = 1024
+
+# The most of a removed null's JSON pointer the removal states; a longer
+# pointer is cut with the bounded marker.
+_REMOVED_PATH_CHARS = 1000
+
+# A reply path as the null removal builds it: the parent path and the last
+# segment, rendered only for a removed null; None is the root.
+_Path = Optional[Tuple[Any, str]]
+
+
+def _rendered(path: _Path) -> str:
+    """The JSON pointer of path, at most _REMOVED_PATH_CHARS characters."""
+    segments: List[str] = []
+    while path is not None:
+        path, segment = path
+        segments.append(segment)
+    pointer = "#"
+    for segment in reversed(segments):
+        if len(pointer) > _REMOVED_PATH_CHARS:
+            break
+        pointer = _escaped_join(pointer, segment[: _REMOVED_PATH_CHARS + 1])
+    return bounded(pointer, _REMOVED_PATH_CHARS)
+
+
 class _Nulls:
     """The removal of the nulls OpenAI strict mode added, over one parsed reply."""
 
@@ -635,26 +725,85 @@ class _Nulls:
         # A fit verdict by the ids of the value and the schema node; both stay
         # alive for the whole reading, so the ids name them.
         self.fitted: Dict[Tuple[int, int], bool] = {}
+        # Where each reference followed so far ends, and the size of each
+        # schema value compared against the reply, both read once.
+        self.targets: Dict[str, object] = {}
+        self.sizes: Dict[int, int] = {}
         self.visits = 0
 
-    def visit(self) -> None:
-        """Count one node read, leaving a reply past the cap for validation."""
-        self.visits += 1
+    def visit(self, count: int = 1) -> None:
+        """Count count steps, leaving a reply past the cap for validation."""
+        self.visits += count
         if self.visits > _MAX_VISITS:
             raise _Unreadable("visits")
 
     def resolved(self, node: object) -> object:
-        for _ in range(len(self.defs) + 1):
-            if type(node) is not dict:
-                return node
-            ref = cast(Dict[str, Any], node).get("$ref")
-            if type(ref) is not str:
-                return node
-            if ref == "#":
-                node = self.root
+        """node with its references followed, each followed once per reading."""
+        if type(node) is not dict:
+            return node
+        ref = cast(Dict[str, Any], node).get("$ref")
+        chain: List[str] = []
+        on_chain: Set[str] = set()
+        target: object = node
+        # The prepared schema names only #/$defs and the root, and refuses a
+        # chain with no end; a chain that still returns to a reference stops
+        # at the node it returned from.
+        while type(ref) is str and ref not in on_chain:
+            if ref in self.targets:
+                target = self.targets[ref]
+                break
+            self.visit()
+            chain.append(ref)
+            on_chain.add(ref)
+            target = self.root if ref == "#" else self.defs.get(ref[len(_LOCAL_REF) :])
+            if type(target) is not dict:
+                break
+            ref = cast(Dict[str, Any], target).get("$ref")
+        for followed in chain:
+            self.targets[followed] = target
+        return target
+
+    def size(self, value: object) -> int:
+        """The steps one comparison against a schema value can take: its JSON values, and its text by the kilobyte.
+
+        A container's size is read once per reading, its own containers
+        with it; a container that holds itself counts as one value there.
+        """
+        if type(value) is str:
+            return 1 + len(value) // _COMPARED_CHARS_PER_STEP
+        if type(value) is not dict and type(value) is not list:
+            return 1
+        known = self.sizes.get(id(value))
+        if known is not None:
+            return known
+        opened: Set[int] = set()
+        pending: List[Tuple[object, bool]] = [(value, False)]
+        while pending:
+            item, children_read = pending.pop()
+            members = list(
+                cast(Dict[str, Any], item).values()
+                if type(item) is dict
+                else cast(List[Any], item)
+            )
+            if children_read:
+                self.sizes[id(item)] = 1 + sum(
+                    self.sizes.get(id(member), 1)
+                    if type(member) is dict or type(member) is list
+                    else self.size(member)
+                    for member in members
+                )
                 continue
-            node = self.defs.get(ref[len(_LOCAL_REF) :])
-        return node
+            if id(item) in self.sizes or id(item) in opened:
+                continue
+            opened.add(id(item))
+            pending.append((item, True))
+            pending.extend(
+                (member, False)
+                for member in members
+                if (type(member) is dict or type(member) is list)
+                and id(member) not in self.sizes
+            )
+        return self.sizes[id(value)]
 
     def fits(self, value: object, node: object, depth: int) -> bool:
         """Whether value has the shape of the schema node, read as far as the reply's tags.
@@ -676,13 +825,21 @@ class _Nulls:
 
     def _fits(self, value: object, schema: Dict[str, Any], depth: int) -> bool:
         if "anyOf" in schema:
+            # Each member asked is a step, read from memory or not.
+            self.visit(len(schema["anyOf"]))
             return any(
                 self.fits(value, member, depth + 1) for member in schema["anyOf"]
             )
-        if "const" in schema and value != schema["const"]:
-            return False
-        if "enum" in schema and value not in schema["enum"]:
-            return False
+        # A comparison is bounded by the schema value it reads, so it is
+        # counted by that value's size.
+        if "const" in schema:
+            self.visit(self.size(schema["const"]))
+            if value != schema["const"]:
+                return False
+        if "enum" in schema:
+            self.visit(self.size(schema["enum"]))
+            if value not in schema["enum"]:
+                return False
         kind = schema.get("type")
         if type(kind) is str:
             actual = _json_kind(value)
@@ -690,9 +847,11 @@ class _Nulls:
                 return False
         if type(value) is dict:
             properties = schema.get("properties", {})
+            required = schema.get("required", ())
+            self.visit(len(value) + len(required))
             if any(key not in properties for key in value):
                 return False
-            if any(key not in value for key in schema.get("required", ())):
+            if any(key not in value for key in required):
                 return False
             return all(
                 self.fits(value[key], properties[key], depth + 1)
@@ -702,7 +861,7 @@ class _Nulls:
             )
         return True
 
-    def strip(self, value: object, node: object, pointer: str, depth: int) -> None:
+    def strip(self, value: object, node: object, path: _Path, depth: int) -> None:
         if depth > _MAX_REPLY_DEPTH:
             return
         node = self.resolved(node)
@@ -712,26 +871,25 @@ class _Nulls:
         schema = cast(Dict[str, Any], node)
         members = schema.get("anyOf")
         if type(members) is list:
+            self.visit(len(members))
             for member in members:
                 if self.fits(value, member, depth + 1):
-                    self.strip(value, member, pointer, depth + 1)
+                    self.strip(value, member, path, depth + 1)
                     return
             return
         if type(value) is dict:
+            self.visit(len(value))
             added = self.added.get(id(schema), frozenset())
             properties = schema.get("properties", {})
             for key in list(value):
-                here = _pointer(pointer, key)
                 if key in added and value[key] is None:
                     del value[key]
-                    self.removed.append(here)
+                    self.removed.append(_rendered((path, key)))
                 elif key in properties:
-                    self.strip(value[key], properties[key], here, depth + 1)
+                    self.strip(value[key], properties[key], (path, key), depth + 1)
         elif type(value) is list and "items" in schema:
             for index, item in enumerate(value):
-                self.strip(
-                    item, schema["items"], _pointer(pointer, str(index)), depth + 1
-                )
+                self.strip(item, schema["items"], (path, str(index)), depth + 1)
 
 
 def without_added_nulls(text: str, prepared: PreparedSchema) -> Tuple[str, List[str]]:
@@ -742,9 +900,10 @@ def without_added_nulls(text: str, prepared: PreparedSchema) -> Tuple[str, List[
     default. Only a key the dialect made nullable is removed, and only when
     its value is null. A reply that is not one JSON value, names a key
     twice, or holds NaN or Infinity is returned unchanged, so validation
-    refuses it as written; so is a reply whose reading would visit more
-    schema nodes than the cap. The text is rewritten only when a null was
-    removed.
+    refuses it as written; so is a reply whose reading would take more
+    steps than the cap. A removed key's path is cut at
+    _REMOVED_PATH_CHARS characters. The text is rewritten only when a null
+    was removed.
     """
     if not prepared.adds_nulls:
         return text, []
@@ -756,7 +915,7 @@ def without_added_nulls(text: str, prepared: PreparedSchema) -> Tuple[str, List[
         return text, []
     nulls = _Nulls(prepared)
     try:
-        nulls.strip(value, prepared.schema, "#", 0)
+        nulls.strip(value, prepared.schema, None, 0)
     except _Unreadable:
         return text, []
     if not nulls.removed:

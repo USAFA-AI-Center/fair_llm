@@ -31,7 +31,7 @@ from fairlib.core.interfaces.llm import (
 from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import exception_text, exception_type_name
 from fairlib.core.log import get_logger
-from fairlib.core.message import Message, Role
+from fairlib.core.message import Message, Role, Usage
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.schema_dialects import (
     GRAMMAR,
@@ -131,21 +131,27 @@ def _ollama_options(options: Dict[str, Any]) -> Dict[str, Any]:
     return mapped
 
 
-def _malformed(what: str) -> DegradedResponse:
-    """The typed failure for a body or stream line the adapter cannot read."""
+def _malformed(what: str, usage: Optional[Usage] = None) -> DegradedResponse:
+    """The typed failure for a body or stream line the adapter cannot read.
+
+    usage is what the body reports, so a reply the server counted is
+    charged even though its content cannot be read.
+    """
     return DegradedResponse.for_kind(
         DegradedResponse.Kind.MALFORMED_RESPONSE,
         f"the Ollama server answered with a {what} the adapter cannot read",
         provider="ollama",
+        usage=usage,
     )
 
 
-def _reply_content(body: object, what: str) -> str:
+def _reply_content(body: object, what: str, usage: Optional[Usage] = None) -> str:
     """The message content of a chat reply or stream line, read by exact type.
 
     A body that is not a JSON object, a message that is present but not an
     object, and content that is present but not a str are malformed; a
-    missing message or content reads as empty text.
+    missing message or content reads as empty text. usage is the record
+    the body reports, carried by the failure of a body that reports one.
 
     Raises:
         DegradedResponse: MALFORMED_RESPONSE for an unreadable body.
@@ -156,10 +162,10 @@ def _reply_content(body: object, what: str) -> str:
     if message is None:
         return ""
     if type(message) is not dict:
-        raise _malformed(what)
+        raise _malformed(what, usage)
     content = message.get("content", "")
     if type(content) is not str:
-        raise _malformed(what)
+        raise _malformed(what, usage)
     return content
 
 
@@ -546,11 +552,10 @@ class OllamaAdapter(AbstractChatModel):
                         response_data = response.json()
                     except ValueError:
                         response_data = None
-                    content = _reply_content(response_data, "reply body")
+                    usage = usage_from_ollama_json(response_data)
+                    content = _reply_content(response_data, "reply body", usage)
                     return Message(
-                        role="assistant",
-                        content=content.strip(),
-                        usage=usage_from_ollama_json(response_data),
+                        role="assistant", content=content.strip(), usage=usage
                     )
                 # Every httpx failure is typed; httpx's own timeout surfaces
                 # as the same TIMEOUT as the outer wait_for deadline.
@@ -566,6 +571,8 @@ class OllamaAdapter(AbstractChatModel):
         Raises:
             DegradedResponse: on connection failure, transport timeout, or
                 a non-2xx response; the original exception is chained.
+                MALFORMED_RESPONSE, carrying the usage the body reports,
+                for a body whose content cannot be read.
         """
         self._enforce_model_capability()
         kwargs = self._checked_call_options(kwargs)
@@ -628,15 +635,15 @@ class OllamaAdapter(AbstractChatModel):
                                 chunk = json.loads(line)
                             except ValueError:
                                 chunk = None
-                            delta = _reply_content(chunk, "stream line")
                             # The terminal frame (done true) carries the
                             # usage fields; it is yielded as the final
                             # chunk so the record reaches the consumer.
                             usage = (
                                 usage_from_ollama_json(chunk)
-                                if chunk.get("done") is True
+                                if type(chunk) is dict and chunk.get("done") is True
                                 else None
                             )
+                            delta = _reply_content(chunk, "stream line", usage)
                             if delta or usage is not None:
                                 yield Message(
                                     role="assistant", content=delta, usage=usage
@@ -662,6 +669,8 @@ class OllamaAdapter(AbstractChatModel):
         Raises:
             DegradedResponse: on connection failure, transport timeout, or
                 a non-2xx response, rather than yielding an error chunk.
+                MALFORMED_RESPONSE for a line whose content cannot be read,
+                carrying the usage of a terminal frame.
         """
         self._enforce_model_capability()
         kwargs = self._checked_call_options(kwargs)

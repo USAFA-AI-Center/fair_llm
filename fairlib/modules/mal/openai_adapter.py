@@ -82,11 +82,22 @@ def _reply_message(
 ) -> Tuple[Message, Optional[DegradedResponse]]:
     """The reply as a Message, and the failure to raise when the model refused the call.
 
-    A reply with a refusal (refused_reply) is that failure, carrying the
-    reply's usage; content that is not text is read as the empty text.
+    A reply with a refusal (refused_reply) or with no choice is that
+    failure, carrying the reply's usage; content that is not text is read
+    as the empty text.
     """
     usage = usage_from_openai_response(response)
-    response_message = response.choices[0].message
+    choices = getattr(response, "choices", None)
+    if not exact_isinstance(choices, list) or not choices:
+        return Message(role="assistant", content="", usage=usage), (
+            DegradedResponse.for_kind(
+                DegradedResponse.Kind.MALFORMED_RESPONSE,
+                "openai: the reply carries no choice",
+                provider="openai",
+                usage=usage,
+            )
+        )
+    response_message = choices[0].message
     refused = refused_reply(
         getattr(response_message, "refusal", None), "openai", usage=usage
     )
@@ -237,7 +248,8 @@ class OpenAIAdapter(AbstractChatModel):
         Raises:
             DegradedResponse: when the OpenAI client raises; the original
                 exception is chained. MALFORMED_RESPONSE, carrying the
-                reply's usage, when the reply is the model's refusal.
+                reply's usage, when the reply is the model's refusal or
+                carries no choice.
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()
@@ -265,7 +277,8 @@ class OpenAIAdapter(AbstractChatModel):
         Raises:
             DegradedResponse: when the OpenAI client raises; the original
                 exception is chained. MALFORMED_RESPONSE, carrying the
-                reply's usage, when the reply is the model's refusal.
+                reply's usage, when the reply is the model's refusal or
+                carries no choice.
         """
         self._check_context_window_usage(messages)
         self._enforce_model_capability()

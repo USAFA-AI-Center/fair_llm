@@ -71,11 +71,13 @@ from fairlib.conformance.tools import (
     ConformanceFinding,
     ConformanceReport,
 )
+from fairlib.core.budget import CostBudget, CostRates
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
     AdapterError,
     CapabilityDeniedError,
     ConfigurationError,
+    DegradedResponse,
     FairlibError,
 )
 from fairlib.core.event_bus import AgentEventBus
@@ -131,16 +133,17 @@ def default_sample_messages() -> List[Message]:
 class ChatModelConformanceCase:
     """What the suite needs to know about one chat model.
 
-    The behavioral checks call the model up to eighty-three times per
-    report (invoke 10, ainvoke 50, stream 11 and astream 12 when the case
-    supplies a recorded request, a failure mode, and a vision sample, and
+    The behavioral checks call the model up to eighty-four times per
+    report (invoke 10, ainvoke 51, stream 11 and astream 12 when the case
+    supplies a recorded request, a failure mode, a billed failure mode and
+    a vision sample, and
     the model declares streaming, tool_results, a stop-sequence limit and
     response_schema; generation_option_handling spends one call per name of
     the neutral vocabulary, and response_schema_handling six on ainvoke:
     one plain schema and five probe schemas, each carried or refused by the
     model's own verdict), plus four per provider option synonym the model
     declares and six more per synonym of response_schema. Forty-one of the
-    seventy-seven calls outside response_schema_handling are refusals that
+    seventy-eight calls outside response_schema_handling are refusals that
     never reach the wire: the four deny calls of model_capability_gating,
     the role and tool-turn refusals of non_leading_system_refusal,
     tool_result_handling and tool_calls_role_refusal, the transport and
@@ -166,6 +169,13 @@ class ChatModelConformanceCase:
         failure_mode: A context manager under which every transport call
             fails with the provider's native error, so the typed-failure
             check can observe the error channel. None skips that check.
+        billed_failure_mode: A context manager under which every transport
+            call answers with a reply the provider billed and the model
+            must refuse (a refusal, or a body with no text); entering it
+            yields the Usage that reply reports. The billed-failure check
+            requires the raised DegradedResponse to carry that usage and a
+            CostBudget the check binds to be charged for it once. None, or
+            a model with no such refusal, skips that check.
         vision_sample: A user Message carrying at least one image, sent
             by the vision image-handling check. A model declaring the
             vision capability must carry the images into its payload; a
@@ -199,6 +209,7 @@ class ChatModelConformanceCase:
     timeout_seconds: float = 0
     label: Optional[str] = None
     construction_stop_case: Optional[Callable[[str], "ChatModelConformanceCase"]] = None
+    billed_failure_mode: Optional[Callable[[], ContextManager[Usage]]] = None
 
     @property
     def report_name(self) -> str:
@@ -1449,9 +1460,11 @@ async def _check_model_invocation_event(
     """Pin one ModelInvocationEvent per one-shot call on every adapter.
 
     Under the case's failure_mode the one event is FAILED, names its error
-    type, and records the usage of a reply the provider billed that the
-    failure carries (DegradedResponse.usage), none otherwise. The check binds its own bus for the call and unbinds it after; a bus
-    the case bound beforehand stays bound and receives the same events.
+    type, and records the usage the failure carries (DegradedResponse.usage),
+    none otherwise; that the adapter attaches a billed reply's usage is
+    billed_failure_accounting's to check. The check binds its own bus for
+    the call and unbinds it after; a bus the case bound beforehand stays
+    bound and receives the same events.
     """
     check = "model_invocation_event"
     bus = AgentEventBus()
@@ -1533,6 +1546,125 @@ async def _check_model_invocation_event(
         )
     finally:
         await _off_loop(case, lambda: case.model.unbind_event_bus(bus))
+
+
+# The rates the billed-failure check charges at; any positive rates do.
+_BILLED_RATES = CostRates(usd_per_prompt_token=0.001, usd_per_completion_token=0.002)
+
+
+def _token_counts(usage: Usage) -> Tuple[Optional[int], Optional[int]]:
+    prompt = usage.prompt_tokens
+    completion = usage.completion_tokens
+    return (
+        int(prompt) if exact_isinstance(prompt, int) else None,
+        int(completion) if exact_isinstance(completion, int) else None,
+    )
+
+
+def _billed_failure_verdict(
+    caught: Optional[BaseException],
+    handled: bool,
+    billed: Tuple[Optional[int], Optional[int]],
+    budget: CostBudget,
+) -> Tuple[bool, str]:
+    """Whether a billed refusal was raised with its usage and charged once, and why not."""
+    if caught is None or handled:
+        return False, "the billed refusal produced a reply instead of a typed error"
+    if not exact_isinstance(caught, DegradedResponse):
+        return False, (
+            f"the billed refusal raised {_failure_text(caught)}; the contract "
+            "is a DegradedResponse carrying the reply's usage"
+        )
+    usage = failure_usage(caught)
+    if usage is None:
+        return False, (
+            "the DegradedResponse carries no usage; a reply the provider "
+            "billed is charged through DegradedResponse.usage"
+        )
+    carried = _token_counts(usage)
+    if carried != billed:
+        return False, (
+            f"the failure carries {carried[0]}/{carried[1]} prompt/completion "
+            f"tokens; the billed reply reported {billed[0]}/{billed[1]}"
+        )
+    owed = budget.cost_usd(billed[0] or 0, billed[1] or 0)
+    spent = budget.session_spent_usd
+    if abs(spent - owed) > 1e-9:
+        return False, (
+            f"the bound CostBudget was charged {spent!r} USD for a billed "
+            f"reply costing {owed!r} USD; it is charged once"
+        )
+    if budget.reserved_usd != 0.0:
+        return False, "the bound CostBudget holds a reservation after the call"
+    return True, (
+        f"{exception_type_name(caught)} carries {billed[0]}/{billed[1]} "
+        "prompt/completion tokens, charged once"
+    )
+
+
+async def _check_billed_failure(case: ChatModelConformanceCase) -> ConformanceFinding:
+    """Pin the usage of a billed reply the model refuses: on the failure, charged once.
+
+    Under the case's billed_failure_mode the transport answers with a reply
+    the provider billed that the model refuses; the call must raise a
+    DegradedResponse whose usage carries the reply's token counts
+    (DegradedResponse.usage), and a CostBudget the check binds for the call
+    must be charged for them once with nothing left reserved. An adapter
+    that drops the usage of a reply it refuses leaves the call uncharged,
+    which this check reports.
+    """
+    check = "billed_failure_accounting"
+    hook = case.billed_failure_mode
+    if hook is None:
+        return _skipped(
+            check, "no billed_failure_mode hook to answer with a billed reply"
+        )
+    try:
+        bound = await _off_loop(case, lambda: case.model.cost_budget)
+    except Exception as exc:
+        return _failed(check, f"cost_budget raised {_failure_text(exc)}")
+    if bound is not None:
+        return _skipped(check, "the case bound a CostBudget; the check binds its own")
+    budget = CostBudget(rates=_BILLED_RATES)
+    try:
+        await _off_loop(case, lambda: case.model.bind_cost_budget(budget))
+    except Exception as exc:
+        return _failed(check, f"bind_cost_budget raised {_failure_text(exc)}")
+    try:
+        # The hook is wired to the transport under test, so each stage of
+        # its context-manager protocol is a touch and runs off the loop.
+        cm = await _off_loop(case, hook)
+        expected = await _off_loop(case, lambda: cm.__enter__())
+        caught: Optional[BaseException] = None
+        try:
+            await _acall(case, lambda: case.model.ainvoke(case.messages))
+        except BaseException as exc:
+            caught = exc
+        handled = await _off_loop(
+            case,
+            lambda: bool(
+                cm.__exit__(
+                    type(caught) if caught is not None else None,
+                    caught,
+                    caught.__traceback__ if caught is not None else None,
+                )
+            ),
+        )
+        if caught is not None and not exact_isinstance(caught, Exception):
+            raise caught
+        if not exact_isinstance(expected, Usage):
+            return _failed(
+                check, "the billed_failure_mode hook yielded no Usage to compare"
+            )
+        billed = _token_counts(expected)
+        if not (billed[0] or billed[1]):
+            return _skipped(check, "the billed reply reports no tokens to charge")
+        passed, detail = await _off_loop(
+            case, lambda: _billed_failure_verdict(caught, handled, billed, budget)
+        )
+        return _passed(check, detail) if passed else _failed(check, detail)
+    finally:
+        await _off_loop(case, lambda: case.model.bind_cost_budget(None))
 
 
 def _request_event_problem(request: ModelRequestEvent, captures: bool) -> Optional[str]:
@@ -2491,6 +2623,7 @@ _CHECKS: Tuple[Tuple[str, _Check], ...] = (
     ("option_synonym_handling", _check_option_synonym_handling),
     ("response_schema_handling", _check_response_schema_handling),
     ("model_invocation_event", _check_model_invocation_event),
+    ("billed_failure_accounting", _check_billed_failure),
     ("request_event", _check_request_event),
     ("bus_fan_out", _check_bus_fan_out),
     ("sync_async_parity", _check_sync_async_parity),

@@ -645,3 +645,143 @@ def test_an_openai_failure_with_no_billed_reply_releases_uncharged():
     assert caught.value.usage is None
     assert budget.session_spent_usd == 0.0
     assert budget.reserved_usd == 0.0
+
+
+def _raised_and_charged(adapter: Any, call: Callable[[Any], None]) -> Any:
+    """The failure call raises on adapter with a bound budget, and the budget after."""
+    budget = _billing_budget()
+    adapter.bind_cost_budget(budget)
+    with pytest.raises(DegradedResponse) as caught:
+        call(adapter)
+    return caught.value, budget
+
+
+def _one_shot(entry: str) -> Callable[[Any], None]:
+    def call(adapter: Any) -> None:
+        if entry == "invoke":
+            adapter.invoke(_MESSAGES)
+        else:
+            asyncio.run(adapter.ainvoke(_MESSAGES))
+
+    return call
+
+
+def _assert_billed_once(failure: Any, budget: Any) -> None:
+    assert failure.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
+    assert (failure.usage.prompt_tokens, failure.usage.completion_tokens) == (1000, 50)
+    assert budget.session_spent_usd == pytest.approx(_BILLED_USD)
+    assert budget.reserved_usd == 0.0
+
+
+@pytest.mark.parametrize("entry", ["invoke", "ainvoke"])
+def test_a_gemini_response_with_no_candidate_is_charged_to_the_cost_budget(entry):
+    genai_types = pytest.importorskip("google.genai.types")
+    from tests.modules.mal.test_gemini_adapter import _make_adapter
+
+    adapter, client, _ = _make_adapter()
+    blocked = genai_types.GenerateContentResponse(
+        candidates=[],
+        usage_metadata=genai_types.GenerateContentResponseUsageMetadata(
+            prompt_token_count=1000, candidates_token_count=50
+        ),
+    )
+    client.models.generate_content = MagicMock(return_value=blocked)
+
+    async def generate(**kwargs: Any) -> Any:
+        return blocked
+
+    client.aio.models.generate_content = MagicMock(side_effect=generate)
+    _assert_billed_once(*_raised_and_charged(adapter, _one_shot(entry)))
+
+
+def _ollama_counting(body: Dict[str, Any], lines: List[Dict[str, Any]]) -> Any:
+    from unittest.mock import AsyncMock
+
+    from tests.modules.mal.test_ollama_adapter import _make_adapter
+
+    adapter, mocks = _make_adapter()
+    response = MagicMock()
+    response.raise_for_status = MagicMock()
+    response.json.return_value = body
+    mocks["client"].post = AsyncMock(return_value=response)
+
+    class _Stream:
+        async def __aenter__(self) -> Any:
+            return self
+
+        async def __aexit__(self, *exc: Any) -> bool:
+            return False
+
+        def raise_for_status(self) -> None:
+            return None
+
+        async def aiter_lines(self) -> Any:
+            for line in lines:
+                yield json.dumps(line)
+
+    mocks["client"].stream = MagicMock(side_effect=lambda *a, **k: _Stream())
+    return adapter
+
+
+_OLLAMA_COUNTS = {"prompt_eval_count": 1000, "eval_count": 50, "done": True}
+
+
+@pytest.mark.parametrize("entry", ["invoke", "ainvoke"])
+def test_an_ollama_body_whose_content_cannot_be_read_is_charged_to_the_cost_budget(
+    entry,
+):
+    body = {"message": {"role": "assistant", "content": 5}, **_OLLAMA_COUNTS}
+    adapter = _ollama_counting(body, [])
+    _assert_billed_once(*_raised_and_charged(adapter, _one_shot(entry)))
+
+
+def test_an_ollama_terminal_frame_whose_content_cannot_be_read_is_charged_once():
+    lines = [
+        {"message": {"content": "partial"}, "done": False},
+        {"message": {"content": 5}, **_OLLAMA_COUNTS},
+    ]
+    adapter = _ollama_counting({}, lines)
+    _assert_billed_once(*_raised_and_charged(adapter, _consume_stream))
+
+
+def test_an_ollama_line_that_reports_no_counts_fails_uncharged():
+    lines = [{"message": {"content": 5}, "done": False}]
+    failure, budget = _raised_and_charged(_ollama_counting({}, lines), _consume_stream)
+    assert failure.usage is None
+    assert budget.session_spent_usd == 0.0
+    assert budget.reserved_usd == 0.0
+
+
+def test_a_load_balancer_response_with_no_choices_is_charged_to_the_cost_budget():
+    from fairlib.modules.mal import load_balancer_adapter
+    from tests.modules.mal.test_response_schema_per_adapter import (
+        _load_balancer as built,
+    )
+
+    adapter, _, _ = built()
+    try:
+        reply = MagicMock(status_code=200)
+        reply.json.return_value = {
+            "choices": [],
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 50},
+        }
+        load_balancer_adapter.requests.post.return_value = reply
+        load_balancer_adapter.requests.post.side_effect = None
+        _assert_billed_once(*_raised_and_charged(adapter, _one_shot("invoke")))
+    finally:
+        adapter._patcher.stop()
+
+
+@pytest.mark.parametrize("entry", ["invoke", "ainvoke"])
+def test_an_openai_reply_with_no_choice_is_charged_to_the_cost_budget(entry):
+    from tests.modules.mal.test_openai_adapter import _make_adapter
+
+    adapter, mocks = _make_adapter()
+    reply = SimpleNamespace(choices=[], usage=_openai_billed_usage(), model="gpt-4o")
+    mocks["sync_client"].chat.completions.create.return_value = reply
+
+    async def create(**kwargs: Any) -> Any:
+        return reply
+
+    mocks["async_client"].chat.completions.create.side_effect = create
+    _assert_billed_once(*_raised_and_charged(adapter, _one_shot(entry)))
