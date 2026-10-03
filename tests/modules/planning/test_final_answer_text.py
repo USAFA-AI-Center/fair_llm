@@ -180,11 +180,6 @@ _KV_HEAD = "Thought: done\nAction:\ntool_name: final_answer\n"
 
 
 @pytest.mark.parametrize(
-    ("planner", "kind"),
-    _planners()[:2],
-    ids=["simple_react", "react_kv_fallback"],
-)
-@pytest.mark.parametrize(
     ("body", "answer"),
     [
         ('"Sprint Review is booked."', "Sprint Review is booked."),
@@ -192,7 +187,8 @@ _KV_HEAD = "Thought: done\nAction:\ntool_name: final_answer\n"
     ],
     ids=["literal", "quoted_word"],
 )
-def test_a_kv_turn_decodes_only_an_exact_literal(planner, kind, body, answer) -> None:
+def test_a_kv_turn_decodes_only_an_exact_literal(body, answer) -> None:
+    planner = _planners()[0][0]
     step = planner._parse_response(_KV_HEAD + f"tool_input: {body}\n")
     assert isinstance(step, FinalAnswer)
     assert step.text == answer

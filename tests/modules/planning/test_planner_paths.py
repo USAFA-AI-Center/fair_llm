@@ -354,7 +354,7 @@ def test_lenient_reads_a_key_value_body_that_is_one_text_object_as_its_text():
     assert step == FinalAnswer(text="Paris.\nThe capital.")
 
 
-@pytest.mark.parametrize("kind", ["simple_react", "react"])
+@pytest.mark.parametrize("kind", ["simple_react"])
 def test_lenient_refuses_a_text_object_followed_by_more_text(kind):
     reply = _kv_reply("final_answer", '{"text": "Paris."}\nMore prose.')
     with pytest.raises(PlannerParseError) as caught:
@@ -362,7 +362,7 @@ def test_lenient_refuses_a_text_object_followed_by_more_text(kind):
     assert "followed by more text" in str(caught.value)
 
 
-@pytest.mark.parametrize("kind", ["simple_react", "react"])
+@pytest.mark.parametrize("kind", ["simple_react"])
 def test_lenient_refuses_a_text_object_cut_off_inside_the_answer(kind):
     reply = _kv_reply("final_answer", '{"text": "The answ')
     with pytest.raises(PlannerParseError) as caught:
@@ -936,7 +936,9 @@ def test_field_text_tool_input_is_refused_typed_and_retried_once_with_no_dispatc
 
 # Readers the text path no longer has: nothing in fairlib defines, calls or
 # imports one.
-_REMOVED_READER_FUNCTIONS = frozenset({"read_field_pairs"})
+_REMOVED_READER_FUNCTIONS = frozenset(
+    {"read_field_pairs", "_parse_kv_fallback", "_emit_or_log_kv_fallback"}
+)
 _REMOVED_READER_MODULES = frozenset({"fairlib.modules.planning.kv_repair"})
 
 

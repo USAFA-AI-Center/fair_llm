@@ -178,7 +178,6 @@ def _recovery_and_degraded_events():
         DegradedResponseEvent,
         LeadingJsonRecoveredEvent,
         MarkdownFenceStrippedEvent,
-        PlannerKvFallbackEvent,
     )
 
     return [
@@ -190,9 +189,6 @@ def _recovery_and_degraded_events():
             retry_after=2.5,
             status_code=429,
             message="slow down",
-        ),
-        PlannerKvFallbackEvent(
-            provider="p", original_length=3, tool_name="t", original_text="a: b"
         ),
         LeadingJsonRecoveredEvent(
             provider="p", original_length=9, retained_length=2, original_text="{} tail"
@@ -217,7 +213,7 @@ def test_a_degraded_or_recovered_run_is_reproducible_from_its_trace():
     degraded = trace.events[0].payload
     assert degraded["kind"] == "rate_limit"
     assert degraded["retry_after"] == 2.5
-    assert trace.events[1].payload["original_text"] == "a: b"
+    assert trace.events[1].payload["original_text"] == "{} tail"
 
 
 class _HostileError(Exception):
@@ -369,3 +365,42 @@ def test_a_traced_run_records_a_refused_reply_as_one_parse_error_event():
     refusals = [r for r in trace.events if r.event_type == "PlannerParseErrorEvent"]
     assert len(refusals) == 1
     assert refusals[0].payload["will_retry"] is True
+
+
+def test_a_traced_react_run_over_a_key_value_reply_records_its_refusal():
+    """ReActPlanner reads only its JSON object: a key-value reply is one refusal in the trace."""
+    import asyncio
+    import json
+
+    from fairlib.modules.action.executor import ToolExecutor
+    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.modules.agent.simple_agent import SimpleAgent
+    from fairlib.modules.memory.base import WorkingMemory
+    from fairlib.modules.planning.react_planner import ReActPlanner
+    from tests.modules.planning.scripted_model import SchemaReplyModel
+
+    answer = {"tool_name": "final_answer", "tool_input": {"text": "done"}}
+    llm = SchemaReplyModel(
+        "Thought: t\nAction:\ntool_name: final_answer\ntool_input: done",
+        json.dumps({"thought": "t", "action": answer}),
+    )
+    registry = ToolRegistry()
+    planner = ReActPlanner(
+        llm=llm, tool_registry=registry, stream=False, constrained_decoding=False
+    )
+    bus = AgentEventBus()
+    agent = SimpleAgent(
+        llm=llm,
+        planner=planner,
+        tool_executor=ToolExecutor(registry),
+        memory=WorkingMemory(),
+        events=bus,
+    )
+    with TraceRecorder(bus) as recorder:
+        assert asyncio.run(agent.arun("go")) == "done"
+    trace = recorder.finish(input_text="go")
+
+    assert sorted({record.event_type for record in trace.events}) == [
+        "AgentStepEvent",
+        "PlannerParseErrorEvent",
+    ]

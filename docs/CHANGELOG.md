@@ -10,8 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Breaking:** the lenient recovery readers are removed with their events and settings:
-  `fairlib.modules.planning.kv_repair` (`read_field_pairs`); `ToolInputRepairedEvent` (`fairlib.core.events`). No
-  planner reads tool_input written as field=value or field: value text into the tool's fields.
+  `fairlib.modules.planning.kv_repair` (`read_field_pairs`); `ToolInputRepairedEvent` and `PlannerKvFallbackEvent`
+  (`fairlib.core.events`); the `anchored` keyword of `KVFinalAnswerStreamFilter`, `match_simple_react_kv` and
+  `simple_react_kv_tool_input_remainder`. No planner reads tool_input written as field=value or field: value text into
+  the tool's fields, and `ReActPlanner` refuses a reply in SimpleReAct's key-value format instead of reading it.
   **Migration:** a consumer subscribed to a removed event subscribes to `PlannerParseErrorEvent`; a tool input the
   model writes as field text is refused with the tool's schema hint and retried.
 
@@ -439,8 +441,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unless the provider's text reports a context-length overflow.
 
 - The run trace (`TraceRecorder`, `BaseAgent.arun_with_trace`) records
-  `DegradedResponseEvent`,
-  `PlannerKvFallbackEvent`, `LeadingJsonRecoveredEvent` and
+  `DegradedResponseEvent`, `LeadingJsonRecoveredEvent` and
   `MarkdownFenceStrippedEvent`, so a degraded or recovered run is
   reproducible from its trace, and renders an exception (in an event payload
   and as the run's `error_type` / `error_message`) through
@@ -671,7 +672,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   length-retry policy, or returned with `TruncatedFinalAnswerEvent`.
 
 - A foreign `Final Answer:` label is refused. In the key-value tool_input
-  reader (SimpleReAct, and ReAct's key-value fallback) a `Final Answer:`
+  reader (SimpleReAct) a `Final Answer:`
   line, in any case, is a format label: after tool_input it refuses the turn
   with `PlannerParseError` that states the format's own final answer (an
   Action with `tool_name: final_answer`). A response the planner cannot read
@@ -741,8 +742,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Every `FairlibEvent` subclass is exported from `fairlib`, including
   `BreakerStateChangeEvent`, `DegenerateOutputTrimmedEvent`,
-  `LeadingJsonRecoveredEvent`, `MarkdownFenceStrippedEvent`,
-  and `PlannerKvFallbackEvent`, so a subscriber
+  `LeadingJsonRecoveredEvent` and `MarkdownFenceStrippedEvent`, so a subscriber
   imports every event it subscribes to from the package root.
 
 - **Breaking:** A dict, an already-built model (read under its wire keys,
@@ -927,7 +927,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   key-checked like an object; text for any other schema is refused ("is
   plain text"). The comma-only repair
   helpers `repair_mangled_kv_tool_input` and `should_repair_kv_tool_input`
-  are removed. SimpleReAct and ReAct's key-value fallback read a tool call's tool_input
+  are removed. SimpleReAct reads a tool call's tool_input
   from the text after `tool_input:` through the end of the response: the
   value starts on the label's line, or on exactly the next line when only
   whitespace follows the label (whitespace only is the empty value); a
@@ -1545,15 +1545,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   string literal on the one-line Action form with no trailing newline
   (`Action: tool_name: final_answer tool_input: "..."`): the literal the
   stream withheld is flushed at the end, as the parser commits it.
-- ReAct's key-value fallback commits an empty final answer for a body of
-  whitespace only, as the anchored stream filter sends it.
 
 - `SimpleReActPlanner` keeps a multi-line key-value final answer whole: its
-  body is everything after `tool_input:` through the end of the response
-  (the rule `ReActPlanner`'s key-value fallback applies), and
-  `KVFinalAnswerStreamFilter` streams the same body in both modes.
-- `KVFinalAnswerStreamFilter(anchored=True)` keeps the newline after the
-  tool_input line when a chunk boundary falls right after it.
+  body is everything after `tool_input:` through the end of the response,
+  and `KVFinalAnswerStreamFilter` streams the same body.
 - `SimpleReActPlanner`'s continuation prompt states no outcome of its own.
   It leads with finishing (when the observations already answer every part
   of the request, the only action is final_answer reporting that answer as
@@ -1592,8 +1587,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   argument.
 - A final_answer tool_input that is exactly one complete JSON string
   literal (surrounding whitespace aside) is the JSON rendering of text, and
-  every text planner (SimpleReAct, ReAct and its key-value fallback,
-  MultiAction) commits its decoded text, so the user reads the answer
+  every text planner (SimpleReAct, ReAct, MultiAction) commits its decoded text, so the user reads the answer
   without the quotes and escapes a model wrapped it in. Text that merely
   contains quotes, opens with a quoted word followed by more text, holds
   two literals, is unterminated or carries an invalid escape is kept as

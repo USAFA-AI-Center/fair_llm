@@ -1,10 +1,8 @@
 """Planner parse-path matrix for ICS-shaped tool_input across text planners.
 
 Documents differences between SimpleReActPlanner (KV), ReActPlanner
-(JSON-first with an anchored KV resilience fallback), and
-MultiActionReActPlanner (strict JSON). Each parser keeps tool_input text as
-written; every one of them reads field=value text into the tool's fields in
-aplan, through BaseTextPlanner.
+(JSON; a key-value reply is refused), and MultiActionReActPlanner (strict
+JSON). Each parser keeps tool_input text as written.
 """
 
 from __future__ import annotations
@@ -19,7 +17,6 @@ from fairlib.core.errors import PlannerParseError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     LeadingJsonRecoveredEvent,
-    PlannerKvFallbackEvent,
 )
 from fairlib.core.interfaces.tools import (
     AbstractTool,
@@ -255,7 +252,7 @@ def test_react_planner_shape_failure_emits_no_leading_json_event():
     assert recovered == []
 
 
-def test_react_planner_anchored_kv_rejects_mid_prose_format_description():
+def test_react_planner_refuses_a_mid_prose_format_description():
     planner = _react_planner(registry=_probe_registry())
     prose = (
         "Here is how to answer: the format is Thought: then Action: "
@@ -286,30 +283,6 @@ def test_react_planner_final_answer_json():
     step = planner._parse_response(payload)
     assert isinstance(step, FinalAnswer)
     assert step.text == "Probe complete."
-
-
-def test_react_planner_final_answer_kv_fallback():
-    planner = _react_planner()
-    text = (
-        "Thought: done\nAction:\ntool_name: final_answer\ntool_input: Probe complete."
-    )
-    step = planner._parse_response(text)
-    assert isinstance(step, FinalAnswer)
-    assert step.text == "Probe complete."
-
-
-def test_react_planner_final_answer_kv_keeps_multiline_body():
-    planner = _react_planner()
-    text = (
-        "Thought: done\n"
-        "Action:\n"
-        "tool_name: final_answer\n"
-        "tool_input: Line one of answer\n"
-        "Line two of answer"
-    )
-    step = planner._parse_response(text)
-    assert isinstance(step, FinalAnswer)
-    assert step.text == "Line one of answer\nLine two of answer"
 
 
 def test_react_planner_accepts_fenced_json():
@@ -419,22 +392,6 @@ def test_react_string_input_tool_text_is_not_read():
     assert step.actions[0].tool_input == blob
 
 
-def test_react_kv_fallback_emits_event():
-    bus = AgentEventBus()
-    events: list[PlannerKvFallbackEvent] = []
-    bus.subscribe(PlannerKvFallbackEvent, events.append)
-    planner = _react_planner(registry=_probe_registry())
-    planner.bind_event_bus(bus)
-    planner._parse_response(
-        "Thought: probe\n"
-        "Action:\n"
-        "tool_name: ics_port_probe\n"
-        "tool_input: host=ok-plc, port=502"
-    )
-    assert len(events) == 1
-    assert events[0].tool_name == "ics_port_probe"
-
-
 def test_match_simple_react_kv_accepts_indented_and_same_line_action():
     text = (
         "Thought: probe\n  Action: tool_name: ics_port_probe\n  tool_input: host=ok-plc"
@@ -507,25 +464,3 @@ def test_leading_json_event_text_is_bounded_by_setting(restore_settings_singleto
     assert recovered[0].original_length > 32
     assert len(recovered[0].original_text) == 32
     assert recovered[0].original_text.endswith("...")
-
-
-def test_react_kv_fallback_event_text_is_bounded_by_setting(restore_settings_singleton):
-    import fairlib.core.config as config_mod
-
-    config_mod.settings.limits.planner.max_event_text_chars = 40
-    bus = AgentEventBus()
-    events: list[PlannerKvFallbackEvent] = []
-    bus.subscribe(PlannerKvFallbackEvent, events.append)
-    planner = _react_planner(registry=_probe_registry())
-    planner.bind_event_bus(bus)
-    text = (
-        "Thought: " + "p" * 100 + "\n"
-        "Action:\n"
-        "tool_name: ics_port_probe\n"
-        "tool_input: host=ok-plc, port=502"
-    )
-    planner._parse_response(text)
-    assert len(events) == 1
-    assert events[0].original_length == len(text)
-    assert len(events[0].original_text) == 40
-    assert events[0].original_text.endswith("...")

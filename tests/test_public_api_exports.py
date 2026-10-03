@@ -181,7 +181,7 @@ def test_every_fairlib_event_is_importable_from_fairlib() -> None:
 # The readers the text path no longer has, with their events and modules:
 # each name is absent from the package root, its lazy map, core.events and
 # the run trace's event list, and each module does not import.
-_REMOVED_EVENTS = ("ToolInputRepairedEvent",)
+_REMOVED_EVENTS = ("ToolInputRepairedEvent", "PlannerKvFallbackEvent")
 _REMOVED_MODULES = ("fairlib.modules.planning.kv_repair",)
 
 
@@ -203,3 +203,20 @@ def test_a_removed_reader_module_does_not_import(module: str) -> None:
 
     with pytest.raises(ModuleNotFoundError):
         importlib.import_module(module)
+
+
+def test_the_kv_stream_filter_and_kv_matchers_take_no_anchored_keyword() -> None:
+    import inspect
+
+    from fairlib.modules.planning.simple_react_kv import (
+        match_simple_react_kv,
+        simple_react_kv_tool_input_remainder,
+    )
+    from fairlib.modules.planning.streaming import KVFinalAnswerStreamFilter
+
+    for callable_ in (
+        KVFinalAnswerStreamFilter,
+        match_simple_react_kv,
+        simple_react_kv_tool_input_remainder,
+    ):
+        assert "anchored" not in inspect.signature(callable_).parameters

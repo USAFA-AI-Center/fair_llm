@@ -155,13 +155,11 @@ def _find_tool_input_label(
 
 def _locate_kv_fields(
     response_text: str,
-    *,
-    anchored: bool = False,
 ) -> Optional[Tuple[str, int, int, int, int]]:
     """Locate Thought/Action/tool_name/tool_input offsets in KV text.
 
-    Returns (text, after_thought, action_at, after_tool_name, tool_input_at)
-    after optional role-prefix strip, or None when the shape is absent.
+    Returns (text, after_thought, action_at, after_tool_name, tool_input_at),
+    or None when the shape is absent.
     """
     if not isinstance(response_text, str):
         return None
@@ -169,12 +167,7 @@ def _locate_kv_fields(
         return None
 
     text = response_text
-    if anchored:
-        text = strip_chat_role_prefix(response_text).lstrip()
-        if not fold_label_case(text).startswith("thought:"):
-            return None
-
-    offsets = _kv_label_offsets(text, thought_at=0 if anchored else None)
+    offsets = _kv_label_offsets(text)
     if min(offsets) < 0:
         return None
     thought_at, action_at, tool_name_at, tool_input_at = offsets
@@ -205,7 +198,7 @@ def _kv_label_offsets(
     follows the tool name. An absent label reads as -1 and leaves the
     cursor where it was; tool_name: then has no Action: to follow, so it
     is searched as a line label instead. A thought_at the caller already
-    knows (the anchored form) is taken as found. lower is fold_label_case(text) when
+    knows is taken as found. lower is fold_label_case(text) when
     the caller walks the same text more than once.
     """
     if lower is None:
@@ -363,8 +356,8 @@ class SimpleReactKVMatch:
 
     thought: str
     tool_name: str
-    # The response, the text the labels were found in (the anchored form
-    # drops a chat role prefix), and where tool_input: starts in it.
+    # The response, the text the labels were found in, and where
+    # tool_input: starts in it.
     response_text: str
     text: str
     tool_input_at: int
@@ -477,21 +470,15 @@ class SimpleReactKVMatch:
         return value
 
 
-def match_simple_react_kv(
-    response_text: str,
-    *,
-    anchored: bool = False,
-) -> Optional[SimpleReactKVMatch]:
+def match_simple_react_kv(response_text: str) -> Optional[SimpleReactKVMatch]:
     """Match Thought/Action/tool_name/tool_input KV lines via linear finds.
 
     Returns the match when the SimpleReAct wire format is present, else
     None. Thought: and Action: must begin a line; tool_name: may follow
     Action: across whitespace; tool_input: follows the tool name on the
-    same or the next line. When anchored is True, a leading chat role
-    prefix is stripped and the remaining text must start with Thought:, so
-    mid-prose format descriptions cannot dispatch tools.
+    same or the next line.
     """
-    located = _locate_kv_fields(response_text, anchored=anchored)
+    located = _locate_kv_fields(response_text)
     if located is None:
         return None
     text, after_thought, action_at, after_tool_name, tool_input_at = located
@@ -504,13 +491,9 @@ def match_simple_react_kv(
     )
 
 
-def simple_react_kv_tool_input_remainder(
-    response_text: str,
-    *,
-    anchored: bool = False,
-) -> Optional[str]:
+def simple_react_kv_tool_input_remainder(response_text: str) -> Optional[str]:
     """A final answer's body (SimpleReactKVMatch.tool_input_remainder), or None without the KV shape."""
-    match = match_simple_react_kv(response_text, anchored=anchored)
+    match = match_simple_react_kv(response_text)
     return None if match is None else match.tool_input_remainder()
 
 

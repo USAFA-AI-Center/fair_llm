@@ -22,8 +22,8 @@ TOOL_TURN = (
 )
 
 
-def run_filter(chunks, *, anchored: bool = False) -> str:
-    stream_filter = KVFinalAnswerStreamFilter(anchored=anchored)
+def run_filter(chunks) -> str:
+    stream_filter = KVFinalAnswerStreamFilter()
     parts = [stream_filter.feed(chunk) for chunk in chunks]
     parts.append(stream_filter.finish())
     return "".join(parts)
@@ -282,25 +282,6 @@ def test_streaming_whitespace_flood_is_capped(restore_settings_singleton):
     assert stream_filter._buffer == ""
 
 
-def test_anchored_whitespace_flood_before_the_body_is_capped(
-    restore_settings_singleton,
-):
-    """Whitespace right after the marker, before any body character, counts
-    against the hold cap; past it the filter is inert."""
-    import fairlib.core.config as config_mod
-
-    config_mod.settings.limits.planner.max_stream_hold_chars = 65536
-    stream_filter = KVFinalAnswerStreamFilter(anchored=True)
-    head = "Thought: x\nAction:\ntool_name: final_answer\ntool_input:"
-    out = stream_filter.feed(head)
-    for _ in range(4):
-        out += stream_filter.feed(" " * (1 << 20))
-    out += stream_filter.feed("never emitted")
-    out += stream_filter.finish()
-    assert out == ""
-    assert stream_filter.feed("tool_input: again\n") == ""
-
-
 def test_used_filter_is_inert():
     stream_filter = KVFinalAnswerStreamFilter()
     stream_filter.feed(FINAL_TURN)
@@ -317,19 +298,8 @@ PROSE_PREFIXED_FINAL = (
 )
 
 
-def test_unanchored_filter_streams_prose_prefixed_final_answer():
+def test_the_filter_streams_a_prose_prefixed_final_answer():
     assert run_filter([PROSE_PREFIXED_FINAL]) == "Paris is the capital of France."
-
-
-def test_anchored_filter_rejects_prose_prefixed_final_answer():
-    assert run_filter([PROSE_PREFIXED_FINAL], anchored=True) == ""
-    assert run_filter(list(PROSE_PREFIXED_FINAL), anchored=True) == ""
-
-
-def test_anchored_filter_accepts_role_prefixed_final_answer():
-    completion = "assistant\n\n" + FINAL_TURN
-    assert run_filter([completion], anchored=True) == ANSWER
-    assert run_filter(list(completion), anchored=True) == ANSWER
 
 
 MULTILINE_FINAL = (
@@ -342,28 +312,9 @@ MULTILINE_FINAL = (
 MULTILINE_ANSWER = "Line one of answer\nLine two of answer"
 
 
-def test_unanchored_filter_keeps_multiline_final_answer_body():
+def test_the_filter_keeps_a_multiline_final_answer_body():
     assert run_filter([MULTILINE_FINAL]) == MULTILINE_ANSWER
     assert run_filter(list(MULTILINE_FINAL)) == MULTILINE_ANSWER
-
-
-def test_anchored_filter_keeps_multiline_final_answer_body():
-    assert run_filter([MULTILINE_FINAL], anchored=True) == MULTILINE_ANSWER
-    assert run_filter(list(MULTILINE_FINAL), anchored=True) == MULTILINE_ANSWER
-
-
-def test_anchored_filter_preserves_indented_remainder_body():
-    completion = (
-        "Thought: done\n"
-        "Action:\n"
-        "tool_name: final_answer\n"
-        "tool_input:\n"
-        "  def foo():\n"
-        "    return 1"
-    )
-    expected = "  def foo():\n    return 1"
-    assert run_filter([completion], anchored=True) == expected
-    assert run_filter(list(completion), anchored=True) == expected
 
 
 def test_a_withheld_quoted_body_is_capped(restore_settings_singleton):

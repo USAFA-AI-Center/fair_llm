@@ -5,10 +5,8 @@ The model answers every turn with a single JSON object carrying a 'thought'
 string and an 'action' object. Smaller or local models are better served by
 SimpleReActPlanner, which asks for a forgiving key-value format.
 
-When a model ignores the JSON contract and emits SimpleReAct-style
-Thought/Action text instead, this planner accepts that shape as a fallback
-after the JSON parse fails; tool_input field renderings are read for every
-text planner by BaseTextPlanner. JSON loading also extracts the first
+A reply in SimpleReAct's key-value format is not read: it is refused with
+PlannerParseError. JSON loading on the lenient path also extracts the first
 balanced object so role prefixes and trailing sibling objects from local
 chat models still parse.
 
@@ -21,11 +19,7 @@ import json
 from typing import List, Optional, Union
 
 from fairlib.core.errors import PlannerParseError
-from fairlib.core.events import (
-    LeadingJsonRecoveredEvent,
-    PlannerKvFallbackEvent,
-    ReplyFormat,
-)
+from fairlib.core.events import LeadingJsonRecoveredEvent, ReplyFormat
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.json_utils import NO_ESCAPE_MIX, EscapeMix
@@ -55,7 +49,6 @@ from fairlib.modules.planning.json_recovery import (
 )
 from fairlib.modules.planning.simple_react_kv import (
     foreign_final_answer_refusal,
-    match_simple_react_kv,
     writes_foreign_final_answer,
 )
 
@@ -66,8 +59,7 @@ class ReActPlanner(BaseTextPlanner):
     """The standard ReAct planner for JSON-compliant models.
 
     BaseTextPlanner owns the class shell; this class supplies the JSON
-    format rules and parser, with SimpleReAct-style KV blocks accepted as
-    a fallback when JSON parsing fails. A custom prompt_builder has the
+    format rules and parser. A custom prompt_builder has the
     mandatory JSON format instructions merged automatically, so
     role_definition and examples can be customized without breaking
     parsing.
@@ -161,60 +153,6 @@ class ReActPlanner(BaseTextPlanner):
             }
         return self._dump_turn(payload, usage=step.usage)
 
-    def _parse_kv_fallback(
-        self, response_text: str
-    ) -> Optional[Union[FinalAnswer, ToolCallBatch]]:
-        """Accept SimpleReAct KV when the model ignored the JSON contract.
-
-        Anchored at response start (after an optional chat role prefix) so a
-        mid-prose description of the format cannot dispatch a tool. Emits
-        PlannerKvFallbackEvent when acceptance succeeds.
-        """
-        kv_match = match_simple_react_kv(response_text, anchored=True)
-        if kv_match is None:
-            return None
-        thought_text = kv_match.thought
-        tool_name = kv_match.tool_name
-        if not tool_name:
-            return None
-        if self._is_final_answer_name(tool_name):
-            # Multi-line final answers: keep everything after tool_input:.
-            remainder = kv_match.tool_input_remainder()
-            # A body of whitespace only is empty, as the anchored stream
-            # filter sends it; any other body keeps its edges, and a body
-            # that is one {"text": ...} object is that text.
-            text = final_answer_text(
-                remainder if remainder.strip() else "", response_text
-            )
-            self._emit_or_log_kv_fallback(response_text, tool_name)
-            return FinalAnswer(text=text)
-        tool_input = kv_match.tool_input_value(self._tool_schema(tool_name))
-        tool_input = self._strip_tool_input(tool_name, tool_input)
-        self._emit_or_log_kv_fallback(response_text, tool_name)
-        return ToolCallBatch(
-            thought=Thought(text=thought_text),
-            actions=(Action(tool_name=tool_name, tool_input=tool_input),),
-        )
-
-    def _emit_or_log_kv_fallback(self, response_text: str, tool_name: str) -> None:
-        """Trace KV-fallback acceptance on the bus, or log when none is bound."""
-        event_bus = getattr(self, "_event_bus", None)
-        if event_bus is not None:
-            event_bus.emit(
-                PlannerKvFallbackEvent(
-                    provider=getattr(self, "_provider", "mal"),
-                    original_length=len(response_text),
-                    tool_name=tool_name,
-                    original_text=event_text(response_text),
-                )
-            )
-            return
-        logger.info(
-            "ReActPlanner: accepted SimpleReAct-style KV fallback "
-            "after JSON failure (%s).",
-            tool_name,
-        )
-
     def _step_from_react_json_data(
         self,
         response_data: object,
@@ -280,12 +218,11 @@ class ReActPlanner(BaseTextPlanner):
         Expects a single JSON object with a top-level 'thought' string and
         an 'action' object containing 'tool_name' and 'tool_input'. When
         the full string is not valid JSON, a leading JSON object is
-        recovered before the KV fallback so trailing KV cannot hijack a
-        valid leading object.
+        recovered.
 
         Raises:
             PlannerParseError: when the response is not valid JSON and not
-                recoverable as leading JSON or KV, is not a JSON object, or
+                recoverable as leading JSON, is not a JSON object, or
                 is missing required keys. The response text rides on
                 raw_output.
         """
@@ -310,8 +247,6 @@ class ReActPlanner(BaseTextPlanner):
             return step
 
         except json.JSONDecodeError as e:
-            # Prefer a leading JSON object over KV so trailing Thought/Action
-            # scaffolding cannot hijack the intended action.
             leading_loaded = try_load_leading_json_value(
                 response_text,
                 event_bus=getattr(self, "_event_bus", None),
@@ -348,11 +283,8 @@ class ReActPlanner(BaseTextPlanner):
                             )
                         )
                     return step
-                # A non-object leading value falls through to KV or the
-                # generic JSON error.
-            kv_step = self._parse_kv_fallback(response_text)
-            if kv_step is not None:
-                return kv_step
+                # A non-object leading value falls through to the generic
+                # JSON error.
             logger.warning("ReActPlanner: LLM response was not valid JSON.")
             message = (
                 "ReActPlanner: LLM response was not valid JSON. The planner "

@@ -129,7 +129,6 @@ from fairlib.core.events import (
     DegenerateOutputTrimmedEvent,
     LeadingJsonRecoveredEvent,
     MarkdownFenceStrippedEvent,
-    PlannerKvFallbackEvent,
     Validator,
     Verdict,
 )
@@ -465,7 +464,6 @@ __all__ = [
     "DegenerateOutputTrimmedEvent",
     "LeadingJsonRecoveredEvent",
     "MarkdownFenceStrippedEvent",
-    "PlannerKvFallbackEvent",
     "Validator",
     "Verdict",
     "AbstractActionVerifier",

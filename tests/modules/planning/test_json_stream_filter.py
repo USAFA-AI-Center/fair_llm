@@ -111,13 +111,12 @@ def test_text_after_the_answer_string_is_not_streamed():
     assert _run(JsonFinalAnswerStreamFilter(), [reply]) == ANSWER
 
 
-@pytest.mark.parametrize("anchored", [False, True])
 @pytest.mark.parametrize("step", [1, 4, 1000])
-def test_the_kv_filter_streams_the_decoded_text_of_a_text_object(anchored, step):
+def test_the_kv_filter_streams_the_decoded_text_of_a_text_object(step):
     body = json.dumps({"text": ANSWER})
     reply = f"Thought: done\nAction:\ntool_name: final_answer\ntool_input: {body}"
     chunks = [reply[i : i + step] for i in range(0, len(reply), step)]
-    assert _run(KVFinalAnswerStreamFilter(anchored=anchored), chunks) == ANSWER
+    assert _run(KVFinalAnswerStreamFilter(), chunks) == ANSWER
 
 
 def test_the_kv_filter_streams_an_object_without_a_text_key_as_written():

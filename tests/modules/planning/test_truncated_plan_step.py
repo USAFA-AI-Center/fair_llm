@@ -159,7 +159,7 @@ def test_a_tool_call_cut_off_on_length_carries_its_usage(kind, stream):
 
 
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("kind", ["simple", "react"])
+@pytest.mark.parametrize("kind", ["simple"])
 def test_a_kv_tool_call_with_cut_content_carries_its_usage(kind, stream):
     step = _plan(kind, _KV_CUT_CALL, _CUT, stream)
     assert isinstance(step, ToolCallBatch)

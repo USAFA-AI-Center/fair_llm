@@ -47,7 +47,6 @@ __all__ = [
     "ModelInvocationOutcome",
     "ModelRequestEvent",
     "DegenerateOutputTrimmedEvent",
-    "PlannerKvFallbackEvent",
     "ModelStreamChunkEvent",
     "ModelStreamEndEvent",
     "ModelStreamStartEvent",
@@ -353,23 +352,6 @@ class LeadingJsonRecoveredEvent(FairlibEvent):
     provider: str
     original_length: int
     retained_length: int
-    original_text: str
-
-
-@dataclass(frozen=True)
-class PlannerKvFallbackEvent(FairlibEvent):
-    """Fired when ReActPlanner accepted SimpleReAct-style key-value text after JSON parsing failed.
-
-    Attributes:
-        provider: Short adapter or provider label.
-        original_length: Character length of the raw completion.
-        tool_name: Parsed tool_name from the KV block.
-        original_text: Raw completion text (truncated for event fan-out).
-    """
-
-    provider: str
-    original_length: int
-    tool_name: str
     original_text: str
 
 

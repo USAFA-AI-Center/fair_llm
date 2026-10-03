@@ -26,7 +26,6 @@ from fairlib.core.events import (
     ModelRequestEvent,
     ModelStreamEndEvent,
     ModelStreamStartEvent,
-    PlannerKvFallbackEvent,
     PlannerParseErrorEvent,
     ResponseRepeatEvent,
     ToolBatchScheduledEvent,
@@ -93,7 +92,6 @@ _TRACE_EVENT_TYPES: tuple[type[FairlibEvent], ...] = (
     # The planner's recoveries of a malformed reply: each carries the text
     # the model wrote and what the planner kept, so the parse a step acted
     # on is reproducible from the trace.
-    PlannerKvFallbackEvent,
     LeadingJsonRecoveredEvent,
     MarkdownFenceStrippedEvent,
 )

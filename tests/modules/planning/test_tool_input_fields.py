@@ -150,7 +150,7 @@ def _kv_turn(tool_name: str, tool_input: str) -> str:
     return f"Thought: fix\nAction:\ntool_name: {tool_name}\ntool_input: {tool_input}"
 
 
-@pytest.mark.parametrize("kind", ["simple", "react"])
+@pytest.mark.parametrize("kind", ["simple"])
 def test_a_json_tool_input_with_text_after_it_is_sent_whole_and_refused(kind):
     tool_input = '{\n  "path": "a.py",\n  "offset": 2\n}\nThat reads the file.'
     step, _ = _plan(kind, _kv_turn("read_file", tool_input))
@@ -159,7 +159,7 @@ def test_a_json_tool_input_with_text_after_it_is_sent_whole_and_refused(kind):
     assert "text follows the JSON object" in str(_refusal("read_file", sent))
 
 
-@pytest.mark.parametrize("kind", ["simple", "react"])
+@pytest.mark.parametrize("kind", ["simple"])
 @pytest.mark.parametrize(
     ("tool_name", "tool_input", "hint_field"),
     [
@@ -177,7 +177,7 @@ def test_plain_text_on_several_lines_refuses_the_turn_with_the_hint(
     assert f"    {hint_field} (" in str(error)
 
 
-@pytest.mark.parametrize("kind", ["simple", "react"])
+@pytest.mark.parametrize("kind", ["simple"])
 def test_a_fenced_tool_input_is_sent_whole_and_refused_with_the_hint(kind):
     fence = "`" * 3
     tool_input = fence + 'json\n{"path": "a.py"}\n' + fence
@@ -189,14 +189,14 @@ def test_a_fenced_tool_input_is_sent_whole_and_refused_with_the_hint(kind):
     assert "    path (" in error.schema_hint
 
 
-@pytest.mark.parametrize("kind", ["simple", "react"])
+@pytest.mark.parametrize("kind", ["simple"])
 def test_plain_text_on_several_lines_for_an_unregistered_tool_has_no_hint(kind):
     error = _parse_error(kind, _kv_turn("nowhere", "cd build\nmake"))
     assert "plain text on several lines" in str(error)
     assert "fields" not in str(error)
 
 
-@pytest.mark.parametrize("kind", ["simple", "react"])
+@pytest.mark.parametrize("kind", ["simple"])
 def test_plain_text_on_one_line_is_the_value(kind):
     step, _ = _plan(kind, _kv_turn("shell", "cd build && make"))
     assert _only_input(step) == "cd build && make"
@@ -251,7 +251,7 @@ def _refusal(tool_name: str, tool_input: object) -> ToolInputValidationError:
     return caught.value
 
 
-@pytest.mark.parametrize("kind", ["simple", "react"])
+@pytest.mark.parametrize("kind", ["simple"])
 @pytest.mark.parametrize("tool_input", _COLUMN_ZERO_INPUTS)
 def test_a_value_running_onto_a_column_zero_line_is_refused_not_cut(kind, tool_input):
     step, _ = _plan(kind, _kv_turn("edit_file", tool_input))
@@ -261,7 +261,7 @@ def test_a_value_running_onto_a_column_zero_line_is_refused_not_cut(kind, tool_i
     assert refusal.schema_hint
 
 
-@pytest.mark.parametrize("kind", ["simple", "react"])
+@pytest.mark.parametrize("kind", ["simple"])
 @pytest.mark.parametrize(
     ("tool_input", "expected"),
     [
@@ -319,14 +319,6 @@ def test_a_broken_json_tool_input_is_sent_whole_and_refused(
     assert refusal.schema_hint
 
 
-@pytest.mark.parametrize("tool_name", ["shell", "grep", "write_file"])
-def test_a_react_kv_fallback_sends_a_broken_json_tool_input_whole(tool_name):
-    index = _BROKEN_JSON_TOOLS.index(tool_name)
-    tool_input = _BROKEN_JSON_INPUTS[index]
-    step, _ = _plan("react", _kv_turn(tool_name, tool_input))
-    assert _only_input(step) == tool_input
-
-
 _INDENTED_NARRATION = [
     (
         "shell",
@@ -341,7 +333,7 @@ _INDENTED_NARRATION = [
 ]
 
 
-@pytest.mark.parametrize("kind", ["simple", "react"])
+@pytest.mark.parametrize("kind", ["simple"])
 @pytest.mark.parametrize(("tool_name", "text"), _INDENTED_NARRATION)
 def test_narration_at_an_indented_blocks_own_indent_is_not_read_into_a_value(
     kind, tool_name, text
@@ -358,7 +350,7 @@ def _parse_error(kind: str, text: str) -> PlannerParseError:
     return caught.value
 
 
-@pytest.mark.parametrize("kind", ["simple", "react"])
+@pytest.mark.parametrize("kind", ["simple"])
 @pytest.mark.parametrize(
     ("tail", "label"),
     [
@@ -376,7 +368,7 @@ def test_a_format_label_after_tool_input_refuses_the_turn(kind, tail, label):
     assert error.raw_output == text
 
 
-@pytest.mark.parametrize("kind", ["simple", "react"])
+@pytest.mark.parametrize("kind", ["simple"])
 @pytest.mark.parametrize(
     "tail",
     [
@@ -390,13 +382,13 @@ def test_a_value_after_a_blank_line_refuses_the_turn(kind, tail):
     assert "must start on its line or the next" in str(error)
 
 
-@pytest.mark.parametrize("kind", ["simple", "react"])
+@pytest.mark.parametrize("kind", ["simple"])
 def test_only_whitespace_after_tool_input_is_the_empty_value(kind):
     step, _ = _plan(kind, "Thought: t\nAction:\ntool_name: shell\ntool_input:  \n  ")
     assert _only_input(step) == ""
 
 
-@pytest.mark.parametrize("kind", ["simple", "react"])
+@pytest.mark.parametrize("kind", ["simple"])
 def test_a_multi_line_object_with_an_invalid_escape_is_read_whole(kind):
     tool_input = '{"expression": "\\(x^2\\)",\n "n": 1}'
     step, _ = _plan(kind, _kv_turn("calc", tool_input))
@@ -405,7 +397,7 @@ def test_a_multi_line_object_with_an_invalid_escape_is_read_whole(kind):
     assert _dispatched("calc", sent) == _ExpressionInput(expression="\\(x^2\\)", n=1)
 
 
-@pytest.mark.parametrize("kind", ["simple", "react"])
+@pytest.mark.parametrize("kind", ["simple"])
 def test_a_multi_line_object_with_a_raw_newline_in_a_value_is_read_whole(kind):
     tool_input = (
         '{"path": "a.py",\n "old_string": "x = 1\ny = 2", "new_string": "x = 3"}'
@@ -416,7 +408,7 @@ def test_a_multi_line_object_with_a_raw_newline_in_a_value_is_read_whole(kind):
     assert _dispatched("edit_file", sent).model_dump()["old_string"] == "x = 1\ny = 2"
 
 
-@pytest.mark.parametrize("kind", ["simple", "react"])
+@pytest.mark.parametrize("kind", ["simple"])
 def test_an_object_that_never_closes_is_sent_whole_and_refused(kind):
     tool_input = '{"path": "a.py",\n "offset": 2'
     step, _ = _plan(kind, _kv_turn("read_file", tool_input))
@@ -484,7 +476,7 @@ _NESTED_NARRATION = [
 ]
 
 
-@pytest.mark.parametrize("kind", ["simple", "react"])
+@pytest.mark.parametrize("kind", ["simple"])
 @pytest.mark.parametrize(("tool_name", "text"), _NESTED_NARRATION)
 def test_narration_at_a_nested_field_blocks_indent_is_not_read(kind, tool_name, text):
     step, _ = _plan(kind, text)
@@ -493,7 +485,7 @@ def test_narration_at_a_nested_field_blocks_indent_is_not_read(kind, tool_name, 
     assert "field=value" in str(_refusal(tool_name, sent))
 
 
-@pytest.mark.parametrize("kind", ["simple", "react"])
+@pytest.mark.parametrize("kind", ["simple"])
 @pytest.mark.parametrize("tool_name", ["shell", "grep", "read_file"])
 def test_an_empty_tool_input_is_refused_for_a_tool_that_needs_a_value(kind, tool_name):
     step, _ = _plan(kind, f"Thought: t\nAction:\ntool_name: {tool_name}\ntool_input:")
@@ -512,7 +504,7 @@ def test_a_react_json_final_answer_mixing_newline_and_latex_escapes_parses():
     assert step.text == "Line one\nThe root is \\(x\\)."
 
 
-@pytest.mark.parametrize("kind", ["simple", "react"])
+@pytest.mark.parametrize("kind", ["simple"])
 @pytest.mark.parametrize(
     "tail", ["tool_input:\r\n\r\nrm -rf build", "tool_input:\n   \nrm -rf build"]
 )
@@ -523,7 +515,7 @@ def test_a_whitespace_only_or_crlf_blank_line_before_the_value_refuses_the_turn(
     assert "must start on its line or the next" in str(error)
 
 
-@pytest.mark.parametrize("kind", ["simple", "react"])
+@pytest.mark.parametrize("kind", ["simple"])
 def test_lines_indented_less_than_the_label_are_left_alone(kind):
     body = '{\n"path": "a.py",\n  "offset": 2\n}'
     text = "Thought: t\nAction:\n    tool_name: read_file\n    tool_input: " + body
@@ -532,7 +524,7 @@ def test_lines_indented_less_than_the_label_are_left_alone(kind):
     assert _dispatched("read_file", body).model_dump()["offset"] == 2
 
 
-@pytest.mark.parametrize("kind", ["simple", "react"])
+@pytest.mark.parametrize("kind", ["simple"])
 def test_a_lone_brace_is_sent_and_refused_as_an_object_that_never_closes(kind):
     step, _ = _plan(kind, _kv_turn("shell", "{"))
     assert _only_input(step) == "{"
@@ -668,7 +660,7 @@ def _plan_streaming(kind: str, text: str, stream: bool):
 
 
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("kind", ["simple", "react"])
+@pytest.mark.parametrize("kind", ["simple"])
 @pytest.mark.parametrize(
     "call",
     [
@@ -706,7 +698,7 @@ def test_a_final_answer_under_a_foreign_label_is_refused_with_the_own_format(
     assert "final_answer" in message
 
 
-@pytest.mark.parametrize("kind", ["simple", "react"])
+@pytest.mark.parametrize("kind", ["simple"])
 def test_final_answer_text_in_a_thought_is_not_a_foreign_label(kind):
     """A Final Answer: line before the Action block is part of the thought."""
     text = (

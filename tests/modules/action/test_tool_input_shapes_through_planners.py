@@ -56,7 +56,7 @@ def _kv(tool_name: str, tool_input: str) -> str:
 
 def _completion(kind: str, tool_name: str, tool_input: str) -> str:
     """One turn calling tool_name, in the format kind reads (ReAct reads key-value text too)."""
-    if kind in ("simple", "react_kv"):
+    if kind == "simple":
         return _kv(tool_name, tool_input)
     action = {"tool_name": tool_name, "tool_input": tool_input}
     if kind == "react":
@@ -66,7 +66,6 @@ def _completion(kind: str, tool_name: str, tool_input: str) -> str:
 
 _PLANNERS = {
     "simple": SimpleReActPlanner,
-    "react_kv": ReActPlanner,
     "react": ReActPlanner,
     "multi": MultiActionReActPlanner,
 }
@@ -113,7 +112,7 @@ def test_one_quoted_string_reaches_a_single_text_tool_unquoted(kind):
     assert received.input == "def add(a, b): return a + b"
 
 
-@pytest.mark.parametrize("kind", ["simple", "react_kv"])
+@pytest.mark.parametrize("kind", ["simple"])
 def test_one_quoted_string_for_several_required_fields_is_refused(kind):
     with pytest.raises(ToolInputValidationError, match="one quoted string"):
         _dispatch(kind, "run_tests", '"def add(a, b): return a + b"')

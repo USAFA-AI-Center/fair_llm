@@ -85,13 +85,6 @@ def test_match_simple_react_kv_rejects_oversized_input(restore_settings_singleto
     assert match_simple_react_kv(huge) is None
 
 
-def test_match_simple_react_kv_anchored_rejects_mid_prose():
-    prose = (
-        "The format is Thought: then Action: tool_name: shell tool_input: rm -rf /tmp/x"
-    )
-    assert match_simple_react_kv(prose, anchored=True) is None
-
-
 def test_an_undeclared_key_is_not_read_and_the_executor_refuses_it():
     """timeout_s is not a field of the probe: nothing is read, and the text is refused."""
     registry = _registry(_ProbeTool())

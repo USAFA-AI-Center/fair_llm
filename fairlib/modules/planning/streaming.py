@@ -24,22 +24,17 @@ the consumer prints the returned answer.
 
 KVFinalAnswerStreamFilter consumes the deltas of one SimpleReActPlanner
 text-path stream and passes through exactly the answer text the parser's
-primary key-value shape commits. For a ReActPlanner key-value fallback,
-construct it with anchored=True so it matches the anchored form of
-match_simple_react_kv: a leading chat role prefix is skipped and the
-remaining text must start with Thought:. Its labels are the parser's own
+key-value shape commits. Its labels are the parser's own
 (SIMPLE_REACT_KV_LABELS), matched by the parser's case fold.
 
 The matching mirrors the parser's binding rules so marker phrases in
-un-anchored positions, the cheapest thing a prompt-injected document can
-make a model echo, can neither arm the filter nor suppress a real answer.
+unbound positions, the cheapest thing a prompt-injected document can make
+a model echo, can neither arm the filter nor suppress a real answer.
 Marker literals are the parser's own. The answer is the whole body after
 tool_input: through the end of the stream, as the parser reads it
-(SimpleReactKVMatch.tool_input_remainder), with the edge whitespace each
-parser drops removed incrementally: unanchored streams drop all leading
-and trailing whitespace, as SimpleReActPlanner strips the value; anchored
-streams drop one space after the marker, one newline before a body on the
-next line, and trailing newlines. A turn whose bound action names any other
+(SimpleReactKVMatch.tool_input_remainder), with all leading and trailing
+whitespace dropped incrementally, as SimpleReActPlanner strips the value.
+A turn whose bound action names any other
 tool yields nothing. A body that opens with a {"text": "..."} object (the
 taught shape) streams the decoded text of that string and nothing after it;
 an object whose first key is not text, or whose text is not a string,
@@ -66,7 +61,6 @@ from fairlib.modules.planning.simple_react_kv import (
     SIMPLE_REACT_KV_LABELS,
     fold_label_case,
     label_end_after_whitespace,
-    strip_chat_role_prefix,
 )
 
 # The parser's labels, matched as match_simple_react_kv matches them:
@@ -84,17 +78,6 @@ def _over_hold(text: str) -> bool:
     """
     cap = limit("limits", "planner", "max_stream_hold_chars")
     return cap > 0 and len(text) > cap
-
-
-def _is_leading_role_line(line: str) -> bool:
-    """True when line is only a chat-role prefix token or blank.
-
-    Mirrors strip_chat_role_prefix on a single streamed line so anchored
-    mode can skip an echoed role label before requiring Thought:.
-    """
-    if not line.strip():
-        return True
-    return strip_chat_role_prefix(line + "\n") == ""
 
 
 # The JSON escapes a string decodes; any other escaped character is kept as
@@ -506,8 +489,8 @@ def final_answer_stream_filter(
 
 
 class _FilterState(Enum):
-    PRE_THOUGHT = auto()  # waiting for the Thought: anchor
-    SCANNING = auto()  # anchored; waiting for a binding Action:
+    PRE_THOUGHT = auto()  # waiting for a Thought: line
+    SCANNING = auto()  # saw Thought:; waiting for a binding Action:
     ACTIONED = auto()  # saw Action:; tool_name must bind across whitespace
     NAME_PENDING = auto()  # tool_name: seen with no name text yet
     ARMED = auto()  # bound name is the sentinel; waiting for tool_input
@@ -519,21 +502,14 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
     """Passes through only the final-answer text of one KV planner stream.
 
     One instance serves exactly one stream: create it at stream start and
-    call finish() at the end event. A used filter is inert.
-
-    anchored=False matches SimpleReActPlanner's primary KV parse, which
-    accepts Thought: after a prose preamble. anchored=True matches
-    ReActPlanner's KV fallback: skip a leading chat-role prefix, then
-    require Thought: at the start of the remaining text.
+    call finish() at the end event. A used filter is inert. It matches
+    SimpleReActPlanner's KV parse, which accepts Thought: after a prose
+    preamble.
     """
 
-    def __init__(self, *, anchored: bool = False) -> None:
+    def __init__(self) -> None:
         self._buffer = ""
         self._state = _FilterState.PRE_THOUGHT
-        self._anchored = anchored
-        self._role_prefix_done = not anchored
-        self._prefix_space_ok = anchored
-        self._prefix_newline_ok = anchored
         # The parser trims the body's edges; mirror that incrementally. The
         # leading edge is dropped, and a trailing run is withheld until later
         # text proves it interior.
@@ -589,7 +565,7 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
         elif buffer and self._state is not _FilterState.DONE:
             # The stream ended on an unterminated line; the parser still
             # resolves it, so consume it as a final line. The newline the
-            # line is read with is a trailing edge both modes trim.
+            # line is read with is a trailing edge the parser trims.
             self._consume_line(buffer, out)
         # A body withheld as a possible JSON string literal is passed through
         # as the parser commits it, whichever line it started on.
@@ -605,14 +581,13 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
     def _stream_answer(self, out: list[str]) -> None:
         """Emit body text from the buffer, trimming its edges as the parser does.
 
-        The buffer holds raw text after the tool_input: marker. Unanchored:
-        skip leading whitespace, and withhold a trailing whitespace run
-        until later text proves it interior. Anchored: drop at most one
-        leading space and then one leading newline, and withhold a trailing
-        run of newlines the same way. finish() drops whatever is withheld.
+        The buffer holds raw text after the tool_input: marker: skip leading
+        whitespace, and withhold a trailing whitespace run until later text
+        proves it interior. finish() drops whatever is withheld.
         """
         if not self._answer_started:
-            if not self._consume_leading_edge():
+            self._buffer = self._buffer.lstrip()
+            if not self._buffer:
                 return
             self._answer_started = True
         if self._object is not None or (
@@ -626,7 +601,7 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
             return
         combined = self._held_whitespace + self._buffer
         self._buffer = ""
-        kept = combined.rstrip("\n") if self._anchored else combined.rstrip()
+        kept = combined.rstrip()
         self._held_whitespace = combined[len(kept) :]
         if _over_hold(self._held_whitespace):
             # A whitespace flood is not answer text; drop it and end the
@@ -706,36 +681,11 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
         if self._quoted is None:
             return
         held, self._quoted = self._quoted, None
-        body = held.rstrip("\n") if self._anchored else held.rstrip()
+        body = held.rstrip()
         decoded = json_string_literal_text(body)
         text = body if decoded is None else decoded
         if text:
             out.append(text)
-
-    def _consume_leading_edge(self) -> bool:
-        """Drop the body's leading edge from the buffer; True once it is settled.
-
-        Unanchored, the edge is all leading whitespace, settled at the
-        first other character. Anchored, it is one optional space and then
-        one optional newline, each settled once a character is there to
-        decide it.
-        """
-        if not self._anchored:
-            self._buffer = self._buffer.lstrip()
-            return bool(self._buffer)
-        if self._prefix_space_ok:
-            if not self._buffer:
-                return False
-            if self._buffer.startswith(" "):
-                self._buffer = self._buffer[1:]
-            self._prefix_space_ok = False
-        if self._prefix_newline_ok:
-            if not self._buffer:
-                return False
-            if self._buffer.startswith("\n"):
-                self._buffer = self._buffer[1:]
-            self._prefix_newline_ok = False
-        return True
 
     def _consume_line(self, line: str, out: list[str]) -> None:
         """Advance the state machine over one line, read as ending in a newline.
@@ -743,13 +693,7 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
         A body that starts on this line keeps that newline.
         """
         if self._state is _FilterState.PRE_THOUGHT:
-            if not self._role_prefix_done:
-                if _is_leading_role_line(line):
-                    return
-                self._role_prefix_done = True
             if label_end_after_whitespace(line, _THOUGHT) < 0:
-                if self._anchored:
-                    self._state = _FilterState.DONE
                 return
             self._state = _FilterState.SCANNING
             # Action: must begin a later line, so one embedded in the

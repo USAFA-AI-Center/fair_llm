@@ -7,9 +7,9 @@ response ends right after the Action block. So such a body is every line
 after tool_input: through the end of the response: a lead-in line, a list
 under it, blank lines, and any closing prose all belong to the answer. The
 parser commits that text and the stream filter passes exactly the same text
-through, whatever the chunking, for SimpleReActPlanner (unanchored) and for
-ReActPlanner's key-value fallback (anchored). Under the strict mode only the
-object is read, and anything after it is refused.
+through, whatever the chunking, for SimpleReActPlanner. ReActPlanner reads
+only its JSON object and refuses a key-value reply. Under the strict mode only
+the object is read, and anything after it is refused.
 """
 
 from __future__ import annotations
@@ -114,8 +114,8 @@ CASES = [
 ]
 
 
-def _stream(text: str, chunks: list[str], *, anchored: bool) -> str:
-    stream_filter = KVFinalAnswerStreamFilter(anchored=anchored)
+def _stream(text: str, chunks: list[str]) -> str:
+    stream_filter = KVFinalAnswerStreamFilter()
     parts = [stream_filter.feed(chunk) for chunk in chunks]
     parts.append(stream_filter.finish())
     return "".join(parts)
@@ -152,27 +152,9 @@ def test_simple_react_parser_keeps_the_whole_body(text, answer):
 @pytest.mark.parametrize(
     ("text", "answer"), [c[1:] for c in CASES], ids=[c[0] for c in CASES]
 )
-def test_unanchored_stream_matches_the_simple_react_parser(text, answer):
+def test_the_stream_matches_the_simple_react_parser(text, answer):
     for chunks in _chunkings(text):
-        assert _stream(text, chunks, anchored=False) == answer, chunks
-
-
-@pytest.mark.parametrize("text", [c[1] for c in CASES], ids=[c[0] for c in CASES])
-def test_anchored_stream_matches_the_react_kv_fallback(text):
-    committed = _react_parse(text).text
-    for chunks in _chunkings(text):
-        assert _stream(text, chunks, anchored=True) == committed, chunks
-
-
-@pytest.mark.parametrize(
-    "text",
-    [c[1] for c in CASES if c[0] != "trailing_whitespace_and_blank_lines"],
-    ids=[c[0] for c in CASES if c[0] != "trailing_whitespace_and_blank_lines"],
-)
-def test_both_planners_commit_the_same_body(text):
-    # The two planners differ only in whitespace at the body's edges (the
-    # anchored fallback keeps a leading indent and trailing spaces).
-    assert _react_parse(text).text == _simple_parse(text).text
+        assert _stream(text, chunks) == answer, chunks
 
 
 def test_a_json_shaped_final_answer_streams_nothing_and_both_parsers_return_it():
@@ -184,15 +166,14 @@ def test_a_json_shaped_final_answer_streams_nothing_and_both_parsers_return_it()
     )
     assert _simple_parse(text).text == "Line one\nLine two"
     assert _react_parse(text).text == "Line one\nLine two"
-    for anchored in (False, True):
-        assert _stream(text, [text], anchored=anchored) == ""
+    assert _stream(text, [text]) == ""
 
 
-def test_a_prose_preamble_does_not_change_the_unanchored_body():
+def test_a_prose_preamble_does_not_change_the_body():
     text = "Here is my answer.\n" + CASES[1][1]
     assert _simple_parse(text).text == CASES[1][2]
     for chunks in _chunkings(text):
-        assert _stream(text, chunks, anchored=False) == CASES[1][2], chunks
+        assert _stream(text, chunks) == CASES[1][2], chunks
 
 
 ONE_LINE_HEAD = "Thought: done\nAction: tool_name: final_answer tool_input:"
@@ -216,22 +197,18 @@ def _one_line_variants() -> list[tuple[str, str]]:
     [v[1] for v in _one_line_variants()],
     ids=[v[0] for v in _one_line_variants()],
 )
-def test_one_line_action_head_streams_what_each_parser_commits(text):
+def test_one_line_action_head_streams_what_the_parser_commits(text):
     simple = _simple_parse(text).text
-    anchored = _react_parse(text).text
     for chunks in _chunkings(text):
-        assert _stream(text, chunks, anchored=False) == simple, chunks
-        assert _stream(text, chunks, anchored=True) == anchored, chunks
+        assert _stream(text, chunks) == simple, chunks
 
 
 @pytest.mark.parametrize("body", [" \t\n", "\t\n", "   ", "\n\n"])
-def test_a_whitespace_only_body_commits_what_both_streams_send(body):
+def test_a_whitespace_only_body_commits_what_the_stream_sends(body):
     text = HEAD + "tool_input:" + body
-    assert _react_parse(text).text == ""
     assert _simple_parse(text).text == ""
     for chunks in _chunkings(text):
-        assert _stream(text, chunks, anchored=False) == ""
-        assert _stream(text, chunks, anchored=True) == ""
+        assert _stream(text, chunks) == ""
 
 
 # Under the strict tool-input mode the body is one {"text": "..."} object.
@@ -257,5 +234,4 @@ def test_a_text_object_followed_by_more_text_is_refused_and_streams_its_text(par
     with pytest.raises(PlannerParseError):
         parse(text)
     for chunks in _chunkings(text):
-        assert _stream(text, chunks, anchored=False) == "Paris.", chunks
-        assert _stream(text, chunks, anchored=True) == "Paris.", chunks
+        assert _stream(text, chunks) == "Paris.", chunks
