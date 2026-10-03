@@ -8,7 +8,7 @@ executor compares a tool input's keys with, so a field is always named by
 its wire key, the key validation reads. The inverse half reads tool_input
 text against a schema: read_tool_input_text is the one classifier the
 executor and the text planners share, and the field-pair grammar below it
-is the one the planners' field reader uses. A batching planner's catalog
+is how it recognizes field text. A batching planner's catalog
 also states each tool's declared side effect and the schedule it implies,
 rendered here from SideEffect.parallel_safe.
 """
@@ -872,9 +872,9 @@ def field_pair_head(
 def _starts_with_field_rendering(text: str, names: Collection[str]) -> bool:
     """Whether text begins with a name from names and = or :, the name in any case.
 
-    A rendering in the declared case is read by the field reader; one in
-    another case (Pattern: for pattern) is the same call written loosely,
-    so it is recognized, and refused, the same way.
+    A rendering in the declared case is field text; one in another case
+    (Pattern: for pattern) is the same call written loosely, so it is
+    recognized, and refused, the same way.
     """
     if field_pair_head(text, 0, names) is not None:
         return True

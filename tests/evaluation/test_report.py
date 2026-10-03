@@ -343,3 +343,38 @@ def test_an_ill_typed_new_column_is_refused(tmp_path: Path, field_value) -> None
     _write(tmp_path, "C3", "hf", "react", 1, [_row("T01", True, **field_value)])
     with pytest.raises(ConfigurationError, match=next(iter(field_value))):
         load_cells(tmp_path)
+
+
+def _summary_value(table: str, column: str) -> str:
+    """The first row's value under column in a SUMMARY table."""
+    lines = [line for line in table.splitlines() if line.startswith("|")]
+    header = [cell.strip() for cell in lines[0].strip("|").split("|")]
+    first = [cell.strip() for cell in lines[2].strip("|").split("|")]
+    return first[header.index(column)]
+
+
+def test_a_row_without_the_repaired_count_loads_and_shows_no_count(tmp_path):
+    row = _row("T01", True)
+    del row["repaired_inputs"]
+    _write(tmp_path, "C2", "hf", "react", 1, [row])
+
+    (cell,) = load_cells(tmp_path)
+
+    assert cell.repaired_inputs is None
+    assert _summary_value(render_summary([cell]), "repaired") == "-"
+
+
+def test_an_old_row_with_the_repaired_count_loads_and_diffs_against_a_new_one(
+    tmp_path,
+):
+    before, after = tmp_path / "before", tmp_path / "after"
+    _write(before, "C2", "hf", "react", 1, [_row("T01", True, repaired_inputs=2)])
+    new_row = _row("T01", True)
+    del new_row["repaired_inputs"]
+    _write(after, "C2", "hf", "react", 1, [new_row])
+
+    (old,) = load_cells(before)
+
+    assert old.repaired_inputs == 2
+    assert _summary_value(render_summary([old]), "repaired") == "2"
+    assert "REGRESSED" not in render_diff([old], load_cells(after))

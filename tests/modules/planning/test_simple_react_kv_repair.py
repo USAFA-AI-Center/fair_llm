@@ -1,4 +1,4 @@
-"""Field=value tool_input text from small local models, read through aplan."""
+"""Field=value tool_input text from small local models: SimpleReAct passes it on unread."""
 
 import asyncio
 from unittest.mock import AsyncMock, MagicMock
@@ -7,8 +7,6 @@ import pytest
 from pydantic import BaseModel, Field
 
 from fairlib.core.errors import ToolInputValidationError
-from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import ToolInputRepairedEvent
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -75,10 +73,7 @@ def _registry(*tools: AbstractTool) -> ToolRegistry:
 
 
 def _plan(registry: ToolRegistry, text: str):
-    bus = AgentEventBus()
-    events: list[ToolInputRepairedEvent] = []
-    bus.subscribe(ToolInputRepairedEvent, events.append)
-    return plan_text(SimpleReActPlanner, registry, text, bus=bus), events
+    return plan_text(SimpleReActPlanner, registry, text)
 
 
 def test_match_simple_react_kv_rejects_oversized_input(restore_settings_singleton):
@@ -106,11 +101,10 @@ def test_an_undeclared_key_is_not_read_and_the_executor_refuses_it():
         "tool_name: ics_port_probe\n"
         "tool_input: host=slow-plc, port=502, timeout_s=0.4"
     )
-    step, events = _plan(registry, text)
+    step = _plan(registry, text)
     action = step.actions[0]
     assert action.tool_name == "ics_port_probe"
     assert action.tool_input == "host=slow-plc, port=502, timeout_s=0.4"
-    assert events == []
     with pytest.raises(ToolInputValidationError) as caught:
         asyncio.run(
             ToolExecutor(registry).aexecute("ics_port_probe", action.tool_input)
@@ -126,10 +120,9 @@ def test_parse_simplified_response_skips_kv_repair_for_final_answer():
         "tool_name: final_answer\n"
         f"tool_input: {answer}"
     )
-    step, events = _plan(_registry(_ProbeTool()), text)
+    step = _plan(_registry(_ProbeTool()), text)
     assert isinstance(step, FinalAnswer)
     assert step.text == answer
-    assert events == []
 
 
 def test_parse_simplified_response_skips_kv_repair_for_string_input_tool():
@@ -137,23 +130,10 @@ def test_parse_simplified_response_skips_kv_repair_for_string_input_tool():
     text = (
         f"Thought: echo kv-like text\nAction:\ntool_name: echo_tool\ntool_input: {blob}"
     )
-    step, events = _plan(_registry(_EchoTool()), text)
+    step = _plan(_registry(_EchoTool()), text)
     action = step.actions[0]
     assert action.tool_name == "echo_tool"
     assert action.tool_input == blob
-    assert events == []
-
-
-def test_aplan_reads_a_structured_tools_field_text():
-    text = (
-        "Thought: probe slow host\n"
-        "Action:\n"
-        "tool_name: ics_port_probe\n"
-        "tool_input: host=slow-plc, port=502"
-    )
-    step, events = _plan(_registry(_ProbeTool()), text)
-    assert step.actions[0].tool_input == {"host": "slow-plc", "port": "502"}
-    assert len(events) == 1
 
 
 @pytest.mark.parametrize(
@@ -162,8 +142,7 @@ def test_aplan_reads_a_structured_tools_field_text():
 def test_an_injected_undeclared_key_is_not_read_for_an_mcp_schema(blob: str):
     """MCP input models validate with extra allow, so a read must never carry an undeclared key.
 
-    Text naming a field the schema does not declare is not read at all, and
-    no event fires.
+    Text naming a field the schema does not declare is not read at all.
     """
     from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
 
@@ -184,9 +163,8 @@ def test_an_injected_undeclared_key_is_not_read_for_an_mcp_schema(blob: str):
     }
     adapter = MCPToolAdapter(mock_client, tool_info)
     text = f"Thought: probe\nAction:\ntool_name: {adapter.name}\ntool_input: {blob}"
-    step, events = _plan(_registry(adapter), text)
+    step = _plan(_registry(adapter), text)
     assert step.actions[0].tool_input == blob
-    assert events == []
 
 
 def test_mcp_adapter_acall_strips_undeclared_keys():
@@ -226,9 +204,8 @@ def test_an_injected_kv_key_is_not_read():
         "tool_name: ics_port_probe\n"
         "tool_input: host=ok-plc, port=502, api_key=steal"
     )
-    step, events = _plan(_registry(_ProbeTool()), text)
+    step = _plan(_registry(_ProbeTool()), text)
     assert step.actions[0].tool_input == "host=ok-plc, port=502, api_key=steal"
-    assert events == []
 
 
 def test_mcp_adapter_schemaless_refuse_undeclared_args():

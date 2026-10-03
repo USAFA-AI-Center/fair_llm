@@ -318,7 +318,7 @@ class PlannerSettings(BaseModel):
     """If True, a call on a model that declares response_schema and can express the planner's action schema is constrained to it; otherwise the call takes the text path."""
 
     tool_input_mode: Literal["lenient", "strict"] = "lenient"
-    """How a text-path reply is read: strict reads one JSON object as each tool_input and repairs nothing; lenient also reads key-value field text, bare text and a repaired JSON reply."""
+    """How a text-path reply is read: strict reads one JSON object as each tool_input and repairs nothing; lenient also reads bare text and a repaired JSON reply."""
 
 
 class StreamingSettings(BaseModel):

@@ -109,8 +109,7 @@ class ReActPlanner(BaseTextPlanner):
 
         A final answer passes through untouched. A dict keeps every key the
         model wrote: the executor refuses a key the tool does not declare.
-        Field text in a string is read later, for every text planner, by
-        BaseTextPlanner.
+        A string goes to the executor as written.
         """
         if self._is_final_answer_name(tool_name):
             return tool_input

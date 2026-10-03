@@ -416,8 +416,8 @@ class SimpleReactKVMatch:
 
         The value is then classified against schema (read_tool_input_text;
         None for a tool that is not registered) and sent whole: JSON-shaped
-        text and a field rendering go to the executor and the field reader
-        to decide on, and free text on one line is the value. Free text on
+        text and a field rendering go to the executor to decide on, and
+        free text on one line is the value. Free text on
         several lines is refused: the key-value format cannot say where
         plain text ends, so the model is told to send one JSON object, with
         the tool's schema hint when the tool is registered. A final answer

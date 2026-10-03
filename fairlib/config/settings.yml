@@ -174,8 +174,8 @@ streaming:
 # express the planner's action schema is constrained to that schema (a
 # route that cannot fires ConstrainedDecodingDeclinedEvent and takes the
 # text path). tool_input_mode: strict reads each tool_input as one JSON
-# object and repairs nothing; lenient also reads key-value field text, bare
-# text and a repaired JSON reply.
+# object and repairs nothing; lenient also reads bare text and a repaired
+# JSON reply.
 planner:
   constrained_decoding: true
   tool_input_mode: lenient

@@ -48,7 +48,6 @@ __all__ = [
     "ModelRequestEvent",
     "DegenerateOutputTrimmedEvent",
     "PlannerKvFallbackEvent",
-    "ToolInputRepairedEvent",
     "ModelStreamChunkEvent",
     "ModelStreamEndEvent",
     "ModelStreamStartEvent",
@@ -355,26 +354,6 @@ class LeadingJsonRecoveredEvent(FairlibEvent):
     original_length: int
     retained_length: int
     original_text: str
-
-
-@dataclass(frozen=True)
-class ToolInputRepairedEvent(FairlibEvent):
-    """Fired when a text planner read tool_input written as field=value pairs into a dict.
-
-    The text was field=value or field: value pairs (space, comma or newline
-    separated) naming the tool's declared fields.
-
-    Attributes:
-        provider: Short adapter or provider label.
-        tool_name: Tool whose input was read.
-        original_text: Raw tool_input string before it was read (truncated).
-        repaired_text: JSON serialization of the dict it was read into (truncated).
-    """
-
-    provider: str
-    tool_name: str
-    original_text: str
-    repaired_text: str
 
 
 @dataclass(frozen=True)

@@ -20,7 +20,6 @@ from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     LeadingJsonRecoveredEvent,
     PlannerKvFallbackEvent,
-    ToolInputRepairedEvent,
 )
 from fairlib.core.interfaces.tools import (
     AbstractTool,
@@ -129,21 +128,6 @@ def test_react_planner_valid_json_tool_call():
     assert step.actions[0].tool_input == {"host": "ok-plc", "port": 502}
 
 
-def test_react_planner_aplan_reads_field_text_string_in_json():
-    payload = json.dumps(
-        {
-            "thought": "probe",
-            "action": {
-                "tool_name": "ics_port_probe",
-                "tool_input": "host=ok-plc, port=502",
-            },
-        }
-    )
-    step = plan_text(ReActPlanner, _probe_registry(), payload)
-    assert isinstance(step, ToolCallBatch)
-    assert step.actions[0].tool_input == {"host": "ok-plc", "port": "502"}
-
-
 def test_multi_action_parse_keeps_comma_field_text_as_written():
     planner = _multi_action_planner()
     payload = json.dumps(
@@ -160,37 +144,6 @@ def test_multi_action_parse_keeps_comma_field_text_as_written():
     step = planner._parse_response(payload)
     assert isinstance(step, ToolCallBatch)
     assert step.actions[0].tool_input == "host=ok-plc, port=502"
-
-
-def test_multi_action_aplan_reads_comma_field_text():
-    payload = json.dumps(
-        {
-            "thought": "probe",
-            "actions": [
-                {
-                    "tool_name": "ics_port_probe",
-                    "tool_input": "host=ok-plc, port=502",
-                }
-            ],
-        }
-    )
-    step = plan_text(MultiActionReActPlanner, _probe_registry(), payload)
-    assert isinstance(step, ToolCallBatch)
-    assert step.actions[0].tool_input == {"host": "ok-plc", "port": "502"}
-
-
-def test_react_planner_kv_fallback_field_text_is_read_by_aplan():
-    step = plan_text(
-        ReActPlanner,
-        _probe_registry(),
-        "Thought: probe\n"
-        "Action:\n"
-        "tool_name: ics_port_probe\n"
-        "tool_input: host=ok-plc, port=502",
-    )
-    assert isinstance(step, ToolCallBatch)
-    assert step.actions[0].tool_name == "ics_port_probe"
-    assert step.actions[0].tool_input == {"host": "ok-plc", "port": "502"}
 
 
 def test_react_planner_json_path_used_when_response_is_valid_json():
@@ -310,37 +263,6 @@ def test_react_planner_anchored_kv_rejects_mid_prose_format_description():
     )
     with pytest.raises(PlannerParseError):
         planner._parse_response(prose)
-
-
-def test_simple_react_aplan_reads_whole_blob_in_tool_input():
-    text = (
-        "Thought: probe slow\n"
-        "Action:\n"
-        "tool_name: ics_port_probe\n"
-        "tool_input: host=slow-plc, port=502, timeout_s=0.4"
-    )
-    step = plan_text(SimpleReActPlanner, _probe_registry(), text)
-    assert step.actions[0].tool_input == {
-        "host": "slow-plc",
-        "port": "502",
-        "timeout_s": "0.4",
-    }
-
-
-def test_react_planner_aplan_reads_json_string_blob():
-    blob = "host=slow-plc, port=502, timeout_s=0.4"
-    payload = json.dumps(
-        {
-            "thought": "probe",
-            "action": {"tool_name": "ics_port_probe", "tool_input": blob},
-        }
-    )
-    step = plan_text(ReActPlanner, _probe_registry(), payload)
-    assert step.actions[0].tool_input == {
-        "host": "slow-plc",
-        "port": "502",
-        "timeout_s": "0.4",
-    }
 
 
 def test_simple_react_final_answer_kv():
@@ -495,23 +417,6 @@ def test_react_string_input_tool_text_is_not_read():
     )
     step = plan_text(ReActPlanner, _echo_registry(), payload)
     assert step.actions[0].tool_input == blob
-
-
-def test_aplan_read_emits_tool_input_repaired_event():
-    bus = AgentEventBus()
-    events: list[ToolInputRepairedEvent] = []
-    bus.subscribe(ToolInputRepairedEvent, events.append)
-    step = plan_text(
-        SimpleReActPlanner,
-        _probe_registry(),
-        "Thought: probe\nAction:\ntool_name: ics_port_probe\n"
-        "tool_input: host=ok-plc, port=502",
-        bus=bus,
-    )
-    assert step.actions[0].tool_input == {"host": "ok-plc", "port": "502"}
-    assert len(events) == 1
-    assert events[0].tool_name == "ics_port_probe"
-    assert events[0].provider == "test"
 
 
 def test_react_kv_fallback_emits_event():

@@ -9,27 +9,35 @@ planner.tool_input_mode.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import hashlib
 import inspect
 import json
+from pathlib import Path
 from typing import Any, List, Optional
 
 import pytest
 from pydantic import BaseModel, ConfigDict, Field
 
+import fairlib
 from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     ConstrainedDecodingDeclinedEvent,
     ModelStreamChunkEvent,
     ModelStreamStartEvent,
+    PlannerParseErrorEvent,
     ReplyFormat,
+    ToolCallPreEvent,
 )
 from fairlib.core.interfaces.tools import AbstractTool, SideEffect, TextResult
-from fairlib.core.message import FinalAnswer, ToolCallBatch
+from fairlib.core.message import FinalAnswer, Message, ToolCallBatch
 from fairlib.core.tool_input_schema import action_json_schema
+from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.modules.agent.simple_agent import SimpleAgent
+from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning import base_text_planner
 from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
 from fairlib.modules.planning.react_planner import ReActPlanner
@@ -867,3 +875,107 @@ def test_strict_still_refuses_a_string_final_answer_tool_input(kind):
     with pytest.raises(PlannerParseError) as caught:
         _plan(_planner(kind, ReplyModel(reply), tool_input_mode="strict"))
     assert "holding only the answer's text" in str(caught.value)
+
+
+# A refused text-path reply: one typed parse error, one retry, no dispatch.
+
+
+class _RecordingModel(SchemaReplyModel):
+    """Returns its texts in order and keeps the messages of every call."""
+
+    def __init__(self, *texts: str) -> None:
+        super().__init__(*texts)
+        self.requests: List[List[Message]] = []
+
+    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        self.requests.append(list(messages))
+        return super().invoke(messages, **kwargs)
+
+
+def _run_refused_then_answered(kind: str, refused: str, **planner_kwargs: Any) -> tuple:
+    """Run an agent whose model writes refused, then a final answer; return what it saw."""
+    answer = _strict_reply(kind, "final_answer", {"text": "done"})
+    llm = _RecordingModel(refused, answer)
+    bus = AgentEventBus()
+    errors: List[PlannerParseErrorEvent] = []
+    calls: List[ToolCallPreEvent] = []
+    bus.subscribe(PlannerParseErrorEvent, errors.append)
+    bus.subscribe(ToolCallPreEvent, calls.append)
+    registry = _registry()
+    planner = _planner(kind, llm, constrained_decoding=False, **planner_kwargs)
+    planner.tool_registry = registry
+    agent = SimpleAgent(
+        llm=llm,
+        planner=planner,
+        tool_executor=ToolExecutor(registry),
+        memory=WorkingMemory(),
+        events=bus,
+    )
+    result = asyncio.run(agent.arun("go"))
+    return result, errors, calls, llm
+
+
+def _field_text_reply(kind: str) -> str:
+    if kind == "simple_react":
+        return _kv_reply("calc", "expression=3*3")
+    return _json_reply(kind, "calc", "expression=3*3")
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_field_text_tool_input_is_refused_typed_and_retried_once_with_no_dispatch(kind):
+    result, errors, calls, llm = _run_refused_then_answered(
+        kind, _field_text_reply(kind), tool_input_mode="strict"
+    )
+    assert result == "done"
+    assert [(e.attempt, e.will_retry) for e in errors] == [(1, True)]
+    assert calls == []
+    assert len(llm.requests) == 2
+    correction = llm.requests[1][-1].content
+    assert 'Example call: {"expression": "[expression]"}' in str(correction)
+
+
+# Readers the text path no longer has: nothing in fairlib defines, calls or
+# imports one.
+_REMOVED_READER_FUNCTIONS = frozenset({"read_field_pairs"})
+_REMOVED_READER_MODULES = frozenset({"fairlib.modules.planning.kv_repair"})
+
+
+def _removed_reader_uses(path: Path) -> List[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    hits: List[str] = []
+    for node in ast.walk(tree):
+        name: Optional[str] = None
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            name = node.name
+        elif isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Name):
+                name = func.id
+            elif isinstance(func, ast.Attribute):
+                name = func.attr
+        elif isinstance(node, ast.ImportFrom):
+            if node.module in _REMOVED_READER_MODULES:
+                hits.append(f"{path}:{node.lineno} imports {node.module}")
+            names = [alias.name for alias in node.names]
+            hits.extend(
+                f"{path}:{node.lineno} imports {alias}"
+                for alias in names
+                if alias in _REMOVED_READER_FUNCTIONS
+            )
+        elif isinstance(node, ast.Import):
+            hits.extend(
+                f"{path}:{node.lineno} imports {alias.name}"
+                for alias in node.names
+                if alias.name in _REMOVED_READER_MODULES
+            )
+        if name in _REMOVED_READER_FUNCTIONS:
+            hits.append(f"{path}:{getattr(node, 'lineno', 0)} names {name}")
+    return hits
+
+
+def test_no_fairlib_module_defines_calls_or_imports_a_removed_reader():
+    root = Path(fairlib.__file__).parent
+    hits = [
+        hit for path in sorted(root.rglob("*.py")) for hit in _removed_reader_uses(path)
+    ]
+    assert hits == []

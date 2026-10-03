@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** the lenient recovery readers are removed with their events and settings:
+  `fairlib.modules.planning.kv_repair` (`read_field_pairs`); `ToolInputRepairedEvent` (`fairlib.core.events`). No
+  planner reads tool_input written as field=value or field: value text into the tool's fields.
+  **Migration:** a consumer subscribed to a removed event subscribes to `PlannerParseErrorEvent`; a tool input the
+  model writes as field text is refused with the tool's schema hint and retried.
+
 - **Breaking:** pydantic refuses undeclared tool-input keys. `validate_tool_input(schema, value, *, tool_name)`
   (fairlib.core.tool_input_schema, exported) is the one validation `ToolExecutor`, the bounded child and the tool
   conformance suite run. It takes a dict, a model instance or JSON text (`read_json_strict`: exactly one JSON value; a
@@ -433,7 +439,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unless the provider's text reports a context-length overflow.
 
 - The run trace (`TraceRecorder`, `BaseAgent.arun_with_trace`) records
-  `DegradedResponseEvent`, `ToolInputRepairedEvent`,
+  `DegradedResponseEvent`,
   `PlannerKvFallbackEvent`, `LeadingJsonRecoveredEvent` and
   `MarkdownFenceStrippedEvent`, so a degraded or recovered run is
   reproducible from its trace, and renders an exception (in an event payload
@@ -736,7 +742,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every `FairlibEvent` subclass is exported from `fairlib`, including
   `BreakerStateChangeEvent`, `DegenerateOutputTrimmedEvent`,
   `LeadingJsonRecoveredEvent`, `MarkdownFenceStrippedEvent`,
-  `PlannerKvFallbackEvent` and `ToolInputRepairedEvent`, so a subscriber
+  and `PlannerKvFallbackEvent`, so a subscriber
   imports every event it subscribes to from the package root.
 
 - **Breaking:** A dict, an already-built model (read under its wire keys,
@@ -846,8 +852,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   second spelling (`populate_by_name`, `validate_by_name`,
   `validate_by_alias=False`, several `AliasChoices`) is refused at
   registration. The catalog field lines, the "Example call" line (nested
-  models included), the executor's refusal hint, the dict the field reader
-  builds, the classifier and the undeclared-key check all use that key (the
+  models included), the executor's refusal hint, the classifier and the
+  undeclared-key check all use that key (the
   property names of `input_json_schema`), so no text is read under another
   spelling. `path=...` text for an aliased field is not read.
   `allowed_keys_for_tool` is removed from
@@ -912,19 +918,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   another case (`Pattern: def add`) are refused the same way; a declared key
   that is not an identifier (an MCP property such as `file-path`) is
   recognized as written. A tool whose input_schema is `StringInput`
-  receives a JSON object as text when the object has no `input` key. Every
-  text planner (SimpleReAct, ReAct and MultiAction) reads tool_input written
-  as field=value or field: value pairs (space, comma or newline separated,
-  quoted or unquoted) into a dict of the tool's declared fields in `aplan`
-  and emits `ToolInputRepairedEvent`; text naming a field the tool does not declare is not read; the executor
-  refuses it when it begins with a declared field or alias, and otherwise
+  receives a JSON object as text when the object has no `input` key. No text
+  planner reads tool_input written as field=value or field: value pairs into
+  the tool's fields; the executor
+  refuses such text when it begins with a declared field or alias, and otherwise
   takes it as a value of its own, wrapped into the schema's single
   plain-text target (a string, or a string or null, not JSON text) and
   key-checked like an object; text for any other schema is refused ("is
   plain text"). The comma-only repair
   helpers `repair_mangled_kv_tool_input` and `should_repair_kv_tool_input`
-  are removed; `read_field_pairs` in `fairlib.modules.planning.kv_repair` is
-  the reader. SimpleReAct and ReAct's key-value fallback read a tool call's tool_input
+  are removed. SimpleReAct and ReAct's key-value fallback read a tool call's tool_input
   from the text after `tool_input:` through the end of the response: the
   value starts on the label's line, or on exactly the next line when only
   whitespace follows the label (whitespace only is the empty value); a
@@ -936,24 +939,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it, and a value that starts on the next line also has that line's
   indentation removed, so an indented Action block and a field block nested
   under its label read as one at column 0. A JSON-shaped value, a field
-  rendering and plain text on one line are sent whole for the executor and
-  the field reader to decide on. Plain text on several lines refuses the
+  rendering and plain text on one line are sent whole for the executor to
+  decide on. Plain text on several lines refuses the
   turn with `PlannerParseError` carrying the tool's schema hint, since the
   key-value format cannot say where plain text ends (`cd build\nmake` never
   dispatches `cd build`); a multi-line value opening with `{` that is not
-  one JSON object for a `StringInput` tool is such text. A final answer keeps its existing text. In every planner (a JSON planner's string
-  tool_input included) `read_field_pairs` reads a rendering only when its
-  pairs cover the text: a value's first line may start on the line right after its key (its
-  indentation there is layout, dropped with the same prefix from the value's
-  later lines; a later line indented less, or a value that is only a YAML
-  block indicator such as `|` or `>-`, is not read), and an unquoted value that runs onto a later line indented no deeper than
-  the line its key is on (not blank, not a declared field line), a value
-  after a blank line (whatever its indentation), and a comma plus a line
-  break before a field line are not read (a comma separates pairs only on
-  one line, and a comma ending the last value is kept; a rendering starts at its
-  first non-whitespace character, never a separator), since that line may be more of the value or text after it (a
-  closing sentence, an invented `Observation:` line); the executor refuses
-  the text with the hint. A quoted value may hold any lines. The
+  one JSON object for a `StringInput` tool is such text. A final answer keeps its existing text. The
   SimpleReAct response-format instruction states the tool_input contract
   plainly (the value itself for a one-field tool, or a JSON object mapping
   field names to values), and the ReAct and MultiAction format instructions
@@ -1355,7 +1346,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   field rendering and of a JSON call are private to `read_tool_input_text`;
   `is_payload_schema` sits beside `StringInput` in
   `fairlib.core.interfaces.tools`. `ToolExecutor` (through
-  `read_tool_input_text`) and `read_field_pairs` both answer from them.
+  `read_tool_input_text`) answers from them.
 
 - `BaseAgent.role_description` is a property: a value set on the agent
   (in a constructor or assigned later) wins, and unset (never set, or set
@@ -1745,7 +1736,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `placeholder_inputs`, `declined_calls` and `truncated_final_answers` columns, and a `constrained` column (the calls
   that carried a schema, read from `ModelRequestEvent.response_schema_digest`, or "not declared"); evidence written
   before the columns reports them as "-", and so does `placeholder_inputs` for a run whose tools' inputs cannot be
-  judged (no `AbstractToolExecutor`, or a tool input schema with no JSON Schema). `placeholder_inputs` compares with
+  judged (no `AbstractToolExecutor`, or a tool input schema with no JSON Schema). The `repaired` column reads
+  `repaired_inputs` from evidence that records it and is "-" otherwise; the runner does not record it. `placeholder_inputs` compares with
   `example_placeholder(slot)` (fairlib.core.prompts.schema_render), the text the catalog's Example call writes. Two
   conditions with one name are refused with `ConfigurationError` at import. The trace records `TruncatedFinalAnswerEvent` and
   `ConstrainedDecodingDeclinedEvent`.

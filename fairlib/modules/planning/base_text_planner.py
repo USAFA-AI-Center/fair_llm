@@ -50,11 +50,10 @@ schema, adds no action-boundary stop, and the reply is read as exactly one
 JSON object (read_json_strict) and checked against the action shape. Any
 other call takes the text path, read under planner.tool_input_mode: strict
 reads every JSON value with read_json_strict and refuses a tool_input that is
-not one JSON object; lenient keeps the readers that repair (key-value field
-text, bare text, the repairing JSON decoder). The switches
-(planner.constrained_decoding, planner.tool_input_mode, or the planner's
-keywords) are read on every call; stream and the sanitizer switch are read
-when the planner is built.
+not one JSON object; lenient keeps the readers that repair (bare text, the
+repairing JSON decoder). The switches (planner.constrained_decoding,
+planner.tool_input_mode, or the planner's keywords) are read on every call;
+stream and the sanitizer switch are read when the planner is built.
 
 Stored JSON turns are serialized on one line (json.dumps with its default
 separators), so a deep tool input costs its own size in memory and history
@@ -74,7 +73,6 @@ from fairlib.core.events import (
     ConstrainedDecodingDeclinedEvent,
     ReplyFormat,
     StreamSource,
-    ToolInputRepairedEvent,
 )
 from fairlib.core.generation_options import (
     checked_generation_options,
@@ -123,8 +121,6 @@ from fairlib.core.tool_input_schema import (
     input_schema_keys,
 )
 from fairlib.modules.planning.example_turns import json_example_turns
-from fairlib.modules.planning.json_recovery import event_text
-from fairlib.modules.planning.kv_repair import read_field_pairs
 from fairlib.modules.planning.parse_helpers import (
     provider_from_llm,
     sanitizer_enabled_from_settings,
@@ -979,8 +975,6 @@ class BaseTextPlanner(AbstractPlanner):
             if exc.usage is None:
                 exc.usage = usage
             raise
-        if not path.constrained and path.mode == "lenient":
-            step = self._read_tool_input_fields(step)
         # The step carries the usage of the call that produced it, so the
         # turn stored in memory (format_turn_for_memory) keeps the record and
         # the agent judges a step the output budget cut off; and the reply
@@ -1320,50 +1314,6 @@ class BaseTextPlanner(AbstractPlanner):
         raise self._missing_tool_input(tool_name, response_text)
 
     # Shared helpers.
-
-    def _read_tool_input_fields(self, step: PlanStep) -> PlanStep:
-        """Read each action's field=value tool_input text into a dict of the tool's fields.
-
-        Applies to every action of a batch whose tool_input is a string and
-        whose tool is registered (final_answer never is). Text the reader
-        declines (free text, a payload schema, an undeclared field name)
-        stays as written, and the executor decides on it. Each read emits
-        ToolInputRepairedEvent on the bound bus.
-        """
-        if not isinstance(step, ToolCallBatch) or self.tool_registry is None:
-            return step
-        tools = self.tool_registry.get_all_tools()
-        actions = []
-        changed = False
-        for action in step.actions:
-            tool = tools.get(action.tool_name)
-            if (
-                tool is None
-                or not isinstance(action.tool_input, str)
-                or self._is_final_answer_name(action.tool_name)
-            ):
-                actions.append(action)
-                continue
-            read = read_field_pairs(action.tool_input, tool.input_schema)
-            if read is None:
-                actions.append(action)
-                continue
-            if self._event_bus is not None:
-                self._event_bus.emit(
-                    ToolInputRepairedEvent(
-                        provider=self._provider,
-                        tool_name=action.tool_name,
-                        original_text=event_text(action.tool_input),
-                        repaired_text=event_text(
-                            json.dumps(read, sort_keys=True, default=str)
-                        ),
-                    )
-                )
-            actions.append(dataclasses.replace(action, tool_input=read))
-            changed = True
-        if not changed:
-            return step
-        return dataclasses.replace(step, actions=tuple(actions))
 
     def _tool_schema(self, tool_name: str) -> Optional[type]:
         """The registered tool's input schema, or None.

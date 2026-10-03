@@ -3,6 +3,8 @@
 import ast
 from pathlib import Path
 
+import pytest
+
 from fairlib import (
     AgentFactory,
     ModelDescription,
@@ -174,3 +176,30 @@ def test_every_fairlib_event_is_importable_from_fairlib() -> None:
         and value.__module__ == events.__name__
     }
     assert declared - set(fairlib.__all__) == set()
+
+
+# The readers the text path no longer has, with their events and modules:
+# each name is absent from the package root, its lazy map, core.events and
+# the run trace's event list, and each module does not import.
+_REMOVED_EVENTS = ("ToolInputRepairedEvent",)
+_REMOVED_MODULES = ("fairlib.modules.planning.kv_repair",)
+
+
+@pytest.mark.parametrize("name", _REMOVED_EVENTS)
+def test_a_removed_reader_event_is_named_nowhere(name: str) -> None:
+    import fairlib
+    from fairlib.core import events, trace
+
+    assert name not in fairlib.__all__
+    assert name not in fairlib._LAZY_LOAD_MAP
+    assert not hasattr(events, name)
+    assert name not in events.__all__
+    assert name not in {cls.__name__ for cls in trace._TRACE_EVENT_TYPES}
+
+
+@pytest.mark.parametrize("module", _REMOVED_MODULES)
+def test_a_removed_reader_module_does_not_import(module: str) -> None:
+    import importlib
+
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module(module)

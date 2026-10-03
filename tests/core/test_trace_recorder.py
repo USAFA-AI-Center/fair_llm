@@ -179,7 +179,6 @@ def _recovery_and_degraded_events():
         LeadingJsonRecoveredEvent,
         MarkdownFenceStrippedEvent,
         PlannerKvFallbackEvent,
-        ToolInputRepairedEvent,
     )
 
     return [
@@ -191,9 +190,6 @@ def _recovery_and_degraded_events():
             retry_after=2.5,
             status_code=429,
             message="slow down",
-        ),
-        ToolInputRepairedEvent(
-            provider="p", tool_name="t", original_text="{a", repaired_text="{}"
         ),
         PlannerKvFallbackEvent(
             provider="p", original_length=3, tool_name="t", original_text="a: b"
@@ -221,7 +217,7 @@ def test_a_degraded_or_recovered_run_is_reproducible_from_its_trace():
     degraded = trace.events[0].payload
     assert degraded["kind"] == "rate_limit"
     assert degraded["retry_after"] == 2.5
-    assert trace.events[1].payload["repaired_text"] == "{}"
+    assert trace.events[1].payload["original_text"] == "a: b"
 
 
 class _HostileError(Exception):
@@ -308,3 +304,68 @@ def test_the_trace_records_a_cut_final_answer_and_a_declined_call() -> None:
 
     assert TruncatedFinalAnswerEvent in _TRACE_EVENT_TYPES
     assert ConstrainedDecodingDeclinedEvent in _TRACE_EVENT_TYPES
+
+
+def test_a_traced_run_records_a_refused_reply_as_one_parse_error_event():
+    """The refusal is the trace's one record of a reply the planner did not read."""
+    import asyncio
+    import json
+
+    from pydantic import BaseModel
+
+    from fairlib.core.interfaces.tools import AbstractTool, SideEffect, TextResult
+    from fairlib.modules.action.executor import ToolExecutor
+    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.modules.agent.simple_agent import SimpleAgent
+    from fairlib.modules.memory.base import WorkingMemory
+    from fairlib.modules.planning.react_planner import ReActPlanner
+    from tests.modules.planning.scripted_model import SchemaReplyModel
+
+    class _Input(BaseModel):
+        expression: str
+
+    class _Calc(AbstractTool):
+        name = "calc"
+        description = "Evaluates an expression."
+        input_schema = _Input
+        output_schema = TextResult
+        side_effect = SideEffect.READ_ONLY
+
+        async def acall(self, tool_input: _Input) -> TextResult:
+            return TextResult(result=tool_input.expression)
+
+    def reply(tool_name: str, tool_input: object) -> str:
+        action = {"tool_name": tool_name, "tool_input": tool_input}
+        return json.dumps({"thought": "t", "action": action})
+
+    registry = ToolRegistry()
+    registry.register_tool(_Calc())
+    llm = SchemaReplyModel(
+        reply("calc", "expression=3*3"), reply("final_answer", {"text": "done"})
+    )
+    planner = ReActPlanner(
+        llm=llm,
+        tool_registry=registry,
+        stream=False,
+        constrained_decoding=False,
+        tool_input_mode="strict",
+    )
+    bus = AgentEventBus()
+    agent = SimpleAgent(
+        llm=llm,
+        planner=planner,
+        tool_executor=ToolExecutor(registry),
+        memory=WorkingMemory(),
+        events=bus,
+    )
+    with TraceRecorder(bus) as recorder:
+        assert asyncio.run(agent.arun("go")) == "done"
+    trace = recorder.finish(input_text="go")
+
+    assert sorted({record.event_type for record in trace.events}) == [
+        "AgentStepEvent",
+        "PlannerParseErrorEvent",
+    ]
+    refusals = [r for r in trace.events if r.event_type == "PlannerParseErrorEvent"]
+    assert len(refusals) == 1
+    assert refusals[0].payload["will_retry"] is True
