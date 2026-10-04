@@ -164,6 +164,36 @@ def test_save_and_load_agent_config_yaml_round_trip(tmp_path):
     assert loaded["prompts"]["content"]["role_definition"] == "You are a test agent."
 
 
+def test_a_config_save_that_fails_mid_write_leaves_the_previous_file(tmp_path):
+    from tests.core.torn_writes import torn_writes
+
+    agent = _build_agent()
+    path = tmp_path / "agent.json"
+    save_agent_config(agent, str(path))
+    before = path.read_text(encoding="utf-8")
+
+    with torn_writes(), pytest.raises(ConfigurationError):
+        save_agent_config(agent, str(path))
+
+    assert path.read_text(encoding="utf-8") == before
+    assert [p.name for p in tmp_path.iterdir()] == ["agent.json"]
+
+
+def test_a_new_config_export_takes_the_mode_a_plain_write_gives(tmp_path):
+    import os
+    import stat
+
+    agent = _build_agent()
+    path = tmp_path / "agent.json"
+    previous = os.umask(0o022)
+    try:
+        save_agent_config(agent, str(path))
+    finally:
+        os.umask(previous)
+
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o644
+
+
 def test_save_yaml_to_non_yaml_extension_round_trips(tmp_path):
     """YAML saved with output_format=yaml to a non-.yaml path must load back."""
     agent = _build_agent()

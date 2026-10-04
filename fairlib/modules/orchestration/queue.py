@@ -45,6 +45,7 @@ from fairlib.core.limits import (
     exception_text,
     type_name,
 )
+from fairlib.core.persistence import write_text_atomic
 from fairlib.core.posix_file_lock import PosixFileLock
 from fairlib.modules.orchestration.limits import resolve_orchestration_limits
 
@@ -346,8 +347,7 @@ class FileWorkQueue(AbstractWorkQueue):
             },
             sort_keys=True,
         )
-        tmp = claim_marker.with_suffix(claim_marker.suffix + ".tmp")
-        self._write_bytes_atomic(tmp, claim_marker, payload.encode("utf-8"))
+        write_text_atomic(claim_marker, payload, mode=_FILE_MODE)
 
     def _reclaim_expired_claims(self) -> None:
         """Move stale claimed jobs back to pending (caller holds queue lock)."""
@@ -612,24 +612,9 @@ class FileWorkQueue(AbstractWorkQueue):
             tmp.unlink(missing_ok=True)
 
     def _write(self, path: Path, record: JobRecord) -> None:
-        data = json.dumps(self._to_dict(record), sort_keys=True).encode("utf-8")
-        tmp = path.with_suffix(path.suffix + f".{uuid.uuid4().hex}.tmp")
-        self._write_bytes_atomic(tmp, path, data)
-
-    def _write_bytes_atomic(self, tmp: Path, path: Path, data: bytes) -> None:
-        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
-        nofollow = getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(tmp, flags | nofollow, _FILE_MODE)
-        try:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(data)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(tmp, path)
-            self._fsync_dir(path.parent)
-        except Exception:
-            tmp.unlink(missing_ok=True)
-            raise
+        write_text_atomic(
+            path, json.dumps(self._to_dict(record), sort_keys=True), mode=_FILE_MODE
+        )
 
     @staticmethod
     def _fsync_dir(directory: Path) -> None:

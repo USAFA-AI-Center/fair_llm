@@ -17,6 +17,7 @@ from uuid import uuid4
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
 from fairlib.core.json_utils import plain_data
+from fairlib.core.persistence import write_text_atomic
 
 CHECKPOINT_VERSION = 1
 
@@ -41,14 +42,13 @@ class AgentCheckpoint(AbstractCheckpoint):
         return plain_data(self)
 
     def save(self, path: str | Path) -> Path:
-        """Write this checkpoint as stable JSON and return the path."""
+        """Write this checkpoint as stable JSON, atomically, and return the path."""
 
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(
-            json.dumps(self.to_dict(), indent=2, sort_keys=True), encoding="utf-8"
+        return write_text_atomic(
+            target, json.dumps(self.to_dict(), indent=2, sort_keys=True)
         )
-        return target
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:

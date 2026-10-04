@@ -42,6 +42,7 @@ from fairlib.core.interfaces.trace import (
 from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import exact_isinstance, exception_text, exception_type_name
 from fairlib.core.message import Message
+from fairlib.core.persistence import write_text_atomic
 
 
 def _utc_now() -> str:
@@ -157,10 +158,9 @@ class AgentRunTrace(AbstractAgentRunTrace):
     def save(self, path: str | Path) -> Path:
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(
-            json.dumps(self.to_dict(), indent=2, sort_keys=True), encoding="utf-8"
+        return write_text_atomic(
+            target, json.dumps(self.to_dict(), indent=2, sort_keys=True)
         )
-        return target
 
 
 class TraceRecorder(AbstractTraceRecorder):

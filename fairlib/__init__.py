@@ -234,6 +234,8 @@ _LAZY_LOAD_MAP = {
     "deterministic_view": "fairlib.core.agent_config",
     "AgentConfigDocument": "fairlib.core.agent_config",
     "MultiAgentConfigDocument": "fairlib.core.agent_config",
+    # Persistence
+    "write_text_atomic": "fairlib.core.persistence",
     # Planners
     "ReActPlanner": "fairlib.modules.planning.react_planner",
     "SimpleReActPlanner": "fairlib.modules.planning.simple_react_planner",
@@ -558,6 +560,8 @@ __all__ = [
     "deterministic_view",
     "AgentConfigDocument",
     "MultiAgentConfigDocument",
+    # Persistence
+    "write_text_atomic",
     # Planners
     "ReActPlanner",
     "SimpleReActPlanner",
@@ -812,6 +816,9 @@ if TYPE_CHECKING:
         MultiAgentConfigDocument,
         deterministic_view,
     )
+
+    # Persistence
+    from fairlib.core.persistence import write_text_atomic
 
     # Planners
     from fairlib.modules.planning.react_planner import ReActPlanner

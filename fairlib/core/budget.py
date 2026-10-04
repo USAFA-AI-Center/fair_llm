@@ -39,6 +39,7 @@ from fairlib.core.limits import (
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Usage
+from fairlib.core.persistence import write_text_atomic
 from fairlib.core.posix_file_lock import PosixFileLock
 
 if TYPE_CHECKING:
@@ -360,11 +361,7 @@ class CostBudget:
                     if error is None:
                         updated = day_spent + estimate
                         data[self._day_key] = updated
-                        tmp = path.with_suffix(path.suffix + ".tmp")
-                        tmp.write_text(
-                            json.dumps(data, sort_keys=True), encoding="utf-8"
-                        )
-                        tmp.replace(path)
+                        write_text_atomic(path, json.dumps(data, sort_keys=True))
                         self._day_spent = updated
                         self._holds.append((self._day_key, estimate))
                         self._reserved += estimate
@@ -766,9 +763,7 @@ class CostBudget:
                 if updated < 0.0:
                     updated = 0.0
                 data[day_key] = updated
-                tmp = path.with_suffix(path.suffix + ".tmp")
-                tmp.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
-                tmp.replace(path)
+                write_text_atomic(path, json.dumps(data, sort_keys=True))
                 if day_key == self._day_key:
                     self._day_spent = updated
                 return updated
@@ -799,9 +794,7 @@ class CostBudget:
             if updated < 0.0:
                 updated = 0.0
             data[day_key] = updated
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
-        tmp.replace(path)
+        write_text_atomic(path, json.dumps(data, sort_keys=True))
         self._pending_day_deltas.clear()
 
     def _ledger_file_lock(self):

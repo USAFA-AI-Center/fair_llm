@@ -46,6 +46,7 @@ from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.limits import exception_text, limit, type_name
 from fairlib.core.log import get_logger
+from fairlib.core.persistence import write_text_atomic
 from fairlib.core.prompts import PromptBuilder
 from fairlib.core.prompts.models import PromptCapture, PromptContent, PromptsSection
 from fairlib.modules.action.executor import ToolExecutor
@@ -766,15 +767,12 @@ class AgentFactory:
         try:
             config = doc.model_dump(mode="json", exclude_none=True)
             if resolved == "yaml":
-                filepath.write_text(
-                    yaml.safe_dump(config, sort_keys=True, allow_unicode=True),
-                    encoding="utf-8",
-                )
+                text = yaml.safe_dump(config, sort_keys=True, allow_unicode=True)
             else:
-                filepath.write_text(
-                    json.dumps(config, indent=2, ensure_ascii=False) + "\n",
-                    encoding="utf-8",
-                )
+                text = json.dumps(config, indent=2, ensure_ascii=False) + "\n"
+            # A config export is shareable: a new file takes the mode a plain
+            # write gives, and a rewritten one keeps its own.
+            write_text_atomic(filepath, text, mode=0o666)
         except RecursionError as exc:
             raise ConfigurationError(CONFIG_RECURSION_MSG) from exc
         except (TypeError, ValueError) as exc:

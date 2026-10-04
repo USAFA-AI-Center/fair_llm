@@ -67,10 +67,12 @@ class _FakeAgent(BaseAgent):
         self.ticks = 0
         self.cancelled = False
         self.arun_calls = 0
+        self.started = threading.Event()
         self._checkpoints: list = []
 
     async def arun(self, goal: str, *, resume: bool = False) -> str:
         self.arun_calls += 1
+        self.started.set()
         if self.fail_with is not None:
             raise self.fail_with
         if not resume:
@@ -93,14 +95,25 @@ class _FakeAgent(BaseAgent):
 
 
 class _RenewSignalQueue(FileWorkQueue):
-    def __init__(self, *args, renew_error: Optional[Exception] = None, **kwargs):
+    def __init__(
+        self,
+        *args,
+        renew_error: Optional[Exception] = None,
+        raise_after: Optional[threading.Event] = None,
+        **kwargs,
+    ):
         super().__init__(*args, **kwargs)
         self.renew_error = renew_error
+        self.raise_after = raise_after
         self.renewed = threading.Event()
 
     def renew(self, job_id: str, *, worker_id: str, lease_token: str) -> None:
         self.renewed.set()
         if self.renew_error is not None:
+            # The session save before arun fsyncs, which can outlast a short
+            # lease; the error waits for the agent's turn to have begun.
+            if self.raise_after is not None:
+                self.raise_after.wait(_PATIENCE_SECONDS)
             raise self.renew_error
         super().renew(job_id, worker_id=worker_id, lease_token=lease_token)
 
@@ -596,14 +609,15 @@ async def test_run_one_cancels_arun_on_mid_work_lease_loss(tmp_path: Path):
     limits = OrchestrationLimits(
         claim_lease_seconds=0.1, max_attempts=0, base_backoff_seconds=0.0
     )
+    agent = _FakeAgent(hold_seconds=2.0)
     queue = _RenewSignalQueue(
         tmp_path / "q",
         limits=limits,
         renew_error=LeaseLostError("lease stolen", job_id="lease"),
+        raise_after=agent.started,
     )
     queue.enqueue({"goal": "long"}, job_id="lease")
     runner = _runner(queue, tmp_path, worker_id="keeper", limits=limits)
-    agent = _FakeAgent(hold_seconds=2.0)
     result = await asyncio.wait_for(runner.run_one(agent), timeout=1.0)
 
     assert queue.renewed.is_set()
@@ -619,13 +633,14 @@ async def test_run_one_cancels_arun_when_renew_cannot_reach_queue(tmp_path: Path
     limits = OrchestrationLimits(
         claim_lease_seconds=0.1, max_attempts=0, base_backoff_seconds=0.0
     )
+    agent = _FakeAgent(hold_seconds=2.0)
     queue = _RenewSignalQueue(
         tmp_path / "q",
         limits=limits,
         renew_error=WorkQueueBusyError("renew unavailable"),
+        raise_after=agent.started,
     )
     queue.enqueue({"goal": "long"}, job_id="busy")
-    agent = _FakeAgent(hold_seconds=2.0)
 
     result = await asyncio.wait_for(
         _runner(queue, tmp_path, limits=limits).run_one(agent), timeout=1.0

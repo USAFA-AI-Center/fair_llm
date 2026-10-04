@@ -34,6 +34,7 @@ from fairlib.core.message import (
     OBSERVATION_MARKER_KEY,
     Message,
 )
+from fairlib.core.persistence import write_text_atomic
 
 logger = get_logger(__name__)
 
@@ -385,9 +386,9 @@ class JsonSessionStore(AbstractSessionStore):
             created_at=existing_created_at,
             updated_at=_utc_now(),
         )
-        path = self._path(session_id)
-        path.write_text(
-            json.dumps(record.to_dict(), indent=2, sort_keys=True), encoding="utf-8"
+        write_text_atomic(
+            self._path(session_id),
+            json.dumps(record.to_dict(), indent=2, sort_keys=True),
         )
         return record
 
@@ -477,9 +478,9 @@ class JsonSessionStore(AbstractSessionStore):
                 created_at=record.created_at,
                 updated_at=_utc_now(),
             )
-            self._path(session_id).write_text(
+            write_text_atomic(
+                self._path(session_id),
                 json.dumps(updated.to_dict(), indent=2, sort_keys=True),
-                encoding="utf-8",
             )
             recovered.append(updated)
         return recovered

@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** a new session, checkpoint, trace or budget-ledger file is created with mode 0600 (readable by its
+  owner only; the umask applies); a rewritten file keeps its mode. A new work-queue file is 0600 too; a new
+  agent-config export takes the mode a plain write gives.
+- Session, checkpoint, trace, budget-ledger, queue and agent-config files are written atomically (a crash leaves the
+  previous file). A symlink at the target is replaced by a regular file, not written through; the file the link
+  names is untouched.
 - **Breaking:** text-path replies are read one way. SimpleReActPlanner's `tool_input` line is one JSON object (a
   final answer's is `{"text": "..."}`), and a ReActPlanner or MultiActionReActPlanner reply is one JSON object.
   Anything else (field=value text, bare text, a quoted string, a markdown fence, text before or after the object, a
@@ -1515,6 +1521,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `write_text_atomic` (`fairlib.core.persistence`).
 - `response_schema`, a call-only neutral generation option: a JSON Schema (a dict whose root type is object) the
   model's reply is constrained to (`CALL_ONLY_OPTION_NAMES`). A run's `generation_options` and a model's construction
   options refuse it. Ollama carries it as `format`, OpenAI as strict `json_schema`, Anthropic as `output_config.format`,
