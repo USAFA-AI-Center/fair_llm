@@ -543,3 +543,57 @@ def test_a_cancellation_during_exit_still_settles_and_publishes(
     assert _day_total(ledger) == pytest.approx(_CHARGE)
     assert budget.reserved_usd == 0.0
     assert len(events) == 1
+
+
+def test_an_invocation_inside_a_stream_scope_adopts_the_streams_hold_on_the_ledger_thread(
+    tmp_path: Path,
+) -> None:
+    """The ledger step sees the caller's context: the stream's hold is claimed, charged once."""
+    from fairlib.core.model_invocation import (
+        StreamBudgetHold,
+        request_digest,
+        stream_budget_scope,
+    )
+
+    ledger = tmp_path / "day.json"
+    budget = _budget(ledger)
+    usage = Usage(prompt_tokens=4, completion_tokens=0)
+
+    async def _main() -> StreamBudgetHold:
+        reserved = budget.reserve_before_model(_StubLLM(), _MESSAGES)
+        hold = StreamBudgetHold(budget, reserved, request_digest(_MESSAGES))
+        with stream_budget_scope(hold):
+            async with ModelInvocation(
+                lambda event: None,
+                identity=("model", "provider"),
+                messages=_MESSAGES,
+                budget=budget,
+                llm=_StubLLM(),
+            ) as call:
+                call.completed(Message(role="assistant", content="ok", usage=usage))
+        return hold
+
+    hold = asyncio.run(_main())
+
+    assert hold.claimed
+    assert budget.reserved_usd == 0.0
+    assert _day_total(ledger) == pytest.approx(0.004)
+
+
+def test_budgets_on_one_ledger_path_share_one_ledger_thread(tmp_path: Path) -> None:
+    from fairlib.core.budget import budget_step_off_loop
+
+    first = _budget(tmp_path / "day.json")
+    second = _budget(tmp_path / "day.json")
+    elsewhere = _budget(tmp_path / "other.json")
+
+    async def _threads() -> list[int]:
+        return [
+            await budget_step_off_loop(budget, threading.get_ident)
+            for budget in (first, second, elsewhere, first)
+        ]
+
+    on_first, on_second, on_elsewhere, on_first_again = asyncio.run(_threads())
+
+    assert on_first == on_second == on_first_again
+    assert on_elsewhere != on_first

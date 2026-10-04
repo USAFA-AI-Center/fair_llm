@@ -1129,10 +1129,13 @@ class PromptConfigurationUnsupportedError(ConfigurationError):
 
 
 class DayLedgerBusyError(FairlibError):
-    """Another process held the day-ledger lock for the whole wait (30 s).
+    """The day-ledger lock was not taken; the message says why.
 
-    A reserve refuses with it; a settle or release keeps its spend in
-    process and writes it with the next ledger transaction.
+    Another process held it for the whole wait (30 s), or still held it at
+    the one try a step makes after a wait on the same ledger ran out, or
+    the step's caller was cancelled while it waited. A reserve refuses with
+    it; a settle or release keeps its spend in process and writes it with
+    the next ledger transaction.
     """
 
 

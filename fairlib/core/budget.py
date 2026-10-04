@@ -67,6 +67,7 @@ from fairlib.core.persistence import (
     write_text_atomic,
 )
 from fairlib.core.posix_file_lock import PosixFileLock
+from fairlib.core.text_hygiene import log_safe
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.event_bus import AbstractEventBus
@@ -151,12 +152,19 @@ class CostBudget:
     (an unbounded wait, so budgets in one process take turns), then a
     cross-process flock that waits up to 30 s for another process, so
     concurrent charges never lose an update and DayLedgerBusyError means a
-    peer process held the lock that long. The settle and release a busy or
-    failing write cannot land are kept in process, logged, and written by
-    the next transaction. Reads that only advise (the constructor, a day
-    roll, gate_before_call) take no lock: every write is an atomic rename,
-    so a read sees a whole file. Durable writes make one ledger a serial
-    resource of roughly one write per two fsyncs.
+    peer process held the lock that long. That wait is paid once: until a
+    step on the ledger path gets the lock again, the steps behind a wait
+    that ran out try the lock once each, so a reserve is refused at once.
+    The settle and release a busy or failing write cannot land are kept in
+    process, logged, and written by the next transaction. Reads that only
+    advise (the constructor, a day roll, gate_before_call) take no lock:
+    every write is an atomic rename, so a read sees a whole file. Durable
+    writes make one ledger a serial resource of roughly one write per two
+    fsyncs.
+
+    The figures (session_spent_usd, reserved_usd, day_spent_usd) and attach
+    never wait on a ledger step: they use a short lock that is never held
+    across file work, and read the figures as of the last completed step.
 
     The methods are synchronous. The async paths (ModelInvocation under
     async with, and consume_model_stream) run them through
@@ -165,7 +173,7 @@ class CostBudget:
     never waits on the ledger. A ledger write made on an event-loop thread
     (a sync with in an async adapter body, or a CostBudget method called in
     async code) blocks the loop for its fsyncs and logs one warning per
-    process.
+    ledger path.
     """
 
     def __init__(
@@ -211,7 +219,12 @@ class CostBudget:
         self._day_ledger_path = (
             Path(day_ledger_path) if day_ledger_path is not None else None
         )
+        # The transaction lock: held for a whole step, ledger I/O included.
         self._lock = threading.Lock()
+        # The figures and the attached buses: written under both locks, read
+        # under this one alone, which is never held across I/O or while
+        # taking another lock.
+        self._state_lock = threading.Lock()
         self._session_spent = 0.0
         self._reserved = 0.0
         # FIFO holds tagged with the UTC day that received the provisional.
@@ -270,18 +283,29 @@ class CostBudget:
 
     @property
     def session_spent_usd(self) -> float:
-        with self._lock:
+        with self._state_lock:
             return self._session_spent
 
     @property
     def day_spent_usd(self) -> float:
-        with self._lock:
+        today = _utc_day_key()
+        with self._state_lock:
+            if self._day_key == today:
+                return self._day_spent
+        # The UTC day rolled since the last step: roll now when no step holds
+        # the budget, else read today's figure as the constructor does.
+        if not self._lock.acquire(blocking=False):
+            return self._load_day_spent(today)
+        try:
             self._roll_day_if_needed()
-            return self._day_spent
+            with self._state_lock:
+                return self._day_spent
+        finally:
+            self._lock.release()
 
     @property
     def reserved_usd(self) -> float:
-        with self._lock:
+        with self._state_lock:
             return self._reserved
 
     def attach(self, events: "AbstractEventBus") -> None:
@@ -292,7 +316,7 @@ class CostBudget:
         without replacing the caller's. Buses are held weakly so build-per-request
         reuse does not pin dead agent buses.
         """
-        with self._lock:
+        with self._state_lock:
             self._attachments.add(events)
 
     def cost_usd(self, prompt_tokens: int, completion_tokens: int = 0) -> float:
@@ -417,9 +441,10 @@ class CostBudget:
 
                 updated, event, error = self._ledger_transaction(reserve_on)
                 if error is None:
-                    self._day_spent = updated
                     self._holds.append((day_key, estimate))
-                    self._reserved += estimate
+                    with self._state_lock:
+                        self._day_spent = updated
+                        self._reserved += estimate
                     return estimate
             else:
                 day_observed = self._day_spent + self._reserved_for_day_locked(
@@ -430,7 +455,8 @@ class CostBudget:
                 )
                 if error is None:
                     self._holds.append((self._day_key, estimate))
-                    self._reserved += estimate
+                    with self._state_lock:
+                        self._reserved += estimate
                     return estimate
         if event is not None:
             self._publish_exceeded(event)
@@ -445,7 +471,8 @@ class CostBudget:
             return
         with self._lock:
             removed = self._take_holds_locked(amount)
-            self._reserved = max(0.0, self._reserved - amount)
+            with self._state_lock:
+                self._reserved = max(0.0, self._reserved - amount)
             if self._day_ledger_path is not None and removed:
                 self._apply_day_deltas_locked(_undo_deltas(removed), 0.0)
 
@@ -499,13 +526,15 @@ class CostBudget:
         event: Optional[BudgetExceededEvent] = None
         with self._lock:
             removed = self._take_holds_locked(reserve)
-            self._reserved = max(0.0, self._reserved - reserve)
+            with self._state_lock:
+                self._reserved = max(0.0, self._reserved - reserve)
             self._roll_day_if_needed()
             session_before = self._session_spent
             # One ledger write undoes the provisionals and charges today.
             day_before = self._apply_day_deltas_locked(_undo_deltas(removed), amount)
             if amount > 0.0:
-                self._session_spent += amount
+                with self._state_lock:
+                    self._session_spent += amount
             event, _hard_stop = self._hard_stop_after_spend_locked(
                 session_before=session_before,
                 day_before=day_before,
@@ -552,7 +581,8 @@ class CostBudget:
             # Day first, so a corrupt ledger cannot leave session advanced
             # while the shared day ledger silently under-counts.
             day_before = self._apply_day_deltas_locked({}, amount)
-            self._session_spent += amount
+            with self._state_lock:
+                self._session_spent += amount
             event, _hard_stop = self._hard_stop_after_spend_locked(
                 session_before=session_before,
                 day_before=day_before,
@@ -716,7 +746,9 @@ class CostBudget:
         self._deliver_exceeded(event)
 
     def _deliver_exceeded(self, event: BudgetExceededEvent) -> None:
-        with self._lock:
+        # The short lock only: the event loop calls this while a ledger step
+        # of this budget may hold the transaction lock across its file work.
+        with self._state_lock:
             buses = list(self._attachments)
         if not buses:
             logger.warning(
@@ -732,11 +764,14 @@ class CostBudget:
             bus.emit(event)
 
     def _roll_day_if_needed(self) -> None:
+        """Move to the new UTC day; the caller holds self._lock."""
         today = _utc_day_key()
         if today == self._day_key:
             return
-        self._day_key = today
-        self._day_spent = self._load_day_spent(today)
+        day_spent = self._load_day_spent(today)
+        with self._state_lock:
+            self._day_key = today
+            self._day_spent = day_spent
         self._day_crossed = False
 
     def _load_day_spent(self, day_key: str) -> float:
@@ -757,8 +792,10 @@ class CostBudget:
         """Refresh in-memory day spend from disk without a lock (caller holds self._lock)."""
         if self._day_ledger_path is None:
             return self._day_spent
-        self._day_spent = self._load_day_spent(self._day_key)
-        return self._day_spent
+        day_spent = self._load_day_spent(self._day_key)
+        with self._state_lock:
+            self._day_spent = day_spent
+        return day_spent
 
     def _ledger_lane(self) -> "_LedgerLane":
         """This budget's ledger lane, kept alive for as long as the budget is."""
@@ -773,18 +810,20 @@ class CostBudget:
         """Run one read-modify-write of the day ledger; return what change returns.
 
         The caller holds self._lock; the lock order is that lock, the
-        ledger's in-process gate, then the cross-process flock. Deferred
-        deltas are folded into the document before change sees it, and are
-        cleared only once the write lands. The document is written once,
-        when it changed, and the directory is fsynced after both locks are
-        released. Nothing is written when change raises.
+        ledger's in-process gate, then the cross-process flock (see
+        _ledger_locks for how a wait that runs out or is abandoned ends).
+        Deferred deltas are folded into the document before change sees it,
+        and are cleared only once the write lands. The document is written
+        once, when it changed, and the directory is fsynced after both locks
+        are released. Nothing is written when change raises.
         """
-        _warn_if_on_an_event_loop()
         path = self._day_ledger_path
         if path is None:
             raise ConfigurationError("this CostBudget has no day ledger.")
+        lane = self._ledger_lane()
+        _warn_if_on_an_event_loop(lane, path)
         written = False
-        with self._ledger_lane().gate, _DayLedgerFileLock(path):
+        with _ledger_locks(lane, path):
             data = self._read_ledger_object_unlocked(path)
             before = dict(data)
             for day_key, delta in self._pending_day_deltas.items():
@@ -815,7 +854,8 @@ class CostBudget:
         path = self._day_ledger_path
         if path is None:
             before = self._day_spent
-            self._day_spent = max(0.0, self._day_spent + charge)
+            with self._state_lock:
+                self._day_spent = max(0.0, self._day_spent + charge)
             return before
 
         def apply(data: dict) -> Tuple[float, float]:
@@ -844,7 +884,8 @@ class CostBudget:
             if charge > 0.0:
                 self._defer_day_delta_locked(today, charge)
             return before
-        self._day_spent = after
+        with self._state_lock:
+            self._day_spent = after
         return before
 
     def _defer_day_delta_locked(self, day_key: str, delta: float) -> None:
@@ -853,7 +894,8 @@ class CostBudget:
             self._pending_day_deltas.get(day_key, 0.0) + delta
         )
         if day_key == self._day_key:
-            self._day_spent = max(0.0, self._day_spent + delta)
+            with self._state_lock:
+                self._day_spent = max(0.0, self._day_spent + delta)
 
     @staticmethod
     def _require_day_usd(data: dict, day_key: str, path: Path) -> float:
@@ -865,11 +907,6 @@ class CostBudget:
                 f"day ledger at {path} has a non-numeric USD value for {day_key}."
             )
         return float(parsed)
-
-    @staticmethod
-    def _read_day_spent_unlocked(path: Path, day_key: str) -> float:
-        data = CostBudget._read_ledger_object_unlocked(path)
-        return CostBudget._require_day_usd(data, day_key, path)
 
     @staticmethod
     def _read_ledger_object_unlocked(path: Path) -> dict:
@@ -905,25 +942,64 @@ class _DayLedgerFileLock(PosixFileLock):
     Budgets in one process take turns at the in-process gate first, so only
     other processes contend here, each holding the lock for one write. The
     wait is sized for a stuck peer, as the work queue's lock is, so running
-    out of it means another process held the lock that long. The class
-    attributes are what tests patch.
+    out of it means another process held the lock that long. With wait
+    False it makes one try, for a lane whose last wait ran out. A step whose
+    caller is cancelled stops waiting at the next retry and raises
+    DayLedgerBusyError saying so. The class attributes are what tests patch.
     """
 
     _LOCK_TIMEOUT_S = 30.0
     _LOCK_RETRY_S = 0.02
 
-    def __init__(self, ledger_path: Path) -> None:
+    def __init__(
+        self,
+        ledger_path: Path,
+        *,
+        wait: bool = True,
+        cancel: Optional[threading.Event] = None,
+    ) -> None:
         lock_path = _ledger_lock_path(ledger_path)
-        super().__init__(
-            lock_path,
-            timeout_s=self._LOCK_TIMEOUT_S,
-            retry_s=self._LOCK_RETRY_S,
-            busy_error=DayLedgerBusyError,
-            busy_message=(
+        if wait:
+            message = (
                 f"could not lock day ledger at {lock_path} "
                 f"within {self._LOCK_TIMEOUT_S:.2f}s: another process held it"
-            ),
+            )
+        else:
+            message = (
+                f"could not lock day ledger at {lock_path}: another process "
+                f"has held it past the {self._LOCK_TIMEOUT_S:.2f}s wait and "
+                "still holds it"
+            )
+        super().__init__(
+            lock_path,
+            timeout_s=self._LOCK_TIMEOUT_S if wait else 0.0,
+            retry_s=self._LOCK_RETRY_S,
+            busy_error=DayLedgerBusyError,
+            busy_message=message,
         )
+        self._cancel = cancel
+        self.abandoned = False
+
+    def _stop_waiting(self) -> bool:
+        if self._cancel is not None and self._cancel.is_set():
+            self.abandoned = True
+        return self.abandoned
+
+    def __enter__(self) -> "_DayLedgerFileLock":
+        try:
+            super().__enter__()
+        except DayLedgerBusyError:
+            if self.abandoned:
+                raise DayLedgerBusyError(_abandoned_message(self._lock_path)) from None
+            raise
+        return self
+
+
+def _abandoned_message(lock_path: Path) -> str:
+    return (
+        f"stopped waiting for the day ledger lock at {lock_path}: "
+        "the caller was cancelled"
+    )
 
 
 def _ledger_lock_path(ledger_path: Path) -> Path:
@@ -942,7 +1018,9 @@ class _LedgerLane:
     """One ledger path's in-process gate and the one thread its async steps run on.
 
     Every CostBudget on the path holds the same lane, so the lane, and its
-    thread, live until the last of them is collected.
+    thread, live until the last of them is collected. peer_busy is read and
+    written under the gate only. warned_on_loop records that a write on an
+    event-loop thread was warned about for this path.
     """
 
     def __init__(self) -> None:
@@ -950,6 +1028,50 @@ class _LedgerLane:
         self.executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="fairlib-day-ledger"
         )
+        self.peer_busy = False
+        self.warned_on_loop = False
+
+
+@contextmanager
+def _ledger_locks(lane: _LedgerLane, path: Path) -> Iterator[None]:
+    """Hold the lane's gate, then the ledger's flock, keeping the lane's busy state.
+
+    A flock wait that runs out marks the lane peer busy, so the steps behind
+    it, on any budget of the path, try the lock once each instead of waiting
+    again; the first step that gets the lock clears the mark. A step run by
+    budget_step_off_loop whose caller is cancelled stops waiting, at the gate
+    or the flock, at the next retry, with DayLedgerBusyError and before any
+    write; that marks nothing.
+    """
+    cancel = _STEP_CANCEL.get()
+    _enter_gate(lane.gate, cancel, _ledger_lock_path(path))
+    try:
+        file_lock = _DayLedgerFileLock(path, wait=not lane.peer_busy, cancel=cancel)
+        try:
+            file_lock.__enter__()
+        except DayLedgerBusyError:
+            if not file_lock.abandoned:
+                lane.peer_busy = True
+            raise
+        lane.peer_busy = False
+        try:
+            yield
+        finally:
+            file_lock.__exit__(None, None, None)
+    finally:
+        lane.gate.release()
+
+
+def _enter_gate(
+    gate: threading.Lock, cancel: Optional[threading.Event], lock_path: Path
+) -> None:
+    """Take a lane's gate; a cancelled step stops waiting at the next retry."""
+    if cancel is None:
+        gate.acquire()
+        return
+    while not gate.acquire(timeout=_DayLedgerFileLock._LOCK_RETRY_S):
+        if cancel.is_set():
+            raise DayLedgerBusyError(_abandoned_message(lock_path))
 
 
 class _LedgerRegistry:
@@ -987,30 +1109,32 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_reset_ledger_registry)
 
 
-_on_loop_warned = False
-
-
-def _warn_if_on_an_event_loop() -> None:
-    """Log once per process when a ledger write runs on an event-loop thread."""
-    global _on_loop_warned
-    if _on_loop_warned:
+def _warn_if_on_an_event_loop(lane: _LedgerLane, path: Path) -> None:
+    """Log once per ledger path when a ledger write runs on an event-loop thread."""
+    if lane.warned_on_loop:
         return
     try:
         asyncio.get_running_loop()
     except RuntimeError:
         return
-    _on_loop_warned = True
+    lane.warned_on_loop = True
     logger.warning(
-        "A CostBudget day-ledger write is running on an event-loop thread and "
-        "blocks the loop for its fsyncs. An adapter's ainvoke opens "
+        "A CostBudget write to the day ledger at %s is running on an event-loop "
+        "thread and blocks the loop for its fsyncs. An adapter's ainvoke opens "
         "self._invocation(messages) with async with, and async code charges a "
         "budget through ModelInvocation or consume_model_stream, which run the "
-        "ledger on its own thread."
+        "ledger on its own thread.",
+        log_safe(str(path)),
     )
 
 
 _EVENT_SINK: ContextVar[Optional[List[Tuple[CostBudget, BudgetExceededEvent]]]] = (
     ContextVar("fairlib_budget_event_sink", default=None)
+)
+# Set by budget_step_off_loop in a step's context: the step's ledger waits
+# poll it and stop once the step's caller is cancelled.
+_STEP_CANCEL: ContextVar[Optional[threading.Event]] = ContextVar(
+    "fairlib_budget_step_cancel", default=None
 )
 
 
@@ -1030,7 +1154,12 @@ async def budget_step_off_loop(
     queued: a cancellation that arrives meanwhile waits for it, then undo
     (when given) runs on the step's result, on the ledger thread too, and
     the cancellation propagates, so a reservation the caller never received
-    is handed back. An undo that raises is logged and the cancellation still
+    is handed back. A step waiting for the ledger's locks stops waiting at
+    the next retry once its caller is cancelled, before any write: a
+    reserve is refused, so nothing is held, and a settle or release is kept
+    in process for the next write, so the caller is released at once. A
+    step not yet started waits for the step ahead of it, at most one lock
+    wait. An undo that raises is logged and the cancellation still
     propagates. An exception the step raises propagates; under a
     cancellation it is logged and becomes the cause of the CancelledError.
     """
@@ -1038,9 +1167,11 @@ async def budget_step_off_loop(
         return step()
     lane = budget._ledger_lane()
     collected: List[Tuple[CostBudget, BudgetExceededEvent]] = []
+    cancel = threading.Event()
 
     def on_ledger_thread() -> _T:
         _EVENT_SINK.set(collected)
+        _STEP_CANCEL.set(cancel)
         return step()
 
     context = contextvars.copy_context()
@@ -1054,6 +1185,7 @@ async def budget_step_off_loop(
                 await asyncio.wait({future})
             except asyncio.CancelledError:
                 cancelled = True
+                cancel.set()
     finally:
         for owner, event in collected:
             owner._deliver_exceeded(event)

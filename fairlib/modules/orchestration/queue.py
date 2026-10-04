@@ -69,6 +69,8 @@ logger = get_logger(__name__)
 
 _QUEUE_LOCK_TIMEOUT_S = 30.0
 _QUEUE_LOCK_RETRY_S = 0.02
+# How many unmovable job files one queue remembers having warned about.
+_UNMOVABLE_WARNED_MAX = 1024
 _FILE_MODE = 0o600
 _DIR_MODE = 0o700
 
@@ -124,8 +126,9 @@ class FileWorkQueue(AbstractWorkQueue):
         self._limits = resolved
         self._events = events
         self._lock_path = self._root / ".queue.lock"
-        # Job files whose move into corrupt/ failed and were warned about.
-        self._unmovable_warned: set[str] = set()
+        # Job files whose move into corrupt/ failed and were warned about,
+        # oldest first, at most _UNMOVABLE_WARNED_MAX of them.
+        self._unmovable_warned: dict[str, None] = {}
 
     def _queue_lock(self) -> PosixFileLock:
         return PosixFileLock(
@@ -680,6 +683,19 @@ class FileWorkQueue(AbstractWorkQueue):
             self._quarantine(path, exception_text(exc))
             return None
 
+    def _remember_unmovable(self, key: str) -> None:
+        """Remember a warned unmovable file, keeping at most _UNMOVABLE_WARNED_MAX.
+
+        Files that no longer exist are forgotten first, then the oldest.
+        """
+        warned = self._unmovable_warned
+        if len(warned) >= _UNMOVABLE_WARNED_MAX:
+            for gone in [name for name in warned if not os.path.lexists(name)]:
+                del warned[gone]
+            while len(warned) >= _UNMOVABLE_WARNED_MAX:
+                del warned[next(iter(warned))]
+        warned[key] = None
+
     def _quarantine(self, path: Path, reason: str) -> None:
         """Move a job file the queue cannot use into corrupt/ with a reason note.
 
@@ -697,7 +713,7 @@ class FileWorkQueue(AbstractWorkQueue):
         except OSError as exc:
             if str(path) in self._unmovable_warned:
                 return
-            self._unmovable_warned.add(str(path))
+            self._remember_unmovable(str(path))
             logger.warning(
                 "Job file %s/%s is left in place: it could not be moved into "
                 "%s (%s): %s",
@@ -708,7 +724,7 @@ class FileWorkQueue(AbstractWorkQueue):
                 exception_text(exc),
             )
             return
-        self._unmovable_warned.discard(str(path))
+        self._unmovable_warned.pop(str(path), None)
         note = target.with_suffix(target.suffix + ".reason")
         try:
             note.write_text(

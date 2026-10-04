@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import errno
 import json
+import logging
 import math
 import os
 import stat
@@ -13,12 +15,14 @@ from typing import Any
 
 import pytest
 
+import fairlib.core.persistence as persistence_module
 from fairlib.core.budget import CostBudget, CostRates
 from fairlib.core.checkpoint import AgentCheckpoint
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.message import Message
 from fairlib.core.persistence import (
     checked_storage_id,
+    fsync_directory,
     is_storage_id,
     write_text_atomic,
 )
@@ -490,3 +494,40 @@ def test_sync_directory_false_leaves_the_directory_fsync_to_the_caller(
 
     assert synced == [False]
     assert (tmp_path / "state.json").read_text(encoding="utf-8") == "{}"
+
+
+def test_fsync_directory_warns_once_per_directory_when_the_sync_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(persistence_module, "_UNSYNCED_DIRECTORIES", set())
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+
+    def failing(fd: int) -> None:
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(persistence_module.os, "fsync", failing)
+    with caplog.at_level(logging.WARNING, logger="fairlib.core.persistence"):
+        fsync_directory(first)
+        fsync_directory(first)
+        fsync_directory(second)
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 2
+    assert "first" in warnings[0] and "second" in warnings[1]
+
+
+def test_fsync_directory_is_silent_where_the_platform_cannot_sync_a_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(persistence_module, "_UNSYNCED_DIRECTORIES", set())
+
+    def unsupported(fd: int) -> None:
+        raise OSError(errno.EINVAL, "Invalid argument")
+
+    monkeypatch.setattr(persistence_module.os, "fsync", unsupported)
+    with caplog.at_level(logging.WARNING, logger="fairlib.core.persistence"):
+        fsync_directory(tmp_path)
+
+    assert [r for r in caplog.records if r.levelno == logging.WARNING] == []

@@ -22,7 +22,9 @@ class PosixFileLock:
 
     Uses LOCK_NB with a bounded retry so a stuck peer cannot freeze the caller
     for an unbounded wait. timeout_s and retry_s are constructor knobs; the
-    day ledger and the work queue each size the wait for a stuck peer.
+    day ledger and the work queue each size the wait for a stuck peer. After
+    each failed try the wait asks _stop_waiting whether to give up early;
+    it never does here, and a subclass whose caller can be cancelled says so.
     """
 
     def __init__(
@@ -52,7 +54,7 @@ class PosixFileLock:
                 fcntl.flock(self._handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                 return self
             except BlockingIOError:
-                if time.monotonic() >= deadline:
+                if time.monotonic() >= deadline or self._stop_waiting():
                     self._handle.close()
                     self._handle = None
                     message = self._busy_message or (
@@ -67,6 +69,10 @@ class PosixFileLock:
                 raise ConfigurationError(
                     f"could not lock {self._lock_path}: {exception_text(exc)}"
                 ) from exc
+
+    def _stop_waiting(self) -> bool:
+        """Whether the wait gives up before its timeout; False unless a subclass decides."""
+        return False
 
     def __exit__(self, *args: object) -> None:
         if self._handle is not None:

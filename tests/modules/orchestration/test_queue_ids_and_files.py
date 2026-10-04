@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+import fairlib.modules.orchestration.queue as queue_module
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import JobQuarantinedEvent
@@ -297,3 +298,32 @@ def test_a_quarantine_that_keeps_failing_warns_once_per_file_per_queue(
     second, _ = _queue(tmp_path)
     assert second.claim(worker_id="w") is None
     assert _left_in_place() == 2
+
+
+def test_the_unmovable_files_a_queue_remembers_are_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(queue_module, "_UNMOVABLE_WARNED_MAX", 2)
+    queue, _quarantined = _queue(tmp_path)
+    placed = [
+        _place(tmp_path, "pending", name, _job(name, lineage=5))
+        for name in ("bad1", "bad2", "bad3")
+    ]
+    real_replace = Path.replace
+
+    def refusing_replace(self: Path, target: Any) -> Path:
+        if Path(target).parent.name == "corrupt":
+            raise PermissionError(13, "Permission denied", str(target))
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", refusing_replace)
+    for _ in range(3):
+        assert queue.claim(worker_id="w") is None
+        assert len(queue._unmovable_warned) <= 2
+
+    # Files that are gone are forgotten before a new one is remembered.
+    for path in placed:
+        path.unlink()
+    _place(tmp_path, "pending", "bad4", _job("bad4", lineage=5))
+    assert queue.claim(worker_id="w") is None
+    assert [Path(p).name for p in queue._unmovable_warned] == ["bad4.json"]

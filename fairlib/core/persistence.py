@@ -13,6 +13,7 @@ writing a backend of their own uses the same helpers.
 
 from __future__ import annotations
 
+import errno
 import json
 import math
 import os
@@ -25,6 +26,7 @@ from typing import Any, Callable, NamedTuple, Optional, Sequence
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.json_utils import MAX_JSON_DEPTH, MAX_QUOTED_KEY_CHARS, nests_too_deep
 from fairlib.core.limits import exact_isinstance, exact_str, exception_text, type_name
+from fairlib.core.log import get_logger
 from fairlib.core.text_hygiene import LONE_SURROGATE, log_safe
 
 __all__ = [
@@ -38,6 +40,8 @@ __all__ = [
     "write_text_atomic",
 ]
 
+logger = get_logger(__name__)
+
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _STORAGE_ID = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}")
 _PLAIN_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,79}")
@@ -47,6 +51,12 @@ _LONG_INT_BITS = 10_000
 # How many skipped file names a warning names, and the longest one shown.
 _SHOWN_NAMES = 20
 _SHOWN_NAME_CHARS = 255
+# A directory fsync failing with one of these means the platform cannot
+# sync a directory, which is not worth a warning.
+_CANNOT_SYNC_A_DIRECTORY = frozenset({errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP})
+# Directories whose failed fsync was warned about; cleared when it is full.
+_UNSYNCED_DIRECTORIES: set[str] = set()
+_UNSYNCED_DIRECTORIES_MAX = 256
 
 
 class _Path(NamedTuple):
@@ -257,8 +267,10 @@ def _kept_mode(target: Path) -> int | None:
 def fsync_directory(directory: Path) -> None:
     """Flush a directory entry change to disk where the platform allows it.
 
-    A directory that cannot be opened or synced is left as it is; nothing
-    is raised.
+    Nothing is raised. A directory that cannot be opened, or a platform that
+    cannot sync a directory, is left as it is. A sync that fails otherwise
+    (an I/O error) logs a warning once per directory, since the rename it
+    should make durable may not survive a power loss.
     """
     try:
         dir_fd = os.open(directory, os.O_RDONLY)
@@ -266,10 +278,26 @@ def fsync_directory(directory: Path) -> None:
         return
     try:
         os.fsync(dir_fd)
-    except OSError:
-        pass
+    except OSError as exc:
+        if exc.errno not in _CANNOT_SYNC_A_DIRECTORY:
+            _warn_unsynced_directory(directory, exc)
     finally:
         os.close(dir_fd)
+
+
+def _warn_unsynced_directory(directory: Path, exc: OSError) -> None:
+    key = str(directory)
+    if key in _UNSYNCED_DIRECTORIES:
+        return
+    if len(_UNSYNCED_DIRECTORIES) >= _UNSYNCED_DIRECTORIES_MAX:
+        _UNSYNCED_DIRECTORIES.clear()
+    _UNSYNCED_DIRECTORIES.add(key)
+    logger.warning(
+        "Could not fsync directory %s, so a file renamed into it may not "
+        "survive a power loss: %s",
+        log_safe(key),
+        exception_text(exc),
+    )
 
 
 def checked_storage_id(value: object, *, what: str) -> str:
