@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import json
 import os
-import pickle
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional
 
 import numpy as np
@@ -12,6 +10,13 @@ import numpy as np
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.memory import AbstractEmbedder, AbstractVectorStore
 from fairlib.core.json_utils import plain_data
+from fairlib.core.limits import exact_isinstance
+from fairlib.core.persistence import (
+    json_document_text,
+    read_json_document,
+    strict_json_data,
+    write_text_atomic,
+)
 from fairlib.core.types import Document
 from fairlib.modules.memory.filters import metadata_matches
 
@@ -44,6 +49,14 @@ except Exception:
 class FaissVectorStore(AbstractVectorStore):
     """
     FAISS-backed vector store that stores and returns Document objects.
+
+    An index directory holds index.faiss (faiss.write_index) and
+    mapping.json, the documents' text and metadata as strict JSON, written
+    atomically with the mode a plain write gives, the mode of index.faiss
+    beside it. The directory is trusted input: faiss.read_index parses
+    index.faiss as a binary file. No pickle is read or written; a directory
+    holding only a mapping.pkl, from a fair-llm older than 0.5.0, is refused
+    (re-ingest the documents).
     """
 
     def __init__(
@@ -162,61 +175,87 @@ class FaissVectorStore(AbstractVectorStore):
         return int(self.index.ntotal) if self.index is not None else 0
 
     def load(self) -> bool:
-        """Load index and mapping from disk. Returns True if successful."""
+        """Load index and mapping from disk. Returns True if successful.
+
+        Returns False when the directory holds no index.faiss or no
+        mapping.json. A mapping.json written by 0.6.4 that holds NaN loads;
+        the next persist refuses that value.
+
+        Raises:
+            ConfigurationError: Naming the file, when the directory holds a
+                mapping.pkl and no mapping.json (re-ingest the documents),
+                or when mapping.json cannot be read or is not an object
+                holding a list of str page_contents and a list of dict
+                metadatas of the same length.
+        """
         has_json_mapping = os.path.exists(self._mapping_json_path)
-        has_pickle_mapping = os.path.exists(self._mapping_path)
-        if not (
-            os.path.exists(self._index_path)
-            and (has_json_mapping or has_pickle_mapping)
-        ):
+        if not has_json_mapping and os.path.exists(self._mapping_path):
+            raise ConfigurationError(
+                f"{self._mapping_path} is a pickled mapping, which fairlib does "
+                "not read; re-ingest the documents to write mapping.json."
+            )
+        if not (os.path.exists(self._index_path) and has_json_mapping):
             return False
 
+        data = read_json_document(self._mapping_json_path, what="FAISS mapping")
+        texts, metas = self._checked_mapping(data)
         cpu_index = faiss.read_index(self._index_path)
         self.index = cpu_index
         self.index_dim = cpu_index.d
-
-        if has_json_mapping:
-            with open(self._mapping_json_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-        else:
-            # Backward-compatible fallback for indexes produced before the
-            # versioned JSON mapping file existed. Only load trusted local
-            # mappings; pickle can execute code during unpickling.
-            with open(self._mapping_path, "rb") as f:
-                data = pickle.load(f)
-
-        texts: List[str] = list(data.get("page_contents", []))
-        metas: List[Dict[str, Any]] = list(data.get("metadatas", [{} for _ in texts]))
         self._documents = [Document(t, m) for t, m in zip(texts, metas)]
-
-        if self.index_dim is None:
-            self.index_dim = data.get("dim")
 
         self._maybe_move_to_gpu()
         return True
 
+    def _checked_mapping(self, data: Any) -> tuple[List[str], List[Dict[str, Any]]]:
+        """The page contents and metadatas of a mapping document, or a refusal naming the file."""
+        where = f"FAISS mapping {self._mapping_json_path}"
+        if not exact_isinstance(data, dict):
+            raise ConfigurationError(f"{where} is not a JSON object.")
+        texts = data.get("page_contents")
+        metas = data.get("metadatas")
+        if not exact_isinstance(texts, list) or not all(
+            exact_isinstance(text, str) for text in texts
+        ):
+            raise ConfigurationError(f"{where}: page_contents is not a list of str.")
+        if not exact_isinstance(metas, list) or not all(
+            exact_isinstance(meta, dict) for meta in metas
+        ):
+            raise ConfigurationError(f"{where}: metadatas is not a list of objects.")
+        if len(texts) != len(metas):
+            raise ConfigurationError(
+                f"{where} holds {len(texts)} page_contents and {len(metas)} "
+                "metadatas; they pair one to one."
+            )
+        return texts, metas
+
     def persist(self):
-        """Persist CPU index and mappings to disk."""
+        """Persist the CPU index and mapping.json to disk.
+
+        The mapping is strict JSON (an enum member in metadata is written as
+        its value); a value JSON does not hold, NaN included, is refused
+        with ConfigurationError naming its key path before either file is
+        written.
+        """
         if self.index is None:
             return
-        os.makedirs(self.index_dir, exist_ok=True)
-        faiss.write_index(self.index, self._index_path)
-
         texts = [d.page_content for d in self._documents]
         # An enum member in caller metadata is written as its value.
-        metas = [plain_data(d.metadata, copy_leaves=False) for d in self._documents]
+        metas = [
+            plain_data(d.metadata, copy_leaves=False, expand_dataclasses=False)
+            for d in self._documents
+        ]
         payload = {
             "version": 1,
             "page_contents": texts,
             "metadatas": metas,
             "dim": self.index_dim,
         }
-        with open(self._mapping_json_path, "w", encoding="utf-8") as f:
-            json.dump(payload, f, indent=2, sort_keys=True)
-        # Keep the historical filename for existing tests and downstream tools
-        # that still look for mapping.pkl. New code should prefer mapping.json.
-        with open(self._mapping_path, "wb") as f:
-            pickle.dump(payload, f)
+        text = json_document_text(strict_json_data(payload, what="FAISS mapping"))
+        os.makedirs(self.index_dir, exist_ok=True)
+        faiss.write_index(self.index, self._index_path)
+        # The mode a plain write gives, as index.faiss beside it has.
+        write_text_atomic(self._mapping_json_path, text, mode=0o666)
 
     def clear(self):
         """Clear in-memory index/mappings (does not delete files)."""

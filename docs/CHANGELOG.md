@@ -30,13 +30,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   place. Migration: rename stored sessions or jobs whose id falls outside the alphabet (the warning names each
   file), and resume a session by the `session_id` its record carries; repair or delete a session, checkpoint or job
   file the load names as malformed (a save of that session replaces it).
-- **Breaking:** session, checkpoint, trace and work-queue payload data are written as JSON data only: str keys,
-  finite numbers, valid UTF-8 text, nesting within the reader's depth limit, and dict, list, str, int, float, bool
-  or None (an enum member is written as its value). A tuple, set, datetime, dataclass, non-str key, NaN or infinity
-  is refused with `ConfigurationError` naming the key path. A file holding NaN or an infinity loads, and its next
-  save refuses that value, so a restored session whose messages carry NaN metadata fails its next save until the
-  value is cleaned. Migration: clean non-JSON metadata, NaN included (a running session holding NaN is left running
-  by `recover_interrupted_sessions` until cleaned).
+- **Breaking:** session, checkpoint, trace, work-queue payload and FAISS mapping data are written as JSON data only:
+  str keys, finite numbers, valid UTF-8 text, nesting within the reader's depth limit, and dict, list, str, int,
+  float, bool or None (an enum member is written as its value). A tuple, set, datetime, dataclass, non-str key, NaN
+  or infinity is refused with `ConfigurationError` naming the key path. A file holding NaN or an infinity loads, and
+  its next save refuses that value, so a restored session whose messages carry NaN metadata fails its next save
+  until the value is cleaned. Migration: clean non-JSON metadata, NaN included (a running session holding NaN is
+  left running by `recover_interrupted_sessions` until cleaned).
 - **Breaking:** `AbstractAgentRunTrace`, `AbstractTraceEventRecord`, `AbstractTraceStepRecord`, `AbstractCheckpoint`
   and `AbstractSessionRecord` declare their read members, and `AbstractAgentRunTrace[EventT, StepT]`,
   `AbstractTraceStepRecord[EventT]` and `AbstractSessionRecord[CheckpointT]` take their record types as type
@@ -47,7 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   record (and its record types as type arguments).
 - **Breaking:** a new session, checkpoint, trace or budget-ledger file is created with mode 0600 (readable by its
   owner only; the umask applies); a rewritten file keeps its mode. A new work-queue file is 0600 too; a new
-  agent-config export takes the mode a plain write gives. Migration: chmod a new file that a group must read, and
+  agent-config export takes the mode a plain write gives, and a new FAISS `mapping.json` takes that mode too, the
+  mode of the `index.faiss` file beside it. Migration: chmod a new file that a group must read, and
   point a session, checkpoint, trace or ledger path at the real file rather than a symlink.
 - **Breaking:** `SessionStatus` is defined in `fairlib.core.interfaces.session`; import it from `fairlib` or there.
 - **Breaking:** `AbstractSessionStore.save` and `save_agent` take `status=None`, which keeps the stored status (IDLE
@@ -82,6 +83,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runs included (an agent loop of your own calls `tool_executor.start_run`); `grounded_context` stays readable after
   the run. Migration: delete calls to `reset_grounding` (an agent loop of your own calls `tool_executor.start_run`
   per run).
+- **Breaking:** `FaissVectorStore` reads and writes `mapping.json` only. A store persisted by fair-llm 0.5.0 or later
+  loads unchanged; a directory holding only `mapping.pkl`, or a `mapping.json` that is not the shape fairlib writes,
+  is refused with `ConfigurationError` naming the file. Migration: re-ingest a pickle-only FAISS index.
 - **Breaking:** `GradeAggregator` refuses grades whose criteria sets differ (`ConfigurationError`) and reports
   criteria in first-seen order; `calculate_grade_statistics` does the same.
 - **Breaking:** the grading tools send no sampling option of their own: a grading call runs at the run's generation
@@ -94,9 +98,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   this way (the grading tools and `RAGQueryTool` raise `ToolInvocationError.wrap` of the failure). Migration: route
   on `ToolInvocationError.kind` RATE_LIMIT / TIMEOUT / CONNECTION and on `retryable` for model failures inside
   tools.
-- Session, checkpoint, trace, budget-ledger, queue and agent-config files are written atomically (a crash leaves the
-  previous file). A symlink at the target is replaced by a regular file, not written through; the file the link
-  names is untouched.
+- Session, checkpoint, trace, budget-ledger, queue, agent-config and FAISS `mapping.json` files are written
+  atomically (a crash leaves the previous file). A symlink at the target is replaced by a regular file, not written
+  through; the file the link names is untouched.
 - When the summarizer's reply is cut off by its output budget or is empty, the history is kept verbatim and
   `MemorySummarizedEvent` fires with `SummarizationReason.SUMMARY_TRUNCATED` or `SUMMARY_EMPTY`.
 - **Breaking:** text-path replies are read one way. SimpleReActPlanner's `tool_input` line is one JSON object (a

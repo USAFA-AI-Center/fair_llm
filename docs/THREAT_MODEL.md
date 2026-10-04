@@ -343,6 +343,15 @@ untrusted text there.
   for a service account); without one a run with it set is refused with
   `SandboxUnavailableError` before any child starts. Without `max_tasks` a
   child that forks in a loop is ended only by the wall clock.
+- `AbstractTool.on_run_start` is not a dispatch: it runs in the agent's
+  process, on the parent's tool instance, outside isolation, egress checks and
+  resource bounds, for an `ISOLATED` tool too. It resets run-scoped state and
+  does no I/O; a tool that needs I/O at run start does it in `acall`.
+- `FaissVectorStore` reads and writes no pickle: its `mapping.json` is strict
+  JSON read through `read_json_document`, and a directory holding only a
+  `mapping.pkl` is refused. The index directory stays trusted input:
+  `faiss.read_index` parses `index.faiss` as a binary file, so load an index
+  only from a directory the deployment controls.
 
 The [repository security policy](../SECURITY.md) covers vulnerability reporting
 and dependency controls.

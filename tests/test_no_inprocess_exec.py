@@ -8,7 +8,8 @@ imported from builtins under any name, or through getattr on builtins with
 any name, a computed one included - is in modules/security/code_run.py,
 whose entry point refuses to run unless its process is confined. runpy and code are never imported in fairlib/, and
 pickle and marshal never in the security package or core/sandbox.py, the
-code that reads what a child sends back. pytest is never imported in
+code that reads what a child sends back, nor in the memory package, whose
+stores read index files from disk. pytest is never imported in
 fairlib/: the code execution tool's driver imports it inside the isolated
 child, from source text the scan does not parse. A module is loaded from a
 file path (spec_from_file_location, exec_module, run_path) only by the
@@ -373,6 +374,16 @@ def test_pickle_and_marshal_stay_out_of_the_sandbox_code() -> None:
     offenders = [
         f"{path.relative_to(FAIRLIB)}:{line}: {root}"
         for path in scoped
+        for line, root in _imported_roots(ast.parse(path.read_text(), str(path)))
+        if root in BANNED_IN_SANDBOX_CODE
+    ]
+    assert offenders == []
+
+
+def test_pickle_and_marshal_stay_out_of_the_memory_stores() -> None:
+    offenders = [
+        f"{path.relative_to(FAIRLIB)}:{line}: {root}"
+        for path in sorted((FAIRLIB / "modules/memory").rglob("*.py"))
         for line, root in _imported_roots(ast.parse(path.read_text(), str(path)))
         if root in BANNED_IN_SANDBOX_CODE
     ]
