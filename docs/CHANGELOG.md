@@ -70,6 +70,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `exception_text` returns at most 16 KiB (16384 characters); a longer message is cut and ends with
   `...`.
 - **Breaking:** `MemorySummarizedEvent.dropped` carries the original messages on every path.
+- **Breaking:** `SimpleAgent`'s `max_parse_attempts`, `repeat_signature_threshold`, `consecutive_error_threshold`
+  and `max_actions_per_turn` are exact ints in range (`max_parse_attempts` and `max_actions_per_turn` at least 1),
+  else `ConfigurationError`; left as None they read the `agent` and `tool_dispatch` settings sections. Migration:
+  pass an int, or set the `agent` section.
+- **Breaking:** `SimpleAgent` refuses a `budget` that is not a `CostBudget` with `ConfigurationError`, before binding
+  or attaching it, and `AgentFactory` refuses a model whose bound `cost_budget` is not a `CostBudget` the same way.
+  Migration: pass a `CostBudget` as an agent's `budget`.
 - Session, checkpoint, trace, budget-ledger, queue and agent-config files are written atomically (a crash leaves the
   previous file). A symlink at the target is replaced by a regular file, not written through; the file the link
   names is untouched.
@@ -1598,6 +1605,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `checked_read_members` on `AbstractAgentRunTrace`, `AbstractTraceEventRecord`, `AbstractTraceStepRecord`,
   `AbstractCheckpoint` and `AbstractSessionRecord`.
 - `AbstractMemory.stored_history()` and `AbstractMemory.replace_history(messages)`; `BaseAgent.checkpoints`.
+- The `agent` settings section (`AgentSettings`, `LoopGuardSettings`): `max_parse_attempts`,
+  `loop_guard.repeat_signature_threshold`, `loop_guard.consecutive_error_threshold`, `loop_guard.stop_on_trip` (off:
+  the guard only signals), and `LoopGuardStoppedError`, raised after `LoopGuardTrippedEvent` when the switch is on.
 - `strict_json_data` and `write_text_atomic` (`fairlib.core.persistence`).
 - `response_schema`, a call-only neutral generation option: a JSON Schema (a dict whose root type is object) the
   model's reply is constrained to (`CALL_ONLY_OPTION_NAMES`). A run's `generation_options` and a model's construction

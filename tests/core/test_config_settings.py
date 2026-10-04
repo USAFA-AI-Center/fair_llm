@@ -665,3 +665,30 @@ def test_an_empty_default_model_with_no_models_validates() -> None:
     )
     assert loaded.default_model == ""
     assert loaded.models == {}
+
+
+def test_the_agent_section_refuses_counts_that_are_not_exact_ints(
+    tmp_path: Path,
+) -> None:
+    for section in (
+        "agent:\n  max_parse_attempts: '2'\n",
+        "agent:\n  max_parse_attempts: true\n",
+        "agent:\n  max_parse_attempts: 0\n",
+        "agent:\n  loop_guard:\n    repeat_signature_threshold: 2.0\n",
+        "agent:\n  loop_guard:\n    consecutive_error_threshold: -1\n",
+        "agent:\n  loop_guard:\n    stop_on_trip: 'yes'\n",
+        "agent:\n  unknown: 1\n",
+    ):
+        settings_file = tmp_path / "agent.yml"
+        settings_file.write_text(_MINIMAL_SETTINGS + section, encoding="utf-8")
+        with pytest.raises(ConfigurationError, match="agent"):
+            load_settings(settings_file)
+    settings_file.write_text(
+        _MINIMAL_SETTINGS
+        + "agent:\n  max_parse_attempts: 3\n  loop_guard:\n    stop_on_trip: true\n",
+        encoding="utf-8",
+    )
+    loaded = load_settings(settings_file)
+    assert loaded.agent.max_parse_attempts == 3
+    assert loaded.agent.loop_guard.stop_on_trip is True
+    assert loaded.agent.loop_guard.repeat_signature_threshold == 3

@@ -38,7 +38,7 @@ from fairlib.core.agent_config import (
     parse_multi_agent_document,
     validate_config_version,
 )
-from fairlib.core.budget import CostBudget
+from fairlib.core.budget import CostBudget, require_cost_budget
 from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.events import PromptsReloadedEvent
 from fairlib.core.interfaces.llm import AbstractChatModel
@@ -621,7 +621,9 @@ class AgentFactory:
         if budget is not None:
             return budget
         llm = self._require_llm()
-        bound = getattr(llm, "cost_budget", None)
+        # The model's bound budget is read through the chat-model contract
+        # and checked by its real type, so only a CostBudget is reused.
+        bound = require_cost_budget(llm.cost_budget)
         if bound is not None:
             return bound
         candidate = CostBudget.from_settings()

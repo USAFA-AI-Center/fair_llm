@@ -16,10 +16,20 @@ verification (post-action checks), and screening (the shared outcome shape).
 
 import dataclasses
 import difflib
-from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple, Union
+from typing import (
+    Any,
+    Dict,
+    List,
+    Mapping,
+    NamedTuple,
+    NoReturn,
+    Optional,
+    Tuple,
+    Union,
+)
 
 from fairlib.core.base_agent import BaseAgent
-from fairlib.core.budget import CostBudget
+from fairlib.core.budget import CostBudget, require_cost_budget
 from fairlib.core.capabilities import AgentCapability
 from fairlib.core.errors import (
     CapabilityDeniedError,
@@ -27,6 +37,7 @@ from fairlib.core.errors import (
     DegradedResponse,
     FairlibError,
     InvalidAgentInputError,
+    LoopGuardStoppedError,
     MaxStepsExceeded,
     PlannerParseError,
     PromptConfigurationUnsupportedError,
@@ -159,22 +170,25 @@ def require_shared_tool_registry(
         )
 
 
-def _checked_max_tool_retries(value: object) -> int:
-    """The retry budget as an exact non-negative int, or ConfigurationError.
+def _checked_count(value: object, name: str, minimum: int) -> int:
+    """value as an exact int of at least minimum (0 or 1), or ConfigurationError naming name.
 
     The value is never converted: a str, a bool, a float or an int subclass
-    is refused by type, a negative int by value.
+    is refused by type, an int below minimum by value.
     """
+    wanted = "a non-negative int" if minimum == 0 else f"an int of at least {minimum}"
     if type(value) is not int:
         raise ConfigurationError(
-            "SimpleAgent max_tool_retries must be a non-negative int; got "
-            f"{type_name(value)}."
+            f"SimpleAgent {name} must be {wanted}; got {type_name(value)}."
         )
-    if value < 0:
-        raise ConfigurationError(
-            f"SimpleAgent max_tool_retries must be a non-negative int; got {value}."
-        )
+    if value < minimum:
+        raise ConfigurationError(f"SimpleAgent {name} must be {wanted}; got {value}.")
     return value
+
+
+def _checked_max_tool_retries(value: object) -> int:
+    """The retry budget as an exact non-negative int, or ConfigurationError."""
+    return _checked_count(value, "max_tool_retries", 0)
 
 
 def require_shared_llm(planner: AbstractPlanner, llm: AbstractChatModel) -> None:
@@ -210,10 +224,10 @@ class SimpleAgent(BaseAgent):
         role_description: Optional[str] = None,
         *,
         events: Optional[AbstractEventBus] = None,
-        repeat_signature_threshold: int = 3,
-        consecutive_error_threshold: int = 3,
+        repeat_signature_threshold: Optional[int] = None,
+        consecutive_error_threshold: Optional[int] = None,
         max_actions_per_turn: Optional[int] = None,
-        max_parse_attempts: int = 2,
+        max_parse_attempts: Optional[int] = None,
         max_tool_retries: Optional[int] = None,
         action_verifier: Optional[Union[AbstractActionVerifier, ActionVerifier]] = None,
         lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
@@ -250,15 +264,24 @@ class SimpleAgent(BaseAgent):
                 tool_executor later runs the same checks.
             repeat_signature_threshold: Consecutive turns with the same
                 (tool_name, tool_input) signature before a
-                LoopGuardTrippedEvent fires. 0 disables. Detection only.
+                LoopGuardTrippedEvent fires. 0 disables; None reads
+                agent.loop_guard.repeat_signature_threshold.
             consecutive_error_threshold: Consecutive turns with a failed or
                 rejected call before a LoopGuardTrippedEvent fires. 0
-                disables. Detection only.
-            max_actions_per_turn: Tool calls one planner turn may issue;
-                None reads tool_dispatch.max_actions_per_turn. An oversized
-                turn takes the corrective re-prompt path.
+                disables; None reads
+                agent.loop_guard.consecutive_error_threshold. A trip of
+                either guard only signals unless
+                agent.loop_guard.stop_on_trip is on; then the run raises
+                LoopGuardStoppedError after the event.
+            max_actions_per_turn: Tool calls one planner turn may issue, an
+                int of at least 1; None reads
+                tool_dispatch.max_actions_per_turn. An oversized turn takes
+                the corrective re-prompt path.
             max_parse_attempts: Planner parse attempts before
-                PlannerParseError propagates, counting the first.
+                PlannerParseError propagates, counting the first, an int of
+                at least 1; None reads agent.max_parse_attempts. Every count
+                here that is not an exact int in range is refused with
+                ConfigurationError.
             max_tool_retries: Re-dispatch budget for retryable READ_ONLY and
                 EXTERNAL_READ failures within one turn (kinds TIMEOUT,
                 CONNECTION, RATE_LIMIT). 0 disables; None reads
@@ -283,7 +306,9 @@ class SimpleAgent(BaseAgent):
                 bind_cost_budget so every billable ModelInvocation /
                 stream call is reserved and settled. Agents that share one
                 model must share one CostBudget; attaching a second budget
-                to the same model raises ConfigurationError.
+                to the same model raises ConfigurationError, and so does a
+                budget that is not a CostBudget, before it is bound or
+                attached.
         """
         self.llm = llm
         self.planner = planner
@@ -303,31 +328,64 @@ class SimpleAgent(BaseAgent):
         require_shared_llm(planner, llm)
         self.role_description = role_description
 
-        self.budget = budget
+        # The budget is checked first, then bound to the model (which
+        # refuses a second budget), and only then attached to the bus, so a
+        # refused budget never subscribes.
+        self.budget = require_cost_budget(budget)
         if self.budget is not None:
+            self.llm.bind_cost_budget(self.budget)
             self.budget.attach(self.events)
-            bind_budget = getattr(self.llm, "bind_cost_budget", None)
-            if callable(bind_budget):
-                bind_budget(self.budget)
             # EXTERNAL ceilings come from limits.budget.max_external_calls or
             # the security manager constructor; spend budgets do not invent one.
         self.planner.bind_event_bus(self.events)
 
         # Loop guards are always on; they detect repetition and runs of
         # failures across turns, and a verification rejection counts as a
-        # failure.
-        self.repeat_signature_threshold = repeat_signature_threshold
-        self.consecutive_error_threshold = consecutive_error_threshold
+        # failure. Whether a trip stops the run is settings policy.
         from fairlib.core.config import resolve_setting
 
-        max_actions_per_turn = resolve_setting(
-            max_actions_per_turn,
-            "tool_dispatch",
-            "max_actions_per_turn",
-            required=True,
+        self.repeat_signature_threshold = _checked_count(
+            resolve_setting(
+                repeat_signature_threshold,
+                "agent",
+                "loop_guard",
+                "repeat_signature_threshold",
+                required=True,
+            ),
+            "repeat_signature_threshold",
+            0,
         )
-        self._max_actions_per_turn = max(1, int(max_actions_per_turn))
-        self._max_parse_attempts = max(1, int(max_parse_attempts))
+        self.consecutive_error_threshold = _checked_count(
+            resolve_setting(
+                consecutive_error_threshold,
+                "agent",
+                "loop_guard",
+                "consecutive_error_threshold",
+                required=True,
+            ),
+            "consecutive_error_threshold",
+            0,
+        )
+        self._stop_on_loop_guard_trip = bool(
+            resolve_setting(None, "agent", "loop_guard", "stop_on_trip", required=True)
+        )
+        self._max_actions_per_turn = _checked_count(
+            resolve_setting(
+                max_actions_per_turn,
+                "tool_dispatch",
+                "max_actions_per_turn",
+                required=True,
+            ),
+            "max_actions_per_turn",
+            1,
+        )
+        self._max_parse_attempts = _checked_count(
+            resolve_setting(
+                max_parse_attempts, "agent", "max_parse_attempts", required=True
+            ),
+            "max_parse_attempts",
+            1,
+        )
         self.max_tool_retries = _checked_max_tool_retries(
             resolve_setting(
                 max_tool_retries, "tool_dispatch", "max_tool_retries", required=True
@@ -948,6 +1006,14 @@ class SimpleAgent(BaseAgent):
                         step=step,
                     )
                 )
+                if self._stop_on_loop_guard_trip:
+                    # The repeated calls are not dispatched again.
+                    await self._stop_on_trip(
+                        GuardType.REPEAT_SIGNATURE,
+                        count=_repeat_signature_count,
+                        threshold=self.repeat_signature_threshold,
+                        step=step,
+                    )
 
             # The planner owns its memory format, so it serializes its own plan.
             step_turn = self.planner.format_turn_for_memory(plan_result)
@@ -1119,6 +1185,7 @@ class SimpleAgent(BaseAgent):
 
             # Consecutive-error guard, edge-triggered: a turn with any failed
             # or rejected call counts as one error, a clean turn resets.
+            stop_error_trip = False
             turn_failed = any(
                 (not o.succeeded) or vf
                 for o, vf in zip(adjusted_outcomes, verification_failed_flags)
@@ -1142,17 +1209,45 @@ class SimpleAgent(BaseAgent):
                             step=step,
                         )
                     )
+                    stop_error_trip = self._stop_on_loop_guard_trip
 
             # Commit the whole turn and clear the buffer.
             for msg in turn_messages:
                 self.memory.add_message(msg)
             turn_messages = []
+            if stop_error_trip:
+                # The failing turn is committed, so the history ends with it.
+                await self._stop_on_trip(
+                    GuardType.CONSECUTIVE_ERROR,
+                    count=_consecutive_tool_errors,
+                    threshold=self.consecutive_error_threshold,
+                    step=step,
+                )
 
             # None is the planner's continuation signal for follow-up steps.
             current_request = None
 
         exc = MaxStepsExceeded(
             self.max_steps,
+            partial_history=await self.memory.aget_history(),
+        )
+        logger.warning(str(exc))
+        raise exc
+
+    async def _stop_on_trip(
+        self, guard_type: GuardType, *, count: int, threshold: int, step: int
+    ) -> NoReturn:
+        """End the run after a loop guard tripped under agent.loop_guard.stop_on_trip.
+
+        The guard's LoopGuardTrippedEvent has already fired; the error
+        carries the trip and the history read so far, as MaxStepsExceeded
+        carries it at the step ceiling.
+        """
+        exc = LoopGuardStoppedError(
+            guard_type,
+            count=count,
+            threshold=threshold,
+            step=step,
             partial_history=await self.memory.aget_history(),
         )
         logger.warning(str(exc))

@@ -935,7 +935,11 @@ class ToolBatchScheduledEvent(FairlibEvent):
 
 @dataclass(frozen=True)
 class LoopGuardTrippedEvent(FairlibEvent):
-    """Fired when a SimpleAgent loop guard crosses its threshold; detection only, max_steps is the hard stop.
+    """Fired when a SimpleAgent loop guard crosses its threshold.
+
+    The guard only signals by default, and max_steps is the hard stop; with
+    agent.loop_guard.stop_on_trip on, the run raises LoopGuardStoppedError
+    right after this event.
 
     Attributes:
         guard_type: REPEAT_SIGNATURE for repeated identical tool calls,
