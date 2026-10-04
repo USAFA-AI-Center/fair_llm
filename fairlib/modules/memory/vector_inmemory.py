@@ -51,11 +51,14 @@ class InMemoryVectorStore(AbstractVectorStore):
     ) -> List[Document]:
         """
         Returns the first k stored documents matching optional metadata filters.
-        No similarity is computed; query is ignored.
+        No similarity is computed; query is ignored. The filter is read
+        through checked_metadata_filter first, so one outside the vocabulary
+        is refused with ConfigurationError even on an empty store.
         """
+        checked = self.checked_metadata_filter(metadata_filter)
         matches = [
             doc
             for doc in self.documents.values()
-            if metadata_matches(doc.metadata, metadata_filter)
+            if metadata_matches(doc.metadata, checked)
         ]
         return matches[:k]

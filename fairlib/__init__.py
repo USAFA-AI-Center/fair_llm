@@ -342,6 +342,9 @@ _LAZY_LOAD_MAP = {
     "ResetHookError": "fairlib.conformance",
     "check_tool_conformance": "fairlib.conformance",
     "acheck_tool_conformance": "fairlib.conformance",
+    "VectorStoreConformanceCase": "fairlib.conformance",
+    "VECTOR_STORE_CHECKS": "fairlib.conformance",
+    "check_vector_store_conformance": "fairlib.conformance",
 }
 
 # A literal list rather than one computed from _LAZY_LOAD_MAP, because static
@@ -666,6 +669,9 @@ __all__ = [
     "ResetHookError",
     "check_tool_conformance",
     "acheck_tool_conformance",
+    "VectorStoreConformanceCase",
+    "VECTOR_STORE_CHECKS",
+    "check_vector_store_conformance",
 ]
 
 
@@ -937,6 +943,9 @@ if TYPE_CHECKING:
         ResetHookError,
         check_tool_conformance,
         acheck_tool_conformance,
+        VectorStoreConformanceCase,
+        VECTOR_STORE_CHECKS,
+        check_vector_store_conformance,
     )
 
     # isort: on

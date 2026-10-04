@@ -5,8 +5,11 @@ fairlib contract, run over a concrete implementation, and reported as data.
 The tool suite in fairlib.conformance.tools proves that a tool honors the
 AbstractTool contract; the chat-model suite in
 fairlib.conformance.chat_models proves that an adapter honors the
-AbstractChatModel contract. fairlib runs both over everything it ships,
-and an author runs one over their own implementation by declaring a case.
+AbstractChatModel contract; the vector-store suite in
+fairlib.conformance.vector_stores proves that a store answers the
+metadata_filter vocabulary of AbstractVectorStore. fairlib runs each over
+everything it ships, and an author runs one over their own implementation
+by declaring a case.
 """
 
 from fairlib.conformance._bounded import CallDeadlineError
@@ -27,10 +30,16 @@ from fairlib.conformance.tools import (
     acheck_tool_conformance,
     check_tool_conformance,
 )
+from fairlib.conformance.vector_stores import (
+    VECTOR_STORE_CHECKS,
+    VectorStoreConformanceCase,
+    check_vector_store_conformance,
+)
 
 __all__ = [
     "CHAT_MODEL_CHECKS",
     "TOOL_CHECKS",
+    "VECTOR_STORE_CHECKS",
     "CallDeadlineError",
     "ChatModelConformanceCase",
     "CheckStatus",
@@ -38,9 +47,11 @@ __all__ = [
     "ConformanceReport",
     "ResetHookError",
     "ToolConformanceCase",
+    "VectorStoreConformanceCase",
     "acheck_chat_model_conformance",
     "acheck_tool_conformance",
     "check_chat_model_conformance",
     "check_tool_conformance",
+    "check_vector_store_conformance",
     "default_sample_messages",
 ]

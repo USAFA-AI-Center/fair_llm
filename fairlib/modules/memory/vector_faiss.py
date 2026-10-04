@@ -121,6 +121,14 @@ class FaissVectorStore(AbstractVectorStore):
         fetch_k: Optional[int] = None,
         **kwargs: Any,
     ) -> List[Document]:
+        """Return up to k nearest documents that match metadata_filter.
+
+        The filter is read through checked_metadata_filter first, so one
+        outside the vocabulary is refused with ConfigurationError before
+        any search; with a filter every stored vector is ranked (or
+        fetch_k of them) and the matches are kept in rank order.
+        """
+        checked = self.checked_metadata_filter(metadata_filter)
         if not query or self.index is None or self.ntotal == 0:
             return []
 
@@ -133,7 +141,7 @@ class FaissVectorStore(AbstractVectorStore):
             if (self.faiss_on_gpu and self.gpu_index is not None)
             else self.index
         )
-        if metadata_filter:
+        if checked:
             search_k = min(fetch_k or self.ntotal, self.ntotal)
         else:
             search_k = min(fetch_k or k, self.ntotal)
@@ -143,7 +151,7 @@ class FaissVectorStore(AbstractVectorStore):
         for idx in indices[0]:
             if 0 <= idx < len(self._documents):
                 doc = self._documents[idx]
-                if metadata_matches(doc.metadata, metadata_filter):
+                if metadata_matches(doc.metadata, checked):
                     hits.append(doc)
                     if len(hits) >= k:
                         break

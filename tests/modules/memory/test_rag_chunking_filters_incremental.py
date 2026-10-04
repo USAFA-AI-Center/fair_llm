@@ -1,4 +1,3 @@
-import importlib
 import os
 import pickle
 import sys
@@ -89,8 +88,9 @@ def _install_fake_faiss(monkeypatch):
         read_index=_read_index,
         omp_set_num_threads=lambda n: None,
     )
-    sys.modules["faiss"] = fake
-    importlib.reload(vf_mod)
+    monkeypatch.setitem(sys.modules, "faiss", fake)
+    monkeypatch.setattr(vf_mod, "faiss", fake, raising=False)
+    monkeypatch.setattr(vf_mod, "_FAISS_AVAILABLE", True, raising=True)
     monkeypatch.setattr(vf_mod, "_TORCH_AVAILABLE", False, raising=True)
 
 
@@ -172,67 +172,59 @@ def test_metadata_matches_compares_an_enum_member_as_its_value():
     assert not metadata_matches({"effect": "mutating"}, {"effect": member})
 
 
-def test_metadata_matches_keeps_each_other_value_on_its_own_equality():
+def test_metadata_matches_refuses_a_filter_value_outside_the_vocabulary():
+    """A dataclass or a mapping filter value is refused naming the key; a stored
+    dataclass never matches a scalar filter."""
     from dataclasses import dataclass
 
-    from fairlib.core.interfaces.tools import SideEffect
+    import pytest
+
+    from fairlib.core.errors import ConfigurationError
     from fairlib.modules.memory.filters import metadata_matches
 
     @dataclass
     class First:
         x: int
 
-    @dataclass
-    class Second:
-        x: int
-
-    assert not metadata_matches({"k": First(1)}, {"k": Second(1)})
-    assert not metadata_matches({"k": First(1)}, {"k": [Second(1)]})
-    assert not metadata_matches({"k": {"d": First(1)}}, {"k": {"d": Second(1)}})
-    assert metadata_matches({"k": First(1)}, {"k": First(1)})
-    assert metadata_matches(
-        {"k": {"effect": "read_only"}}, {"k": {"effect": SideEffect.READ_ONLY}}
-    )
+    for value in (First(1), [First(1)], {"d": "read_only"}, {"$in": ["a"]}):
+        with pytest.raises(ConfigurationError, match='"k"'):
+            metadata_matches({"k": First(1)}, {"k": value})
+    assert not metadata_matches({"k": First(1)}, {"k": 1})
 
 
-def _raise_on_iteration(self):
-    raise RuntimeError("the filter cannot be iterated")
+class _HostileIter(list):
+    def __iter__(self):
+        raise RuntimeError("the filter cannot be iterated")
 
 
-def test_a_membership_filter_that_cannot_be_read_is_refused_typed():
+def test_a_membership_filter_of_another_container_type_is_refused_unread():
     import pytest
 
     from fairlib.core.errors import ConfigurationError
     from fairlib.modules.memory.filters import metadata_matches
 
     for kind in (list, tuple, set, frozenset):
-        broken = type("Broken", (kind,), {"__iter__": _raise_on_iteration})
-        assert metadata_matches({"status": "active"}, {"status": broken(["active"])})
-        with pytest.raises(ConfigurationError, match="could not be compared"):
-            metadata_matches({"status": "open"}, {"status": broken(["active"])})
+        subclass = type("Sub", (kind,), {})
+        with pytest.raises(ConfigurationError, match="status"):
+            metadata_matches({"status": "active"}, {"status": subclass(["active"])})
+    with pytest.raises(ConfigurationError, match="status"):
+        metadata_matches({"status": "active"}, {"status": _HostileIter(["active"])})
 
 
-class _RaisesAgainstStr:
+class _RaisesOnCompare:
     def __eq__(self, other):
-        if isinstance(other, str):
-            raise RuntimeError("cannot compare with a str")
-        return NotImplemented
+        raise RuntimeError("cannot compare")
 
     __hash__ = object.__hash__
 
 
-def test_a_value_that_fails_against_an_enum_value_is_refused_typed():
-    import pytest
-
-    from fairlib.core.errors import ConfigurationError
+def test_a_stored_value_of_another_type_never_matches_and_is_never_compared():
     from fairlib.core.interfaces.tools import SideEffect
     from fairlib.modules.memory.filters import metadata_matches
 
     member = SideEffect.READ_ONLY
-    for expected in (member, [member], (member,), {member}):
-        with pytest.raises(ConfigurationError, match="could not be compared"):
-            metadata_matches({"k": _RaisesAgainstStr()}, {"k": expected})
-    assert not metadata_matches({"k": _RaisesAgainstStr()}, {"k": [1, 2]})
+    for expected in (member, [member], (member,), {member}, [1, 2], "read_only"):
+        assert not metadata_matches({"k": _RaisesOnCompare()}, {"k": expected})
 
 
 class _UnreadableDict(dict):
@@ -240,13 +232,12 @@ class _UnreadableDict(dict):
         raise RuntimeError("the mapping cannot be read")
 
 
-def test_a_conversion_refusal_reaches_the_caller_unwrapped():
+def test_a_stored_mapping_is_never_read_and_a_mapping_filter_is_refused():
     import pytest
 
     from fairlib.core.errors import ConfigurationError
     from fairlib.modules.memory.filters import metadata_matches
 
-    with pytest.raises(ConfigurationError, match="plain data") as info:
-        metadata_matches({"k": _UnreadableDict(a=1)}, {"k": {"a": 1}})
-    assert "could not be compared" not in str(info.value)
-    assert not isinstance(info.value.__cause__, ConfigurationError)
+    assert not metadata_matches({"k": _UnreadableDict(a=1)}, {"k": "a"})
+    with pytest.raises(ConfigurationError, match='"k"'):
+        metadata_matches({"k": {"a": 1}}, {"k": _UnreadableDict(a=1)})

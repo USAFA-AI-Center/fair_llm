@@ -86,6 +86,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `FaissVectorStore` reads and writes `mapping.json` only. A store persisted by fair-llm 0.5.0 or later
   loads unchanged; a directory holding only `mapping.pkl`, or a `mapping.json` that is not the shape fairlib writes,
   is refused with `ConfigurationError` naming the file. Migration: re-ingest a pickle-only FAISS index.
+- **Breaking:** `metadata_filter` means the same on every vector store, and `metadata_matches` applies the same
+  rules. A filter key is a str. A filter value is a str, a bool, an enum member (compared as its value), or an int
+  or finite float from -2**63 up to, but not reaching, 2**63 as a float (so 1e19 and `float(2**63)` are refused,
+  and so are the 512 largest ints below 2**63, `sys.maxsize` among them, whose nearest float is 2**63); a list,
+  tuple, set or frozenset of them is membership, and one membership may mix value types; several keys must all
+  match; an empty membership matches nothing. A bool matches only a bool, and an int and a float compare by value
+  (`1` matches `1.0`, `1.5` matches neither, `2**53 + 1` does not match `2.0**53`). A set or frozenset holding a
+  bool beside an int or a float is refused, because Python merges `1` and `True` in a set; write that filter as a
+  list. A callable, None, a mapping, NaN, a number outside that range, any other type, a key that is not a str or
+  starts with `$`, or a key or str value holding a lone surrogate is refused with `ConfigurationError` (filter the
+  returned documents instead). Chroma answers two-key, membership and mixed-type membership filters. Migration:
+  replace callable or None metadata filters with post-filtering, write a bool filter as a bool, write a set that
+  mixes bools and numbers as a list, and keep filter keys str and filter numbers below 2**63.
 - **Breaking:** `GradeAggregator` refuses grades whose criteria sets differ (`ConfigurationError`) and reports
   criteria in first-seen order; `calculate_grade_statistics` does the same.
 - **Breaking:** the grading tools send no sampling option of their own: a grading call runs at the run's generation
@@ -1627,7 +1640,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `AbstractTool.on_run_start(context)` and `ToolRunContext`; `AbstractToolExecutor.start_run(context)`. The tool
   conformance suite checks `on_run_start` (a synchronous method that returns None) and starts a run on the tool
   before every behavioral call.
-- `CrossEncoderScorer` protocol (`fairlib.core.interfaces.memory`).
+- `CrossEncoderScorer` protocol (`fairlib.core.interfaces.memory`); `AbstractVectorStore.checked_metadata_filter`.
+- `fairlib.conformance.vector_stores` (`VectorStoreConformanceCase`, `VECTOR_STORE_CHECKS`,
+  `check_vector_store_conformance`); Chroma, FAISS and InMemory pass it.
 - `checked_read_members` on `AbstractAgentRunTrace`, `AbstractTraceEventRecord`, `AbstractTraceStepRecord`,
   `AbstractCheckpoint` and `AbstractSessionRecord`.
 - `AbstractMemory.stored_history()` and `AbstractMemory.replace_history(messages)`; `BaseAgent.checkpoints`.
