@@ -37,16 +37,48 @@ def _planner(kind: str, llm: object) -> object:
     )
 
 
+def _assert_names_the_surrogate(exc: PlannerParseError) -> None:
+    # The refusal names the cause and quotes nothing the reply wrote.
+    message = exc.args[0]
+    assert "unpaired surrogate escape" in message
+    assert "UTF-8 cannot encode" in message
+    assert "ud800" not in message.lower()
+    assert "\ud800" not in message
+
+
 @pytest.mark.parametrize("kind", sorted(_REPLIES))
 def test_a_lone_surrogate_final_answer_is_refused_on_the_text_path(kind):
     planner = _planner(kind, ReplyModel(_REPLIES[kind]))
-    with pytest.raises(PlannerParseError):
+    with pytest.raises(PlannerParseError) as caught:
         asyncio.run(planner.aplan([], "go"))
+    _assert_names_the_surrogate(caught.value)
 
 
-def test_a_lone_surrogate_final_answer_is_refused_on_the_constrained_path():
-    model = SchemaReplyModel(_REPLIES["react"])
-    planner = _planner("react", model)
-    with pytest.raises(PlannerParseError):
+@pytest.mark.parametrize("kind", ["react", "multi_action"])
+def test_a_lone_surrogate_final_answer_is_refused_on_the_constrained_path(kind):
+    model = SchemaReplyModel(_REPLIES[kind])
+    planner = _planner(kind, model)
+    with pytest.raises(PlannerParseError) as caught:
         asyncio.run(planner.aplan([], "go"))
     assert "response_schema" in model.calls[0]
+    _assert_names_the_surrogate(caught.value)
+
+
+@pytest.mark.parametrize(
+    "tool_input",
+    ['{"text": "a", "extra": "b"}', '{"text": 3}', '{"answer": "a"}'],
+    ids=["extra_key", "non_string_text", "other_key"],
+)
+def test_a_final_answer_of_another_shape_is_refused_without_the_surrogate_cause(
+    tool_input,
+):
+    reply = (
+        '{"thought": "t", "action": {"tool_name": "final_answer", '
+        f'"tool_input": {tool_input}}}}}'
+    )
+    planner = _planner("react", ReplyModel(reply))
+    with pytest.raises(PlannerParseError) as caught:
+        asyncio.run(planner.aplan([], "go"))
+    message = caught.value.args[0]
+    assert "holding only the answer's text" in message
+    assert "surrogate" not in message

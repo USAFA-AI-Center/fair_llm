@@ -75,11 +75,11 @@ class AbstractToolExecutor(ABC):
     holds no dict is refused), and a string holding exactly one JSON object
     (read by read_json_strict, the reader validate_tool_input uses), which
     takes the same path as that object sent as a dict. The value is read as
-    its wire dump in the input language (text; dict, list, tuple, set, frozenset and deque with their
-    subclasses read as their base; models and dataclasses as their fields;
-    enum members; IPv4Network and IPv6Network; non-iterable values); any
-    other iterable is refused by its type; the result is validated once
-    and the tool receives that validated instance. Pydantic validates with
+    its wire dump in the input language (text; dict, list, tuple, set,
+    frozenset and deque with their subclasses read as their base; models and
+    dataclasses as their fields; enum members; IPv4Network and IPv6Network;
+    non-iterable values); any other iterable is refused by its type; the
+    result is validated once and the tool receives that validated instance. Pydantic validates with
     extra="forbid" at validation time, so a key the schema does not declare
     is refused at any depth, named by its dotted path in a
     ToolInputValidationError before the tool runs; a schema that declares

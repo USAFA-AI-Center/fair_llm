@@ -162,9 +162,7 @@ def test_the_batch_observation_of_a_refusal_carries_the_hint():
         ('{"command": "ls", "command": "rm -rf x"}', "repeats the key 'command'"),
     ],
 )
-def test_json_the_decoder_refuses_or_with_text_after_it_is_refused_typed(
-    text: str, reason: str, caplog
-):
+def test_json_the_decoder_refuses_is_refused_typed(text: str, reason: str, caplog):
     with caplog.at_level("DEBUG"):
         error = _refused(ShellInput, text)
     assert "not one JSON object the tool can read" in str(error)
@@ -962,6 +960,28 @@ _NOT_ONE_OBJECT = {
 def test_a_str_that_is_not_one_json_object_is_refused_for_every_schema(shape):
     for schema in (ShellInput, _PairInput, StringInput, WorkerSubtaskInput):
         _refused(schema, _NOT_ONE_OBJECT[shape])
+
+
+# Text the strict read refuses, for a schema with a required field: each
+# is refused with the schema hint before the tool runs, naming the cause.
+_STRICT_READ_REFUSES = {
+    "empty": ("", None),
+    "blank": ("   ", None),
+    "blank_lines": ("\n\t", None),
+    "object_then_text": ('{"command": "ls"} then more', "Extra data"),
+    "trailing_comma": ('{"command": "ls",}', "Expecting property name"),
+    "invalid_escape": ('{"command": "grep \\d+"}', "Invalid \\escape"),
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_STRICT_READ_REFUSES))
+def test_a_str_the_strict_read_refuses_is_refused_with_the_hint(shape):
+    text, reason = _STRICT_READ_REFUSES[shape]
+    for schema in (ShellInput, GrepInput):
+        error = _refused(schema, text)
+        assert error.raw_output == text
+        if reason is not None:
+            assert reason in str(error)
 
 
 def test_a_blank_str_is_a_no_argument_call_for_a_schema_with_no_required_field():

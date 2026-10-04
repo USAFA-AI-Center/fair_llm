@@ -73,8 +73,7 @@ _COUNT_KEYS = (
 )
 _IDENTITY_KEYS = ("condition", "route", "planner", "repetition")
 # Counts a row may lack (evidence written before them, or repaired_inputs, which
-# only evidence measured with the lenient text path records); present, each is
-# an int.
+# the runner does not write); present, each is an int.
 _OPTIONAL_COUNT_KEYS = (
     "repaired_inputs",
     "schema_calls",

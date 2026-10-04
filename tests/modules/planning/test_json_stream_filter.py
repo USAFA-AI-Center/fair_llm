@@ -285,3 +285,22 @@ def test_the_filters_and_their_factory_are_exported_from_fairlib():
     ):
         assert name in fairlib.__all__
         assert getattr(fairlib, name) is getattr(streaming, name)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["final_answer", "Final_Answer", "FINAL_ANSWER", " final_answer", "final_answer "],
+)
+def test_the_json_filter_streams_a_name_exactly_when_the_parse_reads_a_final_answer(
+    name,
+):
+    from fairlib.core.message import FinalAnswer
+    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.modules.planning.react_planner import ReActPlanner
+
+    reply = _react(name, {"text": ANSWER})
+    planner = ReActPlanner(llm=None, tool_registry=ToolRegistry())
+    parsed = isinstance(planner._parse_response(reply), FinalAnswer)
+    expected = ANSWER if parsed else ""
+    assert _run(JsonFinalAnswerStreamFilter(), [reply]) == expected
+    assert _run(JsonFinalAnswerStreamFilter(), list(reply)) == expected

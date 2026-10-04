@@ -775,13 +775,9 @@ def test_load_multi_agent_non_object_agent_raises_typed(tmp_path):
 
 
 def test_resolved_settings_from_capture_attribute_error_raises_typed(monkeypatch):
-    class _Sanitizer:
-        enabled = False
-
     class _BrokenSettings:
         default_model = "demo"
         models = {}
-        sanitizer = _Sanitizer()
 
         @property
         def streaming(self):
@@ -792,7 +788,6 @@ def test_resolved_settings_from_capture_attribute_error_raises_typed(monkeypatch
     monkeypatch.setattr(config_mod, "settings", _BrokenSettings())
     capture = PromptCapture(
         content=PromptContent(),
-        sanitizer_enabled=False,
         stream_enabled=False,
         max_actions_per_turn=16,
     )

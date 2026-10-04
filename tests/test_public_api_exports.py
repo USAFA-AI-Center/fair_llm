@@ -178,7 +178,7 @@ def test_every_fairlib_event_is_importable_from_fairlib() -> None:
     assert declared - set(fairlib.__all__) == set()
 
 
-# The readers the text path no longer has, with their events and modules:
+# Readers fairlib does not define, with their events and modules:
 # each name is absent from the package root, its lazy map, core.events and
 # the run trace's event list, and each module does not import.
 _REMOVED_EVENTS = (

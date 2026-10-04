@@ -754,8 +754,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whose adapter forwards only the server's declared properties and refuses
   any other key with `ToolInputValidationError` naming the keys, its hint
   listing the keys the server's schema declares; the server is not called.
-  `filter_tool_input_to_schema` is removed from
-  `fairlib.modules.planning.kv_repair`.
+  `filter_tool_input_to_schema` is removed.
   **Migration:** send only the tool's declared fields, each once, under the
   key the catalog shows; a caller of `filter_tool_input_to_schema` drops the
   call and lets the executor refuse an undeclared key; a schema that means
@@ -807,8 +806,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   check all use that key (the
   property names of `input_json_schema`), so no text is read under another
   spelling. `path=...` text for an aliased field is not read.
-  `allowed_keys_for_tool` is removed from
-  `fairlib.modules.planning.kv_repair`.
+  `allowed_keys_for_tool` is removed.
   **Migration:** write an aliased field under its alias; declare one
   `alias=` for a field read under several spellings; a prompt snapshot of
   a tool with an aliased field regenerates.
@@ -1240,9 +1238,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are ignored with the same leniency; it returns the value and the text
   parsed, or raises `NoJsonValueError` (no JSON value) or
   `PlannerParseError` (JSON the decoder refuses).
-  `strip_markdown_fence` and `extract_leading_markdown_fence` live beside it
-  in `fairlib.core.json_utils`, so a tool below the planning layer can use
-  them. `read_first_json_value` is its first-value read.
+  `extract_leading_markdown_fence` lives beside it in
+  `fairlib.core.json_utils`. `read_first_json_value` is its first-value read.
 
 - The declared keys of a tool's input are
   `fairlib.core.tool_input_schema.input_schema_keys`; `is_payload_schema`
@@ -1297,7 +1294,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A final answer whose text holds a lone surrogate is refused as a parse error.
+- A final answer whose text holds a lone surrogate is refused as a parse error. The refusal names the unpaired
+  surrogate escape as its cause and quotes nothing from the reply, so the retry knows what to change.
+
+- The planners and both final-answer stream filters read the final_answer name with one predicate, an exact match:
+  `KVFinalAnswerStreamFilter` streams a key-value turn only when its tool name is exactly `final_answer`, so a turn
+  naming `Final_Answer`, which SimpleReActPlanner reads as a call to that tool, streams nothing.
 
 - The isolated child reads the system library directory the interpreter's
   dynamic loader lies in, with its twin across `/usr`, so a standalone
@@ -1628,10 +1630,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hf-qwen25-7b multi_action 21 -> 18 and ollama-llama31-8b react 19 -> 17 regress with no parse failure and no code
   cause (recorded residue).
 
-- `docs/evaluation/`: the tool-input grid at 15176177 against same-day controls at 91257e83. Under C0 (the shipped
-  settings: constrained decoding on every route that declares `response_schema`, tool input lenient) all 18 cells are
-  within the regression rule, every call is constrained and none is declined. Under C1 (the text path, lenient, every
-  prompt feature on) against the control under C0P, 12 of 18 cells are within the rule; six regressed, accepted as
+- `docs/evaluation/`: the tool-input grid at 15176177 against same-day controls at 91257e83. Under C0 (the settings at
+  15176177: constrained decoding on every route that declares `response_schema`, tool input read leniently) all 18 cells
+  are within the regression rule, every call is constrained and none is declined. Under C1 (the text path 15176177 reads
+  leniently, every prompt feature on) against the control under C0P, 12 of 18 cells are within the rule; six regressed, accepted as
   residue: gemini-flash on the nested JSON object a text-path action closes (multi_action 24 -> 19), ollama-llama31-8b
   react 19 -> 14 (three tasks on the same unclosed action object, three that run out of steps), and hf-gemma3-12b react,
   hf-qwen25-7b simple_react, ollama-llama31-8b multi_action and ollama-qwen25-14b simple_react within two tasks. The HF

@@ -110,7 +110,7 @@ from fairlib.core.prompts.schema_render import render_schema_hint
 from fairlib.core.streaming import consume_model_stream
 from fairlib.core.tool_input_schema import FinalAnswerInput, action_json_schema
 from fairlib.modules.planning.example_turns import json_example_turns
-from fairlib.modules.planning.parse_helpers import provider_from_llm
+from fairlib.modules.planning.parse_helpers import names_final_answer, provider_from_llm
 
 logger = get_logger(__name__)
 
@@ -154,23 +154,22 @@ def _check_switch(constrained_decoding: object) -> None:
 
 
 def _final_answer_object_text(tool_input: object) -> Optional[str]:
-    """The text of a {"text": "..."} object (its only key, holding a string), else None.
-
-    A string holding a lone surrogate (a \\ud800 escape with no pair) is not
-    text UTF-8 can encode, so the answer could not reach the user; it reads
-    as None and the action is refused.
-    """
+    """The text of a {"text": "..."} object (its only key, holding a string), else None."""
     if not exact_isinstance(tool_input, dict) or len(tool_input) != 1:
         return None
     text = dict.get(tool_input, "text")
     if not exact_isinstance(text, str):
         return None
-    answer = exact_str(text)
+    return exact_str(text)
+
+
+def _utf8_encodable(text: str) -> bool:
+    """Whether UTF-8 can encode text: False when it holds a lone surrogate (an escape with no pair)."""
     try:
-        answer.encode("utf-8")
+        text.encode("utf-8")
     except UnicodeEncodeError:
-        return None
-    return answer
+        return False
+    return True
 
 
 def final_answer_tool_input(text: str) -> Dict[str, str]:
@@ -648,10 +647,11 @@ class BaseTextPlanner(AbstractPlanner):
         """The merged, catalog-attached builder for a call path, prepared once and cached.
 
         Preparation clones the source builder, merges the path's mandatory
-        instructions, checks the examples, and renders every catalog entry's schema to text, so it runs once
-        per (builder, catalog, path) rather than on every plan call. The
-        prepared builder is only read after preparation, so reuse across
-        calls is safe. path None is the path a call would take now.
+        instructions, checks the examples, and renders every catalog entry's
+        schema to text, so it runs once per (builder, catalog, path) rather
+        than on every plan call. The prepared builder is only read after
+        preparation, so reuse across calls is safe. path None is the path a
+        call would take now.
         """
         if path is None:
             path = self._call_path()
@@ -1106,7 +1106,7 @@ class BaseTextPlanner(AbstractPlanner):
                 tool_name and tool_input, tool_name is not a non-empty
                 string, tool_input is missing or null (_missing_tool_input),
                 or tool_input is not one JSON object ({"text": "..."} for
-                final_answer).
+                final_answer, its text one UTF-8 can encode).
         """
         if not exact_isinstance(element, dict):
             raise self._refused_reply("an action is not an object.", response_text)
@@ -1126,13 +1126,24 @@ class BaseTextPlanner(AbstractPlanner):
         tool_input = element.get("tool_input")
         if tool_input is None:
             raise self._missing_tool_input(name, response_text)
-        if name == FINAL_ANSWER_TOOL:
+        if names_final_answer(name):
             text = _final_answer_object_text(tool_input)
             if text is None:
                 raise PlannerParseError(
                     f"{type(self).__name__}: the final_answer action's tool_input "
                     "is one JSON object holding only the answer's text. "
                     f"{self._input_hint(name)}",
+                    raw_output=response_text,
+                )
+            if not _utf8_encodable(text):
+                # The answer could not reach the user, so the refusal names
+                # the cause and quotes nothing from the reply.
+                raise PlannerParseError(
+                    f"{type(self).__name__}: the final_answer action's text "
+                    "holds an unpaired surrogate escape (a \\u escape in the "
+                    "range D800 to DFFF with no partner), which UTF-8 cannot "
+                    "encode; write the character itself or its full escape "
+                    f"pair. {self._input_hint(name)}",
                     raw_output=response_text,
                 )
             return text

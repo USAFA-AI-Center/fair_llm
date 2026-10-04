@@ -327,10 +327,11 @@ class SimpleReactKVMatch:
         This is the tool_input's text, a final answer's included. The format
         ends tool_input only at the end of the response (the mandatory rules
         end the response right after the Action block), so every line after
-        tool_input: belongs to it. One space after the label and one newline before a body that
-        starts on the next line are dropped, and trailing newlines are
-        removed; each planner applies its own whitespace rule to the rest.
-        KVFinalAnswerStreamFilter streams the same text.
+        tool_input: belongs to it. One space after the label and one newline
+        before a body that starts on the next line are dropped, and trailing
+        newlines are removed; each planner applies its own whitespace rule to
+        the rest. KVFinalAnswerStreamFilter streams only the decoded text of
+        the {"text": "..."} object it opens with.
         """
         rest = self.text[self.tool_input_at + len("tool_input:") :]
         if rest.startswith(" "):

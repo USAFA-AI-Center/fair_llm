@@ -12,8 +12,8 @@ C2 and C3 set the planner's decoding switch, each with every prompt feature
 on: C2 the text path (constrained decoding off), C3 constrained decoding
 wherever the route declares response_schema (a route that does not declare
 it runs the text path, and the report shows it as not declared). The names
-are kept so evidence measured under them still compares; C1, the lenient
-text path, is not a condition.
+are kept so evidence measured under them still compares; C1 names no
+condition (condition_by_name refuses it).
 """
 
 from __future__ import annotations

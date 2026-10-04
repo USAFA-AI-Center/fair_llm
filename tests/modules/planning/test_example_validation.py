@@ -530,7 +530,7 @@ def test_the_observation_search_scans_each_turn_once(monkeypatch):
 # Example turns in a shape the one text reader refuses: a bare-text tool
 # input or a plain-string final answer.
 
-_OLD_JSON_TURNS = (
+_BARE_TEXT_JSON_TURNS = (
     "User: What is 15 plus 27?\n"
     '{"thought": "I need to add 15 and 27 with the calculator.", '
     '"action": {"tool_name": "calc", "tool_input": "15 + 27"}}\n'
@@ -538,34 +538,46 @@ _OLD_JSON_TURNS = (
     '{"thought": "The calculator returned 42, so I can answer.", '
     '"action": {"tool_name": "final_answer", "tool_input": "15 plus 27 is 42."}}'
 )
-_OLD_JSON_FINAL_ANSWER = (
+_STRING_FINAL_ANSWER = (
     "User: Calculate 8 times 9\n"
     '{"thought": "The result is 72, so I can answer.", '
     '"action": {"tool_name": "final_answer", "tool_input": "72"}}'
 )
-_OLD_KV_TURN = (
+_BARE_TEXT_KV_TURN = (
     "user: What's in the README file?\n"
     "assistant: Thought: I need to read the README file to see its contents.\n"
     "Action:\n"
     "tool_name: calc\n"
     "tool_input: README.md\n"
 )
+_BARE_TEXT_MULTI_TURN = (
+    "User: What is 15 plus 27?\n"
+    '{"thought": "I need to add 15 and 27 with the calculator.", '
+    '"actions": [{"tool_name": "calc", "tool_input": "15 + 27"}]}'
+)
 
 
 @pytest.mark.parametrize(
     ("cls", "text"),
     [
-        (ReActPlanner, _OLD_JSON_TURNS),
-        (ReActPlanner, _OLD_JSON_FINAL_ANSWER),
-        (SimpleReActPlanner, _OLD_KV_TURN),
+        (ReActPlanner, _BARE_TEXT_JSON_TURNS),
+        (ReActPlanner, _STRING_FINAL_ANSWER),
+        (SimpleReActPlanner, _BARE_TEXT_KV_TURN),
+        (MultiActionReActPlanner, _BARE_TEXT_MULTI_TURN),
     ],
-    ids=["bare_text_tool_input", "string_final_answer", "key_value_bare_text"],
+    ids=[
+        "bare_text_tool_input",
+        "string_final_answer",
+        "key_value_bare_text",
+        "multi_action_bare_text",
+    ],
 )
 def test_an_example_in_a_shape_the_text_reader_refuses_fails_at_preparation(cls, text):
     registry = ToolRegistry()
     registry.register_tool(_CalcTool())
     builder = PromptBuilder()
     builder.examples.append(Example(text))
-    planner = cls(llm=None, tool_registry=registry, prompt_builder=builder)
+    kwargs = {"max_actions_per_turn": 4} if cls is MultiActionReActPlanner else {}
+    planner = cls(llm=None, tool_registry=registry, prompt_builder=builder, **kwargs)
     with pytest.raises(ConfigurationError, match="does not parse"):
         planner.validate_examples()

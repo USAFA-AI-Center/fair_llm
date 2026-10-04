@@ -116,8 +116,14 @@ def test_second_action_binding_a_tool_call_yields_nothing():
 
 
 def test_case_insensitive_markers():
-    completion = 'Thought: done\nAction:\nTool_Name: Final_Answer\nTool_Input: {"text": "ok then"}\n'
+    completion = 'Thought: done\nAction:\nTool_Name: final_answer\nTool_Input: {"text": "ok then"}\n'
     assert run_filter([completion]) == "ok then"
+
+
+def test_the_final_answer_name_matches_exactly():
+    # The labels fold case; the name does not, as in the parse.
+    completion = 'Thought: done\nAction:\nTool_Name: Final_Answer\nTool_Input: {"text": "ok then"}\n'
+    assert run_filter([completion]) == ""
 
 
 def test_action_and_tool_name_on_one_line():
@@ -155,7 +161,7 @@ def test_toolname_phrase_in_thought_cannot_suppress_a_real_answer():
 
 def test_garbage_between_tool_name_and_tool_input_streams_nothing():
     # The parser's name capture absorbs the interposed line, so the
-    # committed name is no longer the bare sentinel; the filter matches
+    # committed name is not the bare sentinel; the filter matches
     # that judgment by yielding nothing.
     completion = (
         "Thought: done\n"
@@ -278,16 +284,6 @@ def test_the_filter_streams_a_prose_prefixed_final_answer():
     assert run_filter([PROSE_PREFIXED_FINAL]) == "Paris is the capital of France."
 
 
-MULTILINE_FINAL = (
-    "Thought: done\n"
-    "Action:\n"
-    "tool_name: final_answer\n"
-    "tool_input: Line one of answer\n"
-    "Line two of answer"
-)
-MULTILINE_ANSWER = "Line one of answer\nLine two of answer"
-
-
 # The stream shows what the strict parse returns: the text of a
 # {"text": "..."} body, and nothing for a body the parse refuses.
 
@@ -323,3 +319,52 @@ def test_a_text_object_body_streams_the_text_the_parse_returns():
     assert _strict_parse(text).text == expected
     assert run_filter([text]) == expected
     assert run_filter(list(text)) == expected
+
+
+# Spellings of the tool name after tool_name:, the final_answer name among
+# them; the parse reads each as a final answer or as a tool call.
+_NAME_SPELLINGS = [
+    "final_answer",
+    "final_answer   ",
+    "Final_Answer",
+    "FINAL_ANSWER",
+    "final answer",
+    "final-answer",
+    "finalanswer",
+    "final_answers",
+    "final_answer_",
+    "the final_answer",
+]
+
+
+@pytest.mark.parametrize("name", _NAME_SPELLINGS)
+def test_the_filter_streams_a_name_exactly_when_the_parse_reads_a_final_answer(name):
+    from fairlib.core.message import FinalAnswer
+
+    text = (
+        f'Thought: done\nAction:\ntool_name: {name}\ntool_input: {{"text": "hello"}}\n'
+    )
+    parsed = isinstance(_strict_parse(text), FinalAnswer)
+    expected = "hello" if parsed else ""
+    assert run_filter([text]) == expected
+    assert run_filter(list(text)) == expected
+    one_line = (
+        f'Thought: done\nAction: tool_name: {name} tool_input: {{"text": "hello"}}'
+    )
+    assert isinstance(_strict_parse(one_line), FinalAnswer) is parsed
+    assert run_filter([one_line]) == expected
+    assert run_filter(list(one_line)) == expected
+
+
+def test_the_object_cap_ends_a_stream_held_before_the_text_value(
+    restore_settings_singleton,
+):
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.limits.planner.max_stream_hold_chars = 50
+    stream_filter = KVFinalAnswerStreamFilter()
+    out = stream_filter.feed(_STRICT_HEAD + "{" + " " * 300)
+    out += stream_filter.feed('"text": "x"}')
+    out += stream_filter.finish()
+    assert out == ""
+    assert stream_filter._object is None

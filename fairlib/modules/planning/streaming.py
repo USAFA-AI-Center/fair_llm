@@ -25,7 +25,9 @@ the consumer prints the returned answer.
 KVFinalAnswerStreamFilter consumes the deltas of one SimpleReActPlanner
 text-path stream and passes through exactly the answer text the parser's
 key-value shape commits. Its labels are the parser's own
-(SIMPLE_REACT_KV_LABELS), matched by the parser's case fold.
+(SIMPLE_REACT_KV_LABELS), matched by the parser's case fold, and the tool
+name is read as final_answer by the parser's own predicate
+(names_final_answer), so it matches exactly.
 
 The matching mirrors the parser's binding rules so marker phrases in
 unbound positions, the cheapest thing a prompt-injected document can make
@@ -49,7 +51,7 @@ from fairlib.core.events import ReplyFormat
 from fairlib.core.interfaces.streaming import AbstractStreamFilter
 from fairlib.core.json_utils import MAX_JSON_DEPTH
 from fairlib.core.limits import limit
-from fairlib.core.message import FINAL_ANSWER_TOOL
+from fairlib.modules.planning.parse_helpers import names_final_answer
 from fairlib.modules.planning.simple_react_kv import (
     SIMPLE_REACT_KV_LABELS,
     fold_label_case,
@@ -321,7 +323,7 @@ class JsonFinalAnswerStreamFilter(AbstractStreamFilter):
         decoded, end = reader.read(text, index)
         role = self._role
         if role is _Role.TEXT:
-            if self._name == FINAL_ANSWER_TOOL:
+            if names_final_answer(self._name):
                 out.append(decoded)
             else:
                 self._held.append(decoded)
@@ -350,7 +352,7 @@ class JsonFinalAnswerStreamFilter(AbstractStreamFilter):
         self._expect = _Expect.AFTER_VALUE
         if role is _Role.NAME:
             self._name = captured
-            if captured != FINAL_ANSWER_TOOL:
+            if not names_final_answer(captured):
                 self._done = True
             elif self._held:
                 out.append("".join(self._held))
@@ -360,7 +362,7 @@ class JsonFinalAnswerStreamFilter(AbstractStreamFilter):
                     self._done = True
         elif role is _Role.TEXT:
             self._text_closed = True
-            if self._name == FINAL_ANSWER_TOOL:
+            if names_final_answer(self._name):
                 self._done = True
 
     def _open_string(self, role: _Role) -> None:
@@ -558,7 +560,8 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
         whitespace is dropped; a body whose first other character is not
         "{" streams nothing, since the parser refuses it.
         """
-        if self._object is None:
+        body = self._object
+        if body is None:
             stripped = self._buffer.lstrip()
             self._buffer = ""
             if not stripped:
@@ -566,19 +569,17 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
             if not stripped.startswith("{"):
                 self._state = _FilterState.DONE
                 return
-            self._object = _TextObjectBody()
+            body = self._object = _TextObjectBody()
             self._buffer = stripped[1:]
-        self._read_object(out)
+        self._read_object(body, out)
 
-    def _read_object(self, out: list[str]) -> None:
-        """Read a body that opens with an object; only a {"text": "..."} object streams.
+    def _read_object(self, body: _TextObjectBody, out: list[str]) -> None:
+        """Read more of body, the object the answer opens.
 
-        The object's decoded text streams and the answer ends at the
-        string's close. Any other opening streams nothing more.
+        Only a {"text": "..."} object streams: its decoded text streams and
+        the answer ends at the string's close. Any other opening streams
+        nothing more.
         """
-        body = self._object
-        if body is None:
-            return
         text, self._buffer = self._buffer, ""
         decoded = body.read(text)
         if body.fallback:
@@ -670,16 +671,15 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
         """
         input_at = fold_label_case(name_text).find(fold_label_case(_TOOL_INPUT))
         if input_at >= 0:
-            name = name_text[:input_at].strip().lower()
-            if name == FINAL_ANSWER_TOOL:
+            if names_final_answer(name_text[:input_at].strip()):
                 self._resolve_input_text(name_text[input_at + len(_TOOL_INPUT) :], out)
             else:
                 self._state = _FilterState.DONE
             return
-        name = name_text.strip().lower()
+        name = name_text.strip()
         if not name:
             self._state = _FilterState.NAME_PENDING
-        elif name == FINAL_ANSWER_TOOL:
+        elif names_final_answer(name):
             self._state = _FilterState.ARMED
         else:
             # A bound tool-call turn: no user-facing text will follow.

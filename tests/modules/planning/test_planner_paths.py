@@ -833,7 +833,7 @@ def test_field_text_tool_input_is_refused_typed_and_retried_once_with_no_dispatc
     assert 'Example call: {"expression": "[expression]"}' in str(correction)
 
 
-# Readers the text path no longer has: nothing in fairlib defines, calls or
+# Readers fairlib does not have: nothing in fairlib defines, calls or
 # imports one.
 _REMOVED_READER_FUNCTIONS = frozenset(
     {
@@ -1118,3 +1118,38 @@ def test_a_brace_inside_a_string_is_not_counted():
     with pytest.raises(PlannerParseError) as caught:
         _planner("react", None)._parse_response(reply)
     assert "opens 3 '{' and closes 2" in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("text", "counts"),
+    [
+        ('{"a": "\\"}", "b": {', (2, 0)),
+        ('{"a": "x\\\\", "b": {', (2, 0)),
+        ('{"a": "x\\\\\\"{", "b": {', (2, 0)),
+        ('{"a": "\u00e9{\u4e2d}", "b": {', (2, 0)),
+        ('{"a": {"b": 1}', (2, 1)),
+        ('{"a": {"b": 1}}}', None),
+        ('{"a": "{"}', None),
+        ("", None),
+    ],
+    ids=[
+        "escaped_quote_then_brace",
+        "escaped_backslash_ends_the_string",
+        "escaped_backslash_then_escaped_quote",
+        "non_ascii_string",
+        "one_left_open",
+        "extra_closer",
+        "balanced",
+        "empty",
+    ],
+)
+def test_the_brace_note_skips_strings_and_their_escapes(text, counts):
+    note = base_text_planner.BaseTextPlanner._unclosed_object_note(text, "The reply")
+    if counts is None:
+        assert note == ""
+    else:
+        opens, closes = counts
+        assert note == (
+            f" The reply opens {opens} '{{' and closes {closes} '}}', so an "
+            "object is left open; close every object it opens."
+        )

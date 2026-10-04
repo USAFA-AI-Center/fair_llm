@@ -395,35 +395,15 @@ def read_json_strict(text: str) -> Any:
 
 
 # Leading fence only (opening line + body + closing fence). Trailing text after
-# the close fence is ignored so ReAct can prefer fenced JSON over trailing KV.
+# the close fence is ignored.
 _LEADING_FENCE_RE = re.compile(r"^```[^\n]*\n(.*?)```", re.DOTALL)
-
-
-def strip_markdown_fence(text: str) -> str:
-    """Unwrap a response that is a single markdown code fence.
-
-    Small local models often fence an otherwise conformant JSON object.
-    Unwrapping applies only when the whole response is one fenced block
-    with an opening-fence line, content, and a closing fence; anything
-    else is returned unchanged.
-    """
-    stripped = text.strip()
-    if not stripped.startswith("```") or not stripped.endswith("```"):
-        return text
-    inner = stripped[3:-3]
-    first_newline = inner.find("\n")
-    if first_newline == -1:
-        return text
-    # The opening-fence line, with or without a language tag, is dropped.
-    return inner[first_newline + 1 :]
 
 
 def extract_leading_markdown_fence(text: str) -> Optional[str]:
     """Return the inner text of a leading markdown fence, else None.
 
-    Unlike strip_markdown_fence, trailing content after the closing fence
-    is allowed, so a fenced JSON object is recoverable when the model also
-    appends KV scaffolding.
+    Trailing content after the closing fence is allowed, so a fenced JSON
+    object is recoverable when the model also appends text after it.
     """
     match = _LEADING_FENCE_RE.match(text.strip())
     if match is None:
