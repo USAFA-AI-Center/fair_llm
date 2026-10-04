@@ -1371,6 +1371,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `AbstractChatModel`'s `Iterator[Message]` and `AsyncIterator[Message]`.
 - `Message.to_dict` returns each tool call as JSON data (its lists as lists), so a stored turn whose tool call
   holds a list saves as strict JSON.
+- A completed job whose final session save fails keeps its answer and completes succeeded; the save failure is
+  logged and recorded on the job.
 - Load-balancer and document-processor error text is bounded.
 - A lone surrogate in a thought or a tool name is refused as a parse error, and the key-value final-answer stream
   filter does work linear in the text it is fed.

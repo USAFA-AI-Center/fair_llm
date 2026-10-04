@@ -824,3 +824,72 @@ def test_file_queue_complete_refuses_a_result_that_is_not_text(tmp_path: Path, v
             lease_token=job.lease_token,
         )
     assert queue.get("x").status is JobStatus.CLAIMED
+
+
+class _FailingCompletedSaveStore(JsonSessionStore):
+    """A session store whose save of the COMPLETED session raises once."""
+
+    def __init__(self, root: Path, error: BaseException):
+        super().__init__(root)
+        self.error = error
+        self.completed_saves = 0
+
+    def save_agent(self, session_id, agent, *, metadata=None, status=None):
+        if status is SessionStatus.COMPLETED:
+            self.completed_saves += 1
+            if self.completed_saves == 1:
+                raise self.error
+        return super().save_agent(session_id, agent, metadata=metadata, status=status)
+
+
+async def _run_with_failing_completed_save(tmp_path: Path, error: BaseException):
+    queue = FileWorkQueue(tmp_path / "q")
+    queue.enqueue({"goal": "do work"}, job_id="saved-late")
+    store = _FailingCompletedSaveStore(tmp_path / "sessions", error)
+    agent = _FakeAgent()
+    finished = await _runner(queue, tmp_path, sessions=store).run_one(agent)
+    return queue, agent, finished
+
+
+@pytest.mark.asyncio
+async def test_a_failed_completed_save_keeps_the_answer_and_completes_succeeded(
+    tmp_path: Path,
+):
+    queue, agent, finished = await _run_with_failing_completed_save(
+        tmp_path, OSError("disk full")
+    )
+    assert finished is not None
+    assert finished.status is JobStatus.SUCCEEDED
+    assert finished.result == "ok"
+    assert agent.arun_calls == 1
+    # The finished job is never claimed again, so the work does not re-run.
+    assert queue.claim(worker_id="w2") is None
+
+
+@pytest.mark.asyncio
+async def test_a_typed_completed_save_failure_takes_the_same_path(tmp_path: Path):
+    queue, agent, finished = await _run_with_failing_completed_save(
+        tmp_path, ConfigurationError("metadata holds NaN")
+    )
+    assert finished is not None
+    assert finished.status is JobStatus.SUCCEEDED
+    assert finished.result == "ok"
+    assert agent.arun_calls == 1
+    assert queue.claim(worker_id="w2") is None
+
+
+@pytest.mark.asyncio
+async def test_a_failed_completed_save_is_logged_and_recorded_on_the_job(
+    tmp_path: Path, caplog
+):
+    import logging
+
+    with caplog.at_level(logging.ERROR, logger="fairlib.modules.orchestration"):
+        queue, agent, finished = await _run_with_failing_completed_save(
+            tmp_path, OSError("disk full")
+        )
+    assert finished is not None
+    assert finished.status is JobStatus.SUCCEEDED
+    assert "disk full" in (finished.last_error or "")
+    assert "disk full" in (queue.get("saved-late").last_error or "")
+    assert any("saved-late" in record.getMessage() for record in caplog.records)
