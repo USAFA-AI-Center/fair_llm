@@ -37,6 +37,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   save refuses that value, so a restored session whose messages carry NaN metadata fails its next save until the
   value is cleaned. Migration: clean non-JSON metadata, NaN included (a running session holding NaN is left running
   by `recover_interrupted_sessions` until cleaned).
+- **Breaking:** `AbstractAgentRunTrace`, `AbstractTraceEventRecord`, `AbstractTraceStepRecord`, `AbstractCheckpoint`
+  and `AbstractSessionRecord` declare their read members, and `AbstractAgentRunTrace[EventT, StepT]`,
+  `AbstractTraceStepRecord[EventT]` and `AbstractSessionRecord[CheckpointT]` take their record types as type
+  parameters (each defaults to the abstract record). An implementation declares the members (a frozen dataclass with
+  the fields does); fairlib checks a record it receives with `checked_read_members` and refuses one that lacks a
+  member or has one of the wrong type, with `ConfigurationError`. A checkpoint fairlib did not build is read through
+  its members, never its `to_dict`. Migration: declare the read members on a custom trace, checkpoint or session
+  record (and its record types as type arguments).
 - **Breaking:** a new session, checkpoint, trace or budget-ledger file is created with mode 0600 (readable by its
   owner only; the umask applies); a rewritten file keeps its mode. A new work-queue file is 0600 too; a new
   agent-config export takes the mode a plain write gives. Migration: chmod a new file that a group must read, and
@@ -1562,6 +1570,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `checked_read_members` on `AbstractAgentRunTrace`, `AbstractTraceEventRecord`, `AbstractTraceStepRecord`,
+  `AbstractCheckpoint` and `AbstractSessionRecord`.
 - `AbstractMemory.stored_history()` and `AbstractMemory.replace_history(messages)`; `BaseAgent.checkpoints`.
 - `strict_json_data` and `write_text_atomic` (`fairlib.core.persistence`).
 - `response_schema`, a call-only neutral generation option: a JSON Schema (a dict whose root type is object) the

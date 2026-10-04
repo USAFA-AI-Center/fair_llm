@@ -20,7 +20,11 @@ from fairlib.core.interfaces.orchestration import (
     JobRecord,
     OrchestrationLimits,
 )
-from fairlib.core.interfaces.session import AbstractSessionStore, SessionStatus
+from fairlib.core.interfaces.session import (
+    AbstractSessionRecord,
+    AbstractSessionStore,
+    SessionStatus,
+)
 from fairlib.core.limits import (
     exact_isinstance,
     exact_str,
@@ -246,7 +250,7 @@ class CheckpointWorkRunner:
             record = await asyncio.to_thread(
                 self._sessions.restore_agent, job.job_id, agent
             )
-            resumed = bool(record.to_dict().get("messages"))
+            resumed = bool(AbstractSessionRecord.checked_read_members(record).messages)
 
         await asyncio.to_thread(
             self._sessions.save_agent,

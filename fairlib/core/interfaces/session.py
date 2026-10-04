@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import abc
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Iterable, Mapping, Optional, Self
+from typing import TYPE_CHECKING, Any, Generic, Iterable, Mapping, Optional, Self
 
+from typing_extensions import TypeVar
+
+from fairlib.core.interfaces._read_members import checked_members
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
 from fairlib.core.message import Message
 
@@ -23,8 +26,60 @@ class SessionStatus(Enum):
     INTERRUPTED = "interrupted"
 
 
-class AbstractSessionRecord(abc.ABC):
-    """Versioned persisted session payload."""
+CheckpointT = TypeVar(
+    "CheckpointT",
+    bound=AbstractCheckpoint,
+    default=AbstractCheckpoint,
+    covariant=True,
+)
+
+
+class AbstractSessionRecord(abc.ABC, Generic[CheckpointT]):
+    """Versioned persisted session payload.
+
+    The type argument is the checkpoint type the record holds; a bare
+    AbstractSessionRecord holds AbstractCheckpoint. An implementation
+    declares the read members below (a frozen dataclass with these fields
+    does) and names its checkpoint type as the type argument. fairlib checks
+    a record it receives with checked_read_members.
+    """
+
+    session_id: str
+    """The id the record is stored under."""
+    messages: tuple[Message, ...]
+    """The stored history, oldest first."""
+    checkpoints: tuple[CheckpointT, ...]
+    """The agent's checkpoints, oldest first."""
+    metadata: dict[str, Any]
+    """The caller's data stored with the session, strict JSON data."""
+    status: SessionStatus
+    """The session's lifecycle status."""
+    version: int
+    """The record shape's version."""
+    created_at: str
+    """When the record was first saved, as ISO 8601 text."""
+    updated_at: str
+    """When the record was last saved, as ISO 8601 text."""
+
+    @classmethod
+    def checked_read_members(cls, value: object) -> "AbstractSessionRecord":
+        """Return value, typed as AbstractSessionRecord, when it carries every read member.
+
+        value must be an instance of AbstractSessionRecord with each declared
+        member present and of its declared type, read by real type: an int
+        member is exactly an int (a bool is refused), a str member exactly a
+        str, a dict member a dict, a tuple member exactly a tuple, each message
+        a Message and each checkpoint passing
+        AbstractCheckpoint.checked_read_members. Each member is read once. Every
+        fairlib seam that receives a session record it did not build calls this,
+        and so does a store author receiving one.
+
+        Raises:
+            ConfigurationError: Naming the class and the member, when a
+                member is missing, has another type, or its read raises (a
+                FairlibError the read raises propagates).
+        """
+        return checked_members(AbstractSessionRecord, value)
 
     @abc.abstractmethod
     def to_dict(self) -> dict[str, Any]:

@@ -6,7 +6,6 @@ can be rehydrated after a restart; checkpoints only record history positions.
 
 from __future__ import annotations
 
-import itertools
 import json
 import threading
 from dataclasses import dataclass, field, replace
@@ -15,7 +14,7 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping, MutableMapping, Optional, Self
 
 from fairlib.core.base_agent import BaseAgent, _agent_memory, _stored_agent_history
-from fairlib.core.checkpoint import CHECKPOINT_VERSION, AgentCheckpoint
+from fairlib.core.checkpoint import AgentCheckpoint, _agent_checkpoint_from_members
 from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
 from fairlib.core.interfaces.session import (
@@ -44,10 +43,6 @@ from fairlib.core.persistence import (
 logger = get_logger(__name__)
 
 SESSION_RECORD_VERSION = 3
-_CHECKPOINT_FIELDS = frozenset(
-    {"version", "history_length", "checkpoint_id", "created_at", "metadata"}
-)
-_REQUIRED_CHECKPOINT_FIELDS = _CHECKPOINT_FIELDS - {"metadata"}
 
 
 def _utc_now() -> str:
@@ -55,7 +50,7 @@ def _utc_now() -> str:
 
 
 @dataclass(frozen=True)
-class SessionRecord(AbstractSessionRecord):
+class SessionRecord(AbstractSessionRecord[AgentCheckpoint]):
     """Versioned on-disk session payload."""
 
     session_id: str
@@ -277,71 +272,17 @@ def _storable_checkpoint(checkpoint: AbstractCheckpoint) -> AgentCheckpoint:
     """Return checkpoint as an AgentCheckpoint for the store to write.
 
     An AgentCheckpoint passes through as it is. Any other checkpoint, an
-    AgentCheckpoint subclass included, is rebuilt from its to_dict payload:
-    the payload must carry the AgentCheckpoint fields with their exact types
-    and the current version, metadata when present must be a dict, and the
-    fields are copied with strict_json_data, so the stored copy is exact
-    JSON data that reads back equal, nothing in it is defaulted or coerced,
-    and it shares nothing with the caller's objects. A fairlib error raised while
-    the payload is read propagates; any other failure is a
-    ConfigurationError, raised before the store writes anything.
+    AgentCheckpoint subclass included, is rebuilt from its read members
+    (checked by AbstractCheckpoint.checked_read_members, never read through
+    its to_dict), with the current version and its metadata copied as strict
+    JSON data, so the stored copy reads back equal and shares nothing with
+    the caller's objects. A fairlib error raised while a member is read
+    propagates; any other failure is a ConfigurationError, raised before the
+    store writes anything.
     """
     if type(checkpoint) is AgentCheckpoint:
         return checkpoint
-    try:
-        payload = checkpoint.to_dict()
-        if not exact_isinstance(payload, Mapping):
-            raise ConfigurationError("A checkpoint's to_dict must return a mapping.")
-        keys = list(itertools.islice(iter(payload), len(_CHECKPOINT_FIELDS) + 1))
-        if len(keys) > len(_CHECKPOINT_FIELDS):
-            raise ConfigurationError(
-                "A checkpoint payload carries more fields than an AgentCheckpoint has."
-            )
-        copied = {key: payload[key] for key in keys}
-        if not all(type(key) is str for key in copied):
-            raise ConfigurationError("A checkpoint payload's field names must be str.")
-        fields = set(copied)
-        missing = sorted(_REQUIRED_CHECKPOINT_FIELDS - fields)
-        unknown = sorted(fields - _CHECKPOINT_FIELDS)
-        if missing or unknown:
-            raise ConfigurationError(
-                "A checkpoint payload must carry the AgentCheckpoint fields; "
-                f"missing {missing}, unknown {unknown}."
-            )
-        version = copied["version"]
-        if type(version) is not int or version != CHECKPOINT_VERSION:
-            raise ConfigurationError(
-                f"A checkpoint payload's version must be the int {CHECKPOINT_VERSION}."
-            )
-        if type(copied["history_length"]) is not int:
-            raise ConfigurationError(
-                "A checkpoint payload's history_length must be an int."
-            )
-        if type(copied["checkpoint_id"]) is not str:
-            raise ConfigurationError(
-                "A checkpoint payload's checkpoint_id must be a str."
-            )
-        if type(copied["created_at"]) is not str:
-            raise ConfigurationError("A checkpoint payload's created_at must be a str.")
-        metadata = copied.get("metadata", {})
-        if not exact_isinstance(metadata, dict):
-            raise ConfigurationError("A checkpoint payload's metadata must be a dict.")
-        stored = strict_json_data(
-            {**copied, "metadata": metadata}, what="A checkpoint payload"
-        )
-    except FairlibError:
-        raise
-    except Exception as exc:
-        raise ConfigurationError(
-            f"A checkpoint payload could not be stored: {exception_text(exc)}"
-        ) from exc
-    return AgentCheckpoint(
-        history_length=stored["history_length"],
-        checkpoint_id=stored["checkpoint_id"],
-        version=stored["version"],
-        created_at=stored["created_at"],
-        metadata=stored["metadata"],
-    )
+    return _agent_checkpoint_from_members(checkpoint)
 
 
 class JsonSessionStore(AbstractSessionStore):

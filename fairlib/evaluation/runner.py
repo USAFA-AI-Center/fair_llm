@@ -74,7 +74,7 @@ from fairlib.core.events import (
 from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.llm import AbstractChatModel, declares_response_schema
 from fairlib.core.interfaces.trace import AbstractAgentRunTrace
-from fairlib.core.json_utils import read_json_strict
+from fairlib.core.json_utils import plain_data, read_json_strict
 from fairlib.core.limits import (
     exact_isinstance,
     exception_text,
@@ -305,8 +305,16 @@ def _trace_records(trace: Optional[AbstractAgentRunTrace]) -> List[Mapping[str, 
     """The event records of trace in sequence order, or none without a trace."""
     if trace is None:
         return []
-    events = trace.to_dict().get("events")
-    return list(events) if isinstance(events, list) else []
+    checked = AbstractAgentRunTrace.checked_read_members(trace)
+    return [
+        {
+            "sequence": record.sequence,
+            "event_type": record.event_type,
+            "timestamp": record.timestamp,
+            "payload": plain_data(record.payload),
+        }
+        for record in checked.events
+    ]
 
 
 def _count(events: Sequence[FairlibEvent], kind: type) -> int:
@@ -484,8 +492,7 @@ async def _run_task(
                 trace = await asyncio.wait_for(run, timeout=task_timeout_seconds)
             else:
                 trace = await run
-            output = trace.to_dict().get("output")
-            answer = output if isinstance(output, str) else None
+            answer = AbstractAgentRunTrace.checked_read_members(trace).output
         except Exception as exc:  # noqa: BLE001 - a failed task is a recorded result
             error = exc
             # The run stores its trace on last_trace before the failure, or

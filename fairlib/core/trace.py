@@ -105,7 +105,7 @@ class TraceEventRecord(AbstractTraceEventRecord):
 
 
 @dataclass(frozen=True)
-class TraceStepRecord(AbstractTraceStepRecord):
+class TraceStepRecord(AbstractTraceStepRecord[TraceEventRecord]):
     """Causal view of events grouped by agent step."""
 
     step: int
@@ -113,7 +113,7 @@ class TraceStepRecord(AbstractTraceStepRecord):
 
 
 @dataclass(frozen=True)
-class AgentRunTrace(AbstractAgentRunTrace):
+class AgentRunTrace(AbstractAgentRunTrace[TraceEventRecord, TraceStepRecord]):
     """Structured trace for one agent run.
 
     events is the full append-only record in sequence order. steps groups

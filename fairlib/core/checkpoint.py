@@ -14,6 +14,7 @@ from typing import Any, Mapping, Self
 from uuid import uuid4
 
 from fairlib.core.errors import ConfigurationError, FairlibError
+from fairlib.core.interfaces._read_members import read_members
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
 from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import exact_isinstance, exception_text, type_name
@@ -158,6 +159,35 @@ class AgentCheckpoint(AbstractCheckpoint):
                 f"Checkpoint file {path} holds no loadable checkpoint: "
                 f"{exception_text(exc)}"
             ) from exc
+
+
+def _agent_checkpoint_from_members(checkpoint: AbstractCheckpoint) -> AgentCheckpoint:
+    """Rebuild a checkpoint fairlib did not build as an AgentCheckpoint, from its read members.
+
+    The checkpoint's members are read once and checked as
+    AbstractCheckpoint.checked_read_members checks them, its version must be
+    the current one, and its metadata is copied as strict
+    JSON data, so the result shares nothing with the caller's objects. Its
+    to_dict is never called: the declared members are what it says.
+
+    Raises:
+        ConfigurationError: When a member is missing or mistyped, the
+            version is another one, or the metadata is not JSON data.
+    """
+    members = read_members(AbstractCheckpoint, checkpoint)
+    version = members["version"]
+    if version != CHECKPOINT_VERSION:
+        raise ConfigurationError(
+            f"A {type_name(checkpoint)} checkpoint's version is {version}; "
+            f"fairlib reads version {CHECKPOINT_VERSION}."
+        )
+    return AgentCheckpoint(
+        history_length=members["history_length"],
+        checkpoint_id=members["checkpoint_id"],
+        version=version,
+        created_at=members["created_at"],
+        metadata=strict_json_data(members["metadata"], what="A checkpoint's metadata"),
+    )
 
 
 __all__ = ["AgentCheckpoint", "CHECKPOINT_VERSION"]

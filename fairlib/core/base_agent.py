@@ -6,10 +6,9 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence, Tuple, Union
 
-from fairlib.core.checkpoint import AgentCheckpoint
+from fairlib.core.checkpoint import AgentCheckpoint, _agent_checkpoint_from_members
 from fairlib.core.errors import (
     ConfigurationError,
-    FairlibError,
     InvalidAgentInputError,
 )
 from fairlib.core.generation_options import generation_options_scope
@@ -22,21 +21,14 @@ from fairlib.core.trace import TraceRecorder
 
 
 def _read_foreign_checkpoint(checkpoint: AbstractCheckpoint) -> AgentCheckpoint:
-    """Read a checkpoint fairlib did not write through its own to_dict.
+    """Read a checkpoint fairlib did not build through its declared read members.
 
-    The checkpoint's methods are plugin code, so a to_dict that raises or
-    hands back something that is not a checkpoint payload is reported as a
-    ConfigurationError rather than by whatever the plugin raised.
+    Its methods are plugin code, so it is never read through its to_dict: the
+    members pass AbstractCheckpoint.checked_read_members, and a missing or
+    mistyped one, or a read that raises, is a ConfigurationError rather than
+    whatever the plugin raised.
     """
-    try:
-        return AgentCheckpoint.from_dict(checkpoint.to_dict())
-    except FairlibError:
-        raise
-    except Exception as exc:
-        raise ConfigurationError(
-            f"The {type_name(checkpoint)} checkpoint could not be read: "
-            f"{exception_text(exc)}"
-        ) from exc
+    return _agent_checkpoint_from_members(checkpoint)
 
 
 def _agent_memory(agent: "BaseAgent") -> AbstractMemory:
