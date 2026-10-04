@@ -9,15 +9,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** session ids and work-queue job ids are 1 to 128 characters of `A-Z a-z 0-9 _ . -` and do not start
+  with a dot. Any other id is refused with `ConfigurationError` before a file is touched, and `JsonSessionStore`
+  never maps two ids to one file name (on a case-insensitive filesystem, ids that differ only in case share a
+  file). A session file whose name is inside the alphabet (a 0.6.4 file holding id `a/b` is named `a_b`) loads by
+  that name, and the record it returns carries that name as its `session_id`; when the id stored inside the file
+  differs, a warning names both and the next save writes the name. A session file whose name is outside the
+  alphabet (non-ASCII letters, a leading dot, more than 128 characters) is skipped by `list_sessions`, `search` and
+  `recover_interrupted_sessions` with a warning naming it, and loads once renamed into the alphabet. A session or
+  checkpoint file that is not valid UTF-8 or JSON, or not a record of the expected shape (a missing field, an
+  unknown status, or a wrong type in a session or checkpoint field or in a message's `role` or `content`), is
+  refused at load with `ConfigurationError` naming the file; `search` and `recover_interrupted_sessions` skip it
+  with a warning naming it, and saving that session replaces it. Saving a session that holds a message whose `role`
+  or `content` is not a str is refused with `ConfigurationError` naming the message. A work-queue job file of that
+  kind (an `attempt` that is not an int of at least 0 included) is quarantined with `JobQuarantinedEvent`.
+  `recover_interrupted_sessions` returns every session it marks interrupted; a running session it cannot rewrite
+  (data the writer refuses, such as NaN) stays running and is named in a warning. A pending job, or a claimed job
+  whose lease has expired, whose id is outside the alphabet is quarantined with `JobQuarantinedEvent`, and
+  `list_jobs` skips any job file whose id is outside it with a warning, finished jobs included, leaving it in
+  place. Migration: rename stored sessions or jobs whose id falls outside the alphabet (the warning names each
+  file), and resume a session by the `session_id` its record carries; repair or delete a session, checkpoint or job
+  file the load names as malformed (a save of that session replaces it).
 - **Breaking:** session, checkpoint, trace and work-queue payload data are written as JSON data only: str keys,
   finite numbers, valid UTF-8 text, nesting within the reader's depth limit, and dict, list, str, int, float, bool
   or None (an enum member is written as its value). A tuple, set, datetime, dataclass, non-str key, NaN or infinity
   is refused with `ConfigurationError` naming the key path. A file holding NaN or an infinity loads, and its next
   save refuses that value, so a restored session whose messages carry NaN metadata fails its next save until the
-  value is cleaned.
+  value is cleaned. Migration: clean non-JSON metadata, NaN included (a running session holding NaN is left running
+  by `recover_interrupted_sessions` until cleaned).
 - **Breaking:** a new session, checkpoint, trace or budget-ledger file is created with mode 0600 (readable by its
   owner only; the umask applies); a rewritten file keeps its mode. A new work-queue file is 0600 too; a new
-  agent-config export takes the mode a plain write gives.
+  agent-config export takes the mode a plain write gives. Migration: chmod a new file that a group must read, and
+  point a session, checkpoint, trace or ledger path at the real file rather than a symlink.
+- **Breaking:** `SessionStatus` is defined in `fairlib.core.interfaces.session`; import it from `fairlib` or there.
+- **Breaking:** `AbstractSessionStore.save` and `save_agent` take `status=None`, which keeps the stored status (IDLE
+  for a new record); every `SessionStatus` member, `IDLE` included, is written as given. Migration: pass
+  `status=None`, not `IDLE`, to keep a stored session status.
+- **Breaking:** checkpointing, rewinding, saving and restoring an agent read its history through
+  `AbstractMemory.stored_history` (the stored list, not the planner's view `get_history` returns) and replace it
+  through `AbstractMemory.replace_history`; both refuse with `ConfigurationError` unless the memory implements them
+  (`WorkingMemory` and `SummarizingMemory` do), and an agent whose `memory` is not an `AbstractMemory` is refused
+  the same way. Migration: implement `stored_history` and `replace_history` on a custom memory that is checkpointed
+  or saved.
 - Session, checkpoint, trace, budget-ledger, queue and agent-config files are written atomically (a crash leaves the
   previous file). A symlink at the target is replaced by a regular file, not written through; the file the link
   names is untouched.
@@ -1529,6 +1562,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `AbstractMemory.stored_history()` and `AbstractMemory.replace_history(messages)`; `BaseAgent.checkpoints`.
 - `strict_json_data` and `write_text_atomic` (`fairlib.core.persistence`).
 - `response_schema`, a call-only neutral generation option: a JSON Schema (a dict whose root type is object) the
   model's reply is constrained to (`CALL_ONLY_OPTION_NAMES`). A run's `generation_options` and a model's construction

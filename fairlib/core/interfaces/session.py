@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import abc
+from enum import Enum
 from typing import TYPE_CHECKING, Any, Iterable, Mapping, Optional, Self
 
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
@@ -10,7 +11,16 @@ from fairlib.core.message import Message
 
 if TYPE_CHECKING:
     from fairlib.core.base_agent import BaseAgent
-    from fairlib.core.session import SessionStatus
+
+
+class SessionStatus(Enum):
+    """Lifecycle status for a persisted session."""
+
+    IDLE = "idle"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    INTERRUPTED = "interrupted"
 
 
 class AbstractSessionRecord(abc.ABC):
@@ -30,7 +40,13 @@ class AbstractSessionRecord(abc.ABC):
 
     @classmethod
     @abc.abstractmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> Self: ...
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
+        """Build a record from a stored document (any Mapping).
+
+        A document the record cannot be built from - a missing field, an
+        unknown status, a field of the wrong type - is refused with
+        ConfigurationError.
+        """
 
 
 class AbstractSessionStore(abc.ABC):
@@ -39,9 +55,23 @@ class AbstractSessionStore(abc.ABC):
     A store persists record.to_dict(), checked as strict JSON data (a value
     JSON does not have is refused with ConfigurationError before anything is
     written), and returns SessionRecord.from_dict of what it stored from
-    load. from_dict upgrades a record written by an older
-    fairlib to the current version, so a store with its own backend inherits
-    the upgrade and never calls it itself.
+    load. from_dict upgrades a record written by an older fairlib to the
+    current version, so a store with its own backend inherits the upgrade
+    and never calls it itself.
+
+    Session ids: every method that takes a session_id refuses one outside
+    the id alphabet (fairlib.core.persistence.checked_storage_id: 1 to 128
+    characters of A-Z a-z 0-9 _ . - not starting with a dot) with
+    ConfigurationError before it touches storage, and a store never maps two
+    ids to one stored record. A record a store returns carries the id it was
+    stored under as its session_id.
+
+    Stored records a store cannot use: a whole-store scan (list_sessions,
+    search, recover_interrupted_sessions) skips a stored record whose id is
+    outside the alphabet, and search and recover_interrupted_sessions skip
+    one that fails to load, each with a warning naming it; one bad record
+    never fails the scan. load of a record that cannot be built raises
+    ConfigurationError naming it, and save over it replaces it.
     """
 
     @abc.abstractmethod
@@ -52,20 +82,32 @@ class AbstractSessionStore(abc.ABC):
         *,
         checkpoints: Iterable[AbstractCheckpoint] = (),
         metadata: Optional[Mapping[str, Any]] = None,
-        status: "SessionStatus",
-    ) -> AbstractSessionRecord: ...
+        status: Optional[SessionStatus] = None,
+    ) -> AbstractSessionRecord:
+        """Write the session and return its record.
+
+        status None keeps the stored status (IDLE for a new record); every
+        SessionStatus member, IDLE included, is written as given. A message
+        whose role or content is not a str, a checkpoint the store cannot
+        write and read back unchanged, and data that is not strict JSON are
+        refused with ConfigurationError before anything is written.
+        """
 
     @abc.abstractmethod
-    def load(self, session_id: str) -> AbstractSessionRecord: ...
+    def load(self, session_id: str) -> AbstractSessionRecord:
+        """Return the stored record; ConfigurationError names one that cannot be built."""
 
     @abc.abstractmethod
-    def exists(self, session_id: str) -> bool: ...
+    def exists(self, session_id: str) -> bool:
+        """Whether a record is stored under session_id."""
 
     @abc.abstractmethod
-    def delete(self, session_id: str) -> None: ...
+    def delete(self, session_id: str) -> None:
+        """Remove the stored record; a missing one is not an error."""
 
     @abc.abstractmethod
-    def list_sessions(self) -> list[str]: ...
+    def list_sessions(self) -> list[str]:
+        """Return the stored session ids inside the id alphabet, sorted."""
 
     @abc.abstractmethod
     def save_agent(
@@ -74,21 +116,36 @@ class AbstractSessionStore(abc.ABC):
         agent: "BaseAgent",
         *,
         metadata: Optional[Mapping[str, Any]] = None,
-        status: "SessionStatus",
-    ) -> AbstractSessionRecord: ...
+        status: Optional[SessionStatus] = None,
+    ) -> AbstractSessionRecord:
+        """Save the agent's stored history and checkpoints (status as in save).
+
+        The history is read through the agent memory's stored_history, so a
+        memory that does not implement it is refused with ConfigurationError.
+        """
 
     @abc.abstractmethod
     def restore_agent(
         self, session_id: str, agent: "BaseAgent"
-    ) -> AbstractSessionRecord: ...
+    ) -> AbstractSessionRecord:
+        """Replace the agent's history and checkpoints with the stored ones.
+
+        The history is written through the agent memory's replace_history.
+        """
 
     @abc.abstractmethod
     def search(
         self, query: str, *, limit: int | None = None
-    ) -> list[AbstractSessionRecord]: ...
+    ) -> list[AbstractSessionRecord]:
+        """Return the loadable records whose messages or metadata contain query."""
 
     @abc.abstractmethod
-    def recover_interrupted_sessions(self) -> list[AbstractSessionRecord]: ...
+    def recover_interrupted_sessions(self) -> list[AbstractSessionRecord]:
+        """Mark every RUNNING record INTERRUPTED and return each one rewritten.
+
+        A record that cannot be rewritten (its data is refused, or the write
+        fails) stays RUNNING, is named in a warning, and is not returned.
+        """
 
 
 class AbstractSessionRegistry(abc.ABC):
@@ -125,4 +182,5 @@ __all__ = [
     "AbstractSessionRecord",
     "AbstractSessionRegistry",
     "AbstractSessionStore",
+    "SessionStatus",
 ]

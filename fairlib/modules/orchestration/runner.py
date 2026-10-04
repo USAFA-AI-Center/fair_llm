@@ -20,7 +20,7 @@ from fairlib.core.interfaces.orchestration import (
     JobRecord,
     OrchestrationLimits,
 )
-from fairlib.core.interfaces.session import AbstractSessionStore
+from fairlib.core.interfaces.session import AbstractSessionStore, SessionStatus
 from fairlib.core.limits import (
     exact_isinstance,
     exact_str,
@@ -28,7 +28,6 @@ from fairlib.core.limits import (
     exception_type_name,
     type_name,
 )
-from fairlib.core.session import SessionStatus
 from fairlib.modules.orchestration.limits import resolve_orchestration_limits
 
 __all__ = ["CheckpointWorkRunner"]

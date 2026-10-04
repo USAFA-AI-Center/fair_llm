@@ -10,8 +10,8 @@ skipped. Not a networked store: replace this backend for distributed use.
 from __future__ import annotations
 
 import json
+import math
 import os
-import re
 import time
 import uuid
 from collections.abc import Mapping
@@ -46,8 +46,11 @@ from fairlib.core.limits import (
     exception_text,
     type_name,
 )
+from fairlib.core.log import get_logger
 from fairlib.core.persistence import (
+    checked_storage_id,
     json_document_text,
+    read_json_document,
     strict_json_data,
     write_text_atomic,
 )
@@ -59,21 +62,28 @@ if TYPE_CHECKING:
 
 __all__ = ["FileWorkQueue"]
 
-_JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+logger = get_logger(__name__)
+
 _QUEUE_LOCK_TIMEOUT_S = 30.0
 _QUEUE_LOCK_RETRY_S = 0.02
 _FILE_MODE = 0o600
 _DIR_MODE = 0o700
 
 
+_OUTSIDE_ALPHABET = "job id outside the id alphabet"
+
+
 def _safe_job_id(job_id: str) -> str:
-    jid = exact_str(job_id)
-    if not jid or not _JOB_ID_RE.fullmatch(jid):
-        raise ConfigurationError(
-            "job_id must be a non-empty string of letters, digits, "
-            "underscore, or hyphen."
-        )
-    return jid
+    """Return job_id when it is inside the id alphabet a session id uses."""
+    return checked_storage_id(job_id, what="job_id")
+
+
+def _in_alphabet(stem: str) -> bool:
+    try:
+        checked_storage_id(stem, what="job_id")
+    except ConfigurationError:
+        return False
+    return True
 
 
 def _normalize_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -173,6 +183,9 @@ class FileWorkQueue(AbstractWorkQueue):
             self._reclaim_expired_claims()
             pending = sorted(self._pending.glob("*.json"))
             for path in pending:
+                if not _in_alphabet(path.stem):
+                    self._quarantine(path, _OUTSIDE_ALPHABET)
+                    continue
                 record = self._read_or_quarantine(path)
                 if record is None:
                     continue
@@ -352,10 +365,25 @@ class FileWorkQueue(AbstractWorkQueue):
         write_text_atomic(claim_marker, payload, mode=_FILE_MODE)
 
     def _reclaim_expired_claims(self) -> None:
-        """Move stale claimed jobs back to pending (caller holds queue lock)."""
+        """Move stale claimed jobs back to pending (caller holds queue lock).
+
+        An expired claim on a job whose id is outside the id alphabet is
+        dropped and its claimed record quarantined (a twin already in done/
+        stays there), so it never blocks a later claim; an unexpired one
+        waits for its lease to run out.
+        """
         for marker in list(self._claimed.glob("*.claim")):
-            if self._lease_expired(marker):
+            if not self._lease_expired(marker):
+                continue
+            if _in_alphabet(marker.stem):
                 self._reclaim_stale(marker.stem)
+                continue
+            claimed_path = self._claimed / f"{marker.stem}.json"
+            if (self._done / f"{marker.stem}.json").is_file():
+                claimed_path.unlink(missing_ok=True)
+            elif claimed_path.is_file():
+                self._quarantine(claimed_path, _OUTSIDE_ALPHABET)
+            marker.unlink(missing_ok=True)
 
     def complete(
         self,
@@ -470,16 +498,30 @@ class FileWorkQueue(AbstractWorkQueue):
             return None
 
     def list_jobs(self, *, status: Optional[JobStatus] = None) -> Sequence[JobRecord]:
+        """Return every job; a file whose id is outside the alphabet is skipped with a warning."""
         with self._queue_lock():
             by_id: dict[str, JobRecord] = {}
+            skipped: list[str] = []
             for folder in (self._pending, self._claimed, self._done):
                 for path in sorted(folder.glob("*.json")):
+                    if not _in_alphabet(path.stem):
+                        skipped.append(f"{folder.name}/{path.name}")
+                        continue
                     record = self._read_or_quarantine(path)
                     if record is None:
                         continue
                     prior = by_id.get(record.job_id)
                     if prior is None or folder is self._claimed or folder is self._done:
                         by_id[record.job_id] = record
+            if skipped:
+                logger.warning(
+                    "Work queue %s skips %d job file(s) whose id is outside the id "
+                    "alphabet (rename each into A-Z a-z 0-9 _ . -, not starting "
+                    "with a dot, at most 128 characters): %s",
+                    self._root,
+                    len(skipped),
+                    ", ".join(skipped),
+                )
             records = list(by_id.values())
             if status is None:
                 return records
@@ -655,7 +697,9 @@ class FileWorkQueue(AbstractWorkQueue):
             return None
 
     def _quarantine(self, path: Path, reason: str) -> None:
-        target = self._corrupt / f"{path.stem}.{uuid.uuid4().hex}.json"
+        # The target is named by a uuid alone, so a long stem never makes the
+        # rename fail; the reason file names the original file.
+        target = self._corrupt / f"{uuid.uuid4().hex}.json"
         try:
             path.replace(target)
         except OSError:
@@ -663,7 +707,7 @@ class FileWorkQueue(AbstractWorkQueue):
             return
         note = target.with_suffix(target.suffix + ".reason")
         try:
-            note.write_text(reason, encoding="utf-8")
+            note.write_text(f"{path.name}: {reason}", encoding="utf-8")
         except OSError:
             pass
         self._emit(
@@ -676,8 +720,8 @@ class FileWorkQueue(AbstractWorkQueue):
 
     def _read(self, path: Path) -> JobRecord:
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+            data = read_json_document(path, what="Job file")
+        except OSError as exc:
             raise ConfigurationError(
                 f"corrupt job file {path}: {exception_text(exc)}"
             ) from exc
@@ -690,27 +734,37 @@ class FileWorkQueue(AbstractWorkQueue):
             raise ConfigurationError(
                 f"corrupt job file {path}: unknown status {status_raw!r}"
             ) from exc
-        lineage_raw = data.get("lineage") or []
-        lineage = tuple(exact_str(item) for item in lineage_raw)
+        lineage_raw = data.get("lineage")
+        if lineage_raw is None:
+            lineage_raw = []
+        if not exact_isinstance(lineage_raw, list) or not all(
+            type(item) is str for item in lineage_raw
+        ):
+            raise ConfigurationError(
+                f"corrupt job file {path}: lineage is not a list of str"
+            )
+        lineage = tuple(lineage_raw)
         payload = data.get("payload") or {}
         if not exact_isinstance(payload, dict):
             raise ConfigurationError(f"corrupt job file {path}: payload not a mapping")
         token_raw = data.get("lease_token")
         lease_token = exact_str(token_raw) if token_raw is not None else None
-        try:
-            attempt = int(data.get("attempt") or 0)
-        except (TypeError, ValueError) as exc:
+        attempt = data.get("attempt")
+        if attempt is None:
+            attempt = 0
+        if type(attempt) is not int or attempt < 0:
             raise ConfigurationError(
-                f"corrupt job file {path}: bad attempt: {exception_text(exc)}"
-            ) from exc
+                f"corrupt job file {path}: attempt is not an int of at least 0"
+            )
         backoff_raw = data.get("restart_backoff_seconds")
-        try:
-            restart_backoff = float(backoff_raw) if backoff_raw is not None else None
-        except (TypeError, ValueError) as exc:
-            raise ConfigurationError(
-                f"corrupt job file {path}: bad restart_backoff_seconds: "
-                f"{exception_text(exc)}"
-            ) from exc
+        restart_backoff: Optional[float] = None
+        if backoff_raw is not None:
+            if type(backoff_raw) not in (int, float) or not math.isfinite(backoff_raw):
+                raise ConfigurationError(
+                    f"corrupt job file {path}: restart_backoff_seconds is not a "
+                    "finite number"
+                )
+            restart_backoff = float(backoff_raw)
         return JobRecord(
             job_id=exact_str(data.get("job_id") or path.stem),
             payload=payload,

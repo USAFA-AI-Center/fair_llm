@@ -4,7 +4,7 @@ import functools
 import inspect
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, Sized, Tuple, Union
+from typing import Any, Callable, Mapping, Optional, Sequence, Tuple, Union
 
 from fairlib.core.checkpoint import AgentCheckpoint
 from fairlib.core.errors import (
@@ -14,8 +14,9 @@ from fairlib.core.errors import (
 )
 from fairlib.core.generation_options import generation_options_scope
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
+from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.trace import AbstractAgentRunTrace
-from fairlib.core.limits import exact_str, exception_text, type_name
+from fairlib.core.limits import exact_isinstance, exact_str, exception_text, type_name
 from fairlib.core.message import Message
 from fairlib.core.trace import TraceRecorder
 
@@ -36,6 +37,39 @@ def _read_foreign_checkpoint(checkpoint: AbstractCheckpoint) -> AgentCheckpoint:
             f"The {type_name(checkpoint)} checkpoint could not be read: "
             f"{exception_text(exc)}"
         ) from exc
+
+
+def _agent_memory(agent: "BaseAgent") -> AbstractMemory:
+    """Return the agent's memory, refusing one that is not an AbstractMemory.
+
+    Raises:
+        ConfigurationError: When agent.memory is missing or is not an
+            AbstractMemory, so its history cannot be read or replaced.
+    """
+    memory = getattr(agent, "memory", None)
+    if not exact_isinstance(memory, AbstractMemory):
+        raise ConfigurationError(
+            f"agent.memory is {type_name(memory)}, not an AbstractMemory, so its "
+            "history cannot be checkpointed, saved or restored."
+        )
+    return memory
+
+
+def _stored_agent_history(agent: "BaseAgent") -> list[Message]:
+    """Return the agent memory's stored_history, refusing a result that is not a list.
+
+    Raises:
+        ConfigurationError: When the memory is not an AbstractMemory, does
+            not implement stored_history, or returns something else.
+    """
+    memory = _agent_memory(agent)
+    history = memory.stored_history()
+    if not exact_isinstance(history, list):
+        raise ConfigurationError(
+            f"{type_name(memory)}.stored_history returned {type_name(history)}; "
+            "it returns a list of messages."
+        )
+    return history
 
 
 def _generation_options_parameter(
@@ -126,6 +160,19 @@ class BaseAgent(ABC):
     # reads it, and falls back to _default_role_description when unset.
     _role_description: Optional[str] = None
 
+    # The checkpoints save_state recorded, oldest first; an agent that never
+    # saved one holds this empty default.
+    _checkpoints: Sequence[AbstractCheckpoint] = ()
+
+    @property
+    def checkpoints(self) -> Tuple[AbstractCheckpoint, ...]:
+        """The checkpoints save_state recorded on this agent, oldest first."""
+        return tuple(self._checkpoints)
+
+    def _replace_checkpoints(self, checkpoints: Sequence[AbstractCheckpoint]) -> None:
+        """Set the recorded checkpoints; a session store restoring the agent calls it."""
+        self._checkpoints = tuple(checkpoints)
+
     @property
     def role_description(self) -> str:
         """The agent's description of itself, shown to a manager for a worker.
@@ -198,14 +245,10 @@ class BaseAgent(ABC):
         """Record the current history length as a checkpoint; load_state truncates back to it."""
 
         checkpoint = AgentCheckpoint(
-            history_length=self._checkpoint_history_length(),
+            history_length=len(_stored_agent_history(self)),
             metadata=dict(metadata or {}),
         )
-        checkpoints = getattr(self, "_checkpoints", None)
-        if checkpoints is None:
-            setattr(self, "_checkpoints", [checkpoint])
-        else:
-            checkpoints.append(checkpoint)
+        self._checkpoints = (*self._checkpoints, checkpoint)
         if path is not None:
             checkpoint.save(path)
         return checkpoint
@@ -226,34 +269,13 @@ class BaseAgent(ABC):
         self._truncate_history_to(loaded.history_length)
         return loaded
 
-    def _checkpoint_history_length(self) -> int:
-        memory = getattr(self, "memory", None)
-        history = getattr(memory, "history", None)
-        if isinstance(history, list):
-            return len(history)
-        get_history = getattr(memory, "get_history", None)
-        if callable(get_history):
-            messages = get_history()
-            if isinstance(messages, Sized):
-                return len(messages)
-        raise ConfigurationError(
-            "agent.memory does not expose history for checkpointing."
-        )
-
     def _truncate_history_to(self, history_length: int) -> None:
         if history_length < 0:
             raise InvalidAgentInputError(
                 "checkpoint history_length must be non-negative."
             )
-        memory = getattr(self, "memory", None)
-        history = getattr(memory, "history", None)
-        if isinstance(history, list):
-            del history[history_length:]
-            checker = getattr(memory, "_check_pinning_threshold", None)
-            if callable(checker):
-                checker()
-            return
-        raise ConfigurationError("agent.memory does not expose a mutable history list.")
+        history = _stored_agent_history(self)
+        _agent_memory(self).replace_history(history[:history_length])
 
     @abstractmethod
     async def arun(

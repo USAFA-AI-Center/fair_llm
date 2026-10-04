@@ -26,6 +26,7 @@ from fairlib.core.json_utils import MAX_JSON_DEPTH, _too_deep
 from fairlib.core.limits import exact_isinstance, exact_str, exception_text, type_name
 
 __all__ = [
+    "checked_storage_id",
     "json_document_text",
     "read_json_document",
     "strict_json_data",
@@ -34,6 +35,7 @@ __all__ = [
 
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+_STORAGE_ID = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}")
 _PLAIN_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,79}")
 # Ints this long are measured against the interpreter's limit on the digits
 # of an int written as decimal text; shorter ones are always within it.
@@ -259,6 +261,30 @@ def _fsync_directory(directory: Path) -> None:
         pass
     finally:
         os.close(dir_fd)
+
+
+def checked_storage_id(value: object, *, what: str) -> str:
+    """Return value when it is an id a file store may name a file by.
+
+    An id is 1 to 128 characters of A-Z, a-z, 0-9, underscore, dot and
+    hyphen, and does not start with a dot, so it never names a hidden file,
+    "." or "..", and two different ids never name one file (on a filesystem
+    that ignores case, ids that differ only in case still share one).
+
+    Raises:
+        ConfigurationError: Naming the id and the alphabet, for anything
+            else (an id that is not a str included).
+    """
+    if not exact_isinstance(value, str):
+        raise ConfigurationError(f"{what} must be a str, not {type_name(value)}.")
+    text = exact_str(value)
+    if not _STORAGE_ID.fullmatch(text):
+        raise ConfigurationError(
+            f"{what} {json.dumps(text[:_QUOTED_KEY_CHARS])} is outside the id "
+            "alphabet: 1 to 128 characters of A-Z a-z 0-9 _ . - not starting "
+            "with a dot (rename a stored file into the alphabet to load it)."
+        )
+    return text
 
 
 def write_text_atomic(path: str | Path, text: str, *, mode: int = 0o600) -> Path:

@@ -21,7 +21,7 @@ from typing import (
     get_args,
 )
 
-from fairlib.core.errors import ConfigurationError, PlannerParseError
+from fairlib.core.errors import ConfigurationError, FairlibError, PlannerParseError
 from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import (
     exact_bytes,
@@ -413,12 +413,35 @@ class Message:
         """Rehydrate a Message from to_dict output; unknown keys are ignored and missing ones default.
 
         Raises:
-            ConfigurationError: When an images entry is neither base64
-                text nor bytes, or the base64 text does not decode - the
-                same type SessionRecord.from_dict and
+            ConfigurationError: When data is not a Mapping or cannot be
+                read, role or content is missing or not a str, or an images
+                entry is neither base64 text nor bytes, or the base64 text
+                does not decode - the same type SessionRecord.from_dict and
                 AgentCheckpoint.from_dict raise for a malformed persisted
                 record, so one catch handles an unreadable session file.
         """
+        if not exact_isinstance(data, Mapping):
+            raise ConfigurationError(
+                f"Message.from_dict: the message is {type_name(data)}, not an object."
+            )
+        try:
+            entry = dict(data)
+        except FairlibError:
+            raise
+        except Exception as exc:
+            raise ConfigurationError(
+                f"Message.from_dict: the message could not be read: {exception_text(exc)}"
+            ) from exc
+        for name in ("role", "content"):
+            if name not in entry:
+                raise ConfigurationError(
+                    f"Message.from_dict: the message has no {name}."
+                )
+            if type(entry[name]) is not str:
+                raise ConfigurationError(
+                    f"Message.from_dict: the message's {name} is "
+                    f"{type_name(entry[name])}, not a str."
+                )
         known = {
             "role",
             "content",
@@ -430,7 +453,7 @@ class Message:
             "importance",
             "usage",
         }
-        payload = {k: v for k, v in dict(data).items() if k in known}
+        payload = {k: v for k, v in entry.items() if k in known}
         payload.setdefault("metadata", {})
         payload.setdefault("importance", "normal")
         # Usage is absent on old sessions and on caller-built messages;

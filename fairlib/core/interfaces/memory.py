@@ -8,6 +8,8 @@ import abc
 import asyncio
 from typing import Any, List, Mapping, Optional, Sequence
 
+from ..errors import ConfigurationError
+from ..limits import type_name
 from ..message import FRAMEWORK_MARKER_KEYS, Message, has_marker
 from ..types import Document
 from .embedder import AbstractEmbedder as AbstractEmbedder
@@ -66,6 +68,42 @@ class AbstractMemory(abc.ABC):
     def clear(self):
         """Clears the memory of all messages."""
         ...
+
+    def stored_history(self) -> List[Message]:
+        """Return a copy of every message this memory stores, in order.
+
+        This is the stored list, not the planner's view: get_history may
+        drop, compact or replace messages for the next model call, while
+        stored_history returns exactly what replace_history would restore.
+        Checkpointing, rewinding and saving an agent read the history here,
+        so a memory that implements it can be checkpointed and saved. The
+        default refuses.
+
+        Raises:
+            ConfigurationError: When the memory does not implement it.
+        """
+        raise ConfigurationError(
+            f"{type_name(self)} does not implement stored_history, so its "
+            "history cannot be checkpointed or saved; implement stored_history "
+            "and replace_history on the memory."
+        )
+
+    def replace_history(self, messages: Sequence[Message]) -> None:
+        """Replace every message this memory stores with messages, in order.
+
+        After the call stored_history returns messages. Rewinding to a
+        checkpoint and restoring a saved session write the history here. The
+        default refuses.
+
+        Raises:
+            ConfigurationError: When the memory does not implement it, or a
+                messages entry is not a Message.
+        """
+        raise ConfigurationError(
+            f"{type_name(self)} does not implement replace_history, so its "
+            "history cannot be rewound or restored; implement stored_history "
+            "and replace_history on the memory."
+        )
 
 
 class AbstractArtifactReGrounder(abc.ABC):

@@ -175,7 +175,7 @@ _LAZY_LOAD_MAP = {
     "ResponsePoolState": "fairlib.core.interfaces.response_pool",
     "SessionRecord": "fairlib.core.session",
     "SessionRegistry": "fairlib.core.session",
-    "SessionStatus": "fairlib.core.session",
+    "SessionStatus": "fairlib.core.interfaces.session",
     "TraceEventRecord": "fairlib.core.trace",
     "TraceRecorder": "fairlib.core.trace",
     "TraceStepRecord": "fairlib.core.trace",
@@ -675,8 +675,8 @@ if TYPE_CHECKING:
         JsonSessionStore,
         SessionRecord,
         SessionRegistry,
-        SessionStatus,
     )
+    from fairlib.core.interfaces.session import SessionStatus
     from fairlib.core.trace import (
         AgentRunTrace,
         TraceEventRecord,

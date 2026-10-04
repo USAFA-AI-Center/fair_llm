@@ -32,8 +32,10 @@ from fairlib.core.events import (
     JobRestartEvent,
 )
 from fairlib.core.interfaces.orchestration import JobStatus, OrchestrationLimits
+from fairlib.core.interfaces.session import SessionStatus
 from fairlib.core.message import Message
-from fairlib.core.session import JsonSessionStore, SessionStatus
+from fairlib.core.session import JsonSessionStore
+from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.orchestration import CheckpointWorkRunner, FileWorkQueue
 
 # How long a test waits for a signal that proves progress (a second save, a
@@ -43,9 +45,11 @@ from fairlib.modules.orchestration import CheckpointWorkRunner, FileWorkQueue
 _PATIENCE_SECONDS = 10.0
 
 
-class _Mem:
+class _Mem(WorkingMemory):
+    """A memory whose stored history the session store can save and restore."""
+
     def __init__(self) -> None:
-        self.history: list[Message] = []
+        super().__init__(max_size=1000)
 
 
 class _FakeAgent(BaseAgent):
@@ -365,8 +369,10 @@ def test_file_queue_corrupt_pending_quarantined(tmp_path: Path):
     claimed = queue.claim(worker_id="w")
     assert claimed is not None
     assert claimed.job_id == "good"
-    corrupt_files = list((tmp_path / "q" / "corrupt").glob("aaa.*.json"))
-    assert corrupt_files
+    corrupt_files = list((tmp_path / "q" / "corrupt").glob("*.json"))
+    assert len(corrupt_files) == 1
+    note = corrupt_files[0].with_suffix(".json.reason").read_text(encoding="utf-8")
+    assert note.startswith("aaa.json: ")
     assert len(quarantined) == 1
 
 

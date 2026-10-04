@@ -9,13 +9,12 @@ from __future__ import annotations
 import itertools
 import json
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from enum import Enum
 from pathlib import Path
-from typing import Any, Iterable, Mapping, MutableMapping, Optional, Self
+from typing import Any, Iterable, Iterator, Mapping, MutableMapping, Optional, Self
 
-from fairlib.core.base_agent import BaseAgent
+from fairlib.core.base_agent import BaseAgent, _agent_memory, _stored_agent_history
 from fairlib.core.checkpoint import CHECKPOINT_VERSION, AgentCheckpoint
 from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
@@ -23,6 +22,7 @@ from fairlib.core.interfaces.session import (
     AbstractSessionRecord,
     AbstractSessionRegistry,
     AbstractSessionStore,
+    SessionStatus,
 )
 from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import exact_isinstance, exception_text, type_name
@@ -34,6 +34,7 @@ from fairlib.core.message import (
     Message,
 )
 from fairlib.core.persistence import (
+    checked_storage_id,
     json_document_text,
     read_json_document,
     strict_json_data,
@@ -47,16 +48,6 @@ _CHECKPOINT_FIELDS = frozenset(
     {"version", "history_length", "checkpoint_id", "created_at", "metadata"}
 )
 _REQUIRED_CHECKPOINT_FIELDS = _CHECKPOINT_FIELDS - {"metadata"}
-
-
-class SessionStatus(Enum):
-    """Lifecycle status for a persisted session."""
-
-    IDLE = "idle"
-    RUNNING = "running"
-    COMPLETED = "completed"
-    FAILED = "failed"
-    INTERRUPTED = "interrupted"
 
 
 def _utc_now() -> str:
@@ -110,10 +101,16 @@ class SessionRecord(AbstractSessionRecord):
         through this method, so it inherits the upgrade.
 
         Raises:
-            ConfigurationError: When the version is not an int (a bool
-                included), is negative, or is above the current version.
+            ConfigurationError: When the record cannot be built from data:
+                data is not a Mapping or cannot be read; session_id is
+                missing; session_id, created_at or updated_at is not a str;
+                status is not a str naming a SessionStatus member; messages
+                or checkpoints is not a list of objects; metadata is not an
+                object; a message or a checkpoint cannot be built; or the
+                version is not an int (a bool included), is negative, or is
+                above the current version.
         """
-        raw = dict(data)
+        raw = _document(data, "Session record")
         version = raw.get("version", 0)
         if type(version) is not int:
             raise ConfigurationError(
@@ -148,19 +145,78 @@ class SessionRecord(AbstractSessionRecord):
                 )
         elif version != SESSION_RECORD_VERSION:
             raise ConfigurationError(f"Unsupported session record version: {version}.")
-        status = SessionStatus(str(raw.get("status", SessionStatus.IDLE.value)))
+        if "session_id" not in raw:
+            raise ConfigurationError("A session record has no session_id.")
+        now = _utc_now()
+        session_id = _field_str(raw["session_id"], "session_id")
+        created_at = _field_str(raw.get("created_at", now), "created_at")
+        updated_at = _field_str(raw.get("updated_at", now), "updated_at")
+        status_text = _field_str(raw.get("status", SessionStatus.IDLE.value), "status")
+        try:
+            status = SessionStatus(status_text)
+        except ValueError as exc:
+            raise ConfigurationError(
+                f"A session record's status {status_text[:40]!r} names no "
+                f"SessionStatus member ({', '.join(s.value for s in SessionStatus)})."
+            ) from exc
+        metadata = raw.get("metadata", {})
+        if not exact_isinstance(metadata, dict):
+            raise ConfigurationError(
+                f"A session record's metadata is {type_name(metadata)}, not an object."
+            )
         return cls(
-            session_id=str(raw["session_id"]),
-            messages=tuple(Message.from_dict(m) for m in raw.get("messages", [])),
-            checkpoints=tuple(
-                AgentCheckpoint.from_dict(c) for c in raw.get("checkpoints", [])
+            session_id=session_id,
+            messages=tuple(
+                Message.from_dict(m)
+                for m in _entries(raw.get("messages", []), "messages")
             ),
-            metadata=dict(raw.get("metadata", {})),
+            checkpoints=tuple(
+                AgentCheckpoint.from_dict(c)
+                for c in _entries(raw.get("checkpoints", []), "checkpoints")
+            ),
+            metadata=dict(metadata),
             status=status,
-            version=int(raw.get("version", SESSION_RECORD_VERSION)),
-            created_at=str(raw.get("created_at", _utc_now())),
-            updated_at=str(raw.get("updated_at", _utc_now())),
+            version=SESSION_RECORD_VERSION,
+            created_at=created_at,
+            updated_at=updated_at,
         )
+
+
+def _document(data: object, what: str) -> dict[str, Any]:
+    """Read a stored document (any Mapping) once into a dict, refusing anything else."""
+    if not exact_isinstance(data, Mapping):
+        raise ConfigurationError(f"A {what} is {type_name(data)}, not an object.")
+    try:
+        return dict(data)
+    except FairlibError:
+        raise
+    except Exception as exc:
+        raise ConfigurationError(
+            f"A {what} could not be read: {exception_text(exc)}"
+        ) from exc
+
+
+def _field_str(value: object, name: str) -> str:
+    if type(value) is not str:
+        raise ConfigurationError(
+            f"A session record's {name} is {type_name(value)}, not a str."
+        )
+    return value
+
+
+def _entries(value: object, name: str) -> list[dict[str, Any]]:
+    """Return a stored list whose entries are all objects, refusing anything else."""
+    if not exact_isinstance(value, list):
+        raise ConfigurationError(
+            f"A session record's {name} is {type_name(value)}, not a list."
+        )
+    for index, entry in enumerate(value):
+        if not exact_isinstance(entry, dict):
+            raise ConfigurationError(
+                f"A session record's {name}[{index}] is {type_name(entry)}, "
+                "not an object."
+            )
+    return value
 
 
 def _upgrade_legacy_messages(messages: Any) -> tuple[Any, int]:
@@ -289,21 +345,26 @@ def _storable_checkpoint(checkpoint: AbstractCheckpoint) -> AgentCheckpoint:
 
 
 class JsonSessionStore(AbstractSessionStore):
-    """Small file-backed session store using one JSON file per session."""
+    """Small file-backed session store using one JSON file per session.
+
+    The file for a session is named by its id (see checked_storage_id), so a
+    loaded record's session_id is always its file's stem. A file fairlib
+    0.6.4 wrote may store an id other than its stem (that release named the
+    file after a sanitized id): it loads under the stem, with a warning
+    naming both, and its next save writes the stem. A *.json file whose stem
+    is outside the id alphabet is left in place and skipped by
+    list_sessions, search and recover_interrupted_sessions with a warning;
+    rename it into the alphabet to load it. On a filesystem that ignores
+    case, ids that differ only in case share a file.
+    """
 
     def __init__(self, directory: str | Path) -> None:
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
 
     def _path(self, session_id: str) -> Path:
-        safe = "".join(
-            ch if ch.isalnum() or ch in {"-", "_", "."} else "_" for ch in session_id
-        )
-        if not safe:
-            raise ConfigurationError(
-                "session_id must contain at least one safe character."
-            )
-        return self.directory / f"{safe}.json"
+        stem = checked_storage_id(session_id, what="session_id")
+        return self.directory / f"{stem}.json"
 
     def save(
         self,
@@ -312,51 +373,72 @@ class JsonSessionStore(AbstractSessionStore):
         *,
         checkpoints: Iterable[AbstractCheckpoint] = (),
         metadata: Optional[Mapping[str, Any]] = None,
-        status: SessionStatus = SessionStatus.IDLE,
+        status: Optional[SessionStatus] = None,
     ) -> AbstractSessionRecord:
         """Write the session and return its record.
 
         Checkpoints are stored as AgentCheckpoint instances. A checkpoint that
         is not exactly an AgentCheckpoint is checked first: one the store cannot
         write and read back unchanged raises ConfigurationError before anything
-        is written.
+        is written. status None keeps the stored status (IDLE for a new
+        record, or when the stored file cannot be loaded and is replaced).
         """
+        path = self._path(session_id)
+        if status is not None and type(status) is not SessionStatus:
+            raise ConfigurationError(
+                f"status must be a SessionStatus or None, not {type_name(status)}."
+            )
         stored_checkpoints = tuple(_storable_checkpoint(c) for c in checkpoints)
-        existing_created_at = _utc_now()
-        existing_status = status
-        if self.exists(session_id):
+        created_at = _utc_now()
+        stored_status = SessionStatus.IDLE
+        if path.exists():
             try:
-                existing = self._load_record(session_id)
-                existing_created_at = existing.created_at
-                if status == SessionStatus.IDLE:
-                    existing_status = existing.status
-            except Exception:
-                # A corrupt existing file does not block writing a clean replacement.
-                existing_created_at = _utc_now()
+                existing = self._load_record(path)
+                created_at = existing.created_at
+                stored_status = existing.status
+            except (ConfigurationError, OSError):
+                # A file that fails to load is replaced by a clean record.
+                created_at = _utc_now()
         record = SessionRecord(
-            session_id=session_id,
+            session_id=path.stem,
             messages=tuple(messages),
             checkpoints=stored_checkpoints,
             metadata=dict(metadata or {}),
-            status=existing_status,
-            created_at=existing_created_at,
+            status=stored_status if status is None else status,
+            created_at=created_at,
             updated_at=_utc_now(),
         )
-        text = json_document_text(
-            strict_json_data(record.to_dict(), what="Session record")
-        )
-        write_text_atomic(self._path(session_id), text)
+        write_text_atomic(path, _record_text(record))
         return record
 
     def load(self, session_id: str) -> AbstractSessionRecord:
-        return self._load_record(session_id)
+        return self._load_record(self._path(session_id))
 
-    def _load_record(self, session_id: str) -> SessionRecord:
-        """Load with the concrete SessionRecord type for internal field access."""
+    def _load_record(self, path: Path) -> SessionRecord:
+        """Load the record a file holds, under the file's stem.
 
-        return SessionRecord.from_dict(
-            read_json_document(self._path(session_id), what="Session file")
-        )
+        Raises:
+            ConfigurationError: Naming the file, when it is not valid UTF-8
+                or JSON, or the record cannot be built from it.
+            OSError: When the file cannot be read.
+        """
+        document = read_json_document(path, what="Session file")
+        try:
+            record = SessionRecord.from_dict(document)
+        except ConfigurationError as exc:
+            raise ConfigurationError(
+                f"Session file {path} holds no loadable record: {exception_text(exc)}"
+            ) from exc
+        if record.session_id != path.stem:
+            logger.warning(
+                "Session file %s stores the id %r; it loads as %r, and its next "
+                "save writes that id.",
+                path,
+                record.session_id[:200],
+                path.stem,
+            )
+            record = replace(record, session_id=path.stem)
+        return record
 
     def exists(self, session_id: str) -> bool:
         return self._path(session_id).exists()
@@ -368,7 +450,37 @@ class JsonSessionStore(AbstractSessionStore):
             pass
 
     def list_sessions(self) -> list[str]:
-        return sorted(path.stem for path in self.directory.glob("*.json"))
+        """Return the ids of the stored sessions; a file outside the id alphabet is skipped."""
+        stems: list[str] = []
+        skipped: list[str] = []
+        for path in sorted(self.directory.glob("*.json")):
+            try:
+                stems.append(checked_storage_id(path.stem, what="session_id"))
+            except ConfigurationError:
+                skipped.append(path.name)
+        if skipped:
+            logger.warning(
+                "Session store %s skips %d file(s) whose name is outside the "
+                "session id alphabet (rename each into A-Z a-z 0-9 _ . -, not "
+                "starting with a dot, to load it): %s",
+                self.directory,
+                len(skipped),
+                ", ".join(skipped),
+            )
+        return stems
+
+    def _loadable_records(self) -> Iterator[tuple[Path, SessionRecord]]:
+        """Yield every listed session that loads; one that fails is skipped with a warning."""
+        for session_id in self.list_sessions():
+            path = self.directory / f"{session_id}.json"
+            try:
+                record = self._load_record(path)
+            except (ConfigurationError, OSError) as exc:
+                logger.warning(
+                    "Session file %s is skipped: %s", path, exception_text(exc)
+                )
+                continue
+            yield path, record
 
     def save_agent(
         self,
@@ -376,23 +488,21 @@ class JsonSessionStore(AbstractSessionStore):
         agent: BaseAgent,
         *,
         metadata: Optional[Mapping[str, Any]] = None,
-        status: SessionStatus = SessionStatus.IDLE,
+        status: Optional[SessionStatus] = None,
     ) -> AbstractSessionRecord:
         history = _read_agent_history(agent)
-        checkpoints = tuple(getattr(agent, "_checkpoints", ()))
         return self.save(
             session_id,
             history,
-            checkpoints=checkpoints,
+            checkpoints=agent.checkpoints,
             metadata=metadata,
             status=status,
         )
 
     def restore_agent(self, session_id: str, agent: BaseAgent) -> AbstractSessionRecord:
-        record = self._load_record(session_id)
-        _replace_agent_history(agent, list(record.messages))
-        if hasattr(agent, "_checkpoints"):
-            setattr(agent, "_checkpoints", list(record.checkpoints))
+        record = self._load_record(self._path(session_id))
+        _agent_memory(agent).replace_history(list(record.messages))
+        agent._replace_checkpoints(record.checkpoints)
         return record
 
     def search(
@@ -404,8 +514,7 @@ class JsonSessionStore(AbstractSessionStore):
         if not needle:
             return []
         matches: list[AbstractSessionRecord] = []
-        for session_id in self.list_sessions():
-            record = self._load_record(session_id)
+        for _path, record in self._loadable_records():
             haystack = " ".join(m.content for m in record.messages).lower()
             if (
                 needle in haystack
@@ -418,11 +527,16 @@ class JsonSessionStore(AbstractSessionStore):
         return matches
 
     def recover_interrupted_sessions(self) -> list[AbstractSessionRecord]:
-        """Mark every session still in RUNNING as INTERRUPTED and return the updated records."""
+        """Mark every session still in RUNNING as INTERRUPTED and return the updated records.
+
+        Each record is rewritten on its own: one whose data the writer
+        refuses (NaN a 0.6.4 file held, for example) or whose write fails is
+        left RUNNING, named in a warning and not returned, and the scan goes
+        on.
+        """
 
         recovered: list[AbstractSessionRecord] = []
-        for session_id in self.list_sessions():
-            record = self._load_record(session_id)
+        for path, record in self._loadable_records():
             if record.status != SessionStatus.RUNNING:
                 continue
             updated = SessionRecord(
@@ -434,14 +548,40 @@ class JsonSessionStore(AbstractSessionStore):
                 created_at=record.created_at,
                 updated_at=_utc_now(),
             )
-            write_text_atomic(
-                self._path(session_id),
-                json_document_text(
-                    strict_json_data(updated.to_dict(), what="Session record")
-                ),
-            )
+            try:
+                write_text_atomic(path, _record_text(updated))
+            except (ConfigurationError, OSError) as exc:
+                logger.warning(
+                    "Session file %s stays RUNNING: it could not be rewritten as "
+                    "INTERRUPTED: %s",
+                    path,
+                    exception_text(exc),
+                )
+                continue
             recovered.append(updated)
         return recovered
+
+
+def _record_text(record: SessionRecord) -> str:
+    """Return the text a session file holds, refusing a record load would not read back.
+
+    Raises:
+        ConfigurationError: When a message is not a Message, its role or
+            content is not a str, or the record's data is not strict JSON.
+    """
+    for index, message in enumerate(record.messages):
+        if not exact_isinstance(message, Message):
+            raise ConfigurationError(
+                f"Session record message {index} is {type_name(message)}, not a Message."
+            )
+        for name in ("role", "content"):
+            value = getattr(message, name)
+            if type(value) is not str:
+                raise ConfigurationError(
+                    f"Session record message {index} has a {name} of type "
+                    f"{type_name(value)}; a stored message's {name} is a str."
+                )
+    return json_document_text(strict_json_data(record.to_dict(), what="Session record"))
 
 
 class SessionRegistry(AbstractSessionRegistry):
@@ -505,32 +645,10 @@ class SessionRegistry(AbstractSessionRegistry):
 
 
 def _read_agent_history(agent: BaseAgent) -> list[Message]:
-    memory = getattr(agent, "memory", None)
-    if memory is None:
+    """Return the agent memory's stored history; an agent with no memory saves none."""
+    if getattr(agent, "memory", None) is None:
         return []
-    history = getattr(memory, "history", None)
-    if isinstance(history, list):
-        return list(history)
-    get_history = getattr(memory, "get_history", None)
-    if callable(get_history):
-        messages = get_history()
-        if not isinstance(messages, Iterable):
-            raise ConfigurationError(
-                "agent.memory.get_history() returned a "
-                f"{type_name(messages)}, which holds no messages to save."
-            )
-        return list(messages)
-    return []
-
-
-def _replace_agent_history(agent: BaseAgent, messages: list[Message]) -> None:
-    memory = getattr(agent, "memory", None)
-    if memory is None:
-        raise ConfigurationError("agent has no memory attribute to restore.")
-    if hasattr(memory, "history"):
-        memory.history = list(messages)
-        return
-    raise ConfigurationError("agent.memory does not expose a mutable history list.")
+    return list(_stored_agent_history(agent))
 
 
 __all__ = [
@@ -538,5 +656,4 @@ __all__ = [
     "SESSION_RECORD_VERSION",
     "SessionRecord",
     "SessionRegistry",
-    "SessionStatus",
 ]

@@ -34,6 +34,7 @@ from fairlib.core.generation_options import checked_generation_options
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractArtifactReGrounder, AbstractMemory
+from fairlib.core.limits import exact_isinstance, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.message import (
     CORRECTION_MARKER_KEY,
@@ -1190,6 +1191,22 @@ class SummarizingMemory(AbstractMemory):
             reason=reason,
         )
         self.events.emit(event)
+
+    def stored_history(self) -> List[Message]:
+        """Return a copy of the stored history, before any compaction or sanitizing."""
+        return list(self.history)
+
+    def replace_history(self, messages: Sequence[Message]) -> None:
+        """Replace the stored history with messages and recount the pinned ones."""
+        history = list(messages)
+        for index, item in enumerate(history):
+            if not exact_isinstance(item, Message):
+                raise ConfigurationError(
+                    f"replace_history entry {index} is {type_name(item)}, not a Message."
+                )
+        self.history = history
+        self._message_token_cache.clear()
+        self._sync_pinned_count()
 
     def clear(self) -> None:
         """Clears the conversation history."""

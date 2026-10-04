@@ -87,9 +87,15 @@ def make_list_memory():
     stores messages in a list and returns them on aget_history.
     """
 
-    class _ListMemory:
+    class _ListMemory(AbstractMemory):
         def __init__(self):
             self.history = []
+
+        def stored_history(self):
+            return list(self.history)
+
+        def replace_history(self, messages):
+            self.history = list(messages)
 
         def add_message(self, message):
             self.history.append(message)
