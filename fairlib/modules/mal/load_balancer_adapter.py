@@ -482,11 +482,14 @@ class LoadBalancerAdapter(AbstractChatModel):
                     # answer with HTML, an empty body, or a bare JSON scalar;
                     # none of those change the classification.
                     try:
-                        error_msg = response.json().get(
+                        error_body = response.json().get(
                             "error", "No online nodes available"
                         )
                     except (ValueError, AttributeError):
-                        error_msg = response.text or "No online nodes available"
+                        error_body = response.text or "No online nodes available"
+                    # The body is the manager's (or a proxy's) and may be any
+                    # JSON value of any size: it is rendered exactly and cut.
+                    error_msg = bounded(error_body, RAW_OUTPUT_CHARS)
                     # One capped parse feeds both sleep and DegradedResponse.retry_after.
                     reported = _capped_retry_after(response, self.timeout)
                     delay = 5.0 if reported is None else reported
@@ -535,6 +538,7 @@ class LoadBalancerAdapter(AbstractChatModel):
                         error_msg = exception_text(e)
                 else:
                     error_msg = exception_text(e)
+                error_msg = bounded(error_msg, RAW_OUTPUT_CHARS)
 
                 status_code = int(status) if exact_isinstance(status, int) else None
                 transient = (
@@ -551,7 +555,9 @@ class LoadBalancerAdapter(AbstractChatModel):
                     time.sleep(delay)
                     continue
                 suffix = " after retry" if attempt else ""
-                exc = RuntimeError(f"Request failed{suffix}: {error_msg}")
+                exc = RuntimeError(
+                    bounded(f"Request failed{suffix}: {error_msg}", RAW_OUTPUT_CHARS)
+                )
                 raise DegradedResponse.classify(
                     exc, provider="load_balancer", status_code=status
                 ) from exc

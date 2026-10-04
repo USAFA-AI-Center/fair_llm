@@ -61,6 +61,25 @@ def test_save_uploaded_file_bad_base64_raises(tmp_path):
         tool.save_uploaded_file({"name": "x.txt", "content": "!!not-base64!!"})
 
 
+class _UnrenderableError(Exception):
+    def __str__(self):
+        raise RuntimeError("hostile __str__")
+
+
+class _HostileText(str):
+    """Upload text whose own encode raises; only its exact text is the payload."""
+
+    def encode(self, *args, **kwargs):
+        raise _UnrenderableError()
+
+
+def test_save_uploaded_file_reads_str_content_as_its_exact_text(tmp_path):
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    content = _HostileText(base64.b64encode(b"exact payload").decode())
+    path = tool.save_uploaded_file({"name": "h.txt", "content": content})
+    assert Path(path).read_bytes() == b"exact payload"
+
+
 def test_save_uploaded_file_contains_absolute_path_traversal(tmp_path):
     # The upload name is caller-supplied and untrusted; an absolute name
     # must not let os.path.join escape files_directory. The name is reduced

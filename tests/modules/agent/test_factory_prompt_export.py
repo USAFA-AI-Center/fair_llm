@@ -2,6 +2,7 @@
 
 import json
 import logging
+from collections.abc import Mapping
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -2763,3 +2764,72 @@ def test_an_agent_worker_with_an_enabled_sanitizer_is_refused_naming_its_path():
         match=r"workers\.Researcher\.resolved_settings\.sanitizer\.enabled",
     ):
         agent_config.parse_agent_document(_team({"enabled": True}))
+
+
+class _HostileMapping(Mapping):
+    """A Mapping whose reads raise, as a caller's own mapping class can."""
+
+    def __getitem__(self, key):
+        raise RuntimeError("hostile read")
+
+    def __iter__(self):
+        raise RuntimeError("hostile iteration")
+
+    def __len__(self):
+        return 1
+
+    def get(self, key, default=None):
+        raise RuntimeError("hostile get")
+
+
+def test_deterministic_view_refuses_a_mapping_whose_reads_raise():
+    with pytest.raises(ConfigurationError, match="hostile iteration"):
+        deterministic_view(_HostileMapping())
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"max_actions_per_turn": 0},
+        {"temporal_context": True, "temporal_context_time": "not-a-time"},
+    ],
+    ids=["max_actions_per_turn_zero", "temporal_context_time_not_a_time"],
+)
+def test_export_refuses_a_malformed_planner_capture_typed(update):
+    agent = _build_agent()
+    real = agent.planner.capture_prompt_configuration
+
+    def malformed():
+        return real().model_copy(update=update)
+
+    agent.planner.capture_prompt_configuration = malformed
+    with pytest.raises(ConfigurationError, match="Invalid agent config export"):
+        AgentFactory(agent.llm).export(agent)
+
+
+def test_resolved_settings_from_capture_renders_a_hostile_settings_error_typed(
+    monkeypatch,
+):
+    class _UnrenderableAttributeError(AttributeError):
+        def __str__(self):
+            raise RuntimeError("hostile __str__")
+
+    class _BrokenSettings:
+        default_model = "demo"
+        models = {}
+
+        @property
+        def tool_dispatch(self):
+            raise _UnrenderableAttributeError("schema drift")
+
+    import fairlib.core.config as config_mod
+
+    monkeypatch.setattr(config_mod, "settings", _BrokenSettings())
+    capture = PromptCapture(
+        content=PromptContent(),
+        stream_enabled=False,
+        max_actions_per_turn=16,
+    )
+    with pytest.raises(ConfigurationError) as caught:
+        _resolved_settings_from_capture(capture)
+    assert "<unrenderable _UnrenderableAttributeError>" in str(caught.value)

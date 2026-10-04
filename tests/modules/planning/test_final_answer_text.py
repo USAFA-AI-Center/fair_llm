@@ -1,4 +1,4 @@
-"""A final answer's text is a string UTF-8 can encode; a lone surrogate is refused typed."""
+"""A final answer's text, a thought and a tool name are strings UTF-8 can encode; a lone surrogate is refused typed."""
 
 from __future__ import annotations
 
@@ -82,3 +82,64 @@ def test_a_final_answer_of_another_shape_is_refused_without_the_surrogate_cause(
     message = caught.value.args[0]
     assert "holding only the answer's text" in message
     assert "surrogate" not in message
+
+
+# A lone high surrogate, as the decoded completion or a JSON escape carries it.
+_RAW_LONE = "a \ud800 b"
+
+
+def _assert_names_the_field_and_the_surrogate(
+    exc: PlannerParseError, field: str
+) -> None:
+    # The refusal names the field and the cause, and quotes nothing the reply wrote.
+    message = exc.args[0]
+    assert field in message.lower()
+    assert "unpaired surrogate escape" in message
+    assert "UTF-8 cannot encode" in message
+    assert "ud800" not in message.lower()
+    assert "\ud800" not in message
+
+
+def test_a_lone_surrogate_in_a_simple_react_thought_or_tool_name_is_refused():
+    thought = (
+        f"Thought: {_RAW_LONE}\nAction:\ntool_name: lookup\n"
+        'tool_input: {"query": "x"}'
+    )
+    name = 'Thought: t\nAction:\ntool_name: look\ud800up\ntool_input: {"query": "x"}'
+    for reply, field in ((thought, "thought"), (name, "tool_name")):
+        planner = _planner("simple_react", ReplyModel(reply))
+        with pytest.raises(PlannerParseError) as caught:
+            asyncio.run(planner.aplan([], "go"))
+        _assert_names_the_field_and_the_surrogate(caught.value, field)
+
+
+def test_a_lone_surrogate_in_a_react_thought_or_tool_name_is_refused():
+    thought = (
+        '{"thought": "a \\ud800 b", "action": {"tool_name": "lookup", '
+        '"tool_input": {"query": "x"}}}'
+    )
+    name = (
+        '{"thought": "t", "action": {"tool_name": "look\\ud800up", '
+        '"tool_input": {"query": "x"}}}'
+    )
+    for reply, field in ((thought, "thought"), (name, "tool_name")):
+        planner = _planner("react", ReplyModel(reply))
+        with pytest.raises(PlannerParseError) as caught:
+            asyncio.run(planner.aplan([], "go"))
+        _assert_names_the_field_and_the_surrogate(caught.value, field)
+
+
+def test_a_lone_surrogate_in_a_multi_action_thought_or_tool_name_is_refused():
+    thought = (
+        '{"thought": "a \\ud800 b", "actions": [{"tool_name": "lookup", '
+        '"tool_input": {"query": "x"}}]}'
+    )
+    name = (
+        '{"thought": "t", "actions": [{"tool_name": "lookup", "tool_input": '
+        '{"query": "x"}}, {"tool_name": "look\\ud800up", "tool_input": {}}]}'
+    )
+    for reply, field in ((thought, "thought"), (name, "tool_name")):
+        planner = _planner("multi_action", ReplyModel(reply))
+        with pytest.raises(PlannerParseError) as caught:
+            asyncio.run(planner.aplan([], "go"))
+        _assert_names_the_field_and_the_surrogate(caught.value, field)

@@ -719,6 +719,14 @@ class TestExceptionTextAtBoundaries:
         assert type(text) is str and str.__len__(text) == 40
         assert exception_text(ValueError("plain")) == "plain"
 
+    def test_exception_text_is_bounded_and_marks_the_cut(self):
+        from fairlib.core.limits import exception_text
+
+        text = exception_text(ValueError("x" * 1_000_000))
+        assert len(text) == 16 * 1024
+        assert text.endswith("...")
+        assert exception_text(ValueError("short")) == "short"
+
     def test_degraded_response_classifies_a_hostile_provider_exception(self):
         from fairlib.core.errors import DegradedResponse
 

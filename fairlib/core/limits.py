@@ -196,7 +196,10 @@ def optional_int(value: object) -> Optional[int]:
     if exact_isinstance(value, bool):
         return None
     if exact_isinstance(value, int) and int.bit_length(value) <= 64:
-        return value
+        # An int subclass (an IntEnum member, or a class overriding
+        # __int__) is read through int's own conversion, so the result is
+        # exactly int whatever the subclass defines.
+        return int.__index__(value)
     return None
 
 
@@ -314,6 +317,10 @@ def exception_type_name(exc: BaseException) -> str:
     return type_name(exc, "exception")
 
 
+# The most characters exception_text returns; a longer message is cut and marked.
+_EXCEPTION_TEXT_CHARS = 16 * 1024
+
+
 def exception_text(exc: BaseException) -> str:
     """Return the message of exc as an exact str, never raising an Exception.
 
@@ -321,13 +328,17 @@ def exception_text(exc: BaseException) -> str:
     and its __str__ is theirs: one that raises or returns a lying str
     subclass would turn the typed error being built from it into an
     untyped one. Use this wherever a raw exception becomes message text.
-    A BaseException raised by the message itself (a process signal such
-    as KeyboardInterrupt) propagates, as it would from any call.
+    The text is at most 16384 characters, cut by bounded, so a message the
+    raiser made arbitrarily long cannot carry that length into a log line,
+    an event or an error built from it. A BaseException raised by the
+    message itself (a process signal such as KeyboardInterrupt) propagates,
+    as it would from any call.
     """
     try:
-        return exact_str(str(exc))
+        text = exact_str(str(exc))
     except Exception:  # a hostile __str__ must not break the caller's error path
         return f"<unrenderable {exception_type_name(exc)}>"
+    return bounded(text, _EXCEPTION_TEXT_CHARS)
 
 
 def bounded(text: object, cap: Optional[int]) -> str:

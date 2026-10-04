@@ -65,6 +65,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ConfigurationError` naming the index; a result with more scores than pairs, or one that never ends, is refused
   naming the expected count after at most one score past it is read. Migration: have a cross-encoder return Python
   or numpy numbers (`.tolist()` on a tensor).
+- **Breaking:** `AppSettings` refuses a non-empty `default_model` that names no configured model when the settings
+  load. Migration: fix a settings file whose `default_model` names no model.
+- **Breaking:** `exception_text` returns at most 16 KiB (16384 characters); a longer message is cut and ends with
+  `...`.
 - Session, checkpoint, trace, budget-ledger, queue and agent-config files are written atomically (a crash leaves the
   previous file). A symlink at the target is replaced by a regular file, not written through; the file the link
   names is untouched.
@@ -1357,6 +1361,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `AbstractChatModel`'s `Iterator[Message]` and `AsyncIterator[Message]`.
 - `Message.to_dict` returns each tool call as JSON data (its lists as lists), so a stored turn whose tool call
   holds a list saves as strict JSON.
+- Load-balancer and document-processor error text is bounded.
+- A lone surrogate in a thought or a tool name is refused as a parse error, and the key-value final-answer stream
+  filter does work linear in the text it is fed.
+- The agent-config export renders a malformed planner capture's own exception through `exception_text` (bounded,
+  read through the exception's real type).
+- `deterministic_view` reads a caller's mapping once into a dict, and refuses one whose reads raise with
+  `ConfigurationError`. `optional_int` returns exactly `int` for an int subclass value such as an `IntEnum` member.
+  `AbstractTool.invoke` and `ToolExecutor` classify a tool's result by its real type and name one that is not a
+  `ToolOutput` by that type, never through the result's own methods.
 - A final answer whose text holds a lone surrogate is refused as a parse error. The refusal names the unpaired
   surrogate escape as its cause and quotes nothing from the reply, so the retry knows what to change.
 

@@ -176,9 +176,9 @@ class SimpleReActPlanner(BaseTextPlanner):
         )
         if isinstance(read, str):
             return FinalAnswer(text=read)
-        return ToolCallBatch(
-            thought=Thought(text=match.thought.strip()), actions=(read,)
-        )
+        thought = match.thought.strip()
+        self._refuse_unencodable(thought, "the Thought", response_text)
+        return ToolCallBatch(thought=Thought(text=thought), actions=(read,))
 
     def _example_turns(self, text: str) -> List[str]:
         """Key-value blocks, plus the JSON objects this planner also accepts.

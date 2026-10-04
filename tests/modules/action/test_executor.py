@@ -796,3 +796,30 @@ def test_every_lookup_failure_quotes_the_model_written_name_bounded(
         assert "n" * (MAX_QUOTED_KEY_CHARS + 1) not in text
         assert "m" * (MAX_QUOTED_KEY_CHARS + 1) not in text
         assert len(text) < 4 * MAX_QUOTED_KEY_CHARS
+
+
+class _ClaimsToBeTextResult:
+    """A return value whose __class__ claims TextResult; its real type is not a ToolOutput."""
+
+    @property  # type: ignore[misc]
+    def __class__(self):
+        return TextResult
+
+
+class _ClaimingReturnTool(AbstractTool):
+    name = "claiming"
+    description = "Returns an object that claims to be a TextResult."
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        return _ClaimsToBeTextResult()  # type: ignore[return-value]
+
+
+def test_a_result_claiming_a_tool_output_class_is_refused_by_its_real_type() -> None:
+    ex = _executor(_ClaimingReturnTool())
+    with pytest.raises(ToolInvocationError, match="not a ToolOutput") as ei:
+        asyncio.run(ex.aexecute("claiming", {"input": "x"}))
+    assert "_ClaimsToBeTextResult" in str(ei.value)
+    assert ei.value.tool_name == "claiming"

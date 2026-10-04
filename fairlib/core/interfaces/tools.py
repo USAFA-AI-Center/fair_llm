@@ -422,11 +422,12 @@ class AbstractTool(ABC):
             raise
         except Exception as exc:
             raise ToolInvocationError.wrap(tool_name, exc) from exc
-        if not isinstance(result, ToolOutput):
+        # The result is the tool's object: it is classified by its real
+        # type and named by that type, never rendered through its own methods.
+        if not exact_isinstance(result, ToolOutput):
             raise ToolInvocationError(
-                f"Tool '{tool_name}' returned non-ToolOutput: {type(result).__name__}",
+                f"Tool '{tool_name}' returned non-ToolOutput: {type_name(result)}",
                 tool_name=tool_name,
-                raw_output=str(result),
             )
         return result
 

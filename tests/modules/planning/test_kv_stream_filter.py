@@ -368,3 +368,65 @@ def test_the_object_cap_ends_a_stream_held_before_the_text_value(
     out += stream_filter.finish()
     assert out == ""
     assert stream_filter._object is None
+
+
+def _count_scanned_text(monkeypatch) -> list:
+    """Patch the module-level helpers the filter scans text with; count the characters they receive."""
+    import fairlib.modules.planning.streaming as streaming
+
+    scanned = [0]
+
+    def counting(helper):
+        def wrapper(*args, **kwargs):
+            scanned[0] += sum(len(arg) for arg in args if isinstance(arg, str))
+            return helper(*args, **kwargs)
+
+        return wrapper
+
+    for name in ("label_end_after_whitespace", "fold_label_case", "_over_hold"):
+        monkeypatch.setattr(streaming, name, counting(getattr(streaming, name)))
+    return scanned
+
+
+_HELD_LINE_TURNS = (
+    # A whitespace line held after the final_answer name, before tool_input:.
+    "Thought: t\nAction:\ntool_name: final_answer\n"
+    + " " * 20_000
+    + 'tool_input: {"text": "ok"}',
+    # A prose line held before the Thought: line.
+    "x" * 20_000
+    + '\nThought: t\nAction:\ntool_name: final_answer\ntool_input: {"text": "ok"}',
+)
+
+
+def test_a_long_held_line_fed_one_character_at_a_time_is_scanned_a_bounded_number_of_times(
+    monkeypatch,
+):
+    scanned = _count_scanned_text(monkeypatch)
+    for turn in _HELD_LINE_TURNS:
+        scanned[0] = 0
+        assert run_filter(list(turn)) == "ok"
+        # Work per feed is bounded by the feed, not by the held text: the
+        # helpers see each held character a bounded number of times.
+        assert scanned[0] <= 10 * len(turn)
+
+
+def test_the_key_value_and_json_filters_stream_the_same_text_for_one_answer():
+    from fairlib.modules.planning.streaming import JsonFinalAnswerStreamFilter
+
+    body = '{"text": "Line \\"one\\".\\nTwo \\u00e9 \\ud83d\\ude00 end"}'
+    kv_turn = "Thought: t\nAction:\ntool_name: final_answer\ntool_input: " + body
+    json_turn = (
+        '{"thought": "t", "action": {"tool_name": "final_answer", "tool_input": '
+        + body
+        + "}}"
+    )
+
+    def run(stream_filter, chunks):
+        parts = [stream_filter.feed(chunk) for chunk in chunks]
+        parts.append(stream_filter.finish())
+        return "".join(parts)
+
+    expected = 'Line "one".\nTwo ' + chr(0xE9) + " " + chr(0x1F600) + " end"
+    assert run_filter(list(kv_turn)) == expected
+    assert run(JsonFinalAnswerStreamFilter(), list(json_turn)) == expected

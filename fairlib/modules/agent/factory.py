@@ -184,11 +184,11 @@ def _resolved_settings_from_capture(capture: PromptCapture) -> ResolvedSettings:
         )
     except AttributeError as exc:
         raise ConfigurationError(
-            f"Cannot read prompt-relevant settings: {exc}"
+            f"Cannot read prompt-relevant settings: {exception_text(exc)}"
         ) from exc
     except (ImportError, FileNotFoundError, ConfigurationError) as exc:
         raise ConfigurationError(
-            f"Prompt-relevant settings unavailable: {exc}"
+            f"Prompt-relevant settings unavailable: {exception_text(exc)}"
         ) from exc
 
 

@@ -642,3 +642,26 @@ def test_an_enabled_sanitizer_in_a_settings_file_is_refused_naming_the_key(
     )
     with pytest.raises(ConfigurationError, match="sanitizer.enabled"):
         load_settings(settings_file)
+
+
+def test_a_default_model_that_names_no_configured_model_is_refused_at_load(
+    tmp_path: Path,
+) -> None:
+    settings_file = tmp_path / "dangling_default.yml"
+    settings_file.write_text(
+        _MINIMAL_SETTINGS.replace("default_model: default", "default_model: zzz"),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError, match="default_model") as caught:
+        load_settings(settings_file)
+    assert "zzz" in str(caught.value)
+
+
+def test_an_empty_default_model_with_no_models_validates() -> None:
+    from fairlib.core.config_schemas import AppSettings
+
+    loaded = AppSettings.model_validate(
+        {"api_keys": {}, "models": {}, "default_model": ""}
+    )
+    assert loaded.default_model == ""
+    assert loaded.models == {}

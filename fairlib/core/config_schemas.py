@@ -760,3 +760,24 @@ class AppSettings(BaseModel):
                 {},
             )
         return {key: value for key, value in data.items() if key != "sanitizer"}
+
+    @model_validator(mode="after")
+    def _default_model_names_a_configured_model(self) -> "AppSettings":
+        """Refuse a default_model that names no entry of models.
+
+        Every component that asks for the default model reads that entry,
+        so a name with none is refused when the settings load, not at the
+        first get_model call. An empty default_model with no models (the
+        settings an isolated child writes) names nothing and validates.
+        """
+        if self.default_model and self.default_model not in self.models:
+            raise PydanticCustomError(
+                "default_model_not_configured",
+                "'default_model' is '{name}', which names no entry of 'models' "
+                "(configured: {configured}).",
+                {
+                    "name": self.default_model,
+                    "configured": ", ".join(sorted(self.models)) or "none",
+                },
+            )
+        return self

@@ -282,6 +282,23 @@ class TestOptionalScalars:
         assert optional_int([7]) is None
         assert optional_int({"n": 7}) is None
 
+    def test_optional_int_returns_an_int_subclass_value_as_exactly_int(self):
+        import enum
+
+        from fairlib.core.limits import optional_int
+
+        class _Count(enum.IntEnum):
+            THREE = 3
+
+        class _Lying(int):
+            def __int__(self):
+                return 99
+
+        for value, expected in ((_Count.THREE, 3), (_Lying(5), 5)):
+            read = optional_int(value)
+            assert type(read) is int
+            assert read == expected
+
     def test_optional_float_keeps_real_numbers_drops_others(self):
         from fairlib.core.limits import optional_float
 

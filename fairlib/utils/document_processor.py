@@ -44,7 +44,15 @@ from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 
 from fairlib.core.errors import DocumentProcessingError
-from fairlib.core.limits import limit, limit_float
+from fairlib.core.limits import (
+    exact_bytes,
+    exact_isinstance,
+    exact_str,
+    exception_text,
+    limit,
+    limit_float,
+    type_name,
+)
 from fairlib.core.log import get_logger
 from fairlib.core.optional_deps import MissingExtraError, missing_extra_error
 from fairlib.core.text_hygiene import collapse_untrusted_text
@@ -242,7 +250,10 @@ class DocumentProcessor:
         # Get file content
         content = file_data.get("content") or file_data.get("data")
 
-        if isinstance(content, str):
+        if exact_isinstance(content, str):
+            # The content is read as its exact text, so a str subclass's own
+            # methods (its length, its encode) play no part in the decode.
+            content = exact_str(content)
             # Content is untrusted and its size is caller-controlled, so it
             # is bounded on both sides of the base64 decode. The encoded
             # length is the cheap first guard: base64 expands the payload
@@ -260,13 +271,15 @@ class DocumentProcessor:
             try:
                 content = base64.b64decode(content)
             except Exception as e:
-                logger.error(f"Failed to decode base64 content: {e}")
-                raise DocumentProcessingError(f"Invalid base64 content: {e}")
-        elif isinstance(content, bytes):
-            pass
+                logger.error("Failed to decode base64 content: %s", exception_text(e))
+                raise DocumentProcessingError(
+                    f"Invalid base64 content: {exception_text(e)}"
+                ) from e
+        elif exact_isinstance(content, bytes):
+            content = exact_bytes(content)
         else:
             raise DocumentProcessingError(
-                f"Unsupported file content type: {type(content)}"
+                f"Unsupported file content type: {type_name(content)}"
             )
 
         # Bound the decoded/raw byte length before the write, so neither the
