@@ -99,6 +99,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   returned documents instead). Chroma answers two-key, membership and mixed-type membership filters. Migration:
   replace callable or None metadata filters with post-filtering, write a bool filter as a bool, write a set that
   mixes bools and numbers as a list, and keep filter keys str and filter numbers below 2**63.
+- **Breaking:** `DocumentProcessor` sets metadata `source` to the path relative to the loaded folder with forward
+  slashes (`sub/beta.txt`) in both loaders, so same-named files in different folders stay distinct; a chunk's label
+  keeps its page, segment and chunk suffix (`sub/notes.pdf - Page 3 (Chunk 2)`), and `filename` stays the file name.
+  Migration: read the file name with `Path(source).name`.
 - **Breaking:** `GradeAggregator` refuses grades whose criteria sets differ (`ConfigurationError`) and reports
   criteria in first-seen order; `calculate_grade_statistics` does the same.
 - **Breaking:** the grading tools send no sampling option of their own: a grading call runs at the run's generation

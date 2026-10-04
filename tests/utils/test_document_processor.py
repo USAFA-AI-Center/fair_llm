@@ -507,7 +507,7 @@ def test_load_whole_documents_one_document_per_file(tmp_path):
 
     assert docs == {
         "alpha.txt": "alpha body long enough to chunk twice",
-        "beta.txt": "beta body",
+        "sub/beta.txt": "beta body",
     }
 
 
@@ -596,3 +596,32 @@ def test_init_falls_back_to_builtin_defaults_when_rag_system_is_unset(
     assert tool.max_chunk_chars == 1000
     assert ".pdf" in tool.supported_extensions
     assert tool.enable_ocr is False
+
+
+def test_whole_documents_keep_same_named_files_in_two_folders_apart(tmp_path):
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    _write(tmp_path, "files/a/report.txt", b"first report")
+    _write(tmp_path, "files/b/report.txt", b"second report")
+
+    docs = {
+        doc.metadata["source"]: doc.page_content
+        for doc in tool.load_whole_documents(str(tmp_path / "files"))
+    }
+
+    assert docs == {"a/report.txt": "first report", "b/report.txt": "second report"}
+
+
+def test_chunks_keep_same_named_files_in_two_folders_apart(tmp_path):
+    tool = _mk_proc(tmp_path, exts=[".txt"], max_chars=14)
+    _write(tmp_path, "files/a/report.txt", b"first one. first two.")
+    _write(tmp_path, "files/b/report.txt", b"second report")
+
+    docs = tool.load_documents_from_folder(str(tmp_path / "files"))
+
+    by_text = {doc.page_content: doc.metadata["source"] for doc in docs}
+    assert by_text == {
+        "first one.": "a/report.txt (Chunk 1)",
+        "first two.": "a/report.txt (Chunk 2)",
+        "second report": "b/report.txt",
+    }
+    assert {doc.metadata["filename"] for doc in docs} == {"report.txt"}
