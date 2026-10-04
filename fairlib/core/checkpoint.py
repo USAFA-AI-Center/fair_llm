@@ -7,7 +7,6 @@ needs message copies lives in the session store.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,7 +16,12 @@ from uuid import uuid4
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
 from fairlib.core.json_utils import plain_data
-from fairlib.core.persistence import write_text_atomic
+from fairlib.core.persistence import (
+    json_document_text,
+    read_json_document,
+    strict_json_data,
+    write_text_atomic,
+)
 
 CHECKPOINT_VERSION = 1
 
@@ -37,18 +41,33 @@ class AgentCheckpoint(AbstractCheckpoint):
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        """Return a JSON-serializable representation; an enum member is written as its value."""
+        """Return the five fields as plain data; an enum member is written as its value.
 
-        return plain_data(self)
+        The metadata is converted with plain_data without expanding a
+        dataclass, so save refuses a dataclass in it rather than writing its
+        fields.
+        """
+
+        return {
+            "history_length": self.history_length,
+            "checkpoint_id": self.checkpoint_id,
+            "version": self.version,
+            "created_at": self.created_at,
+            "metadata": plain_data(self.metadata, expand_dataclasses=False),
+        }
 
     def save(self, path: str | Path) -> Path:
-        """Write this checkpoint as stable JSON, atomically, and return the path."""
+        """Write this checkpoint as strict, stable JSON, atomically, and return the path.
+
+        Raises:
+            ConfigurationError: When the metadata is not JSON data, naming
+                the key path (see strict_json_data); nothing is written.
+        """
 
         target = Path(path)
+        text = json_document_text(strict_json_data(self.to_dict(), what="Checkpoint"))
         target.parent.mkdir(parents=True, exist_ok=True)
-        return write_text_atomic(
-            target, json.dumps(self.to_dict(), indent=2, sort_keys=True)
-        )
+        return write_text_atomic(target, text)
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
@@ -82,9 +101,9 @@ class AgentCheckpoint(AbstractCheckpoint):
 
     @classmethod
     def load(cls, path: str | Path) -> Self:
-        """Read a checkpoint from disk."""
+        """Read a checkpoint from disk (see read_json_document for what it refuses)."""
 
-        return cls.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+        return cls.from_dict(read_json_document(path, what="Checkpoint file"))
 
 
 __all__ = ["AgentCheckpoint", "CHECKPOINT_VERSION"]

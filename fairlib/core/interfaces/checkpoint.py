@@ -12,7 +12,14 @@ class AbstractCheckpoint(abc.ABC):
 
     @abc.abstractmethod
     def to_dict(self) -> dict[str, Any]:
-        """Return a JSON-serializable representation."""
+        """Return the checkpoint as strict JSON data.
+
+        The result holds only dict, list, str, int, float (finite), bool and
+        None, with str keys and valid UTF-8 text, so it writes and reads
+        back equal; an enum member is written as its value. fairlib checks
+        what it writes with fairlib.core.persistence.strict_json_data, which
+        refuses anything else with ConfigurationError naming the key path.
+        """
 
     @classmethod
     @abc.abstractmethod
@@ -21,7 +28,11 @@ class AbstractCheckpoint(abc.ABC):
 
     @abc.abstractmethod
     def save(self, path: str | Path) -> Path:
-        """Persist this checkpoint and return the path written."""
+        """Persist this checkpoint and return the path written.
+
+        The written data follows the to_dict rule; a value that breaks it is
+        refused with ConfigurationError before anything is written.
+        """
 
     @classmethod
     @abc.abstractmethod

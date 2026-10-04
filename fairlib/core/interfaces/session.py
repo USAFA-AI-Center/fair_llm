@@ -17,7 +17,16 @@ class AbstractSessionRecord(abc.ABC):
     """Versioned persisted session payload."""
 
     @abc.abstractmethod
-    def to_dict(self) -> dict[str, Any]: ...
+    def to_dict(self) -> dict[str, Any]:
+        """Return the record as strict JSON data.
+
+        The result holds only dict, list, str, int, float (finite), bool and
+        None, with str keys and valid UTF-8 text, so a store writes it and
+        reads it back equal; an enum member is written as its value. A store
+        checks what it writes with fairlib.core.persistence.strict_json_data,
+        which refuses anything else with ConfigurationError naming the key
+        path.
+        """
 
     @classmethod
     @abc.abstractmethod
@@ -27,8 +36,10 @@ class AbstractSessionRecord(abc.ABC):
 class AbstractSessionStore(abc.ABC):
     """Persistence layer for named agent sessions.
 
-    A store persists record.to_dict() and returns SessionRecord.from_dict of
-    what it stored from load. from_dict upgrades a record written by an older
+    A store persists record.to_dict(), checked as strict JSON data (a value
+    JSON does not have is refused with ConfigurationError before anything is
+    written), and returns SessionRecord.from_dict of what it stored from
+    load. from_dict upgrades a record written by an older
     fairlib to the current version, so a store with its own backend inherits
     the upgrade and never calls it itself.
     """

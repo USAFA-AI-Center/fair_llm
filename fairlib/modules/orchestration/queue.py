@@ -39,13 +39,18 @@ from fairlib.core.interfaces.orchestration import (
     JobStatus,
     OrchestrationLimits,
 )
+from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import (
     exact_isinstance,
     exact_str,
     exception_text,
     type_name,
 )
-from fairlib.core.persistence import write_text_atomic
+from fairlib.core.persistence import (
+    json_document_text,
+    strict_json_data,
+    write_text_atomic,
+)
 from fairlib.core.posix_file_lock import PosixFileLock
 from fairlib.modules.orchestration.limits import resolve_orchestration_limits
 
@@ -72,7 +77,7 @@ def _safe_job_id(job_id: str) -> str:
 
 
 def _normalize_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
-    """Reject non-str keys and ensure JSON round-trip identity for values."""
+    """Return the payload as strict JSON data; anything else is refused naming its key path."""
     if not exact_isinstance(payload, Mapping):
         raise ConfigurationError("enqueue payload must be a mapping.")
     for key in payload:
@@ -80,12 +85,9 @@ def _normalize_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
             raise ConfigurationError(
                 f"enqueue payload keys must be strings (got {type(key).__name__})."
             )
-    try:
-        return json.loads(json.dumps(dict(payload), sort_keys=True))
-    except (TypeError, ValueError) as exc:
-        raise ConfigurationError(
-            f"enqueue payload is not JSON-serializable: {exception_text(exc)}"
-        ) from exc
+    return strict_json_data(
+        plain_data(dict(payload), expand_dataclasses=False), what="Enqueue payload"
+    )
 
 
 def _mkdir_private(path: Path) -> None:
@@ -584,7 +586,8 @@ class FileWorkQueue(AbstractWorkQueue):
 
     def _write_exclusive(self, path: Path, record: JobRecord) -> None:
         """Publish via temp + fsync + link so readers never see a partial file."""
-        data = json.dumps(self._to_dict(record), sort_keys=True).encode("utf-8")
+        document = strict_json_data(self._to_dict(record), what="Job record")
+        data = json_document_text(document).encode("utf-8")
         tmp = path.with_suffix(path.suffix + f".{uuid.uuid4().hex}.tmp")
         flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
         nofollow = getattr(os, "O_NOFOLLOW", 0)
@@ -612,9 +615,8 @@ class FileWorkQueue(AbstractWorkQueue):
             tmp.unlink(missing_ok=True)
 
     def _write(self, path: Path, record: JobRecord) -> None:
-        write_text_atomic(
-            path, json.dumps(self._to_dict(record), sort_keys=True), mode=_FILE_MODE
-        )
+        document = strict_json_data(self._to_dict(record), what="Job record")
+        write_text_atomic(path, json_document_text(document), mode=_FILE_MODE)
 
     @staticmethod
     def _fsync_dir(directory: Path) -> None:

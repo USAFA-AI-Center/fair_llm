@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** session, checkpoint, trace and work-queue payload data are written as JSON data only: str keys,
+  finite numbers, valid UTF-8 text, nesting within the reader's depth limit, and dict, list, str, int, float, bool
+  or None (an enum member is written as its value). A tuple, set, datetime, dataclass, non-str key, NaN or infinity
+  is refused with `ConfigurationError` naming the key path. A file holding NaN or an infinity loads, and its next
+  save refuses that value, so a restored session whose messages carry NaN metadata fails its next save until the
+  value is cleaned.
 - **Breaking:** a new session, checkpoint, trace or budget-ledger file is created with mode 0600 (readable by its
   owner only; the umask applies); a rewritten file keeps its mode. A new work-queue file is 0600 too; a new
   agent-config export takes the mode a plain write gives.
@@ -1300,6 +1306,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `Message.to_dict` returns each tool call as JSON data (its lists as lists), so a stored turn whose tool call
+  holds a list saves as strict JSON.
 - A final answer whose text holds a lone surrogate is refused as a parse error. The refusal names the unpaired
   surrogate escape as its cause and quotes nothing from the reply, so the retry knows what to change.
 
@@ -1521,7 +1529,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `write_text_atomic` (`fairlib.core.persistence`).
+- `strict_json_data` and `write_text_atomic` (`fairlib.core.persistence`).
 - `response_schema`, a call-only neutral generation option: a JSON Schema (a dict whose root type is object) the
   model's reply is constrained to (`CALL_ONLY_OPTION_NAMES`). A run's `generation_options` and a model's construction
   options refuse it. Ollama carries it as `format`, OpenAI as strict `json_schema`, Anthropic as `output_config.format`,

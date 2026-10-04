@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -42,7 +41,11 @@ from fairlib.core.interfaces.trace import (
 from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import exact_isinstance, exception_text, exception_type_name
 from fairlib.core.message import Message
-from fairlib.core.persistence import write_text_atomic
+from fairlib.core.persistence import (
+    json_document_text,
+    strict_json_data,
+    write_text_atomic,
+)
 
 
 def _utc_now() -> str:
@@ -143,7 +146,7 @@ class AgentRunTrace(AbstractAgentRunTrace):
             "output": self.output,
             "error_type": self.error_type,
             "error_message": self.error_message,
-            "metadata": plain_data(self.metadata),
+            "metadata": plain_data(self.metadata, expand_dataclasses=False),
             "events": [asdict(event) for event in self.events],
             "steps": [
                 {
@@ -156,11 +159,16 @@ class AgentRunTrace(AbstractAgentRunTrace):
         }
 
     def save(self, path: str | Path) -> Path:
+        """Write this trace as strict, stable JSON, atomically, and return the path.
+
+        Raises:
+            ConfigurationError: When the metadata is not JSON data, naming
+                the key path (see strict_json_data); nothing is written.
+        """
         target = Path(path)
+        text = json_document_text(strict_json_data(self.to_dict(), what="Trace"))
         target.parent.mkdir(parents=True, exist_ok=True)
-        return write_text_atomic(
-            target, json.dumps(self.to_dict(), indent=2, sort_keys=True)
-        )
+        return write_text_atomic(target, text)
 
 
 class TraceRecorder(AbstractTraceRecorder):

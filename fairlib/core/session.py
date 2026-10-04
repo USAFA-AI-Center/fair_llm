@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import itertools
 import json
-import math
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -26,7 +25,7 @@ from fairlib.core.interfaces.session import (
     AbstractSessionStore,
 )
 from fairlib.core.json_utils import plain_data
-from fairlib.core.limits import exact_isinstance, exact_str, exception_text, type_name
+from fairlib.core.limits import exact_isinstance, exception_text, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.message import (
     CORRECTION_MARKER_KEY,
@@ -34,7 +33,12 @@ from fairlib.core.message import (
     OBSERVATION_MARKER_KEY,
     Message,
 )
-from fairlib.core.persistence import write_text_atomic
+from fairlib.core.persistence import (
+    json_document_text,
+    read_json_document,
+    strict_json_data,
+    write_text_atomic,
+)
 
 logger = get_logger(__name__)
 
@@ -90,7 +94,7 @@ class SessionRecord(AbstractSessionRecord):
             "status": self.status.value,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
-            "metadata": plain_data(self.metadata),
+            "metadata": plain_data(self.metadata, expand_dataclasses=False),
             "messages": [m.to_dict() for m in self.messages],
             "checkpoints": [c.to_dict() for c in self.checkpoints],
         }
@@ -213,53 +217,6 @@ def _upgrade_legacy_messages(messages: Any) -> tuple[Any, int]:
     return upgraded, changed
 
 
-def _json_copy(value: object) -> Any:
-    """Return value rebuilt from its real storage as plain JSON data.
-
-    A checkpoint payload comes from a plugin, and a subclass of a JSON type
-    can override the methods that would read it - items, iteration,
-    rendering, equality, hashing - to describe content other than what it
-    stores. The copy classifies each value by its real type and reads it
-    through the base type's own methods (dict.items, list.copy,
-    str.__str__, int.__int__, float.__float__), so none of the value's own
-    methods runs and the result holds only exact dict, list, str, int,
-    float, bool, and None. A subclass of one of those types is copied as
-    the base value it stores. A list is copied as it stands at one moment,
-    so the work stays bounded while another thread appends to it. Anything
-    else, a dict key that is not a str, a float that is not finite, and two
-    keys that store the same text are refused with ConfigurationError.
-    """
-    if value is None or exact_isinstance(value, bool):
-        return value
-    if exact_isinstance(value, str):
-        return exact_str(value)
-    if exact_isinstance(value, int):
-        return int.__int__(value)
-    if exact_isinstance(value, float):
-        number = float.__float__(value)
-        if not math.isfinite(number):
-            raise ConfigurationError("A checkpoint payload's floats must be finite.")
-        return number
-    if exact_isinstance(value, list):
-        return [_json_copy(item) for item in list.copy(value)]
-    if exact_isinstance(value, dict):
-        copied: dict[str, Any] = {}
-        for key, item in dict.items(value):
-            if not exact_isinstance(key, str):
-                raise ConfigurationError(
-                    f"A checkpoint payload's keys must be str, not {type_name(key)}."
-                )
-            copied[exact_str(key)] = _json_copy(item)
-        if len(copied) != dict.__len__(value):
-            raise ConfigurationError(
-                "A checkpoint payload holds two keys that store the same text."
-            )
-        return copied
-    raise ConfigurationError(
-        f"A checkpoint payload holds {type_name(value)}, which is not plain JSON data."
-    )
-
-
 def _storable_checkpoint(checkpoint: AbstractCheckpoint) -> AgentCheckpoint:
     """Return checkpoint as an AgentCheckpoint for the store to write.
 
@@ -267,9 +224,9 @@ def _storable_checkpoint(checkpoint: AbstractCheckpoint) -> AgentCheckpoint:
     AgentCheckpoint subclass included, is rebuilt from its to_dict payload:
     the payload must carry the AgentCheckpoint fields with their exact types
     and the current version, metadata when present must be a dict, and the
-    fields are copied with _json_copy, so the stored copy is exact JSON data
-    that reads back equal, nothing in it is defaulted or coerced, and it
-    shares nothing with the caller's objects. A fairlib error raised while
+    fields are copied with strict_json_data, so the stored copy is exact
+    JSON data that reads back equal, nothing in it is defaulted or coerced,
+    and it shares nothing with the caller's objects. A fairlib error raised while
     the payload is read propagates; any other failure is a
     ConfigurationError, raised before the store writes anything.
     """
@@ -313,10 +270,9 @@ def _storable_checkpoint(checkpoint: AbstractCheckpoint) -> AgentCheckpoint:
         metadata = copied.get("metadata", {})
         if not exact_isinstance(metadata, dict):
             raise ConfigurationError("A checkpoint payload's metadata must be a dict.")
-        stored = _json_copy({**copied, "metadata": metadata})
-        # The copy holds exact JSON types only, so it reads back equal; the
-        # encoder still refuses an int too long to write as decimal text.
-        json.dumps(stored, allow_nan=False)
+        stored = strict_json_data(
+            {**copied, "metadata": metadata}, what="A checkpoint payload"
+        )
     except FairlibError:
         raise
     except Exception as exc:
@@ -386,10 +342,10 @@ class JsonSessionStore(AbstractSessionStore):
             created_at=existing_created_at,
             updated_at=_utc_now(),
         )
-        write_text_atomic(
-            self._path(session_id),
-            json.dumps(record.to_dict(), indent=2, sort_keys=True),
+        text = json_document_text(
+            strict_json_data(record.to_dict(), what="Session record")
         )
+        write_text_atomic(self._path(session_id), text)
         return record
 
     def load(self, session_id: str) -> AbstractSessionRecord:
@@ -399,7 +355,7 @@ class JsonSessionStore(AbstractSessionStore):
         """Load with the concrete SessionRecord type for internal field access."""
 
         return SessionRecord.from_dict(
-            json.loads(self._path(session_id).read_text(encoding="utf-8"))
+            read_json_document(self._path(session_id), what="Session file")
         )
 
     def exists(self, session_id: str) -> bool:
@@ -480,7 +436,9 @@ class JsonSessionStore(AbstractSessionStore):
             )
             write_text_atomic(
                 self._path(session_id),
-                json.dumps(updated.to_dict(), indent=2, sort_keys=True),
+                json_document_text(
+                    strict_json_data(updated.to_dict(), what="Session record")
+                ),
             )
             recovered.append(updated)
         return recovered

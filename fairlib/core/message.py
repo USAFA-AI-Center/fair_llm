@@ -126,6 +126,15 @@ def _image_bytes(entry: Any) -> bytes:
     )
 
 
+def _json_lists(value: Any) -> Any:
+    """Return a read-only tool call entry as JSON data: mappings as dicts, tuples as lists."""
+    if exact_isinstance(value, (dict, MappingProxyType)):
+        return {key: _json_lists(item) for key, item in value.items()}
+    if exact_isinstance(value, (list, tuple)):
+        return [_json_lists(item) for item in value]
+    return value
+
+
 def _read_only(value: Any, active: Optional[Set[int]] = None) -> Any:
     """Return plain data with every dict as a read-only mapping and every list as a tuple.
 
@@ -383,15 +392,16 @@ class Message:
 
         Every field goes through plain_data, the dataclasses.asdict expansion
         that also reads the read-only metadata and writes an enum member as
-        its value; tool_calls comes out as a list. Image bytes are encoded to
-        base64 ASCII strings so the dict stays JSON-serializable; from_dict
-        decodes them back to bytes.
+        its value; tool_calls comes out as a list of JSON objects, its
+        read-only mappings as dicts and its tuples as lists. Image bytes are
+        encoded to base64 ASCII strings so the dict stays JSON-serializable;
+        from_dict decodes them back to bytes.
         """
         data = {
             item.name: plain_data(getattr(self, item.name)) for item in fields(self)
         }
         if self.tool_calls is not None:
-            data["tool_calls"] = list(data["tool_calls"])
+            data["tool_calls"] = [_json_lists(entry) for entry in self.tool_calls]
         data["images"] = [
             base64.b64encode(image).decode("ascii") for image in self.images
         ]

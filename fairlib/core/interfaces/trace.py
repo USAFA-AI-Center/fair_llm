@@ -21,10 +21,19 @@ class AbstractAgentRunTrace(abc.ABC):
     """Structured trace for one agent run."""
 
     @abc.abstractmethod
-    def to_dict(self) -> dict[str, Any]: ...
+    def to_dict(self) -> dict[str, Any]:
+        """Return the trace as strict JSON data.
+
+        The result holds only dict, list, str, int, float (finite), bool and
+        None, with str keys and valid UTF-8 text; an enum member is written
+        as its value. fairlib checks what it writes with
+        fairlib.core.persistence.strict_json_data, which refuses anything
+        else with ConfigurationError naming the key path.
+        """
 
     @abc.abstractmethod
-    def save(self, path: str | Path) -> Path: ...
+    def save(self, path: str | Path) -> Path:
+        """Write the to_dict data and return the path; refused data writes nothing."""
 
 
 class AbstractTraceRecorder(abc.ABC):

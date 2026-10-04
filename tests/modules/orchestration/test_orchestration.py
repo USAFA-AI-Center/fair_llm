@@ -245,9 +245,9 @@ def test_file_queue_renew_prevents_lease_reclaim(
 
 
 def test_file_queue_rejects_non_json_payload(tmp_path: Path):
-    """non-JSON-serializable enqueue raises ConfigurationError."""
+    """A payload value JSON does not have is refused naming its key path."""
     queue = FileWorkQueue(tmp_path / "q")
-    with pytest.raises(ConfigurationError, match="JSON-serializable"):
+    with pytest.raises(ConfigurationError, match=r"at \$\.x, which is not JSON data"):
         queue.enqueue({"x": object()}, job_id="bad")
 
 
