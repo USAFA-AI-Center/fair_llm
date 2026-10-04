@@ -96,7 +96,12 @@ class GuardType(Enum):
 
 
 class SummarizationReason(Enum):
-    """Why a MemorySummarizedEvent fired."""
+    """Why a MemorySummarizedEvent fired.
+
+    SUMMARY_TRUNCATED and SUMMARY_EMPTY mark a pass that kept the history
+    verbatim because a summary the model returned was cut off by its output
+    budget or held no text; the event then drops nothing.
+    """
 
     MAX_HISTORY_LENGTH_EXCEEDED = "max_history_length_exceeded"
     ADAPTER_FAILURE_FALLBACK = "adapter_failure_fallback"
@@ -105,6 +110,8 @@ class SummarizationReason(Enum):
     CHEAP_PASS_SUFFICIENT = "cheap_pass_sufficient"
     PINNED_OBSERVATION_SNIPPED = "pinned_observation_snipped"
     PLUGIN_DEGRADED = "plugin_degraded"
+    SUMMARY_TRUNCATED = "summary_truncated"
+    SUMMARY_EMPTY = "summary_empty"
 
 
 class LifecycleHookPoint(Enum):

@@ -69,9 +69,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   load. Migration: fix a settings file whose `default_model` names no model.
 - **Breaking:** `exception_text` returns at most 16 KiB (16384 characters); a longer message is cut and ends with
   `...`.
+- **Breaking:** `MemorySummarizedEvent.dropped` carries the original messages on every path.
 - Session, checkpoint, trace, budget-ledger, queue and agent-config files are written atomically (a crash leaves the
   previous file). A symlink at the target is replaced by a regular file, not written through; the file the link
   names is untouched.
+- When the summarizer's reply is cut off by its output budget or is empty, the history is kept verbatim and
+  `MemorySummarizedEvent` fires with `SummarizationReason.SUMMARY_TRUNCATED` or `SUMMARY_EMPTY`.
 - **Breaking:** text-path replies are read one way. SimpleReActPlanner's `tool_input` line is one JSON object (a
   final answer's is `{"text": "..."}`), and a ReActPlanner or MultiActionReActPlanner reply is one JSON object.
   Anything else (field=value text, bare text, a quoted string, a markdown fence, text before or after the object, a

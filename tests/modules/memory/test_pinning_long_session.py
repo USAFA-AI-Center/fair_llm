@@ -285,3 +285,62 @@ async def test_a_60_turn_session_with_user_role_observations_keeps_the_contract(
     index = AbstractMemory.current_request_index(out)
     assert index is not None
     assert out[index].content == "The last question of the session."
+
+
+class _CutThenWholeSummarizerLLM:
+    """The first summaries are cut off by the output budget; later ones are whole."""
+
+    def __init__(self, cut_calls: int):
+        self.cut_calls = cut_calls
+        self.calls = 0
+
+    async def ainvoke(self, prompt):
+        from fairlib.core.message import DoneReason, Usage
+
+        self.calls += 1
+        if self.calls <= self.cut_calls:
+            return Message(
+                role="assistant",
+                content="Conversation summary covering ongoing tu",
+                usage=Usage(done_reason=DoneReason.LENGTH),
+            )
+        return Message(
+            role="assistant",
+            content="Conversation summary covering ongoing tutor dialog.",
+            usage=Usage(done_reason=DoneReason.STOP),
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_length_cut_summary_keeps_a_60_turn_session_verbatim_until_a_whole_one():
+    from fairlib.core.events import SummarizationReason
+
+    llm = _CutThenWholeSummarizerLLM(cut_calls=1)
+    received_events = []
+    bus = AgentEventBus()
+    bus.subscribe(MemorySummarizedEvent, received_events.append)
+    mem = SummarizingMemory(
+        llm,
+        max_history_length=50,
+        messages_to_keep_at_end=12,
+        events=bus,
+    )
+    session = _build_60_turn_session()
+    for m in session:
+        mem.add_message(m)
+
+    out = await mem.aget_history()
+    # The cut summary replaces nothing: every message, the pinned answer
+    # submission and the latest request among them, stays verbatim.
+    assert out == session
+    assert mem.history == session
+    assert [e.reason for e in received_events] == [
+        SummarizationReason.SUMMARY_TRUNCATED
+    ]
+
+    out = await mem.aget_history()
+    assert len(out) < len(session)
+    pinned_in_out = [m for m in out if m.importance == "pinned"]
+    assert [m.content for m in pinned_in_out] == [_PINNED_CONTENT]
+    assert session[-2] in out and session[-1] in out
+    assert received_events[-1].reason is SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED
