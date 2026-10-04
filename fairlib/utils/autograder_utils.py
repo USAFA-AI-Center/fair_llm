@@ -8,7 +8,7 @@ plain-text report.
 from __future__ import annotations
 
 import json
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from pydantic import ValidationError
 
@@ -156,18 +156,16 @@ def create_agent(
     # carries; the agent's role_description reads it from there.
     planner.prompt_builder.role_definition = RoleDefinition(role_description)
     executor = ToolExecutor(tool_registry, security_manager, events=events)
-    if max_steps is None:
-        return SimpleAgent(
-            llm, planner, executor, WorkingMemory(), stateless=stateless, events=events
-        )
+    # max_steps is passed only when given, so None keeps SimpleAgent's default.
+    options: dict[str, Any] = {} if max_steps is None else {"max_steps": max_steps}
     return SimpleAgent(
         llm,
         planner,
         executor,
         WorkingMemory(),
-        max_steps=max_steps,
         stateless=stateless,
         events=events,
+        **options,
     )
 
 

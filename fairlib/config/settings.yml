@@ -142,7 +142,7 @@ tool_dispatch:
 
 # --- Agent Loop ---
 # SimpleAgent's parse attempts and loop guards. An agent's own keyword beats
-# each value.
+# each of the three counts; stop_on_trip has no keyword and is set here only.
 agent:
   # Planner parse attempts per step before the parse error propagates,
   # counting the first.

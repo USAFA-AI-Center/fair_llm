@@ -185,7 +185,9 @@ class AbstractSessionStore(abc.ABC):
     ) -> AbstractSessionRecord:
         """Replace the agent's history and checkpoints with the stored ones.
 
-        The history is written through the agent memory's replace_history.
+        The history is written through the agent memory's replace_history
+        and the checkpoints through the agent's replace_checkpoints, so a
+        store of any backend restores an agent through public methods alone.
         """
 
     @abc.abstractmethod

@@ -1828,10 +1828,15 @@ async def _no_sleeper_within(seconds: float) -> bool:
 
 
 class _NeverReady:
-    """A transport that opens and never delivers a message; its close takes a while."""
+    """A transport that opens and never delivers a message; its close takes a while.
+
+    closing is set when the close begins and closed when it ends, so a test
+    acts inside the close without timing it.
+    """
 
     def __init__(self, close_seconds: float = 0.0) -> None:
         self.close_seconds = close_seconds
+        self.closing = asyncio.Event()
         self.closed = asyncio.Event()
 
     def __call__(self, params):
@@ -1842,6 +1847,7 @@ class _NeverReady:
                 try:
                     await asyncio.Event().wait()
                 finally:
+                    transport.closing.set()
                     if transport.close_seconds:
                         await asyncio.sleep(transport.close_seconds)
                     transport.closed.set()
@@ -1867,21 +1873,24 @@ async def test_a_connect_timeout_leaves_no_connection_task():
     assert not client.is_connected
 
 
+async def _settled(task: "asyncio.Task[Any]") -> None:
+    """Wait for task to finish; a generous bound turns a hang into a failure."""
+    await asyncio.wait({task}, timeout=30)
+    assert task.done()
+
+
 @pytest.mark.asyncio
 async def test_a_connect_timeout_ends_the_stdio_server_process():
-    import time
-
     from fairlib.modules.mcp.client.mcp_client import MCPClient
 
     client = MCPClient(_sleeper_config(timeout=1))
-    started = time.monotonic()
+    task = asyncio.create_task(client.connect())
+    await _settled(task)
     with pytest.raises(MCPError, match="timed out"):
-        await client.connect()
-    elapsed = time.monotonic() - started
+        task.result()
 
     assert client._connection_task is None
-    assert await _no_sleeper_within(2.0)
-    assert elapsed < 5.0
+    assert await _no_sleeper_within(10.0)
 
 
 @pytest.mark.asyncio
@@ -1892,7 +1901,9 @@ async def test_cancelling_connect_during_the_teardown_raises_cancelled_error():
     client = mcp_client.MCPClient(_sleeper_config(timeout=1))
     with patch.object(mcp_client, "stdio_client", transport):
         task = asyncio.create_task(client.connect())
-        await asyncio.sleep(1.2)
+        # The connect timeout has begun the teardown; cancel inside it.
+        await asyncio.wait_for(transport.closing.wait(), timeout=30)
+        assert not transport.closed.is_set()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -1906,13 +1917,16 @@ async def test_cancelling_disconnect_raises_cancelled_error_after_the_reset():
     from fairlib.modules.mcp.client import mcp_client
 
     client = mcp_client.MCPClient(_sleeper_config(timeout=1))
+    closing = asyncio.Event()
+    release = asyncio.Event()
     finished = asyncio.Event()
 
     async def live_session():
         try:
             await asyncio.Event().wait()
         finally:
-            await asyncio.sleep(0.3)
+            closing.set()
+            await release.wait()
             finished.set()
 
     client._connection_task = asyncio.create_task(live_session())
@@ -1921,8 +1935,11 @@ async def test_cancelling_disconnect_raises_cancelled_error_after_the_reset():
     client._connected = True
 
     task = asyncio.create_task(client.disconnect())
-    await asyncio.sleep(0.1)
+    # The session's close has begun; cancel the disconnect inside it.
+    await asyncio.wait_for(closing.wait(), timeout=30)
     task.cancel()
+    await asyncio.sleep(0)
+    release.set()
     with pytest.raises(asyncio.CancelledError):
         await task
 
@@ -1940,16 +1957,17 @@ async def test_cancelling_connect_while_it_waits_ends_the_stdio_server_process()
 
     client = MCPClient(_sleeper_config(timeout=20))
     task = asyncio.create_task(client.connect())
-    started = time.monotonic()
-    await asyncio.sleep(1.5)
+    # Wait until the server process exists, so connect is waiting on it.
+    deadline = time.monotonic() + 30
+    while not _sleeper_children():
+        assert time.monotonic() < deadline and not task.done()
+        await asyncio.sleep(0.05)
     task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    elapsed = time.monotonic() - started
+    await _settled(task)
+    assert task.cancelled()
 
     assert client._connection_task is None
-    assert await _no_sleeper_within(2.0)
-    assert elapsed < 6.0
+    assert await _no_sleeper_within(10.0)
 
 
 def _adapter_over_client(client: Any, schema: dict) -> Any:

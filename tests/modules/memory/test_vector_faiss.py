@@ -411,3 +411,22 @@ def test_a_mapping_of_another_shape_is_refused_naming_the_file(
     store = vf_mod.FaissVectorStore(embedder=_DummyEmbedder(), index_dir=str(tmp_path))
     with pytest.raises(ConfigurationError, match="mapping.json"):
         store.load()
+
+
+def test_a_mapping_write_that_fails_mid_write_leaves_the_previous_mapping(
+    tmp_path, monkeypatch
+):
+    from tests.core.torn_writes import torn_writes
+
+    store = _stored_store(tmp_path, monkeypatch, [_Doc("alpha", {"i": 1})])
+    before = (tmp_path / "mapping.json").read_bytes()
+    # A changed mapping in memory, so the torn write differs from the file.
+    store._documents.append(_Doc("beta " * 200, {"i": 2}))
+    # Only the mapping write is torn; the index write is not under test here.
+    monkeypatch.setattr(vf_mod.faiss, "write_index", lambda index, path: None)
+
+    with torn_writes(), pytest.raises(OSError):
+        store.persist()
+
+    assert (tmp_path / "mapping.json").read_bytes() == before
+    assert not [p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")]

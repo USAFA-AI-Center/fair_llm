@@ -165,3 +165,103 @@ def test_an_overflowing_attempt_or_back_off_is_quarantined(tmp_path: Path) -> No
     assert claimed is not None and claimed.job_id == "next-job"
     assert sorted(event.job_id for event in quarantined) == ["a-attempt", "b-backoff"]
     assert [job.job_id for job in queue.list_jobs()] == ["next-job"]
+
+
+def test_a_back_off_too_large_for_a_float_is_quarantined(tmp_path: Path) -> None:
+    queue, quarantined = _queue(tmp_path)
+    text = (
+        json.dumps(_job("huge"))[:-1]
+        + ', "restart_backoff_seconds": 1'
+        + "0" * 400
+        + "}"
+    )
+    (tmp_path / "q" / "pending" / "huge.json").write_text(text, encoding="utf-8")
+    queue.enqueue({"goal": "x"}, job_id="next-job")
+
+    claimed = queue.claim(worker_id="w")
+
+    assert claimed is not None and claimed.job_id == "next-job"
+    assert [event.job_id for event in quarantined] == ["huge"]
+    assert [job.job_id for job in queue.list_jobs()] == ["next-job"]
+    assert queue.get("huge") is None
+
+
+def test_a_quarantine_whose_move_fails_leaves_the_job_file_in_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    queue, quarantined = _queue(tmp_path)
+    bad = _place(tmp_path, "pending", "bad", _job("bad", lineage=5))
+    real_replace = Path.replace
+
+    def refusing_replace(self: Path, target: Any) -> Path:
+        if Path(target).parent.name == "corrupt":
+            raise PermissionError(13, "Permission denied", str(target))
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", refusing_replace)
+    caplog.set_level(logging.WARNING)
+
+    assert queue.claim(worker_id="w") is None
+
+    assert bad.exists()
+    assert quarantined == []
+    assert list((tmp_path / "q" / "corrupt").iterdir()) == []
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("bad.json" in text and "left in place" in text for text in warnings)
+
+
+def test_a_file_name_holding_a_newline_never_starts_a_second_log_line(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    queue, quarantined = _queue(tmp_path)
+    stem = "bad name\nINJECT"
+    _place(tmp_path, "done", stem, _job("x", status="succeeded"))
+    _place(tmp_path, "pending", stem, _job("x"))
+    caplog.set_level(logging.WARNING)
+
+    queue.list_jobs()
+    queue.claim(worker_id="w")
+
+    assert len(quarantined) == 1 and "\n" not in quarantined[0].job_id
+    assert all("\n" not in note for note in _reason_notes(tmp_path))
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings and all("\n" not in text for text in warnings)
+
+
+def test_the_skipped_file_warning_names_the_first_twenty_and_counts_the_rest(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    queue, _ = _queue(tmp_path)
+    for index in range(30):
+        stem = f".hidden{index:02d}"
+        _place(tmp_path, "done", stem, _job(stem, status="succeeded"))
+    caplog.set_level(logging.WARNING)
+
+    queue.list_jobs()
+
+    (text,) = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert ".hidden19.json" in text
+    assert ".hidden20.json" not in text
+    assert "and 10 more" in text
+
+
+def test_job_files_and_claim_markers_are_private_under_any_umask(
+    tmp_path: Path,
+) -> None:
+    previous = os.umask(0o022)
+    try:
+        queue, _ = _queue(tmp_path)
+        queue.enqueue({"goal": "x"}, job_id="j1")
+        pending_mode = (tmp_path / "q" / "pending" / "j1.json").stat().st_mode
+        claimed = queue.claim(worker_id="w")
+        assert claimed is not None
+        claimed_mode = (tmp_path / "q" / "claimed" / "j1.json").stat().st_mode
+        marker_mode = (tmp_path / "q" / "claimed" / "j1.claim").stat().st_mode
+    finally:
+        os.umask(previous)
+
+    assert [m & 0o777 for m in (pending_mode, claimed_mode, marker_mode)] == [
+        0o600,
+        0o600,
+        0o600,
+    ]

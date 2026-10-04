@@ -258,7 +258,7 @@ def _decode_once(
     return decoder.decode(candidate), len(candidate)
 
 
-def _too_deep(value: Any) -> bool:
+def nests_too_deep(value: Any) -> bool:
     """Whether value nests arrays and objects deeper than MAX_JSON_DEPTH.
 
     The walk keeps its own stack, so it never recurses.
@@ -342,7 +342,7 @@ def _decode(text: str, *, first_only: bool, strict: bool = False) -> Tuple[Any, 
 
 def _depth_checked(value: Any, text: str) -> Any:
     """value, or a refusal when it nests deeper than MAX_JSON_DEPTH."""
-    if _too_deep(value):
+    if nests_too_deep(value):
         raise PlannerParseError(_TOO_DEEP, raw_output=text)
     return value
 

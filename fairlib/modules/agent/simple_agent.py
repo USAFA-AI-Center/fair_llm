@@ -399,7 +399,6 @@ class SimpleAgent(BaseAgent):
         self._action_verifier = coerce_action_verifier(action_verifier)
         warn_if_hooks_register_no_points(lifecycle_hooks)
         self._lifecycle_hooks = lifecycle_hooks
-        self._checkpoints = []
 
     @property
     def max_actions_per_turn(self) -> int:
@@ -586,6 +585,13 @@ class SimpleAgent(BaseAgent):
                 quota, malformed response) on any attempt.
             MaxStepsExceeded: when the first ReAct cycle reaches
                 max_steps without the planner producing a FinalAnswer.
+            LoopGuardStoppedError: when agent.loop_guard.stop_on_trip is
+                on and the loop guard trips (repeated tool calls or
+                consecutive failed calls), after LoopGuardTrippedEvent.
+            ToolInvocationError: when a registered tool's on_run_start
+                raises something other than a FairlibError at the start of
+                the run, before the first step (a FairlibError it raises
+                propagates as it is).
             ConfigurationError: when generation_options carries a name
                 outside the provider-neutral vocabulary, raised at the
                 run's entry before any model call; or when the wired tool
@@ -816,7 +822,8 @@ class SimpleAgent(BaseAgent):
         # max_tokens here when a planner turn is cut off on LENGTH.
         run_options: Dict[str, Any] = dict(generation_options or {})
 
-        # Loop-guard state (detection only; max_steps is the hard ceiling).
+        # Loop-guard state: a trip signals, and stops the run only under
+        # agent.loop_guard.stop_on_trip; max_steps is the hard ceiling.
         # A turn's signature is the tuple of its (tool_name, tool_input) pairs.
         _last_action_signature: Optional[Tuple[Tuple[str, object], ...]] = None
         _repeat_signature_count = 0

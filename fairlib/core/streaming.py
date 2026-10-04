@@ -21,7 +21,7 @@ from typing import (
 )
 
 from fairlib.core.budget import CostBudget, require_cost_budget
-from fairlib.core.errors import AdapterError, DegradedResponse
+from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
 from fairlib.core.events import (
     FairlibEvent,
     ModelStreamChunkEvent,
@@ -37,6 +37,7 @@ from fairlib.core.message import Message, Usage
 from fairlib.core.model_invocation import (
     DIGEST_UNAVAILABLE,
     StreamBudgetHold,
+    budget_step_off_loop,
     failure_usage,
     reply_usage,
     request_digest,
@@ -76,6 +77,16 @@ def _stream_budget_release(budget: "CostBudget", amount: float) -> None:
         return
     with budget.ledger_fail_soft("stream release"):
         budget.release_reservation(amount)
+
+
+def _stream_budget_hand_back(budget: "CostBudget", answer: object) -> None:
+    """Release a reservation whose answer the stream never received."""
+    try:
+        amount = reserved_usd(answer)
+    except ConfigurationError:
+        # A refused answer states no amount, so there is none to hand back.
+        return
+    _stream_budget_release(budget, amount)
 
 
 def _stream_budget_consume(
@@ -169,7 +180,14 @@ async def consume_model_stream(
         identity = {"model_name": model_name, "provider": provider}
     reserved = 0.0
     if budget is not None:
-        reserved = reserved_usd(budget.reserve_before_model(llm, messages))
+        # The reservation runs off the event loop (its day-ledger write
+        # fsyncs); one a cancellation keeps from the caller is handed back.
+        reserved = reserved_usd(
+            await budget_step_off_loop(
+                lambda: budget.reserve_before_model(llm, messages),
+                undo=lambda answer: _stream_budget_hand_back(budget, answer),
+            )
+        )
     digest = (
         request_digest(messages)
         if budget is not None or events is not None
@@ -202,7 +220,9 @@ async def consume_model_stream(
             )
     finally:
         if budget is not None:
-            _stream_budget_release(budget, hold.take())
+            await budget_step_off_loop(
+                lambda: _stream_budget_release(budget, hold.take())
+            )
 
 
 async def _consume_model_stream_body(
@@ -230,14 +250,18 @@ async def _consume_model_stream_body(
         # Before any start event; a billed reply's usage is still charged.
         billed = failure_usage(exc)
         if budget is not None and billed is not None:
-            _stream_budget_settle(budget, hold, billed)
+            await budget_step_off_loop(
+                lambda: _stream_budget_settle(budget, hold, billed)
+            )
         raise
     except NotImplementedError:
         # The replay is a call of its own: taking the reservation back
         # retires the hold, so ainvoke's ModelInvocation reserves and is
         # gated for the replay instead of adopting a hold with nothing in it.
         if budget is not None:
-            _stream_budget_release(budget, hold.take())
+            await budget_step_off_loop(
+                lambda: _stream_budget_release(budget, hold.take())
+            )
         # Simulated mode: the start precedes the replay call so a replay
         # failure still closes the stream with an end event.
         emit(start_event(stream_id=stream_id, source=source, step=step, simulated=True))
@@ -380,7 +404,9 @@ async def _consume_model_stream_body(
         # raised) is charged as a completed stream is; any other releases.
         billed = failure_usage(exc)
         if budget is not None and billed is not None:
-            _stream_budget_settle(budget, hold, billed)
+            await budget_step_off_loop(
+                lambda: _stream_budget_settle(budget, hold, billed)
+            )
         emit(
             end_event(
                 stream_id=stream_id,
@@ -419,5 +445,5 @@ async def _consume_model_stream_body(
         )
     )
     if budget is not None:
-        _stream_budget_settle(budget, hold, usage)
+        await budget_step_off_loop(lambda: _stream_budget_settle(budget, hold, usage))
     return StreamResult(text, usage)

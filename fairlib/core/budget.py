@@ -39,7 +39,7 @@ from fairlib.core.limits import (
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Usage
-from fairlib.core.persistence import write_text_atomic
+from fairlib.core.persistence import read_json_document, write_text_atomic
 from fairlib.core.posix_file_lock import PosixFileLock
 
 if TYPE_CHECKING:
@@ -115,9 +115,14 @@ class CostBudget:
     stale during ledger I/O trouble); reserve_before_* is the enforced gate
     and holds headroom until release or settle.
 
-    Enabling a shared day ledger (opt-in via day_ledger_path) costs a bounded
-    worst-case 0.5 s blocking flock wait per reserve or settle on the calling
-    thread, alongside the ledger's other blocking file I/O.
+    The shared day ledger (opt-in via day_ledger_path) is durable: every
+    write goes through write_text_atomic, which fsyncs the file and its
+    directory. Each reserve, settle and release reads, changes and writes
+    it under a cross-process flock (a bounded worst-case 0.5 s wait) and
+    the budget's own lock, so concurrent charges never lose an update. The
+    methods are synchronous; the async paths (ModelInvocation under async
+    with, and consume_model_stream) call them in a worker thread, so the
+    ledger is written off the event loop.
     """
 
     def __init__(
@@ -821,13 +826,24 @@ class CostBudget:
 
     @staticmethod
     def _read_ledger_object_unlocked(path: Path) -> dict:
+        """Read the day ledger with the strict persisted-file reader.
+
+        A missing ledger is an empty day. One that is not valid UTF-8 or one
+        JSON value, repeats a day, holds a number too long to read, nests
+        too deep, cannot be read or is not an object is a ConfigurationError,
+        so the budget fails closed on it.
+        """
         if not path.is_file():
             return {}
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+            data = read_json_document(path, what="Day ledger")
+        except ConfigurationError as exc:
             raise ConfigurationError(
-                f"day ledger at {path} is unreadable or corrupt: {exc}"
+                f"day ledger at {path} is corrupt: {exception_text(exc)}"
+            ) from exc
+        except OSError as exc:
+            raise ConfigurationError(
+                f"day ledger at {path} is unreadable: {exception_text(exc)}"
             ) from exc
         if not exact_isinstance(data, dict):
             raise ConfigurationError(

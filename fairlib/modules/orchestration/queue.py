@@ -10,7 +10,6 @@ skipped. Not a networked store: replace this backend for distributed use.
 from __future__ import annotations
 
 import json
-import math
 import os
 import time
 import uuid
@@ -44,13 +43,17 @@ from fairlib.core.limits import (
     exact_isinstance,
     exact_str,
     exception_text,
+    optional_float,
     type_name,
 )
 from fairlib.core.log import get_logger
 from fairlib.core.persistence import (
     checked_storage_id,
+    fsync_directory,
+    is_storage_id,
     json_document_text,
     read_json_document,
+    shown_file_names,
     strict_json_data,
     write_text_atomic,
 )
@@ -76,14 +79,6 @@ _OUTSIDE_ALPHABET = "job id outside the id alphabet"
 def _safe_job_id(job_id: str) -> str:
     """Return job_id when it is inside the id alphabet a session id uses."""
     return checked_storage_id(job_id, what="job_id")
-
-
-def _in_alphabet(stem: str) -> bool:
-    try:
-        checked_storage_id(stem, what="job_id")
-    except ConfigurationError:
-        return False
-    return True
 
 
 def _normalize_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -183,7 +178,7 @@ class FileWorkQueue(AbstractWorkQueue):
             self._reclaim_expired_claims()
             pending = sorted(self._pending.glob("*.json"))
             for path in pending:
-                if not _in_alphabet(path.stem):
+                if not is_storage_id(path.stem):
                     self._quarantine(path, _OUTSIDE_ALPHABET)
                     continue
                 record = self._read_or_quarantine(path)
@@ -375,7 +370,7 @@ class FileWorkQueue(AbstractWorkQueue):
         for marker in list(self._claimed.glob("*.claim")):
             if not self._lease_expired(marker):
                 continue
-            if _in_alphabet(marker.stem):
+            if is_storage_id(marker.stem):
                 self._reclaim_stale(marker.stem)
                 continue
             claimed_path = self._claimed / f"{marker.stem}.json"
@@ -504,7 +499,7 @@ class FileWorkQueue(AbstractWorkQueue):
             skipped: list[str] = []
             for folder in (self._pending, self._claimed, self._done):
                 for path in sorted(folder.glob("*.json")):
-                    if not _in_alphabet(path.stem):
+                    if not is_storage_id(path.stem):
                         skipped.append(f"{folder.name}/{path.name}")
                         continue
                     record = self._read_or_quarantine(path)
@@ -520,7 +515,7 @@ class FileWorkQueue(AbstractWorkQueue):
                     "with a dot, at most 128 characters): %s",
                     self._root,
                     len(skipped),
-                    ", ".join(skipped),
+                    shown_file_names(skipped),
                 )
             records = list(by_id.values())
             if status is None:
@@ -652,26 +647,13 @@ class FileWorkQueue(AbstractWorkQueue):
                     f"job_id '{record.job_id}' already exists in the queue.",
                     job_id=record.job_id,
                 ) from exc
-            self._fsync_dir(path.parent)
+            fsync_directory(path.parent)
         finally:
             tmp.unlink(missing_ok=True)
 
     def _write(self, path: Path, record: JobRecord) -> None:
         document = strict_json_data(self._to_dict(record), what="Job record")
         write_text_atomic(path, json_document_text(document), mode=_FILE_MODE)
-
-    @staticmethod
-    def _fsync_dir(directory: Path) -> None:
-        try:
-            dir_fd = os.open(directory, os.O_RDONLY)
-        except OSError:
-            return
-        try:
-            os.fsync(dir_fd)
-        except OSError:
-            pass
-        finally:
-            os.close(dir_fd)
 
     @staticmethod
     def _to_dict(record: JobRecord) -> dict:
@@ -697,22 +679,38 @@ class FileWorkQueue(AbstractWorkQueue):
             return None
 
     def _quarantine(self, path: Path, reason: str) -> None:
+        """Move a job file the queue cannot use into corrupt/ with a reason note.
+
+        A move that fails leaves the file where it is, with a warning naming
+        it, and emits no event: the next scan sees it again. The file name is
+        shown on one visible line in the note, the warning and the event.
+        """
         # The target is named by a uuid alone, so a long stem never makes the
         # rename fail; the reason file names the original file.
         target = self._corrupt / f"{uuid.uuid4().hex}.json"
         try:
             path.replace(target)
-        except OSError:
-            path.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.warning(
+                "Job file %s/%s is left in place: it could not be moved into "
+                "%s (%s): %s",
+                path.parent.name,
+                shown_file_names([path.name]),
+                self._corrupt,
+                reason,
+                exception_text(exc),
+            )
             return
         note = target.with_suffix(target.suffix + ".reason")
         try:
-            note.write_text(f"{path.name}: {reason}", encoding="utf-8")
+            note.write_text(
+                f"{shown_file_names([path.name])}: {reason}", encoding="utf-8"
+            )
         except OSError:
             pass
         self._emit(
             JobQuarantinedEvent(
-                job_id=path.stem,
+                job_id=shown_file_names([path.stem]),
                 path=str(target),
                 reason=reason,
             )
@@ -759,12 +757,14 @@ class FileWorkQueue(AbstractWorkQueue):
         backoff_raw = data.get("restart_backoff_seconds")
         restart_backoff: Optional[float] = None
         if backoff_raw is not None:
-            if type(backoff_raw) not in (int, float) or not math.isfinite(backoff_raw):
+            # optional_float converts without raising: an int too large for a
+            # float, NaN, an infinity and a bool are all None.
+            restart_backoff = optional_float(backoff_raw)
+            if restart_backoff is None:
                 raise ConfigurationError(
                     f"corrupt job file {path}: restart_backoff_seconds is not a "
                     "finite number"
                 )
-            restart_backoff = float(backoff_raw)
         return JobRecord(
             job_id=exact_str(data.get("job_id") or path.stem),
             payload=payload,

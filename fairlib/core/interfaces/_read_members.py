@@ -9,6 +9,7 @@ not build reads only what the ABC promises.
 from __future__ import annotations
 
 import functools
+import types
 import typing
 from enum import Enum
 from typing import Any, Callable, Union
@@ -74,8 +75,13 @@ def _check_for(annotation: Any) -> _Check:
     if isinstance(annotation, typing.TypeVar):
         return _record(annotation.__bound__)
     origin = typing.get_origin(annotation)
-    if origin is Union:
+    if origin is Union or origin is types.UnionType:
         others = [a for a in typing.get_args(annotation) if a is not type(None)]
+        if len(others) != 1:
+            raise ConfigurationError(
+                f"The read-member type {annotation!r} unions more than one "
+                "non-None type; declare one type, or one type or None."
+            )
         return _optional(_check_for(others[0]))
     if origin is tuple:
         return _tuple_of(_check_for(typing.get_args(annotation)[0]))

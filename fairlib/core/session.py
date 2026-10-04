@@ -34,8 +34,10 @@ from fairlib.core.message import (
 )
 from fairlib.core.persistence import (
     checked_storage_id,
+    is_storage_id,
     json_document_text,
     read_json_document,
+    shown_file_names,
     strict_json_data,
     write_text_atomic,
 )
@@ -271,17 +273,16 @@ def _upgrade_legacy_messages(messages: Any) -> tuple[Any, int]:
 def _storable_checkpoint(checkpoint: AbstractCheckpoint) -> AgentCheckpoint:
     """Return checkpoint as an AgentCheckpoint for the store to write.
 
-    An AgentCheckpoint passes through as it is. Any other checkpoint, an
-    AgentCheckpoint subclass included, is rebuilt from its read members
-    (checked by AbstractCheckpoint.checked_read_members, never read through
-    its to_dict), with the current version and its metadata copied as strict
-    JSON data, so the stored copy reads back equal and shares nothing with
-    the caller's objects. A fairlib error raised while a member is read
-    propagates; any other failure is a ConfigurationError, raised before the
-    store writes anything.
+    An AgentCheckpoint passes through once it has the shape load reads back
+    (the current version, a history_length of at least 0). Any other
+    checkpoint, an AgentCheckpoint subclass included, is rebuilt from its
+    read members (checked by AbstractCheckpoint.checked_read_members, never
+    read through its to_dict) under the same shape rule, with its metadata
+    copied as strict JSON data, so the stored copy reads back equal and
+    shares nothing with the caller's objects. A fairlib error raised while a
+    member is read propagates; any other failure is a ConfigurationError,
+    raised before the store writes anything.
     """
-    if type(checkpoint) is AgentCheckpoint:
-        return checkpoint
     return _agent_checkpoint_from_members(checkpoint)
 
 
@@ -322,7 +323,14 @@ class JsonSessionStore(AbstractSessionStore):
         is not exactly an AgentCheckpoint is checked first: one the store cannot
         write and read back unchanged raises ConfigurationError before anything
         is written. status None keeps the stored status (IDLE for a new
-        record, or when the stored file cannot be loaded and is replaced).
+        record, or when the stored file holds no loadable record and is
+        replaced, with a warning naming it).
+
+        Raises:
+            ConfigurationError: For a refused id, status, checkpoint, message
+                or data, before anything is written.
+            OSError: When the stored file cannot be read or the new one
+                cannot be written; the stored file is left as it was.
         """
         path = self._path(session_id)
         if status is not None and type(status) is not SessionStatus:
@@ -337,8 +345,15 @@ class JsonSessionStore(AbstractSessionStore):
                 existing = self._load_record(path)
                 created_at = existing.created_at
                 stored_status = existing.status
-            except (ConfigurationError, OSError):
-                # A file that fails to load is replaced by a clean record.
+            except ConfigurationError as exc:
+                # A file that holds no loadable record is replaced by a clean
+                # record; one that cannot be read (OSError) is not evidence
+                # of that, so the error propagates and the file stays.
+                logger.warning(
+                    "Session file %s holds no loadable record and is replaced: %s",
+                    path,
+                    exception_text(exc),
+                )
                 created_at = _utc_now()
         record = SessionRecord(
             session_id=path.stem,
@@ -395,9 +410,9 @@ class JsonSessionStore(AbstractSessionStore):
         stems: list[str] = []
         skipped: list[str] = []
         for path in sorted(self.directory.glob("*.json")):
-            try:
-                stems.append(checked_storage_id(path.stem, what="session_id"))
-            except ConfigurationError:
+            if is_storage_id(path.stem):
+                stems.append(path.stem)
+            else:
                 skipped.append(path.name)
         if skipped:
             logger.warning(
@@ -406,7 +421,7 @@ class JsonSessionStore(AbstractSessionStore):
                 "starting with a dot, to load it): %s",
                 self.directory,
                 len(skipped),
-                ", ".join(skipped),
+                shown_file_names(skipped),
             )
         return stems
 
@@ -443,7 +458,7 @@ class JsonSessionStore(AbstractSessionStore):
     def restore_agent(self, session_id: str, agent: BaseAgent) -> AbstractSessionRecord:
         record = self._load_record(self._path(session_id))
         _agent_memory(agent).replace_history(list(record.messages))
-        agent._replace_checkpoints(record.checkpoints)
+        agent.replace_checkpoints(record.checkpoints)
         return record
 
     def search(

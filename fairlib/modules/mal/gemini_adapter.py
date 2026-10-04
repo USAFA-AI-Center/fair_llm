@@ -531,7 +531,7 @@ class GeminiAdapter(AbstractChatModel):
                 raise self._degraded(e) from e
             return self._reply(response)
 
-        with self._invocation(messages) as call:
+        async with self._invocation(messages) as call:
             self._emit_request(
                 messages, _payload_roles(request), response_schema=schema
             )

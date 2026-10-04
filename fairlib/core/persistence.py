@@ -20,14 +20,18 @@ import re
 import stat
 import uuid
 from pathlib import Path
-from typing import Any, Callable, NamedTuple, Optional
+from typing import Any, Callable, NamedTuple, Optional, Sequence
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.json_utils import MAX_JSON_DEPTH, _too_deep
+from fairlib.core.json_utils import MAX_JSON_DEPTH, MAX_QUOTED_KEY_CHARS, nests_too_deep
 from fairlib.core.limits import exact_isinstance, exact_str, exception_text, type_name
+from fairlib.core.text_hygiene import log_safe
 
 __all__ = [
     "checked_storage_id",
+    "fsync_directory",
+    "is_storage_id",
+    "shown_file_names",
     "json_document_text",
     "read_json_document",
     "strict_json_data",
@@ -35,13 +39,16 @@ __all__ = [
 ]
 
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
-_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+# A UTF-16 surrogate code point, which no valid UTF-8 text holds alone.
+LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 _STORAGE_ID = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}")
 _PLAIN_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,79}")
 # Ints this long are measured against the interpreter's limit on the digits
 # of an int written as decimal text; shorter ones are always within it.
 _LONG_INT_BITS = 10_000
-_QUOTED_KEY_CHARS = 80
+# How many skipped file names a warning names, and the longest one shown.
+_SHOWN_NAMES = 20
+_SHOWN_NAME_CHARS = 255
 
 
 class _Path(NamedTuple):
@@ -60,7 +67,7 @@ def _rendered_path(path: Optional[_Path]) -> str:
         elif _PLAIN_KEY.fullmatch(str(step)):
             steps.append(f".{step}")
         else:
-            steps.append(f"[{json.dumps(str(step)[:_QUOTED_KEY_CHARS])}]")
+            steps.append(f"[{json.dumps(str(step)[:MAX_QUOTED_KEY_CHARS])}]")
         path = path.parent
     return "$" + "".join(reversed(steps))
 
@@ -99,7 +106,7 @@ def _strict(value: object, what: str, path: Optional[_Path], depth: int) -> Any:
         return value
     if exact_isinstance(value, str):
         text = exact_str(value)
-        if _LONE_SURROGATE.search(text):
+        if LONE_SURROGATE.search(text):
             raise ConfigurationError(
                 f"{what} holds text with a lone surrogate at {_rendered_path(path)}, "
                 "which is not valid UTF-8."
@@ -147,7 +154,7 @@ def _strict(value: object, what: str, path: Optional[_Path], depth: int) -> Any:
                 f"{_rendered_path(path)}; JSON keys are str."
             )
         text = exact_str(key)
-        if _LONE_SURROGATE.search(text):
+        if LONE_SURROGATE.search(text):
             raise ConfigurationError(
                 f"{what} has a key with a lone surrogate at {_rendered_path(path)}, "
                 "which is not valid UTF-8."
@@ -164,9 +171,8 @@ def _strict(value: object, what: str, path: Optional[_Path], depth: int) -> Any:
 def json_document_text(value: Any) -> str:
     """Return the stable text of a strict JSON document: sorted keys, indent 2, ASCII.
 
-    Raises:
-        ValueError: Never for the result of strict_json_data, which holds
-            no value the encoder refuses.
+    value is the result of strict_json_data, which holds no value the
+    encoder refuses.
     """
     return json.dumps(value, allow_nan=False, sort_keys=True, indent=2)
 
@@ -180,7 +186,7 @@ def _refusing_repeated_keys(
             if key in result:
                 raise ConfigurationError(
                     f"{where} repeats the key "
-                    f"{json.dumps(key[:_QUOTED_KEY_CHARS])}, so which value "
+                    f"{json.dumps(key[:MAX_QUOTED_KEY_CHARS])}, so which value "
                     "it means is ambiguous."
                 )
             result[key] = item
@@ -230,7 +236,7 @@ def read_json_document(path: str | Path, *, what: str) -> Any:
         # The decoder's only other ValueError is the interpreter's limit on
         # the digits of an int it converts.
         raise ConfigurationError(f"{where} holds a number too long to read.") from exc
-    if _too_deep(value):
+    if nests_too_deep(value):
         raise ConfigurationError(f"{where} nests deeper than {MAX_JSON_DEPTH} levels.")
     return value
 
@@ -250,8 +256,12 @@ def _kept_mode(target: Path) -> int | None:
     return stat.S_IMODE(info.st_mode)
 
 
-def _fsync_directory(directory: Path) -> None:
-    """Flush a directory entry change to disk where the platform allows it."""
+def fsync_directory(directory: Path) -> None:
+    """Flush a directory entry change to disk where the platform allows it.
+
+    A directory that cannot be opened or synced is left as it is; nothing
+    is raised.
+    """
     try:
         dir_fd = os.open(directory, os.O_RDONLY)
     except OSError:
@@ -281,11 +291,32 @@ def checked_storage_id(value: object, *, what: str) -> str:
     text = exact_str(value)
     if not _STORAGE_ID.fullmatch(text):
         raise ConfigurationError(
-            f"{what} {json.dumps(text[:_QUOTED_KEY_CHARS])} is outside the id "
+            f"{what} {json.dumps(text[:MAX_QUOTED_KEY_CHARS])} is outside the id "
             "alphabet: 1 to 128 characters of A-Z a-z 0-9 _ . - not starting "
             "with a dot (rename a stored file into the alphabet to load it)."
         )
     return text
+
+
+def shown_file_names(names: Sequence[str]) -> str:
+    """Render stored file names for one log line, a note or an event field.
+
+    Each name is collapsed to one visible line (log_safe) and bounded to 255
+    characters, so a name holding a newline never starts a second log line;
+    the first 20 are joined with commas and the rest are counted.
+    """
+    shown = ", ".join(
+        log_safe(name, _SHOWN_NAME_CHARS) for name in names[:_SHOWN_NAMES]
+    )
+    more = len(names) - _SHOWN_NAMES
+    return f"{shown}, and {more} more" if more > 0 else shown
+
+
+def is_storage_id(value: object) -> bool:
+    """Whether value is an id checked_storage_id accepts; nothing is raised."""
+    return exact_isinstance(value, str) and bool(
+        _STORAGE_ID.fullmatch(exact_str(value))
+    )
 
 
 def write_text_atomic(path: str | Path, text: str, *, mode: int = 0o600) -> Path:
@@ -319,14 +350,20 @@ def write_text_atomic(path: str | Path, text: str, *, mode: int = 0o600) -> Path
     fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | _NOFOLLOW, mode)
     try:
         with os.fdopen(fd, "wb") as handle:
+            # The kept mode is set before any data is written, so the text
+            # is never readable more widely than the file it replaces.
+            if kept is not None:
+                os.fchmod(handle.fileno(), kept)
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        if kept is not None:
-            os.chmod(tmp, kept)
         tmp.replace(target)
     except BaseException:
-        tmp.unlink(missing_ok=True)
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            # The write's own failure is the one that propagates.
+            pass
         raise
-    _fsync_directory(target.parent)
+    fsync_directory(target.parent)
     return target

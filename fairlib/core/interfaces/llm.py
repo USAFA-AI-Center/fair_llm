@@ -1560,11 +1560,13 @@ class AbstractChatModel(abc.ABC):
     def _invocation(self, messages: List[Message]) -> ModelInvocation:
         """Return the with-block an adapter wraps around one transport call.
 
-        Concrete adapters open it around the body of invoke and ainvoke
-        (only the one that actually reaches the provider when one
-        delegates to the other) and pass the reply through completed(),
-        so every one-shot call emits exactly one ModelInvocationEvent on
-        the bound bus. Streams keep the ModelStream events instead.
+        Concrete adapters open it around the body of invoke (with) and
+        ainvoke (async with, so a bound CostBudget's day-ledger work runs in
+        a worker thread, never on the event loop) - only the one that
+        actually reaches the provider when one delegates to the other - and
+        pass the reply through completed(), so every one-shot call emits
+        exactly one ModelInvocationEvent on the bound bus. Streams keep the
+        ModelStream events instead.
         """
         # ModelInvocation itself refuses an emit target without an identity,
         # before any transport call.

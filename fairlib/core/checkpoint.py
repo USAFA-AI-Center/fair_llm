@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping, Self
+from typing import Any, Mapping, Self, TypeVar
 from uuid import uuid4
 
 from fairlib.core.errors import ConfigurationError, FairlibError
@@ -62,11 +62,15 @@ class AgentCheckpoint(AbstractCheckpoint):
         """Write this checkpoint as strict, stable JSON, atomically, and return the path.
 
         Raises:
-            ConfigurationError: When the metadata is not JSON data, naming
-                the key path (see strict_json_data); nothing is written.
+            ConfigurationError: When load would refuse the checkpoint (its
+                version is not the current one, history_length is not an int
+                or is negative, checkpoint_id or created_at is not a str), or
+                the metadata is not JSON data, naming the key path (see
+                strict_json_data); nothing is written.
         """
 
         target = Path(path)
+        _checked_fields(self)
         text = json_document_text(strict_json_data(self.to_dict(), what="Checkpoint"))
         target.parent.mkdir(parents=True, exist_ok=True)
         return write_text_atomic(target, text)
@@ -113,33 +117,15 @@ class AgentCheckpoint(AbstractCheckpoint):
             length = raw["history_length"]
         else:
             raise ConfigurationError(f"Unsupported checkpoint version: {version}.")
-        if type(length) is not int or length < 0:
-            raise ConfigurationError(
-                "A checkpoint's history_length must be an int of at least 0; "
-                f"got {type_name(length)}."
-            )
-        checkpoint_id = raw.get("checkpoint_id", uuid4().hex)
-        created_at = raw.get("created_at", _utc_now())
-        for name, value in (
-            ("checkpoint_id", checkpoint_id),
-            ("created_at", created_at),
-        ):
-            if type(value) is not str:
-                raise ConfigurationError(
-                    f"A checkpoint's {name} is {type_name(value)}, not a str."
-                )
         metadata = raw.get("metadata", {})
-        if not exact_isinstance(metadata, dict):
-            raise ConfigurationError(
-                f"A checkpoint's metadata is {type_name(metadata)}, not an object."
-            )
-        return cls(
+        loaded = cls(
             history_length=length,
-            checkpoint_id=checkpoint_id,
+            checkpoint_id=raw.get("checkpoint_id", uuid4().hex),
             version=CHECKPOINT_VERSION,
-            created_at=created_at,
-            metadata=dict(metadata),
+            created_at=raw.get("created_at", _utc_now()),
+            metadata=dict(metadata) if exact_isinstance(metadata, dict) else metadata,
         )
+        return _checked_fields(loaded)
 
     @classmethod
     def load(cls, path: str | Path) -> Self:
@@ -162,32 +148,82 @@ class AgentCheckpoint(AbstractCheckpoint):
 
 
 def _agent_checkpoint_from_members(checkpoint: AbstractCheckpoint) -> AgentCheckpoint:
-    """Rebuild a checkpoint fairlib did not build as an AgentCheckpoint, from its read members.
+    """Return checkpoint as an AgentCheckpoint that load reads back unchanged.
 
-    The checkpoint's members are read once and checked as
-    AbstractCheckpoint.checked_read_members checks them, its version must be
-    the current one, and its metadata is copied as strict
-    JSON data, so the result shares nothing with the caller's objects. Its
-    to_dict is never called: the declared members are what it says.
+    An exact AgentCheckpoint is returned as it is once it passes the shape
+    rule load applies (_checked_fields). Any other checkpoint, an
+    AgentCheckpoint subclass included, is rebuilt: its members are read
+    once and checked as AbstractCheckpoint.checked_read_members checks them,
+    the result passes the same shape rule, and its metadata is copied as
+    strict JSON data, so the result shares nothing with the caller's
+    objects. Its to_dict is never called: the declared members are what it
+    says.
 
     Raises:
-        ConfigurationError: When a member is missing or mistyped, the
-            version is another one, or the metadata is not JSON data.
+        ConfigurationError: When a member is missing or mistyped, load would
+            refuse the result, or the metadata is not JSON data.
     """
+    if type(checkpoint) is AgentCheckpoint:
+        return _checked_fields(checkpoint)
     members = read_members(AbstractCheckpoint, checkpoint)
-    version = members["version"]
-    if version != CHECKPOINT_VERSION:
-        raise ConfigurationError(
-            f"A {type_name(checkpoint)} checkpoint's version is {version}; "
-            f"fairlib reads version {CHECKPOINT_VERSION}."
+    return _checked_fields(
+        AgentCheckpoint(
+            history_length=members["history_length"],
+            checkpoint_id=members["checkpoint_id"],
+            version=members["version"],
+            created_at=members["created_at"],
+            metadata=strict_json_data(
+                members["metadata"], what="A checkpoint's metadata"
+            ),
         )
-    return AgentCheckpoint(
-        history_length=members["history_length"],
-        checkpoint_id=members["checkpoint_id"],
-        version=version,
-        created_at=members["created_at"],
-        metadata=strict_json_data(members["metadata"], what="A checkpoint's metadata"),
     )
+
+
+_C = TypeVar("_C", bound=AgentCheckpoint)
+
+
+def _checked_fields(checkpoint: _C) -> _C:
+    """Return checkpoint when its fields have the shape load reads back unchanged.
+
+    The one shape rule for a stored checkpoint: from_dict applies it to what
+    it reads, and save, the session store and the rebuild of a foreign
+    checkpoint apply it to what they write, so nothing is written that load
+    refuses. The version is exactly the current one, history_length an int
+    of at least 0 (a bool is refused), checkpoint_id and created_at exact
+    str, and metadata a dict.
+
+    Raises:
+        ConfigurationError: Naming the field that breaks the rule.
+    """
+    version = checkpoint.version
+    if type(version) is not int or version != CHECKPOINT_VERSION:
+        shown = version if type(version) is int else type_name(version)
+        raise ConfigurationError(
+            f"A checkpoint's version is {shown}; fairlib writes and reads "
+            f"version {CHECKPOINT_VERSION}."
+        )
+    length = checkpoint.history_length
+    if type(length) is not int:
+        raise ConfigurationError(
+            f"A checkpoint's history_length is {type_name(length)}, not an int."
+        )
+    if length < 0:
+        raise ConfigurationError(
+            f"A checkpoint's history_length is negative ({length}); it counts "
+            "history messages, so it is at least 0."
+        )
+    for name in ("checkpoint_id", "created_at"):
+        value = getattr(checkpoint, name)
+        if type(value) is not str:
+            raise ConfigurationError(
+                f"A checkpoint's {name} is {type_name(value)}, not a str."
+            )
+    if not exact_isinstance(checkpoint.metadata, dict):
+        raise ConfigurationError(
+            f"A checkpoint's metadata is {type_name(checkpoint.metadata)}, "
+            "not an object."
+        )
+    return checkpoint
 
 
 __all__ = ["AgentCheckpoint", "CHECKPOINT_VERSION"]

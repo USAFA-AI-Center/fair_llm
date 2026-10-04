@@ -657,3 +657,46 @@ def test_budget_exceeded_warns_once_without_attached_bus(caplog):
 def test_negative_ceiling_rejected():
     with pytest.raises(ConfigurationError):
         CostBudget(session_usd_ceiling=-1.0)
+
+
+def _ledger_budget(ledger: Path) -> CostBudget:
+    return CostBudget(
+        day_usd_ceiling=5.0,
+        rates=CostRates(usd_per_prompt_token=1.0),
+        day_ledger_path=ledger,
+    )
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b'{"2026-01-01": 1.0, "note": "\xff"}',
+        b'{"2026-01-01": 1' + b"0" * 6000 + b"}",
+        b"[" * 200_000 + b"]" * 200_000,
+        b'{"2026-01-01": 1.0, "2026-01-01": 2.0}',
+    ],
+    ids=["not-utf8", "int-too-long", "nested-too-deep", "repeated-day"],
+)
+def test_a_day_ledger_the_strict_reader_refuses_fails_closed_typed(
+    tmp_path: Path, content: bytes
+) -> None:
+    ledger = tmp_path / "day.json"
+    ledger.write_bytes(content)
+    with pytest.raises(ConfigurationError, match="day ledger"):
+        _ledger_budget(ledger)
+
+    ledger.write_text("{}", encoding="utf-8")
+    budget = _ledger_budget(ledger)
+    ledger.write_bytes(content)
+    with pytest.raises(ConfigurationError, match="day ledger"):
+        budget.reserve_before_call(1.0)
+    with pytest.raises(ConfigurationError, match="day ledger"):
+        budget.gate_before_call(1.0)
+
+
+def test_a_missing_day_ledger_starts_the_day_at_zero(tmp_path: Path) -> None:
+    ledger = tmp_path / "sub" / "day.json"
+    budget = _ledger_budget(ledger)
+    assert budget.day_spent_usd == 0.0
+    assert budget.reserve_before_call(1.0) == 1.0
+    assert ledger.is_file()

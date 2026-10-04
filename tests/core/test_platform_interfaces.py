@@ -91,7 +91,7 @@ class _InMemorySessionStore(AbstractSessionStore):
         status: SessionStatus = SessionStatus.IDLE,
     ) -> AbstractSessionRecord:
         history = list(getattr(getattr(agent, "memory", None), "history", []))
-        checkpoints = tuple(getattr(agent, "_checkpoints", ()))
+        checkpoints = agent.checkpoints
         return self.save(
             session_id,
             history,
@@ -103,8 +103,7 @@ class _InMemorySessionStore(AbstractSessionStore):
     def restore_agent(self, session_id: str, agent: BaseAgent) -> AbstractSessionRecord:
         record = self.load(session_id)
         agent.memory.history = list(record.messages)
-        if hasattr(agent, "_checkpoints"):
-            agent._checkpoints = list(record.checkpoints)
+        agent.replace_checkpoints(record.checkpoints)
         return record
 
     def search(
@@ -504,3 +503,41 @@ def test_a_session_record_missing_a_member_is_refused_where_the_runner_resumes(
     finished = asyncio.run(runner.run_one(_Agent()))
     assert finished is not None and finished.status is JobStatus.FAILED
     assert "session_id" in (finished.last_error or "")
+
+
+class _PipeOptionalRecord:
+    """A record ABC that declares an optional member with the X | None form."""
+
+    count: int | None
+
+
+class _TwoArmRecord:
+    """A record ABC that declares a member of two non-None types."""
+
+    value: int | str
+
+
+class _PipeOptional(_PipeOptionalRecord):
+    def __init__(self, count: object) -> None:
+        self.count = count  # type: ignore[assignment]
+
+
+class _TwoArm(_TwoArmRecord):
+    def __init__(self, value: object) -> None:
+        self.value = value  # type: ignore[assignment]
+
+
+def test_a_member_declared_with_the_pipe_form_is_checked_as_optional() -> None:
+    from fairlib.core.interfaces._read_members import read_members
+
+    assert read_members(_PipeOptionalRecord, _PipeOptional(None)) == {"count": None}
+    assert read_members(_PipeOptionalRecord, _PipeOptional(3)) == {"count": 3}
+    with pytest.raises(ConfigurationError, match="count"):
+        read_members(_PipeOptionalRecord, _PipeOptional("3"))
+
+
+def test_a_member_of_two_non_none_types_is_refused_naming_the_type() -> None:
+    from fairlib.core.interfaces._read_members import read_members
+
+    with pytest.raises(ConfigurationError, match="more than one non-None type"):
+        read_members(_TwoArmRecord, _TwoArm(3))

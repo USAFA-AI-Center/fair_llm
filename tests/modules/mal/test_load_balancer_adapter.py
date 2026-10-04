@@ -6,6 +6,7 @@ All tests mock the requests library - no real vLLM server needed.
 """
 
 import asyncio
+import logging
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -639,9 +640,34 @@ class TestRetryLogic:
         with pytest.raises(DegradedResponse) as ei:
             adapter.invoke([Message(role="user", content="hi")])
         assert len(str(ei.value)) < 2 * RAW_OUTPUT_CHARS
-        assert ei.value.raw_output is None or len(ei.value.raw_output) <= (
-            RAW_OUTPUT_CHARS
-        )
+        assert ei.value.raw_output is not None
+        assert len(ei.value.raw_output) <= RAW_OUTPUT_CHARS
+
+    def test_the_retry_warning_bounds_the_transport_error_body(
+        self, adapter_and_mocks, caplog
+    ):
+        from fairlib.modules.mal.schema_dialects import RAW_OUTPUT_CHARS
+
+        adapter, mock_requests = adapter_and_mocks
+        failing = MagicMock()
+        failing.status_code = 500
+        failing.json.return_value = {"error": "E" * 1_000_000}
+        failing.headers = {}
+        mock_requests.post.side_effect = [
+            _real_requests.exceptions.HTTPError("server error", response=failing),
+            _real_requests.exceptions.HTTPError("server error", response=failing),
+        ]
+        caplog.set_level(logging.WARNING)
+        with patch(f"{MODULE}.time.sleep"):
+            with pytest.raises(DegradedResponse):
+                adapter.invoke([Message(role="user", content="hi")])
+        failed = [
+            r.getMessage()
+            for r in caplog.records
+            if r.getMessage().startswith("Request failed")
+        ]
+        assert failed
+        assert all(len(text) < 2 * RAW_OUTPUT_CHARS for text in failed)
 
     def test_exhausted_503_capped_retry_after_matches_sleep(self, adapter_and_mocks):
         # When limits.mal.max_retry_after_seconds caps the header, sleep and

@@ -10,7 +10,8 @@ and metadata dicts are mapped to and from Document objects at the boundary.
 """
 
 import math
-from typing import Any, Dict, List, Mapping, Optional
+from enum import Enum
+from typing import Any, Dict, List, Literal, Mapping, Optional, Union
 
 from fairlib.core.interfaces.memory import AbstractEmbedder, AbstractVectorStore
 from fairlib.core.json_utils import plain_data
@@ -141,11 +142,19 @@ class ChromaDBVectorStore(AbstractVectorStore):
         ]
 
 
-# A filter with an empty membership: the store answers [] without a query.
-_NOTHING: Dict[str, Any] = {}
+class _NoMatch(Enum):
+    """The translation of a filter no document can match."""
+
+    # A filter with an empty membership: the store answers [] without a query.
+    NOTHING = "nothing"
 
 
-def _where(checked: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+_NOTHING = _NoMatch.NOTHING
+
+
+def _where(
+    checked: Mapping[str, Any],
+) -> Union[None, Dict[str, Any], Literal[_NoMatch.NOTHING]]:
     """Translate a checked metadata filter into a Chroma where clause.
 
     None means no filter and _NOTHING a filter no document can match. One

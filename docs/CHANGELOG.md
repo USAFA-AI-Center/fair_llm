@@ -20,9 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   checkpoint file that is not valid UTF-8 or JSON, or not a record of the expected shape (a missing field, an
   unknown status, or a wrong type in a session or checkpoint field or in a message's `role` or `content`), is
   refused at load with `ConfigurationError` naming the file; `search` and `recover_interrupted_sessions` skip it
-  with a warning naming it, and saving that session replaces it. Saving a session that holds a message whose `role`
+  with a warning naming it, and saving that session replaces it with a warning naming the file (a session file
+  that cannot be read, an `OSError`, is not replaced: the save raises the error and the file stays). Saving a session that holds a message whose `role`
   or `content` is not a str is refused with `ConfigurationError` naming the message. A work-queue job file of that
-  kind (an `attempt` that is not an int of at least 0 included) is quarantined with `JobQuarantinedEvent`.
+  kind (an `attempt` that is not an int of at least 0, or a `restart_backoff_seconds` that is not a finite
+  number, included) is quarantined with `JobQuarantinedEvent`; a job file whose move into `corrupt/` fails is
+  left in place with a warning naming it, and no event is emitted.
   `recover_interrupted_sessions` returns every session it marks interrupted; a running session it cannot rewrite
   (data the writer refuses, such as NaN) stays running and is named in a warning. A pending job, or a claimed job
   whose lease has expired, whose id is outside the alphabet is quarantined with `JobQuarantinedEvent`, and
@@ -60,6 +63,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`WorkingMemory` and `SummarizingMemory` do), and an agent whose `memory` is not an `AbstractMemory` is refused
   the same way. Migration: implement `stored_history` and `replace_history` on a custom memory that is checkpointed
   or saved.
+- `JsonSessionStore.save` and `AgentCheckpoint.save` refuse, with `ConfigurationError` naming the field and before
+  anything is written, a checkpoint its load would refuse: a version other than the current one, a
+  `history_length` that is not an int or is negative (the message says negative), or a `checkpoint_id` or
+  `created_at` that is not a str. One shape rule serves `AgentCheckpoint.from_dict`, a foreign checkpoint's
+  rebuild and an `AgentCheckpoint` the store writes as it is.
+- A bound `CostBudget`'s day ledger is read, changed and written (each write fsynced) in a worker thread on the
+  async paths: every shipped adapter's `ainvoke` opens `ModelInvocation` with `async with`, and
+  `consume_model_stream` runs its reserve, settle and release through `budget_step_off_loop`, so the event loop
+  never waits on the ledger; concurrent charges lose no update, and a reservation a cancellation keeps from its
+  caller is handed back. `invoke` and the `CostBudget` methods stay synchronous. A custom adapter opens
+  `self._invocation(messages)` with `async with` in its `ainvoke`.
+- The `CostBudget` day ledger is read with `read_json_document`: a ledger that is not valid UTF-8, repeats a day,
+  holds a number too long to read or nests too deep is `ConfigurationError`, and the budget fails closed on it as
+  on any corrupt ledger; a missing ledger is an empty day.
+- A warning, a quarantine reason note or a `JobQuarantinedEvent.job_id` that names a stored file shows the name on
+  one visible line, bounded to 255 characters, and a warning naming skipped files names the first 20 and counts the
+  rest.
 - **Breaking:** `CrossEncoderRerankingRetriever` takes a `rerank_k` that is an int above 0 and a cross-encoder with a
   callable `predict` returning one finite real number per pair: a Python or numpy int or float. A str, a bool, a
   numpy bool, an array, a torch tensor, or a score that cannot be read as a float is refused with
@@ -1417,6 +1437,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A work-queue job file whose `restart_backoff_seconds` is an int too large for a float is quarantined like any
+  other malformed job file, so `claim`, `list_jobs` and `get` go on past it.
+- `write_text_atomic` sets a replaced file's mode on the temporary file before any data is written, so the text is
+  never readable more widely than the file it replaces, and a failure to remove the temporary file never hides the
+  write's own error.
+- A record ABC's read member declared as `X | None` is checked as optional, and one declared as a union of two
+  non-None types is refused with `ConfigurationError` naming it.
 - `AbstractLanguageModel.stream` and `astream` are typed `Iterator[str]` and `AsyncIterator[str]`, matching
   `AbstractChatModel`'s `Iterator[Message]` and `AsyncIterator[Message]`.
 - `Message.to_dict` returns each tool call as JSON data (its lists as lists), so a stored turn whose tool call
@@ -1653,6 +1680,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `BaseAgent.replace_checkpoints(checkpoints)`: replaces the agent's recorded checkpoints, refusing an entry that is
+  not an `AbstractCheckpoint` with `ConfigurationError`; `JsonSessionStore.restore_agent` restores through it, and
+  so does a session store of any backend.
+- `ModelInvocation` is an async context manager as well (`async with`), and
+  `fairlib.core.model_invocation.budget_step_off_loop` runs one budget step in a worker thread.
+- `fairlib.core.persistence.is_storage_id`, `fsync_directory` and `shown_file_names`;
+  `fairlib.core.json_utils.nests_too_deep`.
 - `AbstractTool.on_run_start(context)` and `ToolRunContext`; `AbstractToolExecutor.start_run(context)`. The tool
   conformance suite checks `on_run_start` (a synchronous method that returns None) and starts a run on the tool
   before every behavioral call.

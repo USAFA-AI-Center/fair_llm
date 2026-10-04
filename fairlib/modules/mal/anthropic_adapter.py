@@ -317,7 +317,7 @@ class AnthropicAdapter(AbstractChatModel):
                 raise DegradedResponse.classify(e, provider="anthropic") from e
             return _reply_of(response)
 
-        with self._invocation(messages) as call:
+        async with self._invocation(messages) as call:
             self._emit_request(
                 messages,
                 _payload_roles(system_prompt, anthropic_messages),

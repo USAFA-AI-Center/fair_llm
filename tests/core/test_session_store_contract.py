@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, List, Sequence
@@ -14,9 +15,10 @@ import pytest
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.checkpoint import AgentCheckpoint
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
-from fairlib.core.interfaces.session import SessionStatus
+from fairlib.core.interfaces.session import AbstractSessionStore, SessionStatus
 from fairlib.core.message import Message
 from fairlib.core.session import JsonSessionStore, SessionRecord
 from fairlib.modules.memory.base import WorkingMemory
@@ -516,3 +518,219 @@ def test_a_read_only_mapping_document_loads_like_a_dict() -> None:
         agent.memory.add_message(message)
     agent.load_state(MappingProxyType(checkpoint))
     assert len(agent.memory.history) == 2
+
+
+@dataclass(frozen=True)
+class _MemberCheckpoint(AbstractCheckpoint):
+    history_length: int
+    checkpoint_id: str = "c"
+    version: int = 1
+    created_at: str = _WHEN
+    metadata: dict = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {}
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "_MemberCheckpoint":
+        return cls(**data)
+
+    def save(self, path: Any) -> Path:
+        return Path(path)
+
+    @classmethod
+    def load(cls, path: Any) -> "_MemberCheckpoint":
+        raise NotImplementedError
+
+
+_UNREADABLE_CHECKPOINTS: dict[str, tuple[AbstractCheckpoint, str]] = {
+    "negative-length": (AgentCheckpoint(history_length=-1), "negative"),
+    "other-version": (AgentCheckpoint(history_length=1, version=7), "version"),
+    "version-zero": (AgentCheckpoint(history_length=1, version=0), "version"),
+    "id-not-a-str": (
+        AgentCheckpoint(history_length=1, checkpoint_id=5),  # type: ignore[arg-type]
+        "checkpoint_id",
+    ),
+    "foreign-negative-length": (_MemberCheckpoint(history_length=-5), "negative"),
+}
+
+
+@pytest.mark.parametrize(
+    ("checkpoint", "named"),
+    list(_UNREADABLE_CHECKPOINTS.values()),
+    ids=list(_UNREADABLE_CHECKPOINTS),
+)
+def test_a_session_save_refuses_a_checkpoint_its_load_would_refuse(
+    tmp_path: Path, checkpoint: AbstractCheckpoint, named: str
+) -> None:
+    store = JsonSessionStore(tmp_path)
+    store.save("s1", [Message(role="user", content="before")])
+    before = (tmp_path / "s1.json").read_bytes()
+    with pytest.raises(ConfigurationError, match=named):
+        store.save("s1", [], checkpoints=[checkpoint])
+    assert (tmp_path / "s1.json").read_bytes() == before
+    assert [m.content for m in store.load("s1").messages] == ["before"]
+
+
+@pytest.mark.parametrize(
+    ("checkpoint", "named"),
+    [
+        value
+        for key, value in _UNREADABLE_CHECKPOINTS.items()
+        if not key.startswith("foreign")
+    ],
+)
+def test_a_checkpoint_save_refuses_what_its_load_would_refuse(
+    tmp_path: Path, checkpoint: AgentCheckpoint, named: str
+) -> None:
+    path = tmp_path / "checkpoint.json"
+    with pytest.raises(ConfigurationError, match=named):
+        checkpoint.save(path)
+    assert not path.exists()
+
+
+def test_a_stored_negative_history_length_is_refused_as_negative() -> None:
+    with pytest.raises(ConfigurationError, match="negative"):
+        AgentCheckpoint.from_dict({"version": 1, "history_length": -3})
+    with pytest.raises(ConfigurationError, match="negative"):
+        AgentCheckpoint.from_dict({"position": -3})
+
+
+class _DictSessionStore(AbstractSessionStore):
+    """A minimal third-party store that keeps records in a dict."""
+
+    def __init__(self) -> None:
+        self.records: dict[str, SessionRecord] = {}
+
+    def save(
+        self,
+        session_id: str,
+        messages: Any,
+        *,
+        checkpoints: Any = (),
+        metadata: Any = None,
+        status: Any = None,
+    ) -> SessionRecord:
+        record = SessionRecord(
+            session_id=session_id,
+            messages=tuple(messages),
+            checkpoints=tuple(
+                AgentCheckpoint.from_dict(c.to_dict()) for c in checkpoints
+            ),
+            metadata=dict(metadata or {}),
+        )
+        self.records[session_id] = record
+        return record
+
+    def load(self, session_id: str) -> SessionRecord:
+        return self.records[session_id]
+
+    def exists(self, session_id: str) -> bool:
+        return session_id in self.records
+
+    def delete(self, session_id: str) -> None:
+        self.records.pop(session_id, None)
+
+    def list_sessions(self) -> list[str]:
+        return sorted(self.records)
+
+    def save_agent(
+        self,
+        session_id: str,
+        agent: BaseAgent,
+        *,
+        metadata: Any = None,
+        status: Any = None,
+    ) -> SessionRecord:
+        return self.save(
+            session_id,
+            agent.memory.stored_history(),  # type: ignore[attr-defined]
+            checkpoints=agent.checkpoints,
+            metadata=metadata,
+        )
+
+    def restore_agent(self, session_id: str, agent: BaseAgent) -> SessionRecord:
+        record = self.load(session_id)
+        agent.memory.replace_history(list(record.messages))  # type: ignore[attr-defined]
+        agent.replace_checkpoints(record.checkpoints)
+        return record
+
+    def search(self, query: str, *, limit: int | None = None) -> list:
+        return []
+
+    def recover_interrupted_sessions(self) -> list:
+        return []
+
+
+def test_a_third_party_session_store_restores_checkpoints_through_the_public_method() -> (
+    None
+):
+    store = _DictSessionStore()
+    source = _Agent(WorkingMemory())
+    for message in _turns(4):
+        source.memory.add_message(message)
+    first = source.save_state()
+    source.memory.add_message(Message(role="user", content="later"))
+    second = source.save_state()
+    store.save_agent("s1", source)
+
+    target = _Agent(WorkingMemory())
+    store.restore_agent("s1", target)
+
+    assert [c.history_length for c in target.checkpoints] == [
+        first.history_length,
+        second.history_length,
+    ]
+    assert [m.content for m in target.memory.history][-1] == "later"
+
+
+def test_replace_checkpoints_refuses_an_entry_that_is_not_a_checkpoint() -> None:
+    agent = _Agent(WorkingMemory())
+    agent.replace_checkpoints([AgentCheckpoint(history_length=0)])
+    with pytest.raises(ConfigurationError, match="dict"):
+        agent.replace_checkpoints([{"history_length": 1}])  # type: ignore[list-item]
+    assert [c.history_length for c in agent.checkpoints] == [0]
+
+
+def test_saving_over_a_file_that_fails_to_load_logs_a_warning_naming_it(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    _write_bad(tmp_path, _BAD_DOCUMENTS["bogus-status"])
+    store = JsonSessionStore(tmp_path)
+    with caplog.at_level(logging.WARNING, logger="fairlib.core.session"):
+        store.save("s1", [Message(role="user", content="fresh")])
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("s1.json" in text and "replaced" in text for text in warnings)
+
+
+def test_saving_over_a_file_that_cannot_be_read_propagates_and_keeps_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = JsonSessionStore(tmp_path)
+    store.save("s1", [Message(role="user", content="kept")])
+    before = (tmp_path / "s1.json").read_bytes()
+
+    def unreadable(self: Path) -> bytes:
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "read_bytes", unreadable)
+    with pytest.raises(PermissionError):
+        store.save("s1", [Message(role="user", content="fresh")])
+    monkeypatch.undo()
+    assert (tmp_path / "s1.json").read_bytes() == before
+
+
+def test_list_sessions_names_skipped_files_on_one_line_and_counts_past_twenty(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    _write(tmp_path, "-bad name\nINJECT", _document("x"))
+    for index in range(25):
+        _write(tmp_path, f".hidden{index:02d}", _document("x"))
+    caplog.set_level(logging.WARNING)
+
+    assert JsonSessionStore(tmp_path).list_sessions() == []
+
+    (text,) = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert "\n" not in text
+    assert "-bad name INJECT.json" in text
+    assert "and 6 more" in text

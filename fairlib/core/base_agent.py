@@ -4,7 +4,7 @@ import functools
 import inspect
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence, Tuple, Union
 
 from fairlib.core.checkpoint import AgentCheckpoint, _agent_checkpoint_from_members
 from fairlib.core.errors import (
@@ -161,9 +161,27 @@ class BaseAgent(ABC):
         """The checkpoints save_state recorded on this agent, oldest first."""
         return tuple(self._checkpoints)
 
-    def _replace_checkpoints(self, checkpoints: Sequence[AbstractCheckpoint]) -> None:
-        """Set the recorded checkpoints; a session store restoring the agent calls it."""
-        self._checkpoints = tuple(checkpoints)
+    def replace_checkpoints(self, checkpoints: Iterable[AbstractCheckpoint]) -> None:
+        """Replace the agent's recorded checkpoints with the given ones, oldest first.
+
+        A session store restoring an agent calls it with the stored
+        checkpoints, beside the memory's replace_history for the history.
+        The sequence is read once into a tuple, so a later change to the
+        caller's list does not reach the agent.
+
+        Raises:
+            ConfigurationError: Naming the position and the type, when an
+                entry is not an AbstractCheckpoint; the agent keeps the
+                checkpoints it had.
+        """
+        replaced = tuple(checkpoints)
+        for index, checkpoint in enumerate(replaced):
+            if not exact_isinstance(checkpoint, AbstractCheckpoint):
+                raise ConfigurationError(
+                    f"replace_checkpoints entry {index} is {type_name(checkpoint)}, "
+                    "not an AbstractCheckpoint."
+                )
+        self._checkpoints = replaced
 
     @property
     def role_description(self) -> str:

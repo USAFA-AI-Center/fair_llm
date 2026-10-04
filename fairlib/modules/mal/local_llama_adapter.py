@@ -534,7 +534,7 @@ class OllamaAdapter(AbstractChatModel):
         self, messages: List[Message], client: Any, **kwargs: Any
     ) -> Message:
         """Run one chat call on the given client, resilience included."""
-        with self._invocation(messages) as call:
+        async with self._invocation(messages) as call:
             # A refused option sends nothing; a request carrying a tool turn
             # reads /api/show before the payload is built, so the record the
             # payload is checked against is settled.

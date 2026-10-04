@@ -42,7 +42,7 @@ Hierarchy:
 
 import math
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Iterable, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Iterable, List, Mapping, Optional, Union
 
 from pydantic import ValidationError
 
@@ -637,7 +637,7 @@ class ToolInvocationError(FairlibError):
 
 # The model failure kinds a tool kind names; ToolInvocationError.classify
 # gives every other DegradedResponse kind UNKNOWN.
-_TOOL_KIND_OF_MODEL_KIND: dict = {
+_TOOL_KIND_OF_MODEL_KIND: Mapping[DegradedResponse.Kind, ToolInvocationError.Kind] = {
     DegradedResponse.Kind.RATE_LIMIT: ToolInvocationError.Kind.RATE_LIMIT,
     DegradedResponse.Kind.TIMEOUT: ToolInvocationError.Kind.TIMEOUT,
     DegradedResponse.Kind.CONNECTION: ToolInvocationError.Kind.CONNECTION,

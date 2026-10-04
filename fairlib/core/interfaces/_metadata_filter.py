@@ -11,13 +11,14 @@ from __future__ import annotations
 
 import json
 import math
-import re
 from collections.abc import Mapping
 from enum import Enum
 from typing import Iterable, Union, cast
 
 from fairlib.core.errors import ConfigurationError, FairlibError
+from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
 from fairlib.core.limits import exact_isinstance, exception_text, type_name
+from fairlib.core.persistence import LONE_SURROGATE
 
 FilterScalar = Union[str, int, float, bool]
 FilterValue = Union[FilterScalar, "tuple[FilterScalar, ...]"]
@@ -27,12 +28,10 @@ FilterValue = Union[FilterScalar, "tuple[FilterScalar, ...]"]
 _INT64_MIN = -(2**63)
 _FLOAT_TOP = float(2**63)
 _MEMBERSHIP = (list, tuple, set, frozenset)
-_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
-_QUOTED_KEY_CHARS = 80
 
 
 def _label(key: str) -> str:
-    return json.dumps(key[:_QUOTED_KEY_CHARS])
+    return json.dumps(key[:MAX_QUOTED_KEY_CHARS])
 
 
 def _refused(key: str, reason: str) -> ConfigurationError:
@@ -76,7 +75,7 @@ def _scalar(key: str, value: object) -> FilterScalar:
             raise _refused(key, "a float outside -2**63 up to, not reaching, 2**63")
         return value
     if type(value) is str and isinstance(value, str):
-        if _LONE_SURROGATE.search(value):
+        if LONE_SURROGATE.search(value):
             raise _refused(key, "a str holding a lone surrogate")
         return value
     raise _refused(
@@ -106,7 +105,7 @@ def _key(key: object) -> str:
         raise ConfigurationError(
             f"metadata_filter keys are str; a key of type {type_name(key)} is refused."
         )
-    if _LONE_SURROGATE.search(key):
+    if LONE_SURROGATE.search(key):
         raise _refused(key, "a key holding a lone surrogate")
     if key.startswith("$"):
         raise _refused(key, "a key starting with $, an operator no store shares")
