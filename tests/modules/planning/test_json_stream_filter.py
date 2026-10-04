@@ -111,18 +111,12 @@ def test_text_after_the_answer_string_is_not_streamed():
     assert _run(JsonFinalAnswerStreamFilter(), [reply]) == ANSWER
 
 
-@pytest.mark.parametrize("anchored", [False, True])
 @pytest.mark.parametrize("step", [1, 4, 1000])
-def test_the_kv_filter_streams_the_decoded_text_of_a_text_object(anchored, step):
+def test_the_kv_filter_streams_the_decoded_text_of_a_text_object(step):
     body = json.dumps({"text": ANSWER})
     reply = f"Thought: done\nAction:\ntool_name: final_answer\ntool_input: {body}"
     chunks = [reply[i : i + step] for i in range(0, len(reply), step)]
-    assert _run(KVFinalAnswerStreamFilter(anchored=anchored), chunks) == ANSWER
-
-
-def test_the_kv_filter_streams_an_object_without_a_text_key_as_written():
-    reply = 'Thought: t\nAction:\ntool_name: final_answer\ntool_input: {"a": 1} tail'
-    assert _run(KVFinalAnswerStreamFilter(), list(reply)) == '{"a": 1} tail'
+    assert _run(KVFinalAnswerStreamFilter(), chunks) == ANSWER
 
 
 def test_the_kv_filter_stops_at_the_close_of_the_text_string():
@@ -175,9 +169,9 @@ _READ_REPLIES = {
             },
         }
     ),
-    "lone-surrogate-escape": (
+    "bmp-and-tab-escapes": (
         '{"thought": "t", "action": {"tool_name": "final_answer", '
-        '"tool_input": {"text": "a\\ud800b"}}}'
+        '"tool_input": {"text": "a\\u00e9\\tb"}}}'
     ),
     "markers-inside-the-thought": json.dumps(
         {
@@ -291,3 +285,22 @@ def test_the_filters_and_their_factory_are_exported_from_fairlib():
     ):
         assert name in fairlib.__all__
         assert getattr(fairlib, name) is getattr(streaming, name)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["final_answer", "Final_Answer", "FINAL_ANSWER", " final_answer", "final_answer "],
+)
+def test_the_json_filter_streams_a_name_exactly_when_the_parse_reads_a_final_answer(
+    name,
+):
+    from fairlib.core.message import FinalAnswer
+    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.modules.planning.react_planner import ReActPlanner
+
+    reply = _react(name, {"text": ANSWER})
+    planner = ReActPlanner(llm=None, tool_registry=ToolRegistry())
+    parsed = isinstance(planner._parse_response(reply), FinalAnswer)
+    expected = ANSWER if parsed else ""
+    assert _run(JsonFinalAnswerStreamFilter(), [reply]) == expected
+    assert _run(JsonFinalAnswerStreamFilter(), list(reply)) == expected

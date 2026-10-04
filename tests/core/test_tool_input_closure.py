@@ -2081,7 +2081,7 @@ def _planner_and_executor_accept(planner: Any, schema: Any, text: str) -> bool:
     from fairlib.core.message import FinalAnswer
 
     try:
-        step = planner._parse_strict(text)
+        step = planner._parse_response(text)
     except PlannerParseError:
         return False
     if isinstance(step, FinalAnswer):

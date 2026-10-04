@@ -22,3 +22,5 @@ A cell regresses when its successes fall by more than 1 task(s), or its parse re
 | ollama-qwen25-14b | multi_action | 20 | 22 | 1 | 1 | 59 | 59 | ok |
 | ollama-qwen25-14b | react | 21 | 23 | 0 | 0 | 76 | 71 | ok |
 | ollama-qwen25-14b | simple_react | 23 | 22 | 8 | 8 | 86 | 76 | ok |
+
+The Ollama rows of this table come from a run whose Ollama residency was not logged (RESIDENCY-UNVERIFIED); they are not evidence. The S1 pair re-measured on clean Ollama cells: item9_2026-10-03.md, "Ollama placement".

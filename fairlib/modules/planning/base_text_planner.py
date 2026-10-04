@@ -20,8 +20,10 @@ property.
 Hooks a subclass provides:
     _mandatory_instructions: the format rules the parser depends on, each
         named, so no application entry can take one of those names.
-    _parse_response: text -> FinalAnswer or ToolCallBatch, raising
-        PlannerParseError on any deviation.
+    _parse_response: optional; text -> FinalAnswer or ToolCallBatch,
+        raising PlannerParseError on any deviation. The default reads the
+        reply as exactly one JSON action object (_parse_json_action); a
+        planner with another text format overrides it.
     _example_turns: optional; splits a worked example into the response
         turns it demonstrates. The default takes the JSON objects that
         start a line.
@@ -48,13 +50,12 @@ the model declares response_schema and can express the planner's action
 schema (action_json_schema over the catalog), so the call carries that
 schema, adds no action-boundary stop, and the reply is read as exactly one
 JSON object (read_json_strict) and checked against the action shape. Any
-other call takes the text path, read under planner.tool_input_mode: strict
-reads every JSON value with read_json_strict and refuses a tool_input that is
-not one JSON object; lenient keeps the readers that repair (key-value field
-text, bare text, the repairing JSON decoder). The switches
-(planner.constrained_decoding, planner.tool_input_mode, or the planner's
-keywords) are read on every call; stream and the sanitizer switch are read
-when the planner is built.
+other call takes the text path, the fallback for a route with no
+constraint: the reply is read by _parse_response, which reads every JSON
+value with read_json_strict, repairs nothing, and refuses a tool_input that
+is not one JSON object. The switch (planner.constrained_decoding, or the
+planner's keyword) is read on every call; stream is read when the planner is
+built.
 
 Stored JSON turns are serialized on one line (json.dumps with its default
 separators), so a deep tool input costs its own size in memory and history
@@ -66,7 +67,6 @@ import asyncio
 import copy
 import dataclasses
 import json
-import re
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Set, Tuple, Union
 
 from fairlib.core.errors import ConfigurationError, FairlibError, PlannerParseError
@@ -74,7 +74,6 @@ from fairlib.core.events import (
     ConstrainedDecodingDeclinedEvent,
     ReplyFormat,
     StreamSource,
-    ToolInputRepairedEvent,
 )
 from fairlib.core.generation_options import (
     checked_generation_options,
@@ -84,15 +83,7 @@ from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel, declares_response_schema
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractToolRegistry
-from fairlib.core.json_utils import (
-    MAX_QUOTED_KEY_CHARS,
-    MIXED_ESCAPES_MESSAGE,
-    EscapeMix,
-    JsonPath,
-    json_string_literal_text,
-    read_first_json_value,
-    read_json_strict,
-)
+from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS, read_json_strict
 from fairlib.core.limits import (
     bounded,
     exact_isinstance,
@@ -115,20 +106,11 @@ from fairlib.core.model_invocation import reply_usage, resolve_model_identity
 from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
 from fairlib.core.prompts.items import ToolCatalogEntry, entry_name
 from fairlib.core.prompts.models import PromptCapture, PromptContent
-from fairlib.core.prompts.schema_render import render_schema_example, render_schema_hint
+from fairlib.core.prompts.schema_render import render_schema_hint
 from fairlib.core.streaming import consume_model_stream
-from fairlib.core.tool_input_schema import (
-    FinalAnswerInput,
-    action_json_schema,
-    input_schema_keys,
-)
+from fairlib.core.tool_input_schema import FinalAnswerInput, action_json_schema
 from fairlib.modules.planning.example_turns import json_example_turns
-from fairlib.modules.planning.json_recovery import event_text
-from fairlib.modules.planning.kv_repair import read_field_pairs
-from fairlib.modules.planning.parse_helpers import (
-    provider_from_llm,
-    sanitizer_enabled_from_settings,
-)
+from fairlib.modules.planning.parse_helpers import names_final_answer, provider_from_llm
 
 logger = get_logger(__name__)
 
@@ -143,28 +125,23 @@ _PreparedCache = Tuple[PromptBuilder, _CatalogSnapshot, PromptBuilder]
 # Action-schema cache entry: (catalog snapshot, action schema).
 _SchemaCache = Tuple[_CatalogSnapshot, Dict[str, Any]]
 
-# The values planner.tool_input_mode and the tool_input_mode keyword take.
-_TOOL_INPUT_MODES = ("lenient", "strict")
-
 # Bound on a model's decline reason carried by ConstrainedDecodingDeclinedEvent.
 _DECLINE_REASON_CHARS = 500
 
 
 class _CallPath(NamedTuple):
-    """How one planner call is made and read.
+    """How one planner call is made.
 
     constrained is True when the call carries the action schema; schema is
-    that schema (None on the text path). mode is the tool-input mode the
-    text path reads under ("lenient" or "strict").
+    that schema (None on the text path).
     """
 
     constrained: bool
     schema: Optional[Dict[str, Any]]
-    mode: str
 
 
-def _check_switches(constrained_decoding: object, tool_input_mode: object) -> None:
-    """Refuse a constrained_decoding that is not None or a bool, or a tool_input_mode outside the modes.
+def _check_switch(constrained_decoding: object) -> None:
+    """Refuse a constrained_decoding that is not None or a bool.
 
     Raises:
         ConfigurationError: Naming the switch and the type it got.
@@ -174,53 +151,6 @@ def _check_switches(constrained_decoding: object, tool_input_mode: object) -> No
             f"constrained_decoding must be None, True or False, got "
             f"{type_name(constrained_decoding)}."
         )
-    if tool_input_mode is not None and (
-        type(tool_input_mode) is not str or tool_input_mode not in _TOOL_INPUT_MODES
-    ):
-        raise ConfigurationError(
-            "tool_input_mode must be None, 'lenient' or 'strict', got "
-            f"{type_name(tool_input_mode)}."
-        )
-
-
-def final_answer_text(tool_input: object, response_text: Optional[str] = None) -> str:
-    """The lenient reading of the tool_input a parser read for final_answer.
-
-    The taught shape is the object {"text": "..."}; one whose only key is
-    text holding a string is that text. A string is the answer as written,
-    with two exceptions. A string that is exactly one {"text": "..."} object
-    (surrounding whitespace aside; the taught object, written as text or
-    string-encoded) is that text; a string that opens with that object and
-    goes on is refused, since which of the two the model meant is not known,
-    and so is one that opens that object and never closes it (a reply cut
-    off inside the answer). A string that is exactly one complete JSON
-    string literal is the JSON rendering of text, and the answer is its
-    decoded text value (json_string_literal_text states the rule). Any other
-    value came from a JSON parse (another object, a list, a number) and is
-    kept as the JSON text it was, never as a Python repr. The strict and
-    constrained reads take only the object (_json_action).
-
-    Args:
-        tool_input: The final_answer tool_input as the parser read it.
-        response_text: The whole reply, carried as a refusal's raw_output;
-            None carries the string itself.
-
-    Raises:
-        PlannerParseError: When a string opens with a {"text": ...} object
-            and more text follows it, or opens one that does not parse.
-    """
-    text = _final_answer_object_text(tool_input)
-    if text is not None:
-        return text
-    if exact_isinstance(tool_input, str):
-        text = exact_str(tool_input)
-        raw_output = text if response_text is None else response_text
-        object_text = _string_text_object(text, raw_output)
-        if object_text is not None:
-            return object_text
-        decoded = json_string_literal_text(text)
-        return text if decoded is None else decoded
-    return json.dumps(tool_input, ensure_ascii=False, default=str)
 
 
 def _final_answer_object_text(tool_input: object) -> Optional[str]:
@@ -233,49 +163,18 @@ def _final_answer_object_text(tool_input: object) -> Optional[str]:
     return exact_str(text)
 
 
-def final_answer_tool_input(text: str) -> Dict[str, str]:
-    """The tool_input that stores a final answer: {"text": text}, read back by final_answer_text."""
-    return {"text": text}
-
-
-# A string whose first key is text: the opening of the taught final-answer object.
-_OPENS_TEXT_OBJECT = re.compile(r'\{\s*"text"\s*:')
-
-
-def _string_text_object(text: str, raw_output: str) -> Optional[str]:
-    """The text of a string that is exactly one {"text": "..."} object, else None.
-
-    Raises:
-        PlannerParseError: When text opens with a {"text": ...} object and
-            more text follows it, or opens one that does not parse.
-    """
-    stripped = text.strip()
-    if not stripped.startswith("{"):
-        return None
+def _utf8_encodable(text: str) -> bool:
+    """Whether UTF-8 can encode text: False when it holds a lone surrogate (an escape with no pair)."""
     try:
-        value, retained, _ = read_first_json_value(stripped)
-    except PlannerParseError as exc:
-        if _OPENS_TEXT_OBJECT.match(stripped):
-            raise PlannerParseError(
-                'The final answer\'s tool_input opens a {"text": ...} object '
-                "that is not complete JSON; send the whole answer as the "
-                "text of that one object: tool_input: "
-                f"{render_schema_example(FinalAnswerInput)}",
-                raw_output=raw_output,
-            ) from exc
-        return None
-    object_text = _final_answer_object_text(value)
-    if object_text is None:
-        return None
-    if retained == stripped:
-        return object_text
-    raise PlannerParseError(
-        'The final answer\'s tool_input is one {"text": ...} object '
-        "followed by more text; send the whole answer as the text of "
-        "that one object: tool_input: "
-        f"{render_schema_example(FinalAnswerInput)}",
-        raw_output=raw_output,
-    )
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def final_answer_tool_input(text: str) -> Dict[str, str]:
+    """The tool_input that stores a final answer: {"text": text}, read back as text."""
+    return {"text": text}
 
 
 # ReActPlanner's one statement that the reply is the JSON object alone, its
@@ -367,11 +266,9 @@ class BaseTextPlanner(AbstractPlanner):
         tool_registry: Optional[AbstractToolRegistry] = None,
         prompt_builder: Optional[PromptBuilder] = None,
         *,
-        sanitizer_enabled: Optional[bool] = None,
         provider: Optional[str] = None,
         stream: Optional[bool] = None,
         constrained_decoding: Optional[bool] = None,
-        tool_input_mode: Optional[str] = None,
     ):
         """Shared construction for the text-planner family.
 
@@ -381,30 +278,27 @@ class BaseTextPlanner(AbstractPlanner):
         own completions, not SimpleAgent's validator-rewrite call. The
         plan result is identical either way.
 
-        constrained_decoding and tool_input_mode beat the settings
-        planner.constrained_decoding and planner.tool_input_mode when given;
-        None follows the setting. The two are read on every call, while
-        stream and sanitizer_enabled are read here, once.
+        constrained_decoding beats the setting planner.constrained_decoding
+        when given; None follows the setting. It is read on every call,
+        while stream is read here, once.
 
         Raises:
             ConfigurationError: When constrained_decoding is not None or a
-                bool, or tool_input_mode is not None, "lenient" or "strict".
+                bool.
         """
         # Resolve the streaming flag from the centralized config;
         # required=True turns a missing value into a typed ConfigurationError.
         from fairlib.core.config import resolve_setting
 
-        _check_switches(constrained_decoding, tool_input_mode)
+        _check_switch(constrained_decoding)
         self._constrained_decoding = constrained_decoding
-        self._tool_input_mode = tool_input_mode
         self._llm = llm
         # The cache slots exist before tool_registry is assigned because the
         # setter clears them.
-        self._prepared_cache: Optional[Dict[Tuple[bool, str], _PreparedCache]] = None
+        self._prepared_cache: Optional[Dict[bool, _PreparedCache]] = None
         self._schema_cache: Optional[_SchemaCache] = None
         self.tool_registry = tool_registry
         self._user_prompt_builder = prompt_builder
-        self._sanitizer_enabled = sanitizer_enabled_from_settings(sanitizer_enabled)
         self._provider = provider if provider is not None else provider_from_llm(llm)
         self._stream = bool(
             resolve_setting(stream, "streaming", "enabled", required=True)
@@ -436,14 +330,17 @@ class BaseTextPlanner(AbstractPlanner):
         cached and this hook's output is not part of the cache key.
         """
 
-    @abc.abstractmethod
     def _parse_response(self, response_text: str) -> Union[FinalAnswer, ToolCallBatch]:
-        """Parse the LLM text under this planner's contract.
+        """Read a text-path reply under this planner's contract.
 
         Returns a ToolCallBatch (one shared Thought and N actions; a
         single-action turn is a batch of one) or a FinalAnswer, and raises
-        PlannerParseError on any deviation.
+        PlannerParseError on any deviation. The default reads the reply as
+        exactly the action object action_json_schema describes
+        (_parse_json_action); a planner whose text format is another shape
+        overrides it.
         """
+        return self._parse_json_action(response_text)
 
     def _example_turns(self, text: str) -> List[str]:
         """The response turns a worked example demonstrates, in this planner's format.
@@ -457,8 +354,7 @@ class BaseTextPlanner(AbstractPlanner):
         """Check that every example in the prompt parses through this planner.
 
         Each example is split into the response turns it demonstrates, and
-        every turn goes through the text-path parser under the tool-input
-        mode in effect.
+        every turn goes through the text-path parser (_parse_response).
         Planning runs this check itself when it prepares the prompt; call
         it directly to check a builder before any model call.
 
@@ -467,7 +363,7 @@ class BaseTextPlanner(AbstractPlanner):
                 turn in this planner's format, or one of its turns does not
                 parse.
         """
-        self._check_examples(self.prompt_builder, self._resolved_tool_input_mode())
+        self._check_examples(self.prompt_builder)
 
     def _constrained_instructions(self) -> List[FormatInstruction]:
         """The format rules a constrained call's prompt carries.
@@ -490,15 +386,15 @@ class BaseTextPlanner(AbstractPlanner):
             if instruction.name is not None
         )
 
-    def _check_examples(self, builder: PromptBuilder, mode: str = "lenient") -> None:
+    def _check_examples(self, builder: PromptBuilder) -> None:
         """Parse every turn of every example in builder, or refuse the builder.
 
-        Each turn is read by the text path under mode, whichever path a
-        call then takes: an example is application content, and on a
+        Each turn is read by the text path (_parse_response), whichever path
+        a call then takes: an example is application content, and on a
         constrained call the schema decides the reply's shape.
         """
         # The parse runs on a copy with no bus bound, so checking an example
-        # emits none of the recovery events a live response would.
+        # emits no event a live response would.
         probe = copy.copy(self)
         probe._event_bus = None
         planner_name = type(self).__name__
@@ -522,7 +418,7 @@ class BaseTextPlanner(AbstractPlanner):
                 )
             for number, turn in enumerate(turns, start=1):
                 try:
-                    probe._parse_text(turn, mode)
+                    probe._parse_response(turn)
                 except PlannerParseError as exc:
                     raise ConfigurationError(
                         f"{planner_name}: turn {number} of {label} does not "
@@ -751,11 +647,11 @@ class BaseTextPlanner(AbstractPlanner):
         """The merged, catalog-attached builder for a call path, prepared once and cached.
 
         Preparation clones the source builder, merges the path's mandatory
-        instructions, checks the examples under the path's tool-input mode,
-        and renders every catalog entry's schema to text, so it runs once
-        per (builder, catalog, path) rather than on every plan call. The
-        prepared builder is only read after preparation, so reuse across
-        calls is safe. path None is the path a call would take now.
+        instructions, checks the examples, and renders every catalog entry's
+        schema to text, so it runs once per (builder, catalog, path) rather
+        than on every plan call. The prepared builder is only read after
+        preparation, so reuse across calls is safe. path None is the path a
+        call would take now.
         """
         if path is None:
             path = self._call_path()
@@ -766,7 +662,7 @@ class BaseTextPlanner(AbstractPlanner):
                 "supported; tool descriptions are generated from the registry."
             )
         snapshot = self._catalog_snapshot()
-        key = (path.constrained, path.mode)
+        key = path.constrained
         # Bind once and read from the local so a concurrent invalidation
         # between the freshness check and the read cannot hit a None cache.
         cache = getattr(self, "_prepared_cache", None)
@@ -779,7 +675,7 @@ class BaseTextPlanner(AbstractPlanner):
             return cached[2]
 
         source.check_names(reserved=self._mandatory_names())
-        self._check_examples(source, path.mode)
+        self._check_examples(source)
         local_builder = source.clone()
         instructions = (
             self._constrained_instructions()
@@ -828,21 +724,19 @@ class BaseTextPlanner(AbstractPlanner):
         """Apply loadable prompt content and invalidate the prepared-prompt cache.
 
         The builder takes the prompt fields (PromptContent.apply_to); this
-        planner takes each of content's constrained_decoding and
-        tool_input_mode that the content records as its keyword. A switch the
-        content leaves None is not recorded there, and the planner keeps its
-        own (an exported document always records both).
+        planner takes content's constrained_decoding as its keyword when the
+        content records one. A switch the content leaves None is not
+        recorded there, and the planner keeps its own (an exported document
+        always records it).
 
         Raises:
-            ConfigurationError: When a switch is not one the planner keyword
-                takes.
+            ConfigurationError: When the switch is not one the planner
+                keyword takes.
         """
-        _check_switches(content.constrained_decoding, content.tool_input_mode)
+        _check_switch(content.constrained_decoding)
         content.apply_to(self.prompt_builder)
         if content.constrained_decoding is not None:
             self._constrained_decoding = content.constrained_decoding
-        if content.tool_input_mode is not None:
-            self._tool_input_mode = content.tool_input_mode
         self.invalidate_prompt_cache()
 
     def capture_prompt_configuration(self) -> PromptCapture:
@@ -851,10 +745,9 @@ class BaseTextPlanner(AbstractPlanner):
         system_prompt is rendered with the time line off, so it is stable;
         temporal_context records the switch the prepared builder resolves,
         and temporal_context_time the configured pin, never a clock reading.
-        content carries the planner's constrained_decoding and
-        tool_input_mode keywords (None follows the settings);
-        constrained_decoding and tool_input_mode record the values they
-        resolve to.
+        content carries the planner's constrained_decoding keyword (None
+        follows the setting); constrained_decoding records the value it
+        resolves to.
         """
         from fairlib.core.config import resolve_setting
 
@@ -870,10 +763,7 @@ class BaseTextPlanner(AbstractPlanner):
             else self._mandatory_instructions()
         )
         content = PromptContent.from_builder(self.prompt_builder).model_copy(
-            update={
-                "constrained_decoding": self._constrained_decoding,
-                "tool_input_mode": self._tool_input_mode,
-            }
+            update={"constrained_decoding": self._constrained_decoding}
         )
         return PromptCapture(
             content=content,
@@ -882,7 +772,6 @@ class BaseTextPlanner(AbstractPlanner):
             system_prompt=stable_system_prompt,
             planner_class=type(self).__name__,
             provider=self._provider,
-            sanitizer_enabled=self._sanitizer_enabled,
             stream_enabled=self._stream,
             max_actions_per_turn=self.max_actions_per_turn,
             temporal_context=resolve_setting(
@@ -891,7 +780,6 @@ class BaseTextPlanner(AbstractPlanner):
             is True,
             temporal_context_time=None if pinned is None else pinned.isoformat(),
             constrained_decoding=self._constrained_decoding_on(),
-            tool_input_mode=self._resolved_tool_input_mode(),
         )
 
     # Plan entry points.
@@ -979,8 +867,6 @@ class BaseTextPlanner(AbstractPlanner):
             if exc.usage is None:
                 exc.usage = usage
             raise
-        if not path.constrained and path.mode == "lenient":
-            step = self._read_tool_input_fields(step)
         # The step carries the usage of the call that produced it, so the
         # turn stored in memory (format_turn_for_memory) keeps the record and
         # the agent judges a step the output budget cut off; and the reply
@@ -989,16 +875,7 @@ class BaseTextPlanner(AbstractPlanner):
             return dataclasses.replace(step, raw_text=content)
         return dataclasses.replace(step, usage=usage, raw_text=content)
 
-    # The call path: constrained or text, and the tool-input mode.
-
-    def _resolved_tool_input_mode(self) -> str:
-        """The tool-input mode a call reads under: the keyword, else planner.tool_input_mode."""
-        explicit = getattr(self, "_tool_input_mode", None)
-        if explicit is not None:
-            return explicit
-        from fairlib.core.config import resolve_setting
-
-        return resolve_setting(None, "planner", "tool_input_mode", required=True)
+    # The call path: constrained or text.
 
     def _constrained_decoding_on(self) -> bool:
         """Whether a call may be constrained: the keyword, else planner.constrained_decoding."""
@@ -1030,19 +907,18 @@ class BaseTextPlanner(AbstractPlanner):
                 something that is not a fairlib error, or the action schema
                 cannot be built from the catalog (action_json_schema).
         """
-        mode = self._resolved_tool_input_mode()
         llm = getattr(self, "_llm", None)
         if llm is None or not self._constrained_decoding_on():
-            return _CallPath(False, None, mode)
+            return _CallPath(False, None)
         if not declares_response_schema(llm):
-            return _CallPath(False, None, mode)
+            return _CallPath(False, None)
         schema = self._action_schema()
         reason = self._schema_refusal(llm, schema)
         if reason is None:
-            return _CallPath(True, schema, mode)
+            return _CallPath(True, schema)
         if announce:
             self._announce_decline(llm, reason, step)
-        return _CallPath(False, None, mode)
+        return _CallPath(False, None)
 
     def _action_schema(self) -> Dict[str, Any]:
         """The action schema over the attached catalog (action_json_schema), cached per catalog.
@@ -1129,22 +1005,7 @@ class BaseTextPlanner(AbstractPlanner):
         """Read a reply on the path its call took."""
         if path.constrained:
             return self._parse_json_action(response_text)
-        return self._parse_text(response_text, path.mode)
-
-    def _parse_text(self, response_text: str, mode: str) -> PlanStep:
-        """Read a text-path reply under mode: _parse_strict or _parse_response (lenient)."""
-        if mode == "strict":
-            return self._parse_strict(response_text)
         return self._parse_response(response_text)
-
-    def _parse_strict(self, response_text: str) -> PlanStep:
-        """Read a text-path reply under the strict tool-input mode.
-
-        The default reads the reply as the action schema's JSON object
-        (_parse_json_action); a planner whose text format is another shape
-        overrides it.
-        """
-        return self._parse_json_action(response_text)
 
     def _reply_shape(self) -> str:
         """The action object's shape, as a refusal states it."""
@@ -1192,7 +1053,9 @@ class BaseTextPlanner(AbstractPlanner):
             data = read_json_strict(text)
         except PlannerParseError as exc:
             raise self._refused_reply(
-                f"the reply is not one JSON object: {exception_text(exc)}", text
+                f"the reply is not one JSON object: {exception_text(exc)}"
+                f"{self._unclosed_object_note(text, 'The reply')}",
+                text,
             ) from exc
         batch = self.max_actions_per_turn is not None
         key = "actions" if batch else "action"
@@ -1243,7 +1106,7 @@ class BaseTextPlanner(AbstractPlanner):
                 tool_name and tool_input, tool_name is not a non-empty
                 string, tool_input is missing or null (_missing_tool_input),
                 or tool_input is not one JSON object ({"text": "..."} for
-                final_answer).
+                final_answer, its text one UTF-8 can encode).
         """
         if not exact_isinstance(element, dict):
             raise self._refused_reply("an action is not an object.", response_text)
@@ -1263,13 +1126,24 @@ class BaseTextPlanner(AbstractPlanner):
         tool_input = element.get("tool_input")
         if tool_input is None:
             raise self._missing_tool_input(name, response_text)
-        if name == FINAL_ANSWER_TOOL:
+        if names_final_answer(name):
             text = _final_answer_object_text(tool_input)
             if text is None:
                 raise PlannerParseError(
                     f"{type(self).__name__}: the final_answer action's tool_input "
                     "is one JSON object holding only the answer's text. "
                     f"{self._input_hint(name)}",
+                    raw_output=response_text,
+                )
+            if not _utf8_encodable(text):
+                # The answer could not reach the user, so the refusal names
+                # the cause and quotes nothing from the reply.
+                raise PlannerParseError(
+                    f"{type(self).__name__}: the final_answer action's text "
+                    "holds an unpaired surrogate escape (a \\u escape in the "
+                    "range D800 to DFFF with no partner), which UTF-8 cannot "
+                    "encode; write the character itself or its full escape "
+                    f"pair. {self._input_hint(name)}",
                     raw_output=response_text,
                 )
             return text
@@ -1281,6 +1155,36 @@ class BaseTextPlanner(AbstractPlanner):
                 raw_output=response_text,
             )
         return Action(tool_name=name, tool_input=tool_input)
+
+    @staticmethod
+    def _unclosed_object_note(text: str, subject: str) -> str:
+        """A sentence counting the braces text opens and closes when it leaves an object open, else "".
+
+        Braces inside a JSON string are not counted. The sentence states
+        the two counts only, so it quotes nothing the model wrote.
+        """
+        opens = closes = 0
+        in_string = escaped = False
+        for char in text:
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    in_string = False
+            elif char == '"':
+                in_string = True
+            elif char == "{":
+                opens += 1
+            elif char == "}":
+                closes += 1
+        if opens <= closes:
+            return ""
+        return (
+            f" {subject} opens {opens} '{{' and closes {closes} '}}', so an "
+            "object is left open; close every object it opens."
+        )
 
     def _input_hint(self, tool_name: str) -> str:
         """The input fields and Example call of tool_name, as a refusal shows them."""
@@ -1303,67 +1207,7 @@ class BaseTextPlanner(AbstractPlanner):
             raw_output=response_text,
         )
 
-    def _lenient_tool_input(self, tool_name: str, response_text: str) -> Dict[str, Any]:
-        """The lenient reading of a missing or null tool_input: {} for a tool with no input fields.
-
-        Raises:
-            PlannerParseError: For any other tool, final_answer included
-                (_missing_tool_input).
-        """
-        schema = (
-            None
-            if self._is_final_answer_name(tool_name)
-            else self._tool_schema(tool_name)
-        )
-        if schema is not None and not input_schema_keys(schema):
-            return {}
-        raise self._missing_tool_input(tool_name, response_text)
-
     # Shared helpers.
-
-    def _read_tool_input_fields(self, step: PlanStep) -> PlanStep:
-        """Read each action's field=value tool_input text into a dict of the tool's fields.
-
-        Applies to every action of a batch whose tool_input is a string and
-        whose tool is registered (final_answer never is). Text the reader
-        declines (free text, a payload schema, an undeclared field name)
-        stays as written, and the executor decides on it. Each read emits
-        ToolInputRepairedEvent on the bound bus.
-        """
-        if not isinstance(step, ToolCallBatch) or self.tool_registry is None:
-            return step
-        tools = self.tool_registry.get_all_tools()
-        actions = []
-        changed = False
-        for action in step.actions:
-            tool = tools.get(action.tool_name)
-            if (
-                tool is None
-                or not isinstance(action.tool_input, str)
-                or self._is_final_answer_name(action.tool_name)
-            ):
-                actions.append(action)
-                continue
-            read = read_field_pairs(action.tool_input, tool.input_schema)
-            if read is None:
-                actions.append(action)
-                continue
-            if self._event_bus is not None:
-                self._event_bus.emit(
-                    ToolInputRepairedEvent(
-                        provider=self._provider,
-                        tool_name=action.tool_name,
-                        original_text=event_text(action.tool_input),
-                        repaired_text=event_text(
-                            json.dumps(read, sort_keys=True, default=str)
-                        ),
-                    )
-                )
-            actions.append(dataclasses.replace(action, tool_input=read))
-            changed = True
-        if not changed:
-            return step
-        return dataclasses.replace(step, actions=tuple(actions))
 
     def _tool_schema(self, tool_name: str) -> Optional[type]:
         """The registered tool's input schema, or None.
@@ -1379,41 +1223,6 @@ class BaseTextPlanner(AbstractPlanner):
         if tool is None:
             return None
         return tool.input_schema
-
-    def _tool_field_names(self, tool_name: str) -> frozenset[str]:
-        """The wire key of each of the registered tool's fields (input_schema_keys).
-
-        Empty when no registry is bound or the tool is not registered.
-        """
-        schema = self._tool_schema(tool_name)
-        if schema is None:
-            return frozenset()
-        return frozenset(input_schema_keys(schema))
-
-    def _refuse_mixed_tool_input(
-        self, escapes: EscapeMix, path: JsonPath, response_text: str
-    ) -> None:
-        """Refuse a tool call whose tool_input mixes literal backslashes with decoded escapes.
-
-        The lenient JSON read keeps \\d literal but decodes \\b in "\\d+\\b",
-        so the tool would receive a value the model did not write. path is
-        where the tool_input sits in the decoded response; a final answer is
-        never checked and keeps the lenient read.
-        """
-        if escapes.mixed_within(path):
-            raise PlannerParseError(
-                f"{type(self).__name__}: the tool_input is refused. "
-                f"{MIXED_ESCAPES_MESSAGE}",
-                raw_output=response_text,
-            )
-
-    def _is_final_answer_name(self, tool_name: str) -> bool:
-        """Sentinel match: case-insensitive and whitespace-tolerant.
-
-        A model emitting 'Final_Answer' finishes cleanly instead of
-        dispatching a tool that does not exist.
-        """
-        return tool_name.strip().lower() == FINAL_ANSWER_TOOL
 
     @staticmethod
     def _dump_turn(payload: dict, usage: Optional[Usage] = None) -> Message:

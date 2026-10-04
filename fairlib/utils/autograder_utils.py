@@ -426,7 +426,7 @@ class GradeAggregator:
                 )
                 continue
             try:
-                data, _, _ = read_leading_json(json_str)
+                data, _ = read_leading_json(json_str)
                 grades.append(FinalGrade.model_validate(data))
             except (PlannerParseError, ValidationError) as exc:
                 logger.warning(

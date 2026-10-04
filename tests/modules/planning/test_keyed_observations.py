@@ -75,9 +75,9 @@ def _registry() -> ToolRegistry:
 
 
 def test_action_call_id_defaults_none_and_positional_construction_holds():
-    action = Action("echo_tool", "hi")
+    action = Action("echo_tool", {"input": "hi"})
     assert action.call_id is None
-    assert Action("echo_tool", "hi", call_id="abc").call_id == "abc"
+    assert Action("echo_tool", {"input": "hi"}, call_id="abc").call_id == "abc"
 
 
 # --- Interface default format ------------------------------------------------
@@ -121,9 +121,9 @@ async def test_batch_threads_call_id_through_success_and_failure():
     executor = ToolExecutor(_registry())
     results = await executor.aexecute_batch(
         [
-            Action("echo_tool", "hi", call_id="call_1"),
-            Action("fail_tool", "x", call_id="call_2"),
-            Action("echo_tool", "unkeyed"),
+            Action("echo_tool", {"input": "hi"}, call_id="call_1"),
+            Action("fail_tool", {"input": "x"}, call_id="call_2"),
+            Action("echo_tool", {"input": "unkeyed"}),
         ]
     )
     assert [r.call_id for r in results] == ["call_1", "call_2", None]

@@ -40,15 +40,10 @@ __all__ = [
     "LifecycleHookEvent",
     "LifecycleHookPoint",
     "LoopGuardTrippedEvent",
-    "LeadingJsonRecoveredEvent",
-    "MarkdownFenceStrippedEvent",
     "MemorySummarizedEvent",
     "ModelInvocationEvent",
     "ModelInvocationOutcome",
     "ModelRequestEvent",
-    "DegenerateOutputTrimmedEvent",
-    "PlannerKvFallbackEvent",
-    "ToolInputRepairedEvent",
     "ModelStreamChunkEvent",
     "ModelStreamEndEvent",
     "ModelStreamStartEvent",
@@ -304,94 +299,6 @@ class DegradedResponseEvent(FairlibEvent):
     retry_after: Optional[float]
     status_code: Optional[int]
     message: str
-
-
-@dataclass(frozen=True)
-class DegenerateOutputTrimmedEvent(FairlibEvent):
-    """Fired when a planner parse succeeds only after degenerate trim.
-
-    Attributes:
-        provider: Short adapter or provider label.
-        original_length: Character length of the raw completion.
-        retained_length: Character length after trim.
-        original_text: Raw completion text (truncated for event fan-out).
-    """
-
-    provider: str
-    original_length: int
-    retained_length: int
-    original_text: str
-
-
-@dataclass(frozen=True)
-class MarkdownFenceStrippedEvent(FairlibEvent):
-    """Fired when planner parsing unwrapped a markdown code fence, so the rescue stays visible in monitoring.
-
-    Attributes:
-        provider: Short adapter or provider label.
-        original_length: Character length of the raw completion.
-        retained_length: Character length after unwrapping.
-        original_text: Raw completion text (truncated for event fan-out).
-    """
-
-    provider: str
-    original_length: int
-    retained_length: int
-    original_text: str
-
-
-@dataclass(frozen=True)
-class LeadingJsonRecoveredEvent(FairlibEvent):
-    """Fired when a planner kept only the first JSON value and discarded trailing text.
-
-    Attributes:
-        provider: Short adapter or provider label.
-        original_length: Character length of the raw completion.
-        retained_length: Character length of the text used for the parse.
-        original_text: Raw completion text (truncated for event fan-out).
-    """
-
-    provider: str
-    original_length: int
-    retained_length: int
-    original_text: str
-
-
-@dataclass(frozen=True)
-class ToolInputRepairedEvent(FairlibEvent):
-    """Fired when a text planner read tool_input written as field=value pairs into a dict.
-
-    The text was field=value or field: value pairs (space, comma or newline
-    separated) naming the tool's declared fields.
-
-    Attributes:
-        provider: Short adapter or provider label.
-        tool_name: Tool whose input was read.
-        original_text: Raw tool_input string before it was read (truncated).
-        repaired_text: JSON serialization of the dict it was read into (truncated).
-    """
-
-    provider: str
-    tool_name: str
-    original_text: str
-    repaired_text: str
-
-
-@dataclass(frozen=True)
-class PlannerKvFallbackEvent(FairlibEvent):
-    """Fired when ReActPlanner accepted SimpleReAct-style key-value text after JSON parsing failed.
-
-    Attributes:
-        provider: Short adapter or provider label.
-        original_length: Character length of the raw completion.
-        tool_name: Parsed tool_name from the KV block.
-        original_text: Raw completion text (truncated for event fan-out).
-    """
-
-    provider: str
-    original_length: int
-    tool_name: str
-    original_text: str
 
 
 @dataclass(frozen=True)

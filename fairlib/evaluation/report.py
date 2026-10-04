@@ -65,7 +65,6 @@ _COUNT_KEYS = (
     "first_attempt_parse_failures",
     "parse_retries",
     "truncated_turns",
-    "repaired_inputs",
     "refused_inputs",
     "tool_errors",
     "steps",
@@ -73,8 +72,10 @@ _COUNT_KEYS = (
     "completion_tokens",
 )
 _IDENTITY_KEYS = ("condition", "route", "planner", "repetition")
-# Counts a row may lack (evidence written before them); present, each is an int.
+# Counts a row may lack (evidence written before them, or repaired_inputs, which
+# the runner does not write); present, each is an int.
 _OPTIONAL_COUNT_KEYS = (
+    "repaired_inputs",
     "schema_calls",
     "declined_calls",
     "truncated_final_answers",
@@ -112,7 +113,6 @@ class CellSummary:
     first_attempt_parse_failures: int
     parse_retries: int
     truncated_turns: int
-    repaired_inputs: int
     refused_inputs: int
     tool_errors: int
     steps: int
@@ -122,6 +122,7 @@ class CellSummary:
     outcomes: Tuple[TaskOutcome, ...] = ()
     expected_tasks: Optional[int] = None
     schema_declared: Optional[bool] = None
+    repaired_inputs: Optional[int] = None
     schema_calls: Optional[int] = None
     declined_calls: Optional[int] = None
     truncated_final_answers: Optional[int] = None
@@ -272,7 +273,6 @@ def summarize(
         ),
         parse_retries=sum(_count(row, "parse_retries") for row in kept),
         truncated_turns=sum(_count(row, "truncated_turns") for row in kept),
-        repaired_inputs=sum(_count(row, "repaired_inputs") for row in kept),
         refused_inputs=sum(_count(row, "refused_inputs") for row in kept),
         tool_errors=sum(_count(row, "tool_errors") for row in kept),
         steps=sum(_count(row, "steps") for row in kept),
@@ -290,6 +290,7 @@ def summarize(
         ),
         expected_tasks=expected_tasks,
         schema_declared=_schema_declared(rows),
+        repaired_inputs=_optional_total(kept, "repaired_inputs"),
         schema_calls=_optional_total(kept, "schema_calls"),
         declined_calls=_optional_total(kept, "declined_calls"),
         truncated_final_answers=_optional_total(kept, "truncated_final_answers"),
@@ -349,7 +350,6 @@ def load_cells(root: Path) -> List[CellSummary]:
                 first_attempt_parse_failures=0,
                 parse_retries=0,
                 truncated_turns=0,
-                repaired_inputs=0,
                 refused_inputs=0,
                 tool_errors=0,
                 steps=0,
@@ -426,7 +426,7 @@ def render_summary(cells: Sequence[CellSummary], *, title: str = "Grid summary")
             f"{cell.first_attempt_failure_rate:.2f} "
             f"({cell.first_attempt_parse_failures}/{cell.model_calls}) | "
             f"{cell.parse_retries} | {cell.truncated_turns} | "
-            f"{cell.repaired_inputs} | {cell.refused_inputs} | {cell.tool_errors} | "
+            f"{_shown(cell.repaired_inputs)} | {cell.refused_inputs} | {cell.tool_errors} | "
             f"{cell.steps} | {cell.model_calls} | {batch_max} | "
             f"{', '.join(cell.failed_tasks) or '-'} | {_constrained(cell)} | "
             f"{_shown(cell.declined_calls)} | "

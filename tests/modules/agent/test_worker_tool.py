@@ -113,24 +113,6 @@ def test_non_str_subtask_annotation_rejected():
         _tool(input_schema=_IntSubtask)
 
 
-def test_defaulted_subtask_rejected():
-    class _DefaultedSubtask(BaseModel):
-        subtask: str = "do something"
-
-    with pytest.raises(ConfigurationError):
-        _tool(input_schema=_DefaultedSubtask)
-
-
-def test_extra_required_field_rejected():
-    # A second required field silently breaks the executor's bare-string
-    # normalization at every call; the adapter rejects it at wrap time.
-    class _TwoRequired(WorkerSubtaskInput):
-        audience: str
-
-    with pytest.raises(ConfigurationError):
-        _tool(input_schema=_TwoRequired)
-
-
 def test_extra_defaulted_field_accepted_with_dropped_fields_warning(caplog):
     class _WithContext(WorkerSubtaskInput):
         audience: str = Field(default="general")
@@ -275,7 +257,9 @@ def test_non_str_return_surfaces_as_failed_result_through_executor():
     registry.register_tool(_tool(_NoneWorker(), name="broken"))
     executor = ToolExecutor(registry)
 
-    results = asyncio.run(executor.aexecute_batch([Action("broken", "task")]))
+    results = asyncio.run(
+        executor.aexecute_batch([Action("broken", {"subtask": "task"})])
+    )
 
     assert not results[0].succeeded
     # The observation names the worker contract, not an output-schema
@@ -304,7 +288,9 @@ def test_empty_worker_answer_surfaces_as_failed_result_through_executor():
     registry.register_tool(_tool(_EmptyWorker(), name="editor"))
     executor = ToolExecutor(registry)
 
-    results = asyncio.run(executor.aexecute_batch([Action("editor", "task")]))
+    results = asyncio.run(
+        executor.aexecute_batch([Action("editor", {"subtask": "task"})])
+    )
 
     assert not results[0].succeeded
     # A blank delegation becomes a named failure observation, never an
@@ -313,13 +299,15 @@ def test_empty_worker_answer_surfaces_as_failed_result_through_executor():
     assert "empty final answer" in results[0].observation
 
 
-def test_bare_string_input_normalizes_through_real_executor():
+def test_a_subtask_object_runs_through_the_real_executor():
     worker = _EchoWorker()
     registry = ToolRegistry()
     registry.register_tool(_tool(worker))
     executor = ToolExecutor(registry)
 
-    results = asyncio.run(executor.aexecute_batch([Action("echo_worker", "hi")]))
+    results = asyncio.run(
+        executor.aexecute_batch([Action("echo_worker", {"subtask": "hi"})])
+    )
 
     assert results[0].succeeded
     assert results[0].observation == "echo:hi"
@@ -335,7 +323,10 @@ def test_raising_worker_becomes_failed_result_not_a_raise():
 
     results = asyncio.run(
         executor.aexecute_batch(
-            [Action("fragile", "task a"), Action("sibling", "task b")]
+            [
+                Action("fragile", {"subtask": "task a"}),
+                Action("sibling", {"subtask": "task b"}),
+            ]
         )
     )
 
@@ -974,7 +965,11 @@ def test_a_run_s_generation_options_reach_a_delegated_worker_of_any_agent_type()
             [
                 ToolCallBatch(
                     thought=Thought(text="delegate"),
-                    actions=(Action(tool_name="model_worker", tool_input="hello"),),
+                    actions=(
+                        Action(
+                            tool_name="model_worker", tool_input={"subtask": "hello"}
+                        ),
+                    ),
                 ),
                 FinalAnswer(text="done"),
             ]

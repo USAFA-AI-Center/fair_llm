@@ -8,11 +8,12 @@ block, and every field is restored afterwards, so the grid never leaves a
 switch behind and a value the schema refuses is a typed error before any
 model call. C0 is the baseline: the settings as loaded, with no overlay.
 C0P is C0 with every prompt feature on (PROMPT_FEATURES), the time pinned.
-C1, C2 and C3 set the planner's two decoding switches, each with every
-prompt feature on: C1 the text path with lenient tool input, C2 the text
-path with strict tool input, C3 constrained decoding wherever the route
-declares response_schema (a route that does not declare it runs the lenient
-text path, and the report shows it as not declared).
+C2 and C3 set the planner's decoding switch, each with every prompt feature
+on: C2 the text path (constrained decoding off), C3 constrained decoding
+wherever the route declares response_schema (a route that does not declare
+it runs the text path, and the report shows it as not declared). The names
+are kept so evidence measured under them still compares; C1 names no
+condition (condition_by_name refuses it).
 """
 
 from __future__ import annotations
@@ -77,32 +78,15 @@ CONDITIONS: Tuple[Condition, ...] = (
         PROMPT_FEATURES,
     ),
     Condition(
-        "C1",
-        "C0P on the text path: constrained decoding off, lenient tool input",
-        {
-            **PROMPT_FEATURES,
-            "planner.constrained_decoding": False,
-            "planner.tool_input_mode": "lenient",
-        },
-    ),
-    Condition(
         "C2",
-        "C0P on the text path: constrained decoding off, strict tool input",
-        {
-            **PROMPT_FEATURES,
-            "planner.constrained_decoding": False,
-            "planner.tool_input_mode": "strict",
-        },
+        "C0P on the text path: constrained decoding off",
+        {**PROMPT_FEATURES, "planner.constrained_decoding": False},
     ),
     Condition(
         "C3",
         "C0P with constrained decoding on; a route that does not declare "
-        "response_schema runs the lenient text path and is reported not declared",
-        {
-            **PROMPT_FEATURES,
-            "planner.constrained_decoding": True,
-            "planner.tool_input_mode": "lenient",
-        },
+        "response_schema runs the text path and is reported not declared",
+        {**PROMPT_FEATURES, "planner.constrained_decoding": True},
     ),
 )
 """The conditions the grid can run, in report order."""

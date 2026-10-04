@@ -1,9 +1,10 @@
-"""Planner provider and sanitizer settings helpers."""
+"""Helpers the planners and their stream filters share."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 
+from fairlib.core.message import FINAL_ANSWER_TOOL
 from fairlib.core.model_invocation import resolve_model_identity
 
 if TYPE_CHECKING:
@@ -23,13 +24,13 @@ def provider_from_llm(llm: AbstractChatModel | None) -> str:
     return resolve_model_identity(lambda: llm.describe_config())[1]
 
 
-def sanitizer_enabled_from_settings(explicit: Optional[bool] = None) -> bool:
-    """Resolve sanitizer enablement from an explicit override or fleet settings."""
-    if explicit is not None:
-        return explicit
-    try:
-        from fairlib.core.config import settings
+def names_final_answer(tool_name: str | None) -> bool:
+    """Whether a tool name a reply wrote is the final_answer action.
 
-        return settings.sanitizer.enabled
-    except (ImportError, FileNotFoundError, AttributeError):
-        return False
+    The match is exact: case and every character count, and None (no name
+    read yet) is not the final answer. The planners' parsers and the
+    final-answer stream filters both decide with this one predicate, so a
+    stream shows answer text only for a name the parse reads as the final
+    answer.
+    """
+    return tool_name == FINAL_ANSWER_TOOL

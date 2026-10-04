@@ -76,7 +76,7 @@ def _executor_with(*tools) -> ToolExecutor:
 def test_executor_none_render_raises_typed_failure():
     ex = _executor_with(_NoneRenderTool())
     with pytest.raises(ToolInvocationError) as excinfo:
-        asyncio.run(ex.aexecute("null_render", "hello"))
+        asyncio.run(ex.aexecute("null_render", {"input": "hello"}))
     assert "no result from it" in str(excinfo.value).lower()
     assert "Tool 'null_render' gave no result" in str(excinfo.value)
     assert excinfo.value.tool_name == "null_render"

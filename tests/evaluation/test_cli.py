@@ -121,4 +121,4 @@ def test_a_dry_run_under_a_decoding_condition_records_its_overlay(
         text=True,
         check=False,
     )
-    assert "C0, C0P, C1, C2, C3" in " ".join(completed.stdout.split())
+    assert "C0, C0P, C2, C3" in " ".join(completed.stdout.split())

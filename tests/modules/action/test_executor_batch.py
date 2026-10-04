@@ -98,7 +98,7 @@ def _executor(*tools, tracker=None, **kwargs) -> ToolExecutor:
 
 
 def _calls(*names) -> List[Action]:
-    return [Action(tool_name=name, tool_input="x") for name in names]
+    return [Action(tool_name=name, tool_input={"input": "x"}) for name in names]
 
 
 @pytest.mark.asyncio
@@ -441,7 +441,9 @@ async def test_uncopyable_tool_input_never_raises_across_batch_boundary():
     ]
     ex = _executor(*tools, tracker=tracker, events=bus)
 
-    results = await ex.aexecute_batch([Action("r0", _Uncopyable()), Action("r1", "x")])
+    results = await ex.aexecute_batch(
+        [Action("r0", _Uncopyable()), Action("r1", {"input": "x"})]
+    )
 
     assert len(results) == 2
     assert results[1].succeeded  # the sibling ran and completed
@@ -538,7 +540,7 @@ def _run_one(tool: AbstractTool) -> ToolCallResult:
     registry.register_tool(tool)
     (result,) = asyncio.run(
         ToolExecutor(registry).aexecute_batch(
-            [Action(tool_name=tool.name, tool_input="x")]
+            [Action(tool_name=tool.name, tool_input={"input": "x"})]
         )
     )
     return result

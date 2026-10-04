@@ -22,3 +22,5 @@ A cell run more than once is shown by its worse repetition. Gaps are tasks that 
 | C0 | ollama-qwen25-14b | multi_action | 1 | 22/24 | 0 | 0.02 (1/65) | 1 | 0 | 0 | 2 | 7 | 65 | 65 | 3 | T03, T20 | - | - | - | - |
 | C0 | ollama-qwen25-14b | react | 1 | 22/24 | 0 | 0.00 (0/68) | 0 | 0 | 0 | 0 | 3 | 68 | 68 | 1 | T03, T20 | - | - | - | - |
 | C0 | ollama-qwen25-14b | simple_react | 1 | 21/24 | 0 | 0.07 (5/74) | 5 | 0 | 0 | 2 | 3 | 74 | 74 | 1 | T03, T16, T20 | - | - | - | - |
+
+The Ollama rows of this table come from a run whose Ollama routes started while HF routes held the GPUs, so their placement is shown bad (VOID); they are not evidence. Clean Ollama cells: item9_2026-10-03.md, "Ollama placement".

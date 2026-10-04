@@ -68,9 +68,9 @@ def _registry() -> ToolRegistry:
 # A one-line JSON transcript; the observation carries a JSON payload mid-line.
 REACT_TRANSCRIPT = (
     "User: What is 15 plus 27?\n"
-    '{"thought": "Add them.", "action": {"tool_name": "calc", "tool_input": "15 + 27"}}\n'
+    '{"thought": "Add them.", "action": {"tool_name": "calc", "tool_input": {"input": "15 + 27"}}}\n'
     'Observation: [calc] {"result": 42}\n'
-    '{"thought": "Done.", "action": {"tool_name": "final_answer", "tool_input": "42"}}'
+    '{"thought": "Done.", "action": {"tool_name": "final_answer", "tool_input": {"text": "42"}}}'
 )
 
 # The optimizer's seed shape: a multi-line object between prose lines.
@@ -81,7 +81,7 @@ REACT_MULTILINE = """# --- Example ---
     "thought": "I need to add 15 and 27.",
     "action": {
         "tool_name": "calc",
-        "tool_input": "15 + 27"
+        "tool_input": {"input": "15 + 27"}
     }
 }
 
@@ -92,11 +92,11 @@ Observation: The result of 15 + 27 is 42
 MULTI_TRANSCRIPT = (
     "User: Review this submission.\n"
     'Assistant: {"thought": "Two independent reviews.", "actions": ['
-    '{"tool_name": "calc", "tool_input": "1"}, '
-    '{"tool_name": "calc", "tool_input": "2"}]}\n'
+    '{"tool_name": "calc", "tool_input": {"input": "1"}}, '
+    '{"tool_name": "calc", "tool_input": {"input": "2"}}]}\n'
     'Observation: [calc] {"ok": true}\n'
     'Assistant: {"thought": "Done.", "actions": '
-    '[{"tool_name": "final_answer", "tool_input": "ok"}]}'
+    '[{"tool_name": "final_answer", "tool_input": {"text": "ok"}}]}'
 )
 
 # A key-value transcript with an inline assistant label, as the MCP demo writes it.
@@ -105,7 +105,7 @@ SIMPLE_TRANSCRIPT = (
     "assistant: Thought: I need to search the web.\n"
     "Action:\n"
     "tool_name: calc\n"
-    "tool_input: latest AI trends\n"
+    'tool_input: {"input": "latest AI trends"}\n'
 )
 
 
@@ -179,7 +179,7 @@ def test_assistant_labels_are_stripped_only_at_line_start():
 
 
 def test_checking_an_example_emits_no_events():
-    text = "Thought: join them\nAction:\ntool_name: pair_tool\ntool_input: a=x, b=y\n"
+    text = 'Thought: join them\nAction:\ntool_name: pair_tool\ntool_input: {"a": "x", "b": "y"}\n'
     planner = _planner(SimpleReActPlanner, Example(text))
     bus = MagicMock()
     planner.bind_event_bus(bus)
@@ -254,9 +254,9 @@ def test_a_repeated_example_name_is_refused_at_preparation():
 
 
 TWO_KV_TURNS = (
-    "Thought: first\nAction:\ntool_name: calc\ntool_input: 1\n"
+    'Thought: first\nAction:\ntool_name: calc\ntool_input: {"input": "1"}\n'
     "Observation: 1\n"
-    "Thought: second\nAction:\ntool_name: final_answer\ntool_input: done\n"
+    'Thought: second\nAction:\ntool_name: final_answer\ntool_input: {"text": "done"}\n'
 )
 
 
@@ -269,7 +269,10 @@ def test_a_two_turn_key_value_transcript_splits_into_two_turns():
 
 def test_a_turn_ends_at_the_observation_line_after_its_tool_input():
     blocks = kv.simple_react_kv_blocks(TWO_KV_TURNS)
-    assert blocks[0] == "Thought: first\nAction:\ntool_name: calc\ntool_input: 1\n"
+    assert (
+        blocks[0]
+        == 'Thought: first\nAction:\ntool_name: calc\ntool_input: {"input": "1"}\n'
+    )
 
 
 def test_a_multi_line_tool_input_turn_followed_by_its_observation_validates():
@@ -277,7 +280,7 @@ def test_a_multi_line_tool_input_turn_followed_by_its_observation_validates():
         "Thought: first\nAction:\ntool_name: calc\ntool_input: {\n"
         '  "expression": "1 + 1"\n}\n'
         "  Observation: 2\n"
-        "Thought: second\nAction:\ntool_name: final_answer\ntool_input: 2\n"
+        'Thought: second\nAction:\ntool_name: final_answer\ntool_input: {"text": "2"}\n'
     )
     blocks = kv.simple_react_kv_blocks(text)
     assert len(blocks) == 2
@@ -291,7 +294,7 @@ def test_a_second_thought_line_before_the_action_stays_in_the_turn():
     text = (
         "Thought: Let me reconsider.\n"
         "Thought: actually I should search instead.\n"
-        "Action:\ntool_name: calc\ntool_input: weather today\n"
+        'Action:\ntool_name: calc\ntool_input: {"input": "weather today"}\n'
     )
     assert len(kv.simple_react_kv_blocks(text)) == 1
     _planner(SimpleReActPlanner, Example(text)).validate_examples()
@@ -377,7 +380,7 @@ def test_finding_a_label_behind_a_flood_of_near_misses_is_linear():
 def test_splitting_a_many_turn_key_value_transcript_is_linear():
     # Every turn is walked against the same text, so a per-call cost that
     # scales with the whole text would make this quadratic.
-    turn = "Thought: t\nAction:\ntool_name: calc\ntool_input: 1\nObservation: 1\n"
+    turn = 'Thought: t\nAction:\ntool_name: calc\ntool_input: {"input": "1"}\nObservation: 1\n'
     assert _within(2.0, kv.simple_react_kv_blocks, turn * 16_000)
 
 
@@ -492,23 +495,23 @@ def test_a_refused_example_is_reported_by_its_plain_name():
 
 def test_a_turn_without_an_observation_before_one_with_it_splits_cleanly():
     text = (
-        "Thought: a\nAction:\ntool_name: calc\ntool_input: 1\n"
-        "Thought: b\nAction:\ntool_name: calc\ntool_input: 2\n"
+        'Thought: a\nAction:\ntool_name: calc\ntool_input: {"input": "1"}\n'
+        'Thought: b\nAction:\ntool_name: calc\ntool_input: {"input": "2"}\n'
         "Observation: 2\n"
-        "Thought: c\nAction:\ntool_name: final_answer\ntool_input: done\n"
+        'Thought: c\nAction:\ntool_name: final_answer\ntool_input: {"text": "done"}\n'
     )
     blocks = kv.simple_react_kv_blocks(text)
     assert blocks == [
-        "Thought: a\nAction:\ntool_name: calc\ntool_input: 1\n",
-        "Thought: b\nAction:\ntool_name: calc\ntool_input: 2\n",
-        "Thought: c\nAction:\ntool_name: final_answer\ntool_input: done\n",
+        'Thought: a\nAction:\ntool_name: calc\ntool_input: {"input": "1"}\n',
+        'Thought: b\nAction:\ntool_name: calc\ntool_input: {"input": "2"}\n',
+        'Thought: c\nAction:\ntool_name: final_answer\ntool_input: {"text": "done"}\n',
     ]
     _planner(SimpleReActPlanner, Example(text)).validate_examples()
 
 
 def test_the_observation_search_scans_each_turn_once(monkeypatch):
     """The work of finding Observation lines is linear in the text, not per turn."""
-    turn = "Thought: a\nAction:\ntool_name: calc\ntool_input: 1\n"
+    turn = 'Thought: a\nAction:\ntool_name: calc\ntool_input: {"input": "1"}\n'
     text = turn * 500 + "Observation: 1\n"
     scanned = 0
     real = kv._find_line_label
@@ -522,3 +525,59 @@ def test_the_observation_search_scans_each_turn_once(monkeypatch):
     monkeypatch.setattr(kv, "_find_line_label", counting)
     assert len(kv.simple_react_kv_blocks(text)) == 500
     assert scanned <= len(text)
+
+
+# Example turns in a shape the one text reader refuses: a bare-text tool
+# input or a plain-string final answer.
+
+_BARE_TEXT_JSON_TURNS = (
+    "User: What is 15 plus 27?\n"
+    '{"thought": "I need to add 15 and 27 with the calculator.", '
+    '"action": {"tool_name": "calc", "tool_input": "15 + 27"}}\n'
+    "Observation: 42\n"
+    '{"thought": "The calculator returned 42, so I can answer.", '
+    '"action": {"tool_name": "final_answer", "tool_input": "15 plus 27 is 42."}}'
+)
+_STRING_FINAL_ANSWER = (
+    "User: Calculate 8 times 9\n"
+    '{"thought": "The result is 72, so I can answer.", '
+    '"action": {"tool_name": "final_answer", "tool_input": "72"}}'
+)
+_BARE_TEXT_KV_TURN = (
+    "user: What's in the README file?\n"
+    "assistant: Thought: I need to read the README file to see its contents.\n"
+    "Action:\n"
+    "tool_name: calc\n"
+    "tool_input: README.md\n"
+)
+_BARE_TEXT_MULTI_TURN = (
+    "User: What is 15 plus 27?\n"
+    '{"thought": "I need to add 15 and 27 with the calculator.", '
+    '"actions": [{"tool_name": "calc", "tool_input": "15 + 27"}]}'
+)
+
+
+@pytest.mark.parametrize(
+    ("cls", "text"),
+    [
+        (ReActPlanner, _BARE_TEXT_JSON_TURNS),
+        (ReActPlanner, _STRING_FINAL_ANSWER),
+        (SimpleReActPlanner, _BARE_TEXT_KV_TURN),
+        (MultiActionReActPlanner, _BARE_TEXT_MULTI_TURN),
+    ],
+    ids=[
+        "bare_text_tool_input",
+        "string_final_answer",
+        "key_value_bare_text",
+        "multi_action_bare_text",
+    ],
+)
+def test_an_example_in_a_shape_the_text_reader_refuses_fails_at_preparation(cls, text):
+    registry = ToolRegistry()
+    registry.register_tool(_CalcTool())
+    builder = PromptBuilder()
+    builder.examples.append(Example(text))
+    kwargs = {"max_actions_per_turn": 4} if cls is MultiActionReActPlanner else {}
+    planner = cls(llm=None, tool_registry=registry, prompt_builder=builder, **kwargs)
+    with pytest.raises(ConfigurationError, match="does not parse"):
+        planner.validate_examples()

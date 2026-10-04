@@ -607,3 +607,38 @@ def test_the_prompts_section_refuses_an_unknown_key(tmp_path: Path) -> None:
     )
     with pytest.raises(ConfigurationError, match="Invalid settings"):
         load_settings(path=settings_file)
+
+
+def test_a_settings_file_naming_the_tool_input_mode_is_refused(tmp_path: Path) -> None:
+    settings_file = tmp_path / "mode.yml"
+    settings_file.write_text(
+        _MINIMAL_SETTINGS + "planner:\n  tool_input_mode: strict\n", encoding="utf-8"
+    )
+    with pytest.raises(ConfigurationError, match="tool_input_mode"):
+        load_settings(settings_file)
+
+
+def test_a_disabled_sanitizer_and_the_event_text_cap_load_and_are_dropped(
+    tmp_path: Path,
+) -> None:
+    settings_file = tmp_path / "old_sanitizer.yml"
+    settings_file.write_text(
+        _MINIMAL_SETTINGS
+        + "sanitizer:\n  enabled: false\n"
+        + "limits:\n  planner:\n    max_event_text_chars: 500\n",
+        encoding="utf-8",
+    )
+    loaded = load_settings(settings_file)
+    assert "sanitizer" not in loaded.model_dump()
+    assert "max_event_text_chars" not in loaded.limits.planner.model_dump()
+
+
+def test_an_enabled_sanitizer_in_a_settings_file_is_refused_naming_the_key(
+    tmp_path: Path,
+) -> None:
+    settings_file = tmp_path / "sanitizer_on.yml"
+    settings_file.write_text(
+        _MINIMAL_SETTINGS + "sanitizer:\n  enabled: true\n", encoding="utf-8"
+    )
+    with pytest.raises(ConfigurationError, match="sanitizer.enabled"):
+        load_settings(settings_file)

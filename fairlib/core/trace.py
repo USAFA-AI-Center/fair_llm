@@ -18,22 +18,18 @@ from fairlib.core.events import (
     ConstrainedDecodingDeclinedEvent,
     DegradedResponseEvent,
     FairlibEvent,
-    LeadingJsonRecoveredEvent,
     LoopGuardTrippedEvent,
-    MarkdownFenceStrippedEvent,
     MemorySummarizedEvent,
     ModelInvocationEvent,
     ModelRequestEvent,
     ModelStreamEndEvent,
     ModelStreamStartEvent,
-    PlannerKvFallbackEvent,
     PlannerParseErrorEvent,
     ResponseRepeatEvent,
     ToolBatchScheduledEvent,
     ToolCallPostEvent,
     ToolCallPreEvent,
     ToolCallRetryEvent,
-    ToolInputRepairedEvent,
     TruncatedFinalAnswerEvent,
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus, SubscriptionHandle
@@ -91,13 +87,6 @@ _TRACE_EVENT_TYPES: tuple[type[FairlibEvent], ...] = (
     # A model call that failed as a DegradedResponse, with its kind, status
     # and retry_after, so a degraded run is reproducible from its trace.
     DegradedResponseEvent,
-    # The planner's recoveries of a malformed reply: each carries the text
-    # the model wrote and what the planner kept, so the parse a step acted
-    # on is reproducible from the trace.
-    ToolInputRepairedEvent,
-    PlannerKvFallbackEvent,
-    LeadingJsonRecoveredEvent,
-    MarkdownFenceStrippedEvent,
 )
 
 

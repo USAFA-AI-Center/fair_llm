@@ -1,39 +1,30 @@
-"""Render a tool's input schema into model-readable text, and read it back.
+"""Render a tool's input schema into model-readable text.
 
 The prompt catalog and the executor's validation-error observation both use
 these functions, so the model is coached from the same field grammar the
 executor enforces. Every rendering is read from the tool's input JSON
 Schema (fairlib.core.tool_input_schema.input_json_schema), the schema the
 executor compares a tool input's keys with, so a field is always named by
-its wire key, the key validation reads. The inverse half reads tool_input
-text against a schema: read_tool_input_text is the one classifier the
-executor and the text planners share, and the field-pair grammar below it
-is the one the planners' field reader uses. A batching planner's catalog
+its wire key, the key validation reads. A batching planner's catalog
 also states each tool's declared side effect and the schedule it implies,
 rendered here from SideEffect.parallel_safe.
 """
 
 from __future__ import annotations
 
-import enum
 import json
-from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
 from typing import Any, Optional
 
-from fairlib.core.errors import ConfigurationError, PlannerParseError
-from fairlib.core.interfaces.tools import SideEffect, is_payload_schema
+from fairlib.core.errors import ConfigurationError
+from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.json_utils import (
     MAX_QUOTED_KEY_CHARS,
-    MIXED_ESCAPES_MESSAGE,
-    json_string_literal_text,
-    read_json_value,
 )
 from fairlib.core.limits import (
     bounded,
     exact_isinstance,
     exact_str,
-    exception_text,
     type_name,
 )
 from fairlib.core.tool_input_schema import (
@@ -53,13 +44,6 @@ __all__ = [
     "undeclared_keys_message",
     "input_errors_message",
     "example_placeholder",
-    "FIELD_KEY_PADDING",
-    "FIELD_PAIR_SIGNS",
-    "ToolInputShape",
-    "ToolInputText",
-    "read_tool_input_text",
-    "identifier_end",
-    "field_pair_head",
 ]
 
 # The indent of every hint line under a catalog entry's summary line.
@@ -812,247 +796,3 @@ class _LocStep:
         self.children: Optional[list["_LocStep"]] = None
         self.direct: list[tuple[tuple[str, ...], Any]] = []
         self.result: list[tuple[tuple[str, ...], Any]] = []
-
-
-# The inverse of the renderings above: recognizing a schema's fields written
-# as text. The executor refuses such text and the text planners read it, so
-# both answer from this one grammar.
-
-# Characters allowed between a field name and its = or : sign.
-FIELD_KEY_PADDING = frozenset(" \t")
-FIELD_PAIR_SIGNS = frozenset("=:")
-
-
-def identifier_end(text: str, start: int) -> int:
-    """End of the ASCII identifier starting at start, or start when there is none."""
-    if start >= len(text):
-        return start
-    first = text[start]
-    if not (first.isascii() and (first.isalpha() or first == "_")):
-        return start
-    end = start + 1
-    while end < len(text):
-        char = text[end]
-        if not (char.isascii() and (char.isalnum() or char == "_")):
-            break
-        end += 1
-    return end
-
-
-def _declared_name_end(text: str, start: int, names: Collection[str]) -> int:
-    """The end of the longest name from names written exactly at start, or start when none is."""
-    for name in sorted(names, key=len, reverse=True):
-        if name and text.startswith(name, start):
-            return start + len(name)
-    return start
-
-
-def field_pair_head(
-    text: str, start: int, names: Collection[str]
-) -> Optional[tuple[str, int]]:
-    """Read "NAME [spaces] SIGN" at start: the name as written and the index after the sign.
-
-    NAME is one of names written exactly (case included) at start, the
-    longest when several are, so a declared key that is not an identifier
-    (an MCP property such as file-path) reads like any other; only spaces
-    or tabs may sit between it and the = or : sign. None when text at start
-    is not such a head.
-    """
-    for name in sorted(names, key=len, reverse=True):
-        if not name or not text.startswith(name, start):
-            continue
-        position = start + len(name)
-        while position < len(text) and text[position] in FIELD_KEY_PADDING:
-            position += 1
-        if position < len(text) and text[position] in FIELD_PAIR_SIGNS:
-            return name, position + 1
-    return None
-
-
-def _starts_with_field_rendering(text: str, names: Collection[str]) -> bool:
-    """Whether text begins with a name from names and = or :, the name in any case.
-
-    A rendering in the declared case is read by the field reader; one in
-    another case (Pattern: for pattern) is the same call written loosely,
-    so it is recognized, and refused, the same way.
-    """
-    if field_pair_head(text, 0, names) is not None:
-        return True
-    folded = {name.casefold(): name for name in names}
-    return field_pair_head(text.casefold(), 0, folded) is not None
-
-
-def _opens_as_json_call(
-    text: str, names: Collection[str], *, any_quoted_key: bool
-) -> bool:
-    """Whether text, which starts with a brace and holds more, opens as a JSON object of a call.
-
-    Read in one pass: an opening brace, then a key and a colon with only
-    whitespace between. A quoted key (' or ") counts whatever it is when
-    any_quoted_key is set, since such an object is a JSON call however it
-    is spelled; otherwise, and for an unquoted key always, the key must be
-    one of names written exactly, so a shell group such as "{ ls; }" does
-    not open a call.
-    """
-    stripped = text.strip()
-    # stripped starts with the brace and ends with something that is not
-    # whitespace after it, so a character follows the skipped space.
-    position = _skip_json_space(stripped, 1)
-    quote = stripped[position]
-    if quote in "\"'":
-        close = stripped.find(quote, position + 1)
-        if close == -1:
-            return False
-        if not any_quoted_key and stripped[position + 1 : close] not in names:
-            return False
-        position = close + 1
-    else:
-        end = _declared_name_end(stripped, position, names)
-        if end == position:
-            return False
-        position = end
-    position = _skip_json_space(stripped, position)
-    return position < len(stripped) and stripped[position] == ":"
-
-
-def _opens_with_quoted_declared_key(text: str, names: Collection[str]) -> bool:
-    """Whether text starts with a declared key in quotes and a colon: a JSON object's fields without its braces."""
-    quote = text[:1]
-    if quote not in ('"', "'"):
-        return False
-    close = text.find(quote, 1)
-    if close == -1 or text[1:close] not in names:
-        return False
-    position = _skip_json_space(text, close + 1)
-    return position < len(text) and text[position] == ":"
-
-
-def _opens_as_array_of_calls(text: str, names: Collection[str]) -> bool:
-    """Whether text is a JSON array opening with an object keyed by a declared field."""
-    if not text.startswith("["):
-        return False
-    position = _skip_json_space(text, 1)
-    if position >= len(text) - 1 or text[position] != "{":
-        return False
-    return _opens_as_json_call(text[position:], names, any_quoted_key=False)
-
-
-def _skip_json_space(text: str, start: int) -> int:
-    position = start
-    while position < len(text) and text[position] in " \t\r\n":
-        position += 1
-    return position
-
-
-class ToolInputShape(enum.Enum):
-    """What tool_input text is, read against the tool's schema.
-
-    OBJECT is one JSON object and nothing else. BROKEN_OBJECT opens as a
-    JSON object of the tool's fields but is not one JSON object with
-    nothing after it, or is one the decoder refuses. FENCED is wrapped in a
-    markdown code fence. TEXT_LITERAL is exactly one JSON string literal.
-    FIELD_TEXT is the schema's fields written as field=value or field:
-    value text. FREE_TEXT is anything else, a value in its own right.
-    """
-
-    OBJECT = "object"
-    BROKEN_OBJECT = "broken_object"
-    FENCED = "fenced"
-    TEXT_LITERAL = "text_literal"
-    FIELD_TEXT = "field_text"
-    FREE_TEXT = "free_text"
-
-
-@dataclass(frozen=True)
-class ToolInputText:
-    """The classification of tool_input text.
-
-    obj is the decoded object for OBJECT, and text the decoded string for
-    TEXT_LITERAL. reason says, in words the model reads, why a
-    BROKEN_OBJECT is not one JSON object the tool can read: text follows
-    the object, the text is not valid JSON, or the decoder refused the
-    value (a repeated key, nesting too deep, a number too long, or literal
-    backslashes mixed with escapes).
-    """
-
-    shape: ToolInputShape
-    obj: Optional[dict[str, Any]] = None
-    reason: str = ""
-    text: str = ""
-
-
-def read_tool_input_text(text: str, schema: Optional[object]) -> ToolInputText:
-    """Classify tool_input text against the tool's input schema.
-
-    Text that starts with three backticks (edge whitespace aside) is FENCED,
-    whatever follows them: the fence is the model's layout, never a value's.
-    Text that starts with an opening brace is read by the core JSON decoder
-    (read_json_value): one JSON object with only whitespace after it is
-    OBJECT. It is BROKEN_OBJECT when the decoder refuses it (a repeated
-    key, nesting too deep, a number too long, or invalid escapes beside
-    letter escapes such as \\b, which the lenient read would decode while
-    keeping the others literal), or when it does not decode whole and opens
-    as a JSON call: a quoted key of any name and a colon (for a payload
-    schema, StringInput, only its declared key, since any other object is
-    its payload), or an unquoted declared key and a colon. A lone opening
-    brace is an object that never closes, and text that starts with a
-    quoted declared key and a colon (the fields without the braces) or a
-    JSON array opening with an object keyed by a declared field are
-    BROKEN_OBJECT too. Text that is exactly one JSON string literal
-    (json_string_literal_text) is TEXT_LITERAL, its decoded value in text.
-    Text that begins with a declared key, in any case, and = or : is
-    FIELD_TEXT. Everything else is FREE_TEXT, including a brace that opens
-    no call, such as "{ ls; }". The declared keys are the schema's wire
-    keys (input_schema_keys); schema None declares none.
-    """
-    stripped = text.strip()
-    if stripped.startswith(_FENCE):
-        return ToolInputText(ToolInputShape.FENCED)
-    names: Collection[str] = () if schema is None else input_schema_keys(schema)
-    if stripped == "{":
-        return ToolInputText(
-            ToolInputShape.BROKEN_OBJECT,
-            reason="not valid JSON: the object opens and never closes",
-        )
-    if stripped.startswith("{"):
-        try:
-            value, escapes = read_json_value(stripped)
-            if escapes.mixed_within():
-                raise PlannerParseError(MIXED_ESCAPES_MESSAGE, raw_output=stripped)
-        except PlannerParseError as exc:
-            return ToolInputText(
-                ToolInputShape.BROKEN_OBJECT, reason=str(exc).rstrip(".")
-            )
-        except json.JSONDecodeError as exc:
-            if _opens_as_json_call(
-                stripped, names, any_quoted_key=not is_payload_schema(schema)
-            ):
-                return ToolInputText(
-                    ToolInputShape.BROKEN_OBJECT, reason=_decode_error_reason(exc)
-                )
-        else:
-            if exact_isinstance(value, dict):
-                return ToolInputText(ToolInputShape.OBJECT, obj=value)
-    if _opens_with_quoted_declared_key(stripped, names):
-        return ToolInputText(
-            ToolInputShape.BROKEN_OBJECT,
-            reason="the fields are written without the JSON object's braces",
-        )
-    if _opens_as_array_of_calls(stripped, names):
-        return ToolInputText(
-            ToolInputShape.BROKEN_OBJECT,
-            reason="it is a JSON array, not one JSON object",
-        )
-    literal = json_string_literal_text(stripped)
-    if literal is not None:
-        return ToolInputText(ToolInputShape.TEXT_LITERAL, text=literal)
-    if _starts_with_field_rendering(stripped, names):
-        return ToolInputText(ToolInputShape.FIELD_TEXT)
-    return ToolInputText(ToolInputShape.FREE_TEXT)
-
-
-def _decode_error_reason(exc: json.JSONDecodeError) -> str:
-    """The refusal reason for a JSON call that does not decode whole."""
-    if exc.msg == "Extra data":
-        return "text follows the JSON object"
-    return f"not valid JSON: {exception_text(exc)}"

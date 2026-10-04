@@ -110,7 +110,6 @@ def test_c0_stays_first_and_the_decoding_conditions_follow() -> None:
     assert [condition.name for condition in CONDITIONS] == [
         "C0",
         "C0P",
-        "C1",
         "C2",
         "C3",
     ]
@@ -120,35 +119,27 @@ def test_c0_stays_first_and_the_decoding_conditions_follow() -> None:
     }
     assert condition_by_name("C0").overlay == {}
     assert dict(condition_by_name("C0P").overlay) == features
-    assert dict(condition_by_name("C1").overlay) == {
-        **features,
-        "planner.constrained_decoding": False,
-        "planner.tool_input_mode": "lenient",
-    }
     assert dict(condition_by_name("C2").overlay) == {
         **features,
         "planner.constrained_decoding": False,
-        "planner.tool_input_mode": "strict",
     }
     assert dict(condition_by_name("C3").overlay) == {
         **features,
         "planner.constrained_decoding": True,
-        "planner.tool_input_mode": "lenient",
     }
 
 
 @pytest.mark.parametrize(
-    ("name", "constrained", "mode"),
-    [("C1", False, "lenient"), ("C2", False, "strict"), ("C3", True, "lenient")],
+    ("name", "constrained"),
+    [("C2", False), ("C3", True)],
 )
-def test_a_decoding_condition_sets_both_switches_and_every_prompt_feature(
-    name, constrained, mode, restore_settings_singleton
+def test_a_decoding_condition_sets_the_switch_and_every_prompt_feature(
+    name, constrained, restore_settings_singleton
 ) -> None:
     before = config_mod.settings.model_dump()
     with applied(condition_by_name(name)):
         planner = config_mod.settings.planner
         assert planner.constrained_decoding is constrained
-        assert planner.tool_input_mode == mode
         assert config_mod.settings.prompts.temporal_context is True
         assert config_mod.settings.prompts.temporal_context_time is not None
     assert config_mod.settings.model_dump() == before
@@ -158,9 +149,16 @@ def test_two_conditions_with_one_name_are_refused():
     from fairlib.core.errors import ConfigurationError
     from fairlib.evaluation import conditions
 
-    first = conditions.condition_by_name("C1")
-    with pytest.raises(ConfigurationError, match="named 'C1'"):
+    first = conditions.condition_by_name("C2")
+    with pytest.raises(ConfigurationError, match="named 'C2'"):
         conditions._by_name((first, first))
     assert list(conditions._by_name(conditions.CONDITIONS)) == [
         condition.name for condition in conditions.CONDITIONS
     ]
+
+
+def test_the_lenient_text_condition_is_not_a_condition():
+    from fairlib.core.errors import ConfigurationError
+
+    with pytest.raises(ConfigurationError, match="Unknown evaluation condition"):
+        condition_by_name("C1")

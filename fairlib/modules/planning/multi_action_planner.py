@@ -11,51 +11,35 @@ with one element is a batch of one, and the final answer is a single action
 whose tool_name is 'final_answer'.
 
 This is a text planner: it emits actions from one completion and needs no
-provider-native tool calling, so it runs on a local model.
+provider-native tool calling, so it runs on a local model. The reply is read
+as exactly one JSON action object (BaseTextPlanner._parse_json_action); any
+other reply is refused with PlannerParseError.
 
 fairlib ships no prompt content for this planner: applications supply role,
 examples, and workflow text through prompt_builder. Only the parser-coupled
 mandatory format rules live here.
 """
 
-import json
 from typing import List, Optional, Union
 
-from fairlib.core.errors import PlannerParseError
 from fairlib.core.events import ReplyFormat
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
 from fairlib.core.limits import bounded
-from fairlib.core.log import get_logger
 from fairlib.core.message import (
     FINAL_ANSWER_TOOL,
     OBSERVATION_MARKER_KEY,
     OBSERVATION_PREFIX,
-    Action,
     FinalAnswer,
     Message,
-    Thought,
     ToolCallBatch,
 )
 from fairlib.core.prompts import FormatInstruction, PromptBuilder
-from fairlib.core.prompts.schema_render import render_schema_example
-from fairlib.core.tool_input_schema import FinalAnswerInput
 from fairlib.modules.planning.base_text_planner import (
     BaseTextPlanner,
-    final_answer_text,
     final_answer_tool_input,
 )
-from fairlib.modules.planning.json_recovery import (
-    emit_leading_json_recovered,
-    load_json_with_degenerate_fallback,
-)
-from fairlib.modules.planning.simple_react_kv import (
-    foreign_final_answer_refusal,
-    writes_foreign_final_answer,
-)
-
-logger = get_logger(__name__)
 
 
 class MultiActionReActPlanner(BaseTextPlanner):
@@ -82,12 +66,10 @@ class MultiActionReActPlanner(BaseTextPlanner):
         tool_registry: AbstractToolRegistry,
         prompt_builder: Optional[PromptBuilder] = None,
         max_actions_per_turn: Optional[int] = None,
-        sanitizer_enabled: Optional[bool] = None,
+        *,
         provider: Optional[str] = None,
         stream: Optional[bool] = None,
-        *,
         constrained_decoding: Optional[bool] = None,
-        tool_input_mode: Optional[str] = None,
     ):
         """Build the planner; see BaseTextPlanner for the keywords."""
         # Resolve the per-turn ceiling from the centralized config;
@@ -107,11 +89,9 @@ class MultiActionReActPlanner(BaseTextPlanner):
             llm,
             tool_registry,
             prompt_builder,
-            sanitizer_enabled=sanitizer_enabled,
             provider=provider,
             stream=stream,
             constrained_decoding=constrained_decoding,
-            tool_input_mode=tool_input_mode,
         )
         self._max_actions_per_turn = ceiling
 
@@ -198,145 +178,3 @@ class MultiActionReActPlanner(BaseTextPlanner):
             content=f"{OBSERVATION_PREFIX}[{tag}] {observation}",
             metadata={OBSERVATION_MARKER_KEY: True},
         )
-
-    def _parse_response(self, response_text: str) -> Union[FinalAnswer, ToolCallBatch]:
-        """Parse the JSON multi-action response under the strict contract.
-
-        Expects a single JSON object with a 'thought' string and a non-empty
-        'actions' array, each element carrying 'tool_name' and 'tool_input'.
-        Every tool-calling turn returns a ToolCallBatch (one element is a
-        batch of one); a single 'final_answer' action returns a FinalAnswer.
-
-        Raises:
-            PlannerParseError: on invalid JSON, a missing thought or actions,
-                an empty actions array, more actions than
-                max_actions_per_turn, a malformed action, or 'final_answer'
-                mixed with other actions. The original text is preserved on
-                raw_output.
-        """
-        try:
-            data, leading_retained, escapes = load_json_with_degenerate_fallback(
-                response_text,
-                sanitizer_enabled=getattr(self, "_sanitizer_enabled", False),
-                provider=getattr(self, "_provider", "mal"),
-                event_bus=getattr(self, "_event_bus", None),
-            )
-        except (json.JSONDecodeError, AttributeError) as exc:
-            # AttributeError: a non-string reached the parser directly; the
-            # base preamble guards only the plan path.
-            logger.warning("MultiActionReActPlanner: response was not valid JSON.")
-            message = (
-                "MultiActionReActPlanner: LLM response was not valid JSON. The "
-                "contract requires a single JSON object with a 'thought' string "
-                "and a non-empty 'actions' array."
-            )
-            if writes_foreign_final_answer(response_text):
-                message = (
-                    foreign_final_answer_refusal(
-                        "a final answer is the one action "
-                        '{"tool_name": "final_answer", "tool_input": '
-                        f"{render_schema_example(FinalAnswerInput)}}} "
-                        "in 'actions'"
-                    )
-                    + " "
-                    + message
-                )
-            raise PlannerParseError(
-                message,
-                raw_output=repr(response_text)
-                if not isinstance(response_text, str)
-                else response_text,
-            ) from exc
-
-        if not isinstance(data, dict):
-            raise PlannerParseError(
-                "MultiActionReActPlanner: top-level JSON must be an object.",
-                raw_output=response_text,
-            )
-
-        thought_text = data.get("thought")
-        actions_data = data.get("actions")
-        # Only a missing thought is a contract violation; an empty string
-        # is accepted.
-        if (
-            thought_text is None
-            or not isinstance(actions_data, list)
-            or not actions_data
-        ):
-            raise PlannerParseError(
-                "MultiActionReActPlanner: response is missing 'thought' or a "
-                "non-empty 'actions' array.",
-                raw_output=response_text,
-            )
-
-        # Check the ceiling before examining any element.
-        ceiling = self._max_actions_per_turn
-        if ceiling is not None and len(actions_data) > ceiling:
-            raise PlannerParseError(
-                "MultiActionReActPlanner: the turn requested "
-                f"{len(actions_data)} actions but max_actions_per_turn is "
-                f"{ceiling}.",
-                raw_output=response_text,
-            )
-
-        parsed: List[Action] = []
-        for element in actions_data:
-            if not isinstance(element, dict):
-                raise PlannerParseError(
-                    "MultiActionReActPlanner: every element of 'actions' must be "
-                    "an object with 'tool_name' and 'tool_input'.",
-                    raw_output=response_text,
-                )
-            tool_name = element.get("tool_name")
-            tool_input = element.get("tool_input")
-            if not tool_name:
-                raise PlannerParseError(
-                    "MultiActionReActPlanner: an action is missing its 'tool_name'.",
-                    raw_output=response_text,
-                )
-            if not isinstance(tool_name, str):
-                raise PlannerParseError(
-                    "MultiActionReActPlanner: 'tool_name' must be a string, "
-                    f"got {type(tool_name).__name__}.",
-                    raw_output=response_text,
-                )
-            if tool_input is None:
-                # A missing or null tool_input is {} for a tool with no input
-                # fields and refused, naming the input, for any other.
-                tool_input = self._lenient_tool_input(tool_name.strip(), response_text)
-            # The sentinel comparison strips whitespace, so a padded tool
-            # name must dispatch equally cleanly instead of missing the
-            # registry.
-            parsed.append(Action(tool_name=tool_name.strip(), tool_input=tool_input))
-
-        thought = Thought(text=str(thought_text))
-
-        final_answers = [a for a in parsed if self._is_final_answer_name(a.tool_name)]
-        if final_answers:
-            if len(parsed) != 1:
-                raise PlannerParseError(
-                    "MultiActionReActPlanner: 'final_answer' must be the only "
-                    "action in the turn; it cannot be batched with tool calls.",
-                    raw_output=response_text,
-                )
-            emit_leading_json_recovered(
-                getattr(self, "_event_bus", None),
-                provider=getattr(self, "_provider", "mal"),
-                original=response_text,
-                retained=leading_retained or response_text,
-            )
-            return FinalAnswer(
-                text=final_answer_text(final_answers[0].tool_input, response_text)
-            )
-
-        for index in range(len(parsed)):
-            self._refuse_mixed_tool_input(
-                escapes, ("actions", index, "tool_input"), response_text
-            )
-        emit_leading_json_recovered(
-            getattr(self, "_event_bus", None),
-            provider=getattr(self, "_provider", "mal"),
-            original=response_text,
-            retained=leading_retained or response_text,
-        )
-        return ToolCallBatch(thought=thought, actions=tuple(parsed))

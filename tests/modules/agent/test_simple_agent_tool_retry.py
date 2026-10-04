@@ -87,7 +87,7 @@ def test_agent_default_max_tool_retries_disables_retry(mock_components, build_ag
     agent = build_agent(mock_components)
     assert agent.max_tool_retries == 0
 
-    action = Action(tool_name="flaky", tool_input="x")
+    action = Action(tool_name="flaky", tool_input={"input": "x"})
     mock_components["planner"].aplan = AsyncMock(
         side_effect=[
             ToolCallBatch(thought=Thought(text="try"), actions=(action,)),
@@ -106,7 +106,7 @@ def test_agent_default_max_tool_retries_disables_retry(mock_components, build_ag
 
 def test_agent_retry_exhaustion_keeps_final_failure(mock_components, build_agent):
     agent = build_agent(mock_components, max_tool_retries=1)
-    action = Action(tool_name="flaky", tool_input="x")
+    action = Action(tool_name="flaky", tool_input={"input": "x"})
 
     mock_components["planner"].aplan = AsyncMock(
         side_effect=[
@@ -159,7 +159,7 @@ def test_agent_does_not_retry_external_side_effect(mock_components, build_agent)
 
 def test_agent_retries_external_read_side_effect(mock_components, build_agent):
     agent = build_agent(mock_components, max_tool_retries=1)
-    action = Action(tool_name="fetch", tool_input="https://example.com")
+    action = Action(tool_name="fetch", tool_input={"input": "https://example.com"})
     error = ToolInvocationError(
         "timed out",
         tool_name="fetch",
@@ -203,7 +203,7 @@ async def test_agent_honors_retry_after_before_redispatch(
 
     agent = build_agent(real_memory_components, max_tool_retries=1)
     agent.events.subscribe(ToolCallRetryEvent, retry_events.append)
-    action = Action(tool_name="flaky", tool_input="x")
+    action = Action(tool_name="flaky", tool_input={"input": "x"})
     failure = _retryable_failure()
     failure.error.retry_after = 0.25
 
@@ -241,7 +241,7 @@ async def test_agent_clamps_retry_after_to_ceiling(
     monkeypatch.setattr(asyncio, "sleep", fake_sleep)
 
     agent = build_agent(real_memory_components, max_tool_retries=1)
-    action = Action(tool_name="flaky", tool_input="x")
+    action = Action(tool_name="flaky", tool_input={"input": "x"})
     failure = _retryable_failure()
     failure.error.retry_after = _MAX_TOOL_RETRY_AFTER_SECONDS + 30.0
 
@@ -272,7 +272,7 @@ async def test_agent_ignores_non_finite_retry_after(
     monkeypatch.setattr(asyncio, "sleep", fake_sleep)
 
     agent = build_agent(real_memory_components, max_tool_retries=1)
-    action = Action(tool_name="flaky", tool_input="x")
+    action = Action(tool_name="flaky", tool_input={"input": "x"})
     error = ToolInvocationError(
         "timed out",
         tool_name="flaky",
@@ -314,8 +314,8 @@ async def test_agent_clamps_retry_after_before_round_max(
     monkeypatch.setattr(asyncio, "sleep", fake_sleep)
 
     agent = build_agent(real_memory_components, max_tool_retries=1)
-    bad = Action(tool_name="bad", tool_input="a")
-    good = Action(tool_name="good", tool_input="b")
+    bad = Action(tool_name="bad", tool_input={"input": "a"})
+    good = Action(tool_name="good", tool_input={"input": "b"})
     bad_error = ToolInvocationError(
         "rate limited",
         tool_name="bad",
@@ -369,8 +369,8 @@ async def test_retry_event_stamps_per_call_retry_after(
     agent = build_agent(real_memory_components, max_tool_retries=1)
     agent.events.subscribe(ToolCallRetryEvent, retry_events.append)
 
-    quiet = Action(tool_name="quiet", tool_input="a")
-    loud = Action(tool_name="loud", tool_input="b")
+    quiet = Action(tool_name="quiet", tool_input={"input": "a"})
+    loud = Action(tool_name="loud", tool_input={"input": "b"})
     quiet_error = ToolInvocationError(
         "timed out",
         tool_name="quiet",
@@ -433,7 +433,7 @@ async def test_retry_scheduled_event_reports_turn_batch_size_single_action(
     real_memory_components["tool_executor"] = executor
 
     agent = build_agent(real_memory_components, max_tool_retries=1, events=bus)
-    action = Action(tool_name="flaky", tool_input="x")
+    action = Action(tool_name="flaky", tool_input={"input": "x"})
     real_memory_components["planner"].aplan = AsyncMock(
         side_effect=[
             ToolCallBatch(thought=Thought(text="try"), actions=(action,)),
@@ -463,8 +463,8 @@ async def test_retry_scheduled_event_reports_turn_batch_size_partial_retry(
     real_memory_components["tool_executor"] = executor
 
     agent = build_agent(real_memory_components, max_tool_retries=1, events=bus)
-    ok_action = Action(tool_name="lookup", tool_input="a")
-    flaky_action = Action(tool_name="flaky", tool_input="b")
+    ok_action = Action(tool_name="lookup", tool_input={"input": "a"})
+    flaky_action = Action(tool_name="flaky", tool_input={"input": "b"})
     real_memory_components["planner"].aplan = AsyncMock(
         side_effect=[
             ToolCallBatch(
@@ -486,7 +486,7 @@ def test_agent_exhausts_max_tool_retries_over_multiple_rounds(
     mock_components, build_agent
 ):
     agent = build_agent(mock_components, max_tool_retries=2)
-    action = Action(tool_name="flaky", tool_input="x")
+    action = Action(tool_name="flaky", tool_input={"input": "x"})
 
     mock_components["planner"].aplan = AsyncMock(
         side_effect=[
@@ -510,7 +510,7 @@ def test_agent_exhausts_max_tool_retries_over_multiple_rounds(
 
 def test_agent_retries_retryable_tool_failure_once(mock_components, build_agent):
     agent = build_agent(mock_components, max_tool_retries=1)
-    action = Action(tool_name="flaky", tool_input="x")
+    action = Action(tool_name="flaky", tool_input={"input": "x"})
 
     mock_components["planner"].aplan = AsyncMock(
         side_effect=[
@@ -530,7 +530,7 @@ def test_agent_retries_retryable_tool_failure_once(mock_components, build_agent)
 
 def test_agent_does_not_retry_non_retryable_failure(mock_components, build_agent):
     agent = build_agent(mock_components, max_tool_retries=1)
-    action = Action(tool_name="calc", tool_input="bad")
+    action = Action(tool_name="calc", tool_input={"input": "bad"})
     error = ToolInvocationError(
         "invalid input",
         tool_name="calc",
@@ -643,7 +643,7 @@ async def test_agent_does_not_retry_when_mutating_sibling_already_ran(
     mock_components, build_agent
 ):
     agent = build_agent(mock_components, max_tool_retries=1)
-    read_action = Action(tool_name="read", tool_input="x")
+    read_action = Action(tool_name="read", tool_input={"input": "x"})
     write_action = Action(tool_name="write", tool_input={"path": "y"})
     read_error = ToolInvocationError(
         "timed out",
@@ -691,8 +691,8 @@ async def test_agent_retry_preserves_call_index_in_multi_action_turn(
     agent = build_agent(real_memory_components, max_tool_retries=1)
     agent.events.subscribe(ToolCallRetryEvent, retry_events.append)
 
-    ok_action = Action(tool_name="lookup", tool_input="a")
-    flaky_action = Action(tool_name="flaky", tool_input="b")
+    ok_action = Action(tool_name="lookup", tool_input={"input": "a"})
+    flaky_action = Action(tool_name="flaky", tool_input={"input": "b"})
     real_memory_components["planner"].aplan = AsyncMock(
         side_effect=[
             ToolCallBatch(
@@ -725,7 +725,7 @@ async def test_agent_emits_tool_call_retry_event(real_memory_components, build_a
     agent = build_agent(real_memory_components, max_tool_retries=1)
     agent.events.subscribe(ToolCallRetryEvent, events.append)
 
-    action = Action(tool_name="flaky", tool_input="x")
+    action = Action(tool_name="flaky", tool_input={"input": "x"})
     real_memory_components["planner"].aplan = AsyncMock(
         side_effect=[
             ToolCallBatch(thought=Thought(text="try"), actions=(action,)),
@@ -783,7 +783,7 @@ def test_executor_raising_a_hostile_exception_is_a_typed_error(
     from fairlib.core.errors import ConfigurationError
 
     agent = build_agent(mock_components)
-    action = Action(tool_name="flaky", tool_input="x")
+    action = Action(tool_name="flaky", tool_input={"input": "x"})
     mock_components["planner"].aplan = AsyncMock(
         return_value=ToolCallBatch(thought=Thought(text="try"), actions=(action,))
     )
@@ -810,7 +810,7 @@ def test_executor_raising_a_hostile_class_is_a_typed_error(
     from fairlib.core.errors import ConfigurationError
 
     agent = build_agent(mock_components)
-    action = Action(tool_name="flaky", tool_input="x")
+    action = Action(tool_name="flaky", tool_input={"input": "x"})
     mock_components["planner"].aplan = AsyncMock(
         return_value=ToolCallBatch(thought=Thought(text="try"), actions=(action,))
     )

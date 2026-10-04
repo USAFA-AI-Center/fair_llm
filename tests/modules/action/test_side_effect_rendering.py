@@ -56,7 +56,7 @@ class _HoldingRegistry(AbstractToolRegistry):
 
 
 def _calls(*names: str) -> List[Action]:
-    return [Action(tool_name=name, tool_input="x") for name in names]
+    return [Action(tool_name=name, tool_input={"input": "x"}) for name in names]
 
 
 async def _dispatch(

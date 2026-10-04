@@ -769,20 +769,20 @@ class _NameReadPath(BaseModel):
     ("schema", "wire"), [(_AliasOnlyPath, "file"), (_NameReadPath, "path")]
 )
 def test_a_field_is_rendered_and_read_by_its_one_wire_key(schema, wire) -> None:
+    from fairlib.core.errors import ToolInputValidationError
     from fairlib.core.prompts import render_schema_example
-    from fairlib.core.tool_input_schema import input_schema_keys
-    from fairlib.modules.planning.kv_repair import read_field_pairs
+    from fairlib.core.tool_input_schema import input_schema_keys, validate_tool_input
 
     _ByName = schema
     example = json.loads(render_schema_example(_ByName))
     assert example == {wire: f"[{wire}]"}
     _ByName.model_validate(example)
     assert input_schema_keys(_ByName) == (wire,)
-    read = read_field_pairs(f"{wire}=a.txt", _ByName)
-    assert read == {wire: "a.txt"}
-    _ByName.model_validate(read)
+    read = validate_tool_input(_ByName, json.dumps({wire: "a.txt"}), tool_name="t")
+    assert read.model_dump(by_alias=True) == {wire: "a.txt"}
     other = "path" if wire == "file" else "file"
-    assert read_field_pairs(f"{other}=a.txt", _ByName) is None
+    with pytest.raises(ToolInputValidationError):
+        validate_tool_input(_ByName, json.dumps({other: "a.txt"}), tool_name="t")
 
 
 Nested = TypeAliasType("Nested", List[Union[int, "Nested"]])

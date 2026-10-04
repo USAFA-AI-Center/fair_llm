@@ -7,6 +7,7 @@ model received on each follow-up step.
 
 from __future__ import annotations
 
+import json
 from typing import Any, List
 
 import pytest
@@ -33,10 +34,10 @@ from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
 
-def _turn(tool_name: str, tool_input: str) -> str:
+def _turn(tool_name: str, tool_input: dict) -> str:
     return (
         f"Thought: next step\nAction:\ntool_name: {tool_name}\n"
-        f"tool_input: {tool_input}\n"
+        f"tool_input: {json.dumps(tool_input)}\n"
     )
 
 
@@ -103,9 +104,9 @@ async def test_follow_up_prompts_claim_no_success_after_a_failed_call():
     registry.register_tool(_tool("check", fails=True))
     llm = _RecordingModel(
         [
-            _turn("probe", "x"),
-            _turn("check", "x"),
-            _turn("final_answer", "The check still fails."),
+            _turn("probe", {"input": "x"}),
+            _turn("check", {"input": "x"}),
+            _turn("final_answer", {"text": "The check still fails."}),
         ]
     )
     planner = SimpleReActPlanner(llm, registry, stream=False)

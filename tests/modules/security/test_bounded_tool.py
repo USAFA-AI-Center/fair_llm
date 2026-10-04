@@ -1008,6 +1008,9 @@ def _through_executor(
     registry = ToolRegistry()
     registry.register_tool(tool)
     executor = ToolExecutor(registry, manager, events=bus)
+    if isinstance(tool_input, str):
+        # A StringInput tool's command is the input field of one JSON object.
+        tool_input = {"input": tool_input}
     return asyncio.run(executor.aexecute(tool.name, tool_input))
 
 

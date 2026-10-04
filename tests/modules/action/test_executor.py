@@ -113,22 +113,12 @@ def test_string_input_still_scanned() -> None:
     # The pre-existing string path must keep working: the wrapped single field is scanned too.
     ex = _executor(_EchoTool(), manager=_StringOnlyManager())
     with pytest.raises(ToolInvocationError):
-        asyncio.run(ex.aexecute("echo", "INJECT"))
+        asyncio.run(ex.aexecute("echo", {"input": "INJECT"}))
 
 
 def test_no_security_manager_runs_normally() -> None:
     ex = _executor(_PairTool())  # no security manager configured
     assert asyncio.run(ex.aexecute("pair", {"a": "1", "b": "2"})) == "1|2"
-
-
-def test_string_json_with_literal_newlines_normalizes() -> None:
-    # Local models routinely emit raw newlines inside JSON string values when a
-    # delegation payload inlines source code. Strict JSON rejects those control
-    # characters; the normalizer must parse them leniently so the call reaches
-    # the schema instead of dying on the control-character rule.
-    ex = _executor(_PairTool())
-    raw = '{"a": "line1\nline2", "b": "y"}'  # literal newline inside a value
-    assert asyncio.run(ex.aexecute("pair", raw)) == "line1\nline2|y"
 
 
 def test_schema_mismatch_raises_tool_input_validation_error() -> None:
@@ -298,21 +288,23 @@ def _cap_registry() -> ToolRegistry:
 
 def test_observation_is_unbounded_by_default() -> None:
     executor = ToolExecutor(_cap_registry())
-    assert len(asyncio.run(executor.aexecute("big", "go"))) == 1_000_000
+    assert len(asyncio.run(executor.aexecute("big", {"input": "go"}))) == 1_000_000
 
 
 def test_observation_cap_bounds_success_and_failure_with_one_marker() -> None:
     from fairlib.modules.action.executor import OBSERVATION_TRUNCATION_MARKER
 
     executor = ToolExecutor(_cap_registry(), max_observation_chars=100)
-    out = asyncio.run(executor.aexecute("big", "go"))
+    out = asyncio.run(executor.aexecute("big", {"input": "go"}))
     assert len(out) == 100
     assert out.endswith(OBSERVATION_TRUNCATION_MARKER)
 
     from fairlib.core.message import Action
 
     results = asyncio.run(
-        executor.aexecute_batch([Action("loudfail", "go"), Action("big", "go")])
+        executor.aexecute_batch(
+            [Action("loudfail", {"input": "go"}), Action("big", {"input": "go"})]
+        )
     )
     assert [r.succeeded for r in results] == [False, True]
     for r in results:
@@ -326,13 +318,13 @@ def test_observation_cap_reads_settings(restore_settings_singleton) -> None:
 
     config_mod.settings.limits.observation.max_result_chars = 64
     executor = ToolExecutor(_cap_registry())
-    assert len(asyncio.run(executor.aexecute("big", "go"))) == 64
+    assert len(asyncio.run(executor.aexecute("big", {"input": "go"}))) == 64
 
 
 @pytest.mark.parametrize("cap", [1, 10, 27, 28, 29, 40])
 def test_observation_cap_never_exceeds_a_small_cap(cap) -> None:
     executor = ToolExecutor(_cap_registry(), max_observation_chars=cap)
-    out = asyncio.run(executor.aexecute("big", "go"))
+    out = asyncio.run(executor.aexecute("big", {"input": "go"}))
     assert len(out) == cap
     if cap > len(OBSERVATION_TRUNCATION_MARKER):
         assert out.endswith(OBSERVATION_TRUNCATION_MARKER)
@@ -345,7 +337,7 @@ def test_security_scan_serialization_failure_is_a_typed_tool_error() -> None:
     it; the scan's own serialization is a typed tool failure, not a crash."""
     executor = ToolExecutor(_cap_registry(), security_manager=_StringOnlyManager())
     with pytest.raises(ToolInvocationError) as info:
-        asyncio.run(executor.aexecute("big", "go\ud800"))
+        asyncio.run(executor.aexecute("big", {"input": "go\ud800"}))
     assert info.value.tool_name == "big"
 
 
@@ -376,7 +368,7 @@ def test_observation_cap_holds_against_a_str_subclass_that_lies_about_len() -> N
     registry = ToolRegistry()
     registry.register_tool(_LyingLengthTool())
     executor = ToolExecutor(registry, max_observation_chars=50)
-    out = asyncio.run(executor.aexecute("lying", "go"))
+    out = asyncio.run(executor.aexecute("lying", {"input": "go"}))
     assert type(out) is str
     assert str.__len__(out) == 50
     assert out.endswith(OBSERVATION_TRUNCATION_MARKER)
@@ -444,7 +436,7 @@ def test_observation_cap_invariant_exact_str_within_cap(value) -> None:
     registry = ToolRegistry()
     registry.register_tool(_tool_rendering(value))
     executor = ToolExecutor(registry, max_observation_chars=20)
-    out = asyncio.run(executor.aexecute("hostile_render", "go"))
+    out = asyncio.run(executor.aexecute("hostile_render", {"input": "go"}))
     assert type(out) is str
     assert str.__len__(out) <= 20
 
@@ -454,7 +446,7 @@ def test_none_rendering_is_a_typed_tool_failure() -> None:
     registry.register_tool(_tool_rendering(None))
     executor = ToolExecutor(registry, max_observation_chars=20)
     with pytest.raises(ToolInvocationError):
-        asyncio.run(executor.aexecute("hostile_render", "go"))
+        asyncio.run(executor.aexecute("hostile_render", {"input": "go"}))
 
 
 class _RaisingManager(_StringOnlyManager):
@@ -466,7 +458,7 @@ def test_single_call_path_wraps_a_raising_security_manager() -> None:
     """aexecute gives the batch path's guarantee: every failure is typed."""
     executor = ToolExecutor(_cap_registry(), security_manager=_RaisingManager())
     with pytest.raises(ToolInvocationError) as info:
-        asyncio.run(executor.aexecute("big", "go"))
+        asyncio.run(executor.aexecute("big", {"input": "go"}))
     assert info.value.tool_name == "big"
     assert "blew up" in str(info.value)
 
@@ -491,9 +483,11 @@ def test_typed_error_with_a_hostile_message_renders_on_both_paths() -> None:
     from fairlib.core.message import Action
 
     with pytest.raises(ToolInvocationError) as info:
-        asyncio.run(executor.aexecute("hostile_message", "go"))
+        asyncio.run(executor.aexecute("hostile_message", {"input": "go"}))
     assert "unrenderable" in str(info.value)
-    results = asyncio.run(executor.aexecute_batch([Action("hostile_message", "go")]))
+    results = asyncio.run(
+        executor.aexecute_batch([Action("hostile_message", {"input": "go"})])
+    )
     assert results[0].succeeded is False
     assert type(results[0].observation) is str
     assert "unrenderable" in results[0].observation
@@ -511,7 +505,7 @@ def test_a_typed_raise_on_the_dispatch_path_is_not_logged_as_an_error(caplog) ->
     executor = ToolExecutor(_cap_registry(), security_manager=_TypedRaisingManager())
     with caplog.at_level(logging.INFO, logger="fairlib.modules.action.executor"):
         with pytest.raises(ToolInvocationError) as info:
-            asyncio.run(executor.aexecute("big", "go"))
+            asyncio.run(executor.aexecute("big", {"input": "go"}))
     assert "not configured" in str(info.value)
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
@@ -523,7 +517,7 @@ def test_an_untyped_raise_on_the_dispatch_path_logs_once_at_error(caplog) -> Non
     executor = ToolExecutor(_cap_registry(), security_manager=_RaisingManager())
     with caplog.at_level(logging.INFO, logger="fairlib.modules.action.executor"):
         with pytest.raises(ToolInvocationError):
-            asyncio.run(executor.aexecute("big", "go"))
+            asyncio.run(executor.aexecute("big", {"input": "go"}))
     errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
     assert len(errors) == 1
     assert "Dispatching tool 'big'" in errors[0].getMessage()
@@ -536,7 +530,7 @@ def test_unknown_tool_refusal_names_the_registered_tools() -> None:
 
     executor = _executor(_PingTool(), _EchoTool(), _PairTool())
     (result,) = asyncio.run(
-        executor.aexecute_batch([Action(tool_name="ls", tool_input="x")])
+        executor.aexecute_batch([Action(tool_name="ls", tool_input={"input": "x"})])
     )
     assert not result.succeeded
     assert isinstance(result.error, ToolInvocationError)
@@ -555,7 +549,9 @@ def test_a_long_unknown_tool_name_is_quoted_bounded() -> None:
     executor = _executor(_EchoTool())
     long_name = "n" * 500
     (result,) = asyncio.run(
-        executor.aexecute_batch([Action(tool_name=long_name, tool_input="x")])
+        executor.aexecute_batch(
+            [Action(tool_name=long_name, tool_input={"input": "x"})]
+        )
     )
     assert not result.succeeded
     assert result.error is not None
@@ -570,7 +566,7 @@ def test_unknown_tool_refusal_on_an_empty_registry_says_none_are_registered() ->
     from fairlib.core.message import Action
 
     (result,) = asyncio.run(
-        _executor().aexecute_batch([Action(tool_name="ls", tool_input="x")])
+        _executor().aexecute_batch([Action(tool_name="ls", tool_input={"input": "x"})])
     )
     assert not result.succeeded
     assert result.error is not None
@@ -622,8 +618,8 @@ def test_a_registry_that_cannot_list_keeps_the_unknown_name_bounded(
         failed, ran = asyncio.run(
             executor.aexecute_batch(
                 [
-                    Action(tool_name=long_name, tool_input="x"),
-                    Action(tool_name="echo", tool_input="hi"),
+                    Action(tool_name=long_name, tool_input={"input": "x"}),
+                    Action(tool_name="echo", tool_input={"input": "hi"}),
                 ]
             )
         )
@@ -659,8 +655,8 @@ def test_a_raising_lookup_schedules_mutating_and_fails_inside_the_batch() -> Non
     broken, ran = asyncio.run(
         executor.aexecute_batch(
             [
-                Action(tool_name="broken", tool_input="x"),
-                Action(tool_name="echo", tool_input="hi"),
+                Action(tool_name="broken", tool_input={"input": "x"}),
+                Action(tool_name="echo", tool_input={"input": "hi"}),
             ]
         )
     )
@@ -680,7 +676,11 @@ def test_an_interrupt_in_the_scheduling_lookup_propagates() -> None:
 
     executor = ToolExecutor(_InterruptingRegistry())
     with pytest.raises(KeyboardInterrupt):
-        asyncio.run(executor.aexecute_batch([Action(tool_name="any", tool_input="x")]))
+        asyncio.run(
+            executor.aexecute_batch(
+                [Action(tool_name="any", tool_input={"input": "x"})]
+            )
+        )
 
 
 class _LookupFailsRegistry(ToolRegistry):
@@ -765,8 +765,8 @@ def test_every_lookup_failure_quotes_the_model_written_name_bounded(
             failed, sibling = asyncio.run(
                 executor.aexecute_batch(
                     [
-                        Action(tool_name=long_name, tool_input="x"),
-                        Action(tool_name="echo", tool_input="hi"),
+                        Action(tool_name=long_name, tool_input={"input": "x"}),
+                        Action(tool_name="echo", tool_input={"input": "hi"}),
                     ]
                 )
             )

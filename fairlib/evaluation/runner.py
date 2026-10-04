@@ -69,7 +69,6 @@ from fairlib.core.events import (
     ToolBatchScheduledEvent,
     ToolCallPostEvent,
     ToolCallPreEvent,
-    ToolInputRepairedEvent,
     TruncatedFinalAnswerEvent,
 )
 from fairlib.core.interfaces.executor import AbstractToolExecutor
@@ -133,7 +132,6 @@ COUNTED_EVENTS: Tuple[type, ...] = (
     ToolCallPreEvent,
     ToolCallPostEvent,
     ToolBatchScheduledEvent,
-    ToolInputRepairedEvent,
     DegradedResponseEvent,
     ConstrainedDecodingDeclinedEvent,
     TruncatedFinalAnswerEvent,
@@ -176,7 +174,6 @@ class TaskResult:
     first_attempt_parse_failures: int
     parse_retries: int
     truncated_turns: int
-    repaired_inputs: int
     refused_inputs: int
     tool_errors: int
     tool_calls: int
@@ -346,8 +343,8 @@ def _copies_placeholder(tool_input: object, fields: FrozenSet[str]) -> bool:
     field's key). A string value equal to that text, at that key, is the
     placeholder copied; bare text equal to "[<field>]" for one of the tool's
     top-level fields is the same copy before the executor reads it. Text
-    that is one JSON value (the lenient key-value path hands the executor a
-    JSON object as its text) is read as that value.
+    that is one JSON value (the executor reads JSON text holding one object
+    as that object) is read as that value.
     """
     if exact_isinstance(tool_input, str):
         if any(tool_input == example_placeholder(name) for name in fields):
@@ -409,7 +406,6 @@ def _task_result(
         first_attempt_parse_failures=sum(1 for e in parse_errors if e.attempt == 1),
         parse_retries=sum(1 for e in parse_errors if e.will_retry),
         truncated_turns=sum(1 for e in parse_errors if e.truncated),
-        repaired_inputs=_count(events, ToolInputRepairedEvent),
         refused_inputs=refused,
         tool_errors=failed - refused,
         tool_calls=len(posts),

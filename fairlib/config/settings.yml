@@ -150,14 +150,6 @@ breaker:
   window_seconds: 60
   cooldown_seconds: 30
 
-# --- Degenerate Output Sanitizer Configuration ---
-# Parse-failure fallback for adjacent exact self-duplication in planner JSON.
-# Disabled by default - opt in deliberately; enabling recovers some weak-model
-# loops but changes parse-error semantics (trimmed text may parse where raw
-# would have raised PlannerParseError).
-sanitizer:
-  enabled: false
-
 # --- Streaming Configuration ---
 # Stream model calls through the agent loop as typed events
 # (ModelStreamStartEvent / ModelStreamChunkEvent / ModelStreamEndEvent) so a
@@ -168,17 +160,15 @@ streaming:
   enabled: false
 
 # --- Planner ---
-# How a text planner asks its model for the next action. Both switches are
-# read on every planner call; a planner keyword given at construction beats
-# them. constrained_decoding: a model that declares response_schema and can
-# express the planner's action schema is constrained to that schema (a
-# route that cannot fires ConstrainedDecodingDeclinedEvent and takes the
-# text path). tool_input_mode: strict reads each tool_input as one JSON
-# object and repairs nothing; lenient also reads key-value field text, bare
-# text and a repaired JSON reply.
+# How a text planner asks its model for the next action. The switch is read
+# on every planner call; a planner keyword given at construction beats it.
+# constrained_decoding: a model that declares response_schema and can express
+# the planner's action schema is constrained to that schema (a route that
+# cannot fires ConstrainedDecodingDeclinedEvent and takes the text path). The
+# text path reads the reply as exactly one JSON action object and refuses
+# anything else, which the agent retries.
 planner:
   constrained_decoding: true
-  tool_input_mode: lenient
 
 # --- Limits (opt-in hardening) ---
 # Every cap is 0 by default, which means unlimited. fairlib ships without
@@ -191,7 +181,6 @@ limits:
     max_schema_hint_chars: 0     # schema correction block on a validation failure
   planner:
     max_raw_output_chars: 0      # raw model output kept on PlannerParseError
-    max_event_text_chars: 0      # recovered text on planner repair events
     max_stream_hold_chars: 0     # streaming parser buffer while waiting for a delimiter
     max_kv_response_chars: 0     # completion length the key-value planner will parse
   agent:
