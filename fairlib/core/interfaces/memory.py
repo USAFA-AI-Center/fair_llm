@@ -6,7 +6,16 @@ sub-components are interchangeable.
 
 import abc
 import asyncio
-from typing import Any, List, Mapping, Optional, Sequence
+from typing import (
+    Any,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Protocol,
+    Sequence,
+    SupportsFloat,
+)
 
 from ..errors import ConfigurationError
 from ..limits import type_name
@@ -174,6 +183,25 @@ class AbstractVectorStore(abc.ABC):
             metadata_filter=metadata_filter,
             **kwargs,
         )
+
+
+class CrossEncoderScorer(Protocol):
+    """Scores (query, passage) pairs for a reranking retriever.
+
+    A protocol rather than an ABC because the scorers adopters pass are
+    third-party classes, sentence-transformers' CrossEncoder among them,
+    which satisfies it as written. predict takes the pairs positionally and
+    returns one finite real number per pair, in order: a Python or numpy int
+    or float (a numpy array of float32 conforms). A str, a bool, a numpy
+    bool, an array row or a tensor is not a score; a scorer that returns
+    tensors returns tensor.tolist(). The retriever reads at most one score
+    past the pairs and refuses any other result with ConfigurationError
+    naming the index.
+    """
+
+    def predict(self, pairs: list[tuple[str, str]], /) -> Iterable[SupportsFloat]:
+        """Return one score per pair, in the pairs' order."""
+        ...
 
 
 class AbstractRetriever(abc.ABC):

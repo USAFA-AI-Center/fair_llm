@@ -203,6 +203,7 @@ _LAZY_LOAD_MAP = {
     "AbstractArtifactReGrounder": "fairlib.core.interfaces.memory",
     "AbstractVectorStore": "fairlib.core.interfaces.memory",
     "AbstractRetriever": "fairlib.core.interfaces.memory",
+    "CrossEncoderScorer": "fairlib.core.interfaces.memory",
     "AbstractEmbedder": "fairlib.core.interfaces.embedder",
     "AbstractPerception": "fairlib.core.interfaces.perception",
     "AbstractSecurityManager": "fairlib.core.interfaces.security",
@@ -530,6 +531,7 @@ __all__ = [
     "AbstractArtifactReGrounder",
     "AbstractVectorStore",
     "AbstractRetriever",
+    "CrossEncoderScorer",
     "AbstractEmbedder",
     "AbstractPerception",
     "AbstractSecurityManager",
@@ -741,6 +743,7 @@ if TYPE_CHECKING:
         AbstractArtifactReGrounder,
         AbstractVectorStore,
         AbstractRetriever,
+        CrossEncoderScorer,
     )
     from fairlib.core.interfaces.embedder import AbstractEmbedder
     from fairlib.core.interfaces.perception import AbstractPerception

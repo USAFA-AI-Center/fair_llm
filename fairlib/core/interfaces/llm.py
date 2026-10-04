@@ -16,10 +16,8 @@ from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
     Any,
-    AsyncGenerator,
     AsyncIterator,
     Dict,
-    Generator,
     Iterator,
     List,
     Mapping,
@@ -667,14 +665,14 @@ class AbstractLanguageModel(abc.ABC):
         ...
 
     @abc.abstractmethod
-    def stream(self, prompt: str, **kwargs: Any) -> Generator[str, None, None]:
+    def stream(self, prompt: str, **kwargs: Any) -> Iterator[str]:
         """
         Creates a synchronous generator that streams chunks of the model's response.
         """
         ...
 
     @abc.abstractmethod
-    def astream(self, prompt: str, **kwargs: Any) -> AsyncGenerator[str, None]:
+    def astream(self, prompt: str, **kwargs: Any) -> AsyncIterator[str]:
         """
         Creates an asynchronous generator that streams chunks of the model's response.
 

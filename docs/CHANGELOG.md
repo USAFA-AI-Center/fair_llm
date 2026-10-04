@@ -59,6 +59,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`WorkingMemory` and `SummarizingMemory` do), and an agent whose `memory` is not an `AbstractMemory` is refused
   the same way. Migration: implement `stored_history` and `replace_history` on a custom memory that is checkpointed
   or saved.
+- **Breaking:** `CrossEncoderRerankingRetriever` takes a `rerank_k` that is an int above 0 and a cross-encoder with a
+  callable `predict` returning one finite real number per pair: a Python or numpy int or float. A str, a bool, a
+  numpy bool, an array, a torch tensor, or a score that cannot be read as a float is refused with
+  `ConfigurationError` naming the index; a result with more scores than pairs, or one that never ends, is refused
+  naming the expected count after at most one score past it is read. Migration: have a cross-encoder return Python
+  or numpy numbers (`.tolist()` on a tensor).
 - Session, checkpoint, trace, budget-ledger, queue and agent-config files are written atomically (a crash leaves the
   previous file). A symlink at the target is replaced by a regular file, not written through; the file the link
   names is untouched.
@@ -1347,6 +1353,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `AbstractLanguageModel.stream` and `astream` are typed `Iterator[str]` and `AsyncIterator[str]`, matching
+  `AbstractChatModel`'s `Iterator[Message]` and `AsyncIterator[Message]`.
 - `Message.to_dict` returns each tool call as JSON data (its lists as lists), so a stored turn whose tool call
   holds a list saves as strict JSON.
 - A final answer whose text holds a lone surrogate is refused as a parse error. The refusal names the unpaired
@@ -1570,6 +1578,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `CrossEncoderScorer` protocol (`fairlib.core.interfaces.memory`).
 - `checked_read_members` on `AbstractAgentRunTrace`, `AbstractTraceEventRecord`, `AbstractTraceStepRecord`,
   `AbstractCheckpoint` and `AbstractSessionRecord`.
 - `AbstractMemory.stored_history()` and `AbstractMemory.replace_history(messages)`; `BaseAgent.checkpoints`.
