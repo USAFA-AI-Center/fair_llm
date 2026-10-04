@@ -265,3 +265,35 @@ def test_job_files_and_claim_markers_are_private_under_any_umask(
         0o600,
         0o600,
     ]
+
+
+def test_a_quarantine_that_keeps_failing_warns_once_per_file_per_queue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    queue, _quarantined = _queue(tmp_path)
+    _place(tmp_path, "pending", "bad", _job("bad", lineage=5))
+    real_replace = Path.replace
+
+    def refusing_replace(self: Path, target: Any) -> Path:
+        if Path(target).parent.name == "corrupt":
+            raise PermissionError(13, "Permission denied", str(target))
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", refusing_replace)
+    caplog.set_level(logging.WARNING)
+
+    def _left_in_place() -> int:
+        return sum(
+            1
+            for r in caplog.records
+            if r.levelno == logging.WARNING and "left in place" in r.getMessage()
+        )
+
+    for _ in range(3):
+        assert queue.claim(worker_id="w") is None
+        queue.list_jobs()
+    assert _left_in_place() == 1
+
+    second, _ = _queue(tmp_path)
+    assert second.claim(worker_id="w") is None
+    assert _left_in_place() == 2

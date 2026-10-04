@@ -961,3 +961,38 @@ class TestFanOut:
         seen = _collect(bus)
         self._call(model)
         assert len(seen) == 1
+
+
+class _Interrupt(BaseException):
+    """A BaseException the fail-soft settle does not catch."""
+
+
+class _InterruptingBudget(CostBudget):
+    def consume_reservation(self, reserved_usd, usage) -> None:
+        raise _Interrupt("settle interrupted")
+
+
+def test_a_sync_exit_whose_accounting_raises_still_publishes_its_event():
+    bus = AgentEventBus()
+    seen = _collect(bus)
+
+    class _Estimator:
+        def estimate_token_count(self, text: str) -> int:
+            return 4
+
+    from fairlib.core.budget import CostRates
+
+    budget = _InterruptingBudget(
+        session_usd_ceiling=10.0, rates=CostRates(usd_per_prompt_token=0.001)
+    )
+    with pytest.raises(_Interrupt):
+        with ModelInvocation(
+            bus.emit,
+            identity=_IDENTITY,
+            messages=_messages(),
+            budget=budget,
+            llm=_Estimator(),  # type: ignore[arg-type]
+        ) as call:
+            call.completed(Message(role="assistant", content="ok"))
+    assert len(seen) == 1
+    assert seen[0].outcome is ModelInvocationOutcome.COMPLETED

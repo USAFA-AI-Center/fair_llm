@@ -21,8 +21,8 @@ class PosixFileLock:
     """Exclusive flock on a lock file; fail closed when fcntl is unavailable.
 
     Uses LOCK_NB with a bounded retry so a stuck peer cannot freeze the caller
-    for an unbounded wait. timeout_s and retry_s are constructor knobs so the
-    day ledger keeps its short wait while the work queue can wait longer.
+    for an unbounded wait. timeout_s and retry_s are constructor knobs; the
+    day ledger and the work queue each size the wait for a stuck peer.
     """
 
     def __init__(

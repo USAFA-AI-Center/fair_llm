@@ -25,22 +25,20 @@ from typing import Any, Callable, NamedTuple, Optional, Sequence
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.json_utils import MAX_JSON_DEPTH, MAX_QUOTED_KEY_CHARS, nests_too_deep
 from fairlib.core.limits import exact_isinstance, exact_str, exception_text, type_name
-from fairlib.core.text_hygiene import log_safe
+from fairlib.core.text_hygiene import LONE_SURROGATE, log_safe
 
 __all__ = [
     "checked_storage_id",
     "fsync_directory",
     "is_storage_id",
-    "shown_file_names",
     "json_document_text",
     "read_json_document",
+    "shown_file_names",
     "strict_json_data",
     "write_text_atomic",
 ]
 
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
-# A UTF-16 surrogate code point, which no valid UTF-8 text holds alone.
-LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 _STORAGE_ID = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}")
 _PLAIN_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,79}")
 # Ints this long are measured against the interpreter's limit on the digits
@@ -319,7 +317,9 @@ def is_storage_id(value: object) -> bool:
     )
 
 
-def write_text_atomic(path: str | Path, text: str, *, mode: int = 0o600) -> Path:
+def write_text_atomic(
+    path: str | Path, text: str, *, mode: int = 0o600, sync_directory: bool = True
+) -> Path:
     """Write text to path as UTF-8 so a crash never leaves a torn file.
 
     The text is written to a temporary file created exclusively in the
@@ -331,6 +331,12 @@ def write_text_atomic(path: str | Path, text: str, *, mode: int = 0o600) -> Path
     replaced by a regular file and the file it named is left as it was. On
     any failure the temporary file is removed and the previous file stays
     in place. Returns the target path.
+
+    sync_directory False skips the directory fsync, so the rename is not yet
+    durable when this returns: the caller makes it durable with
+    fsync_directory(path.parent). A writer that renames under a lock it
+    shares with other processes passes False and syncs the directory after
+    releasing the lock, so the lock is not held across the directory fsync.
 
     Raises:
         ConfigurationError: When the text cannot be encoded as UTF-8 (a
@@ -365,5 +371,6 @@ def write_text_atomic(path: str | Path, text: str, *, mode: int = 0o600) -> Path
             # The write's own failure is the one that propagates.
             pass
         raise
-    fsync_directory(target.parent)
+    if sync_directory:
+        fsync_directory(target.parent)
     return target

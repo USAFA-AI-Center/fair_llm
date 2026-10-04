@@ -18,7 +18,7 @@ from typing import Iterable, Union, cast
 from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
 from fairlib.core.limits import exact_isinstance, exception_text, type_name
-from fairlib.core.persistence import LONE_SURROGATE
+from fairlib.core.text_hygiene import LONE_SURROGATE
 
 FilterScalar = Union[str, int, float, bool]
 FilterValue = Union[FilterScalar, "tuple[FilterScalar, ...]"]

@@ -147,7 +147,7 @@ class ConformingFakeModel(AbstractChatModel):
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         self._enforce_model_capability()
-        with self._invocation(messages) as call:
+        async with self._invocation(messages) as call:
             await asyncio.sleep(0.06)
             self._record(messages, kwargs)
             if self.billing:
@@ -837,7 +837,7 @@ class _NoUsageModel(ConformingFakeModel):
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         self._enforce_model_capability()
-        with self._invocation(messages) as call:
+        async with self._invocation(messages) as call:
             await asyncio.sleep(0.06)
             self._record(messages, kwargs)
             return call.completed(Message(role="assistant", content=self.reply_text))
@@ -1251,11 +1251,11 @@ def test_a_full_report_spends_the_documented_number_of_calls():
         _case(model, billed_failure_mode=model.billed)
     )
     assert report.ok, report.render()
-    # Seventy-eight plus four for the fake's one provider option synonym, and
+    # Seventy-nine plus four for the fake's one provider option synonym, and
     # four for response_schema_handling, which refuses the schema the fake
     # does not declare on every entry.
-    assert model.calls == {"invoke": 12, "ainvoke": 47, "stream": 13, "astream": 14}
-    assert sum(model.calls.values()) == 86
+    assert model.calls == {"invoke": 12, "ainvoke": 48, "stream": 13, "astream": 14}
+    assert sum(model.calls.values()) == 87
     # Forty-one refusals plus four for the synonym and four for the schema,
     # as the case docstring states.
     assert model.refusals == 49
@@ -1266,7 +1266,7 @@ def test_a_model_with_no_stop_limit_spends_five_calls_fewer():
     model.max_stop = None
     report = check_chat_model_conformance(_case(model))
     assert report.ok, report.render()
-    assert sum(model.calls.values()) == 80
+    assert sum(model.calls.values()) == 81
 
 
 class _HostileReplyMessage(Message):
@@ -1998,8 +1998,9 @@ def test_the_chat_model_docstring_names_every_check():
 # The stop-count limit.
 
 
-def test_the_suite_runs_thirty_checks():
-    assert len(CHAT_MODEL_CHECKS) == 30
+def test_the_suite_runs_thirty_one_checks():
+    assert len(CHAT_MODEL_CHECKS) == 31
+    assert "ainvoke_budget_steps_off_loop" in CHAT_MODEL_CHECKS
     assert "response_schema_handling" in CHAT_MODEL_CHECKS
     assert "construction_stop_merge" in CHAT_MODEL_CHECKS
     assert "tool_calls_role_refusal" in CHAT_MODEL_CHECKS
@@ -2200,7 +2201,7 @@ def test_a_model_without_synonyms_spends_four_calls_fewer():
     model = _CountingNoSynonymModel()
     report = check_chat_model_conformance(_case(model))
     assert report.ok, report.render()
-    assert sum(model.calls.values()) == 81
+    assert sum(model.calls.values()) == 82
     assert model.refusals == 45
 
 
@@ -2469,3 +2470,50 @@ def test_request_event_fails_a_digest_on_a_call_without_a_schema():
     finding = _finding("request_event", _case(_AlwaysDigest()))
     assert finding.status is CheckStatus.FAILED
     assert "carried no schema" in finding.detail
+
+
+# Budget steps off the event loop.
+
+
+class _SyncInvocationInAinvokeModel(ConformingFakeModel):
+    """Opens the invocation with a plain with in ainvoke, so its budget steps run on the loop."""
+
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        self._enforce_model_capability()
+        with self._invocation(messages) as call:
+            await asyncio.sleep(0)
+            self._record(messages, kwargs)
+            return call.completed(self._reply())
+
+
+def test_ainvoke_budget_steps_off_loop_passes_a_conforming_model():
+    model = ConformingFakeModel()
+    finding = _finding("ainvoke_budget_steps_off_loop", _case(model))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert model.cost_budget is None
+
+
+def test_ainvoke_budget_steps_off_loop_fails_an_invocation_opened_with_with():
+    finding = _finding(
+        "ainvoke_budget_steps_off_loop", _case(_SyncInvocationInAinvokeModel())
+    )
+    assert finding.status is CheckStatus.FAILED
+    assert "event-loop thread" in finding.detail
+    assert "async with" in finding.detail
+
+
+def test_ainvoke_budget_steps_off_loop_skips_a_case_that_bound_a_budget():
+    from fairlib.core.budget import CostBudget
+
+    model = ConformingFakeModel()
+    budget = CostBudget()
+    model.bind_cost_budget(budget)
+    finding = _finding("ainvoke_budget_steps_off_loop", _case(model))
+    assert finding.status is CheckStatus.SKIPPED
+    assert model.cost_budget is budget
+
+
+def test_ainvoke_budget_steps_off_loop_skips_a_model_that_never_reserves():
+    finding = _finding("ainvoke_budget_steps_off_loop", _case(_SilentModel()))
+    assert finding.status is CheckStatus.SKIPPED
+    assert "model_invocation_event" in finding.detail

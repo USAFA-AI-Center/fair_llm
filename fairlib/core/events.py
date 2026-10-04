@@ -783,7 +783,13 @@ class JobRestartEvent(FairlibEvent):
 
 @dataclass(frozen=True)
 class JobQuarantinedEvent(FairlibEvent):
-    """Fired when a corrupt job file is moved aside so the queue can continue."""
+    """Fired when a corrupt job file is moved aside so the queue can continue.
+
+    job_id is the file's stem as displayed: on one visible line and bounded
+    to 255 characters, so two hostile stems can display alike. path is the
+    quarantined file itself, the exact key to the job; the reason note
+    beside it names the original file.
+    """
 
     job_id: str
     path: str

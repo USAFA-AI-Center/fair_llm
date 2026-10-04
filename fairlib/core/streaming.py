@@ -20,7 +20,7 @@ from typing import (
     Optional,
 )
 
-from fairlib.core.budget import CostBudget, require_cost_budget
+from fairlib.core.budget import CostBudget, budget_step_off_loop, require_cost_budget
 from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
 from fairlib.core.events import (
     FairlibEvent,
@@ -37,7 +37,6 @@ from fairlib.core.message import Message, Usage
 from fairlib.core.model_invocation import (
     DIGEST_UNAVAILABLE,
     StreamBudgetHold,
-    budget_step_off_loop,
     failure_usage,
     reply_usage,
     request_digest,
@@ -184,6 +183,7 @@ async def consume_model_stream(
         # fsyncs); one a cancellation keeps from the caller is handed back.
         reserved = reserved_usd(
             await budget_step_off_loop(
+                budget,
                 lambda: budget.reserve_before_model(llm, messages),
                 undo=lambda answer: _stream_budget_hand_back(budget, answer),
             )
@@ -221,7 +221,7 @@ async def consume_model_stream(
     finally:
         if budget is not None:
             await budget_step_off_loop(
-                lambda: _stream_budget_release(budget, hold.take())
+                budget, lambda: _stream_budget_release(budget, hold.take())
             )
 
 
@@ -251,7 +251,7 @@ async def _consume_model_stream_body(
         billed = failure_usage(exc)
         if budget is not None and billed is not None:
             await budget_step_off_loop(
-                lambda: _stream_budget_settle(budget, hold, billed)
+                budget, lambda: _stream_budget_settle(budget, hold, billed)
             )
         raise
     except NotImplementedError:
@@ -260,7 +260,7 @@ async def _consume_model_stream_body(
         # gated for the replay instead of adopting a hold with nothing in it.
         if budget is not None:
             await budget_step_off_loop(
-                lambda: _stream_budget_release(budget, hold.take())
+                budget, lambda: _stream_budget_release(budget, hold.take())
             )
         # Simulated mode: the start precedes the replay call so a replay
         # failure still closes the stream with an end event.
@@ -405,7 +405,7 @@ async def _consume_model_stream_body(
         billed = failure_usage(exc)
         if budget is not None and billed is not None:
             await budget_step_off_loop(
-                lambda: _stream_budget_settle(budget, hold, billed)
+                budget, lambda: _stream_budget_settle(budget, hold, billed)
             )
         emit(
             end_event(
@@ -445,5 +445,7 @@ async def _consume_model_stream_body(
         )
     )
     if budget is not None:
-        await budget_step_off_loop(lambda: _stream_budget_settle(budget, hold, usage))
+        await budget_step_off_loop(
+            budget, lambda: _stream_budget_settle(budget, hold, usage)
+        )
     return StreamResult(text, usage)

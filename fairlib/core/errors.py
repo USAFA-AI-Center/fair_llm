@@ -1129,9 +1129,10 @@ class PromptConfigurationUnsupportedError(ConfigurationError):
 
 
 class DayLedgerBusyError(FairlibError):
-    """Day-ledger flock timed out due to runtime contention.
+    """Another process held the day-ledger lock for the whole wait (30 s).
 
-    In-process spend may still apply.
+    A reserve refuses with it; a settle or release keeps its spend in
+    process and writes it with the next ledger transaction.
     """
 
 

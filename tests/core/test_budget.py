@@ -112,7 +112,7 @@ def test_settle_ledger_failure_keeps_reply_and_fails_closed(
     def _boom(*_a, **_k):
         raise ConfigurationError("day ledger simulated corrupt")
 
-    monkeypatch.setattr(budget, "_persist_day_delta_for_key_locked", _boom)
+    monkeypatch.setattr(budget, "_apply_day_deltas_locked", _boom)
 
     with ModelInvocation(
         None, identity=None, messages=messages, budget=budget, llm=llm
@@ -157,7 +157,7 @@ def test_release_ledger_failure_does_not_mask_provider_error(
     def _boom(*_a, **_k):
         raise ConfigurationError("day ledger simulated corrupt")
 
-    monkeypatch.setattr(budget, "_persist_day_delta_for_key_locked", _boom)
+    monkeypatch.setattr(budget, "_apply_day_deltas_locked", _boom)
 
     with pytest.raises(RuntimeError, match="provider boom"):
         with ModelInvocation(
@@ -311,12 +311,12 @@ def test_settle_oserror_keeps_session_spend_and_does_not_undercount(
     real_replace = Path.replace
 
     def _replace(self, target):
-        # Reserve writes once, consume undoes the provisional, then writes
-        # actual spend. Fail only that third ledger replace so OSError is
-        # raised inside _persist_day_delta_for_key_locked's try body.
+        # Reserve writes once; consume undoes the provisional and writes
+        # the actual spend in one write. Fail only that second ledger
+        # replace, so the settle's write raises OSError.
         if self.name.endswith(".tmp") and Path(target) == ledger:
             replace_n["n"] += 1
-            if replace_n["n"] == 3 and not fail_once["done"]:
+            if replace_n["n"] == 2 and not fail_once["done"]:
                 fail_once["done"] = True
                 raise OSError(28, "No space left on device")
         return real_replace(self, target)
@@ -346,11 +346,11 @@ def test_settle_oserror_keeps_session_spend_and_does_not_undercount(
 def test_settle_flush_oserror_keeps_session_spend_and_reconciles(
     tmp_path: Path, monkeypatch
 ):
-    """OSError on provisional-undo flush inside settle must not drop paid spend.
+    """OSError on every write after the reserve must not drop paid spend.
 
-    Fail every replace after the reserve write so undo lands in pending, then
-    _sync_day_spent_locked's flush also fails. Spend must still reach
-    session_spent; fail-closed must not stick; disk recovers on settle.
+    Fail every replace after the reserve write, so the settle's undo and
+    charge stay in process. Spend must still reach session_spent; fail-closed
+    must not stick; the next transactions write it to disk.
     """
     import json
 
@@ -467,7 +467,7 @@ def test_post_spend_hard_stop_settles_then_refuses_next_gate():
 def test_flush_pending_clears_only_after_successful_replace(
     tmp_path: Path, monkeypatch
 ):
-    """_flush_pending_into_unlocked must not drop deltas when the write fails."""
+    """A ledger transaction keeps deferred deltas when its write fails."""
     ledger = tmp_path / "day.json"
     ledger.write_text("{}", encoding="utf-8")
     budget = CostBudget(
@@ -487,8 +487,7 @@ def test_flush_pending_clears_only_after_successful_replace(
     monkeypatch.setattr(Path, "replace", _boom)
     with pytest.raises(OSError):
         with budget._lock:
-            data = budget._read_ledger_object_unlocked(ledger)
-            budget._flush_pending_into_unlocked(data, ledger)
+            budget._ledger_transaction(lambda data: None)
     monkeypatch.setattr(Path, "replace", real_replace)
     assert budget._pending_day_deltas.get(day_key) == pytest.approx(1.0)
 
@@ -561,13 +560,13 @@ def test_day_ledger_lock_busy_retries_then_raises(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(lock_mod.time, "sleep", _sleep)
     monkeypatch.setattr(lock_mod.time, "monotonic", _monotonic)
     monkeypatch.setattr(lock_mod.fcntl, "flock", _flock)
-    with pytest.raises(DayLedgerBusyError, match="within 0.50s") as exc_info:
+    with pytest.raises(DayLedgerBusyError, match="within 30.00s") as exc_info:
         budget.reserve_before_call(0.1)
     assert isinstance(exc_info.value, FairlibError)
     assert not isinstance(exc_info.value, ConfigurationError)
     assert sleeps
     assert sum(sleeps) == pytest.approx(
-        0.5, abs=budget_mod._DayLedgerFileLock._LOCK_RETRY_S
+        30.0, abs=budget_mod._DayLedgerFileLock._LOCK_RETRY_S
     )
 
 
@@ -604,10 +603,10 @@ def test_unusable_day_ledger_busy_recheck_propagates_and_recovers(
     assert not budget._ledger_unusable
 
 
-def test_load_day_spent_keeps_disk_total_when_flush_oserror(
+def test_load_day_spent_counts_deferred_deltas_beside_the_disk_total(
     tmp_path: Path, monkeypatch
 ):
-    """Flush OSError after a successful read must not discard the on-disk day total."""
+    """The lock-free load adds deltas kept in process to the on-disk day total."""
     ledger = tmp_path / "day.json"
     CostBudget(
         day_usd_ceiling=100.0,
@@ -700,3 +699,77 @@ def test_a_missing_day_ledger_starts_the_day_at_zero(tmp_path: Path) -> None:
     assert budget.day_spent_usd == 0.0
     assert budget.reserve_before_call(1.0) == 1.0
     assert ledger.is_file()
+
+
+def test_settle_under_a_stuck_peer_defers_and_the_next_write_carries_it(
+    tmp_path: Path, monkeypatch, caplog
+):
+    """A settle that outwaits a stuck peer keeps the charge, logs it, and the next write lands it."""
+    import json
+
+    import fairlib.core.budget as budget_mod
+    import fairlib.core.posix_file_lock as lock_mod
+
+    ledger = tmp_path / "day.json"
+    budget = CostBudget(
+        day_usd_ceiling=10.0,
+        rates=CostRates(usd_per_prompt_token=1.0),
+        day_ledger_path=ledger,
+    )
+    clock = {"t": 0.0}
+    stuck = {"on": True}
+    real_flock = lock_mod.fcntl.flock
+
+    def _sleep(seconds: float) -> None:
+        clock["t"] += seconds
+
+    def _flock(fd: int, op: int) -> None:
+        if stuck["on"] and op & lock_mod.fcntl.LOCK_EX:
+            raise BlockingIOError()
+        real_flock(fd, op)
+
+    monkeypatch.setattr(lock_mod.time, "sleep", _sleep)
+    monkeypatch.setattr(lock_mod.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(lock_mod.fcntl, "flock", _flock)
+    with caplog.at_level(logging.WARNING, logger="fairlib.core.budget"):
+        budget.settle_usd(0.5)
+    assert budget.session_spent_usd == pytest.approx(0.5)
+    assert budget.day_spent_usd == pytest.approx(0.5)
+    assert any("deferred" in r.getMessage() for r in caplog.records)
+
+    stuck["on"] = False
+    writes: list[str] = []
+    real_write = budget_mod.write_text_atomic
+
+    def _counting(path, text, **kwargs):
+        writes.append(text)
+        return real_write(path, text, **kwargs)
+
+    monkeypatch.setattr(budget_mod, "write_text_atomic", _counting)
+    budget.reserve_before_call(0.25)
+
+    assert len(writes) == 1
+    assert sum(json.loads(ledger.read_text(encoding="utf-8")).values()) == (
+        pytest.approx(0.75)
+    )
+    assert budget._pending_day_deltas == {}
+
+
+def test_an_unreadable_day_ledger_is_a_configuration_error(tmp_path: Path):
+    """A ledger the process cannot read fails closed with a typed error, never an empty day."""
+    import os
+
+    if os.geteuid() == 0:
+        pytest.skip("root reads a file whatever its mode")
+    ledger = tmp_path / "day.json"
+    ledger.write_text('{"2026-01-01": 1.0}', encoding="utf-8")
+    ledger.chmod(0)
+    try:
+        with pytest.raises(ConfigurationError, match="is unreadable"):
+            CostBudget(
+                day_usd_ceiling=10.0,
+                rates=CostRates(usd_per_prompt_token=1.0),
+                day_ledger_path=ledger,
+            )
+    finally:
+        ledger.chmod(0o600)

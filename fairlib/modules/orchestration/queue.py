@@ -124,6 +124,8 @@ class FileWorkQueue(AbstractWorkQueue):
         self._limits = resolved
         self._events = events
         self._lock_path = self._root / ".queue.lock"
+        # Job files whose move into corrupt/ failed and were warned about.
+        self._unmovable_warned: set[str] = set()
 
     def _queue_lock(self) -> PosixFileLock:
         return PosixFileLock(
@@ -681,9 +683,11 @@ class FileWorkQueue(AbstractWorkQueue):
     def _quarantine(self, path: Path, reason: str) -> None:
         """Move a job file the queue cannot use into corrupt/ with a reason note.
 
-        A move that fails leaves the file where it is, with a warning naming
-        it, and emits no event: the next scan sees it again. The file name is
-        shown on one visible line in the note, the warning and the event.
+        A move that fails leaves the file where it is and emits no event: the
+        next scan sees it again. The first failure for a file warns, naming
+        it, once per queue instance, so a poll that keeps meeting the file
+        does not repeat the warning. The file name is shown on one visible
+        line in the note, the warning and the event.
         """
         # The target is named by a uuid alone, so a long stem never makes the
         # rename fail; the reason file names the original file.
@@ -691,6 +695,9 @@ class FileWorkQueue(AbstractWorkQueue):
         try:
             path.replace(target)
         except OSError as exc:
+            if str(path) in self._unmovable_warned:
+                return
+            self._unmovable_warned.add(str(path))
             logger.warning(
                 "Job file %s/%s is left in place: it could not be moved into "
                 "%s (%s): %s",
@@ -701,6 +708,7 @@ class FileWorkQueue(AbstractWorkQueue):
                 exception_text(exc),
             )
             return
+        self._unmovable_warned.discard(str(path))
         note = target.with_suffix(target.suffix + ".reason")
         try:
             note.write_text(

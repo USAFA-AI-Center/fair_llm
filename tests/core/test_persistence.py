@@ -473,3 +473,20 @@ def test_a_budget_ledger_write_that_fails_mid_write_leaves_the_previous_file(
     assert ledger.read_bytes() == before
     assert json.loads(before)
     assert _temps(tmp_path) == []
+
+
+def test_sync_directory_false_leaves_the_directory_fsync_to_the_caller(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    synced: list[bool] = []
+    real_fsync = os.fsync
+
+    def recording_fsync(fd: int) -> None:
+        synced.append(stat.S_ISDIR(os.fstat(fd).st_mode))
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", recording_fsync)
+    write_text_atomic(tmp_path / "state.json", "{}", sync_directory=False)
+
+    assert synced == [False]
+    assert (tmp_path / "state.json").read_text(encoding="utf-8") == "{}"

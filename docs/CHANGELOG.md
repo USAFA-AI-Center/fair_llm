@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or `content` is not a str is refused with `ConfigurationError` naming the message. A work-queue job file of that
   kind (an `attempt` that is not an int of at least 0, or a `restart_backoff_seconds` that is not a finite
   number, included) is quarantined with `JobQuarantinedEvent`; a job file whose move into `corrupt/` fails is
-  left in place with a warning naming it, and no event is emitted.
+  left in place with one warning naming it per queue instance, and no event is emitted.
   `recover_interrupted_sessions` returns every session it marks interrupted; a running session it cannot rewrite
   (data the writer refuses, such as NaN) stays running and is named in a warning. A pending job, or a claimed job
   whose lease has expired, whose id is outside the alphabet is quarantined with `JobQuarantinedEvent`, and
@@ -68,12 +68,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `history_length` that is not an int or is negative (the message says negative), or a `checkpoint_id` or
   `created_at` that is not a str. One shape rule serves `AgentCheckpoint.from_dict`, a foreign checkpoint's
   rebuild and an `AgentCheckpoint` the store writes as it is.
-- A bound `CostBudget`'s day ledger is read, changed and written (each write fsynced) in a worker thread on the
-  async paths: every shipped adapter's `ainvoke` opens `ModelInvocation` with `async with`, and
-  `consume_model_stream` runs its reserve, settle and release through `budget_step_off_loop`, so the event loop
-  never waits on the ledger; concurrent charges lose no update, and a reservation a cancellation keeps from its
-  caller is handed back. `invoke` and the `CostBudget` methods stay synchronous. A custom adapter opens
-  `self._invocation(messages)` with `async with` in its `ainvoke`.
+- The `CostBudget` day ledger is shared without losing a call or a charge. Each reserve, settle and release is one
+  read-modify-write of the ledger (a model call writes it twice: reserve and settle). Budgets on one ledger in one
+  process take turns at an in-process gate, and on the async paths their steps run in order on one thread per
+  ledger (`fairlib-day-ledger`); the cross-process lock waits up to 30 s for another process, so
+  `DayLedgerBusyError` means a peer process held it that long. Each write fsyncs the file under the lock and the
+  directory after the lock is released. A settle or release that a busy lock or an `OSError` keeps from the file
+  is logged, kept in process and written by the next ledger write. The constructor, a day roll and
+  `gate_before_call` read the ledger without a lock. One ledger is a serial resource of about one call per two
+  durable writes (about 8 calls/s across processes measured on a local disk).
+- On the async paths a bound `CostBudget`'s ledger work never blocks the event loop: OpenAI, Anthropic, Gemini and
+  Ollama open `ModelInvocation` with `async with` in `ainvoke`, HuggingFace and the load balancer run `invoke` in
+  a worker thread, and `consume_model_stream` runs its reserve, settle and release on the ledger's thread. A
+  reservation a cancellation keeps from its caller is handed back. `BudgetExceededEvent` is published on the
+  event-loop thread, before the `BudgetExceededError` it accompanies. `invoke` and the `CostBudget` methods stay
+  synchronous; a ledger write made on an event-loop thread (a plain `with` in an async adapter body, or a
+  `CostBudget` method called from async code) logs one warning per process. A custom adapter opens
+  `self._invocation(messages)` with `async with` in its `ainvoke`; the `ainvoke_budget_steps_off_loop`
+  conformance check verifies it.
 - The `CostBudget` day ledger is read with `read_json_document`: a ledger that is not valid UTF-8, repeats a day,
   holds a number too long to read or nests too deep is `ConfigurationError`, and the budget fails closed on it as
   on any corrupt ledger; a missing ledger is an empty day.
@@ -1683,10 +1695,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `BaseAgent.replace_checkpoints(checkpoints)`: replaces the agent's recorded checkpoints, refusing an entry that is
   not an `AbstractCheckpoint` with `ConfigurationError`; `JsonSessionStore.restore_agent` restores through it, and
   so does a session store of any backend.
-- `ModelInvocation` is an async context manager as well (`async with`), and
-  `fairlib.core.model_invocation.budget_step_off_loop` runs one budget step in a worker thread.
+- `ModelInvocation` is an async context manager as well (`async with`).
+- The chat-model conformance check `ainvoke_budget_steps_off_loop`: `ainvoke` runs a bound `CostBudget`'s reserve
+  and settle off the event-loop thread.
+- `write_text_atomic(..., sync_directory=False)` leaves the directory fsync to the caller (`fsync_directory`), for
+  a writer that renames under a shared lock and syncs the directory after releasing it.
 - `fairlib.core.persistence.is_storage_id`, `fsync_directory` and `shown_file_names`;
-  `fairlib.core.json_utils.nests_too_deep`.
+  `fairlib.core.json_utils.nests_too_deep`; `fairlib.core.text_hygiene.LONE_SURROGATE`.
 - `AbstractTool.on_run_start(context)` and `ToolRunContext`; `AbstractToolExecutor.start_run(context)`. The tool
   conformance suite checks `on_run_start` (a synchronous method that returns None) and starts a run on the tool
   before every behavioral call.

@@ -13,7 +13,6 @@ settles); the bus event is telemetry after settle.
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import threading
@@ -29,10 +28,9 @@ from typing import (
     Optional,
     Sequence,
     Tuple,
-    TypeVar,
 )
 
-from fairlib.core.budget import CostBudget, require_cost_budget
+from fairlib.core.budget import CostBudget, budget_step_off_loop, require_cost_budget
 from fairlib.core.errors import ConfigurationError, DegradedResponse, FairlibError
 from fairlib.core.events import (
     FairlibEvent,
@@ -59,7 +57,6 @@ __all__ = [
     "ModelIdentity",
     "ModelInvocation",
     "StreamBudgetHold",
-    "budget_step_off_loop",
     "failure_usage",
     "reply_usage",
     "request_digest",
@@ -350,56 +347,23 @@ def stream_budget_scope(hold: StreamBudgetHold) -> Iterator[None]:
         _STREAM_BUDGET_HOLD.reset(token)
 
 
-_T = TypeVar("_T")
-
-
-async def budget_step_off_loop(
-    step: Callable[[], _T], *, undo: Optional[Callable[[_T], None]] = None
-) -> _T:
-    """Run one CostBudget step in a worker thread and return what it returns.
-
-    The async paths that charge a budget (ModelInvocation under async with,
-    and consume_model_stream) run every reserve, settle and release through
-    here, so the day ledger's read, write and fsync never block the event
-    loop; the budget's own locks keep concurrent charges from losing an
-    update. The step runs to its end once started: a cancellation that
-    arrives meanwhile waits for it, then undo (when given) runs on the
-    step's result, off the loop too, and the cancellation propagates, so a
-    reservation the caller never received is handed back. An exception the
-    step raises propagates unless a cancellation arrived.
-    """
-    task = asyncio.ensure_future(asyncio.to_thread(step))
-    cancelled = False
-    while not task.done():
-        try:
-            await asyncio.wait({task})
-        except asyncio.CancelledError:
-            cancelled = True
-    if not cancelled:
-        return task.result()
-    if task.cancelled() or task.exception() is not None:
-        raise asyncio.CancelledError
-    if undo is not None:
-        result = task.result()
-        await budget_step_off_loop(lambda: undo(result))
-    raise asyncio.CancelledError
-
-
 class ModelInvocation:
     """Context manager timing one model call and emitting its accounting event.
 
     A sync adapter body opens it as a with-block and an async one as an
-    async with-block, whose budget steps run in a worker thread (see
-    budget_step_off_loop); the adapter passes the returned reply through
-    completed() so the reply's usage record rides on the event. An exception leaving the block
-    is recorded as a FAILED outcome with its type name and re-raised.
+    async with-block, whose budget steps run off the event loop (see
+    budget_step_off_loop). The adapter passes the returned reply through
+    completed() so the reply's usage record rides on the event. An
+    exception leaving the block is recorded as a FAILED outcome with its
+    type name and re-raised.
 
     Accounting never fails or masks the call it describes, by
     construction: every read of caller or adapter data (the request
     messages, the reply) happens at entry or in completed(), through a
     total helper that yields a sentinel or None on any failure, and
-    __exit__ reads only values already materialized as base types plus
-    one guarded emit. With no emit target the block costs one clock read.
+    __exit__ and __aexit__ read only values already materialized as base
+    types, then publish the event in a finally with one guarded emit. With
+    no emit target the block costs one clock read.
 
     Construction refuses a non-None budget outside the CostBudget hierarchy
     with ConfigurationError, before any reservation or provider call.
@@ -452,21 +416,26 @@ class ModelInvocation:
     def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
         error = exc if isinstance(exc, BaseException) else None
         billed = failure_usage(error) if error is not None else None
-        self._account(error is not None, billed)
-        self._publish(error, billed)
+        try:
+            self._account(error is not None, billed)
+        finally:
+            self._publish(error, billed)
 
     async def __aenter__(self) -> "ModelInvocation":
         """Open the block in an async adapter body; the budget steps run off the loop.
 
         The reservation (and the day-ledger read, write and fsync it makes)
-        runs in a worker thread through budget_step_off_loop, so the event
-        loop never waits on the ledger. A cancellation that lands while it
-        runs hands the reservation back before it propagates.
+        runs on the ledger's own thread through budget_step_off_loop, so the
+        event loop never waits on the ledger. A cancellation that lands while
+        it runs hands the reservation back before it propagates.
         """
         self._begin()
-        if self._budget is not None and self._llm is not None:
+        budget = self._budget
+        if budget is not None and self._llm is not None:
             await budget_step_off_loop(
-                self._reserve_budget, undo=lambda _: self._safe_release_budget()
+                budget,
+                self._reserve_budget,
+                undo=lambda _: self._safe_release_budget(),
             )
         return self
 
@@ -474,9 +443,12 @@ class ModelInvocation:
         error = exc if isinstance(exc, BaseException) else None
         billed = failure_usage(error) if error is not None else None
         failed = error is not None
+        budget = self._budget
         try:
-            if self._budget is not None:
-                await budget_step_off_loop(lambda: self._account(failed, billed))
+            if budget is not None:
+                await budget_step_off_loop(
+                    budget, lambda: self._account(failed, billed)
+                )
             else:
                 self._account(failed, billed)
         finally:

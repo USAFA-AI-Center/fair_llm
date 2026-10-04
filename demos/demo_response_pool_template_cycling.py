@@ -124,9 +124,9 @@ async def demo_pool_in_agent(pool: ResponsePool) -> None:
     registry.register_tool(TutorRedirectTool(pool))
     executor = ToolExecutor(registry)
     planner = SimpleReActPlanner(llm, registry)
-    # The role names the two steps of a request. Told only to call the tool
-    # once and then answer, the model reads each redirect as the student's
-    # progress and calls the tool again with a new hint until max_steps.
+    # The role names the two steps of a request (call the tool once, then
+    # answer with its result word for word), so the model answers after one
+    # tool call.
     planner.prompt_builder.role_definition = RoleDefinition(
         "You relay tutor redirects for a math teacher. For each request, take "
         "exactly two steps. Step 1: call tutor_redirect once with a short hint "
