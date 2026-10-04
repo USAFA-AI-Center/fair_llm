@@ -16,6 +16,7 @@ verification (post-action checks), and screening (the shared outcome shape).
 
 import dataclasses
 import difflib
+import uuid
 from typing import (
     Any,
     Dict,
@@ -78,6 +79,7 @@ from fairlib.core.interfaces.lifecycle_hooks import (
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.interfaces.tools import ToolRunContext
 from fairlib.core.limits import (
     bounded,
     exact_isinstance,
@@ -674,6 +676,10 @@ class SimpleAgent(BaseAgent):
             active_hooks = self._lifecycle_hooks
         else:
             warn_if_hooks_register_no_points(active_hooks)
+
+        # Every registered tool starts its run-scoped state, once per run and
+        # resumed runs included, before the run's first model call.
+        self.tool_executor.start_run(ToolRunContext(run_id=uuid.uuid4().hex))
 
         # Fast path: no validator.
         if validator is None:

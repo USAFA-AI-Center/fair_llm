@@ -241,6 +241,10 @@ def test_batch_path_defers_events_to_executor_when_bus_shared(
         def __init__(self, bus):
             self.event_bus = bus
 
+        def start_run(self, context):
+            # No tools are registered, so a run starts nothing.
+            pass
+
         async def aexecute(self, tool_name, tool_input):
             return "obs"
 

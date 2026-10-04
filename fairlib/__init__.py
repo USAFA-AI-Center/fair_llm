@@ -200,6 +200,7 @@ _LAZY_LOAD_MAP = {
     "AbstractStreamFilter": "fairlib.core.interfaces.streaming",
     "AbstractTool": "fairlib.core.interfaces.tools",
     "AbstractToolRegistry": "fairlib.core.interfaces.tools",
+    "ToolRunContext": "fairlib.core.interfaces.tools",
     "AbstractMemory": "fairlib.core.interfaces.memory",
     "AbstractArtifactReGrounder": "fairlib.core.interfaces.memory",
     "AbstractVectorStore": "fairlib.core.interfaces.memory",
@@ -529,6 +530,7 @@ __all__ = [
     "AbstractStreamFilter",
     "AbstractTool",
     "AbstractToolRegistry",
+    "ToolRunContext",
     "AbstractMemory",
     "AbstractArtifactReGrounder",
     "AbstractVectorStore",
@@ -710,7 +712,11 @@ if TYPE_CHECKING:
     from fairlib.core.interfaces.model_manager import AbstractModelManager
     from fairlib.core.interfaces.planner import AbstractPlanner
     from fairlib.core.interfaces.streaming import AbstractStreamFilter
-    from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+    from fairlib.core.interfaces.tools import (
+        AbstractTool,
+        AbstractToolRegistry,
+        ToolRunContext,
+    )
     from fairlib.core.interfaces.tools import (
         StringInput,
         TextResult,

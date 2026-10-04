@@ -279,6 +279,12 @@ class BaseAgent(ABC):
     ) -> str:
         """Run the agent's reasoning loop on one user turn.
 
+        An implementation whose loop dispatches tools through an
+        AbstractToolExecutor calls its start_run once at the start of each
+        run, resumed runs included, before the first model call (for example
+        self.tool_executor.start_run(ToolRunContext(run_id=uuid4().hex))), so
+        every registered tool starts its run-scoped state; SimpleAgent does.
+
         Args:
             user_input: A plain string, or a pre-built Message with role="user"
                 when the caller wants to attach importance or metadata to the

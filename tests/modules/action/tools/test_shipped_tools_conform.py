@@ -192,15 +192,14 @@ def _file_root(tmp_path):
 
 
 def _rag_case(tmp) -> ToolConformanceCase:
-    # The tool numbers sources across calls (session-scoped grounding); the
-    # case resets that between calls so identical queries render identically.
+    # The tool numbers sources per run; the suite starts a run before every
+    # behavioral call, so identical queries render identically.
     tool = RAGQueryTool(FakeRetriever(), top_k=1)
     return ToolConformanceCase(
         tool,
         RAGQueryInput(query="frost limit for pier work"),
         "frost limit",
         failing_input=RAGQueryInput(query="explode"),
-        reset=tool.reset_grounding,
     )
 
 

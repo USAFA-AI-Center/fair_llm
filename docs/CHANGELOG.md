@@ -77,6 +77,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `SimpleAgent` refuses a `budget` that is not a `CostBudget` with `ConfigurationError`, before binding
   or attaching it, and `AgentFactory` refuses a model whose bound `cost_budget` is not a `CostBudget` the same way.
   Migration: pass a `CostBudget` as an agent's `budget`.
+- **Breaking:** `RAGQueryTool.reset_grounding` is removed: every agent run starts at `[S1]` through
+  `AbstractTool.on_run_start`, which `SimpleAgent` runs for every registered tool at the start of each run, resumed
+  runs included (an agent loop of your own calls `tool_executor.start_run`); `grounded_context` stays readable after
+  the run. Migration: delete calls to `reset_grounding` (an agent loop of your own calls `tool_executor.start_run`
+  per run).
 - Session, checkpoint, trace, budget-ledger, queue and agent-config files are written atomically (a crash leaves the
   previous file). A symlink at the target is replaced by a regular file, not written through; the file the link
   names is untouched.
@@ -1603,6 +1608,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `AbstractTool.on_run_start(context)` and `ToolRunContext`; `AbstractToolExecutor.start_run(context)`. The tool
+  conformance suite checks `on_run_start` (a synchronous method that returns None) and starts a run on the tool
+  before every behavioral call.
 - `CrossEncoderScorer` protocol (`fairlib.core.interfaces.memory`).
 - `checked_read_members` on `AbstractAgentRunTrace`, `AbstractTraceEventRecord`, `AbstractTraceStepRecord`,
   `AbstractCheckpoint` and `AbstractSessionRecord`.
