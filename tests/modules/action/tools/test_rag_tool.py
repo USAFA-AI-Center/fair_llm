@@ -226,3 +226,25 @@ class TestRAGQueryToolHardening:
         assert "\u200b" not in rendered
         assert "\u202e" not in rendered
         assert "[S1]" in rendered
+
+
+def test_a_typed_retriever_failure_keeps_its_kind():
+    """A model failure inside retrieval surfaces with its kind and retryability."""
+    from fairlib.core.errors import DegradedResponse
+
+    error = DegradedResponse.for_kind(
+        DegradedResponse.Kind.CONNECTION, "embedder unreachable"
+    )
+
+    class _DegradedRetriever:
+        async def aretrieve(self, *args, **kwargs):
+            raise error
+
+    tool = RAGQueryTool(_DegradedRetriever())
+    with pytest.raises(ToolInvocationError) as caught:
+        asyncio.run(tool.acall(RAGQueryInput(query="q")))
+
+    assert caught.value.kind is ToolInvocationError.Kind.CONNECTION
+    assert caught.value.retryable is True
+    assert caught.value.tool_name == tool.name
+    assert caught.value.__cause__ is error

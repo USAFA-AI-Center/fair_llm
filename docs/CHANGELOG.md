@@ -82,6 +82,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runs included (an agent loop of your own calls `tool_executor.start_run`); `grounded_context` stays readable after
   the run. Migration: delete calls to `reset_grounding` (an agent loop of your own calls `tool_executor.start_run`
   per run).
+- **Breaking:** `GradeAggregator` refuses grades whose criteria sets differ (`ConfigurationError`) and reports
+  criteria in first-seen order; `calculate_grade_statistics` does the same.
+- **Breaking:** the grading tools send no sampling option of their own: a grading call runs at the run's generation
+  options (`arun(..., generation_options=...)`) over the model's configured defaults. To grade greedily, configure
+  the grading model greedy (`HuggingFaceAdapter(..., do_sample=False)`, or `temperature: 0` for an API model).
+  Migration: configure the grading model's sampling, or pass `generation_options` to `arun`.
+- **Breaking:** `ToolInvocationError.classify` keeps a `DegradedResponse`'s retryability and back-off, and its kind
+  where the tool kinds name it (rate limit, timeout, connection, resource exhausted); any other kind, a server error
+  included, is `UNKNOWN` with the `DegradedResponse`'s retryability. Tools that call a model surface those failures
+  this way (the grading tools and `RAGQueryTool` raise `ToolInvocationError.wrap` of the failure). Migration: route
+  on `ToolInvocationError.kind` RATE_LIMIT / TIMEOUT / CONNECTION and on `retryable` for model failures inside
+  tools.
 - Session, checkpoint, trace, budget-ledger, queue and agent-config files are written atomically (a crash leaves the
   previous file). A symlink at the target is replaced by a regular file, not written through; the file the link
   names is untouched.
@@ -1619,6 +1631,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `loop_guard.repeat_signature_threshold`, `loop_guard.consecutive_error_threshold`, `loop_guard.stop_on_trip` (off:
   the guard only signals), and `LoopGuardStoppedError`, raised after `LoopGuardTrippedEvent` when the switch is on.
 - `strict_json_data` and `write_text_atomic` (`fairlib.core.persistence`).
+- `create_agent(max_steps=, prompt_builder=)` (`fairlib.utils.autograder_utils`); the role description becomes the
+  given builder's role definition.
 - `response_schema`, a call-only neutral generation option: a JSON Schema (a dict whose root type is object) the
   model's reply is constrained to (`CALL_ONLY_OPTION_NAMES`). A run's `generation_options` and a model's construction
   options refuse it. Ollama carries it as `format`, OpenAI as strict `json_schema`, Anthropic as `output_config.format`,

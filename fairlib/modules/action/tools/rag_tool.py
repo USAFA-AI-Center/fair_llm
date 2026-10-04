@@ -15,7 +15,7 @@ from typing import Optional
 from pydantic import BaseModel, Field
 
 from fairlib import AbstractRetriever, AbstractTool
-from fairlib.core.errors import ToolInvocationError
+from fairlib.core.errors import FairlibError, ToolInvocationError
 from fairlib.core.grounding import GroundedContext, GroundedSource, documents_from_hits
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.grounding import AbstractGroundedContextBuilder
@@ -25,7 +25,13 @@ from fairlib.core.interfaces.tools import (
     ToolOutput,
     ToolRunContext,
 )
-from fairlib.core.limits import bounded, exception_text, limit
+from fairlib.core.limits import (
+    bounded,
+    exact_isinstance,
+    exception_text,
+    exception_type_name,
+    limit,
+)
 from fairlib.core.log import get_logger
 from fairlib.core.text_hygiene import strip_invisible_text
 from fairlib.core.types import Document
@@ -138,19 +144,24 @@ class RAGQueryTool(AbstractTool):
             or a message indicating that no relevant information was found.
 
         Raises:
-            ToolInvocationError: when the retriever fails.
+            ToolInvocationError: when the retriever fails, through
+                ToolInvocationError.wrap, so a typed model failure inside
+                retrieval keeps its kind and retryability.
         """
         query = tool_input.query
         logger.info("Querying knowledge base for: '%s'", query)
         try:
             results = await self.retriever.aretrieve(query=query, top_k=self.top_k)
-        except Exception as e:
-            logger.error("RAG retrieval error: %s", exception_text(e), exc_info=True)
-            raise ToolInvocationError(
-                "Could not query the knowledge base due to an internal error.",
-                tool_name=self.name,
-                raw_output=exception_text(e),
-            ) from e
+        except Exception as exc:
+            failure = ToolInvocationError.wrap(self.name, exc)
+            logger.warning(
+                "RAG retrieval failed (%s): %s: %s",
+                failure.kind.value,
+                exception_type_name(exc),
+                exception_text(exc),
+                exc_info=not exact_isinstance(exc, FairlibError),
+            )
+            raise failure from exc
 
         if not results:
             return TextResult(

@@ -382,3 +382,47 @@ def test_sandbox_errors_are_exported_from_the_package() -> None:
         assert name in fairlib.__all__
         assert name in errors_mod.__all__
         assert getattr(fairlib, name) is getattr(errors_mod, name)
+
+
+def test_classify_keeps_a_model_failure_kind_the_tool_kinds_name() -> None:
+    """Four model kinds keep their name; every other one is UNKNOWN, each with its own retryability."""
+    from fairlib.core.errors import DegradedResponse
+
+    named = {
+        DegradedResponse.Kind.RATE_LIMIT: ToolInvocationError.Kind.RATE_LIMIT,
+        DegradedResponse.Kind.TIMEOUT: ToolInvocationError.Kind.TIMEOUT,
+        DegradedResponse.Kind.CONNECTION: ToolInvocationError.Kind.CONNECTION,
+        DegradedResponse.Kind.RESOURCE_EXHAUSTED: (
+            ToolInvocationError.Kind.RESOURCE_EXHAUSTED
+        ),
+    }
+    for model_kind in DegradedResponse.Kind:
+        degraded = DegradedResponse.for_kind(model_kind, "model failed")
+        err = ToolInvocationError.classify(degraded, tool_name="grader")
+        expected = named.get(model_kind, ToolInvocationError.Kind.UNKNOWN)
+        assert type(err) is ToolInvocationError, model_kind
+        assert err.kind is expected, model_kind
+        assert err.retryable is degraded.retryable, model_kind
+        assert err.tool_name == "grader"
+    server = ToolInvocationError.classify(
+        DegradedResponse.for_kind(DegradedResponse.Kind.SERVER_ERROR, "5xx"),
+        tool_name="grader",
+    )
+    assert (server.kind, server.retryable) == (ToolInvocationError.Kind.UNKNOWN, True)
+
+
+def test_wrap_copies_a_degraded_response_back_off() -> None:
+    from fairlib.core.errors import DegradedResponse
+
+    degraded = DegradedResponse.for_kind(
+        DegradedResponse.Kind.TIMEOUT, "slow", retry_after=2.5
+    )
+
+    err = ToolInvocationError.wrap("grader", degraded)
+
+    assert (err.kind, err.retryable, err.retry_after) == (
+        ToolInvocationError.Kind.TIMEOUT,
+        True,
+        2.5,
+    )
+    assert err.raw_output == "slow"

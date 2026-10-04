@@ -494,7 +494,14 @@ class ToolInvocationError(FairlibError):
 
     @classmethod
     def classify(cls, exc: Exception, *, tool_name: str) -> "ToolInvocationError":
-        """Turn a raw exception into a typed ToolInvocationError with policy fields."""
+        """Turn a raw exception into a typed ToolInvocationError with policy fields.
+
+        A DegradedResponse (a model call the tool made failed) keeps its
+        retryability and back-off, and its kind where a tool kind has the
+        same name (RATE_LIMIT, TIMEOUT, CONNECTION, RESOURCE_EXHAUSTED);
+        every other model kind is UNKNOWN with the DegradedResponse's own
+        retryability, so a SERVER_ERROR is UNKNOWN and retryable.
+        """
         if exact_isinstance(exc, cls):
             if exc.tool_name == tool_name:
                 return exc
@@ -522,6 +529,20 @@ class ToolInvocationError(FairlibError):
                 bound=exc.bound,
                 limit=exc.limit,
                 tool_name=tool_name,
+            )
+
+        if exact_isinstance(exc, DegradedResponse):
+            # A model call inside the tool failed typed: its kind keeps its
+            # name where the tool kinds have it, and its retryability and
+            # back-off are its own policy, not recomputed from the tool kind.
+            text = exception_text(exc)
+            return cls(
+                f"Tool '{tool_name}' raised: {text}",
+                tool_name=tool_name,
+                raw_output=text,
+                kind=_TOOL_KIND_OF_MODEL_KIND.get(exc.kind, cls.Kind.UNKNOWN),
+                retryable=exc.retryable,
+                retry_after=exc.retry_after,
             )
 
         kind = cls.Kind.UNKNOWN
@@ -612,6 +633,18 @@ class ToolInvocationError(FairlibError):
         return collapse_untrusted_text(
             f"Error in tool '{self.tool_name}': {self}", None
         )
+
+
+# The model failure kinds a tool kind names; ToolInvocationError.classify
+# gives every other DegradedResponse kind UNKNOWN.
+_TOOL_KIND_OF_MODEL_KIND: dict = {
+    DegradedResponse.Kind.RATE_LIMIT: ToolInvocationError.Kind.RATE_LIMIT,
+    DegradedResponse.Kind.TIMEOUT: ToolInvocationError.Kind.TIMEOUT,
+    DegradedResponse.Kind.CONNECTION: ToolInvocationError.Kind.CONNECTION,
+    DegradedResponse.Kind.RESOURCE_EXHAUSTED: (
+        ToolInvocationError.Kind.RESOURCE_EXHAUSTED
+    ),
+}
 
 
 class EgressPolicyDeniedError(FairlibError):
