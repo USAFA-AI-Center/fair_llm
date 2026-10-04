@@ -1630,6 +1630,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hf-qwen25-7b multi_action 21 -> 18 and ollama-llama31-8b react 19 -> 17 regress with no parse failure and no code
   cause (recorded residue).
 
+- `docs/evaluation/P5_merge_C0_DIFF.md`, `P5_merge_C2_DIFF.md`: the strict-default head against a same-day control at
+  7f4756d9 under C0 (the shipped settings) and C2 (the strict text path): 18 of 18 cells within the regression rule on
+  each, none incomplete, and no constrained call declined under C0; the Ollama cells from two clean resident
+  repetitions per cell.
+
 - `docs/evaluation/`: the tool-input grid at 15176177 against same-day controls at 91257e83. Under C0 (the settings at
   15176177: constrained decoding on every route that declares `response_schema`, tool input read leniently) all 18 cells
   are within the regression rule, every call is constrained and none is declined. Under C1 (the text path 15176177 reads
