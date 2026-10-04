@@ -149,6 +149,28 @@ def _connect_failure_text(error: BaseException) -> str:
     return bounded("; ".join(parts) or _described(error), _FAILURE_TEXT_CHARS)
 
 
+# How long a live session is given to close before its task is cancelled.
+_SHUTDOWN_SECONDS = 5.0
+
+
+async def _finished(task: "asyncio.Task[Any]") -> Optional[BaseException]:
+    """Wait until task is done, returning a cancellation of the waiting task meanwhile.
+
+    The connection task's own outcome is read and dropped: it stores its
+    failure in _connection_error itself, and its cancellation is the
+    teardown's doing.
+    """
+    caught: Optional[BaseException] = None
+    while not task.done():
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError as exc:
+            caught = exc
+    if not task.cancelled():
+        task.exception()
+    return caught
+
+
 class MCPClient:
     """
     A client for a single MCP server. The connection lives in a background
@@ -198,6 +220,12 @@ class MCPClient:
         """
         Start the connection task and wait until the session is ready.
 
+        A connect that does not end ready (a timeout, a failed connection,
+        or the caller's cancellation) cancels the connection task at once
+        and waits for it, so the transport and a stdio server process are
+        gone before connect returns. A cancellation of the task awaiting
+        connect is raised in it after that teardown.
+
         Raises:
             ConfigurationError: If the transport type is unknown.
             MCPError: If the connection fails or times out.
@@ -224,14 +252,20 @@ class MCPClient:
         else:
             raise ConfigurationError(f"Unknown transport: {self.config.transport}")
 
+        # Every exit that does not end ready tears the connection down first,
+        # so no connection task and no stdio server process outlives it.
         try:
             await asyncio.wait_for(ready_event.wait(), timeout=self.config.timeout)
         except asyncio.TimeoutError:
-            shutdown_event.set()
+            await self._teardown()
             raise MCPError(f"Connection to MCP server '{self.name}' timed out")
+        except BaseException:
+            await self._teardown()
+            raise
 
         error = self._connection_error
         if error is not None:
+            await self._teardown()
             raise MCPError(
                 f"Failed to connect to MCP server '{self.name}': "
                 f"{_connect_failure_text(error)}"
@@ -310,29 +344,40 @@ class MCPClient:
             self._connected = False
 
     async def disconnect(self) -> None:
-        """Signal the connection task to shut down, cancelling it if it does
-        not finish within five seconds, and reset all connection state."""
+        """Shut the connection down and reset all connection state.
+
+        A live session is asked to close and given five seconds before its
+        task is cancelled. A cancellation of the task awaiting disconnect
+        is raised in it after the teardown, once the state is reset.
+        """
         if not self._connected and self._connection_task is None:
             return
+        await self._teardown()
 
+    async def _teardown(self) -> None:
+        """Stop the connection task, wait until it is done, and reset the state.
+
+        A session that became ready is signalled to close and waited for up
+        to _SHUTDOWN_SECONDS before its task is cancelled; one that never
+        became ready is still inside its handshake, which never reaches the
+        shutdown wait, so its task is cancelled at once. The task's own
+        cancellation is absorbed; a cancellation of the task running this
+        teardown is raised once the connection task is done and the state
+        is reset.
+        """
+        task = self._connection_task
+        interrupted: Optional[BaseException] = None
         try:
-            if self._shutdown_event is not None:
-                self._shutdown_event.set()
-
-            if self._connection_task is not None:
-                try:
-                    await asyncio.wait_for(
-                        asyncio.shield(self._connection_task), timeout=5.0
-                    )
-                except asyncio.TimeoutError:
-                    self._connection_task.cancel()
+            if task is not None:
+                if self._connected and self._shutdown_event is not None:
+                    self._shutdown_event.set()
                     try:
-                        await self._connection_task
-                    except asyncio.CancelledError:
-                        pass
-                except asyncio.CancelledError:
-                    pass
-
+                        await asyncio.wait({task}, timeout=_SHUTDOWN_SECONDS)
+                    except asyncio.CancelledError as exc:
+                        interrupted = exc
+                if not task.done():
+                    task.cancel()
+                interrupted = await _finished(task) or interrupted
         finally:
             self.session = None
             self._connection_task = None
@@ -340,6 +385,8 @@ class MCPClient:
             self._ready_event = None
             self._connected = False
             self._tools_cache = None
+        if interrupted is not None:
+            raise interrupted
 
     async def list_tools(self, refresh: bool = False) -> List[Dict[str, Any]]:
         """
@@ -386,15 +433,22 @@ class MCPClient:
             arguments: Arguments to pass to the tool.
 
         Raises:
-            MCPError: If not connected or the call exceeds the configured timeout.
-            ToolInvocationError: If the server reports the call as a tool
-                error (a result with isError set); the server's text is
-                rendered by render_server_text (cleaned, then bounded) into
-                the message and raw_output.
+            ToolInvocationError: With kind CONNECTION when not connected
+                (not retryable: the same call fails until the client
+                connects again), with kind TIMEOUT (retryable) when the call
+                exceeds the configured timeout, and when the server reports
+                the call as a tool error (a result with isError set); the
+                server's text is rendered by render_server_text (cleaned,
+                then bounded) into the message and raw_output.
         """
         session = self.session
         if not self.is_connected or session is None:
-            raise MCPError("Not connected to MCP server")
+            raise ToolInvocationError(
+                f"Not connected to MCP server '{self.name}'",
+                tool_name=tool_name,
+                kind=ToolInvocationError.Kind.CONNECTION,
+                retryable=False,
+            )
 
         try:
             result = await asyncio.wait_for(
@@ -403,7 +457,11 @@ class MCPClient:
             )
 
         except asyncio.TimeoutError:
-            raise MCPError(f"Tool '{tool_name}' timed out after {self.config.timeout}s")
+            raise ToolInvocationError(
+                f"Tool '{tool_name}' timed out after {self.config.timeout}s",
+                tool_name=tool_name,
+                kind=ToolInvocationError.Kind.TIMEOUT,
+            ) from None
 
         if hasattr(result, "content"):
             contents = result.content

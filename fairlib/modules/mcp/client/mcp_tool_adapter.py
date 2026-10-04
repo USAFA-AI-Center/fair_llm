@@ -27,7 +27,13 @@ from fairlib.core.interfaces.tools import (
     ToolOutput,
     is_verified_no_agent_side_egress,
 )
-from fairlib.core.limits import exact_str, exception_text, exception_type_name, limit
+from fairlib.core.limits import (
+    exact_isinstance,
+    exact_str,
+    exception_text,
+    exception_type_name,
+    limit,
+)
 from fairlib.core.log import get_logger
 from fairlib.core.prompts.schema_render import (
     render_schema_hint,
@@ -329,7 +335,8 @@ class MCPToolAdapter(AbstractTool):
         as a TextResult.
 
         The input model is turned back into the arguments dict the MCP server
-        expects (unset optional fields are dropped), keyed by the raw wire
+        expects (a field the model left out is dropped, a null it wrote is
+        sent), keyed by the raw wire
         names the server declared. Only keys declared on the synthesized input
         schema (or, when synthesis produced an empty model, on the original
         JSON-schema properties) are forwarded, so extra=allow validation
@@ -350,11 +357,16 @@ class MCPToolAdapter(AbstractTool):
         Raises:
             ToolInputValidationError: when the input has keys the tool does
                 not declare.
-            ToolInvocationError: when the MCP call fails.
+            ToolInvocationError: when the MCP call fails. The client's own
+                ToolInvocationError keeps its kind and retryability and takes
+                this tool's name; any other failure is classified by
+                ToolInvocationError.classify, its text cleaned as server text.
         """
         # Dump by alias so the exact server wire keys are sent; the
         # allowlist is built in the same wire namespace.
-        arguments = tool_input.model_dump(exclude_none=True, by_alias=True)
+        # exclude_unset drops a field the model left out and keeps a null it
+        # wrote, so an explicit null reaches the server.
+        arguments = tool_input.model_dump(exclude_unset=True, by_alias=True)
         declared = frozenset(
             field.serialization_alias if field.serialization_alias is not None else name
             for name, field in type(tool_input).model_fields.items()
@@ -391,11 +403,22 @@ class MCPToolAdapter(AbstractTool):
         try:
             result = await self._client.call_tool(self._mcp_tool_name, arguments)
         except Exception as e:
+            if exact_isinstance(e, ToolInvocationError):
+                # The client's typed failure keeps its kind, retryability and
+                # back-off; only its tool name becomes this tool's.
+                relabeled = e.with_tool_name(self.name)
+                if relabeled is e:
+                    raise
+                raise relabeled from e
+            policy = ToolInvocationError.classify(e, tool_name=self.name)
             text = render_server_text(exception_text(e))
             raise ToolInvocationError(
                 f"Error calling MCP tool '{self._mcp_tool_name}': {text}",
                 tool_name=self.name,
                 raw_output=text,
+                kind=policy.kind,
+                retryable=policy.retryable,
+                retry_after=policy.retry_after,
             ) from e
         text = result if isinstance(result, str) else str(result)
         return TextResult(result=render_server_text(text))

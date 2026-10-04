@@ -103,6 +103,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   slashes (`sub/beta.txt`) in both loaders, so same-named files in different folders stay distinct; a chunk's label
   keeps its page, segment and chunk suffix (`sub/notes.pdf - Page 3 (Chunk 2)`), and `filename` stays the file name.
   Migration: read the file name with `Path(source).name`.
+- **Breaking:** `MCPServer` refuses two resources whose URIs normalize to the same one, two prompts with one name, or a
+  resource URI that does not parse, with `ConfigurationError` when it is built. Migration: give `MCPServer` distinct
+  resource URIs and prompt names.
+- **Breaking:** `MCPClient.call_tool` raises `ToolInvocationError` with kind `CONNECTION` (not retryable) when the
+  client is not connected and with kind `TIMEOUT` (retryable) when the call exceeds the configured timeout.
+  Migration: catch `ToolInvocationError` and route on its `kind` around `call_tool`.
 - **Breaking:** `GradeAggregator` refuses grades whose criteria sets differ (`ConfigurationError`) and reports
   criteria in first-seen order; `calculate_grade_statistics` does the same.
 - **Breaking:** the grading tools send no sampling option of their own: a grading call runs at the run's generation
@@ -120,6 +126,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   through; the file the link names is untouched.
 - When the summarizer's reply is cut off by its output budget or is empty, the history is kept verbatim and
   `MemorySummarizedEvent` fires with `SummarizationReason.SUMMARY_TRUNCATED` or `SUMMARY_EMPTY`.
+- MCP: resource URIs are normalized once, so a resource is listed and read under one URI; a connect
+  that does not end ready (a timeout, a failed connection, or the caller's cancellation) tears down the connection
+  and a stdio server process at once; cancelling the task awaiting `connect` (while it waits for the server or
+  during the teardown) or `disconnect` raises `CancelledError` in it after the teardown; a client tool failure
+  keeps its kind through `MCPToolAdapter`; a null the model wrote is forwarded, and a field it left out is not
+  sent.
 - **Breaking:** text-path replies are read one way. SimpleReActPlanner's `tool_input` line is one JSON object (a
   final answer's is `{"text": "..."}`), and a ReActPlanner or MultiActionReActPlanner reply is one JSON object.
   Anything else (field=value text, bare text, a quoted string, a markdown fence, text before or after the object, a
