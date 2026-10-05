@@ -110,7 +110,12 @@ records that failure as an observation and can continue planning; inspect
 `ToolCallPostEvent.error` for the typed error rather than expecting every
 tool denial to escape `arun`. A runtime network tool can instead wrap a host
 denial in `NetworkEgressDeniedError`, preserving the capability error as its
-cause. `CapabilityDeniedEvent` reports all four axes.
+cause. `CapabilityDeniedEvent` reports all four axes: a model denial is
+published by the model itself, once, on every bus bound to it (an agent binds
+its bus for the run), so a direct call outside an agent is reported to the
+buses its caller bound; a tool, path or host denial is published by the
+executor, and a registry that refuses a lookup with `CapabilityDeniedError` is
+reported the same way.
 
 The separate `allowed_egress` allowlist is also opt-in. When both a bag and an
 allowlist are supplied, both must permit the checked host. Bag denials occur

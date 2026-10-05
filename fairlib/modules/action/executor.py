@@ -453,13 +453,16 @@ class ToolExecutor(AbstractToolExecutor):
                     tool, model, dispatch, tool_name=tool_name
                 )
         except CapabilityDeniedError as exc:
-            # Path (and other in-tool) capability denials bubble as typed denials.
-            self._emit_capability_denied(
-                tool_name=tool_name,
-                grant_kind=exc.grant_kind,
-                resource=exc.resource,
-                reason=str(exc),
-            )
+            # Path (and other in-tool) capability denials bubble as typed
+            # denials. A model's guard has already published its denial on
+            # the buses bound to the model; this bus hears it once.
+            if not self._already_published(exc):
+                self._emit_capability_denied(
+                    tool_name=tool_name,
+                    grant_kind=exc.grant_kind,
+                    resource=exc.resource,
+                    reason=str(exc),
+                )
             raise ToolInvocationError(
                 str(exc),
                 tool_name=tool_name,
@@ -474,15 +477,18 @@ class ToolExecutor(AbstractToolExecutor):
                 if exact_isinstance(cause, CapabilityDeniedError):
                     grant_kind = cause.grant_kind
                     resource = cause.resource
+                    published = self._already_published(cause)
                 else:
                     grant_kind = "path"
                     resource = str(exc)
-                self._emit_capability_denied(
-                    tool_name=tool_name,
-                    grant_kind=grant_kind,
-                    resource=resource,
-                    reason=str(exc),
-                )
+                    published = False
+                if not published:
+                    self._emit_capability_denied(
+                        tool_name=tool_name,
+                        grant_kind=grant_kind,
+                        resource=resource,
+                        reason=str(exc),
+                    )
             elif exact_isinstance(exc, NetworkEgressDeniedError):
                 # Runtime host denial from a tool that checks each host it
                 # reaches: emit CapabilityDeniedEvent when the cause is a bag
@@ -553,7 +559,10 @@ class ToolExecutor(AbstractToolExecutor):
         A ToolNotFoundError is a TOOL_NOT_FOUND refusal listing the registered
         names the model can call, or saying none are registered; a registry
         that cannot list them breaks its contract, is logged once as a defect,
-        and the refusal says the tools could not be listed. Any other failure
+        and the refusal says the tools could not be listed. A
+        CapabilityDeniedError is a CAPABILITY_DENIED refusal, not retryable,
+        published as one CapabilityDeniedEvent naming the bounded name, as
+        the executor's own grant check is. Any other failure
         breaks the lookup contract too: it is wrapped with the bounded name,
         so a ToolInvocationError keeps its kind and any other exception is
         classified (a ConfigurationError or RuntimeError is UNKNOWN), and an
@@ -582,6 +591,21 @@ class ToolExecutor(AbstractToolExecutor):
                 f"Unknown tool {quoted!r}. {listed}",
                 tool_name=quoted,
                 kind=ToolInvocationError.Kind.TOOL_NOT_FOUND,
+            ) from exc
+        if exact_isinstance(exc, CapabilityDeniedError):
+            # The registry refused the lookup under a capability bag: the
+            # same typed refusal and event as the executor's own grant check.
+            self._emit_capability_denied(
+                tool_name=quoted,
+                grant_kind=exc.grant_kind,
+                resource=bounded(exc.resource, MAX_QUOTED_KEY_CHARS),
+                reason=exception_text(exc),
+            )
+            raise ToolInvocationError(
+                exception_text(exc),
+                tool_name=quoted,
+                kind=ToolInvocationError.Kind.CAPABILITY_DENIED,
+                retryable=False,
             ) from exc
         if not exact_isinstance(exc, FairlibError):
             logger.error(
@@ -861,6 +885,10 @@ class ToolExecutor(AbstractToolExecutor):
                 reason=reason,
             )
         )
+
+    def _already_published(self, denial: CapabilityDeniedError) -> bool:
+        """Whether a model's guard already published this denial on this executor's bus."""
+        return self._events is not None and denial._published_on(self._events)
 
     def _emit_capability_denied(
         self,

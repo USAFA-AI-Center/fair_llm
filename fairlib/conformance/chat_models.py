@@ -82,9 +82,11 @@ from fairlib.core.errors import (
     ConfigurationError,
     DegradedResponse,
     FairlibError,
+    GrantKind,
 )
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
+    CapabilityDeniedEvent,
     ModelInvocationEvent,
     ModelInvocationOutcome,
     ModelRequestEvent,
@@ -1248,7 +1250,12 @@ async def _check_typed_failure(case: ChatModelConformanceCase) -> ConformanceFin
 async def _check_model_capability_gating(
     case: ChatModelConformanceCase,
 ) -> ConformanceFinding:
-    """Pin AbstractChatModel._enforce_model_capability on every adapter."""
+    """Pin AbstractChatModel._enforce_model_capability on every adapter.
+
+    A denied call raises CapabilityDeniedError before transport on every
+    entry and publishes one CapabilityDeniedEvent on the bound bus; a
+    granted call replies.
+    """
     check = "model_capability_gating"
 
     def _describe() -> ModelDescription:
@@ -1290,22 +1297,44 @@ async def _check_model_capability_gating(
         before = await _off_loop(case, lambda: exact_str(repr(hook())))
 
     caught: Optional[BaseException] = None
-    with security_manager_scope(deny_sm):
-        try:
-            await _acall(case, lambda: case.model.ainvoke(case.messages))
-        except CapabilityDeniedError as exc:
-            caught = exc
-        except Exception as exc:
-            return _failed(
-                check,
-                "deny path raised "
-                f"{_failure_text(exc)}; expected CapabilityDeniedError "
-                "before transport",
-            )
+    bus = AgentEventBus()
+    denials: List[CapabilityDeniedEvent] = []
+    bus.subscribe(CapabilityDeniedEvent, denials.append)
+    try:
+        await _off_loop(case, lambda: case.model.bind_event_bus(bus))
+    except Exception as exc:
+        return _failed(check, f"bind_event_bus raised {_failure_text(exc)}")
+    try:
+        with security_manager_scope(deny_sm):
+            try:
+                await _acall(case, lambda: case.model.ainvoke(case.messages))
+            except CapabilityDeniedError as exc:
+                caught = exc
+            except Exception as exc:
+                return _failed(
+                    check,
+                    "deny path raised "
+                    f"{_failure_text(exc)}; expected CapabilityDeniedError "
+                    "before transport",
+                )
+    finally:
+        await _off_loop(case, lambda: case.model.unbind_event_bus(bus))
     if caught is None:
         return _failed(
             check,
             "deny path returned a reply instead of CapabilityDeniedError",
+        )
+    model_denials = [
+        event
+        for event in denials
+        if event.grant_kind == GrantKind.MODEL.value and event.tool_name == ""
+    ]
+    if len(denials) != 1 or len(model_denials) != 1:
+        return _failed(
+            check,
+            f"the denied call published {len(denials)} CapabilityDeniedEvent(s) "
+            "on the bound bus; exactly one with grant_kind model is the "
+            "contract (_enforce_model_capability publishes it)",
         )
     if hook is not None:
         after = await _off_loop(case, lambda: exact_str(repr(hook())))

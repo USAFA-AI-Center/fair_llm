@@ -33,7 +33,6 @@ from fairlib.core.base_agent import BaseAgent
 from fairlib.core.budget import CostBudget, require_cost_budget
 from fairlib.core.capabilities import AgentCapability
 from fairlib.core.errors import (
-    CapabilityDeniedError,
     ConfigurationError,
     DegradedResponse,
     FairlibError,
@@ -49,7 +48,6 @@ from fairlib.core.errors import (
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     AgentStepEvent,
-    CapabilityDeniedEvent,
     DegradedResponseEvent,
     GuardType,
     LifecycleHookPoint,
@@ -881,9 +879,6 @@ class SimpleAgent(BaseAgent):
                     )
                 )
                 _consecutive_parse_failures = 0
-            except CapabilityDeniedError as exc:
-                self._emit_capability_denied(exc)
-                raise
             except DegradedResponse as exc:
                 self._emit_degraded_response(exc)
                 raise
@@ -1648,9 +1643,6 @@ class SimpleAgent(BaseAgent):
             response_msg = await self.llm.ainvoke(
                 rewrite_messages, **dict(generation_options or {})
             )
-        except CapabilityDeniedError as exc:
-            self._emit_capability_denied(exc)
-            raise
         except DegradedResponse as exc:
             self._emit_degraded_response(exc)
             raise
@@ -1709,20 +1701,6 @@ class SimpleAgent(BaseAgent):
         )
 
     # Event emission helpers
-
-    def _emit_capability_denied(self, exc: CapabilityDeniedError) -> None:
-        """Emit a CapabilityDeniedEvent for a model-axis denial outside dispatch.
-
-        Observability only, not control flow: the caller re-raises right after.
-        """
-        self.events.emit(
-            CapabilityDeniedEvent(
-                grant_kind=exc.grant_kind,
-                resource=exc.resource,
-                tool_name="",
-                reason=str(exc),
-            )
-        )
 
     def _emit_degraded_response(self, exc: DegradedResponse) -> None:
         """Emit a DegradedResponseEvent for a degraded LLM call.

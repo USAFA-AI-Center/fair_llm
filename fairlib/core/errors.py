@@ -769,7 +769,10 @@ class CapabilityDeniedError(FairlibError):
     """Raised when a capability bag denies a tool, path, host, or model.
 
     The executor wraps this into ToolInvocationError(kind=CAPABILITY_DENIED)
-    once the dispatching tool name is known.
+    once the dispatching tool name is known. A model's capability guard
+    publishes its denial as a CapabilityDeniedEvent on every bus bound to
+    the model before it raises, and records those buses on the error, so a
+    dispatcher that catches it publishes only on a bus the model did not.
     """
 
     def __init__(
@@ -784,6 +787,23 @@ class CapabilityDeniedError(FairlibError):
             grant_kind.value if isinstance(grant_kind, GrantKind) else grant_kind
         )
         self.resource = resource
+        # Identities of the buses this denial was already published on;
+        # never part of the message.
+        self._published_bus_ids: frozenset[int] = frozenset()
+
+    def _record_published(self, buses: Iterable[object]) -> None:
+        """Record buses this denial was published on."""
+        self._published_bus_ids = self.__dict__.get(
+            "_published_bus_ids", frozenset()
+        ) | frozenset(id(bus) for bus in buses)
+
+    def _published_on(self, bus: object) -> bool:
+        """Whether this denial was already published on bus.
+
+        A subclass that never ran this class's __init__ has published
+        nowhere.
+        """
+        return id(bus) in self.__dict__.get("_published_bus_ids", frozenset())
 
 
 class NetworkEgressDeniedError(ToolInvocationError):

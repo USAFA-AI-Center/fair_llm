@@ -1738,6 +1738,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   message for the error number, never the host path the exception holds.
 - The tool conformance check `catalog_from_schema` passes tools with formatted or constrained string fields.
 - Worker security-manager clones publish `BoundedRunEvent` and `BudgetExceededEvent` on the manager's bus.
+- A model-capability denial publishes one `CapabilityDeniedEvent` on every bus bound to the model, inside or outside
+  an agent run; a registry lookup that raises `CapabilityDeniedError` publishes one too. The chat-model check
+  `model_capability_gating` requires the event.
 
 ### Added
 

@@ -30,8 +30,12 @@ from typing import (
 )
 
 from fairlib.core.budget import CostBudget, require_cost_budget
-from fairlib.core.errors import ConfigurationError, FairlibError
-from fairlib.core.events import FairlibEvent, ModelRequestEvent
+from fairlib.core.errors import (
+    CapabilityDeniedError,
+    ConfigurationError,
+    FairlibError,
+)
+from fairlib.core.events import CapabilityDeniedEvent, FairlibEvent, ModelRequestEvent
 from fairlib.core.generation_options import (
     CALL_ONLY_OPTION_NAMES,
     GENERATION_OPTION_NAMES,
@@ -775,7 +779,9 @@ class AbstractChatModel(abc.ABC):
     _enforce_model_capability (model_capability_gating), the options of
     _checked_call_options, the images of _refuse_images_without_vision) runs
     on each of invoke, ainvoke, stream and astream, and a refused request
-    reaches no transport and publishes no ModelRequestEvent.
+    reaches no transport and publishes no ModelRequestEvent. A request the
+    capability gate refuses publishes one CapabilityDeniedEvent on every
+    bound bus instead.
 
     Usage: every one-shot reply carries the provider's Usage
     (usage_reporting), and the last chunk of a stream carries it, with a
@@ -954,9 +960,27 @@ class AbstractChatModel(abc.ABC):
 
         Concrete adapters call this at the start of invoke / ainvoke / stream /
         astream so every LLM entry point (planner, agent rewrite, summarizer,
-        grading tools, direct acall) shares one seam.
+        grading tools, direct acall) shares one seam. A denial is published
+        as one CapabilityDeniedEvent (tool_name "") on every bus bound to
+        this model, inside an agent run or outside one, and then raised; the
+        error records those buses, so a dispatcher that catches it publishes
+        only on a bus the model did not.
         """
-        enforce_model_capability_for_llm(self)
+        try:
+            enforce_model_capability_for_llm(self)
+        except CapabilityDeniedError as exc:
+            buses = [bus for bus, _count in list((self._bound_buses or {}).values())]
+            if buses:
+                self._emit_event(
+                    CapabilityDeniedEvent(
+                        grant_kind=exact_str(exc.grant_kind),
+                        resource=exact_str(exc.resource),
+                        tool_name="",
+                        reason=exception_text(exc),
+                    )
+                )
+                exc._record_published(buses)
+            raise
 
     def _refuse_images_without_vision(self, messages: List[Message]) -> None:
         """Raise when a message carries images this model cannot deliver.

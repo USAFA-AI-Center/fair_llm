@@ -28,6 +28,7 @@ from fairlib.core.interfaces.llm import (
     ModelDescription,
 )
 from fairlib.core.message import DoneReason, Message, Usage
+from fairlib.core.security_context import enforce_model_capability_for_llm
 
 # The usage of the reply billed_failure_accounting has the fake refuse.
 _BILLED_USAGE = Usage(prompt_tokens=1000, completion_tokens=50)
@@ -1807,6 +1808,19 @@ def test_a_capability_gate_forgotten_on_one_entry_fails():
     report = check_chat_model_conformance(_case(_SkipsGateOnInvokeModel()))
     assert _status(report, "model_capability_gating") is CheckStatus.FAILED
     assert _detail(report, "model_capability_gating").startswith("invoke accepted")
+
+
+class _GatesWithoutTheEventModel(ConformingFakeModel):
+    """Refuses a denied model on every entry but publishes no CapabilityDeniedEvent."""
+
+    def _enforce_model_capability(self) -> None:
+        enforce_model_capability_for_llm(self)
+
+
+def test_a_capability_gate_that_publishes_no_event_fails():
+    report = check_chat_model_conformance(_case(_GatesWithoutTheEventModel()))
+    assert _status(report, "model_capability_gating") is CheckStatus.FAILED
+    assert "CapabilityDeniedEvent" in _detail(report, "model_capability_gating")
 
 
 class _SkipsImageRefusalOnStreamModel(_RefusingTextModel):

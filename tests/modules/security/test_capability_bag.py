@@ -810,3 +810,34 @@ def test_for_tools_reads_a_lying_str_subclass_by_its_real_value() -> None:
 def test_a_grant_holding_a_nul_byte_is_a_configuration_error(grant) -> None:
     with pytest.raises(ConfigurationError, match="NUL"):
         grant("/srv/a\0b")
+
+
+def test_a_denied_direct_model_call_publishes_one_capability_denied_event():
+    """A model call the bag denies, made outside any agent, is reported on the model's bus."""
+    from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.events import CapabilityDeniedEvent, ModelRequestEvent
+    from fairlib.core.message import Message
+    from fairlib.core.security_context import security_manager_scope
+    from tests.modules.planning.scripted_model import GatedScriptModel
+
+    llm = GatedScriptModel("never", model_name="denied-model")
+    bus = AgentEventBus()
+    denials: list = []
+    requests: list = []
+    bus.subscribe(CapabilityDeniedEvent, denials.append)
+    bus.subscribe(ModelRequestEvent, requests.append)
+    llm.bind_event_bus(bus)
+    security = BasicSecurityManager(
+        capability_bag=CapabilityBag.from_grants(models=["other-model"])
+    )
+    with security_manager_scope(security):
+        with pytest.raises(CapabilityDeniedError):
+            asyncio.run(llm.ainvoke([Message(role="user", content="hi")]))
+
+    assert len(denials) == 1
+    assert denials[0].grant_kind == "model"
+    assert denials[0].resource == "denied-model"
+    assert denials[0].tool_name == ""
+    assert "not granted" in denials[0].reason
+    assert requests == []
+    assert llm.calls == 0
