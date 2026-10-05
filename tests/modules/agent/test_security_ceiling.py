@@ -1,0 +1,567 @@
+"""The enclosing security manager's bag is the ceiling of an agent run and of a dispatch.
+
+An executor with no manager of its own runs under the manager of the
+enclosing security_manager_scope; one with a manager runs under it only when
+its bag lies inside the enclosing bag. A refused call settles in the batch
+as a failed result carrying the refusal, and the agent raises it before the
+model or memory sees it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any, List
+
+import pytest
+
+from fairlib.core.base_agent import BaseAgent
+from fairlib.core.capability_bag import CapabilityBag
+from fairlib.core.errors import (
+    BudgetExceededError,
+    CapabilityAttenuationError,
+    ToolInvocationError,
+)
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import ToolCallPostEvent, ToolCallPreEvent
+from fairlib.core.interfaces.executor import ToolCallResult
+from fairlib.core.interfaces.tools import (
+    VERIFIED_NO_AGENT_SIDE_EGRESS,
+    AbstractTool,
+    SideEffect,
+    StringInput,
+    TextResult,
+    ToolOutput,
+)
+from fairlib.core.message import Action, Message
+from fairlib.core.security_context import security_manager_scope
+from fairlib.modules.action.executor import ToolExecutor
+from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.modules.agent.simple_agent import SimpleAgent
+from fairlib.modules.agent.worker_manager import build_worker_manager
+from fairlib.modules.agent.worker_tool import WorkerAgentTool
+from fairlib.modules.memory.base import WorkingMemory
+from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from tests.modules.planning.scripted_model import GatedScriptModel
+
+MODEL = "ceiling-model"
+REFUSAL_TEXT = "widens parent grants"
+
+
+class _RecordingModel(GatedScriptModel):
+    """A gated scripted model that records the text of every input it is given."""
+
+    def __init__(self, *texts: str) -> None:
+        super().__init__(*texts, model_name=MODEL)
+        self.inputs: List[str] = []
+
+    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        self.inputs.append("\n".join(str(m.content) for m in messages))
+        return super().invoke(messages, **kwargs)
+
+
+def _turn(*calls: tuple) -> str:
+    return json.dumps(
+        {
+            "thought": "act",
+            "actions": [
+                {"tool_name": name, "tool_input": tool_input}
+                for name, tool_input in calls
+            ],
+        }
+    )
+
+
+def _final(text: str) -> str:
+    return _turn(("final_answer", {"text": text}))
+
+
+def _react(name: str, tool_input: object) -> str:
+    return json.dumps(
+        {"thought": "act", "action": {"tool_name": name, "tool_input": tool_input}}
+    )
+
+
+class _Recorded(AbstractTool):
+    """A READ_ONLY tool that records each run."""
+
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    def __init__(self, name: str, reply: str = "ok") -> None:
+        self.name = name
+        self.description = f"The {name} tool."
+        self.reply = reply
+        self.runs: List[str] = []
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        self.runs.append(tool_input.input)
+        return TextResult(result=self.reply)
+
+
+class _Slow(_Recorded):
+    """Sleeps, then records its side effect."""
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        await asyncio.sleep(0.3)
+        return await super().acall(tool_input)
+
+
+class _Mutating(_Recorded):
+    side_effect = SideEffect.MUTATING
+
+
+class _External(_Recorded):
+    side_effect = SideEffect.EXTERNAL
+    network_egress = VERIFIED_NO_AGENT_SIDE_EGRESS
+
+
+class _Flaky(_Recorded):
+    """Fails retryably on every call."""
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        self.runs.append(tool_input.input)
+        raise ToolInvocationError("try again", tool_name=self.name, retryable=True)
+
+
+class _RefusedOnRetry(_Recorded):
+    """Fails retryably once, then is refused on its retry."""
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        self.runs.append(tool_input.input)
+        if len(self.runs) == 1:
+            raise ToolInvocationError("try again", tool_name=self.name, retryable=True)
+        raise CapabilityAttenuationError(f"retry {REFUSAL_TEXT}")
+
+
+class _EchoWorker(BaseAgent):
+    def __init__(self) -> None:
+        self.seen: List[str] = []
+
+    async def arun(self, user_input: Any) -> str:  # type: ignore[override]
+        self.seen.append(str(user_input))
+        return f"echo:{user_input}"
+
+
+def _widening_delegation(side_effect: SideEffect = SideEffect.READ_ONLY):
+    """A worker tool whose worker_bag is wider than its parent_bag: attenuate refuses."""
+    worker = _EchoWorker()
+    tool = WorkerAgentTool(
+        worker,
+        name="delegate",
+        description="Delegates.",
+        side_effect=side_effect,
+        parent_bag=CapabilityBag.from_grants(tools=["x"]),
+        worker_bag=CapabilityBag.from_grants(tools=["x", "y"]),
+    )
+    return tool, worker
+
+
+def _registry(*tools: AbstractTool) -> ToolRegistry:
+    registry = ToolRegistry()
+    for tool in tools:
+        registry.register_tool(tool)
+    return registry
+
+
+def _agent(llm, *tools: AbstractTool, manager=None, **kwargs: Any) -> SimpleAgent:
+    registry = _registry(*tools)
+    return SimpleAgent(
+        llm=llm,
+        planner=MultiActionReActPlanner(llm, registry),
+        tool_executor=ToolExecutor(registry, manager),
+        memory=WorkingMemory(),
+        max_steps=6,
+        **kwargs,
+    )
+
+
+def _scope(*tools: str):
+    return security_manager_scope(
+        BasicSecurityManager(
+            capability_bag=CapabilityBag.from_grants(tools=list(tools), models=[MODEL])
+        )
+    )
+
+
+def _tool_events(bus) -> tuple:
+    pres: List[ToolCallPreEvent] = []
+    posts: List[ToolCallPostEvent] = []
+    bus.subscribe(ToolCallPreEvent, pres.append)
+    bus.subscribe(ToolCallPostEvent, posts.append)
+    return pres, posts
+
+
+def _memory_text(agent: SimpleAgent) -> str:
+    return "\n".join(str(m.content) for m in agent.memory.get_history())
+
+
+def test_an_ambient_manager_is_kept_when_the_executor_has_none() -> None:
+    """With no manager of its own, the agent and its executor run under the enclosing bag."""
+    secret = _Recorded("secret", "TOP SECRET")
+    llm = _RecordingModel(_turn(("secret", {"input": "read"})), _final("done"))
+    agent = _agent(llm, secret)
+    with _scope("echo"):
+        assert asyncio.run(agent.arun("read the secret")) == "done"
+        with pytest.raises(ToolInvocationError) as info:
+            asyncio.run(
+                ToolExecutor(_registry(secret)).aexecute("secret", {"input": "x"})
+            )
+    assert info.value.kind is ToolInvocationError.Kind.CAPABILITY_DENIED
+    assert secret.runs == []
+    assert "TOP SECRET" not in _memory_text(agent)
+
+
+def test_an_unbagged_executor_manager_under_a_bagged_scope_is_refused() -> None:
+    """A manager with no bag would grant everything; the run is refused before any call."""
+    llm = _RecordingModel(_final("done"))
+    agent = _agent(llm, _Recorded("echo"), manager=BasicSecurityManager())
+    with _scope("echo"):
+        with pytest.raises(CapabilityAttenuationError, match="no bag"):
+            asyncio.run(agent.arun("hi"))
+    assert llm.calls == 0
+
+
+def test_a_default_team_delegation_runs_under_the_ceiling() -> None:
+    """The manager's worker delegation, its own child scope included, is never refused."""
+    llm = _RecordingModel(
+        _turn(("helper", {"subtask": "say hi"})),
+        _react("final_answer", {"text": "hi"}),
+        _final("hi"),
+    )
+    registry = ToolRegistry()
+    worker = SimpleAgent(
+        llm=llm,
+        planner=ReActPlanner(llm, registry),
+        tool_executor=ToolExecutor(registry),
+        memory=WorkingMemory(),
+        stateless=True,
+    )
+    tool = WorkerAgentTool(worker, name="helper", description="Says hi.")
+    manager = build_worker_manager(
+        llm,
+        [tool],
+        capability_bag=CapabilityBag.from_grants(tools=["helper"], models=[MODEL]),
+    )
+    assert asyncio.run(manager.arun("greet")) == "hi"
+    assert llm.calls == 3
+
+
+def test_an_executor_bag_wider_than_the_scope_is_refused_before_dispatch() -> None:
+    """An executor bag granting what the enclosing bag does not is refused, naming the excess."""
+    secret = _Recorded("secret", "TOP SECRET")
+    llm = _RecordingModel(_turn(("secret", {"input": "read"})), _final("done"))
+    wider = BasicSecurityManager(
+        capability_bag=CapabilityBag.from_grants(
+            tools=["echo", "secret"], models=[MODEL]
+        )
+    )
+    agent = _agent(llm, secret, manager=wider)
+    with _scope("echo"):
+        with pytest.raises(CapabilityAttenuationError, match="secret"):
+            asyncio.run(agent.arun("read the secret"))
+    assert llm.calls == 0
+    assert secret.runs == []
+
+
+def test_an_executor_bag_inside_the_scope_runs_under_its_own_bag() -> None:
+    """A narrower executor bag is used as it is; the enclosing bag only bounds it."""
+    secret = _Recorded("secret", "TOP SECRET")
+    llm = _RecordingModel(_turn(("secret", {"input": "read"})), _final("done"))
+    narrower = BasicSecurityManager(
+        capability_bag=CapabilityBag.from_grants(tools=["echo"], models=[MODEL])
+    )
+    agent = _agent(llm, secret, manager=narrower)
+    with _scope("echo", "secret"):
+        assert asyncio.run(agent.arun("read the secret")) == "done"
+    assert secret.runs == []
+    assert "not granted" in _memory_text(agent)
+
+
+def test_a_name_grant_under_a_tag_grant_is_refused_with_the_name_or_tag_text() -> None:
+    """Tool grants compare literally: a name is not inside a tag that covers it."""
+    echo = _Recorded("echo")
+    by_name = BasicSecurityManager(
+        capability_bag=CapabilityBag.from_grants(tools=["echo"], models=[MODEL])
+    )
+    executor = ToolExecutor(_registry(echo), by_name)
+    with _scope("echo.cap"):
+        with pytest.raises(CapabilityAttenuationError, match="same name or tag"):
+            asyncio.run(executor.aexecute("echo", {"input": "x"}))
+    assert echo.runs == []
+
+
+def test_the_snapshot_refusal_settles_every_call_and_aexecute_raises_it() -> None:
+    """A refused executor manager settles each call of its batch failed, events paired."""
+    echo = _Recorded("echo")
+    bus = AgentEventBus()
+    pres, posts = _tool_events(bus)
+    executor = ToolExecutor(_registry(echo), BasicSecurityManager(), events=bus)
+    calls = [
+        Action(tool_name="echo", tool_input={"input": "a"}),
+        Action(tool_name="echo", tool_input={"input": "b"}),
+    ]
+    with _scope("echo"):
+        results = asyncio.run(executor.aexecute_batch(calls))
+        with pytest.raises(CapabilityAttenuationError):
+            asyncio.run(executor.aexecute("echo", {"input": "c"}))
+    assert [r.succeeded for r in results] == [False, False]
+    assert all(
+        isinstance(r.security_refusal, CapabilityAttenuationError) for r in results
+    )
+    assert echo.runs == []
+    assert len(pres) == len(posts) == 3
+    assert not any(post.succeeded for post in posts)
+
+
+def _nested_refusal_executor() -> ToolExecutor:
+    """An outer executor delegating to a real worker whose tool runs a wider inner agent."""
+    wide = CapabilityBag.from_grants(tools=["spawn", "other"], models=[MODEL])
+
+    class _Spawn(_Recorded):
+        async def acall(self, tool_input: StringInput) -> ToolOutput:
+            inner_llm = _RecordingModel(_react("final_answer", {"text": "inner"}))
+            inner_registry = ToolRegistry()
+            inner = SimpleAgent(
+                llm=inner_llm,
+                planner=ReActPlanner(inner_llm, inner_registry),
+                tool_executor=ToolExecutor(
+                    inner_registry, BasicSecurityManager(capability_bag=wide)
+                ),
+                memory=WorkingMemory(),
+            )
+            await inner.arun("go")
+            return TextResult(result="inner ran")
+
+    worker_llm = _RecordingModel(
+        _react("spawn", {"input": "go"}), _react("final_answer", {"text": "w"})
+    )
+    worker_registry = _registry(_Spawn("spawn"))
+    worker = SimpleAgent(
+        llm=worker_llm,
+        planner=ReActPlanner(worker_llm, worker_registry),
+        tool_executor=ToolExecutor(worker_registry),
+        memory=WorkingMemory(),
+        stateless=True,
+    )
+    parent = CapabilityBag.from_grants(tools=["delegate", "spawn"], models=[MODEL])
+    delegate = WorkerAgentTool(
+        worker,
+        name="delegate",
+        description="Delegates.",
+        side_effect=SideEffect.READ_ONLY,
+        parent_bag=parent,
+    )
+    return ToolExecutor(
+        _registry(delegate), BasicSecurityManager(capability_bag=parent)
+    )
+
+
+@pytest.mark.parametrize("entry", ["aexecute", "aexecute_batch"])
+def test_a_nested_worker_refusal_settles_and_is_raised_by_the_caller(entry) -> None:
+    """A refusal inside a real delegation reaches the outer caller typed, never as text."""
+    executor = _nested_refusal_executor()
+    call = Action(tool_name="delegate", tool_input={"subtask": "go"})
+    if entry == "aexecute":
+        with pytest.raises(CapabilityAttenuationError, match="other"):
+            asyncio.run(executor.aexecute(call.tool_name, call.tool_input))
+        return
+    (result,) = asyncio.run(executor.aexecute_batch([call]))
+    assert not result.succeeded
+    assert isinstance(result.security_refusal, CapabilityAttenuationError)
+
+
+@pytest.mark.parametrize("entry", ["aexecute", "aexecute_batch"])
+def test_a_delegation_time_widening_refusal_settles_and_is_raised_by_the_caller(
+    entry,
+) -> None:
+    """A worker_bag wider than its parent_bag is refused at delegation, typed."""
+    tool, worker = _widening_delegation()
+    executor = ToolExecutor(_registry(tool))
+    call = Action(tool_name="delegate", tool_input={"subtask": "go"})
+    if entry == "aexecute":
+        with pytest.raises(CapabilityAttenuationError, match=REFUSAL_TEXT):
+            asyncio.run(executor.aexecute(call.tool_name, call.tool_input))
+    else:
+        (result,) = asyncio.run(executor.aexecute_batch([call]))
+        assert not result.succeeded
+        assert isinstance(result.security_refusal, CapabilityAttenuationError)
+    assert worker.seen == []
+
+
+def test_a_refusal_in_a_parallel_group_lets_every_sibling_settle() -> None:
+    """The batch returns only after the slow sibling completes and is reported."""
+    tool, _ = _widening_delegation()
+    slow = _Slow("slow")
+    bus = AgentEventBus()
+    pres, posts = _tool_events(bus)
+    executor = ToolExecutor(_registry(tool, slow), events=bus, parallel_read_only=True)
+
+    async def run() -> tuple:
+        results = await executor.aexecute_batch(
+            [
+                Action(tool_name="slow", tool_input={"input": "s"}),
+                Action(tool_name="delegate", tool_input={"subtask": "go"}),
+            ]
+        )
+        return results, len(asyncio.all_tasks())
+
+    (slow_result, refused), tasks = asyncio.run(run())
+    assert tasks == 1
+    assert slow.runs == ["s"] and slow_result.succeeded
+    assert isinstance(refused.security_refusal, CapabilityAttenuationError)
+    assert sorted(e.call_index for e in pres) == sorted(e.call_index for e in posts)
+    assert {e.tool_name: e.succeeded for e in posts} == {
+        "slow": True,
+        "delegate": False,
+    }
+
+
+def test_the_agent_raises_a_settled_refusal_before_the_model_sees_it() -> None:
+    """arun raises after the batch settles; no model input and no memory holds the refusal."""
+    tool, _ = _widening_delegation()
+    slow = _Slow("slow")
+    llm = _RecordingModel(
+        _turn(("slow", {"input": "s"}), ("delegate", {"subtask": "go"})),
+        _final("done"),
+    )
+    agent = _agent(llm, tool, slow)
+    pres, posts = _tool_events(agent.events)
+
+    async def run() -> int:
+        with pytest.raises(CapabilityAttenuationError):
+            await agent.arun("go")
+        return len(asyncio.all_tasks())
+
+    assert asyncio.run(run()) == 1
+    assert llm.calls == 1
+    assert not any(REFUSAL_TEXT in text for text in llm.inputs)
+    assert REFUSAL_TEXT not in _memory_text(agent)
+    assert slow.runs == ["s"]
+    assert len(pres) == len(posts) == 2
+    assert [e.succeeded for e in posts if e.tool_name == "slow"] == [True]
+
+
+def test_a_later_sequential_call_still_runs_and_is_reported_before_the_raise() -> None:
+    """A later barrier of the batch runs under its own checks; then the agent raises."""
+    tool, _ = _widening_delegation(SideEffect.MUTATING)
+    later = _Mutating("later")
+    llm = _RecordingModel(
+        _turn(("delegate", {"subtask": "go"}), ("later", {"input": "l"})),
+        _final("done"),
+    )
+    agent = _agent(llm, tool, later)
+    _, posts = _tool_events(agent.events)
+    with pytest.raises(CapabilityAttenuationError):
+        asyncio.run(agent.arun("go"))
+    assert later.runs == ["l"]
+    assert [(e.tool_name, e.succeeded) for e in posts] == [
+        ("delegate", False),
+        ("later", True),
+    ]
+    assert llm.calls == 1
+
+
+def test_no_retry_is_dispatched_after_a_first_dispatch_refusal() -> None:
+    """A retryable sibling is not retried once the turn holds a refusal."""
+    tool, _ = _widening_delegation()
+    flaky = _Flaky("flaky")
+    llm = _RecordingModel(
+        _turn(("delegate", {"subtask": "go"}), ("flaky", {"input": "f"})),
+        _final("done"),
+    )
+    agent = _agent(llm, tool, flaky, max_tool_retries=2)
+    pres, _ = _tool_events(agent.events)
+    with pytest.raises(CapabilityAttenuationError):
+        asyncio.run(agent.arun("go"))
+    assert flaky.runs == ["f"]
+    assert len(pres) == 2
+
+
+def test_a_refusal_first_seen_on_a_retry_stops_further_attempts() -> None:
+    """A retry refused ends the retrying for every call of the turn; arun raises it."""
+    flip = _RefusedOnRetry("flip")
+    flaky = _Flaky("flaky")
+    llm = _RecordingModel(
+        _turn(("flip", {"input": "a"}), ("flaky", {"input": "b"})),
+        _final("done"),
+    )
+    agent = _agent(llm, flip, flaky, max_tool_retries=2)
+    pres, _ = _tool_events(agent.events)
+    with pytest.raises(CapabilityAttenuationError, match="retry"):
+        asyncio.run(agent.arun("go"))
+    assert len(flip.runs) == 2 and len(flaky.runs) == 2
+    assert len(pres) == 4
+    assert llm.calls == 1
+    assert not any(REFUSAL_TEXT in text for text in llm.inputs)
+    assert REFUSAL_TEXT not in _memory_text(agent)
+
+
+def test_security_refusal_reads_the_cause_by_exact_type() -> None:
+    """Only a real CapabilityAttenuationError cause is a refusal."""
+
+    class _Spoofed(Exception):
+        @property  # type: ignore[misc]
+        def __class__(self):  # type: ignore[override]
+            return CapabilityAttenuationError
+
+    def result(cause: object) -> ToolCallResult:
+        error = ToolInvocationError("failed", tool_name="t")
+        error.__cause__ = cause  # type: ignore[assignment]
+        return ToolCallResult(
+            tool_name="t",
+            observation="failed",
+            succeeded=False,
+            side_effect=SideEffect.READ_ONLY,
+            error=error,
+        )
+
+    refusal = CapabilityAttenuationError("refused")
+    ok = ToolCallResult(
+        tool_name="t",
+        observation="ok",
+        succeeded=True,
+        side_effect=SideEffect.READ_ONLY,
+    )
+    assert ok.security_refusal is None
+    assert result(ValueError("other")).security_refusal is None
+    assert result(_Spoofed()).security_refusal is None
+    assert result(refusal).security_refusal is refusal
+
+
+def test_a_nested_agent_without_a_manager_leaves_the_outer_external_count() -> None:
+    """A sub-agent run inherits the enclosing manager and never resets its count."""
+    outer_manager = BasicSecurityManager(external_call_ceiling=2)
+    ext = _External("ext")
+
+    class _Nested(_Recorded):
+        async def acall(self, tool_input: StringInput) -> ToolOutput:
+            inner_llm = _RecordingModel(_react("final_answer", {"text": "inner"}))
+            registry = ToolRegistry()
+            inner = SimpleAgent(
+                llm=inner_llm,
+                planner=ReActPlanner(inner_llm, registry),
+                tool_executor=ToolExecutor(registry),
+                memory=WorkingMemory(),
+            )
+            return TextResult(result=await inner.arun("go"))
+
+    llm = _RecordingModel(
+        _turn(("ext", {"input": "1"})),
+        _turn(("ext", {"input": "2"})),
+        _turn(("nested", {"input": "n"})),
+        _turn(("ext", {"input": "3"})),
+        _final("done"),
+    )
+    agent = _agent(llm, ext, _Nested("nested"), manager=outer_manager)
+    _, posts = _tool_events(agent.events)
+    assert asyncio.run(agent.arun("go")) == "done"
+    assert ext.runs == ["1", "2"]
+    assert outer_manager.get_external_tool_count() == 2
+    third = [e for e in posts if e.tool_name == "ext"][-1]
+    assert not third.succeeded
+    assert third.error is not None
+    assert isinstance(third.error.__cause__, BudgetExceededError)

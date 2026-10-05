@@ -74,6 +74,15 @@ empty bag when the intent is to deny everything.
 | Granted rooted tool requests an ungranted path | Resolved path checked before file access | Same wrapper caused by `CapabilityDeniedError(PATH)` |
 | Granted tool declares an ungranted host, or a cooperating tool checks a runtime target | Security manager checks host and port | `CapabilityDeniedError(HOST)`; dispatch preserves it as the cause of a typed tool error |
 | Planner or another cooperating caller invokes an ungranted model | Adapter checks the ambient bag before the provider call | `CapabilityDeniedError(MODEL)` |
+| A tool runs a sub-agent, or a caller runs an agent, whose executor holds a manager with no bag or a wider bag inside a bagged `security_manager_scope` | The run's effective manager is held to the enclosing bag before any model call or dispatch (an executor with no manager of its own runs under the enclosing one) | `CapabilityAttenuationError`; inside a batch the call settles failed carrying it as `ToolCallResult.security_refusal`, and the agent raises it before the model or memory sees it |
+
+The enclosing bag is the ceiling; the other policies are the executor
+manager's: input validation, isolation levels, the egress allowlist, the
+bounded-run policy and the EXTERNAL call ceiling are never intersected with
+the enclosing manager's, and a run resets the EXTERNAL count of its
+executor's own manager only, never of an enclosing manager it inherits. A
+tool that catches the refusal and returns normally, or an executor that
+settles it without chaining it as the cause, turns it into an observation.
 
 The [integration tests](../tests/modules/security/test_secure_configuration.py)
 build agents from this configuration and exercise all four refusals. They

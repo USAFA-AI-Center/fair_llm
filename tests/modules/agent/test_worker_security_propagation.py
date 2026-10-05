@@ -421,7 +421,12 @@ def test_a_worker_budget_exceeded_event_reaches_the_manager_bus() -> None:
 
 
 def test_an_explicit_empty_bag_denies_every_worker() -> None:
-    """capability_bag=CapabilityBag() runs every delegation under no grants."""
+    """capability_bag=CapabilityBag() grants a delegation nothing, not even its model.
+
+    The worker's default request names its model, which the empty bag does
+    not grant, so the delegation is refused as widening its parent and the
+    run ends with that refusal, typed, before the worker reaches its model.
+    """
     llm = _ScriptedModel(
         [
             _manager_delegates("helper", "say hi"),
@@ -437,10 +442,11 @@ def test_an_explicit_empty_bag_denies_every_worker() -> None:
         llm, [tool], security_manager=bagged, capability_bag=CapabilityBag()
     )
 
-    assert asyncio.run(manager.arun("greet")) == "no answer"
+    with pytest.raises(CapabilityAttenuationError, match=MODEL_ID):
+        asyncio.run(manager.arun("greet"))
     assert tool.parent_bag == CapabilityBag()
-    # The worker never reached its model: only the manager's two calls ran.
-    assert len(llm.seen_bags) == 2
+    # The worker never reached its model: only the manager's first call ran.
+    assert len(llm.seen_bags) == 1
 
 
 def test_a_capability_bag_wider_than_the_managers_bag_is_refused() -> None:

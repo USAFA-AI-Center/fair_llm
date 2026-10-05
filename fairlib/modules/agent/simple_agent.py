@@ -25,6 +25,7 @@ from typing import (
     NamedTuple,
     NoReturn,
     Optional,
+    Sequence,
     Tuple,
     Union,
 )
@@ -106,6 +107,7 @@ from fairlib.core.message import (
 )
 from fairlib.core.model_invocation import reply_usage
 from fairlib.core.security_context import (
+    _effective_security_manager,
     reset_security_manager,
     set_security_manager,
 )
@@ -583,6 +585,13 @@ class SimpleAgent(BaseAgent):
                 raises something other than a FairlibError at the start of
                 the run, before the first step (a FairlibError it raises
                 propagates as it is).
+            CapabilityAttenuationError: when the executor's security
+                manager carries no bag, or a bag wider than the enclosing
+                security_manager_scope's (raised before any model call), or
+                when a call of a turn was refused so (a nested agent's
+                refusal, a worker bag wider than its parent): the batch
+                settles, no retry is dispatched, and the refusal is raised
+                before any observation of it reaches the model or memory.
             ConfigurationError: when generation_options carries a name
                 outside the provider-neutral vocabulary, raised at the
                 run's entry before any model call; or when the wired tool
@@ -622,7 +631,11 @@ class SimpleAgent(BaseAgent):
         # nothing from another agent's run on a shared model.
         self.llm.bind_event_bus(self.events)
         try:
-            _sec_token = set_security_manager(self.tool_executor.security_manager)
+            # The run's security manager: the executor's own, held under the
+            # enclosing scope's bag, or the enclosing one when it has none.
+            _sec_token = set_security_manager(
+                _effective_security_manager(self.tool_executor.security_manager)
+            )
             try:
                 return await self._arun_with_security_bound(
                     user_input,
@@ -1073,6 +1086,7 @@ class SimpleAgent(BaseAgent):
                     "Tool executor raised an untyped error during batch "
                     f"dispatch: {exception_text(dispatch_failure)}"
                 ) from dispatch_failure
+            self._raise_security_refusal(results)
             if self.max_tool_retries > 0 and dispatch_actions:
                 results = await retry_retryable_tool_failures(
                     tool_executor=self.tool_executor,
@@ -1084,6 +1098,7 @@ class SimpleAgent(BaseAgent):
                     step=step,
                     original_batch_size=len(actions),
                 )
+                self._raise_security_refusal(results)
             # One ToolCallScreeningOutcome per call in turn order: a vetoed
             # call is a synthetic failure that never dispatched, and a missing
             # observation is a synthesized failure.
@@ -1699,6 +1714,20 @@ class SimpleAgent(BaseAgent):
             f"{shown} observation; an observation is a role 'user' "
             "turn, or a keyed role 'tool' turn on a model that declares tool_results."
         )
+
+    @staticmethod
+    def _raise_security_refusal(results: Sequence[ToolCallResult]) -> None:
+        """Raise the first security refusal a settled batch carries.
+
+        A call refused with CapabilityAttenuationError settles in the batch
+        like any failure; the run ends here with the refusal, typed, before
+        any observation, hook, verifier or memory append sees it, so the
+        model never reads it.
+        """
+        for result in results:
+            refusal = result.security_refusal
+            if refusal is not None:
+                raise refusal
 
     # Event emission helpers
 

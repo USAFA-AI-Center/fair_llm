@@ -418,7 +418,7 @@ def _route(case: ToolConformanceCase) -> _Route:
             ),
         )
     try:
-        decided = executor._dispatch_for(tool, registered)
+        decided = executor._dispatch_for(tool, registered, manager)
     except SandboxUnavailableError as exc:
         if manager is not None:
             return _Route(

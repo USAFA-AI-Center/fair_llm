@@ -1487,6 +1487,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A team built by the agent factory under `security.grants` runs its workers under that bag: the manager's executor
   checks each worker's tool name against `security.grants.tools`, so the worker names are listed there, and a nested
   worker document runs under the same settings bag, never wider.
+- **Breaking:** `SimpleAgent.arun` and `ToolExecutor` run under the executor's security manager when it has one and
+  under the manager of the enclosing `security_manager_scope` when it has none. When the enclosing manager carries
+  a bag, the executor's manager must carry a bag inside it (`CapabilityBag.is_subset_of`, which compares tool
+  grants by name or tag literally); an executor manager with no bag or a wider bag is refused with
+  `CapabilityAttenuationError` naming both before any tool runs. The enclosing bag is the ceiling; input
+  validation, isolation levels, `allowed_egress`, bounded-run policy and the EXTERNAL ceiling stay the executor
+  manager's. A call refused with `CapabilityAttenuationError` (the executor's bag, a nested agent's refusal, or a
+  worker bag wider than its parent) settles in `aexecute_batch` as a failed `ToolCallResult` whose
+  `security_refusal` is the refusal, so every other call of the batch still settles; `aexecute` raises it typed;
+  `SimpleAgent.arun` raises it before any observation of that batch reaches the model or memory, and dispatches no
+  further tool retry once any result of the turn carries it. A run resets the EXTERNAL counters of its executor's
+  own manager only, never of an enclosing manager it inherits.
 - **Breaking:** integer settings and arguments read by the file tools, the security manager, the executor, the
   summarizer and the cost budget are exact integers or `ConfigurationError`:
   `BasicSecurityManager(external_call_ceiling=...)`, `set_external_tool_ceiling`, `limits.budget.max_external_calls`,
@@ -2504,6 +2516,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lists. Path prefixes are absolute after `~` expansion; `models` holds model ids as the adapter reports them
   (`describe_config().model_name`), not aliases.
 - `fairlib.core.limits.exact_int(value, name, minimum=0)`: an integer setting or argument read without conversion.
+- `ToolCallResult.security_refusal`: the `CapabilityAttenuationError` a call was refused with, else None; an agent
+  loop that dispatches through `aexecute_batch` raises it before rendering that batch's observations.
 - `AbstractSecurityManager.bind_event_bus` (no-op default): the bus a manager publishes on, replaced by a later
   bind; `SimpleAgent` and `build_worker_manager` bind theirs through it. The security-manager suite checks it
   (`bind_event_bus_accepts`).

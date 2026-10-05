@@ -1765,7 +1765,7 @@ def test_child_construction_fails_a_class_the_child_cannot_import():
 
 
 def test_the_route_follows_the_executor_answer_of_no_manager(monkeypatch):
-    def refusing(self, tool, tool_name):
+    def refusing(self, tool, tool_name, manager):
         raise SandboxUnavailableError(
             "fairlib-route-probe: the executor refuses this dispatch here",
             required=IsolationLevel.ISOLATED,
@@ -1784,7 +1784,7 @@ def test_a_manager_that_refuses_the_dispatch_fails_the_behavioural_checks(
 ):
     """With a manager bound, its refusal is the dispatch's to report, never a skip."""
 
-    def refusing(self, tool, tool_name):
+    def refusing(self, tool, tool_name, manager):
         raise SandboxUnavailableError(
             "fairlib-route-probe: the manager refuses this dispatch here",
             required=IsolationLevel.ISOLATED,
@@ -1856,7 +1856,7 @@ def test_child_construction_fails_when_the_route_was_never_asked(monkeypatch, st
 
 
 def test_the_route_follows_the_executor_answer_of_a_child(monkeypatch):
-    def to_a_child(self, tool, tool_name):
+    def to_a_child(self, tool, tool_name, manager):
         return BoundedDispatch(bounds=ComputeBounds(), required=IsolationLevel.ISOLATED)
 
     monkeypatch.setattr(executor_module.ToolExecutor, "_dispatch_for", to_a_child)

@@ -23,6 +23,7 @@ from contextvars import ContextVar, Token
 from typing import TYPE_CHECKING, Iterator, Optional
 
 if TYPE_CHECKING:
+    from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.interfaces.llm import AbstractChatModel
     from fairlib.core.interfaces.security import AbstractSecurityManager
     from fairlib.core.sandbox import IsolationLevel
@@ -63,6 +64,69 @@ def security_manager_scope(
         yield
     finally:
         reset_security_manager(token)
+
+
+def _effective_security_manager(
+    own: Optional["AbstractSecurityManager"],
+) -> Optional["AbstractSecurityManager"]:
+    """The manager a run or a dispatch uses: its own, held under the enclosing scope's bag.
+
+    own is the manager the agent's executor holds. With no manager of its
+    own, the run uses the manager of the enclosing security_manager_scope.
+    With no enclosing manager, the same one, or an enclosing manager that
+    carries no bag, it uses its own. Otherwise the enclosing bag is the
+    ceiling: own must carry a bag inside it (CapabilityBag.is_subset_of,
+    which compares tool grants by name or tag literally), else
+    CapabilityAttenuationError names both managers and the excess; a manager
+    with no bag under a bagged scope is refused the same way. Only the bag
+    is held to the ceiling: input validation, isolation levels, the egress
+    allowlist, the bounded-run policy and the EXTERNAL call ceiling stay
+    own's.
+    """
+    ambient = current_security_manager()
+    if own is None:
+        return ambient
+    if ambient is None or ambient is own:
+        return own
+    ceiling = _bag_of(ambient)
+    if ceiling is None:
+        return own
+    held = _bag_of(own)
+    if held is not None and held.is_subset_of(ceiling):
+        return own
+    from fairlib.core.capability_bag import attenuate
+    from fairlib.core.errors import CapabilityAttenuationError
+    from fairlib.core.limits import exception_text, type_name
+
+    if held is None:
+        excess = "it carries no bag, so it grants everything"
+    else:
+        try:
+            attenuate(ceiling, held)
+            excess = "it grants outside the enclosing bag"
+        except CapabilityAttenuationError as exc:
+            excess = exception_text(exc)
+    raise CapabilityAttenuationError(
+        f"The executor's security manager ({type_name(own)}) is wider than the "
+        f"enclosing scope's security manager ({type_name(ambient)}): {excess}. "
+        "The enclosing bag is the ceiling: give the executor's manager a bag "
+        "inside it, or no manager of its own. Tool grants compare literally, "
+        "so grant the same name or tag in both bags.",
+        parent=ceiling,
+        requested=held,
+    )
+
+
+def _bag_of(manager: "AbstractSecurityManager") -> Optional["CapabilityBag"]:
+    """The bag manager carries, or None for a manager that reports none.
+
+    A manager that answers anything but a CapabilityBag carries none.
+    """
+    from fairlib.core.capability_bag import CapabilityBag
+
+    read = getattr(manager, "get_capability_bag", None)
+    bag = read() if callable(read) else None
+    return bag if isinstance(bag, CapabilityBag) else None
 
 
 def current_isolation() -> Optional["IsolationLevel"]:
