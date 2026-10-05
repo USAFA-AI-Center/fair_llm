@@ -372,6 +372,10 @@ def test_unmovable_files_past_the_bound_are_counted_in_one_warning_and_never_ren
     assert len(set(named)) == len(named)
     assert [len(s) for s in summaries] == [1, 0, 0]
     assert " 76 more job file" in summaries[0][0]
+    assert (
+        f"; {queue_module._UNMOVABLE_WARNED_MAX} such files are named already"
+        in summaries[0][0]
+    )
     # The bookkeeping costs nothing per file past the bound: the scans that
     # name no file are no slower than the one that names 1024.
     assert lexists_calls == []
@@ -444,6 +448,7 @@ def test_a_steady_flood_of_unmovable_files_past_the_bound_is_counted_in_one_warn
         assert queue.claim(worker_id="w") is None
     assert len(summaries()) == 1
     assert " 3 more job file" in summaries()[0]
+    assert "; 4 such files are named already" in summaries()[0]
 
     # One more unmovable file changes the count: one more warning, then quiet.
     _place(tmp_path, "pending", "bad7", _job("x", lineage=5))
@@ -453,3 +458,4 @@ def test_a_steady_flood_of_unmovable_files_past_the_bound_is_counted_in_one_warn
         assert queue.claim(worker_id="w") is None
     assert len(summaries()) == 1
     assert " 4 more job file" in summaries()[0]
+    assert "; 4 such files are named already" in summaries()[0]
