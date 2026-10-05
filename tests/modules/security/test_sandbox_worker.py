@@ -1852,10 +1852,26 @@ class TestMemoryExhaustionWhileCollectingArtifacts:
         with monkeypatch.context() as patch:
             patch.setattr(protocol.os, "open", _no_memory)
             collected = protocol.collect_artifacts(str(tmp_path), memory_bound=True)
-        assert collected == protocol.CollectedArtifacts({}, out_of_memory=True)
+        assert collected == protocol.CollectedArtifacts.ran_out_of_memory()
         assert collected.refusal is None
         hints = typing.get_type_hints(protocol.collect_artifacts)
         assert hints["return"] is protocol.CollectedArtifacts
+
+
+def test_a_collection_holds_exactly_one_of_its_three_outcomes():
+    """No collection carries files beside a refusal or beside running out of memory."""
+    found = protocol.CollectedArtifacts.found({"a.txt": "YQ=="})
+    refused = protocol.CollectedArtifacts.refused("too large")
+    exhausted = protocol.CollectedArtifacts.ran_out_of_memory()
+    outcomes = [
+        (c.files, c.refusal, c.out_of_memory) for c in (found, refused, exhausted)
+    ]
+    assert outcomes == [
+        ({"a.txt": "YQ=="}, None, False),
+        ({}, "too large", False),
+        ({}, None, True),
+    ]
+    assert protocol.CollectedArtifacts.found({}).files == {}
 
 
 def test_the_liveness_watch_kills_its_group_by_the_group_id(monkeypatch):

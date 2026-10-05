@@ -506,8 +506,10 @@ class AbstractSecurityManager(abc.ABC):
                 reach the dispatch's required level, a task bound has no
                 user systemd session to hold it, or the result reports a
                 level that does not satisfy the required one.
-            ConfigurationError: The tool cannot be rebuilt in a child, its
-                executables or path_grants declaration is malformed, or an isolated
+            ConfigurationError: This manager's bag answer is refused (a read
+                that raises, or an answer that is not a CapabilityBag), the
+                tool cannot be rebuilt in a child, its executables or
+                path_grants declaration is malformed, or an isolated
                 dispatch carries a bag that grants a path that does not
                 exist, declares a program that does not resolve to one the
                 child may be granted, may write what a child starts from
@@ -572,6 +574,12 @@ class AbstractSecurityManager(abc.ABC):
         """Raise CapabilityDeniedError when the bag grants neither the tool's name nor its tag.
 
         With no bag (get_capability_bag returns None) every tool is permitted.
+
+        Raises:
+            CapabilityDeniedError: When the bag does not grant the tool.
+            ConfigurationError: When this manager's bag answer is refused:
+                its get_capability_bag raises, or answers something other
+                than a CapabilityBag or None.
         """
         bag = _bag_of(self)
         if bag is None or bag.allows_tool(tool_name, required_capability):
@@ -586,6 +594,12 @@ class AbstractSecurityManager(abc.ABC):
         """Raise CapabilityDeniedError when the path is not under a granted, normalized prefix.
 
         With no bag every path is permitted.
+
+        Raises:
+            CapabilityDeniedError: When the bag does not grant the path.
+            ConfigurationError: When this manager's bag answer is refused:
+                its get_capability_bag raises, or answers something other
+                than a CapabilityBag or None.
         """
         bag = _bag_of(self)
         if bag is None or bag.allows_path(path):
@@ -600,6 +614,12 @@ class AbstractSecurityManager(abc.ABC):
         """Raise CapabilityDeniedError when neither host nor host:port is granted.
 
         With no bag every host is permitted.
+
+        Raises:
+            CapabilityDeniedError: When the bag does not grant the host.
+            ConfigurationError: When this manager's bag answer is refused:
+                its get_capability_bag raises, or answers something other
+                than a CapabilityBag or None.
         """
         bag = _bag_of(self)
         if bag is None or bag.allows_host(host, port):
@@ -614,6 +634,12 @@ class AbstractSecurityManager(abc.ABC):
         """Raise CapabilityDeniedError when the model identifier is not granted.
 
         With no bag every model is permitted.
+
+        Raises:
+            CapabilityDeniedError: When the bag does not grant the model.
+            ConfigurationError: When this manager's bag answer is refused:
+                its get_capability_bag raises, or answers something other
+                than a CapabilityBag or None.
         """
         bag = _bag_of(self)
         if bag is None or bag.allows_model(model):

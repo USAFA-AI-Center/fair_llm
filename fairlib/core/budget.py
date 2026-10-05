@@ -1146,8 +1146,9 @@ _FOLDED_PRUNE_ABOVE = 64
 # Reads of the ledger an unlocked read of the day's spend makes before it
 # settles for its fail-closed bound.
 _UNLOCKED_READ_ATTEMPTS = 3
-# The ledger paths whose unlocked read has settled for that bound in this
-# process: the fallback warns once per path, and logs at debug after that.
+# The ledger paths whose unlocked read has settled for that bound since its
+# last exact read in this process: the fallback warns once per run of
+# fallbacks on a path, and logs at debug for the rest of that run.
 _UPPER_BOUND_WARNED: Set[str] = set()
 _UPPER_BOUND_WARNED_LOCK = threading.Lock()
 _O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
@@ -1388,8 +1389,9 @@ def _read_day_spent_unlocked(path: Path, day_key: str) -> float:
     of the files its record does not hold, a bound never below the spend of
     the deferrals the read saw, so a gate deciding on it refuses early
     rather than late; that fallback is logged as a warning the first time
-    it happens for a ledger path in the process, and at debug after that,
-    so a writer storm that keeps crossing the reads warns once.
+    it happens for a ledger path in the process, and at debug after that
+    until a read of that path is exact again, so a writer storm that keeps
+    crossing the reads warns once, and a later storm warns again.
     """
     last: dict = {}
     deferred: Dict[str, Dict[str, float]] = {}
@@ -1398,6 +1400,9 @@ def _read_day_spent_unlocked(path: Path, day_key: str) -> float:
         deferred = _read_side_files(path)
         last = CostBudget._read_ledger_object_unlocked(path)
         if _ledger_seq(first, path) == _ledger_seq(last, path):
+            if str(path) in _UPPER_BOUND_WARNED:
+                with _UPPER_BOUND_WARNED_LOCK:
+                    _UPPER_BOUND_WARNED.discard(str(path))
             recorded = set(_folded_ids(first, path))
             spent = CostBudget._require_day_usd(first, day_key, path) + sum(
                 deltas.get(day_key, 0.0)

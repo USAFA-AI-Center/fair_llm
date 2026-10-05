@@ -685,9 +685,28 @@ def test_the_inherited_checks_and_the_model_check_read_the_bag_typed(
             enforce_model_capability_for_llm(_RecordingModel(_final("done")))
 
 
-def test_every_bag_read_in_fairlib_goes_through_the_typed_reader() -> None:
-    """Only the reader itself, and the conformance suite that inspects raw answers, call get_capability_bag."""
+def _bag_reads(source: str) -> List[int]:
+    """Lines of source that name get_capability_bag as an attribute or as a string."""
     import ast
+
+    return [
+        node.lineno
+        for node in ast.walk(ast.parse(source))
+        if (isinstance(node, ast.Attribute) and node.attr == "get_capability_bag")
+        or (isinstance(node, ast.Constant) and node.value == "get_capability_bag")
+    ]
+
+
+def test_the_bag_read_guard_sees_a_call_an_alias_and_a_getattr() -> None:
+    """A read by alias or by getattr is a read, not only a direct call."""
+    assert _bag_reads("bag = manager.get_capability_bag()") == [1]
+    assert _bag_reads("read = manager.get_capability_bag\nbag = read()") == [1]
+    assert _bag_reads('bag = getattr(manager, "get_capability_bag")()') == [1]
+    assert _bag_reads("def get_capability_bag(self):\n    return None") == []
+
+
+def test_every_bag_read_in_fairlib_goes_through_the_typed_reader() -> None:
+    """Only the reader itself, and the conformance suite that inspects raw answers, name get_capability_bag."""
     from pathlib import Path
 
     import fairlib
@@ -697,18 +716,13 @@ def test_every_bag_read_in_fairlib_goes_through_the_typed_reader() -> None:
         "core/security_context.py",
         "conformance/security_managers.py",
     }
-    callers = []
-    for path in sorted(root.rglob("*.py")):
-        relative = path.relative_to(root).as_posix()
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "get_capability_bag"
-                and relative not in allowed
-            ):
-                callers.append(f"{relative}:{node.lineno}")
-    assert callers == []
+    readers = [
+        f"{relative}:{line}"
+        for path in sorted(root.rglob("*.py"))
+        if (relative := path.relative_to(root).as_posix()) not in allowed
+        for line in _bag_reads(path.read_text(encoding="utf-8"))
+    ]
+    assert readers == []
 
 
 class _TwoArgumentRefusal(ConfigurationError):

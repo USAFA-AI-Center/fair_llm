@@ -22,7 +22,6 @@ from typing import (
 )
 from urllib.parse import urlsplit, urlunsplit
 
-from fairlib.core._tool_call_data import plain_tool_call_data
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.llm import (
@@ -209,47 +208,19 @@ _CONTROL_TOKEN_TYPE = 3
 _ADDED_TOKEN_TYPE = 4
 
 
-def _neutralized_fields(messages: List[Message]) -> Iterator[str]:
-    """The text the payload carries and the neutralizer rewrites.
-
-    Each message's content, and each tool call's function name and every
-    string of its arguments, keys included, read by the neutralizer's own
-    walk (plain_tool_call_data), so a str subclass is read as its text and
-    data that is not JSON data is refused here as it is there; the payload
-    carries no name or tool_call_id, and images are bytes.
-
-    Raises:
-        ConfigurationError: When a tool call holds data that is not JSON
-            data, naming the message and the field.
-    """
-    texts: List[str] = []
-
-    def read(text: str) -> str:
-        texts.append(text)
-        return text
-
-    for index, message in enumerate(messages):
-        yield message.content
-        for number, call in enumerate(message.tool_calls or ()):
-            function = plain_data(call).get("function")
-            if type(function) is dict:
-                plain_tool_call_data(
-                    {
-                        "name": function.get("name"),
-                        "arguments": function.get("arguments"),
-                    },
-                    f"message {index} tool_calls[{number}]['function']",
-                    read,
-                )
-                yield from texts
-                texts.clear()
-
-
 def _could_spell_a_control_token(messages: List[Message]) -> bool:
-    """Whether any neutralized field holds a character every vocabulary text holds."""
+    """Whether any message's content holds a character every vocabulary text holds.
+
+    Content is the only text of a request without a tool turn that the
+    payload carries (it carries no name or tool_call_id, and images are
+    bytes). A request that carries a tool call is a tool turn, which reads
+    the vocabulary whatever its text (_carries_tool_turn), and the
+    neutralizer then reads every string of its tool calls
+    (_neutral_messages), so the scan never decides for a tool call.
+    """
     return any(
-        character in text
-        for text in _neutralized_fields(messages)
+        character in message.content
+        for message in messages
         for character in _TRIGGER_CHARACTERS
     )
 
@@ -500,7 +471,7 @@ class OllamaAdapter(AbstractChatModel):
 
         The verbose /api/show reply settles both the tool-turn record and the
         control-token vocabulary, and is read once per adapter. A request
-        that carries a tool turn, or whose neutralized fields hold < or [
+        that carries a tool turn, or whose message content holds < or [
         (text that could spell a vocabulary entry), reads it before its
         payload is built; once read, every request is neutralized. A request
         with neither never reads it and never fails because of it, unless a

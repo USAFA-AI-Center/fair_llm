@@ -1517,3 +1517,36 @@ def test_the_upper_bound_fallback_warns_once_per_ledger_path(
         str(ledger) for ledger in ledgers
     )
     assert all(r.levelno == logging.DEBUG for r in fallbacks if r not in warned)
+
+
+def test_the_upper_bound_fallback_warns_again_after_an_exact_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A storm warns once; an exact read ends it, so the next storm warns again."""
+    ledger = tmp_path / "day.json"
+    ledger.write_text(json.dumps({_today(): 5.0, "seq": 1}), encoding="utf-8")
+    real_files = budget_module._read_side_files
+
+    def a_commit_lands_each_time(path: Path) -> dict[str, Any]:
+        seen = real_files(path)
+        document = _document(path)
+        document["seq"] += 1
+        path.write_text(json.dumps(document), encoding="utf-8")
+        return seen
+
+    def storm() -> None:
+        with monkeypatch.context() as patch:
+            patch.setattr(budget_module, "_read_side_files", a_commit_lands_each_time)
+            for _ in range(3):
+                budget_module._read_day_spent_unlocked(ledger, _today())
+
+    with caplog.at_level(logging.DEBUG, logger="fairlib.core.budget"):
+        storm()
+        storm()
+        assert budget_module._read_day_spent_unlocked(ledger, _today()) == 5.0
+        storm()
+    fallbacks = [r for r in caplog.records if "upper bound" in r.getMessage()]
+    assert len(fallbacks) == 9
+    assert [r.levelno for r in fallbacks].count(logging.WARNING) == 2
+    assert fallbacks[0].levelno == logging.WARNING
+    assert fallbacks[6].levelno == logging.WARNING

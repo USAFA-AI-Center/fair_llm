@@ -2633,3 +2633,34 @@ def test_a_case_reads_expected_control_texts_from_any_collection_of_str(
     case = _case(ConformingFakeModel(), expected_control_texts=expected)
     assert case.expected_control_texts == frozenset({"<|im_end|>", "<|im_start|>"})
     assert type(case.expected_control_texts) is frozenset
+
+
+class _HostileTexts(set):
+    """A set whose own iteration raises."""
+
+    def __iter__(self) -> Any:
+        raise RuntimeError("no iteration here")
+
+
+class _LyingTexts(list):
+    """A list whose own iteration yields texts it does not hold."""
+
+    def __iter__(self) -> Any:
+        return iter(["<|forged|>"])
+
+
+def test_a_case_reads_expected_control_texts_by_their_base_type_and_refuses_typed() -> (
+    None
+):
+    """A collection's own iteration is never run: a raising one cannot leak a raw error."""
+    case = _case(ConformingFakeModel(), expected_control_texts=_HostileTexts({"<|a|>"}))
+    assert case.expected_control_texts == frozenset({"<|a|>"})
+    case = _case(ConformingFakeModel(), expected_control_texts=_LyingTexts(["<|b|>"]))
+    assert case.expected_control_texts == frozenset({"<|b|>"})
+
+
+def test_the_expected_control_texts_annotation_is_the_stored_frozenset() -> None:
+    import typing
+
+    hints = typing.get_type_hints(ChatModelConformanceCase)
+    assert hints["expected_control_texts"] == typing.Optional[frozenset[str]]

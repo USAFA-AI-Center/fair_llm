@@ -409,8 +409,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   templates, False for gemma-3-12b-it, False before load); `OllamaAdapter`
   reads it once from the server's `/api/show` reply (verbose: the same reply
   gives the model's control-token vocabulary) on the first request that
-  carries a tool turn or whose message text, tool-call names or tool-call
-  arguments hold `<` or `[`, under that call's deadline and circuit breaker,
+  carries a tool turn (a tool message or an assistant's tool calls) or whose
+  message content holds `<` or `[`, under that call's deadline and circuit breaker,
   and declares True only when the capabilities list contains "tools" and the
   template renders both a tool-role turn and the assistant's tool calls (False
   before that request; a request with neither never reads it and never fails
@@ -1467,8 +1467,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ast.Constant`).
 - **Breaking:** an Enum member in a tool call is validated as its value (an `int` field refuses a member whose value
   is `"abc"`, and a field typed `Any` receives the member's value, not the member; a field of the Enum type still
-  receives the member). A tool is refused at registration with `ConfigurationError` naming the field and the fix when its
-  input schema holds an undiscriminated union of models on a recursive definition (`Field(discriminator=...)` on
+  receives the member). A tool is refused at registration with `ConfigurationError` naming the field and the fix
+  when its input schema holds an undiscriminated union of models on a recursive definition (`Field(discriminator=...)` on
   each such union), a strict field of any `Enum` type (`Field(strict=True)` or a strict model config; drop `strict`
   on that field), or a `Literal` or union tag whose value is a member of a plain `Enum` or `Flag` (write
   `Literal["abc"]` or use the Enum type). A `Literal` of a `str`/`int` Enum member and every non-strict Enum field
@@ -1557,8 +1557,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after the ledger's directory is synced. The ledger records the folded files under the key `folded` until they
   are removed and counts its writes under the key `seq`; a read of the day's spend outside the ledger lock retries
   when a transaction lands during it, and otherwise refuses on an upper bound, never a lower one, with a warning
-  naming the ledger the first time it happens for that ledger path in the process (later ones log at debug). A deferral whose
-  file cannot be written is kept in process, logged, and written by that budget's next transaction; a side-file
+  naming the ledger the first time it happens for that ledger path in the process and again after a read of that
+  path is exact (the fallbacks between log at debug). A deferral whose file cannot be written is kept in process, logged, and written by that budget's next transaction; a side-file
   directory that is a symbolic link is refused with `ConfigurationError`.
 - **Breaking:** a `Message`'s tool calls are plain JSON data, or the message is refused when it is built. A tool
   call is read by its real type: a `str` subclass as its text, any mapping as a dict, a list or tuple (a subclass
@@ -1568,12 +1568,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tool call and the path, so a turn no request could carry is refused once, when it is built, rather than on every
   later request. A request to a HuggingFace or Ollama model that declares control-token texts reads each tool call
   by the same walk and also refuses two keys that read alike once their control-token texts are made inert; that
-  depends on the model's texts, so it is decided when the request is built. The Ollama adapter reads tool calls for
-  its vocabulary trigger by the same walk. Migration: build tool-call arguments from str, int, float, bool, None,
-  mappings and lists.
-- **Breaking:** `sandbox_worker.collect_artifacts` returns a `CollectedArtifacts` (`files`, the files by name in
-  base64; `refusal`, why they were refused, else None; `out_of_memory`, True when a memory-bounded collection ran
-  out of memory) in place of a dict of files or a str reason. Migration: read `.files` and `.refusal`.
+  depends on the model's texts, so it is decided when the request is built. Migration: build tool-call arguments
+  from str, int, float, bool, None, mappings and lists.
+- **Breaking:** `sandbox_worker.collect_artifacts` returns a `CollectedArtifacts` in place of a dict of files or a str
+  reason. It holds exactly one outcome, built by `CollectedArtifacts.found(files)`, `.refused(reason)` or
+  `.ran_out_of_memory()`, so no collection carries files beside a refusal or beside running out of memory; `files`
+  (the files by name in base64, empty unless found), `refusal` (None unless refused) and `out_of_memory` read it.
+  Migration: read `.files` and `.refusal`.
 - **Breaking:** `check_chat_model_conformance` fails an adapter that does not override `control_token_texts`
   (check `control_token_texts_declared`; an override that still refuses after one request fails too), and checks
   that each declared text in message content, names, tool-call ids and tool-call arguments never reaches the
@@ -1582,8 +1583,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   structure.
 - **Breaking:** integer settings have upper bounds: every integer field of the settings schema (the agent's
   `max_parse_attempts`, its loop-guard thresholds and `tool_dispatch.max_tool_retries` included) is at most
-  `2**63 - 1`, each `security.allowed_egress` port is in 0..65535, and the seconds of `limits.compute` (`cpu_seconds`, `wall_seconds`, `kill_grace_seconds`, and
-  `cpu_seconds` / `wall_seconds` under `limits.compute.tools`) and of `limits.shell` (`default_timeout_seconds`,
+  `2**63 - 1`, each `security.allowed_egress` port is in 0..65535, and the seconds of `limits.compute`
+  (`cpu_seconds`, `wall_seconds`, `kill_grace_seconds`, and `cpu_seconds` / `wall_seconds` under `limits.compute.tools`) and of `limits.shell` (`default_timeout_seconds`,
   `max_timeout_seconds`) at most `2**31 - 1`. The ceilings are checked at load and when a `ComputeBounds` is built
   in code; a value past its ceiling is `ConfigurationError`. A cap read from settings that holds an int wider than
   64 bits is refused naming its width.
@@ -2657,7 +2658,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   declares; the shipped hosted adapters and `LoadBalancerAdapter` declare `frozenset()`, `HuggingFaceAdapter` its
   tokenizer's texts, `OllamaAdapter` the texts of its server's verbose `/api/show` reply, refusing before that read);
   the chat-model checks `control_token_texts_declared` and `control_token_text_inert`;
-  `ChatModelConformanceCase.expected_control_texts` (a set, frozenset, list or tuple of str, read as a frozenset;
+  `ChatModelConformanceCase.expected_control_texts` (an `Optional[frozenset[str]]`; a set, list or tuple of str is
+  accepted and read as a frozenset through its base type's iteration, so a subclass's own iteration never runs;
   anything else, a bare str included, is refused with `ConfigurationError` when the case is built).
 - `limits.persistence.max_document_bytes` (0, off by default): the bytes a persisted JSON file (a session,
   checkpoint, day ledger, work-queue job or claim marker, FAISS mapping) may hold when `read_json_document` reads

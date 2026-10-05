@@ -344,8 +344,9 @@ def build_worker_manager(
             not already set parent_bag; a worker tool whose parent_bag is
             already set to anything other than the ceiling this build gives
             it (by hand, or by an earlier build under another bag) is
-            refused with ConfigurationError naming it. When set and security_manager is
-            None, a BasicSecurityManager carrying the bag is constructed;
+            refused with ConfigurationError naming it. When set and
+            security_manager is None, a BasicSecurityManager carrying the
+            bag is constructed;
             when security_manager carries no bag, a copy of it carrying this
             one is. A security_manager that carries a bag requires this
             argument (ConfigurationError without it; CapabilityBag() denies

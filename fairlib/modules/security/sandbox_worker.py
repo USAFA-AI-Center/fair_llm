@@ -146,7 +146,7 @@ import threading
 import time
 from dataclasses import dataclass
 from types import MappingProxyType, ModuleType
-from typing import Callable, Mapping, NamedTuple, Optional, Union
+from typing import Callable, Mapping, Optional, Union
 
 __all__ = [
     "ARTIFACT_BYTES_CEILING",
@@ -1030,18 +1030,51 @@ def describe_denial(exc: BaseException, cap: int) -> Optional[tuple[str, str]]:
     return bounded_text(grant_kind, cap), bounded_text(resource, cap)
 
 
-class CollectedArtifacts(NamedTuple):
-    """What collect_artifacts found, one outcome of three, read by name.
+@dataclass(frozen=True)
+class CollectedArtifacts:
+    """What collect_artifacts found: exactly one outcome of three, read by name.
 
-    files maps each file's name to its bytes in base64 (empty when there
-    are none, and when either other outcome holds); refusal says why the
-    files were refused, else None; out_of_memory is True when a
-    memory-bounded collection ran out of memory.
+    The worker protocol's own result, not a fairlib adopter surface. It
+    holds one outcome, so no collection carries files beside a refusal or
+    beside running out of memory: found(files) holds the files by name in
+    base64, refused(reason) says why the files were refused, and
+    ran_out_of_memory() says a memory-bounded collection ran out of memory.
+    files (empty unless found), refusal (None unless refused) and
+    out_of_memory read it.
     """
 
-    files: dict[str, str]
-    refusal: Optional[str] = None
-    out_of_memory: bool = False
+    outcome: Union[Mapping[str, str], str, None]
+
+    @classmethod
+    def found(cls, files: Mapping[str, str]) -> "CollectedArtifacts":
+        """The files collected, by name, in base64."""
+        return cls(MappingProxyType(dict(files)))
+
+    @classmethod
+    def refused(cls, reason: str) -> "CollectedArtifacts":
+        """The files were refused, and why."""
+        return cls(reason)
+
+    @classmethod
+    def ran_out_of_memory(cls) -> "CollectedArtifacts":
+        """A memory-bounded collection ran out of memory."""
+        return cls(None)
+
+    @property
+    def files(self) -> dict[str, str]:
+        """The files found, by name in base64; empty for the other outcomes."""
+        outcome = self.outcome
+        return dict(outcome) if isinstance(outcome, Mapping) else {}
+
+    @property
+    def refusal(self) -> Optional[str]:
+        """Why the files were refused, else None."""
+        return self.outcome if isinstance(self.outcome, str) else None
+
+    @property
+    def out_of_memory(self) -> bool:
+        """True when a memory-bounded collection ran out of memory."""
+        return self.outcome is None
 
 
 def collect_artifacts(
@@ -1072,10 +1105,9 @@ def collect_artifacts(
         directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     except OSError as exc:
         if _out_of_memory(exc, memory_bound):
-            return CollectedArtifacts({}, out_of_memory=True)
-        return CollectedArtifacts(
-            {},
-            f"The working directory could not be opened: {os.strerror(exc.errno or 0)}.",
+            return CollectedArtifacts.ran_out_of_memory()
+        return CollectedArtifacts.refused(
+            f"The working directory could not be opened: {os.strerror(exc.errno or 0)}."
         )
     try:
         names = sorted(os.listdir(directory_fd))
@@ -1096,7 +1128,7 @@ def collect_artifacts(
             except OSError as exc:
                 notes.append(f"{name}: {_errno_name(exc)}")
                 if _out_of_memory(exc, memory_bound):
-                    return CollectedArtifacts({}, out_of_memory=True)
+                    return CollectedArtifacts.ran_out_of_memory()
                 continue
             try:
                 mode = os.fstat(fd).st_mode
@@ -1112,30 +1144,28 @@ def collect_artifacts(
                         break
                     total += len(chunk)
                     if total > ceiling:
-                        return CollectedArtifacts(
-                            {},
+                        return CollectedArtifacts.refused(
                             "The files the entry point left in its working "
-                            f"directory hold more than {ceiling} bytes.",
+                            f"directory hold more than {ceiling} bytes."
                         )
                     chunks.append(chunk)
             except OSError as exc:
                 notes.append(f"{name}: {_errno_name(exc)}")
                 if _out_of_memory(exc, memory_bound):
-                    return CollectedArtifacts({}, out_of_memory=True)
+                    return CollectedArtifacts.ran_out_of_memory()
                 continue
             finally:
                 os.close(fd)
             found[name] = base64.b64encode(b"".join(chunks)).decode("ascii")
     except OSError as exc:
         if _out_of_memory(exc, memory_bound):
-            return CollectedArtifacts({}, out_of_memory=True)
-        return CollectedArtifacts(
-            {},
-            f"The working directory could not be read: {os.strerror(exc.errno or 0)}.",
+            return CollectedArtifacts.ran_out_of_memory()
+        return CollectedArtifacts.refused(
+            f"The working directory could not be read: {os.strerror(exc.errno or 0)}."
         )
     finally:
         os.close(directory_fd)
-    return CollectedArtifacts(found)
+    return CollectedArtifacts.found(found)
 
 
 def _out_of_memory(exc: OSError, memory_bound: bool) -> bool:
@@ -1809,7 +1839,7 @@ class _Worker:
         except MemoryError:
             if not memory_bound:
                 raise
-            found = CollectedArtifacts({}, out_of_memory=True)
+            found = CollectedArtifacts.ran_out_of_memory()
         for note in skipped:
             line = f"fairlib: file not returned: {note}"
             _write_all(2, bounded_text(line, 400).encode("ascii", "replace") + b"\n")

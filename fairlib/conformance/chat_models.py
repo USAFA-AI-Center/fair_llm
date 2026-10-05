@@ -65,7 +65,6 @@ from typing import (
     Set,
     Tuple,
     TypeVar,
-    Union,
     cast,
 )
 
@@ -212,11 +211,12 @@ class ChatModelConformanceCase:
             its tokenizer or its server), which the model's declaration must
             hold; control_token_text_inert fails a declaration that misses
             one. None takes the declaration as the adapter author's word, so
-            an empty declaration for a templated model goes unchecked. A
-            set, frozenset, list or tuple of str is read as a frozenset;
-            anything else (a bare str included, which would be read
-            character by character) is refused with ConfigurationError
-            when the case is built.
+            an empty declaration for a templated model goes unchecked. It is
+            stored as a frozenset: a set, list or tuple of str is accepted
+            and read as one, through its base type's iteration; anything
+            else (a bare str included, which would be read character by
+            character) is refused with ConfigurationError when the case is
+            built.
     """
 
     model: AbstractChatModel
@@ -229,26 +229,36 @@ class ChatModelConformanceCase:
     label: Optional[str] = None
     construction_stop_case: Optional[Callable[[str], "ChatModelConformanceCase"]] = None
     billed_failure_mode: Optional[Callable[[], ContextManager[Usage]]] = None
-    expected_control_texts: Optional[
-        Union[frozenset[str], Set[str], List[str], Tuple[str, ...]]
-    ] = None
+    expected_control_texts: Optional[frozenset[str]] = None
 
     def __post_init__(self) -> None:
-        expected = self.expected_control_texts
+        expected: object = self.expected_control_texts
         if expected is None:
             return
-        if not exact_isinstance(expected, (set, frozenset, list, tuple)) or any(
-            not exact_isinstance(text, str) for text in expected
-        ):
-            raise ConfigurationError(
-                f"ChatModelConformanceCase.expected_control_texts is a "
-                f"{type_name(expected)}; it is a set, frozenset, list or tuple of "
-                "str, or None."
-            )
+        refusal = ConfigurationError(
+            f"ChatModelConformanceCase.expected_control_texts is a "
+            f"{type_name(expected)}; it is a set, frozenset, list or tuple of "
+            "str, or None."
+        )
+        base = next(
+            (
+                kind
+                for kind in (frozenset, set, list, tuple)
+                if exact_isinstance(expected, kind)
+            ),
+            None,
+        )
+        if base is None:
+            raise refusal
+        # The base type's own iteration reads the items, so a subclass's
+        # iteration, which may raise or lie, is never run.
+        texts: List[Any] = list(cast(Any, base).__iter__(expected))
+        if any(not exact_isinstance(text, str) for text in texts):
+            raise refusal
         object.__setattr__(
             self,
             "expected_control_texts",
-            frozenset(str.__str__(text) for text in expected),
+            frozenset(str.__str__(text) for text in texts),
         )
 
     @property
