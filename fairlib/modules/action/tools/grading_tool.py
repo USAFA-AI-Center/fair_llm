@@ -14,11 +14,20 @@ from typing import Optional, Sequence, Tuple
 from pydantic import BaseModel, Field, ValidationError
 
 from fairlib import AbstractTool, FinalGrade
-from fairlib.core.errors import PlannerParseError, ToolInvocationError
+from fairlib.core.errors import (
+    FairlibError,
+    PlannerParseError,
+    ToolInvocationError,
+)
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import SideEffect, ToolOutput
 from fairlib.core.json_utils import read_leading_json
-from fairlib.core.limits import exact_isinstance, exact_str, exception_text
+from fairlib.core.limits import (
+    exact_isinstance,
+    exact_str,
+    exception_text,
+    exception_type_name,
+)
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.mal.egress_targets import (
@@ -126,6 +135,13 @@ async def _generate_grade(
     refused response (no JSON value, a value the reader refuses, or a grade
     that fails validation) goes back to the model with the reason as an
     assistant turn and a user correction, up to the attempt budget.
+
+    The call carries no sampling option of its own: it runs at the run's
+    generation options (arun(..., generation_options=...)) over the
+    model's configured defaults, so greedy grading is the grading model's
+    configuration. A failed model call is the tool's typed failure
+    through ToolInvocationError.wrap, which keeps a DegradedResponse's
+    kind and retryability, and is never retried here.
     """
     messages = [
         Message(role="system", content=system_prompt),
@@ -134,17 +150,16 @@ async def _generate_grade(
     reason = ""
     for attempt in range(1, _GRADE_ATTEMPTS + 1):
         try:
-            response = await llm.ainvoke(messages, temperature=0.7)
+            response = await llm.ainvoke(messages)
         except Exception as exc:
-            logger.error(
-                f"Unexpected error in {tool.name}: {exception_text(exc)}",
-                exc_info=True,
+            failure = ToolInvocationError.wrap(tool.name, exc)
+            logger.warning(
+                f"{tool.name}: the grading call failed "
+                f"({failure.kind.value}): {exception_type_name(exc)}: "
+                f"{exception_text(exc)}",
+                exc_info=not exact_isinstance(exc, FairlibError),
             )
-            raise ToolInvocationError(
-                "An unexpected error occurred during final grading.",
-                tool_name=tool.name,
-                raw_output=exception_text(exc),
-            ) from exc
+            raise failure from exc
         response_text = exact_str(response.content)
         try:
             data, _ = read_leading_json(response_text)
@@ -172,6 +187,11 @@ class GradeEssayFromRubricTool(AbstractTool):
     """
     A tool to generate a structured JSON grade for a written essay by synthesizing
     content, style, and fact-checking analyses.
+
+    The grading call samples as the model is configured, under the run's
+    generation options: to grade greedily, configure the grading model
+    greedy (HuggingFaceAdapter(..., do_sample=False), or temperature 0 for
+    an API model).
     """
 
     name = "grade_essay_from_rubric"
@@ -241,6 +261,9 @@ class GradeCodeFromRubricTool(AbstractTool):
     """
     A tool to generate a structured JSON grade for a programming assignment by
     synthesizing test results, static analysis, and logic reviews.
+
+    Sampling is the grading model's configuration under the run's generation
+    options, as for GradeEssayFromRubricTool.
     """
 
     name = "grade_code_from_rubric"

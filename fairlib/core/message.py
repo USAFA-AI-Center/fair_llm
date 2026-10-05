@@ -21,7 +21,7 @@ from typing import (
     get_args,
 )
 
-from fairlib.core.errors import ConfigurationError, PlannerParseError
+from fairlib.core.errors import ConfigurationError, FairlibError, PlannerParseError
 from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import (
     exact_bytes,
@@ -124,6 +124,15 @@ def _image_bytes(entry: Any) -> bytes:
         f"Message.from_dict: an images entry is {type(entry).__name__}; "
         "expected base64 text or bytes."
     )
+
+
+def _json_lists(value: Any) -> Any:
+    """Return a read-only tool call entry as JSON data: mappings as dicts, tuples as lists."""
+    if exact_isinstance(value, (dict, MappingProxyType)):
+        return {key: _json_lists(item) for key, item in value.items()}
+    if exact_isinstance(value, (list, tuple)):
+        return [_json_lists(item) for item in value]
+    return value
 
 
 def _read_only(value: Any, active: Optional[Set[int]] = None) -> Any:
@@ -383,15 +392,16 @@ class Message:
 
         Every field goes through plain_data, the dataclasses.asdict expansion
         that also reads the read-only metadata and writes an enum member as
-        its value; tool_calls comes out as a list. Image bytes are encoded to
-        base64 ASCII strings so the dict stays JSON-serializable; from_dict
-        decodes them back to bytes.
+        its value; tool_calls comes out as a list of JSON objects, its
+        read-only mappings as dicts and its tuples as lists. Image bytes are
+        encoded to base64 ASCII strings so the dict stays JSON-serializable;
+        from_dict decodes them back to bytes.
         """
         data = {
             item.name: plain_data(getattr(self, item.name)) for item in fields(self)
         }
         if self.tool_calls is not None:
-            data["tool_calls"] = list(data["tool_calls"])
+            data["tool_calls"] = [_json_lists(entry) for entry in self.tool_calls]
         data["images"] = [
             base64.b64encode(image).decode("ascii") for image in self.images
         ]
@@ -403,12 +413,35 @@ class Message:
         """Rehydrate a Message from to_dict output; unknown keys are ignored and missing ones default.
 
         Raises:
-            ConfigurationError: When an images entry is neither base64
-                text nor bytes, or the base64 text does not decode - the
-                same type SessionRecord.from_dict and
+            ConfigurationError: When data is not a Mapping or cannot be
+                read, role or content is missing or not a str, or an images
+                entry is neither base64 text nor bytes, or the base64 text
+                does not decode - the same type SessionRecord.from_dict and
                 AgentCheckpoint.from_dict raise for a malformed persisted
                 record, so one catch handles an unreadable session file.
         """
+        if not exact_isinstance(data, Mapping):
+            raise ConfigurationError(
+                f"Message.from_dict: the message is {type_name(data)}, not an object."
+            )
+        try:
+            entry = dict(data)
+        except FairlibError:
+            raise
+        except Exception as exc:
+            raise ConfigurationError(
+                f"Message.from_dict: the message could not be read: {exception_text(exc)}"
+            ) from exc
+        for name in ("role", "content"):
+            if name not in entry:
+                raise ConfigurationError(
+                    f"Message.from_dict: the message has no {name}."
+                )
+            if type(entry[name]) is not str:
+                raise ConfigurationError(
+                    f"Message.from_dict: the message's {name} is "
+                    f"{type_name(entry[name])}, not a str."
+                )
         known = {
             "role",
             "content",
@@ -420,7 +453,7 @@ class Message:
             "importance",
             "usage",
         }
-        payload = {k: v for k, v in dict(data).items() if k in known}
+        payload = {k: v for k, v in entry.items() if k in known}
         payload.setdefault("metadata", {})
         payload.setdefault("importance", "normal")
         # Usage is absent on old sessions and on caller-built messages;

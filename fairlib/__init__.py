@@ -58,6 +58,7 @@ from fairlib.core.errors import (
     CapabilityAttenuationError,
     PromptConfigurationUnsupportedError,
     MaxStepsExceeded,
+    LoopGuardStoppedError,
     InvalidAgentInputError,
     ValidatorRejectedError,
     ValidatorError,
@@ -175,7 +176,7 @@ _LAZY_LOAD_MAP = {
     "ResponsePoolState": "fairlib.core.interfaces.response_pool",
     "SessionRecord": "fairlib.core.session",
     "SessionRegistry": "fairlib.core.session",
-    "SessionStatus": "fairlib.core.session",
+    "SessionStatus": "fairlib.core.interfaces.session",
     "TraceEventRecord": "fairlib.core.trace",
     "TraceRecorder": "fairlib.core.trace",
     "TraceStepRecord": "fairlib.core.trace",
@@ -199,10 +200,12 @@ _LAZY_LOAD_MAP = {
     "AbstractStreamFilter": "fairlib.core.interfaces.streaming",
     "AbstractTool": "fairlib.core.interfaces.tools",
     "AbstractToolRegistry": "fairlib.core.interfaces.tools",
+    "ToolRunContext": "fairlib.core.interfaces.tools",
     "AbstractMemory": "fairlib.core.interfaces.memory",
     "AbstractArtifactReGrounder": "fairlib.core.interfaces.memory",
     "AbstractVectorStore": "fairlib.core.interfaces.memory",
     "AbstractRetriever": "fairlib.core.interfaces.memory",
+    "CrossEncoderScorer": "fairlib.core.interfaces.memory",
     "AbstractEmbedder": "fairlib.core.interfaces.embedder",
     "AbstractPerception": "fairlib.core.interfaces.perception",
     "AbstractSecurityManager": "fairlib.core.interfaces.security",
@@ -234,6 +237,9 @@ _LAZY_LOAD_MAP = {
     "deterministic_view": "fairlib.core.agent_config",
     "AgentConfigDocument": "fairlib.core.agent_config",
     "MultiAgentConfigDocument": "fairlib.core.agent_config",
+    # Persistence
+    "strict_json_data": "fairlib.core.persistence",
+    "write_text_atomic": "fairlib.core.persistence",
     # Planners
     "ReActPlanner": "fairlib.modules.planning.react_planner",
     "SimpleReActPlanner": "fairlib.modules.planning.simple_react_planner",
@@ -336,6 +342,9 @@ _LAZY_LOAD_MAP = {
     "ResetHookError": "fairlib.conformance",
     "check_tool_conformance": "fairlib.conformance",
     "acheck_tool_conformance": "fairlib.conformance",
+    "VectorStoreConformanceCase": "fairlib.conformance",
+    "VECTOR_STORE_CHECKS": "fairlib.conformance",
+    "check_vector_store_conformance": "fairlib.conformance",
 }
 
 # A literal list rather than one computed from _LAZY_LOAD_MAP, because static
@@ -397,6 +406,7 @@ __all__ = [
     "CapabilityAttenuationError",
     "PromptConfigurationUnsupportedError",
     "MaxStepsExceeded",
+    "LoopGuardStoppedError",
     "InvalidAgentInputError",
     "ValidatorRejectedError",
     "ValidatorError",
@@ -523,10 +533,12 @@ __all__ = [
     "AbstractStreamFilter",
     "AbstractTool",
     "AbstractToolRegistry",
+    "ToolRunContext",
     "AbstractMemory",
     "AbstractArtifactReGrounder",
     "AbstractVectorStore",
     "AbstractRetriever",
+    "CrossEncoderScorer",
     "AbstractEmbedder",
     "AbstractPerception",
     "AbstractSecurityManager",
@@ -558,6 +570,9 @@ __all__ = [
     "deterministic_view",
     "AgentConfigDocument",
     "MultiAgentConfigDocument",
+    # Persistence
+    "strict_json_data",
+    "write_text_atomic",
     # Planners
     "ReActPlanner",
     "SimpleReActPlanner",
@@ -654,6 +669,9 @@ __all__ = [
     "ResetHookError",
     "check_tool_conformance",
     "acheck_tool_conformance",
+    "VectorStoreConformanceCase",
+    "VECTOR_STORE_CHECKS",
+    "check_vector_store_conformance",
 ]
 
 
@@ -669,8 +687,8 @@ if TYPE_CHECKING:
         JsonSessionStore,
         SessionRecord,
         SessionRegistry,
-        SessionStatus,
     )
+    from fairlib.core.interfaces.session import SessionStatus
     from fairlib.core.trace import (
         AgentRunTrace,
         TraceEventRecord,
@@ -700,7 +718,11 @@ if TYPE_CHECKING:
     from fairlib.core.interfaces.model_manager import AbstractModelManager
     from fairlib.core.interfaces.planner import AbstractPlanner
     from fairlib.core.interfaces.streaming import AbstractStreamFilter
-    from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+    from fairlib.core.interfaces.tools import (
+        AbstractTool,
+        AbstractToolRegistry,
+        ToolRunContext,
+    )
     from fairlib.core.interfaces.tools import (
         StringInput,
         TextResult,
@@ -735,6 +757,7 @@ if TYPE_CHECKING:
         AbstractArtifactReGrounder,
         AbstractVectorStore,
         AbstractRetriever,
+        CrossEncoderScorer,
     )
     from fairlib.core.interfaces.embedder import AbstractEmbedder
     from fairlib.core.interfaces.perception import AbstractPerception
@@ -812,6 +835,9 @@ if TYPE_CHECKING:
         MultiAgentConfigDocument,
         deterministic_view,
     )
+
+    # Persistence
+    from fairlib.core.persistence import strict_json_data, write_text_atomic
 
     # Planners
     from fairlib.modules.planning.react_planner import ReActPlanner
@@ -917,6 +943,9 @@ if TYPE_CHECKING:
         ResetHookError,
         check_tool_conformance,
         acheck_tool_conformance,
+        VectorStoreConformanceCase,
+        VECTOR_STORE_CHECKS,
+        check_vector_store_conformance,
     )
 
     # isort: on

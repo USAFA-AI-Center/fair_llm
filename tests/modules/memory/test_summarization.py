@@ -1089,3 +1089,105 @@ async def test_a_run_s_options_reach_the_summarizer_and_its_own_win_per_name():
     with generation_options_scope({"max_tokens": 50, "seed": 9}):
         await mem.aget_history()
     assert model.requests[-1]["generation"] == {"max_tokens": 300, "seed": 9}
+
+
+class _ScriptedSummarizer:
+    """Answers each summary request with the next scripted reply, then the last one again."""
+
+    def __init__(self, *replies: Message) -> None:
+        self.replies = list(replies)
+        self.calls = 0
+
+    async def ainvoke(self, prompt):
+        reply = self.replies[min(self.calls, len(self.replies) - 1)]
+        self.calls += 1
+        return reply
+
+
+def _cut(content: str) -> Message:
+    from fairlib.core.message import DoneReason, Usage
+
+    return Message(
+        role="assistant", content=content, usage=Usage(done_reason=DoneReason.LENGTH)
+    )
+
+
+def _whole(content: str) -> Message:
+    from fairlib.core.message import DoneReason, Usage
+
+    return Message(
+        role="assistant", content=content, usage=Usage(done_reason=DoneReason.STOP)
+    )
+
+
+def _turn_with_steps() -> list:
+    """Earlier turns, then a request whose own steps run past the limit."""
+    observation = {OBSERVATION_MARKER_KEY: True}
+    msgs = _mk_msgs(n_user_assistant_pairs=2)
+    msgs.append(Message(role="user", content="the request"))
+    for step in ("a", "b", "c"):
+        msgs.append(Message(role="assistant", content=f"Action: step {step}"))
+        msgs.append(
+            Message(role="user", content=f"Observation: {step}", metadata=observation)
+        )
+    return msgs
+
+
+async def _compact(llm, msgs) -> tuple:
+    events = []
+    bus = AgentEventBus()
+    bus.subscribe(MemorySummarizedEvent, events.append)
+    mem = summ_mod.SummarizingMemory(
+        llm, max_history_length=6, messages_to_keep_at_end=2, events=bus
+    )
+    for m in msgs:
+        mem.add_message(m)
+    out = await mem.aget_history()
+    return mem, out, events
+
+
+@pytest.mark.asyncio
+async def test_a_summary_cut_off_by_its_output_budget_keeps_the_history_verbatim():
+    msgs = _turn_with_steps()
+    mem, out, events = await _compact(
+        _ScriptedSummarizer(_cut("The earlier turns wer")), msgs
+    )
+    assert mem.history == msgs
+    assert out == msgs
+    assert [e.reason for e in events] == [SummarizationReason.SUMMARY_TRUNCATED]
+    assert events[0].dropped == ()
+    assert list(events[0].kept) == msgs
+
+
+@pytest.mark.asyncio
+async def test_a_blank_summary_keeps_the_history_verbatim():
+    msgs = _turn_with_steps()
+    mem, out, events = await _compact(_ScriptedSummarizer(_whole("  \n ")), msgs)
+    assert mem.history == msgs
+    assert out == msgs
+    assert [e.reason for e in events] == [SummarizationReason.SUMMARY_EMPTY]
+    assert events[0].dropped == ()
+
+
+@pytest.mark.asyncio
+async def test_a_cut_steps_summary_keeps_both_sides_verbatim():
+    msgs = _turn_with_steps()
+    llm = _ScriptedSummarizer(_whole("Earlier turns."), _cut("The steps so f"))
+    mem, out, events = await _compact(llm, msgs)
+    # Both summaries are asked for before the history changes, and one bad
+    # summary of the two keeps both sides verbatim.
+    assert llm.calls == 2
+    assert mem.history == msgs
+    assert [e.reason for e in events] == [SummarizationReason.SUMMARY_TRUNCATED]
+
+
+@pytest.mark.asyncio
+async def test_a_summary_without_usage_is_judged_by_its_content():
+    msgs = _turn_with_steps()
+    reply = Message(role="assistant", content="A whole summary.")
+    mem, out, events = await _compact(_ScriptedSummarizer(reply), msgs)
+    assert len(mem.history) < len(msgs)
+    assert events
+    assert all(
+        e.reason is SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED for e in events
+    )

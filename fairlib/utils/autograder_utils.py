@@ -8,7 +8,7 @@ plain-text report.
 from __future__ import annotations
 
 import json
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from pydantic import ValidationError
 
@@ -34,7 +34,7 @@ from fairlib.core.limits import (
     limit,
 )
 from fairlib.core.log import get_logger
-from fairlib.core.prompts import RoleDefinition
+from fairlib.core.prompts import PromptBuilder, RoleDefinition
 from fairlib.core.text_hygiene import (
     collapse_untrusted_text,
     strip_invisible_text,
@@ -123,6 +123,8 @@ def create_agent(
     events: Optional[AgentEventBus] = None,
     *,
     security_manager: Optional[AbstractSecurityManager] = None,
+    max_steps: Optional[int] = None,
+    prompt_builder: Optional[PromptBuilder] = None,
 ) -> SimpleAgent:
     """Build a SimpleAgent with a ReActPlanner, ToolExecutor, and WorkingMemory.
 
@@ -140,21 +142,30 @@ def create_agent(
             needs one that reaches IsolationLevel.ISOLATED. The agent binds
             it for its whole run, so a capability bag on it grants the
             agent's model as well as its tools.
+        max_steps: The agent's step ceiling per run; None keeps
+            SimpleAgent's default.
+        prompt_builder: The planner's PromptBuilder; None gives the
+            planner its default one. role_description becomes this
+            builder's role definition.
     """
     tool_registry = ToolRegistry()
     for tool in tools or []:
         tool_registry.register_tool(tool)
-    planner = ReActPlanner(llm, tool_registry)
+    planner = ReActPlanner(llm, tool_registry, prompt_builder)
     # The role is the planner's role_definition, the text the model's prompt
     # carries; the agent's role_description reads it from there.
     planner.prompt_builder.role_definition = RoleDefinition(role_description)
+    executor = ToolExecutor(tool_registry, security_manager, events=events)
+    # max_steps is passed only when given, so None keeps SimpleAgent's default.
+    options: dict[str, Any] = {} if max_steps is None else {"max_steps": max_steps}
     return SimpleAgent(
         llm,
         planner,
-        ToolExecutor(tool_registry, security_manager, events=events),
+        executor,
         WorkingMemory(),
         stateless=stateless,
         events=events,
+        **options,
     )
 
 
@@ -273,6 +284,33 @@ def format_report(grade_json_str: str, filename: str) -> str:
         )
 
 
+def _shared_criteria(grades: List[FinalGrade]) -> List[str]:
+    """The criteria every grade grades, in the order the first grade lists them.
+
+    A grade that leaves out a criterion another grades, or adds one, is
+    refused: averaging over the grades that happen to name a criterion
+    would weigh it on fewer evaluations than the rest without saying so.
+
+    Raises:
+        ConfigurationError: Naming the grade and the criteria that differ.
+    """
+    names = [criterion.criterion for criterion in grades[0].graded_criteria]
+    expected = set(names)
+    for position, grade in enumerate(grades[1:], start=1):
+        seen = {criterion.criterion for criterion in grade.graded_criteria}
+        if seen != expected:
+            differ = sorted(seen.symmetric_difference(expected))
+            labels = ", ".join(
+                repr(collapse_untrusted_text(name, _name_cap())) for name in differ
+            )
+            raise ConfigurationError(
+                f"Grade {position} grades different criteria than grade 0 "
+                f"(differing: {labels}); grades are aggregated only over "
+                "the same criteria."
+            )
+    return names
+
+
 class GradeAggregator:
     """Combine several FinalGrade results for one submission into a single grade."""
 
@@ -284,6 +322,9 @@ class GradeAggregator:
     ) -> FinalGrade:
         """Aggregate grades criterion by criterion with the named method.
 
+        Every grade must grade the same criteria; the aggregate lists them in
+        the order the first grade does.
+
         Args:
             grades: FinalGrade objects to combine.
             method: One of "median", "mean", "trimmed_mean", "robust_median".
@@ -292,6 +333,11 @@ class GradeAggregator:
 
         Returns:
             The aggregated FinalGrade.
+
+        Raises:
+            ConfigurationError: when grades is empty, the method is unknown,
+                two grades grade different criteria, or graders split on a
+                criterion's max_score with no majority.
         """
         if not grades:
             raise ConfigurationError("No grades provided for aggregation")
@@ -299,10 +345,7 @@ class GradeAggregator:
         if method not in ["median", "mean", "trimmed_mean", "robust_median"]:
             raise ConfigurationError(f"Unsupported aggregation method: {method}")
 
-        all_criteria = set()
-        for grade in grades:
-            for criterion in grade.graded_criteria:
-                all_criteria.add(criterion.criterion)
+        all_criteria = _shared_criteria(grades)
 
         aggregated_criteria = []
         consistency_warnings = []
@@ -447,18 +490,21 @@ class GradeAggregator:
     ) -> Dict[str, Dict[str, float]]:
         """Return mean, median, min, max, and count of scores per criterion.
 
+        Every grade must grade the same criteria; the mapping lists them in
+        the order the first grade does.
+
         Args:
             grades: FinalGrade objects to summarize.
 
         Returns:
             A mapping of criterion name to its statistics.
+
+        Raises:
+            ConfigurationError: when two grades grade different criteria.
         """
         stats = {}
 
-        all_criteria = set()
-        for grade in grades:
-            for criterion in grade.graded_criteria:
-                all_criteria.add(criterion.criterion)
+        all_criteria = _shared_criteria(grades) if grades else []
 
         for criterion_name in all_criteria:
             scores = []

@@ -180,3 +180,77 @@ async def test_a_key_the_published_schema_closes_is_refused_by_a_standard_valida
     assert "extra" in result.content[0].text
     result = await _call(_scores_server(), "scores", {"scores": {"01": "a"}})
     assert result.isError is True
+
+
+async def _with_session(server: MCPServer, use):
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    async with create_connected_server_and_client_session(server._server) as session:
+        return await use(session)
+
+
+@pytest.mark.asyncio
+async def test_a_resource_is_listed_and_read_by_the_uri_it_is_listed_under():
+    from fairlib.modules.mcp.server.mcp_server import MCPResourceSpec
+
+    server = MCPServer(
+        ToolRegistry(),
+        resources=[MCPResourceSpec(uri="http://example.com", name="home", text="hi")],
+    )
+
+    async def use(session):
+        listed = await session.list_resources()
+        (resource,) = listed.resources
+        read = await session.read_resource(resource.uri)
+        return resource, read
+
+    resource, read = await _with_session(server, use)
+    assert str(resource.uri) == "http://example.com/"
+    assert read.contents[0].text == "hi"
+
+
+def test_two_resources_whose_uris_normalize_to_one_are_refused():
+    from fairlib.modules.mcp.server.mcp_server import MCPResourceSpec
+
+    with pytest.raises(ConfigurationError, match="http://example.com"):
+        MCPServer(
+            ToolRegistry(),
+            resources=[
+                MCPResourceSpec(uri="http://example.com", name="a", text="a"),
+                MCPResourceSpec(uri="http://example.com/", name="b", text="b"),
+            ],
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_prompt_is_listed_and_rendered():
+    from fairlib.modules.mcp.server.mcp_server import MCPPromptArgument, MCPPromptSpec
+
+    server = MCPServer(
+        ToolRegistry(),
+        prompts=[
+            MCPPromptSpec(
+                name="greet",
+                description="Greets.",
+                messages=(("user", "Hello {who}."),),
+                arguments=(MCPPromptArgument(name="who", required=True),),
+            )
+        ],
+    )
+
+    async def use(session):
+        listed = await session.list_prompts()
+        got = await session.get_prompt("greet", {"who": "Ada"})
+        return listed, got
+
+    listed, got = await _with_session(server, use)
+    assert [p.name for p in listed.prompts] == ["greet"]
+    assert got.messages[0].content.text == "Hello Ada."
+
+
+def test_two_prompts_with_one_name_are_refused():
+    from fairlib.modules.mcp.server.mcp_server import MCPPromptSpec
+
+    spec = MCPPromptSpec(name="greet", description="d", messages=(("user", "hi"),))
+    with pytest.raises(ConfigurationError, match="greet"):
+        MCPServer(ToolRegistry(), prompts=[spec, spec])

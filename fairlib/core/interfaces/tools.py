@@ -10,6 +10,7 @@ strings themselves and never hand-format error strings.
 """
 
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from enum import Enum
 from typing import (
     Any,
@@ -236,6 +237,19 @@ def validate_network_egress_declaration(
             )
 
 
+@dataclass(frozen=True)
+class ToolRunContext:
+    """What a tool is told when an agent run starts; the argument of AbstractTool.on_run_start.
+
+    Attributes:
+        run_id: An id unique to the run (a uuid4 hex string in SimpleAgent),
+            the same for every tool of that run, for a tool that keys its
+            run-scoped state per run.
+    """
+
+    run_id: str
+
+
 class AbstractTool(ABC):
     """The abstract base class for all tools.
 
@@ -346,6 +360,32 @@ class AbstractTool(ABC):
         """
         return {}
 
+    def on_run_start(self, context: ToolRunContext) -> None:
+        """Reset the state this tool keeps per agent run; the default does nothing.
+
+        A tool that numbers or gathers across its calls within one run (a
+        grounding tool's [S1], [S2] markers) starts that state again here,
+        and what the previous run left stays readable until then.
+        SimpleAgent calls it on every registered tool once at the start of
+        each run, resumed runs included, through
+        AbstractToolExecutor.start_run and before the run's first model
+        call; an agent loop of one's own calls start_run itself.
+
+        It is not a dispatch: no isolation, egress check or compute bound
+        applies, and the method of an ISOLATED tool runs in the parent on the
+        parent's instance, so it does no I/O. It is synchronous and returns
+        None. One instance registered with two agents that run at once
+        shares its state between them; a tool that must keep runs apart keys
+        that state by context.run_id. Numbering restarts per run, but a
+        stateful agent's memory still holds what earlier runs wrote, labels
+        included, so a check of one run's output reads that run's state, and
+        an agent whose runs are unrelated is built stateless. A FairlibError
+        raised here propagates; any other exception is wrapped as a
+        ToolInvocationError naming the tool. Either fails the run before its
+        first step.
+        """
+        return None
+
     @abstractmethod
     async def acall(self, tool_input: Any) -> ToolOutput:
         """Run the tool's logic over a validated input model.
@@ -422,11 +462,12 @@ class AbstractTool(ABC):
             raise
         except Exception as exc:
             raise ToolInvocationError.wrap(tool_name, exc) from exc
-        if not isinstance(result, ToolOutput):
+        # The result is the tool's object: it is classified by its real
+        # type and named by that type, never rendered through its own methods.
+        if not exact_isinstance(result, ToolOutput):
             raise ToolInvocationError(
-                f"Tool '{tool_name}' returned non-ToolOutput: {type(result).__name__}",
+                f"Tool '{tool_name}' returned non-ToolOutput: {type_name(result)}",
                 tool_name=tool_name,
-                raw_output=str(result),
             )
         return result
 

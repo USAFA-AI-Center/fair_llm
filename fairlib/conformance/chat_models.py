@@ -47,9 +47,12 @@ import asyncio
 import base64
 import contextlib
 import inspect
+import tempfile
+import threading
 import time
 from dataclasses import dataclass, fields
 from enum import Enum
+from pathlib import Path
 from typing import (
     Any,
     AsyncIterator,
@@ -133,8 +136,8 @@ def default_sample_messages() -> List[Message]:
 class ChatModelConformanceCase:
     """What the suite needs to know about one chat model.
 
-    The behavioral checks call the model up to eighty-four times per
-    report (invoke 10, ainvoke 51, stream 11 and astream 12 when the case
+    The behavioral checks call the model up to eighty-five times per
+    report (invoke 10, ainvoke 52, stream 11 and astream 12 when the case
     supplies a recorded request, a failure mode, a billed failure mode and
     a vision sample, and
     the model declares streaming, tool_results, a stop-sequence limit and
@@ -143,7 +146,7 @@ class ChatModelConformanceCase:
     one plain schema and five probe schemas, each carried or refused by the
     model's own verdict), plus four per provider option synonym the model
     declares and six more per synonym of response_schema. Forty-one of the
-    seventy-eight calls outside response_schema_handling are refusals that
+    seventy-nine calls outside response_schema_handling are refusals that
     never reach the wire: the four deny calls of model_capability_gating,
     the role and tool-turn refusals of non_leading_system_refusal,
     tool_result_handling and tool_calls_role_refusal, the transport and
@@ -1552,6 +1555,75 @@ async def _check_model_invocation_event(
 _BILLED_RATES = CostRates(usd_per_prompt_token=0.001, usd_per_completion_token=0.002)
 
 
+class _ThreadRecordingBudget(CostBudget):
+    """A CostBudget with a day ledger that records the thread of each reserve and settle."""
+
+    def __init__(self, ledger: Path) -> None:
+        super().__init__(rates=_BILLED_RATES, day_ledger_path=ledger)
+        self.steps: List[Tuple[str, int]] = []
+
+    def reserve_before_call(self, estimated_usd: float) -> float:
+        self.steps.append(("reserve", threading.get_ident()))
+        return super().reserve_before_call(estimated_usd)
+
+    def consume_reservation(self, reserved_usd: float, usage: Optional[Usage]) -> None:
+        self.steps.append(("settle", threading.get_ident()))
+        super().consume_reservation(reserved_usd, usage)
+
+
+async def _check_budget_steps_off_loop(
+    case: ChatModelConformanceCase,
+) -> ConformanceFinding:
+    """Pin that ainvoke never runs a bound CostBudget's ledger work on the event loop.
+
+    The check binds a CostBudget with a day ledger in a temporary folder
+    and records the thread its reserve and settle run on. Both must run off
+    the event-loop thread: an adapter opens self._invocation(messages) with
+    async with in ainvoke (or runs its one-shot invoke in a worker thread),
+    so the ledger's fsyncs never block the loop. A plain with in ainvoke
+    runs them on the loop, which this check reports.
+    """
+    check = "ainvoke_budget_steps_off_loop"
+    try:
+        bound = await _off_loop(case, lambda: case.model.cost_budget)
+    except Exception as exc:
+        return _failed(check, f"cost_budget raised {_failure_text(exc)}")
+    if bound is not None:
+        return _skipped(check, "the case bound a CostBudget; the check binds its own")
+    loop_thread = threading.get_ident()
+    with tempfile.TemporaryDirectory(prefix="fairlib-conformance-") as folder:
+        budget = _ThreadRecordingBudget(Path(folder) / "day.json")
+        try:
+            await _off_loop(case, lambda: case.model.bind_cost_budget(budget))
+        except Exception as exc:
+            return _failed(check, f"bind_cost_budget raised {_failure_text(exc)}")
+        try:
+            await _acall(case, lambda: case.model.ainvoke(case.messages))
+        except Exception as exc:
+            return _failed(check, f"ainvoke raised {_failure_text(exc)}")
+        finally:
+            await _off_loop(case, lambda: case.model.bind_cost_budget(None))
+    steps = list(budget.steps)
+    if not any(name == "reserve" for name, _ in steps):
+        # Opening the invocation at all is model_invocation_event's to check.
+        return _skipped(
+            check,
+            "ainvoke reserved nothing against the bound CostBudget, so there "
+            "was no budget step to observe (model_invocation_event checks that "
+            "the call opens self._invocation)",
+        )
+    on_loop = sorted({name for name, ident in steps if ident == loop_thread})
+    if on_loop:
+        return _failed(
+            check,
+            f"ainvoke ran the CostBudget {' and '.join(on_loop)} on the "
+            "event-loop thread, which blocks the loop for the day ledger's "
+            "fsyncs; open self._invocation(messages) with async with in ainvoke",
+        )
+    names = " and ".join(sorted({name for name, _ in steps}))
+    return _passed(check, f"the {names} ran off the event-loop thread")
+
+
 def _token_counts(usage: Usage) -> Tuple[Optional[int], Optional[int]]:
     prompt = usage.prompt_tokens
     completion = usage.completion_tokens
@@ -2632,6 +2704,7 @@ _CHECKS: Tuple[Tuple[str, _Check], ...] = (
     ("typed_failure", _check_typed_failure),
     ("model_capability_gating", _check_model_capability_gating),
     ("ainvoke_cooperates_with_the_loop", _check_cooperates_with_loop),
+    ("ainvoke_budget_steps_off_loop", _check_budget_steps_off_loop),
 )
 
 CHAT_MODEL_CHECKS: Tuple[str, ...] = tuple(name for name, _ in _CHECKS)

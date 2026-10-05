@@ -96,7 +96,12 @@ class GuardType(Enum):
 
 
 class SummarizationReason(Enum):
-    """Why a MemorySummarizedEvent fired."""
+    """Why a MemorySummarizedEvent fired.
+
+    SUMMARY_TRUNCATED and SUMMARY_EMPTY mark a pass that kept the history
+    verbatim because a summary the model returned was cut off by its output
+    budget or held no text; the event then drops nothing.
+    """
 
     MAX_HISTORY_LENGTH_EXCEEDED = "max_history_length_exceeded"
     ADAPTER_FAILURE_FALLBACK = "adapter_failure_fallback"
@@ -105,6 +110,8 @@ class SummarizationReason(Enum):
     CHEAP_PASS_SUFFICIENT = "cheap_pass_sufficient"
     PINNED_OBSERVATION_SNIPPED = "pinned_observation_snipped"
     PLUGIN_DEGRADED = "plugin_degraded"
+    SUMMARY_TRUNCATED = "summary_truncated"
+    SUMMARY_EMPTY = "summary_empty"
 
 
 class LifecycleHookPoint(Enum):
@@ -776,7 +783,13 @@ class JobRestartEvent(FairlibEvent):
 
 @dataclass(frozen=True)
 class JobQuarantinedEvent(FairlibEvent):
-    """Fired when a corrupt job file is moved aside so the queue can continue."""
+    """Fired when a corrupt job file is moved aside so the queue can continue.
+
+    job_id is the file's stem as displayed: on one visible line and bounded
+    to 255 characters, so two hostile stems can display alike. path is the
+    quarantined file itself, the exact key to the job; the reason note
+    beside it names the original file.
+    """
 
     job_id: str
     path: str
@@ -928,7 +941,11 @@ class ToolBatchScheduledEvent(FairlibEvent):
 
 @dataclass(frozen=True)
 class LoopGuardTrippedEvent(FairlibEvent):
-    """Fired when a SimpleAgent loop guard crosses its threshold; detection only, max_steps is the hard stop.
+    """Fired when a SimpleAgent loop guard crosses its threshold.
+
+    The guard only signals by default, and max_steps is the hard stop; with
+    agent.loop_guard.stop_on_trip on, the run raises LoopGuardStoppedError
+    right after this event.
 
     Attributes:
         guard_type: REPEAT_SIGNATURE for repeated identical tool calls,

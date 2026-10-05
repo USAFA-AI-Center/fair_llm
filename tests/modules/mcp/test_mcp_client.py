@@ -1732,9 +1732,8 @@ async def test_a_server_error_detail_is_cleaned_before_it_is_bounded(
     )
     with pytest.raises(ToolInvocationError) as caught:
         await adapter.acall(adapter.input_schema())
-    assert caught.value.raw_output.endswith(
-        f"reported an error from tool 'x': {visible}"
-    )
+    assert caught.value.raw_output == visible
+    assert str(caught.value).endswith(f"reported an error from tool 'x': {visible}")
 
 
 @pytest.mark.asyncio
@@ -1790,3 +1789,273 @@ def test_an_open_bag_refusal_names_the_first_keys_and_counts_the_rest():
     assert "'k0'" in message and "'k6'" in message
     assert "'k7'" not in message
     assert "and 3 more" in message
+
+
+def _sleeper_config(timeout: int) -> Any:
+    import sys
+
+    return MCPServerConfig(
+        name="sleeper",
+        transport="stdio",
+        command=sys.executable,
+        args=["-c", "import time; time.sleep(30)"],
+        timeout=timeout,
+    )
+
+
+def _sleeper_children() -> list:
+    import psutil
+
+    found = []
+    for child in psutil.Process().children(recursive=True):
+        try:
+            if "time.sleep(30)" in " ".join(child.cmdline()):
+                found.append(child)
+        except psutil.Error:
+            continue
+    return found
+
+
+async def _no_sleeper_within(seconds: float) -> bool:
+    import time
+
+    deadline = time.monotonic() + seconds
+    while _sleeper_children():
+        if time.monotonic() > deadline:
+            return False
+        await asyncio.sleep(0.05)
+    return True
+
+
+class _NeverReady:
+    """A transport that opens and never delivers a message; its close takes a while.
+
+    closing is set when the close begins and closed when it ends, so a test
+    acts inside the close without timing it.
+    """
+
+    def __init__(self, close_seconds: float = 0.0) -> None:
+        self.close_seconds = close_seconds
+        self.closing = asyncio.Event()
+        self.closed = asyncio.Event()
+
+    def __call__(self, params):
+        transport = self
+
+        class _Context:
+            async def __aenter__(self):
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    transport.closing.set()
+                    if transport.close_seconds:
+                        await asyncio.sleep(transport.close_seconds)
+                    transport.closed.set()
+
+            async def __aexit__(self, *exc_info):
+                return False
+
+        return _Context()
+
+
+@pytest.mark.asyncio
+async def test_a_connect_timeout_leaves_no_connection_task():
+    from fairlib.modules.mcp.client import mcp_client
+
+    transport = _NeverReady()
+    client = mcp_client.MCPClient(_sleeper_config(timeout=1))
+    with patch.object(mcp_client, "stdio_client", transport):
+        with pytest.raises(MCPError, match="timed out"):
+            await client.connect()
+
+    assert client._connection_task is None
+    assert transport.closed.is_set()
+    assert not client.is_connected
+
+
+async def _settled(task: "asyncio.Task[Any]") -> None:
+    """Wait for task to finish; a generous bound turns a hang into a failure."""
+    await asyncio.wait({task}, timeout=30)
+    assert task.done()
+
+
+@pytest.mark.asyncio
+async def test_a_connect_timeout_ends_the_stdio_server_process():
+    from fairlib.modules.mcp.client.mcp_client import MCPClient
+
+    client = MCPClient(_sleeper_config(timeout=1))
+    task = asyncio.create_task(client.connect())
+    await _settled(task)
+    with pytest.raises(MCPError, match="timed out"):
+        task.result()
+
+    assert client._connection_task is None
+    assert await _no_sleeper_within(10.0)
+
+
+@pytest.mark.asyncio
+async def test_cancelling_connect_during_the_teardown_raises_cancelled_error():
+    from fairlib.modules.mcp.client import mcp_client
+
+    transport = _NeverReady(close_seconds=0.5)
+    client = mcp_client.MCPClient(_sleeper_config(timeout=1))
+    with patch.object(mcp_client, "stdio_client", transport):
+        task = asyncio.create_task(client.connect())
+        # The connect timeout has begun the teardown; cancel inside it.
+        await asyncio.wait_for(transport.closing.wait(), timeout=30)
+        assert not transport.closed.is_set()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert transport.closed.is_set()
+    assert client._connection_task is None
+
+
+@pytest.mark.asyncio
+async def test_cancelling_disconnect_raises_cancelled_error_after_the_reset():
+    from fairlib.modules.mcp.client import mcp_client
+
+    client = mcp_client.MCPClient(_sleeper_config(timeout=1))
+    closing = asyncio.Event()
+    release = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def live_session():
+        try:
+            await asyncio.Event().wait()
+        finally:
+            closing.set()
+            await release.wait()
+            finished.set()
+
+    client._connection_task = asyncio.create_task(live_session())
+    client._shutdown_event = asyncio.Event()
+    client.session = MagicMock()
+    client._connected = True
+
+    task = asyncio.create_task(client.disconnect())
+    # The session's close has begun; cancel the disconnect inside it.
+    await asyncio.wait_for(closing.wait(), timeout=30)
+    task.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert finished.is_set()
+    assert client._connection_task is None
+    assert client.session is None
+    assert not client.is_connected
+
+
+@pytest.mark.asyncio
+async def test_cancelling_connect_while_it_waits_ends_the_stdio_server_process():
+    import time
+
+    from fairlib.modules.mcp.client.mcp_client import MCPClient
+
+    client = MCPClient(_sleeper_config(timeout=20))
+    task = asyncio.create_task(client.connect())
+    # Wait until the server process exists, so connect is waiting on it.
+    deadline = time.monotonic() + 30
+    while not _sleeper_children():
+        assert time.monotonic() < deadline and not task.done()
+        await asyncio.sleep(0.05)
+    task.cancel()
+    await _settled(task)
+    assert task.cancelled()
+
+    assert client._connection_task is None
+    assert await _no_sleeper_within(10.0)
+
+
+def _adapter_over_client(client: Any, schema: dict) -> Any:
+    from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
+
+    return MCPToolAdapter(
+        client,
+        {"name": "lookup", "description": "d", "inputSchema": schema},
+        name_prefix="mcp_",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_client_timeout_keeps_its_kind_through_the_adapter():
+    from fairlib.core.errors import ToolInvocationError
+    from fairlib.modules.mcp.client.mcp_client import MCPClient
+
+    class SlowSession:
+        async def call_tool(self, name, arguments):
+            await asyncio.sleep(5)
+
+    client = MCPClient(
+        MCPServerConfig(name="srv", transport="stdio", command="x", timeout=1)
+    )
+    client.session = SlowSession()
+    client._connected = True
+    adapter = _adapter_over_client(client, {})
+
+    with pytest.raises(ToolInvocationError) as caught:
+        await adapter.acall(adapter.input_schema())
+
+    assert caught.value.kind is ToolInvocationError.Kind.TIMEOUT
+    assert caught.value.retryable is True
+    assert caught.value.tool_name == adapter.name
+
+
+@pytest.mark.asyncio
+async def test_a_call_while_not_connected_is_a_connection_failure():
+    from fairlib.core.errors import ToolInvocationError
+    from fairlib.modules.mcp.client.mcp_client import MCPClient
+
+    client = MCPClient(MCPServerConfig(name="srv", transport="stdio", command="x"))
+    adapter = _adapter_over_client(client, {})
+
+    with pytest.raises(ToolInvocationError) as caught:
+        await adapter.acall(adapter.input_schema())
+
+    assert caught.value.kind is ToolInvocationError.Kind.CONNECTION
+    assert caught.value.tool_name == adapter.name
+
+
+_QUERY_SCHEMA = {
+    "type": "object",
+    "properties": {"query": {"type": ["string", "null"]}, "limit": {"type": "integer"}},
+}
+
+
+@pytest.mark.asyncio
+async def test_a_null_the_model_wrote_is_forwarded():
+    client = MagicMock()
+    client.name = "srv"
+    sent = []
+
+    async def call_tool(name, arguments):
+        sent.append(arguments)
+        return "ok"
+
+    client.call_tool = call_tool
+    adapter = _adapter_over_client(client, _QUERY_SCHEMA)
+
+    await adapter.acall(adapter.input_schema.model_validate({"query": None}))
+
+    assert sent == [{"query": None}]
+
+
+@pytest.mark.asyncio
+async def test_an_optional_field_the_model_left_out_is_not_sent():
+    client = MagicMock()
+    client.name = "srv"
+    sent = []
+
+    async def call_tool(name, arguments):
+        sent.append(arguments)
+        return "ok"
+
+    client.call_tool = call_tool
+    adapter = _adapter_over_client(client, _QUERY_SCHEMA)
+
+    await adapter.acall(adapter.input_schema.model_validate({"limit": 3}))
+
+    assert sent == [{"limit": 3}]

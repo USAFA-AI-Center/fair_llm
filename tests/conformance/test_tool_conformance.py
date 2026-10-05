@@ -2131,3 +2131,40 @@ def test_a_blocking_declared_attribute_is_a_timed_out_finding_not_a_hung_loop():
     # The loop kept running while the reads blocked on their own threads.
     assert ticks > 10
     assert elapsed < 15
+
+
+def test_the_suite_starts_a_run_before_each_behavioural_call_and_checks_on_run_start():
+    from fairlib.core.interfaces.tools import ToolRunContext
+
+    class _RunNumbering(EchoTool):
+        """Numbers its calls per run, as a grounding tool numbers its sources."""
+
+        def __init__(self) -> None:
+            self.calls_this_run = 0
+
+        def on_run_start(self, context: ToolRunContext) -> None:
+            self.calls_this_run = 0
+
+        def _reply(self, tool_input: StringInput) -> ToolOutput:
+            if tool_input.input == "fail":
+                raise ToolInvocationError("asked to fail", tool_name=self.name)
+            self.calls_this_run += 1
+            return TextResult(
+                result=f"echo call {self.calls_this_run}: {tool_input.input} " * 4
+            )
+
+    # Every behavioural call starts a run first, so the sample renders the
+    # same each time with no reset hook.
+    report = check_tool_conformance(
+        _case(_RunNumbering(), expected_fragment="echo call 1: hello")
+    )
+    assert report.ok, report.render()
+    assert _status(report, "on_run_start") is CheckStatus.PASSED
+
+    class _AsyncRunStart(EchoTool):
+        async def on_run_start(self, context: ToolRunContext) -> None:  # type: ignore[override]
+            return None
+
+    report = check_tool_conformance(_case(_AsyncRunStart()))
+    assert _status(report, "on_run_start") is CheckStatus.FAILED
+    assert "None" in _detail(report, "on_run_start")

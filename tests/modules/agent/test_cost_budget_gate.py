@@ -264,3 +264,28 @@ def test_factory_multi_agent_with_session_ceiling_shares_one_budget(monkeypatch)
     assert manager.budget is not None
     helper = manager.planner.tool_registry.get_all_tools()["helper"]
     assert helper.worker.budget is manager.budget
+
+
+def test_a_budget_that_is_not_a_cost_budget_is_refused_before_it_is_bound_or_attached():
+    from fairlib.core.errors import ConfigurationError
+
+    class _DuckBudget:
+        def __init__(self) -> None:
+            self.attached = []
+
+        def attach(self, events) -> None:
+            self.attached.append(events)
+
+    llm = _GatingLLM()
+    registry = ToolRegistry()
+    duck = _DuckBudget()
+    with pytest.raises(ConfigurationError, match="CostBudget"):
+        SimpleAgent(
+            llm,
+            SimpleReActPlanner(llm, registry),
+            ToolExecutor(registry),
+            WorkingMemory(),
+            budget=duck,  # type: ignore[arg-type]
+        )
+    assert duck.attached == []
+    assert llm.cost_budget is None

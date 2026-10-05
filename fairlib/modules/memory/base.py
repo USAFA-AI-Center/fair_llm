@@ -1,9 +1,10 @@
 # memory/base.py
 
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Sequence, Union
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.memory import AbstractMemory, AbstractVectorStore
+from fairlib.core.limits import exact_isinstance, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.core.types import Document
@@ -59,6 +60,20 @@ class WorkingMemory(AbstractMemory):
     def get_history(self) -> List[Message]:
         """Returns the current conversation history."""
         return self.history
+
+    def stored_history(self) -> List[Message]:
+        """Return a copy of the stored history."""
+        return list(self.history)
+
+    def replace_history(self, messages: Sequence[Message]) -> None:
+        """Replace the stored history with messages, as given (no trimming)."""
+        history = list(messages)
+        for index, item in enumerate(history):
+            if not exact_isinstance(item, Message):
+                raise ConfigurationError(
+                    f"replace_history entry {index} is {type_name(item)}, not a Message."
+                )
+        self.history = history
 
     def clear(self):
         """Clears the memory."""

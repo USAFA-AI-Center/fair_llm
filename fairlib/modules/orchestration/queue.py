@@ -11,12 +11,12 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import time
 import uuid
 from collections.abc import Mapping
+from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Iterator, Optional, Sequence
 
 from fairlib.core.errors import (
     ConfigurationError,
@@ -39,11 +39,24 @@ from fairlib.core.interfaces.orchestration import (
     JobStatus,
     OrchestrationLimits,
 )
+from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import (
     exact_isinstance,
     exact_str,
     exception_text,
+    optional_float,
     type_name,
+)
+from fairlib.core.log import get_logger
+from fairlib.core.persistence import (
+    checked_storage_id,
+    fsync_directory,
+    is_storage_id,
+    json_document_text,
+    read_json_document,
+    shown_file_names,
+    strict_json_data,
+    write_text_atomic,
 )
 from fairlib.core.posix_file_lock import PosixFileLock
 from fairlib.modules.orchestration.limits import resolve_orchestration_limits
@@ -53,25 +66,27 @@ if TYPE_CHECKING:
 
 __all__ = ["FileWorkQueue"]
 
-_JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+logger = get_logger(__name__)
+
 _QUEUE_LOCK_TIMEOUT_S = 30.0
 _QUEUE_LOCK_RETRY_S = 0.02
+# How many unmovable job files one queue names in a warning; a queue
+# operation counts the ones past that in one warning.
+_UNMOVABLE_WARNED_MAX = 1024
 _FILE_MODE = 0o600
 _DIR_MODE = 0o700
 
 
+_OUTSIDE_ALPHABET = "job id outside the id alphabet"
+
+
 def _safe_job_id(job_id: str) -> str:
-    jid = exact_str(job_id)
-    if not jid or not _JOB_ID_RE.fullmatch(jid):
-        raise ConfigurationError(
-            "job_id must be a non-empty string of letters, digits, "
-            "underscore, or hyphen."
-        )
-    return jid
+    """Return job_id when it is inside the id alphabet a session id uses."""
+    return checked_storage_id(job_id, what="job_id")
 
 
 def _normalize_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
-    """Reject non-str keys and ensure JSON round-trip identity for values."""
+    """Return the payload as strict JSON data; anything else is refused naming its key path."""
     if not exact_isinstance(payload, Mapping):
         raise ConfigurationError("enqueue payload must be a mapping.")
     for key in payload:
@@ -79,12 +94,9 @@ def _normalize_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
             raise ConfigurationError(
                 f"enqueue payload keys must be strings (got {type(key).__name__})."
             )
-    try:
-        return json.loads(json.dumps(dict(payload), sort_keys=True))
-    except (TypeError, ValueError) as exc:
-        raise ConfigurationError(
-            f"enqueue payload is not JSON-serializable: {exception_text(exc)}"
-        ) from exc
+    return strict_json_data(
+        plain_data(dict(payload), expand_dataclasses=False), what="Enqueue payload"
+    )
 
 
 def _mkdir_private(path: Path) -> None:
@@ -116,18 +128,58 @@ class FileWorkQueue(AbstractWorkQueue):
         self._limits = resolved
         self._events = events
         self._lock_path = self._root / ".queue.lock"
+        # Job files whose move into corrupt/ failed and that a warning named,
+        # at most _UNMOVABLE_WARNED_MAX of them; a scan of their folder
+        # forgets the ones it no longer lists.
+        self._unmovable_warned: set[str] = set()
+        # Unmovable files the current queue operation met past that bound,
+        # and the last such count a warning reported.
+        self._unmovable_unnamed = 0
+        self._unmovable_unnamed_reported = 0
 
-    def _queue_lock(self) -> PosixFileLock:
-        return PosixFileLock(
-            self._lock_path,
-            timeout_s=_QUEUE_LOCK_TIMEOUT_S,
-            retry_s=_QUEUE_LOCK_RETRY_S,
-            busy_error=WorkQueueBusyError,
-            busy_message=(
-                f"could not lock work queue at {self._lock_path} "
-                f"within {_QUEUE_LOCK_TIMEOUT_S:.2f}s"
-            ),
-        )
+    @contextmanager
+    def _queue_lock(self) -> Iterator[None]:
+        """Hold the queue's flock for one operation.
+
+        The unmovable job files the operation met but did not name, past
+        _UNMOVABLE_WARNED_MAX, are counted in one warning once the lock is
+        released, when that count differs from the last one a warning
+        reported, so a flood that stays the same is reported once.
+        """
+        unnamed = 0
+        named = 0
+        try:
+            with PosixFileLock(
+                self._lock_path,
+                timeout_s=_QUEUE_LOCK_TIMEOUT_S,
+                retry_s=_QUEUE_LOCK_RETRY_S,
+                busy_error=WorkQueueBusyError,
+                busy_message=(
+                    f"could not lock work queue at {self._lock_path} "
+                    f"within {_QUEUE_LOCK_TIMEOUT_S:.2f}s"
+                ),
+            ):
+                self._unmovable_unnamed = 0
+                try:
+                    yield
+                finally:
+                    unnamed, self._unmovable_unnamed = self._unmovable_unnamed, 0
+                    if unnamed == self._unmovable_unnamed_reported:
+                        unnamed = 0
+                    elif unnamed:
+                        self._unmovable_unnamed_reported = unnamed
+                        named = len(self._unmovable_warned)
+        finally:
+            if unnamed:
+                logger.warning(
+                    "Work queue %s left %d more job file(s) in place that could "
+                    "not be moved into %s; %d such files are named already, the "
+                    "most one queue names.",
+                    self._root,
+                    unnamed,
+                    self._corrupt,
+                    named,
+                )
 
     def _emit(self, event: Any) -> None:
         if self._events is not None:
@@ -169,7 +221,11 @@ class FileWorkQueue(AbstractWorkQueue):
         with self._queue_lock():
             self._reclaim_expired_claims()
             pending = sorted(self._pending.glob("*.json"))
+            self._forget_unlisted_unmovable(self._pending, pending)
             for path in pending:
+                if not is_storage_id(path.stem):
+                    self._quarantine(path, _OUTSIDE_ALPHABET)
+                    continue
                 record = self._read_or_quarantine(path)
                 if record is None:
                     continue
@@ -346,14 +402,28 @@ class FileWorkQueue(AbstractWorkQueue):
             },
             sort_keys=True,
         )
-        tmp = claim_marker.with_suffix(claim_marker.suffix + ".tmp")
-        self._write_bytes_atomic(tmp, claim_marker, payload.encode("utf-8"))
+        write_text_atomic(claim_marker, payload, mode=_FILE_MODE)
 
     def _reclaim_expired_claims(self) -> None:
-        """Move stale claimed jobs back to pending (caller holds queue lock)."""
+        """Move stale claimed jobs back to pending (caller holds queue lock).
+
+        An expired claim on a job whose id is outside the id alphabet is
+        dropped and its claimed record quarantined (a twin already in done/
+        stays there), so it never blocks a later claim; an unexpired one
+        waits for its lease to run out.
+        """
         for marker in list(self._claimed.glob("*.claim")):
-            if self._lease_expired(marker):
+            if not self._lease_expired(marker):
+                continue
+            if is_storage_id(marker.stem):
                 self._reclaim_stale(marker.stem)
+                continue
+            claimed_path = self._claimed / f"{marker.stem}.json"
+            if (self._done / f"{marker.stem}.json").is_file():
+                claimed_path.unlink(missing_ok=True)
+            elif claimed_path.is_file():
+                self._quarantine(claimed_path, _OUTSIDE_ALPHABET)
+            marker.unlink(missing_ok=True)
 
     def complete(
         self,
@@ -468,16 +538,32 @@ class FileWorkQueue(AbstractWorkQueue):
             return None
 
     def list_jobs(self, *, status: Optional[JobStatus] = None) -> Sequence[JobRecord]:
+        """Return every job; a file whose id is outside the alphabet is skipped with a warning."""
         with self._queue_lock():
             by_id: dict[str, JobRecord] = {}
+            skipped: list[str] = []
             for folder in (self._pending, self._claimed, self._done):
-                for path in sorted(folder.glob("*.json")):
+                listed = sorted(folder.glob("*.json"))
+                self._forget_unlisted_unmovable(folder, listed)
+                for path in listed:
+                    if not is_storage_id(path.stem):
+                        skipped.append(f"{folder.name}/{path.name}")
+                        continue
                     record = self._read_or_quarantine(path)
                     if record is None:
                         continue
                     prior = by_id.get(record.job_id)
                     if prior is None or folder is self._claimed or folder is self._done:
                         by_id[record.job_id] = record
+            if skipped:
+                logger.warning(
+                    "Work queue %s skips %d job file(s) whose id is outside the id "
+                    "alphabet (rename each into A-Z a-z 0-9 _ . -, not starting "
+                    "with a dot, at most 128 characters): %s",
+                    self._root,
+                    len(skipped),
+                    shown_file_names(skipped),
+                )
             records = list(by_id.values())
             if status is None:
                 return records
@@ -584,7 +670,8 @@ class FileWorkQueue(AbstractWorkQueue):
 
     def _write_exclusive(self, path: Path, record: JobRecord) -> None:
         """Publish via temp + fsync + link so readers never see a partial file."""
-        data = json.dumps(self._to_dict(record), sort_keys=True).encode("utf-8")
+        document = strict_json_data(self._to_dict(record), what="Job record")
+        data = json_document_text(document).encode("utf-8")
         tmp = path.with_suffix(path.suffix + f".{uuid.uuid4().hex}.tmp")
         flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
         nofollow = getattr(os, "O_NOFOLLOW", 0)
@@ -607,42 +694,13 @@ class FileWorkQueue(AbstractWorkQueue):
                     f"job_id '{record.job_id}' already exists in the queue.",
                     job_id=record.job_id,
                 ) from exc
-            self._fsync_dir(path.parent)
+            fsync_directory(path.parent)
         finally:
             tmp.unlink(missing_ok=True)
 
     def _write(self, path: Path, record: JobRecord) -> None:
-        data = json.dumps(self._to_dict(record), sort_keys=True).encode("utf-8")
-        tmp = path.with_suffix(path.suffix + f".{uuid.uuid4().hex}.tmp")
-        self._write_bytes_atomic(tmp, path, data)
-
-    def _write_bytes_atomic(self, tmp: Path, path: Path, data: bytes) -> None:
-        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
-        nofollow = getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(tmp, flags | nofollow, _FILE_MODE)
-        try:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(data)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(tmp, path)
-            self._fsync_dir(path.parent)
-        except Exception:
-            tmp.unlink(missing_ok=True)
-            raise
-
-    @staticmethod
-    def _fsync_dir(directory: Path) -> None:
-        try:
-            dir_fd = os.open(directory, os.O_RDONLY)
-        except OSError:
-            return
-        try:
-            os.fsync(dir_fd)
-        except OSError:
-            pass
-        finally:
-            os.close(dir_fd)
+        document = strict_json_data(self._to_dict(record), what="Job record")
+        write_text_atomic(path, json_document_text(document), mode=_FILE_MODE)
 
     @staticmethod
     def _to_dict(record: JobRecord) -> dict:
@@ -667,21 +725,65 @@ class FileWorkQueue(AbstractWorkQueue):
             self._quarantine(path, exception_text(exc))
             return None
 
+    def _forget_unlisted_unmovable(self, folder: Path, listed: Sequence[Path]) -> None:
+        """Forget the named unmovable files of folder that its scan no longer lists."""
+        if not self._unmovable_warned:
+            return
+        prefix = str(folder)
+        names = {str(path) for path in listed}
+        self._unmovable_warned = {
+            key
+            for key in self._unmovable_warned
+            if key in names or os.path.dirname(key) != prefix
+        }
+
     def _quarantine(self, path: Path, reason: str) -> None:
-        target = self._corrupt / f"{path.stem}.{uuid.uuid4().hex}.json"
+        """Move a job file the queue cannot use into corrupt/ with a reason note.
+
+        A move that fails leaves the file where it is and emits no event: the
+        next scan sees it again. The first failure for a file warns, naming
+        it, once per queue instance, so a poll that keeps meeting the file
+        does not repeat the warning; a scan that no longer lists the file
+        forgets it. A queue names at most _UNMOVABLE_WARNED_MAX such files at
+        a time; the queue operation counts the ones past that in one
+        warning, given when the count differs from the last one reported.
+        The file name is shown on one visible line in the note,
+        the warning and the event.
+        """
+        # The target is named by a uuid alone, so a long stem never makes the
+        # rename fail; the reason file names the original file.
+        target = self._corrupt / f"{uuid.uuid4().hex}.json"
         try:
             path.replace(target)
-        except OSError:
-            path.unlink(missing_ok=True)
+        except OSError as exc:
+            key = str(path)
+            if key in self._unmovable_warned:
+                return
+            if len(self._unmovable_warned) >= _UNMOVABLE_WARNED_MAX:
+                self._unmovable_unnamed += 1
+                return
+            self._unmovable_warned.add(key)
+            logger.warning(
+                "Job file %s/%s is left in place: it could not be moved into "
+                "%s (%s): %s",
+                path.parent.name,
+                shown_file_names([path.name]),
+                self._corrupt,
+                reason,
+                exception_text(exc),
+            )
             return
+        self._unmovable_warned.discard(str(path))
         note = target.with_suffix(target.suffix + ".reason")
         try:
-            note.write_text(reason, encoding="utf-8")
+            note.write_text(
+                f"{shown_file_names([path.name])}: {reason}", encoding="utf-8"
+            )
         except OSError:
             pass
         self._emit(
             JobQuarantinedEvent(
-                job_id=path.stem,
+                job_id=shown_file_names([path.stem]),
                 path=str(target),
                 reason=reason,
             )
@@ -689,8 +791,8 @@ class FileWorkQueue(AbstractWorkQueue):
 
     def _read(self, path: Path) -> JobRecord:
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+            data = read_json_document(path, what="Job file")
+        except OSError as exc:
             raise ConfigurationError(
                 f"corrupt job file {path}: {exception_text(exc)}"
             ) from exc
@@ -703,27 +805,39 @@ class FileWorkQueue(AbstractWorkQueue):
             raise ConfigurationError(
                 f"corrupt job file {path}: unknown status {status_raw!r}"
             ) from exc
-        lineage_raw = data.get("lineage") or []
-        lineage = tuple(exact_str(item) for item in lineage_raw)
+        lineage_raw = data.get("lineage")
+        if lineage_raw is None:
+            lineage_raw = []
+        if not exact_isinstance(lineage_raw, list) or not all(
+            type(item) is str for item in lineage_raw
+        ):
+            raise ConfigurationError(
+                f"corrupt job file {path}: lineage is not a list of str"
+            )
+        lineage = tuple(lineage_raw)
         payload = data.get("payload") or {}
         if not exact_isinstance(payload, dict):
             raise ConfigurationError(f"corrupt job file {path}: payload not a mapping")
         token_raw = data.get("lease_token")
         lease_token = exact_str(token_raw) if token_raw is not None else None
-        try:
-            attempt = int(data.get("attempt") or 0)
-        except (TypeError, ValueError) as exc:
+        attempt = data.get("attempt")
+        if attempt is None:
+            attempt = 0
+        if type(attempt) is not int or attempt < 0:
             raise ConfigurationError(
-                f"corrupt job file {path}: bad attempt: {exception_text(exc)}"
-            ) from exc
+                f"corrupt job file {path}: attempt is not an int of at least 0"
+            )
         backoff_raw = data.get("restart_backoff_seconds")
-        try:
-            restart_backoff = float(backoff_raw) if backoff_raw is not None else None
-        except (TypeError, ValueError) as exc:
-            raise ConfigurationError(
-                f"corrupt job file {path}: bad restart_backoff_seconds: "
-                f"{exception_text(exc)}"
-            ) from exc
+        restart_backoff: Optional[float] = None
+        if backoff_raw is not None:
+            # optional_float converts without raising: an int too large for a
+            # float, NaN, an infinity and a bool are all None.
+            restart_backoff = optional_float(backoff_raw)
+            if restart_backoff is None:
+                raise ConfigurationError(
+                    f"corrupt job file {path}: restart_backoff_seconds is not a "
+                    "finite number"
+                )
         return JobRecord(
             job_id=exact_str(data.get("job_id") or path.stem),
             payload=payload,

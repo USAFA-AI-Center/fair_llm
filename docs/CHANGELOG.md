@@ -9,6 +9,178 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** session ids and work-queue job ids are 1 to 128 characters of `A-Z a-z 0-9 _ . -` and do not start
+  with a dot. Any other id is refused with `ConfigurationError` before a file is touched, and `JsonSessionStore`
+  never maps two ids to one file name (on a case-insensitive filesystem, ids that differ only in case share a
+  file). A session file whose name is inside the alphabet (a 0.6.4 file holding id `a/b` is named `a_b`) loads by
+  that name, and the record it returns carries that name as its `session_id`; when the id stored inside the file
+  differs, a warning names both and the next save writes the name. A session file whose name is outside the
+  alphabet (non-ASCII letters, a leading dot, more than 128 characters) is skipped by `list_sessions`, `search` and
+  `recover_interrupted_sessions` with a warning naming it, and loads once renamed into the alphabet. A session or
+  checkpoint file that is not valid UTF-8 or JSON, or not a record of the expected shape (a missing field, an
+  unknown status, or a wrong type in a session or checkpoint field or in a message's `role` or `content`), is
+  refused at load with `ConfigurationError` naming the file; `search` and `recover_interrupted_sessions` skip it
+  with a warning naming it, and saving that session replaces it with a warning naming the file (a session file
+  that cannot be read, an `OSError`, is not replaced: the save raises the error and the file stays). Saving a session that holds a message whose `role`
+  or `content` is not a str is refused with `ConfigurationError` naming the message. A work-queue job file of that
+  kind (an `attempt` that is not an int of at least 0, or a `restart_backoff_seconds` that is not a finite
+  number, included) is quarantined with `JobQuarantinedEvent`; a job file whose move into `corrupt/` fails is
+  left in place with one warning naming it per queue instance, and no event is emitted; a queue names at most 1024
+  such files at a time and forgets one that a scan of its folder no longer lists, and a queue operation that meets
+  more counts them in one warning, given when that count differs from the last one the queue reported.
+  `recover_interrupted_sessions` returns every session it marks interrupted; a running session it cannot rewrite
+  (data the writer refuses, such as NaN) stays running and is named in a warning. A pending job, or a claimed job
+  whose lease has expired, whose id is outside the alphabet is quarantined with `JobQuarantinedEvent`, and
+  `list_jobs` skips any job file whose id is outside it with a warning, finished jobs included, leaving it in
+  place. Migration: rename stored sessions or jobs whose id falls outside the alphabet (the warning names each
+  file), and resume a session by the `session_id` its record carries; repair or delete a session, checkpoint or job
+  file the load names as malformed (a save of that session replaces it).
+- **Breaking:** session, checkpoint, trace, work-queue payload and FAISS mapping data are written as JSON data only:
+  str keys, finite numbers, valid UTF-8 text, nesting within the reader's depth limit, and dict, list, str, int,
+  float, bool or None (an enum member is written as its value). A tuple, set, datetime, dataclass, non-str key, NaN
+  or infinity is refused with `ConfigurationError` naming the key path. A file holding NaN or an infinity loads, and
+  its next save refuses that value, so a restored session whose messages carry NaN metadata fails its next save
+  until the value is cleaned. Migration: clean non-JSON metadata, NaN included (a running session holding NaN is
+  left running by `recover_interrupted_sessions` until cleaned).
+- **Breaking:** `AbstractAgentRunTrace`, `AbstractTraceEventRecord`, `AbstractTraceStepRecord`, `AbstractCheckpoint`
+  and `AbstractSessionRecord` declare their read members, and `AbstractAgentRunTrace[EventT, StepT]`,
+  `AbstractTraceStepRecord[EventT]` and `AbstractSessionRecord[CheckpointT]` take their record types as type
+  parameters (each defaults to the abstract record). An implementation declares the members (a frozen dataclass with
+  the fields does); fairlib checks a record it receives with `checked_read_members` and refuses one that lacks a
+  member or has one of the wrong type, with `ConfigurationError`. A checkpoint fairlib did not build is read through
+  its members, never its `to_dict`. Migration: declare the read members on a custom trace, checkpoint or session
+  record (and its record types as type arguments).
+- **Breaking:** a new session, checkpoint, trace or budget-ledger file is created with mode 0600 (readable by its
+  owner only; the umask applies); a rewritten file keeps its mode. A new work-queue file is 0600 too; a new
+  agent-config export takes the mode a plain write gives, and a new FAISS `mapping.json` takes that mode too, the
+  mode of the `index.faiss` file beside it. Migration: chmod a new file that a group must read, and
+  point a session, checkpoint, trace or ledger path at the real file rather than a symlink.
+- **Breaking:** `SessionStatus` is defined in `fairlib.core.interfaces.session`; import it from `fairlib` or there.
+- **Breaking:** `AbstractSessionStore.save` and `save_agent` take `status=None`, which keeps the stored status (IDLE
+  for a new record); every `SessionStatus` member, `IDLE` included, is written as given. Migration: pass
+  `status=None`, not `IDLE`, to keep a stored session status.
+- **Breaking:** checkpointing, rewinding, saving and restoring an agent read its history through
+  `AbstractMemory.stored_history` (the stored list, not the planner's view `get_history` returns) and replace it
+  through `AbstractMemory.replace_history`; both refuse with `ConfigurationError` unless the memory implements them
+  (`WorkingMemory` and `SummarizingMemory` do), and an agent whose `memory` is not an `AbstractMemory` is refused
+  the same way. Migration: implement `stored_history` and `replace_history` on a custom memory that is checkpointed
+  or saved.
+- `JsonSessionStore.save` and `AgentCheckpoint.save` refuse, with `ConfigurationError` naming the field and before
+  anything is written, a checkpoint its load would refuse: a version other than the current one, a
+  `history_length` that is not an int or is negative (the message says negative), or a `checkpoint_id` or
+  `created_at` that is not a str. One shape rule serves `AgentCheckpoint.from_dict`, a foreign checkpoint's
+  rebuild and an `AgentCheckpoint` the store writes as it is.
+- The `CostBudget` day ledger is shared without losing a call or a charge. Each reserve, settle and release is one
+  read-modify-write of the ledger (a model call writes it twice: reserve and settle). Budgets on one ledger in one
+  process take turns at an in-process gate, and on the async paths their steps run in order on one thread per ledger
+  (`fairlib-day-ledger`); the cross-process lock waits up to 30 s for another process, so `DayLedgerBusyError` means a
+  peer process held it that long. That wait is paid once per queue of steps waiting behind it: the steps queued on the
+  ledger while a wait ran out, on every budget of the ledger, try the lock once each, so a reserve among them is
+  refused at once and a settle or release is kept in process; a step that arrives after the wait ran out waits in
+  full again, so a peer that stays stuck costs each later arrival a whole wait. Each write fsyncs the file under
+  the lock and the directory after the lock is released. A settle or release that a busy lock or an `OSError` keeps
+  from the file is logged, kept in process and written by the next ledger write. The constructor, a day roll and
+  `gate_before_call` read the ledger without a lock, and `session_spent_usd`, `reserved_usd`, `day_spent_usd` and
+  `attach` never wait on a ledger write: they return the figures as of the last completed reserve, settle or release,
+  whose reserved, session and day spend change together once its write lands or is deferred (a step whose write
+  raises hands back only its hold, and session and day spend are not advanced); after a UTC day roll
+  while a step holds the budget, `day_spent_usd` reads the new day's figure from the ledger file. One ledger is a
+  serial resource of about one call per two durable writes (about 8 calls/s across processes measured on a local
+  disk).
+- On the async paths a bound `CostBudget`'s ledger work never blocks the event loop: OpenAI, Anthropic, Gemini and
+  Ollama open `ModelInvocation` with `async with` in `ainvoke`, HuggingFace and the load balancer run `invoke` in a
+  worker thread, and `consume_model_stream` runs its reserve, settle and release on the ledger's thread. A reservation
+  a cancellation keeps from its caller is handed back. A cancelled caller whose reserve, settle or release is waiting
+  for the ledger lock is released within the lock's 20 ms retry: the reserve is refused, so nothing is held, and the
+  settle or release is kept in process for the next write, with a warning; a step not yet started waits for the one
+  ahead of it, at most one lock wait, and a step waits for a synchronous call on the same budget that holds the budget
+  across its own ledger wait, until that wait ends. For the adapters that open `async with` and for
+  `consume_model_stream`, `BudgetExceededEvent` is published on the event-loop thread, before the
+  `BudgetExceededError` it accompanies; HuggingFace and the load balancer publish it on their `invoke` worker thread.
+  `invoke` and the `CostBudget` methods stay synchronous; a ledger write made on an event-loop thread (a plain `with`
+  in an async adapter body, or a `CostBudget` method called from async code) logs one warning per ledger path while a
+  budget on it is alive, naming it. A custom adapter opens `self._invocation(messages)` with `async with` in its
+  `ainvoke`; the `ainvoke_budget_steps_off_loop` conformance check verifies it.
+- The `CostBudget` day ledger is read with `read_json_document`: a ledger that is not valid UTF-8, repeats a day,
+  holds a number too long to read or nests too deep is `ConfigurationError`, and the budget fails closed on it as
+  on any corrupt ledger; a missing ledger is an empty day.
+- A warning, a quarantine reason note or a `JobQuarantinedEvent.job_id` that names a stored file shows the name on
+  one visible line, bounded to 255 characters, and a warning naming skipped files names the first 20 and counts the
+  rest.
+- **Breaking:** `CrossEncoderRerankingRetriever` takes a `rerank_k` that is an int above 0 and a cross-encoder with a
+  callable `predict` returning one finite real number per pair: a Python or numpy int or float. A str, a bool, a
+  numpy bool, an array, a torch tensor, or a score that cannot be read as a float is refused with
+  `ConfigurationError` naming the index; a result with more scores than pairs, or one that never ends, is refused
+  naming the expected count after at most one score past it is read. Migration: have a cross-encoder return Python
+  or numpy numbers (`.tolist()` on a tensor).
+- **Breaking:** `AppSettings` refuses a non-empty `default_model` that names no configured model when the settings
+  load. Migration: fix a settings file whose `default_model` names no model.
+- **Breaking:** `exception_text` returns at most 16 KiB (16384 characters); a longer message is cut and ends with
+  `...`.
+- **Breaking:** `MemorySummarizedEvent.dropped` carries the original messages on every path.
+- **Breaking:** `SimpleAgent`'s `max_parse_attempts`, `repeat_signature_threshold`, `consecutive_error_threshold`
+  and `max_actions_per_turn` are exact ints in range (`max_parse_attempts` and `max_actions_per_turn` at least 1),
+  else `ConfigurationError`; left as None they read the `agent` and `tool_dispatch` settings sections. Migration:
+  pass an int, or set the `agent` section.
+- **Breaking:** `SimpleAgent` refuses a `budget` that is not a `CostBudget` with `ConfigurationError`, before binding
+  or attaching it, and `AgentFactory` refuses a model whose bound `cost_budget` is not a `CostBudget` the same way.
+  Migration: pass a `CostBudget` as an agent's `budget`.
+- **Breaking:** `RAGQueryTool.reset_grounding` is removed: every agent run starts at `[S1]` through
+  `AbstractTool.on_run_start`, which `SimpleAgent` runs for every registered tool at the start of each run, resumed
+  runs included (an agent loop of your own calls `tool_executor.start_run`); `grounded_context` stays readable after
+  the run. Migration: delete calls to `reset_grounding` (an agent loop of your own calls `tool_executor.start_run`
+  per run).
+- **Breaking:** `FaissVectorStore` reads and writes `mapping.json` only. A store persisted by fair-llm 0.5.0 or later
+  loads unchanged; a directory holding only `mapping.pkl`, or a `mapping.json` that is not the shape fairlib writes,
+  is refused with `ConfigurationError` naming the file. Migration: re-ingest a pickle-only FAISS index.
+- **Breaking:** `metadata_filter` means the same on every vector store, and `metadata_matches` applies the same
+  rules. A filter key is a str. A filter value is a str, a bool, an enum member (compared as its value), or an int
+  or finite float from -2**63 up to, but not reaching, 2**63 as a float (so 1e19 and `float(2**63)` are refused,
+  and so are the 512 largest ints below 2**63, `sys.maxsize` among them, whose nearest float is 2**63); a list,
+  tuple, set or frozenset of them is membership, and one membership may mix value types; several keys must all
+  match; an empty membership matches nothing. A bool matches only a bool, and an int and a float compare by value
+  (`1` matches `1.0`, `1.5` matches neither, `2**53 + 1` does not match `2.0**53`). A set or frozenset holding a
+  bool beside an int or a float is refused, because Python merges `1` and `True` in a set; write that filter as a
+  list. A callable, None, a mapping, NaN, a number outside that range, any other type, a key that is not a str or
+  starts with `$`, or a key or str value holding a lone surrogate is refused with `ConfigurationError` (filter the
+  returned documents instead). Chroma answers two-key, membership and mixed-type membership filters. Migration:
+  replace callable or None metadata filters with post-filtering, write a bool filter as a bool, write a set that
+  mixes bools and numbers as a list, and keep filter keys str and filter numbers below 2**63.
+- **Breaking:** `DocumentProcessor` sets metadata `source` to the path relative to the loaded folder with forward
+  slashes (`sub/beta.txt`) in both loaders, so same-named files in different folders stay distinct; a chunk's label
+  keeps its page, segment and chunk suffix (`sub/notes.pdf - Page 3 (Chunk 2)`), and `filename` stays the file name.
+  Migration: read the file name with `Path(source).name`.
+- **Breaking:** `MCPServer` refuses two resources whose URIs normalize to the same one, two prompts with one name, or a
+  resource URI that does not parse, with `ConfigurationError` when it is built. Migration: give `MCPServer` distinct
+  resource URIs and prompt names.
+- **Breaking:** `MCPClient.call_tool` raises `ToolInvocationError` with kind `CONNECTION` (not retryable) when the
+  client is not connected and with kind `TIMEOUT` (retryable) when the call exceeds the configured timeout.
+  Migration: catch `ToolInvocationError` and route on its `kind` around `call_tool`.
+- **Breaking:** `GradeAggregator` refuses grades whose criteria sets differ (`ConfigurationError`) and reports
+  criteria in first-seen order; `calculate_grade_statistics` does the same.
+- **Breaking:** the grading tools send no sampling option of their own: a grading call runs at the run's generation
+  options (`arun(..., generation_options=...)`) over the model's configured defaults. To grade greedily, configure
+  the grading model greedy (`HuggingFaceAdapter(..., do_sample=False)`, or `temperature: 0` for an API model).
+  Migration: configure the grading model's sampling, or pass `generation_options` to `arun`.
+- **Breaking:** `ToolInvocationError.classify` keeps a `DegradedResponse`'s retryability and back-off, and its kind
+  where the tool kinds name it (rate limit, timeout, connection, resource exhausted); any other kind, a server error
+  included, is `UNKNOWN` with the `DegradedResponse`'s retryability. Tools that call a model surface those failures
+  this way (the grading tools and `RAGQueryTool` raise `ToolInvocationError.wrap` of the failure). Migration: route
+  on `ToolInvocationError.kind` RATE_LIMIT / TIMEOUT / CONNECTION and on `retryable` for model failures inside
+  tools.
+- Session, checkpoint, trace, budget-ledger, queue, agent-config and FAISS `mapping.json` files are written
+  atomically (a crash leaves the previous file). A symlink at the target is replaced by a regular file, not written
+  through; the file the link names is untouched. A directory fsync that fails with an I/O error is logged at most
+  once per directory until 256 directories have warned, when the record starts over; a platform that cannot sync a
+  directory is not.
+- When the summarizer's reply is cut off by its output budget or is empty, the history is kept verbatim and
+  `MemorySummarizedEvent` fires with `SummarizationReason.SUMMARY_TRUNCATED` or `SUMMARY_EMPTY`.
+- MCP: resource URIs are normalized once, so a resource is listed and read under one URI; a connect
+  that does not end ready (a timeout, a failed connection, or the caller's cancellation) tears down the connection
+  and a stdio server process at once; cancelling the task awaiting `connect` (while it waits for the server or
+  during the teardown) or `disconnect` raises `CancelledError` in it after the teardown; a client tool failure
+  keeps its kind through `MCPToolAdapter`; a null the model wrote is forwarded, and a field it left out is not
+  sent.
 - **Breaking:** text-path replies are read one way. SimpleReActPlanner's `tool_input` line is one JSON object (a
   final answer's is `{"text": "..."}`), and a ReActPlanner or MultiActionReActPlanner reply is one JSON object.
   Anything else (field=value text, bare text, a quoted string, a markdown fence, text before or after the object, a
@@ -1294,6 +1466,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A work-queue job file whose `restart_backoff_seconds` is an int too large for a float is quarantined like any
+  other malformed job file, so `claim`, `list_jobs` and `get` go on past it.
+- `write_text_atomic` sets a replaced file's mode on the temporary file before any data is written, so the text is
+  never readable more widely than the file it replaces, and a failure to remove the temporary file never hides the
+  write's own error.
+- A record ABC's read member declared as `X | None` is checked as optional, and one declared as a union of two
+  non-None types is refused with `ConfigurationError` naming it.
+- `AbstractLanguageModel.stream` and `astream` are typed `Iterator[str]` and `AsyncIterator[str]`, matching
+  `AbstractChatModel`'s `Iterator[Message]` and `AsyncIterator[Message]`.
+- `Message.to_dict` returns each tool call as JSON data (its lists as lists), so a stored turn whose tool call
+  holds a list saves as strict JSON.
+- A completed job whose final session save fails keeps its answer and completes succeeded; the save failure is
+  logged and recorded on the job.
+- Load-balancer and document-processor error text is bounded.
+- A lone surrogate in a thought or a tool name is refused as a parse error, and the key-value final-answer stream
+  filter does work linear in the text it is fed.
+- The agent-config export renders a malformed planner capture's own exception through `exception_text` (bounded,
+  read through the exception's real type).
+- `deterministic_view` reads a caller's mapping once into a dict, and refuses one whose reads raise with
+  `ConfigurationError`. `optional_int` returns exactly `int` for an int subclass value such as an `IntEnum` member.
+  `AbstractTool.invoke` and `ToolExecutor` classify a tool's result by its real type and name one that is not a
+  `ToolOutput` by that type, never through the result's own methods.
 - A final answer whose text holds a lone surrogate is refused as a parse error. The refusal names the unpaired
   surrogate escape as its cause and quotes nothing from the reply, so the retry knows what to change.
 
@@ -1515,6 +1709,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `BaseAgent.replace_checkpoints(checkpoints)`: replaces the agent's recorded checkpoints, refusing an entry that is
+  not an `AbstractCheckpoint` with `ConfigurationError`; `JsonSessionStore.restore_agent` restores through it, and
+  so does a session store of any backend.
+- `ModelInvocation` is an async context manager as well (`async with`).
+- The chat-model conformance check `ainvoke_budget_steps_off_loop`: `ainvoke` runs a bound `CostBudget`'s reserve
+  and settle off the event-loop thread.
+- `write_text_atomic(..., sync_directory=False)` leaves the directory fsync to the caller (`fsync_directory`), for
+  a writer that renames under a shared lock and syncs the directory after releasing it.
+- `fairlib.core.persistence.is_storage_id`, `fsync_directory` and `shown_file_names`;
+  `fairlib.core.json_utils.nests_too_deep`; `fairlib.core.text_hygiene.LONE_SURROGATE`.
+- `AbstractTool.on_run_start(context)` and `ToolRunContext`; `AbstractToolExecutor.start_run(context)`. The tool
+  conformance suite checks `on_run_start` (a synchronous method that returns None) and starts a run on the tool
+  before every behavioral call.
+- `CrossEncoderScorer` protocol (`fairlib.core.interfaces.memory`); `AbstractVectorStore.checked_metadata_filter`.
+- `fairlib.conformance.vector_stores` (`VectorStoreConformanceCase`, `VECTOR_STORE_CHECKS`,
+  `check_vector_store_conformance`); Chroma, FAISS and InMemory pass it.
+- `checked_read_members` on `AbstractAgentRunTrace`, `AbstractTraceEventRecord`, `AbstractTraceStepRecord`,
+  `AbstractCheckpoint` and `AbstractSessionRecord`.
+- `AbstractMemory.stored_history()` and `AbstractMemory.replace_history(messages)`; `BaseAgent.checkpoints`.
+- The `agent` settings section (`AgentSettings`, `LoopGuardSettings`): `max_parse_attempts`,
+  `loop_guard.repeat_signature_threshold`, `loop_guard.consecutive_error_threshold`, `loop_guard.stop_on_trip` (off:
+  the guard only signals), and `LoopGuardStoppedError`, raised after `LoopGuardTrippedEvent` when the switch is on.
+- `strict_json_data` and `write_text_atomic` (`fairlib.core.persistence`).
+- `create_agent(max_steps=, prompt_builder=)` (`fairlib.utils.autograder_utils`); the role description becomes the
+  given builder's role definition.
 - `response_schema`, a call-only neutral generation option: a JSON Schema (a dict whose root type is object) the
   model's reply is constrained to (`CALL_ONLY_OPTION_NAMES`). A run's `generation_options` and a model's construction
   options refuse it. Ollama carries it as `format`, OpenAI as strict `json_schema`, Anthropic as `output_config.format`,

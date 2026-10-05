@@ -1,5 +1,4 @@
 # tests/modules/memory/test_vector_faiss.py
-import importlib
 import os
 import pickle
 import sys
@@ -118,7 +117,8 @@ def _index_cpu_to_gpu(resources, device, index_obj):
     return index_obj
 
 
-def _install_fake_faiss():
+def _install_fake_faiss(monkeypatch):
+    """Point the store module at the fake faiss for this test only."""
     fake = types.SimpleNamespace(
         IndexFlatIP=_FakeIndexFlatIP,
         IndexIDMap=_FakeIndexIDMap,
@@ -129,8 +129,9 @@ def _install_fake_faiss():
         index_cpu_to_gpu=_index_cpu_to_gpu,
         omp_set_num_threads=lambda n: None,
     )
-    sys.modules["faiss"] = fake
-    importlib.reload(vf_mod)
+    monkeypatch.setitem(sys.modules, "faiss", fake)
+    monkeypatch.setattr(vf_mod, "faiss", fake, raising=False)
+    monkeypatch.setattr(vf_mod, "_FAISS_AVAILABLE", True, raising=True)
 
 
 def _install_no_torch(monkeypatch):
@@ -161,7 +162,7 @@ def test_importerror_when_faiss_missing(monkeypatch):
 
 
 def test_add_and_search_cpu_basic(tmp_path, monkeypatch):
-    _install_fake_faiss()
+    _install_fake_faiss(monkeypatch)
     _install_no_torch(monkeypatch)
     _patch_document(monkeypatch)
 
@@ -188,7 +189,7 @@ def test_add_and_search_cpu_basic(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_async_search(tmp_path, monkeypatch):
-    _install_fake_faiss()
+    _install_fake_faiss(monkeypatch)
     _install_no_torch(monkeypatch)
     _patch_document(monkeypatch)
 
@@ -202,7 +203,7 @@ async def test_async_search(tmp_path, monkeypatch):
 
 
 def test_search_edge_cases(tmp_path, monkeypatch):
-    _install_fake_faiss()
+    _install_fake_faiss(monkeypatch)
     _install_no_torch(monkeypatch)
     _patch_document(monkeypatch)
 
@@ -217,7 +218,7 @@ def test_search_edge_cases(tmp_path, monkeypatch):
 
 
 def test_dimension_mismatch_raises(tmp_path, monkeypatch):
-    _install_fake_faiss()
+    _install_fake_faiss(monkeypatch)
     _install_no_torch(monkeypatch)
     _patch_document(monkeypatch)
 
@@ -237,7 +238,7 @@ def test_dimension_mismatch_raises(tmp_path, monkeypatch):
 
 
 def test_persist_and_load_roundtrip(tmp_path, monkeypatch):
-    _install_fake_faiss()
+    _install_fake_faiss(monkeypatch)
     _install_no_torch(monkeypatch)
     _patch_document(monkeypatch)
 
@@ -246,10 +247,11 @@ def test_persist_and_load_roundtrip(tmp_path, monkeypatch):
     docs = [_Doc("alpha", {"i": 1}), _Doc("beta", {"i": 2})]
     store.add_documents(docs)
 
-    # Files should exist
+    # The index and its JSON mapping exist; no pickle is written.
     idx_path = os.path.join(str(tmp_path), "index.faiss")
-    map_path = os.path.join(str(tmp_path), "mapping.pkl")
+    map_path = os.path.join(str(tmp_path), "mapping.json")
     assert os.path.exists(idx_path) and os.path.exists(map_path)
+    assert not os.path.exists(os.path.join(str(tmp_path), "mapping.pkl"))
 
     # New instance, same dir, load
     store2 = vf_mod.FaissVectorStore(embedder=emb, index_dir=str(tmp_path))
@@ -264,7 +266,7 @@ def test_persist_and_load_roundtrip(tmp_path, monkeypatch):
 
 
 def test_gpu_path_when_available(tmp_path, monkeypatch):
-    _install_fake_faiss()
+    _install_fake_faiss(monkeypatch)
     _install_torch_cuda_available(monkeypatch, available=True)
     _patch_document(monkeypatch)
 
@@ -282,7 +284,7 @@ def test_gpu_path_when_available(tmp_path, monkeypatch):
 
 
 def test_gpu_not_available_disables_gpu(tmp_path, monkeypatch):
-    _install_fake_faiss()
+    _install_fake_faiss(monkeypatch)
     _install_torch_cuda_available(monkeypatch, available=False)
     _patch_document(monkeypatch)
 
@@ -300,7 +302,7 @@ def test_an_enum_in_document_metadata_persists_as_its_value(tmp_path, monkeypatc
 
     from fairlib.core.interfaces.tools import SideEffect
 
-    _install_fake_faiss()
+    _install_fake_faiss(monkeypatch)
     _install_no_torch(monkeypatch)
     _patch_document(monkeypatch)
 
@@ -310,3 +312,121 @@ def test_an_enum_in_document_metadata_persists_as_its_value(tmp_path, monkeypatc
     with open(store._mapping_json_path, encoding="utf-8") as f:
         payload = json.load(f)
     assert payload["metadatas"] == [{"effect": "read_only"}]
+
+
+def _stored_store(tmp_path, monkeypatch, docs):
+    _install_fake_faiss(monkeypatch)
+    _install_no_torch(monkeypatch)
+    _patch_document(monkeypatch)
+    store = vf_mod.FaissVectorStore(embedder=_DummyEmbedder(), index_dir=str(tmp_path))
+    store.add_documents(docs)
+    return store
+
+
+def test_persist_writes_the_json_mapping_only(tmp_path, monkeypatch):
+    store = _stored_store(tmp_path, monkeypatch, [_Doc("alpha", {"i": 1})])
+    (tmp_path / "mapping.pkl").write_bytes(b"stale")
+
+    store.persist()
+
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "index.faiss",
+        "mapping.json",
+        "mapping.pkl",
+    ]
+    assert (tmp_path / "mapping.pkl").read_bytes() == b"stale"
+    reloaded = vf_mod.FaissVectorStore(
+        embedder=_DummyEmbedder(), index_dir=str(tmp_path)
+    )
+    assert reloaded.load() is True
+    assert [d.page_content for d in reloaded._documents] == ["alpha"]
+
+
+def test_a_pickle_only_index_directory_is_refused_naming_the_reingest(
+    tmp_path, monkeypatch
+):
+    _stored_store(tmp_path, monkeypatch, [_Doc("alpha")])
+    (tmp_path / "mapping.json").unlink()
+    (tmp_path / "mapping.pkl").write_bytes(pickle.dumps({"page_contents": ["x"]}))
+
+    store = vf_mod.FaissVectorStore(embedder=_DummyEmbedder(), index_dir=str(tmp_path))
+    with pytest.raises(ConfigurationError, match="mapping.pkl") as caught:
+        store.load()
+
+    assert "re-ingest" in str(caught.value)
+    assert store._documents == []
+
+
+def test_a_mapping_holding_nan_loads_and_its_next_persist_refuses(
+    tmp_path, monkeypatch
+):
+    import json
+    import math
+
+    _stored_store(tmp_path, monkeypatch, [_Doc("alpha", {"score": 1.0})])
+    mapping = tmp_path / "mapping.json"
+    payload = json.loads(mapping.read_text())
+    payload["metadatas"][0]["score"] = float("nan")
+    mapping.write_text(json.dumps(payload))
+
+    store = vf_mod.FaissVectorStore(embedder=_DummyEmbedder(), index_dir=str(tmp_path))
+    assert store.load() is True
+    assert math.isnan(store._documents[0].metadata["score"])
+
+    with pytest.raises(ConfigurationError, match=r"metadatas\[0\]\.score"):
+        store.persist()
+    assert "NaN" in mapping.read_text()
+
+
+def test_a_new_mapping_takes_the_mode_of_the_index_beside_it(tmp_path, monkeypatch):
+    import stat
+
+    previous = os.umask(0o022)
+    try:
+        _stored_store(tmp_path, monkeypatch, [_Doc("alpha")])
+    finally:
+        os.umask(previous)
+
+    index_mode = stat.S_IMODE(os.stat(tmp_path / "index.faiss").st_mode)
+    mapping_mode = stat.S_IMODE(os.stat(tmp_path / "mapping.json").st_mode)
+    assert mapping_mode == index_mode == 0o644
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        [{"page_contents": ["alpha"], "metadatas": [{}]}],
+        {"page_contents": ["alpha", 5], "metadatas": [{}, {}], "version": 1},
+    ],
+    ids=["a-list", "a-non-str-page-content"],
+)
+def test_a_mapping_of_another_shape_is_refused_naming_the_file(
+    tmp_path, monkeypatch, document
+):
+    import json
+
+    _stored_store(tmp_path, monkeypatch, [_Doc("alpha")])
+    (tmp_path / "mapping.json").write_text(json.dumps(document))
+
+    store = vf_mod.FaissVectorStore(embedder=_DummyEmbedder(), index_dir=str(tmp_path))
+    with pytest.raises(ConfigurationError, match="mapping.json"):
+        store.load()
+
+
+def test_a_mapping_write_that_fails_mid_write_leaves_the_previous_mapping(
+    tmp_path, monkeypatch
+):
+    from tests.core.torn_writes import torn_writes
+
+    store = _stored_store(tmp_path, monkeypatch, [_Doc("alpha", {"i": 1})])
+    before = (tmp_path / "mapping.json").read_bytes()
+    # A changed mapping in memory, so the torn write differs from the file.
+    store._documents.append(_Doc("beta " * 200, {"i": 2}))
+    # Only the mapping write is torn; the index write is not under test here.
+    monkeypatch.setattr(vf_mod.faiss, "write_index", lambda index, path: None)
+
+    with torn_writes(), pytest.raises(OSError):
+        store.persist()
+
+    assert (tmp_path / "mapping.json").read_bytes() == before
+    assert not [p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")]

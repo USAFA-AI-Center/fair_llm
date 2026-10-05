@@ -38,7 +38,7 @@ from fairlib.core.agent_config import (
     parse_multi_agent_document,
     validate_config_version,
 )
-from fairlib.core.budget import CostBudget
+from fairlib.core.budget import CostBudget, require_cost_budget
 from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.events import PromptsReloadedEvent
 from fairlib.core.interfaces.llm import AbstractChatModel
@@ -46,6 +46,7 @@ from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.limits import exception_text, limit, type_name
 from fairlib.core.log import get_logger
+from fairlib.core.persistence import write_text_atomic
 from fairlib.core.prompts import PromptBuilder
 from fairlib.core.prompts.models import PromptCapture, PromptContent, PromptsSection
 from fairlib.modules.action.executor import ToolExecutor
@@ -183,11 +184,11 @@ def _resolved_settings_from_capture(capture: PromptCapture) -> ResolvedSettings:
         )
     except AttributeError as exc:
         raise ConfigurationError(
-            f"Cannot read prompt-relevant settings: {exc}"
+            f"Cannot read prompt-relevant settings: {exception_text(exc)}"
         ) from exc
     except (ImportError, FileNotFoundError, ConfigurationError) as exc:
         raise ConfigurationError(
-            f"Prompt-relevant settings unavailable: {exc}"
+            f"Prompt-relevant settings unavailable: {exception_text(exc)}"
         ) from exc
 
 
@@ -620,7 +621,9 @@ class AgentFactory:
         if budget is not None:
             return budget
         llm = self._require_llm()
-        bound = getattr(llm, "cost_budget", None)
+        # The model's bound budget is read through the chat-model contract
+        # and checked by its real type, so only a CostBudget is reused.
+        bound = require_cost_budget(llm.cost_budget)
         if bound is not None:
             return bound
         candidate = CostBudget.from_settings()
@@ -766,15 +769,12 @@ class AgentFactory:
         try:
             config = doc.model_dump(mode="json", exclude_none=True)
             if resolved == "yaml":
-                filepath.write_text(
-                    yaml.safe_dump(config, sort_keys=True, allow_unicode=True),
-                    encoding="utf-8",
-                )
+                text = yaml.safe_dump(config, sort_keys=True, allow_unicode=True)
             else:
-                filepath.write_text(
-                    json.dumps(config, indent=2, ensure_ascii=False) + "\n",
-                    encoding="utf-8",
-                )
+                text = json.dumps(config, indent=2, ensure_ascii=False) + "\n"
+            # A config export is shareable: a new file takes the mode a plain
+            # write gives, and a rewritten one keeps its own.
+            write_text_atomic(filepath, text, mode=0o666)
         except RecursionError as exc:
             raise ConfigurationError(CONFIG_RECURSION_MSG) from exc
         except (TypeError, ValueError) as exc:

@@ -282,6 +282,33 @@ class ToolDispatchSettings(BaseModel):
     """Re-dispatch budget for retryable read-only tool failures within one turn; 0 disables. SimpleAgent's max_tool_retries None reads it."""
 
 
+class LoopGuardSettings(BaseModel):
+    """SimpleAgent's loop guards: the trip thresholds and whether a trip stops the run."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    repeat_signature_threshold: StrictInt = Field(default=3, ge=0)
+    """Consecutive turns with the same tool-call signature before the guard trips; 0 disables."""
+
+    consecutive_error_threshold: StrictInt = Field(default=3, ge=0)
+    """Consecutive turns with a failed or rejected call before the guard trips; 0 disables."""
+
+    stop_on_trip: StrictBool = False
+    """If True, a trip raises LoopGuardStoppedError after LoopGuardTrippedEvent; off, the guard only signals."""
+
+
+class AgentSettings(BaseModel):
+    """SimpleAgent's parse and loop-guard policy; a constructor keyword left as None reads it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_parse_attempts: StrictInt = Field(default=2, ge=1)
+    """Planner parse attempts per step before PlannerParseError propagates, counting the first."""
+
+    loop_guard: LoopGuardSettings = Field(default_factory=LoopGuardSettings)
+    """The loop guards' thresholds and stop switch."""
+
+
 class BreakerSettings(BaseModel):
     """Per-provider circuit breaker knobs for the MAL adapters' async paths."""
 
@@ -715,6 +742,9 @@ class AppSettings(BaseModel):
     tool_dispatch: ToolDispatchSettings = Field(default_factory=ToolDispatchSettings)
     """How a turn's batch of tool calls is scheduled (parallelism for read-only calls)."""
 
+    agent: AgentSettings = Field(default_factory=AgentSettings)
+    """SimpleAgent's parse attempts and loop guards."""
+
     breaker: BreakerSettings = Field(default_factory=BreakerSettings)
     """Per-provider MAL circuit breaker thresholds (async ainvoke/astream only)."""
 
@@ -760,3 +790,24 @@ class AppSettings(BaseModel):
                 {},
             )
         return {key: value for key, value in data.items() if key != "sanitizer"}
+
+    @model_validator(mode="after")
+    def _default_model_names_a_configured_model(self) -> "AppSettings":
+        """Refuse a default_model that names no entry of models.
+
+        Every component that asks for the default model reads that entry,
+        so a name with none is refused when the settings load, not at the
+        first get_model call. An empty default_model with no models (the
+        settings an isolated child writes) names nothing and validates.
+        """
+        if self.default_model and self.default_model not in self.models:
+            raise PydanticCustomError(
+                "default_model_not_configured",
+                "'default_model' is '{name}', which names no entry of 'models' "
+                "(configured: {configured}).",
+                {
+                    "name": self.default_model,
+                    "configured": ", ".join(sorted(self.models)) or "none",
+                },
+            )
+        return self

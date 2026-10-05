@@ -435,3 +435,50 @@ class TestOllama:
 
         asyncio.run(_collect())
         assert seen == []
+
+
+# The day ledger on the async paths
+
+
+def _ledger_budget(ledger):
+    from fairlib.core.budget import CostBudget, CostRates
+
+    return CostBudget(
+        day_usd_ceiling=1000.0,
+        rates=CostRates(usd_per_prompt_token=0.001),
+        day_ledger_path=ledger,
+    )
+
+
+@pytest.mark.parametrize(
+    "factory",
+    [_openai_adapter, _anthropic_adapter, _gemini_adapter, _ollama_adapter],
+    ids=["openai", "anthropic", "gemini", "ollama"],
+)
+def test_ainvoke_charges_the_day_ledger_off_the_event_loop(
+    factory, tmp_path, monkeypatch
+):
+    import fairlib.core.budget as budget_module
+
+    on_loop = []
+    real = budget_module.write_text_atomic
+
+    def recording(*args, **kwargs):
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(budget_module, "write_text_atomic", recording)
+    adapter = factory()
+    budget = _ledger_budget(tmp_path / "day.json")
+    adapter.bind_cost_budget(budget)
+
+    asyncio.run(adapter.ainvoke(_MESSAGES))
+
+    assert len(on_loop) >= 2
+    assert on_loop == [False] * len(on_loop)
+    assert budget.reserved_usd == 0.0
+    assert budget.day_spent_usd > 0.0

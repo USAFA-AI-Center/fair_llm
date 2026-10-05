@@ -143,12 +143,15 @@ class TestRAGQueryToolSessionGrounding:
         bad = CitationVerifier().verify("Invented [S99].", context)
         assert bad.checks[0].status is CitationCheckStatus.NOT_FOUND
 
-    def test_reset_grounding_restarts_at_s1(self):
+    def test_a_run_start_restarts_at_s1(self):
+        from fairlib.core.interfaces.tools import ToolRunContext
+
         retriever = _FakeRetriever(docs=[Document(page_content="only-chunk")])
         tool = RAGQueryTool(retriever, top_k=1)
         _use(tool, "q1")
+        # The previous run's sources stay readable until the next run starts.
         assert tool.grounded_context is not None
-        tool.reset_grounding()
+        tool.on_run_start(ToolRunContext(run_id="second-run"))
         assert tool.grounded_context is None
         again = _use(tool, "q2")
         assert "[S1]" in again
@@ -223,3 +226,25 @@ class TestRAGQueryToolHardening:
         assert "\u200b" not in rendered
         assert "\u202e" not in rendered
         assert "[S1]" in rendered
+
+
+def test_a_typed_retriever_failure_keeps_its_kind():
+    """A model failure inside retrieval surfaces with its kind and retryability."""
+    from fairlib.core.errors import DegradedResponse
+
+    error = DegradedResponse.for_kind(
+        DegradedResponse.Kind.CONNECTION, "embedder unreachable"
+    )
+
+    class _DegradedRetriever:
+        async def aretrieve(self, *args, **kwargs):
+            raise error
+
+    tool = RAGQueryTool(_DegradedRetriever())
+    with pytest.raises(ToolInvocationError) as caught:
+        asyncio.run(tool.acall(RAGQueryInput(query="q")))
+
+    assert caught.value.kind is ToolInvocationError.Kind.CONNECTION
+    assert caught.value.retryable is True
+    assert caught.value.tool_name == tool.name
+    assert caught.value.__cause__ is error

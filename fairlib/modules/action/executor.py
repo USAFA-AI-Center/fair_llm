@@ -517,11 +517,12 @@ class ToolExecutor(AbstractToolExecutor):
         finally:
             reset_security_manager(security_token)
 
-        if not isinstance(result, ToolOutput):
+        if not exact_isinstance(result, ToolOutput):
             # A return that is not the declared output schema breaks the contract;
             # surface it as a typed failure rather than let it reach the planner.
+            # The result is classified and named by its real type.
             raise ToolInvocationError(
-                f"Tool '{tool_name}' returned {type(result).__name__}, "
+                f"Tool '{tool_name}' returned {type_name(result)}, "
                 f"which is not a ToolOutput.",
                 tool_name=tool_name,
             )
@@ -533,7 +534,7 @@ class ToolExecutor(AbstractToolExecutor):
                     tool_name, "tool returned no rendered output", dispatched=True
                 ),
                 tool_name=tool_name,
-                raw_output=type(result).__name__,
+                raw_output=type_name(result),
             )
         return self._cap_observation(rendered)
 

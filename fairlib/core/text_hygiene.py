@@ -15,7 +15,15 @@ from typing import Optional
 
 from fairlib.core.limits import bounded, limit, switch
 
-__all__ = ["collapse_untrusted_text", "log_safe", "strip_invisible_text"]
+__all__ = [
+    "LONE_SURROGATE",
+    "collapse_untrusted_text",
+    "log_safe",
+    "strip_invisible_text",
+]
+
+LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+"""A UTF-16 surrogate code point, which no valid UTF-8 text holds alone."""
 
 # Every code point the transforms remove, as inclusive ranges: Unicode
 # category Cc (control) except newline, tab, and carriage return; category

@@ -44,7 +44,15 @@ from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 
 from fairlib.core.errors import DocumentProcessingError
-from fairlib.core.limits import limit, limit_float
+from fairlib.core.limits import (
+    exact_bytes,
+    exact_isinstance,
+    exact_str,
+    exception_text,
+    limit,
+    limit_float,
+    type_name,
+)
 from fairlib.core.log import get_logger
 from fairlib.core.optional_deps import MissingExtraError, missing_extra_error
 from fairlib.core.text_hygiene import collapse_untrusted_text
@@ -242,7 +250,10 @@ class DocumentProcessor:
         # Get file content
         content = file_data.get("content") or file_data.get("data")
 
-        if isinstance(content, str):
+        if exact_isinstance(content, str):
+            # The content is read as its exact text, so a str subclass's own
+            # methods (its length, its encode) play no part in the decode.
+            content = exact_str(content)
             # Content is untrusted and its size is caller-controlled, so it
             # is bounded on both sides of the base64 decode. The encoded
             # length is the cheap first guard: base64 expands the payload
@@ -260,13 +271,15 @@ class DocumentProcessor:
             try:
                 content = base64.b64decode(content)
             except Exception as e:
-                logger.error(f"Failed to decode base64 content: {e}")
-                raise DocumentProcessingError(f"Invalid base64 content: {e}")
-        elif isinstance(content, bytes):
-            pass
+                logger.error("Failed to decode base64 content: %s", exception_text(e))
+                raise DocumentProcessingError(
+                    f"Invalid base64 content: {exception_text(e)}"
+                ) from e
+        elif exact_isinstance(content, bytes):
+            content = exact_bytes(content)
         else:
             raise DocumentProcessingError(
-                f"Unsupported file content type: {type(content)}"
+                f"Unsupported file content type: {type_name(content)}"
             )
 
         # Bound the decoded/raw byte length before the write, so neither the
@@ -622,8 +635,11 @@ class DocumentProcessor:
     ) -> List[Document]:
         """Process every supported file under a folder into chunk Documents.
 
-        progress_callback, when given, receives (fraction_done, status_text)
-        once per file and once at completion.
+        Each chunk's source label starts with the file's path relative to
+        the folder, with forward slashes (sub/notes.pdf - Page 3 (Chunk 2)),
+        so same-named files in different folders stay distinct; filename
+        stays the plain file name. progress_callback, when given, receives
+        (fraction_done, status_text) once per file and once at completion.
         """
 
         folder_path = folder_path or self.files_directory
@@ -660,7 +676,7 @@ class DocumentProcessor:
                 progress_callback(
                     i / len(paths), f"Processing {os.path.basename(p)}..."
                 )
-            return self.process_file(p)
+            return _labelled_from_folder(self.process_file(p), p, folder_path)
 
         for docs in self._map_files_guarding_missing_extras(paths, load_one):
             all_docs.extend(docs)
@@ -727,8 +743,10 @@ class DocumentProcessor:
 
         The counterpart of load_documents_from_folder for consumers that
         judge a file whole and key their output by file, such as graders:
-        one Document per file, full text as page_content, and the plain
-        filename as the source. Files that yield no content are skipped,
+        one Document per file, full text as page_content, and the file's
+        path relative to the folder, with forward slashes (sub/beta.txt), as
+        the source, so same-named files in different folders stay distinct.
+        Files that yield no content are skipped,
         as are files whose extractor needs an optional extra that is not
         installed; distinct install guidance is logged after the walk.
         """
@@ -740,7 +758,7 @@ class DocumentProcessor:
                 return None
             return Document(
                 page_content=text,
-                metadata={"source": os.path.basename(path)},
+                metadata={"source": _folder_relative(path, folder_path)},
             )
 
         maybe_docs = self._map_files_guarding_missing_extras(
@@ -806,3 +824,30 @@ class DocumentProcessor:
             "ocr_attempts": 0,
             "ocr_successes": 0,
         }
+
+
+def _folder_relative(path: str, folder_path: str) -> str:
+    """The path of a file found under folder_path, relative to it, with forward slashes."""
+    return os.path.relpath(path, folder_path).replace(os.sep, "/")
+
+
+def _labelled_from_folder(
+    documents: List[Document], path: str, folder_path: str
+) -> List[Document]:
+    """Start each chunk's source label with the file's folder-relative path.
+
+    process_file starts the label with the file name its extractor
+    recorded; a label that does is given the relative path in its place,
+    and any other label is left as it is.
+    """
+    name = os.path.basename(path)
+    relative = _folder_relative(path, folder_path)
+    for doc in documents:
+        label = doc.metadata.get("source")
+        if (
+            doc.metadata.get("filename") == name
+            and type(label) is str
+            and label.startswith(name)
+        ):
+            doc.metadata["source"] = relative + label[len(name) :]
+    return documents

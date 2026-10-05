@@ -172,6 +172,15 @@ def _utf8_encodable(text: str) -> bool:
     return True
 
 
+def _unpaired_surrogate_note(field: str) -> str:
+    """The refusal sentence for field holding a lone surrogate; it quotes nothing from the reply."""
+    return (
+        f"{field} holds an unpaired surrogate escape (a \\u escape in the "
+        "range D800 to DFFF with no partner), which UTF-8 cannot encode; "
+        "write the character itself or its full escape pair."
+    )
+
+
 def final_answer_tool_input(text: str) -> Dict[str, str]:
     """The tool_input that stores a final answer: {"text": text}, read back as text."""
     return {"text": text}
@@ -1019,6 +1028,22 @@ class BaseTextPlanner(AbstractPlanner):
             '"[tool name]", "tool_input": [its Example call object]}}'
         )
 
+    def _refuse_unencodable(self, value: str, field: str, response_text: str) -> None:
+        """Refuse a thought or tool name holding a lone surrogate, before it is stored.
+
+        A stored turn carrying it would make a provider call that encodes
+        the history as UTF-8 fail, so the reply is refused as a parse error
+        that names the field and quotes nothing from the reply.
+
+        Raises:
+            PlannerParseError: When UTF-8 cannot encode value.
+        """
+        if not _utf8_encodable(value):
+            raise PlannerParseError(
+                f"{type(self).__name__}: {_unpaired_surrogate_note(field)}",
+                raw_output=response_text,
+            )
+
     def _refused_reply(self, reason: str, response_text: str) -> PlannerParseError:
         """The parse error for a reply that is not the action object, stating its shape."""
         return PlannerParseError(
@@ -1073,6 +1098,7 @@ class BaseTextPlanner(AbstractPlanner):
         thought = data["thought"]
         if not exact_isinstance(thought, str):
             raise self._refused_reply("'thought' is not a string.", text)
+        self._refuse_unencodable(thought, "the 'thought'", text)
         if not batch:
             read = self._json_action(data[key], text)
             # The reads are this planner's own values, so isinstance narrows them.
@@ -1123,6 +1149,7 @@ class BaseTextPlanner(AbstractPlanner):
                 "an action's 'tool_name' is not a non-empty string.", response_text
             )
         name = exact_str(tool_name)
+        self._refuse_unencodable(name, "an action's 'tool_name'", response_text)
         tool_input = element.get("tool_input")
         if tool_input is None:
             raise self._missing_tool_input(name, response_text)
@@ -1138,12 +1165,9 @@ class BaseTextPlanner(AbstractPlanner):
             if not _utf8_encodable(text):
                 # The answer could not reach the user, so the refusal names
                 # the cause and quotes nothing from the reply.
+                note = _unpaired_surrogate_note("the final_answer action's text")
                 raise PlannerParseError(
-                    f"{type(self).__name__}: the final_answer action's text "
-                    "holds an unpaired surrogate escape (a \\u escape in the "
-                    "range D800 to DFFF with no partner), which UTF-8 cannot "
-                    "encode; write the character itself or its full escape "
-                    f"pair. {self._input_hint(name)}",
+                    f"{type(self).__name__}: {note} {self._input_hint(name)}",
                     raw_output=response_text,
                 )
             return text

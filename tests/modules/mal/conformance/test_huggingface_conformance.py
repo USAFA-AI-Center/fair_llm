@@ -178,5 +178,9 @@ def test_huggingface_adapter_conforms(do_sample):
         )
         assert schema.status is CheckStatus.PASSED, report.render()
         assert ("carries response_schema" in schema.detail) is GRAMMAR_INSTALLED
+        off_loop = next(
+            f for f in report.findings if f.check == "ainvoke_budget_steps_off_loop"
+        )
+        assert off_loop.status is CheckStatus.PASSED, report.render()
         merge = next(f for f in report.findings if f.check == "construction_stop_merge")
         assert merge.status is CheckStatus.PASSED, report.render()

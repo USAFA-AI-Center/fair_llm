@@ -12,6 +12,11 @@ import json
 import pytest
 
 from fairlib.core.errors import AdapterError, ToolInvocationError
+from fairlib.core.interfaces.llm import (
+    AbstractChatModel,
+    ModelCapabilities,
+    ModelDescription,
+)
 from fairlib.core.limits import exception_text
 from fairlib.core.message import Message
 from fairlib.modules.action.tools.grading_tool import (
@@ -464,3 +469,112 @@ def test_a_refused_grade_continues_with_an_assistant_turn_and_a_user_correction(
     assert [m.role for m in second] == ["system", "user", "assistant", "user"]
     assert second[2].content == "not json at all"
     assert "That grade was refused" in second[3].content
+
+
+class _OptionModel(AbstractChatModel):
+    """A chat model that records the options each call resolves to.
+
+    It carries max_tokens, and temperature only when built with it, so a
+    sampling option it does not declare is refused typed by the contract.
+    """
+
+    def __init__(self, *, temperature: bool) -> None:
+        self._names = frozenset(
+            {"max_tokens", "temperature"} if temperature else {"max_tokens"}
+        )
+        self.raw_kwargs = []
+        self.resolved = []
+
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return ModelCapabilities(
+            streaming=False,
+            tool_calling=False,
+            vision=False,
+            max_context_window=None,
+            generation_options=self._names,
+            tool_results=False,
+            max_stop_sequences=None,
+        )
+
+    def describe_config(self) -> ModelDescription:
+        return ModelDescription(
+            adapter="OptionModel",
+            model_name="options",
+            provider="fake",
+            adapter_kwargs={},
+        )
+
+    def invoke(self, messages, **kwargs):
+        raise NotImplementedError
+
+    async def ainvoke(self, messages, **kwargs):
+        self.raw_kwargs.append(dict(kwargs))
+        self.resolved.append(dict(self._checked_call_options(kwargs)))
+        return Message(role="assistant", content=_GRADE_JSON)
+
+    def stream(self, messages, **kwargs):
+        raise NotImplementedError
+
+    async def astream(self, messages, **kwargs):
+        raise NotImplementedError
+        yield
+
+
+def test_a_grading_call_sends_no_sampling_option_of_its_own():
+    """The grading call carries no option, so the model's configured sampling applies."""
+    llm = _OptionModel(temperature=True)
+
+    result = asyncio.run(GradeEssayFromRubricTool(llm).acall(_essay_input()))
+
+    assert result.grade.final_score == 9
+    assert llm.raw_kwargs == [{}]
+    assert llm.resolved == [{}]
+
+
+def test_the_run_generation_options_reach_the_grading_call():
+    """The run scope's options are the grading call's options."""
+    from fairlib.core.generation_options import generation_options_scope
+
+    llm = _OptionModel(temperature=True)
+
+    async def _graded():
+        with generation_options_scope({"temperature": 0.2}):
+            return await GradeCodeFromRubricTool(llm).acall(_code_input())
+
+    asyncio.run(_graded())
+
+    assert llm.resolved == [{"temperature": 0.2}]
+
+
+def test_a_model_that_carries_no_temperature_grades():
+    """A model that declares no temperature option is never sent one."""
+    llm = _OptionModel(temperature=False)
+
+    result = asyncio.run(GradeEssayFromRubricTool(llm).acall(_essay_input()))
+
+    assert result.grade.final_score == 9
+    assert llm.resolved == [{}]
+
+
+def test_a_rate_limited_model_call_keeps_its_kind_and_retryability():
+    """A typed model failure surfaces from the tool with its kind and back-off."""
+    from fairlib.core.errors import DegradedResponse
+
+    error = DegradedResponse.for_kind(
+        DegradedResponse.Kind.RATE_LIMIT,
+        "slow down",
+        provider="stub",
+        retry_after=3.0,
+    )
+    llm = _FailingLLM(error)
+    tool = GradeEssayFromRubricTool(llm)
+
+    with pytest.raises(ToolInvocationError) as caught:
+        asyncio.run(tool.acall(_essay_input()))
+
+    assert caught.value.kind is ToolInvocationError.Kind.RATE_LIMIT
+    assert caught.value.retryable is True
+    assert caught.value.retry_after == 3.0
+    assert caught.value.tool_name == tool.name
+    assert caught.value.__cause__ is error
+    assert len(llm.calls) == 1

@@ -61,6 +61,25 @@ def test_save_uploaded_file_bad_base64_raises(tmp_path):
         tool.save_uploaded_file({"name": "x.txt", "content": "!!not-base64!!"})
 
 
+class _UnrenderableError(Exception):
+    def __str__(self):
+        raise RuntimeError("hostile __str__")
+
+
+class _HostileText(str):
+    """Upload text whose own encode raises; only its exact text is the payload."""
+
+    def encode(self, *args, **kwargs):
+        raise _UnrenderableError()
+
+
+def test_save_uploaded_file_reads_str_content_as_its_exact_text(tmp_path):
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    content = _HostileText(base64.b64encode(b"exact payload").decode())
+    path = tool.save_uploaded_file({"name": "h.txt", "content": content})
+    assert Path(path).read_bytes() == b"exact payload"
+
+
 def test_save_uploaded_file_contains_absolute_path_traversal(tmp_path):
     # The upload name is caller-supplied and untrusted; an absolute name
     # must not let os.path.join escape files_directory. The name is reduced
@@ -488,7 +507,7 @@ def test_load_whole_documents_one_document_per_file(tmp_path):
 
     assert docs == {
         "alpha.txt": "alpha body long enough to chunk twice",
-        "beta.txt": "beta body",
+        "sub/beta.txt": "beta body",
     }
 
 
@@ -577,3 +596,32 @@ def test_init_falls_back_to_builtin_defaults_when_rag_system_is_unset(
     assert tool.max_chunk_chars == 1000
     assert ".pdf" in tool.supported_extensions
     assert tool.enable_ocr is False
+
+
+def test_whole_documents_keep_same_named_files_in_two_folders_apart(tmp_path):
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    _write(tmp_path, "files/a/report.txt", b"first report")
+    _write(tmp_path, "files/b/report.txt", b"second report")
+
+    docs = {
+        doc.metadata["source"]: doc.page_content
+        for doc in tool.load_whole_documents(str(tmp_path / "files"))
+    }
+
+    assert docs == {"a/report.txt": "first report", "b/report.txt": "second report"}
+
+
+def test_chunks_keep_same_named_files_in_two_folders_apart(tmp_path):
+    tool = _mk_proc(tmp_path, exts=[".txt"], max_chars=14)
+    _write(tmp_path, "files/a/report.txt", b"first one. first two.")
+    _write(tmp_path, "files/b/report.txt", b"second report")
+
+    docs = tool.load_documents_from_folder(str(tmp_path / "files"))
+
+    by_text = {doc.page_content: doc.metadata["source"] for doc in docs}
+    assert by_text == {
+        "first one.": "a/report.txt (Chunk 1)",
+        "first two.": "a/report.txt (Chunk 2)",
+        "second report": "b/report.txt",
+    }
+    assert {doc.metadata["filename"] for doc in docs} == {"report.txt"}

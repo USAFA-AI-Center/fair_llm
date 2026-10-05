@@ -5,7 +5,8 @@ RAGQueryTool gives an agent a search over a knowledge base (a vector store
 behind an AbstractRetriever). It takes a natural language query, retrieves
 the most similar passages, numbers them [S1], [S2], ... in the observation,
 and asks the model to cite only those markers so a CitationVerifier can
-check the answer afterwards.
+check the answer afterwards. The numbering is run-scoped: on_run_start,
+which SimpleAgent calls at the start of every run, restarts it at [S1].
 """
 
 import threading
@@ -14,12 +15,23 @@ from typing import Optional
 from pydantic import BaseModel, Field
 
 from fairlib import AbstractRetriever, AbstractTool
-from fairlib.core.errors import ToolInvocationError
+from fairlib.core.errors import FairlibError, ToolInvocationError
 from fairlib.core.grounding import GroundedContext, GroundedSource, documents_from_hits
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.grounding import AbstractGroundedContextBuilder
-from fairlib.core.interfaces.tools import SideEffect, TextResult, ToolOutput
-from fairlib.core.limits import bounded, exception_text, limit
+from fairlib.core.interfaces.tools import (
+    SideEffect,
+    TextResult,
+    ToolOutput,
+    ToolRunContext,
+)
+from fairlib.core.limits import (
+    bounded,
+    exact_isinstance,
+    exception_text,
+    exception_type_name,
+    limit,
+)
 from fairlib.core.log import get_logger
 from fairlib.core.text_hygiene import strip_invisible_text
 from fairlib.core.types import Document
@@ -50,7 +62,7 @@ class RAGQueryTool(AbstractTool):
     )
     input_schema = RAGQueryInput
     output_schema = TextResult
-    # Retrieval only reads the vector store; the session marker state is lock
+    # Retrieval only reads the vector store; the run marker state is lock
     # guarded so parallel READ_ONLY batches cannot assign duplicate [S#].
     side_effect = SideEffect.READ_ONLY
 
@@ -81,10 +93,11 @@ class RAGQueryTool(AbstractTool):
 
     @property
     def grounded_context(self) -> Optional[GroundedContext]:
-        """Accumulated sources for post-generation CitationVerifier checks.
+        """The sources this run retrieved, for post-generation CitationVerifier checks.
 
-        prompt_block is always empty here; the per-retrieval cite-only blocks
-        live in the Observation strings each acall returns.
+        It stays readable after the run until the next run starts. prompt_block
+        is always empty here; the per-retrieval cite-only blocks live in the
+        Observation strings each acall returns.
         """
         if not self._session_sources:
             return None
@@ -93,14 +106,17 @@ class RAGQueryTool(AbstractTool):
             prompt_block="",
         )
 
-    def reset_grounding(self) -> None:
-        """Clear accumulated sources so the next retrieval starts at [S1].
+    def on_run_start(self, context: ToolRunContext) -> None:
+        """Clear the sources of the previous run, so this run's first retrieval is [S1].
 
-        Call at the start of each agent run; the instance is long-lived in a
-        ToolRegistry, so markers otherwise carry over between runs.
+        A stateful agent's memory still holds the markers earlier runs
+        wrote, so an answer is verified against grounded_context read after
+        its own run, and an agent asking unrelated questions is built
+        stateless (or with a fresh memory) so an old [S1] cannot be cited.
         """
-        self._session_sources.clear()
-        self._next_index = 1
+        with self._session_lock:
+            self._session_sources.clear()
+            self._next_index = 1
 
     def _clean_body(self, text: str) -> str:
         """Clean a retrieved passage body before the grounder frames it.
@@ -128,19 +144,24 @@ class RAGQueryTool(AbstractTool):
             or a message indicating that no relevant information was found.
 
         Raises:
-            ToolInvocationError: when the retriever fails.
+            ToolInvocationError: when the retriever fails, through
+                ToolInvocationError.wrap, so a typed model failure inside
+                retrieval keeps its kind and retryability.
         """
         query = tool_input.query
         logger.info("Querying knowledge base for: '%s'", query)
         try:
             results = await self.retriever.aretrieve(query=query, top_k=self.top_k)
-        except Exception as e:
-            logger.error("RAG retrieval error: %s", exception_text(e), exc_info=True)
-            raise ToolInvocationError(
-                "Could not query the knowledge base due to an internal error.",
-                tool_name=self.name,
-                raw_output=exception_text(e),
-            ) from e
+        except Exception as exc:
+            failure = ToolInvocationError.wrap(self.name, exc)
+            logger.warning(
+                "RAG retrieval failed (%s): %s: %s",
+                failure.kind.value,
+                exception_type_name(exc),
+                exception_text(exc),
+                exc_info=not exact_isinstance(exc, FairlibError),
+            )
+            raise failure from exc
 
         if not results:
             return TextResult(

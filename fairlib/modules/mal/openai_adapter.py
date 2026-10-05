@@ -303,7 +303,7 @@ class OpenAIAdapter(AbstractChatModel):
         self._enforce_model_capability()
         kwargs, schema, prepared = self._request_options(kwargs)
 
-        with self._invocation(messages) as call:
+        async with self._invocation(messages) as call:
             openai_messages = self._prepare_messages(messages)
             self._emit_request(
                 messages, _payload_roles(openai_messages), response_schema=schema

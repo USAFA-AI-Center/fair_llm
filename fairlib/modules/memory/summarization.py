@@ -34,6 +34,7 @@ from fairlib.core.generation_options import checked_generation_options
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractArtifactReGrounder, AbstractMemory
+from fairlib.core.limits import exact_isinstance, exact_str, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.message import (
     CORRECTION_MARKER_KEY,
@@ -41,6 +42,7 @@ from fairlib.core.message import (
     RE_GROUND_MARKER_KEY,
     SUMMARY_BODY_KEY,
     SUMMARY_MARKER_KEY,
+    DoneReason,
     Message,
     coalesce_user_turns,
     has_marker,
@@ -78,6 +80,24 @@ _STEPS_SUMMARY_USER_PROMPT = (
 _STEPS_SUMMARY_ACK_PROMPT = (
     "Continue the request above from where these steps left off."
 )
+
+
+def _summary_defect(reply: Optional[Message]) -> Optional[SummarizationReason]:
+    """Why a summarizer reply cannot replace the turns it summarizes, or None when it can.
+
+    A reply whose usage reports done_reason LENGTH was cut off by its output
+    budget (SUMMARY_TRUNCATED); one whose content holds no text, or is not
+    text, is SUMMARY_EMPTY. A reply with no usage is judged by its content.
+    """
+    if reply is None:
+        return None
+    usage = reply.usage
+    if usage is not None and usage.done_reason is DoneReason.LENGTH:
+        return SummarizationReason.SUMMARY_TRUNCATED
+    content = reply.content
+    if not exact_isinstance(content, str) or not exact_str(content).strip():
+        return SummarizationReason.SUMMARY_EMPTY
+    return None
 
 
 def _is_prior_summary_message(msg: Message) -> bool:
@@ -1075,6 +1095,36 @@ class SummarizingMemory(AbstractMemory):
                 await self._apply_refresh_if_budget_allows()
             return self._return_sanitized()
 
+        # A summary cut off by its output budget, or one holding no text,
+        # would replace the turns it was asked to keep with less than they
+        # said, so neither side changes: the history stays verbatim, as on
+        # the adapter-failure path, and the event names why.
+        defect = _summary_defect(earlier_summary) or _summary_defect(steps_summary)
+        if defect is not None:
+            _logger.warning(
+                "Summarization LLM returned a %s summary. Returning verbatim history.",
+                "cut-off"
+                if defect is SummarizationReason.SUMMARY_TRUNCATED
+                else "blank",
+            )
+            placeholder = Message(
+                role="assistant",
+                content=(
+                    "<summarization unavailable: summary cut off by its output budget>"
+                    if defect is SummarizationReason.SUMMARY_TRUNCATED
+                    else "<summarization unavailable: empty summary>"
+                ),
+            )
+            self._emit_summarized_event(
+                dropped=(),
+                kept=tuple(self.history),
+                summary=placeholder,
+                reason=defect,
+            )
+            if stripped_re_grounds:
+                await self._apply_refresh_if_budget_allows()
+            return self._return_sanitized()
+
         earlier_messages: Tuple[Message, ...] = ()
         if earlier_summary is not None:
             earlier_messages = self._summary_exchange(
@@ -1128,10 +1178,11 @@ class SummarizingMemory(AbstractMemory):
         else:
             reason = SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED
 
-        # One event per summary, each with the messages it replaced.
+        # One event per summary, each with the original messages it
+        # replaced (the summarizer read their snipped copies).
         for summary_messages, dropped in (
-            (earlier_messages, snipped_earlier),
-            (steps_messages, snipped_steps),
+            (earlier_messages, earlier),
+            (steps_messages, steps),
         ):
             if not summary_messages:
                 continue
@@ -1190,6 +1241,22 @@ class SummarizingMemory(AbstractMemory):
             reason=reason,
         )
         self.events.emit(event)
+
+    def stored_history(self) -> List[Message]:
+        """Return a copy of the stored history, before any compaction or sanitizing."""
+        return list(self.history)
+
+    def replace_history(self, messages: Sequence[Message]) -> None:
+        """Replace the stored history with messages and recount the pinned ones."""
+        history = list(messages)
+        for index, item in enumerate(history):
+            if not exact_isinstance(item, Message):
+                raise ConfigurationError(
+                    f"replace_history entry {index} is {type_name(item)}, not a Message."
+                )
+        self.history = history
+        self._message_token_cache.clear()
+        self._sync_pinned_count()
 
     def clear(self) -> None:
         """Clears the conversation history."""

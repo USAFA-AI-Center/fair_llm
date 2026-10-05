@@ -16,10 +16,8 @@ from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
     Any,
-    AsyncGenerator,
     AsyncIterator,
     Dict,
-    Generator,
     Iterator,
     List,
     Mapping,
@@ -667,14 +665,14 @@ class AbstractLanguageModel(abc.ABC):
         ...
 
     @abc.abstractmethod
-    def stream(self, prompt: str, **kwargs: Any) -> Generator[str, None, None]:
+    def stream(self, prompt: str, **kwargs: Any) -> Iterator[str]:
         """
         Creates a synchronous generator that streams chunks of the model's response.
         """
         ...
 
     @abc.abstractmethod
-    def astream(self, prompt: str, **kwargs: Any) -> AsyncGenerator[str, None]:
+    def astream(self, prompt: str, **kwargs: Any) -> AsyncIterator[str]:
         """
         Creates an asynchronous generator that streams chunks of the model's response.
 
@@ -708,7 +706,9 @@ class AbstractChatModel(abc.ABC):
     (ainvoke_returns_assistant_message), and invoke agrees with it on the
     same request (sync_async_parity); stream and astream yield Message chunks that join
     to ainvoke's content (streaming_consistency); ainvoke yields to the event
-    loop while it waits (ainvoke_cooperates_with_the_loop); identical calls
+    loop while it waits (ainvoke_cooperates_with_the_loop) and runs a bound
+    CostBudget's reserve and settle off the event-loop thread
+    (ainvoke_budget_steps_off_loop); identical calls
     send identical payloads, with no state carried between calls
     (stateless_calls). A provider failure raises a provider-tagged
     AdapterError (typically DegradedResponse), never a raw exception
@@ -1562,11 +1562,15 @@ class AbstractChatModel(abc.ABC):
     def _invocation(self, messages: List[Message]) -> ModelInvocation:
         """Return the with-block an adapter wraps around one transport call.
 
-        Concrete adapters open it around the body of invoke and ainvoke
-        (only the one that actually reaches the provider when one
-        delegates to the other) and pass the reply through completed(),
-        so every one-shot call emits exactly one ModelInvocationEvent on
-        the bound bus. Streams keep the ModelStream events instead.
+        Concrete adapters open it around the body of invoke (with) and
+        ainvoke (async with, so a bound CostBudget's day-ledger work runs on
+        the ledger's own thread, never on the event loop; the conformance
+        check ainvoke_budget_steps_off_loop pins it, and a ledger write on
+        an event-loop thread logs a warning) - only the one that actually
+        reaches the provider when one delegates to the other - and pass the
+        reply through completed(), so every one-shot call emits exactly one
+        ModelInvocationEvent on the bound bus. Streams keep the ModelStream
+        events instead.
         """
         # ModelInvocation itself refuses an emit target without an identity,
         # before any transport call.

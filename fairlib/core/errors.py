@@ -21,6 +21,7 @@ Hierarchy:
         SandboxWorkerError
         CapabilityDeniedError
         MaxStepsExceeded
+        LoopGuardStoppedError
         InvalidAgentInputError
         ValidatorRejectedError
         ValidatorError
@@ -41,7 +42,7 @@ Hierarchy:
 
 import math
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Iterable, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Iterable, List, Mapping, Optional, Union
 
 from pydantic import ValidationError
 
@@ -57,6 +58,7 @@ from fairlib.core.text_hygiene import collapse_untrusted_text
 
 if TYPE_CHECKING:
     from fairlib.core.budget import BudgetScope
+    from fairlib.core.events import GuardType
     from fairlib.core.message import Usage
     from fairlib.core.sandbox import Bound, IsolationLevel
 
@@ -83,6 +85,7 @@ __all__ = [
     "GrantKind",
     "CapabilityAttenuationError",
     "MaxStepsExceeded",
+    "LoopGuardStoppedError",
     "InvalidAgentInputError",
     "ValidatorRejectedError",
     "ValidatorError",
@@ -491,7 +494,14 @@ class ToolInvocationError(FairlibError):
 
     @classmethod
     def classify(cls, exc: Exception, *, tool_name: str) -> "ToolInvocationError":
-        """Turn a raw exception into a typed ToolInvocationError with policy fields."""
+        """Turn a raw exception into a typed ToolInvocationError with policy fields.
+
+        A DegradedResponse (a model call the tool made failed) keeps its
+        retryability and back-off, and its kind where a tool kind has the
+        same name (RATE_LIMIT, TIMEOUT, CONNECTION, RESOURCE_EXHAUSTED);
+        every other model kind is UNKNOWN with the DegradedResponse's own
+        retryability, so a SERVER_ERROR is UNKNOWN and retryable.
+        """
         if exact_isinstance(exc, cls):
             if exc.tool_name == tool_name:
                 return exc
@@ -519,6 +529,20 @@ class ToolInvocationError(FairlibError):
                 bound=exc.bound,
                 limit=exc.limit,
                 tool_name=tool_name,
+            )
+
+        if exact_isinstance(exc, DegradedResponse):
+            # A model call inside the tool failed typed: its kind keeps its
+            # name where the tool kinds have it, and its retryability and
+            # back-off are its own policy, not recomputed from the tool kind.
+            text = exception_text(exc)
+            return cls(
+                f"Tool '{tool_name}' raised: {text}",
+                tool_name=tool_name,
+                raw_output=text,
+                kind=_TOOL_KIND_OF_MODEL_KIND.get(exc.kind, cls.Kind.UNKNOWN),
+                retryable=exc.retryable,
+                retry_after=exc.retry_after,
             )
 
         kind = cls.Kind.UNKNOWN
@@ -609,6 +633,18 @@ class ToolInvocationError(FairlibError):
         return collapse_untrusted_text(
             f"Error in tool '{self.tool_name}': {self}", None
         )
+
+
+# The model failure kinds a tool kind names; ToolInvocationError.classify
+# gives every other DegradedResponse kind UNKNOWN.
+_TOOL_KIND_OF_MODEL_KIND: Mapping[DegradedResponse.Kind, ToolInvocationError.Kind] = {
+    DegradedResponse.Kind.RATE_LIMIT: ToolInvocationError.Kind.RATE_LIMIT,
+    DegradedResponse.Kind.TIMEOUT: ToolInvocationError.Kind.TIMEOUT,
+    DegradedResponse.Kind.CONNECTION: ToolInvocationError.Kind.CONNECTION,
+    DegradedResponse.Kind.RESOURCE_EXHAUSTED: (
+        ToolInvocationError.Kind.RESOURCE_EXHAUSTED
+    ),
+}
 
 
 class EgressPolicyDeniedError(FairlibError):
@@ -962,6 +998,44 @@ class MaxStepsExceeded(FairlibError):
         self.partial_history = partial_history
 
 
+class LoopGuardStoppedError(FairlibError):
+    """Raised when a SimpleAgent loop guard trips and agent.loop_guard.stop_on_trip is on.
+
+    The LoopGuardTrippedEvent for the trip fires first, then the run stops
+    with this error. A repeat-signature trip stops before the repeated
+    calls are dispatched; a consecutive-error trip stops after the failing
+    turn is committed. It is not a MaxStepsExceeded: the run ended early
+    by policy, not at its step ceiling.
+
+    Attributes:
+        guard_type: The GuardType that tripped.
+        count: The count at the moment the guard tripped, equal to threshold.
+        threshold: The configured trip threshold.
+        step: The agent step at which the guard tripped.
+        partial_history: The messages accumulated up to that point.
+    """
+
+    def __init__(
+        self,
+        guard_type: "GuardType",
+        *,
+        count: int,
+        threshold: int,
+        step: int,
+        partial_history: Optional[List] = None,
+    ) -> None:
+        super().__init__(
+            f"Agent stopped at step {step}: the {guard_type.value} loop guard "
+            f"tripped at {count} (threshold {threshold}) and "
+            "agent.loop_guard.stop_on_trip is on."
+        )
+        self.guard_type = guard_type
+        self.count = count
+        self.threshold = threshold
+        self.step = step
+        self.partial_history = partial_history
+
+
 class ValidatorRejectedError(FairlibError):
     """Raised when SimpleAgent.arun(validator=) exhausts max_retries with every attempt rejected.
 
@@ -1055,9 +1129,13 @@ class PromptConfigurationUnsupportedError(ConfigurationError):
 
 
 class DayLedgerBusyError(FairlibError):
-    """Day-ledger flock timed out due to runtime contention.
+    """The day-ledger lock was not taken; the message says why.
 
-    In-process spend may still apply.
+    Another process held it for the whole wait (30 s), or held it at the
+    one try a step makes when a wait on the same ledger ran out while the
+    step was queued, or the step's caller was cancelled while it waited.
+    A reserve refuses with it; a settle or release keeps its spend in
+    process and writes it with the next ledger transaction.
     """
 
 

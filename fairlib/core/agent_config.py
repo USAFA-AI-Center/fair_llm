@@ -21,8 +21,13 @@ from pydantic import (
 )
 from pydantic_core import PydanticCustomError
 
-from fairlib.core.errors import ConfigurationError
-from fairlib.core.limits import exact_isinstance
+from fairlib.core.errors import ConfigurationError, FairlibError
+from fairlib.core.limits import (
+    exact_isinstance,
+    exception_text,
+    exception_type_name,
+    type_name,
+)
 from fairlib.core.prompts.models import PromptsSection
 from fairlib.core.version import __version__ as fairlib_version
 
@@ -540,16 +545,33 @@ class MultiAgentConfigDocument(BaseModel):
 
 
 def deterministic_view(config: Any) -> Dict[str, Any]:
-    """Return a config dict with run-scoped noise removed."""
-    if not isinstance(config, Mapping):
+    """Return a config dict with run-scoped noise removed.
+
+    config is the caller's object, so it is classified by its real type and
+    read once into a dict: a mapping whose reads raise is a
+    ConfigurationError carrying the exception's text, and no later step
+    calls the mapping's own methods again.
+    """
+    if not exact_isinstance(config, Mapping):
         raise ConfigurationError(
-            f"deterministic_view() expects a mapping; got {type(config).__name__}."
+            f"deterministic_view() expects a mapping; got {type_name(config)}."
         )
-    doc_type = config.get("type")
+    try:
+        document = dict(config)
+    except FairlibError:
+        raise
+    except Exception as exc:
+        raise ConfigurationError(
+            f"deterministic_view() could not read the mapping "
+            f"({exception_type_name(exc)}): {exception_text(exc)}"
+        ) from exc
+    doc_type = document.get("type")
     try:
         if doc_type == "multi_agent":
-            return MultiAgentConfigDocument.model_validate(config).deterministic_view()
-        return AgentConfigDocument.model_validate(config).deterministic_view()
+            return MultiAgentConfigDocument.model_validate(
+                document
+            ).deterministic_view()
+        return AgentConfigDocument.model_validate(document).deterministic_view()
     except ValidationError as exc:
         raise _wrap_validation_error(exc, prefix="Invalid agent config: ") from exc
 

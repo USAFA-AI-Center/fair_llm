@@ -227,8 +227,39 @@ def test_chromadb_similarity_search_sends_an_enum_filter_as_its_value(monkeypatc
     )
 
     store.similarity_search(
-        "q", k=1, metadata_filter={"effect": {"$in": [SideEffect.READ_ONLY]}}
+        "q", k=1, metadata_filter={"effect": [SideEffect.READ_ONLY]}
     )
 
     where = client.collections["where"].query_calls[0]["where"]
     assert where == {"effect": {"$in": ["read_only"]}}
+
+
+def _chroma_where(monkeypatch, metadata_filter):
+    _install_fake_chromadb(monkeypatch)
+    client = _FakeClient()
+    store = ChromaDBVectorStore(
+        embedder=_FakeEmbedder(), client=client, collection_name="where"
+    )
+    hits = store.similarity_search("q", k=3, metadata_filter=metadata_filter)
+    return hits, client.collections["where"].query_calls
+
+
+def test_chromadb_sends_a_list_filter_as_membership(monkeypatch):
+    _, calls = _chroma_where(monkeypatch, {"topic": ["math", "poetry"]})
+
+    assert calls[0]["where"] == {"topic": {"$in": ["math", "poetry"]}}
+
+
+def test_chromadb_sends_two_keys_as_a_conjunction(monkeypatch):
+    _, calls = _chroma_where(monkeypatch, {"topic": "math", "level": [1, 2]})
+
+    assert calls[0]["where"] == {
+        "$and": [{"topic": "math"}, {"level": {"$in": [1, 2]}}]
+    }
+
+
+def test_chromadb_answers_an_empty_membership_without_a_query(monkeypatch):
+    hits, calls = _chroma_where(monkeypatch, {"topic": "math", "level": []})
+
+    assert hits == []
+    assert calls == []

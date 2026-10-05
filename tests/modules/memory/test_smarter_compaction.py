@@ -1471,3 +1471,41 @@ async def test_a_reused_list_address_never_skips_the_cheap_pass_event(
     ]
     assert any("[snipped" in m.content for m in history)
     assert any("MAX_RETRIES = 5" in m.content for m in history)
+
+
+@pytest.mark.asyncio
+async def test_the_llm_path_event_drops_the_original_messages_not_their_snipped_copies():
+    llm = _FakeLLM(response_text="middle summary")
+    events: list[MemorySummarizedEvent] = []
+    bus = AgentEventBus()
+    bus.subscribe(MemorySummarizedEvent, events.append)
+    mem = summ_mod.SummarizingMemory(
+        llm,
+        max_history_length=6,
+        messages_to_keep_at_end=2,
+        observation_snip_chars=40,
+        events=bus,
+    )
+    long_observation = _obs("R" * 2000)
+    history = [
+        Message(role="system", content="sys"),
+        Message(role="user", content="first question"),
+        Message(role="assistant", content="Action: tool"),
+        long_observation,
+        Message(role="assistant", content="first answer"),
+        Message(role="user", content="second question"),
+        Message(role="assistant", content="Action: tool"),
+        _obs("short"),
+        Message(role="assistant", content="second answer"),
+    ]
+    for m in history:
+        mem.add_message(m)
+    await mem.aget_history()
+    llm_events = [
+        e for e in events if e.reason is SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED
+    ]
+    assert llm_events
+    dropped = [m for e in llm_events for m in e.dropped]
+    assert long_observation in dropped
+    assert all("[snipped" not in m.content for m in dropped)
+    assert all(any(m is original for original in history) for m in dropped)

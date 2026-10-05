@@ -32,8 +32,10 @@ from fairlib.core.events import (
     JobRestartEvent,
 )
 from fairlib.core.interfaces.orchestration import JobStatus, OrchestrationLimits
+from fairlib.core.interfaces.session import SessionStatus
 from fairlib.core.message import Message
-from fairlib.core.session import JsonSessionStore, SessionStatus
+from fairlib.core.session import JsonSessionStore
+from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.orchestration import CheckpointWorkRunner, FileWorkQueue
 
 # How long a test waits for a signal that proves progress (a second save, a
@@ -43,9 +45,11 @@ from fairlib.modules.orchestration import CheckpointWorkRunner, FileWorkQueue
 _PATIENCE_SECONDS = 10.0
 
 
-class _Mem:
+class _Mem(WorkingMemory):
+    """A memory whose stored history the session store can save and restore."""
+
     def __init__(self) -> None:
-        self.history: list[Message] = []
+        super().__init__(max_size=1000)
 
 
 class _FakeAgent(BaseAgent):
@@ -67,10 +71,12 @@ class _FakeAgent(BaseAgent):
         self.ticks = 0
         self.cancelled = False
         self.arun_calls = 0
+        self.started = threading.Event()
         self._checkpoints: list = []
 
     async def arun(self, goal: str, *, resume: bool = False) -> str:
         self.arun_calls += 1
+        self.started.set()
         if self.fail_with is not None:
             raise self.fail_with
         if not resume:
@@ -93,14 +99,25 @@ class _FakeAgent(BaseAgent):
 
 
 class _RenewSignalQueue(FileWorkQueue):
-    def __init__(self, *args, renew_error: Optional[Exception] = None, **kwargs):
+    def __init__(
+        self,
+        *args,
+        renew_error: Optional[Exception] = None,
+        raise_after: Optional[threading.Event] = None,
+        **kwargs,
+    ):
         super().__init__(*args, **kwargs)
         self.renew_error = renew_error
+        self.raise_after = raise_after
         self.renewed = threading.Event()
 
     def renew(self, job_id: str, *, worker_id: str, lease_token: str) -> None:
         self.renewed.set()
         if self.renew_error is not None:
+            # The session save before arun fsyncs, which can outlast a short
+            # lease; the error waits for the agent's turn to have begun.
+            if self.raise_after is not None:
+                self.raise_after.wait(_PATIENCE_SECONDS)
             raise self.renew_error
         super().renew(job_id, worker_id=worker_id, lease_token=lease_token)
 
@@ -232,9 +249,9 @@ def test_file_queue_renew_prevents_lease_reclaim(
 
 
 def test_file_queue_rejects_non_json_payload(tmp_path: Path):
-    """non-JSON-serializable enqueue raises ConfigurationError."""
+    """A payload value JSON does not have is refused naming its key path."""
     queue = FileWorkQueue(tmp_path / "q")
-    with pytest.raises(ConfigurationError, match="JSON-serializable"):
+    with pytest.raises(ConfigurationError, match=r"at \$\.x, which is not JSON data"):
         queue.enqueue({"x": object()}, job_id="bad")
 
 
@@ -352,8 +369,10 @@ def test_file_queue_corrupt_pending_quarantined(tmp_path: Path):
     claimed = queue.claim(worker_id="w")
     assert claimed is not None
     assert claimed.job_id == "good"
-    corrupt_files = list((tmp_path / "q" / "corrupt").glob("aaa.*.json"))
-    assert corrupt_files
+    corrupt_files = list((tmp_path / "q" / "corrupt").glob("*.json"))
+    assert len(corrupt_files) == 1
+    note = corrupt_files[0].with_suffix(".json.reason").read_text(encoding="utf-8")
+    assert note.startswith("aaa.json: ")
     assert len(quarantined) == 1
 
 
@@ -596,14 +615,15 @@ async def test_run_one_cancels_arun_on_mid_work_lease_loss(tmp_path: Path):
     limits = OrchestrationLimits(
         claim_lease_seconds=0.1, max_attempts=0, base_backoff_seconds=0.0
     )
+    agent = _FakeAgent(hold_seconds=2.0)
     queue = _RenewSignalQueue(
         tmp_path / "q",
         limits=limits,
         renew_error=LeaseLostError("lease stolen", job_id="lease"),
+        raise_after=agent.started,
     )
     queue.enqueue({"goal": "long"}, job_id="lease")
     runner = _runner(queue, tmp_path, worker_id="keeper", limits=limits)
-    agent = _FakeAgent(hold_seconds=2.0)
     result = await asyncio.wait_for(runner.run_one(agent), timeout=1.0)
 
     assert queue.renewed.is_set()
@@ -619,13 +639,14 @@ async def test_run_one_cancels_arun_when_renew_cannot_reach_queue(tmp_path: Path
     limits = OrchestrationLimits(
         claim_lease_seconds=0.1, max_attempts=0, base_backoff_seconds=0.0
     )
+    agent = _FakeAgent(hold_seconds=2.0)
     queue = _RenewSignalQueue(
         tmp_path / "q",
         limits=limits,
         renew_error=WorkQueueBusyError("renew unavailable"),
+        raise_after=agent.started,
     )
     queue.enqueue({"goal": "long"}, job_id="busy")
-    agent = _FakeAgent(hold_seconds=2.0)
 
     result = await asyncio.wait_for(
         _runner(queue, tmp_path, limits=limits).run_one(agent), timeout=1.0
@@ -803,3 +824,72 @@ def test_file_queue_complete_refuses_a_result_that_is_not_text(tmp_path: Path, v
             lease_token=job.lease_token,
         )
     assert queue.get("x").status is JobStatus.CLAIMED
+
+
+class _FailingCompletedSaveStore(JsonSessionStore):
+    """A session store whose save of the COMPLETED session raises once."""
+
+    def __init__(self, root: Path, error: BaseException):
+        super().__init__(root)
+        self.error = error
+        self.completed_saves = 0
+
+    def save_agent(self, session_id, agent, *, metadata=None, status=None):
+        if status is SessionStatus.COMPLETED:
+            self.completed_saves += 1
+            if self.completed_saves == 1:
+                raise self.error
+        return super().save_agent(session_id, agent, metadata=metadata, status=status)
+
+
+async def _run_with_failing_completed_save(tmp_path: Path, error: BaseException):
+    queue = FileWorkQueue(tmp_path / "q")
+    queue.enqueue({"goal": "do work"}, job_id="saved-late")
+    store = _FailingCompletedSaveStore(tmp_path / "sessions", error)
+    agent = _FakeAgent()
+    finished = await _runner(queue, tmp_path, sessions=store).run_one(agent)
+    return queue, agent, finished
+
+
+@pytest.mark.asyncio
+async def test_a_failed_completed_save_keeps_the_answer_and_completes_succeeded(
+    tmp_path: Path,
+):
+    queue, agent, finished = await _run_with_failing_completed_save(
+        tmp_path, OSError("disk full")
+    )
+    assert finished is not None
+    assert finished.status is JobStatus.SUCCEEDED
+    assert finished.result == "ok"
+    assert agent.arun_calls == 1
+    # The finished job is never claimed again, so the work does not re-run.
+    assert queue.claim(worker_id="w2") is None
+
+
+@pytest.mark.asyncio
+async def test_a_typed_completed_save_failure_takes_the_same_path(tmp_path: Path):
+    queue, agent, finished = await _run_with_failing_completed_save(
+        tmp_path, ConfigurationError("metadata holds NaN")
+    )
+    assert finished is not None
+    assert finished.status is JobStatus.SUCCEEDED
+    assert finished.result == "ok"
+    assert agent.arun_calls == 1
+    assert queue.claim(worker_id="w2") is None
+
+
+@pytest.mark.asyncio
+async def test_a_failed_completed_save_is_logged_and_recorded_on_the_job(
+    tmp_path: Path, caplog
+):
+    import logging
+
+    with caplog.at_level(logging.ERROR, logger="fairlib.modules.orchestration"):
+        queue, agent, finished = await _run_with_failing_completed_save(
+            tmp_path, OSError("disk full")
+        )
+    assert finished is not None
+    assert finished.status is JobStatus.SUCCEEDED
+    assert "disk full" in (finished.last_error or "")
+    assert "disk full" in (queue.get("saved-late").last_error or "")
+    assert any("saved-late" in record.getMessage() for record in caplog.records)

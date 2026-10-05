@@ -84,6 +84,36 @@ def test_invoke_rejects_non_tool_output() -> None:
         asyncio.run(tool.invoke(_OkInput(msg="x")))
 
 
+class _UnrenderableResult:
+    """A return value whose own text methods raise."""
+
+    def __str__(self) -> str:
+        raise RuntimeError("hostile __str__")
+
+    def __repr__(self) -> str:
+        raise RuntimeError("hostile __repr__")
+
+
+class _UnrenderableReturnTool(AbstractTool):
+    name = "unrenderable_return"
+    description = "returns an object whose text methods raise"
+    input_schema = _OkInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    async def acall(self, tool_input: _OkInput) -> ToolOutput:
+        return _UnrenderableResult()  # type: ignore[return-value]
+
+
+def test_invoke_names_the_type_of_a_result_whose_text_methods_raise() -> None:
+    tool = _UnrenderableReturnTool()
+    with pytest.raises(ToolInvocationError, match="non-ToolOutput") as ei:
+        asyncio.run(tool.invoke(_OkInput(msg="x")))
+    assert "_UnrenderableResult" in str(ei.value)
+    assert ei.value.tool_name == "unrenderable_return"
+    assert ei.value.raw_output is None
+
+
 class _OtherInput(BaseModel):
     msg: str
 

@@ -9,7 +9,9 @@ AbstractVectorStore contract (Documents in, Documents out); ChromaDB's string pa
 and metadata dicts are mapped to and from Document objects at the boundary.
 """
 
-from typing import Any, List, Mapping, Optional
+import math
+from enum import Enum
+from typing import Any, Dict, List, Literal, Mapping, Optional, Union
 
 from fairlib.core.interfaces.memory import AbstractEmbedder, AbstractVectorStore
 from fairlib.core.json_utils import plain_data
@@ -106,21 +108,26 @@ class ChromaDBVectorStore(AbstractVectorStore):
         Args:
             query: Search text to embed and query against the collection.
             k: Maximum number of matching documents to return.
-            metadata_filter: Optional Chroma-compatible where filter used to
-                scope results by metadata; an enum member in it is sent as
-                its value.
+            metadata_filter: The store-neutral filter AbstractVectorStore
+                states, translated to Chroma's where clause; a membership
+                that is empty matches nothing and sends no query.
             **kwargs: Reserved for backend-specific search options accepted by
                 future vector-store implementations.
         """
+        checked = self.checked_metadata_filter(metadata_filter)
         if not query or k <= 0:
+            return []
+        where = _where(checked)
+        if where is _NOTHING:
             return []
 
         query_embedding = self.embedder.embed_query(query)
-        query_kwargs = {"query_embeddings": [query_embedding], "n_results": k}
-        if metadata_filter:
-            # Chroma calls metadata filters where filters. Keep the public
-            # fairlib interface backend-neutral while delegating to Chroma's API.
-            query_kwargs["where"] = plain_data(dict(metadata_filter), copy_leaves=False)
+        query_kwargs: Dict[str, Any] = {
+            "query_embeddings": [query_embedding],
+            "n_results": k,
+        }
+        if where is not None:
+            query_kwargs["where"] = where
         results = self.collection.query(**query_kwargs)
 
         docs = results["documents"][0] if results and results.get("documents") else []
@@ -133,3 +140,80 @@ class ChromaDBVectorStore(AbstractVectorStore):
             )
             for i, text in enumerate(docs)
         ]
+
+
+class _NoMatch(Enum):
+    """The translation of a filter no document can match."""
+
+    # A filter with an empty membership: the store answers [] without a query.
+    NOTHING = "nothing"
+
+
+_NOTHING = _NoMatch.NOTHING
+
+
+def _where(
+    checked: Mapping[str, Any],
+) -> Union[None, Dict[str, Any], Literal[_NoMatch.NOTHING]]:
+    """Translate a checked metadata filter into a Chroma where clause.
+
+    None means no filter and _NOTHING a filter no document can match. One
+    key is its own clause and several are joined by $and. The translation
+    keeps the store-neutral meaning on chromadb 1.0.13, which it was
+    verified against through the vector-store conformance suite: Chroma
+    refuses a $in whose values mix types, so a membership is grouped by
+    exact type and the groups joined by $or (never a one-branch $or, which
+    Chroma refuses); it compares a non-integral float filter value against
+    a stored int by truncating toward zero, so a float group excludes the
+    truncations no requested number equals with $nin; and it compares an
+    int filter value against a stored float through the int's float image,
+    so an int that no float represents goes in a branch of its own that
+    excludes that image.
+    """
+    clauses = []
+    for key, value in checked.items():
+        clause = _key_clause(key, value)
+        if clause is None:
+            return _NOTHING
+        clauses.append(clause)
+    if not clauses:
+        return None
+    return clauses[0] if len(clauses) == 1 else {"$and": clauses}
+
+
+def _key_clause(key: str, value: Any) -> Optional[Dict[str, Any]]:
+    """The clause for one key, or None for an empty membership."""
+    single = type(value) is not tuple
+    values = [value] if single else list(value)
+    if not values:
+        return None
+    texts = [v for v in values if type(v) is str]
+    flags = [v for v in values if type(v) is bool]
+    ints = [v for v in values if type(v) is int]
+    exact_ints = [n for n in ints if float(n) == n]
+    inexact_ints = [n for n in ints if float(n) != n]
+    floats = [v for v in values if type(v) is float]
+
+    branches = []
+    for group in (texts, flags, exact_ints):
+        if group:
+            branches.append({key: group[0]} if single else {key: {"$in": group}})
+    if inexact_ints:
+        images = list(dict.fromkeys(float(n) for n in inexact_ints))
+        branches.append(
+            {"$and": [{key: {"$in": inexact_ints}}, {key: {"$nin": images}}]}
+        )
+    if floats:
+        partners = ints + floats
+        guards = list(
+            dict.fromkeys(
+                math.trunc(f)
+                for f in floats
+                if f != math.trunc(f) and not any(p == math.trunc(f) for p in partners)
+            )
+        )
+        member = {key: {"$in": floats}}
+        branches.append(
+            {"$and": [member, {key: {"$nin": guards}}]} if guards else member
+        )
+    return branches[0] if len(branches) == 1 else {"$or": branches}

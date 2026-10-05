@@ -124,6 +124,10 @@ class _NoopExecutor:
         # accepts and ignores it.
         pass
 
+    def start_run(self, context):
+        # No tools are registered, so a run starts nothing.
+        pass
+
 
 @pytest.mark.asyncio
 async def test_60_turn_adversarial_session_with_validator_recovery():

@@ -20,7 +20,11 @@ from fairlib.core.interfaces.orchestration import (
     JobRecord,
     OrchestrationLimits,
 )
-from fairlib.core.interfaces.session import AbstractSessionStore
+from fairlib.core.interfaces.session import (
+    AbstractSessionRecord,
+    AbstractSessionStore,
+    SessionStatus,
+)
 from fairlib.core.limits import (
     exact_isinstance,
     exact_str,
@@ -28,7 +32,6 @@ from fairlib.core.limits import (
     exception_type_name,
     type_name,
 )
-from fairlib.core.session import SessionStatus
 from fairlib.modules.orchestration.limits import resolve_orchestration_limits
 
 __all__ = ["CheckpointWorkRunner"]
@@ -140,13 +143,6 @@ class CheckpointWorkRunner:
             if lease_lost.is_set():
                 settled_on_lease_loss = True
                 return await asyncio.to_thread(self._queue.get, job.job_id)
-            await asyncio.to_thread(
-                self._sessions.save_agent,
-                job.job_id,
-                agent,
-                metadata={"job_id": job.job_id, "attempt": job.attempt},
-                status=SessionStatus.COMPLETED,
-            )
             succeeded = True
         except asyncio.CancelledError:
             # Renew loop cancels work on LeaseLostError; do not complete.
@@ -219,6 +215,17 @@ class CheckpointWorkRunner:
                         exception_text(renew_exc),
                     )
 
+        if succeeded:
+            # The run's answer is the job's result. The final session save
+            # is outside the work's try, so a save failure, typed or not,
+            # never drops the answer or releases the job to run again: it is
+            # logged and recorded on the finished job.
+            error = await self._save_session_best_effort(
+                job.job_id,
+                agent,
+                metadata={"job_id": job.job_id, "attempt": job.attempt},
+                status=SessionStatus.COMPLETED,
+            )
         try:
             return await asyncio.to_thread(
                 self._queue.complete,
@@ -247,7 +254,7 @@ class CheckpointWorkRunner:
             record = await asyncio.to_thread(
                 self._sessions.restore_agent, job.job_id, agent
             )
-            resumed = bool(record.to_dict().get("messages"))
+            resumed = bool(AbstractSessionRecord.checked_read_members(record).messages)
 
         await asyncio.to_thread(
             self._sessions.save_agent,
@@ -267,7 +274,8 @@ class CheckpointWorkRunner:
         *,
         metadata: dict,
         status: SessionStatus,
-    ) -> None:
+    ) -> Optional[str]:
+        """Save the session; on failure log it and return its text, else None."""
         try:
             await asyncio.to_thread(
                 self._sessions.save_agent,
@@ -282,6 +290,11 @@ class CheckpointWorkRunner:
                 job_id,
                 exception_text(save_exc),
             )
+            return (
+                f"session save failed: {exception_type_name(save_exc)}: "
+                f"{exception_text(save_exc)}"
+            )
+        return None
 
     async def _renew_loop(
         self,

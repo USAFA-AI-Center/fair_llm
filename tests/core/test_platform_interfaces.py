@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Iterable, Mapping, Optional
+
+import pytest
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.checkpoint import AgentCheckpoint
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
 from fairlib.core.interfaces.response_pool import AbstractResponsePool
 from fairlib.core.interfaces.session import (
@@ -86,7 +91,7 @@ class _InMemorySessionStore(AbstractSessionStore):
         status: SessionStatus = SessionStatus.IDLE,
     ) -> AbstractSessionRecord:
         history = list(getattr(getattr(agent, "memory", None), "history", []))
-        checkpoints = tuple(getattr(agent, "_checkpoints", ()))
+        checkpoints = agent.checkpoints
         return self.save(
             session_id,
             history,
@@ -98,8 +103,7 @@ class _InMemorySessionStore(AbstractSessionStore):
     def restore_agent(self, session_id: str, agent: BaseAgent) -> AbstractSessionRecord:
         record = self.load(session_id)
         agent.memory.history = list(record.messages)
-        if hasattr(agent, "_checkpoints"):
-            agent._checkpoints = list(record.checkpoints)
+        agent.replace_checkpoints(record.checkpoints)
         return record
 
     def search(
@@ -258,3 +262,282 @@ def test_stub_lifecycle_hooks_satisfies_platform_contract():
 
     hooks = _StubHooks()
     assert isinstance(hooks, AbstractLifecycleHooks)
+
+
+# Read members: the record ABCs declare them and a seam checks a foreign record.
+
+_WHEN = "2026-01-01T00:00:00+00:00"
+
+
+def _event(sequence: int = 0) -> TraceEventRecord:
+    return TraceEventRecord(
+        sequence=sequence, event_type="AgentStepEvent", timestamp=_WHEN, payload={}
+    )
+
+
+def _run_trace(**changes: Any) -> AgentRunTrace:
+    fields: dict[str, Any] = {
+        "run_id": "r1",
+        "status": "completed",
+        "started_at": _WHEN,
+        "ended_at": _WHEN,
+        "input": "go",
+        "output": "done",
+        "events": (_event(0),),
+        "steps": (TraceStepRecord(step=1, events=(_event(0),)),),
+    }
+    fields.update(changes)
+    return AgentRunTrace(**fields)
+
+
+class _ForeignTrace(AbstractAgentRunTrace):
+    def __init__(self, **members: Any) -> None:
+        for name, value in members.items():
+            object.__setattr__(self, name, value)
+
+    def to_dict(self) -> dict[str, Any]:
+        raise RuntimeError("to_dict is not the read surface")
+
+    def save(self, path: str | Path) -> Path:
+        return Path(path)
+
+
+class _ForeignEvent(AbstractTraceEventRecord):
+    def __init__(self, **members: Any) -> None:
+        for name, value in members.items():
+            object.__setattr__(self, name, value)
+
+
+class _ForeignCheckpointMembers(AbstractCheckpoint):
+    def __init__(self, **members: Any) -> None:
+        for name, value in members.items():
+            object.__setattr__(self, name, value)
+
+    def to_dict(self) -> dict[str, Any]:
+        raise RuntimeError("to_dict is not the read surface")
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "_ForeignCheckpointMembers":
+        return cls()
+
+    def save(self, path: str | Path) -> Path:
+        return Path(path)
+
+    @classmethod
+    def load(cls, path: str | Path) -> "_ForeignCheckpointMembers":
+        return cls()
+
+
+def _checkpoint_members(**changes: Any) -> dict[str, Any]:
+    members: dict[str, Any] = {
+        "history_length": 1,
+        "checkpoint_id": "c1",
+        "version": 1,
+        "created_at": _WHEN,
+        "metadata": {},
+    }
+    members.update(changes)
+    return members
+
+
+def _trace_members(**changes: Any) -> dict[str, Any]:
+    members = {
+        field.name: getattr(_run_trace(), field.name)
+        for field in dataclasses.fields(AgentRunTrace)
+    }
+    members.update(changes)
+    return members
+
+
+@pytest.mark.parametrize(
+    ("abc_class", "make"),
+    [
+        (AbstractCheckpoint, lambda: AgentCheckpoint(history_length=2)),
+        (AbstractTraceEventRecord, _event),
+        (AbstractTraceStepRecord, lambda: TraceStepRecord(step=1, events=(_event(),))),
+        (AbstractAgentRunTrace, _run_trace),
+        (
+            AbstractSessionRecord,
+            lambda: SessionRecord(
+                session_id="s1",
+                messages=(Message(role="user", content="hi"),),
+                checkpoints=(AgentCheckpoint(history_length=1),),
+            ),
+        ),
+    ],
+    ids=["checkpoint", "trace-event", "trace-step", "run-trace", "session-record"],
+)
+def test_the_shipped_records_carry_their_abc_read_members(
+    abc_class: Any, make: Any
+) -> None:
+    record = make()
+    declared = list(abc_class.__dict__["__annotations__"])
+    assert declared
+    for name in declared:
+        assert hasattr(record, name)
+    assert abc_class.checked_read_members(record) is record
+
+
+def test_a_foreign_checkpoint_missing_a_member_is_refused_at_both_seams(
+    tmp_path: Path,
+) -> None:
+    members = _checkpoint_members()
+    del members["metadata"]
+    foreign = _ForeignCheckpointMembers(**members)
+    agent = _StubAgent()
+    agent.memory = WorkingMemory()
+    with pytest.raises(ConfigurationError, match="metadata"):
+        agent.load_state(foreign)
+    store = JsonSessionStore(tmp_path)
+    with pytest.raises(ConfigurationError, match="metadata"):
+        store.save("s1", [], checkpoints=[foreign])
+    assert not store.exists("s1")
+
+
+def test_a_foreign_trace_missing_a_member_is_refused_where_the_evaluation_runner_reads_it() -> (
+    None
+):
+    from fairlib.evaluation.runner import _trace_records
+
+    members = _trace_members()
+    del members["events"]
+    with pytest.raises(ConfigurationError, match="events"):
+        _trace_records(_ForeignTrace(**members))
+
+
+def test_the_evaluation_runner_reads_a_trace_through_its_members() -> None:
+    from fairlib.evaluation.runner import _trace_records
+
+    records = _trace_records(_ForeignTrace(**_trace_members()))
+    assert [(r["sequence"], r["event_type"]) for r in records] == [
+        (0, "AgentStepEvent")
+    ]
+
+
+def test_a_member_of_the_wrong_exact_type_is_refused_naming_it() -> None:
+    foreign = _ForeignCheckpointMembers(**_checkpoint_members(history_length=True))
+    with pytest.raises(ConfigurationError, match="history_length"):
+        AbstractCheckpoint.checked_read_members(foreign)
+
+
+def test_a_trace_whose_step_holds_a_foreign_event_lacking_a_member_names_it() -> None:
+    event = _ForeignEvent(sequence=0, event_type="X", timestamp=_WHEN)
+    step = TraceStepRecord(step=1, events=(event,))  # type: ignore[arg-type]
+    trace = _ForeignTrace(**_trace_members(steps=(step,)))
+    with pytest.raises(ConfigurationError, match=r"steps\[0\].*events\[0\].*payload"):
+        AbstractAgentRunTrace.checked_read_members(trace)
+
+
+def test_checked_read_members_is_public_on_the_five_record_abcs() -> None:
+    for abc_class in (
+        AbstractCheckpoint,
+        AbstractTraceEventRecord,
+        AbstractTraceStepRecord,
+        AbstractAgentRunTrace,
+        AbstractSessionRecord,
+    ):
+        assert "checked_read_members" in abc_class.__dict__
+        with pytest.raises(ConfigurationError):
+            abc_class.checked_read_members(object())
+    record = AgentCheckpoint(history_length=0)
+    assert AbstractCheckpoint.checked_read_members(record) is record
+
+
+def test_a_dict_member_must_be_a_dict_and_a_dict_subclass_passes() -> None:
+    class _MyDict(dict):
+        pass
+
+    proxied = _ForeignCheckpointMembers(
+        **_checkpoint_members(metadata=MappingProxyType({}))
+    )
+    with pytest.raises(ConfigurationError, match="metadata"):
+        AbstractCheckpoint.checked_read_members(proxied)
+    subclassed = _ForeignCheckpointMembers(**_checkpoint_members(metadata=_MyDict()))
+    assert AbstractCheckpoint.checked_read_members(subclassed) is subclassed
+
+
+def test_a_session_record_holding_a_non_message_is_refused_naming_the_index() -> None:
+    record = SessionRecord(
+        session_id="s1",
+        messages=(Message(role="user", content="hi"), "not a message"),  # type: ignore[arg-type]
+    )
+    with pytest.raises(ConfigurationError, match=r"messages\[1\]"):
+        AbstractSessionRecord.checked_read_members(record)
+
+
+def test_a_session_record_missing_a_member_is_refused_where_the_runner_resumes(
+    tmp_path: Path,
+) -> None:
+    import asyncio
+
+    from fairlib.core.interfaces.orchestration import JobStatus
+    from fairlib.modules.orchestration import CheckpointWorkRunner, FileWorkQueue
+
+    class _ForeignRecordStore(JsonSessionStore):
+        def exists(self, session_id: str) -> bool:
+            return True
+
+        def restore_agent(self, session_id: str, agent: BaseAgent) -> Any:
+            return _ForeignSessionRecord()
+
+    class _ForeignSessionRecord(AbstractSessionRecord):
+        def to_dict(self) -> dict[str, Any]:
+            return {"messages": [{"role": "user", "content": "hi"}]}
+
+        @classmethod
+        def from_dict(cls, data: Mapping[str, Any]) -> "_ForeignSessionRecord":
+            return cls()
+
+    class _Agent(BaseAgent):
+        def __init__(self) -> None:
+            self.memory = WorkingMemory()
+
+        async def arun(self, user_input: Any, **kwargs: Any) -> str:
+            return "ok"
+
+    queue = FileWorkQueue(tmp_path / "q")
+    queue.enqueue({"goal": "go"}, job_id="job-1")
+    runner = CheckpointWorkRunner(
+        queue, worker_id="w", sessions=_ForeignRecordStore(tmp_path / "s")
+    )
+    finished = asyncio.run(runner.run_one(_Agent()))
+    assert finished is not None and finished.status is JobStatus.FAILED
+    assert "session_id" in (finished.last_error or "")
+
+
+class _PipeOptionalRecord:
+    """A record ABC that declares an optional member with the X | None form."""
+
+    count: int | None
+
+
+class _TwoArmRecord:
+    """A record ABC that declares a member of two non-None types."""
+
+    value: int | str
+
+
+class _PipeOptional(_PipeOptionalRecord):
+    def __init__(self, count: object) -> None:
+        self.count = count  # type: ignore[assignment]
+
+
+class _TwoArm(_TwoArmRecord):
+    def __init__(self, value: object) -> None:
+        self.value = value  # type: ignore[assignment]
+
+
+def test_a_member_declared_with_the_pipe_form_is_checked_as_optional() -> None:
+    from fairlib.core.interfaces._read_members import read_members
+
+    assert read_members(_PipeOptionalRecord, _PipeOptional(None)) == {"count": None}
+    assert read_members(_PipeOptionalRecord, _PipeOptional(3)) == {"count": 3}
+    with pytest.raises(ConfigurationError, match="count"):
+        read_members(_PipeOptionalRecord, _PipeOptional("3"))
+
+
+def test_a_member_of_two_non_none_types_is_refused_naming_the_type() -> None:
+    from fairlib.core.interfaces._read_members import read_members
+
+    with pytest.raises(ConfigurationError, match="more than one non-None type"):
+        read_members(_TwoArmRecord, _TwoArm(3))

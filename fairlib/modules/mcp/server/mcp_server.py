@@ -9,7 +9,7 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Sequence, Tuple
 
-from pydantic import AnyUrl
+from pydantic import AnyUrl, ValidationError
 
 # The mcp package is an optional dependency.
 if TYPE_CHECKING:
@@ -56,7 +56,7 @@ else:
         TextContent = None
         Tool = None
 
-from fairlib.core.errors import FairlibError, ToolInvocationError
+from fairlib.core.errors import ConfigurationError, FairlibError, ToolInvocationError
 from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.limits import bounded, exception_text
 from fairlib.core.log import get_logger
@@ -121,6 +121,46 @@ class MCPResourceSpec:
     mime_type: str = "text/plain"
 
 
+def _prompts_by_name(prompts: Sequence[MCPPromptSpec]) -> Dict[str, MCPPromptSpec]:
+    """The prompts keyed by name; two with one name are refused."""
+    by_name: Dict[str, MCPPromptSpec] = {}
+    for spec in prompts:
+        if spec.name in by_name:
+            raise ConfigurationError(
+                f"Two MCP prompts are named {spec.name!r}; a client reads a "
+                "prompt by its name, so each name is served once."
+            )
+        by_name[spec.name] = spec
+    return by_name
+
+
+def _resources_by_uri(
+    resources: Sequence[MCPResourceSpec],
+) -> Dict[str, MCPResourceSpec]:
+    """The resources keyed by normalized URI, the form a client lists and reads.
+
+    Two resources whose URIs normalize to one are refused, as is a URI that
+    does not parse.
+    """
+    by_uri: Dict[str, MCPResourceSpec] = {}
+    for spec in resources:
+        try:
+            uri = str(AnyUrl(spec.uri))
+        except ValidationError as exc:
+            raise ConfigurationError(
+                f"MCP resource {spec.name!r} has a URI that does not parse: "
+                f"{exception_text(exc)}"
+            ) from exc
+        if uri in by_uri:
+            raise ConfigurationError(
+                f"Two MCP resources are served under {uri!r} "
+                f"({by_uri[uri].name!r} and {spec.name!r}); a client reads a "
+                "resource by its normalized URI, so each is served once."
+            )
+        by_uri[uri] = spec
+    return by_uri
+
+
 class MCPServer:
     """
     Serves the tools in a registry, plus optional prompts and resources, over
@@ -147,9 +187,13 @@ class MCPServer:
             version: Server version.
             prompts: Prompts to expose via prompts/list and prompts/get.
             resources: Resources to expose via resources/list and resources/read.
+                Each is listed and read under its URI in normalized form
+                (http://example.com is http://example.com/).
 
         Raises:
             ImportError: If the mcp library is not installed.
+            ConfigurationError: If two prompts share a name, two resources
+                share a URI once normalized, or a resource URI does not parse.
         """
         if not MCP_INSTALLED:
             raise ImportError(
@@ -161,10 +205,8 @@ class MCPServer:
         self._executor = ToolExecutor(tool_registry)
         self._name = name
         self._version = version
-        self._prompts: Dict[str, MCPPromptSpec] = {p.name: p for p in (prompts or [])}
-        self._resources: Dict[str, MCPResourceSpec] = {
-            r.uri: r for r in (resources or [])
-        }
+        self._prompts = _prompts_by_name(prompts or [])
+        self._resources = _resources_by_uri(resources or [])
         self._server = Server(self._name)
         self._setup_server()
 
@@ -254,16 +296,17 @@ class MCPServer:
         async def handle_list_resources() -> List[Resource]:
             return [
                 Resource(
-                    uri=AnyUrl(spec.uri),
+                    uri=AnyUrl(uri),
                     name=spec.name,
                     description=spec.description,
                     mimeType=spec.mime_type,
                 )
-                for spec in self._resources.values()
+                for uri, spec in self._resources.items()
             ]
 
         @self._server.read_resource()
         async def handle_read_resource(uri: AnyUrl) -> str:
+            # The keys are normalized URIs, and so is the one a client sends.
             spec = self._resources.get(str(uri))
             if spec is None:
                 raise ToolInvocationError(

@@ -9,9 +9,13 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, List, Optional, Sequence
 
-from fairlib.core.errors import ToolInvocationError
+from fairlib.core.errors import FairlibError, ToolInvocationError
 from fairlib.core.interfaces.event_bus import AbstractEventBus
-from fairlib.core.interfaces.tools import AbstractToolRegistry, SideEffect
+from fairlib.core.interfaces.tools import (
+    AbstractToolRegistry,
+    SideEffect,
+    ToolRunContext,
+)
 from fairlib.core.message import Action
 
 if TYPE_CHECKING:
@@ -159,6 +163,29 @@ class AbstractToolExecutor(ABC):
     @abstractmethod
     def tool_registry(self) -> AbstractToolRegistry:
         """The registry this executor dispatches tool calls from."""
+
+    def start_run(self, context: ToolRunContext) -> None:
+        """Start an agent run: call on_run_start on every registered tool, in registration order.
+
+        SimpleAgent calls it once at the start of each run, before the
+        run's first model call; an agent class with a loop of its own calls
+        it at the start of each of its runs. The default walks
+        tool_registry.get_all_tools(). A FairlibError a tool raises
+        propagates; any other exception is wrapped with
+        ToolInvocationError.wrap under the tool's registered name, and the
+        tools after it are not started.
+
+        Raises:
+            ToolInvocationError: when a tool's on_run_start raises an
+                exception that is not a FairlibError.
+        """
+        for tool_name, tool in self.tool_registry.get_all_tools().items():
+            try:
+                tool.on_run_start(context)
+            except FairlibError:
+                raise
+            except Exception as exc:
+                raise ToolInvocationError.wrap(tool_name, exc) from exc
 
     @abstractmethod
     async def aexecute(self, tool_name: str, tool_input: object) -> str:

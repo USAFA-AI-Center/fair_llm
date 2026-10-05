@@ -9,8 +9,9 @@ from fairlib.core.base_agent import BaseAgent
 from fairlib.core.checkpoint import AgentCheckpoint
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
+from fairlib.core.interfaces.session import SessionStatus
 from fairlib.core.message import Message
-from fairlib.core.session import JsonSessionStore, SessionRegistry, SessionStatus
+from fairlib.core.session import JsonSessionStore, SessionRegistry
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.utils.response_pool import ResponsePool
 
@@ -156,17 +157,36 @@ def _without(key: str) -> dict[str, Any]:
     return payload
 
 
+_MEMBERS = frozenset(
+    {"history_length", "checkpoint_id", "version", "created_at", "metadata"}
+)
+
+
 class _ForeignCheckpoint(AbstractCheckpoint):
-    """A checkpoint that is not an AgentCheckpoint and hands back a fixed payload."""
+    """A checkpoint that is not an AgentCheckpoint, carrying the members its payload names.
+
+    A payload that is a dict sets each read member it names; metadata is {}
+    when it names none. With error set, every member read raises it. The
+    store never calls to_dict, which raises to prove it.
+    """
 
     def __init__(self, payload: Any = None, error: Exception | None = None) -> None:
-        self._payload = payload
-        self._error = error
+        object.__setattr__(self, "_error", error)
+        if type(payload) is dict:
+            for name in _MEMBERS & set(payload):
+                object.__setattr__(self, name, payload[name])
+            if "metadata" not in payload:
+                object.__setattr__(self, "metadata", {})
+
+    def __getattribute__(self, name: str) -> Any:
+        if name in _MEMBERS:
+            error = object.__getattribute__(self, "_error")
+            if error is not None:
+                raise error
+        return object.__getattribute__(self, name)
 
     def to_dict(self) -> dict[str, Any]:
-        if self._error is not None:
-            raise self._error
-        return self._payload
+        raise AssertionError("a foreign checkpoint is read through its members")
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
@@ -407,14 +427,14 @@ _UNPERSISTABLE: dict[str, Callable[[], AbstractCheckpoint]] = {
     "history-length-bool": _foreign(_payload(history_length=True)),
     "no-checkpoint-id": _foreign(_without("checkpoint_id")),
     "no-created-at": _foreign(_without("created_at")),
-    "unknown-key": _foreign(_payload(label="x")),
     "metadata-not-a-mapping": _foreign(_payload(metadata=5)),
     "metadata-set": _foreign(_payload(metadata={"s": {1}})),
     "metadata-object": _foreign(_payload(metadata={"o": object()})),
     "metadata-tuple": _foreign(_payload(metadata={"t": (1, 2)})),
     "metadata-int-key": _foreign(_payload(metadata={1: "a"})),
-    "payload-reads-refused": _foreign(_ReadsRefused()),
-    "agent-checkpoint-subclass": lambda: _TruncatedAgentCheckpoint(history_length=1),
+    "member-read-refused": lambda: _ForeignCheckpoint(
+        _payload(), error=LookupError("member read refused")
+    ),
     "nested-set": _foreign(_payload(metadata={"a": [{1}]})),
     "nested-tuple": _foreign(_payload(metadata={"a": {"b": (1,)}})),
     "nested-int-key": _foreign(_payload(metadata={"a": {1: "x"}})),
@@ -529,62 +549,92 @@ def test_save_stores_a_subclass_value_as_the_data_it_holds(tmp_path: Path) -> No
         assert stored.metadata == expected
 
 
-def test_save_refuses_a_checkpoint_whose_to_dict_raises(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "make_checkpoint",
+    [
+        lambda: _ForeignCheckpoint(_payload(label="x")),
+        lambda: _TruncatedAgentCheckpoint(history_length=3, checkpoint_id="cp-1"),
+    ],
+    ids=["unknown-key", "agent-checkpoint-subclass"],
+)
+def test_save_stores_a_foreign_checkpoint_from_its_members_alone(
+    tmp_path: Path, make_checkpoint: Callable[[], AbstractCheckpoint]
+) -> None:
+    """An attribute the members do not name is not read, and to_dict is never called."""
     store = JsonSessionStore(tmp_path)
-    failing = _ForeignCheckpoint(error=ValueError("payload refused"))
-    with pytest.raises(ConfigurationError, match="payload refused"):
+    record = store.save("s1", [], checkpoints=[make_checkpoint()])
+    stored = store.load("s1").checkpoints[0]
+    assert type(stored) is AgentCheckpoint
+    assert (stored.history_length, stored.checkpoint_id) == (3, "cp-1")
+    assert record.checkpoints[0] == stored
+
+
+def test_save_refuses_a_checkpoint_whose_member_read_raises(tmp_path: Path) -> None:
+    store = JsonSessionStore(tmp_path)
+    failing = _ForeignCheckpoint(_payload(), error=ValueError("payload refused"))
+    with pytest.raises(ConfigurationError, match="history_length.*payload refused"):
         store.save("s1", [], checkpoints=[failing])
     assert not store.exists("s1")
 
 
-def test_save_propagates_a_fairlib_error_from_to_dict(tmp_path: Path) -> None:
+def test_save_propagates_a_fairlib_error_from_a_member_read(tmp_path: Path) -> None:
     class _PluginConfigurationError(ConfigurationError):
         pass
 
     store = JsonSessionStore(tmp_path)
-    failing = _ForeignCheckpoint(error=_PluginConfigurationError("plugin says no"))
+    failing = _ForeignCheckpoint(
+        _payload(), error=_PluginConfigurationError("plugin says no")
+    )
     with pytest.raises(_PluginConfigurationError, match="plugin says no"):
         store.save("s1", [], checkpoints=[failing])
     assert not store.exists("s1")
 
 
-class _EndlessFields(Mapping):
-    """A mapping that offers field names without end, counting how many were read."""
+class _CountingCheckpoint(AbstractCheckpoint):
+    """A checkpoint that carries every member and counts each attribute read."""
 
-    def __init__(self, limit: int = 1000) -> None:
-        self.reads = 0
-        self._limit = limit
+    def __init__(self) -> None:
+        object.__setattr__(self, "reads", [])
+        for name, value in {**_VALID_PAYLOAD, "metadata": {}}.items():
+            object.__setattr__(self, name, value)
 
-    def __getitem__(self, key: str) -> Any:
-        return 1
+    def __getattribute__(self, name: str) -> Any:
+        if not name.startswith("_") and name != "reads":
+            object.__getattribute__(self, "reads").append(name)
+        return object.__getattribute__(self, name)
 
-    def __iter__(self) -> Iterator[str]:
-        while True:
-            self.reads += 1
-            if self.reads > self._limit:
-                raise LookupError("read past the limit of this test mapping")
-            yield f"field_{self.reads}"
+    def __getattr__(self, name: str) -> Any:
+        return "an attribute the checkpoint offers without end"
 
-    def __len__(self) -> int:
-        return self._limit
+    def to_dict(self) -> dict[str, Any]:
+        raise AssertionError("a foreign checkpoint is read through its members")
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
+        return cls()
+
+    def save(self, path: str | Path) -> Path:
+        return Path(path)
+
+    @classmethod
+    def load(cls, path: str | Path) -> Self:
+        return cls()
 
 
-def test_save_reads_a_bounded_number_of_payload_fields(tmp_path: Path) -> None:
+def test_save_reads_only_the_five_declared_members(tmp_path: Path) -> None:
     store = JsonSessionStore(tmp_path)
-    payload = _EndlessFields()
-    with pytest.raises(ConfigurationError):
-        store.save("s1", [], checkpoints=[_ForeignCheckpoint(payload)])
-    assert payload.reads <= 6
-    assert not store.exists("s1")
+    checkpoint = _CountingCheckpoint()
+    store.save("s1", [], checkpoints=[checkpoint])
+    assert sorted(object.__getattribute__(checkpoint, "reads")) == sorted(_MEMBERS)
 
 
 def test_save_stores_a_list_as_it_stood_when_the_copy_began(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from fairlib.core import session
+    from fairlib.core import persistence
 
     grown = ["first"]
-    real_exact_str = session.exact_str
+    real_exact_str = persistence.exact_str
 
     def grow_while_copying(value: object) -> str:
         # Stands in for another thread appending to the list mid-copy.
@@ -593,7 +643,7 @@ def test_save_stores_a_list_as_it_stood_when_the_copy_began(
                 grown.append("later")
         return real_exact_str(value)
 
-    monkeypatch.setattr(session, "exact_str", grow_while_copying)
+    monkeypatch.setattr(persistence, "exact_str", grow_while_copying)
     store = JsonSessionStore(tmp_path)
     checkpoint = _ForeignCheckpoint(_payload(metadata={"grown": grown}))
     record = store.save("s1", [], checkpoints=[checkpoint])
@@ -602,7 +652,7 @@ def test_save_stores_a_list_as_it_stood_when_the_copy_began(
 
 
 def test_load_state_rewinds_to_a_foreign_checkpoint() -> None:
-    """A checkpoint that is not an AgentCheckpoint is read through its to_dict."""
+    """A checkpoint that is not an AgentCheckpoint is read through its declared members."""
     agent = _CheckpointAgent()
     agent.memory = WorkingMemory(max_size=10)
     agent.memory.add_message(Message(role="user", content="one"))
@@ -617,12 +667,17 @@ def test_load_state_rewinds_to_a_foreign_checkpoint() -> None:
 @pytest.mark.parametrize(
     "checkpoint",
     [
-        _ForeignCheckpoint(error=RuntimeError("to_dict refused")),
+        _ForeignCheckpoint(_payload(), error=RuntimeError("member read refused")),
         _ForeignCheckpoint(None),
         _ForeignCheckpoint(_without("history_length")),
         _ForeignCheckpoint(_payload(history_length="many")),
     ],
-    ids=["to-dict-raises", "payload-none", "no-history-length", "length-not-a-number"],
+    ids=[
+        "member-read-raises",
+        "no-members",
+        "no-history-length",
+        "length-not-a-number",
+    ],
 )
 def test_load_state_refuses_a_foreign_checkpoint_it_cannot_read(
     checkpoint: AbstractCheckpoint,

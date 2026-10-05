@@ -165,6 +165,10 @@ def test_openai_adapter_conforms():
         asyncio.wait_for(acheck_chat_model_conformance(_conforming_case()), 60)
     )
     assert report.ok, report.render()
+    off_loop = next(
+        f for f in report.findings if f.check == "ainvoke_budget_steps_off_loop"
+    )
+    assert off_loop.status is CheckStatus.PASSED, report.render()
     merge = next(f for f in report.findings if f.check == "construction_stop_merge")
     assert merge.status is CheckStatus.PASSED, report.render()
     billed = next(f for f in report.findings if f.check == "billed_failure_accounting")

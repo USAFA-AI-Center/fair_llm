@@ -64,15 +64,16 @@ from fairlib.modules.planning.simple_react_kv import (
 _THOUGHT, _ACTION, _TOOL_NAME, _TOOL_INPUT = SIMPLE_REACT_KV_LABELS
 
 
-def _over_hold(text: str) -> bool:
-    """Whether held text exceeds limits.planner.max_stream_hold_chars.
+def _over_hold(held_chars: int) -> bool:
+    """Whether held_chars characters of held text exceed limits.planner.max_stream_hold_chars.
 
     Applies to a partial line held while scanning for markers and to the
     text held before an object's value; past the cap the stream is treated
-    as malformed. 0 holds without limit.
+    as malformed. 0 holds without limit. The caller counts what it holds,
+    so the check reads no text.
     """
     cap = limit("limits", "planner", "max_stream_hold_chars")
-    return cap > 0 and len(text) > cap
+    return cap > 0 and held_chars > cap
 
 
 # The JSON escapes a string decodes; any other escaped character, an invalid
@@ -174,9 +175,9 @@ class _TextObjectBody:
     """
 
     def __init__(self) -> None:
-        # raw is the body as written up to where the reader stopped; it is
-        # held, and capped, until the value opens.
-        self.raw = "{"
+        # held_chars counts the body as written up to where the reader
+        # stopped; it is held, and capped, until the value opens.
+        self.held_chars = 1
         self.fallback = False
         self.closed = False
         self._step = "before_key"
@@ -195,7 +196,7 @@ class _TextObjectBody:
             char = text[index]
             if self._step == "key" and self._key_reader is not None:
                 decoded, end = self._key_reader.read(text, index)
-                self.raw += text[index:end]
+                self.held_chars += end - index
                 self._key += decoded
                 index = end
                 if self._key_reader.closed:
@@ -204,7 +205,7 @@ class _TextObjectBody:
                         return ""
                     self._step = "colon"
                 continue
-            self.raw += char
+            self.held_chars += 1
             index += 1
             if char.isspace():
                 continue
@@ -495,11 +496,22 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
     One instance serves exactly one stream: create it at stream start and
     call finish() at the end event. A used filter is inert. It matches
     SimpleReActPlanner's KV parse, which accepts Thought: after a prose
-    preamble.
+    preamble. A partial line is held as the pieces fed until its newline
+    arrives, so each fed character is read a bounded number of times
+    whatever the length of the line.
     """
 
     def __init__(self) -> None:
+        # The text after the tool_input: marker not yet read (STREAMING).
         self._buffer = ""
+        # The partial line held until its newline: the pieces fed (none
+        # holds a newline), their length, the offset of the line's first
+        # non-whitespace character, and whether ARMED has read the line
+        # for the tool_input: marker.
+        self._held: List[str] = []
+        self._held_chars = 0
+        self._held_lead: Optional[int] = None
+        self._held_label_read = False
         self._state = _FilterState.PRE_THOUGHT
         # A body that opens with an object is read by _object; leading
         # whitespace before it is dropped.
@@ -508,48 +520,91 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
     def feed(self, delta: str) -> str:
         if self._state is _FilterState.DONE:
             return ""
-        self._buffer += delta
         out: list[str] = []
+        if self._state is _FilterState.STREAMING:
+            self._buffer = delta
+            self._stream_answer(out)
+            return "".join(out)
+        position = 0
         while self._state is not _FilterState.DONE:
+            newline = delta.find("\n", position)
+            if newline == -1:
+                self._hold(delta[position:])
+                self._read_held_line(out)
+                break
+            line = self._take_held_line(delta[position:newline])
+            position = newline + 1
+            self._consume_line(line, out)
             if self._state is _FilterState.STREAMING:
+                self._buffer += delta[position:]
                 self._stream_answer(out)
                 break
-
-            newline = self._buffer.find("\n")
-            if newline == -1:
-                # A partial line is held back, except in ARMED state where
-                # the answer must start flowing before its newline arrives.
-                if self._state is _FilterState.ARMED:
-                    end = label_end_after_whitespace(self._buffer, _TOOL_INPUT)
-                    if end >= 0:
-                        self._buffer = self._buffer[end:]
-                        self._state = _FilterState.STREAMING
-                        continue
-                if _over_hold(self._buffer):
-                    # Untrusted output with no newline is not a marker
-                    # line; stop holding it (and any later text).
-                    self._buffer = ""
-                    self._state = _FilterState.DONE
-                break
-
-            line, self._buffer = self._buffer[:newline], self._buffer[newline + 1 :]
-            self._consume_line(line, out)
         return "".join(out)
 
     def finish(self) -> str:
         """Flush the tail: resolve a held partial line at end-of-stream."""
-        buffer, self._buffer = self._buffer, ""
         out: list[str] = []
         if self._state is _FilterState.STREAMING:
-            if buffer:
-                self._buffer = buffer
+            if self._buffer:
                 self._stream_answer(out)
-        elif buffer and self._state is not _FilterState.DONE:
+        elif self._held_chars and self._state is not _FilterState.DONE:
             # The stream ended on an unterminated line; the parser still
             # resolves it, so consume it as a final line.
-            self._consume_line(buffer, out)
+            self._consume_line(self._take_held_line(""), out)
+        self._take_held_line("")
+        self._buffer = ""
         self._state = _FilterState.DONE
         return "".join(out)
+
+    def _hold(self, piece: str) -> None:
+        """Hold piece, the next part of a line whose newline has not arrived."""
+        if not piece:
+            return
+        if self._held_lead is None:
+            blank = len(piece) - len(piece.lstrip())
+            if blank < len(piece):
+                self._held_lead = self._held_chars + blank
+        self._held.append(piece)
+        self._held_chars += len(piece)
+
+    def _take_held_line(self, tail: str) -> str:
+        """Return the held line with tail appended, and hold nothing."""
+        line = "".join(self._held) + tail
+        self._held = []
+        self._held_chars = 0
+        self._held_lead = None
+        self._held_label_read = False
+        return line
+
+    def _read_held_line(self, out: list[str]) -> None:
+        """Act on the held partial line once a feed ends without its newline.
+
+        In ARMED state the answer must start flowing before its newline
+        arrives, so the line is read for tool_input: once it holds enough
+        text past its leading whitespace to decide; a line that does not
+        open with the marker never will. A held line past the hold cap is
+        dropped and the filter goes inert.
+        """
+        if (
+            self._state is _FilterState.ARMED
+            and not self._held_label_read
+            and self._held_lead is not None
+            and self._held_chars - self._held_lead >= len(_TOOL_INPUT)
+        ):
+            self._held_label_read = True
+            held = "".join(self._held)
+            end = label_end_after_whitespace(held, _TOOL_INPUT)
+            if end >= 0:
+                self._take_held_line("")
+                self._state = _FilterState.STREAMING
+                self._buffer = held[end:]
+                self._stream_answer(out)
+                return
+        if _over_hold(self._held_chars):
+            # Untrusted output with no newline is not a marker line; stop
+            # holding it (and any later text).
+            self._take_held_line("")
+            self._state = _FilterState.DONE
 
     # State machine internals.
 
@@ -590,7 +645,7 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
             out.append(decoded)
         if body.closed:
             self._state = _FilterState.DONE
-        elif _over_hold(body.raw):
+        elif _over_hold(body.held_chars):
             self._object = None
             self._state = _FilterState.DONE
 

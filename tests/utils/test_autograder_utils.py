@@ -114,13 +114,13 @@ class TestCreateAgent:
         assert tool.wall_seconds == 60
         assert agent.tool_executor.security_manager is manager
 
-    def test_the_keyword_only_parameters_are_the_security_manager_alone(self):
+    def test_the_keyword_only_parameters_are_the_manager_steps_and_builder(self):
         import inspect
 
         params = inspect.signature(create_agent).parameters.values()
         keyword_only = [p.name for p in params if p.kind is p.KEYWORD_ONLY]
 
-        assert keyword_only == ["security_manager"]
+        assert keyword_only == ["security_manager", "max_steps", "prompt_builder"]
 
     def test_no_tools_and_no_manager_build_an_empty_executor(self):
         agent = create_agent(self._llm(), "a poet")
@@ -1277,3 +1277,76 @@ class TestKnowledgeBaseTelemetry:
         assert autograder_utils.setup_knowledge_base(str(tmp_path)) is None
         assert seen["settings"] is not None
         assert seen["settings"].anonymized_telemetry is False
+
+
+def _grade_over(names, score: int = 5) -> FinalGrade:
+    return FinalGrade(
+        graded_criteria=[
+            GradingCriterion(
+                criterion=name, score=score, max_score=10, justification="Checked."
+            )
+            for name in names
+        ],
+        overall_feedback="Checked.",
+    )
+
+
+class TestAggregatorCriteriaOrder:
+    """Aggregation keeps the graders' criteria order and refuses unequal criteria."""
+
+    _NAMES = [f"Criterion {letter}" for letter in "QWERTYUIOPAS"]
+
+    def test_criteria_are_reported_in_first_seen_order(self):
+        grades = [_grade_over(self._NAMES, 4), _grade_over(self._NAMES, 6)]
+
+        result = GradeAggregator.aggregate(grades, method="median")
+
+        assert [c.criterion for c in result.graded_criteria] == self._NAMES
+
+    def test_grades_whose_criteria_differ_are_refused(self):
+        grades = [_grade_over(["Thesis", "Evidence"]), _grade_over(["Thesis"])]
+
+        with pytest.raises(ConfigurationError, match="Evidence"):
+            GradeAggregator.aggregate(grades, method="mean")
+
+    def test_statistics_keep_the_order_and_refuse_differing_criteria(self):
+        grades = [_grade_over(self._NAMES, 4), _grade_over(self._NAMES, 6)]
+
+        stats = GradeAggregator.calculate_grade_statistics(grades)
+
+        assert list(stats) == self._NAMES
+        with pytest.raises(ConfigurationError, match="Clarity"):
+            GradeAggregator.calculate_grade_statistics(
+                [_grade_over(["Thesis"]), _grade_over(["Thesis", "Clarity"])]
+            )
+
+
+def _mock_llm():
+    from unittest.mock import MagicMock
+
+    from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+
+    llm = MagicMock(spec=AbstractChatModel)
+    llm.cost_budget = None
+    llm.describe_config.return_value = ModelDescription(
+        adapter="Mock", model_name="mock", provider="mal", adapter_kwargs={}
+    )
+    return llm
+
+
+def test_create_agent_takes_max_steps():
+    agent = create_agent(_mock_llm(), "a grader", max_steps=3)
+
+    assert agent.max_steps == 3
+
+
+def test_create_agent_puts_the_role_on_a_given_prompt_builder():
+    from fairlib.core.prompts import PromptBuilder
+
+    builder = PromptBuilder()
+
+    agent = create_agent(_mock_llm(), "You grade essays.", prompt_builder=builder)
+
+    assert agent.planner.prompt_builder is builder
+    assert builder.role_definition.text == "You grade essays."
+    assert agent.role_description == "You grade essays."

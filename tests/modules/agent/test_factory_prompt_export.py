@@ -2,6 +2,7 @@
 
 import json
 import logging
+from collections.abc import Mapping
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -43,6 +44,8 @@ def _read_config(path: str) -> dict:
 
 def _mock_llm() -> MagicMock:
     llm = MagicMock(spec=AbstractChatModel)
+    # The contract's cost_budget is None until a budget is bound.
+    llm.cost_budget = None
     llm.describe_config.return_value = ModelDescription(
         adapter="MagicMock",
         model_name="test-model",
@@ -162,6 +165,36 @@ def test_save_and_load_agent_config_yaml_round_trip(tmp_path):
     loaded = _read_config(str(path))
     assert "prompts" in loaded
     assert loaded["prompts"]["content"]["role_definition"] == "You are a test agent."
+
+
+def test_a_config_save_that_fails_mid_write_leaves_the_previous_file(tmp_path):
+    from tests.core.torn_writes import torn_writes
+
+    agent = _build_agent()
+    path = tmp_path / "agent.json"
+    save_agent_config(agent, str(path))
+    before = path.read_text(encoding="utf-8")
+
+    with torn_writes(), pytest.raises(ConfigurationError):
+        save_agent_config(agent, str(path))
+
+    assert path.read_text(encoding="utf-8") == before
+    assert [p.name for p in tmp_path.iterdir()] == ["agent.json"]
+
+
+def test_a_new_config_export_takes_the_mode_a_plain_write_gives(tmp_path):
+    import os
+    import stat
+
+    agent = _build_agent()
+    path = tmp_path / "agent.json"
+    previous = os.umask(0o022)
+    try:
+        save_agent_config(agent, str(path))
+    finally:
+        os.umask(previous)
+
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o644
 
 
 def test_save_yaml_to_non_yaml_extension_round_trips(tmp_path):
@@ -2733,3 +2766,89 @@ def test_an_agent_worker_with_an_enabled_sanitizer_is_refused_naming_its_path():
         match=r"workers\.Researcher\.resolved_settings\.sanitizer\.enabled",
     ):
         agent_config.parse_agent_document(_team({"enabled": True}))
+
+
+class _HostileMapping(Mapping):
+    """A Mapping whose reads raise, as a caller's own mapping class can."""
+
+    def __getitem__(self, key):
+        raise RuntimeError("hostile read")
+
+    def __iter__(self):
+        raise RuntimeError("hostile iteration")
+
+    def __len__(self):
+        return 1
+
+    def get(self, key, default=None):
+        raise RuntimeError("hostile get")
+
+
+def test_deterministic_view_refuses_a_mapping_whose_reads_raise():
+    with pytest.raises(ConfigurationError, match="hostile iteration"):
+        deterministic_view(_HostileMapping())
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"max_actions_per_turn": 0},
+        {"temporal_context": True, "temporal_context_time": "not-a-time"},
+    ],
+    ids=["max_actions_per_turn_zero", "temporal_context_time_not_a_time"],
+)
+def test_export_refuses_a_malformed_planner_capture_typed(update):
+    agent = _build_agent()
+    real = agent.planner.capture_prompt_configuration
+
+    def malformed():
+        return real().model_copy(update=update)
+
+    agent.planner.capture_prompt_configuration = malformed
+    with pytest.raises(ConfigurationError, match="Invalid agent config export"):
+        AgentFactory(agent.llm).export(agent)
+
+
+def test_resolved_settings_from_capture_renders_a_hostile_settings_error_typed(
+    monkeypatch,
+):
+    class _UnrenderableAttributeError(AttributeError):
+        def __str__(self):
+            raise RuntimeError("hostile __str__")
+
+    class _BrokenSettings:
+        default_model = "demo"
+        models = {}
+
+        @property
+        def tool_dispatch(self):
+            raise _UnrenderableAttributeError("schema drift")
+
+    import fairlib.core.config as config_mod
+
+    monkeypatch.setattr(config_mod, "settings", _BrokenSettings())
+    capture = PromptCapture(
+        content=PromptContent(),
+        stream_enabled=False,
+        max_actions_per_turn=16,
+    )
+    with pytest.raises(ConfigurationError) as caught:
+        _resolved_settings_from_capture(capture)
+    assert "<unrenderable _UnrenderableAttributeError>" in str(caught.value)
+
+
+def test_the_factory_refuses_a_model_bound_budget_that_is_not_a_cost_budget():
+    source_llm = _mock_llm()
+    registry = ToolRegistry()
+    toolless = SimpleAgent(
+        source_llm,
+        SimpleReActPlanner(source_llm, registry),
+        ToolExecutor(registry),
+        _ListMemory(),
+    )
+    document = AgentFactory(source_llm).export(toolless)
+    llm = _mock_llm()
+    # A model whose cost_budget answers with something that is not a budget.
+    llm.cost_budget = MagicMock()
+    with pytest.raises(ConfigurationError, match="CostBudget"):
+        AgentFactory(llm).from_document(document)

@@ -56,6 +56,7 @@ import inspect
 import os
 import sys
 import time
+import uuid
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -90,6 +91,7 @@ from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
     ToolOutput,
+    ToolRunContext,
     declares_network_reach,
     is_verified_no_agent_side_egress,
     validate_network_egress_declaration,
@@ -215,11 +217,13 @@ class ToolConformanceCase:
         watched_root: A directory a READ_ONLY or EXTERNAL_READ call must leave
             unchanged. None skips the filesystem part of the side-effect check.
             The walk is linear in the tree and runs twice per check.
-        reset: Called before every behavioral call of the tool, so a MUTATING
-            tool whose sample can only be applied once (an edit that consumes
-            its target) is put back into the state the sample expects. None
-            for a tool whose sample can be repeated. The hook is the case's
-            own code: it runs outside the timed window and outside
+        reset: Called before every behavioral call of the tool, after the
+            tool's own on_run_start, so a MUTATING tool whose sample can only
+            be applied once (an edit that consumes its target) is put back
+            into the state the sample expects. None for a tool whose sample
+            can be repeated; a tool whose state is run-scoped needs none,
+            since every behavioral call starts a run first. The hook is the
+            case's own code: it runs outside the timed window and outside
             timeout_seconds, and a hook that raises is reported as the
             case's fault, not the tool's.
         timeout_seconds: Wall-clock bound on each call of the tool, whether
@@ -262,7 +266,16 @@ class ToolConformanceCase:
         return type_name(self.tool, "tool")
 
     def prepare(self) -> None:
-        """Run the reset hook; a hook that raises is a ResetHookError."""
+        """Start a run on the tool, as an agent does at each run's start, then run the reset hook.
+
+        The tool's on_run_start is the tool's own code, so what it raises is
+        the tool's failure; a reset hook that raises is a ResetHookError.
+        """
+        started = self.tool.on_run_start(ToolRunContext(run_id=uuid.uuid4().hex))
+        if inspect.iscoroutine(started):
+            # An async override never runs here; the on_run_start check
+            # reports it, and the coroutine is closed unawaited.
+            started.close()
         if self.reset is None:
             return
         try:
@@ -894,6 +907,24 @@ def _check_catalog_from_schema(case: ToolConformanceCase) -> ConformanceFinding:
 # The tool on its sample input.
 
 
+def _check_on_run_start(case: ToolConformanceCase) -> ConformanceFinding:
+    """on_run_start is the tool's run boundary: a synchronous call that returns None.
+
+    An agent calls it at the start of every run and does not await it, so
+    an async override would never run.
+    """
+    started = case.tool.on_run_start(ToolRunContext(run_id=uuid.uuid4().hex))
+    if started is None:
+        return _passed("on_run_start")
+    if inspect.iscoroutine(started):
+        started.close()
+    return _failed(
+        "on_run_start",
+        f"on_run_start returned {type_name(started)}; it is a synchronous "
+        "method that returns None, called once at the start of every run",
+    )
+
+
 async def _check_returns_output_schema(case: ToolConformanceCase) -> ConformanceFinding:
     check = "returns_output_schema"
     given = case.sample_input
@@ -1302,6 +1333,7 @@ _CHECKS: Tuple[Tuple[str, _Check], ...] = (
     ("executables", _bounded_static(_check_executables)),
     ("child_construction", _bounded_static(_check_child_construction)),
     ("catalog_from_schema", _bounded_static(_check_catalog_from_schema)),
+    ("on_run_start", _bounded_static(_check_on_run_start)),
     ("returns_output_schema", _check_returns_output_schema),
     ("typed_failure", _check_typed_failure),
     ("side_effect_matches_behaviour", _check_side_effect_behaviour),
