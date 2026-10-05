@@ -1091,6 +1091,36 @@ def _environment_homes(config: str) -> list[str]:
     return homes
 
 
+def _refuse_over_wide_grants(
+    subject: str, grants: Mapping[str, tuple[str, ...]]
+) -> None:
+    """Refuse a bag path the child's rules never grant, before any child starts.
+
+    grants are the bag's rules on the paths their checked walks reached;
+    each is held to the check the child's rule build applies, on that same
+    path: the filesystem root, the interpreter's prefix, the fairlib
+    package and its configuration are never granted, read or write.
+    """
+    layout = confinement.InterpreterLayout.current()
+    kinds = (
+        (protocol.FIELD_READ_DIRS, True, False),
+        (protocol.FIELD_READ_FILES, False, False),
+        (protocol.FIELD_WRITE_DIRS, True, True),
+        (protocol.FIELD_WRITE_FILES, False, True),
+    )
+    for field, directory, writes in kinds:
+        for path in grants.get(field, ()):
+            refusal = confinement.reached_grant_refusal(
+                path, layout, directory=directory, writes=writes
+            )
+            if refusal is not None:
+                raise ConfigurationError(
+                    f"The capability bag of {subject} grants {path}, which an "
+                    f"isolated child is never granted: {refusal} Grant a "
+                    "narrower path."
+                )
+
+
 def _grant_link_refusal(subject: str, reason: str) -> ConfigurationError:
     """The refusal of a dispatch granted a path through a link it may write."""
     return ConfigurationError(
@@ -2358,7 +2388,10 @@ class BoundedRunner:
                 entry point was imported.
             ConfigurationError: required, bounds or label is not of its
                 type, or an isolated tool dispatch carries a capability bag
-                that grants a path that does not exist, declares a program
+                that grants a path that does not exist, or a path its child
+                is never granted (the filesystem root, the interpreter's
+                prefix, the fairlib package or its configuration, read or
+                write), declares a program
                 that does not resolve to one its child may be granted, or
                 may write a path a child starts from or a declared program's
                 lookup reads, or grants a path, or runs a tool whose module
@@ -2521,6 +2554,7 @@ class BoundedRunner:
         grants = _NO_GRANTS
         if entry_point == BOUNDED_TOOL_ENTRY_POINT:
             grants = _path_grants(arguments, subject)
+        bag_grants = grants
         bag_paths = tuple(path for paths in grants.values() for path in paths)
         programs: Optional[_Programs] = None
         if carries_programs:
@@ -2563,6 +2597,7 @@ class BoundedRunner:
         origins = _reached(origins, walks)
         grants = _reached(grants, walks)
         bag_reached = _reached({"bag": bag_paths}, walks)["bag"]
+        _refuse_over_wide_grants(subject, _reached(bag_grants, walks))
         write_grants = (
             *grants[protocol.FIELD_WRITE_DIRS],
             *grants[protocol.FIELD_WRITE_FILES],

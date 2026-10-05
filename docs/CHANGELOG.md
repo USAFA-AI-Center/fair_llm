@@ -1507,6 +1507,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** a bounded child does not start a bounded child. A tool that runs its own bounded run (such as
   `CodeExecutionTool`) and is named under `limits.compute.tools` has its inner run refused with
   `SandboxUnavailableError` naming the setting.
+- **Breaking:** a capability-bag path prefix that would give an isolated child the filesystem root, the
+  interpreter or the fairlib package, for reading or for writing, is refused with `ConfigurationError` before any
+  process starts.
 - **Breaking:** integer settings and arguments read by the file tools, the security manager, the executor, the
   summarizer and the cost budget are exact integers or `ConfigurationError`:
   `BasicSecurityManager(external_call_ceiling=...)`, `set_external_tool_ceiling`, `limits.budget.max_external_calls`,

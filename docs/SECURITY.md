@@ -157,7 +157,9 @@ each granted path prefix is also a kernel rule in the child: read-only for a
 tool that does not declare `SideEffect.MUTATING`, read-write for one that
 does. A granted path must exist before an isolated dispatch; a missing one is
 refused with `ConfigurationError` before any child starts, and nothing is
-created for it. Those prefixes are the only host paths an isolated tool
+created for it. So is a granted path the child is never given: the filesystem
+root, the interpreter's prefix, the fairlib package or its configuration, for
+reading or for writing. Those prefixes are the only host paths an isolated tool
 reaches beyond the code it runs and its own working directory. A rooted file
 tool's `root` is a constructor argument, not a grant, so `ReadFileTool(root=...)`
 declared `IsolationLevel.ISOLATED` under a manager with no bag reaches nothing

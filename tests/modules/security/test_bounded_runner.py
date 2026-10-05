@@ -4945,3 +4945,44 @@ class TestTheLoaderRefusalReachesTheCaller:
         body = f"send(fd, handshake() + result('raised', raised={raised}))\n"
         result = _run_fake(tmp_path, body)
         assert result.raised == RaisedInChild("ImportError", "no libz")
+
+
+def _refused_before_any_spawn(tool: str, prefix: str) -> ConfigurationError:
+    runner = BoundedRunner(isolation_probe=_supported)
+    with pytest.raises(ConfigurationError) as info:
+        runner.run(
+            BOUNDED_TOOL_ENTRY_POINT,
+            _carrying(tool, prefix),
+            ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+            required=IsolationLevel.ISOLATED,
+        )
+    assert not isinstance(info.value, SandboxUnavailableError)
+    return info.value
+
+
+@linux_only
+class TestAnOverWideGrantIsRefusedBeforeAnySpawn:
+    def test_a_bag_granting_root_is_refused_before_any_process_starts(
+        self, spawned, work_root
+    ):
+        refusal = _refused_before_any_spawn(_READER, "/")
+        assert "would grant the whole of it" in str(refusal)
+        assert spawned == []
+        assert list(work_root.path.iterdir()) == []
+
+    def test_a_bag_granting_the_fairlib_package_is_refused(self, spawned, work_root):
+        package = os.path.realpath(os.path.dirname(bounded_runner.__file__) + "/../..")
+        refusal = _refused_before_any_spawn(_READER, package)
+        assert "never granted" in str(refusal)
+        assert spawned == []
+
+    @pytest.mark.usefixtures("writer_imported")
+    def test_a_write_grant_holding_the_fairlib_configuration_is_refused(
+        self, spawned, work_root
+    ):
+        config = os.path.realpath(
+            os.path.join(os.path.dirname(bounded_runner.__file__), "../../config")
+        )
+        refusal = _refused_before_any_spawn(_WRITER, config)
+        assert "never granted" in str(refusal)
+        assert spawned == []

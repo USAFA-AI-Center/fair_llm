@@ -1480,6 +1480,34 @@ def directory_grant_refusal(
     return _refusal(resolved, kind, exact, config)
 
 
+def reached_grant_refusal(
+    path: str,
+    layout: InterpreterLayout,
+    *,
+    directory: bool,
+    writes: bool,
+    fairlib_root: str = FAIRLIB_ROOT,
+) -> Optional[str]:
+    """Why the rule build_rule_set makes of a granted path would be refused, or None.
+
+    path is the path a checked walk already reached and is taken as it is,
+    never resolved again. A directory is a write root when the dispatch
+    writes, else a read root (a list root when it holds the fairlib package
+    and is not it); a file is a written file or a file. The check is the
+    one build_rule_set applies to that rule, so the parent refuses such a
+    grant before any child starts.
+    """
+    exact, config = _never_granted(layout, fairlib_root)
+    if not directory:
+        return _refusal(path, "written file" if writes else "file", exact, config)
+    if writes:
+        return _refusal(path, "write root", exact, config)
+    package = _real(fairlib_root)
+    holds_package = _within(package, path) and path != package
+    kind = "list root" if path not in exact and holds_package else "read root"
+    return _refusal(path, kind, exact, config)
+
+
 def _derived_rule_paths(
     layout: InterpreterLayout,
     fairlib_root: str,
