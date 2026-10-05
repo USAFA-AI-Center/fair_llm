@@ -22,6 +22,7 @@ from typing import (
 )
 from urllib.parse import urlsplit, urlunsplit
 
+from fairlib.core._tool_call_data import plain_tool_call_data
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.llm import (
@@ -29,7 +30,7 @@ from fairlib.core.interfaces.llm import (
     ModelCapabilities,
     ModelDescription,
 )
-from fairlib.core.json_utils import _plain_tool_call_data, plain_data
+from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import exception_text, exception_type_name
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Role, Usage
@@ -213,7 +214,7 @@ def _neutralized_fields(messages: List[Message]) -> Iterator[str]:
 
     Each message's content, and each tool call's function name and every
     string of its arguments, keys included, read by the neutralizer's own
-    walk (_plain_tool_call_data), so a str subclass is read as its text and
+    walk (plain_tool_call_data), so a str subclass is read as its text and
     data that is not JSON data is refused here as it is there; the payload
     carries no name or tool_call_id, and images are bytes.
 
@@ -232,7 +233,7 @@ def _neutralized_fields(messages: List[Message]) -> Iterator[str]:
         for number, call in enumerate(message.tool_calls or ()):
             function = plain_data(call).get("function")
             if type(function) is dict:
-                _plain_tool_call_data(
+                plain_tool_call_data(
                     {
                         "name": function.get("name"),
                         "arguments": function.get("arguments"),

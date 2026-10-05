@@ -499,11 +499,11 @@ class _FailingItems(Mapping):
 
 
 def test_a_mapping_whose_reads_raise_is_refused_typed_and_chained() -> None:
-    from fairlib.core.json_utils import _plain_tool_call_data
+    from fairlib.core._tool_call_data import plain_tool_call_data
 
     raised = RuntimeError("store offline")
     with pytest.raises(ConfigurationError, match="could not be read") as caught:
-        _plain_tool_call_data({"a": _FailingItems(raised)}, "call 0", str)
+        plain_tool_call_data({"a": _FailingItems(raised)}, "call 0", str)
     assert caught.value.__cause__ is raised
     assert str(caught.value).startswith("call 0 ")
     model = _Declared()
@@ -518,8 +518,8 @@ def test_a_mapping_whose_reads_raise_is_refused_typed_and_chained() -> None:
 def test_a_memory_error_or_a_base_exception_leaves_the_walk_as_raised(
     raised: BaseException,
 ) -> None:
-    from fairlib.core.json_utils import _plain_tool_call_data
+    from fairlib.core._tool_call_data import plain_tool_call_data
 
     with pytest.raises(BaseException) as caught:
-        _plain_tool_call_data({"a": _FailingItems(raised)}, "call", str)
+        plain_tool_call_data({"a": _FailingItems(raised)}, "call", str)
     assert caught.value is raised

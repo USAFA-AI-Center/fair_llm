@@ -32,6 +32,7 @@ from typing import (
     cast,
 )
 
+from fairlib.core._tool_call_data import plain_tool_call_data
 from fairlib.core.budget import CostBudget, require_cost_budget
 from fairlib.core.errors import (
     CapabilityDeniedError,
@@ -46,7 +47,7 @@ from fairlib.core.generation_options import (
     current_generation_options,
     option_name_labels,
 )
-from fairlib.core.json_utils import _plain_tool_call_data, plain_data
+from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import (
     bounded,
     exact_isinstance,
@@ -1063,7 +1064,7 @@ class AbstractChatModel(abc.ABC):
         in a tool call's id, function name and every string of its
         arguments, keys included, gets an ASCII space after its first
         character (<|im_end|> becomes < |im_end|>), in one pass. A tool
-        call is read as plain JSON data (_plain_tool_call_data): a str
+        call is read as plain JSON data (plain_tool_call_data): a str
         subclass is read as its text, any mapping as a dict and any list or
         tuple as a tuple, and a value of any other type is refused rather
         than passed to the template.
@@ -1111,7 +1112,7 @@ class AbstractChatModel(abc.ABC):
                 changes["tool_call_id"] = text(message.tool_call_id)
             if message.tool_calls:
                 changes["tool_calls"] = tuple(
-                    _plain_tool_call_data(
+                    plain_tool_call_data(
                         plain_data(call), f"message {index} tool_calls[{number}]", text
                     )
                     for number, call in enumerate(message.tool_calls)

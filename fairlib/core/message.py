@@ -21,8 +21,9 @@ from typing import (
     get_args,
 )
 
+from fairlib.core._tool_call_data import plain_tool_call_data
 from fairlib.core.errors import ConfigurationError, FairlibError, PlannerParseError
-from fairlib.core.json_utils import _plain_tool_call_data, plain_data
+from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import (
     exact_bytes,
     exact_isinstance,
@@ -374,7 +375,7 @@ class Message:
                 "tool_calls",
                 tuple(
                     _read_only(
-                        _plain_tool_call_data(
+                        plain_tool_call_data(
                             plain_data(entry), f"Message tool_calls[{number}]", str
                         )
                     )
