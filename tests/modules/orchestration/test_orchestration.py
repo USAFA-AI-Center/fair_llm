@@ -615,7 +615,7 @@ async def test_run_one_cancels_arun_on_mid_work_lease_loss(tmp_path: Path):
     limits = OrchestrationLimits(
         claim_lease_seconds=0.1, max_attempts=0, base_backoff_seconds=0.0
     )
-    agent = _FakeAgent(hold_seconds=2.0)
+    agent = _FakeAgent(hold_seconds=_PATIENCE_SECONDS * 2)
     queue = _RenewSignalQueue(
         tmp_path / "q",
         limits=limits,
@@ -624,7 +624,7 @@ async def test_run_one_cancels_arun_on_mid_work_lease_loss(tmp_path: Path):
     )
     queue.enqueue({"goal": "long"}, job_id="lease")
     runner = _runner(queue, tmp_path, worker_id="keeper", limits=limits)
-    result = await asyncio.wait_for(runner.run_one(agent), timeout=1.0)
+    result = await asyncio.wait_for(runner.run_one(agent), timeout=_PATIENCE_SECONDS)
 
     assert queue.renewed.is_set()
     assert agent.cancelled is True
@@ -639,7 +639,7 @@ async def test_run_one_cancels_arun_when_renew_cannot_reach_queue(tmp_path: Path
     limits = OrchestrationLimits(
         claim_lease_seconds=0.1, max_attempts=0, base_backoff_seconds=0.0
     )
-    agent = _FakeAgent(hold_seconds=2.0)
+    agent = _FakeAgent(hold_seconds=_PATIENCE_SECONDS * 2)
     queue = _RenewSignalQueue(
         tmp_path / "q",
         limits=limits,
@@ -649,7 +649,8 @@ async def test_run_one_cancels_arun_when_renew_cannot_reach_queue(tmp_path: Path
     queue.enqueue({"goal": "long"}, job_id="busy")
 
     result = await asyncio.wait_for(
-        _runner(queue, tmp_path, limits=limits).run_one(agent), timeout=1.0
+        _runner(queue, tmp_path, limits=limits).run_one(agent),
+        timeout=_PATIENCE_SECONDS,
     )
 
     assert queue.renewed.is_set()

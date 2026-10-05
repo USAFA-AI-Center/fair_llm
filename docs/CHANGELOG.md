@@ -2452,6 +2452,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   verbatim; `SummarizingMemory` and `WorkingMemory` use it.
 - `JobRecord.result` and `JobCompletedEvent.result`: the answer a succeeded
   orchestration job returned, `None` otherwise.
+- `make qa-standalone`: the security tests under a managed CPython 3.13 built from `uv.lock`, run from a copy of
+  the working tree; the CI job `standalone-security` runs it.
 
 ## [0.6.4] - 2026-09-23
 

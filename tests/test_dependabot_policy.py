@@ -389,3 +389,33 @@ def test_semgrep_yaml_rule_covers_every_unsafe_loader_entry_point() -> None:
         "yaml.full_load_all(...)",
     ):
         assert call in flagged
+
+
+def test_the_standalone_security_row_is_a_make_target() -> None:
+    """qa-standalone runs the security tests under a managed interpreter and locked deps."""
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    assert "STANDALONE_PYTHON ?= 3.13" in makefile
+    block = _makefile_recipe(makefile, "qa-standalone")
+    assert "git ls-files -co --exclude-standard" in block
+    assert "UV_PYTHON_INSTALL_DIR" not in block
+    assert "$(UV) python install $(STANDALONE_PYTHON)" in block
+    assert "--python-preference only-managed" in block
+    assert "$(UV) export --locked --extra test --no-emit-project" in block
+    assert "-m pytest tests/modules/security -q -p no:cacheprovider" in block
+    assert "trap" in block
+    deep = _makefile_recipe(makefile, "qa-deep")
+    assert "qa-standalone" in deep
+    phony = makefile[makefile.index(".PHONY:") :].split("\n\n", 1)[0]
+    assert "qa-standalone" in phony
+
+
+def test_the_workflow_runs_the_standalone_row() -> None:
+    """A standalone-security job installs uv and runs make qa-standalone."""
+    data = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
+    )
+    job = data["jobs"]["standalone-security"]
+    assert job["name"] == "standalone-security"
+    runs = [step.get("run", "") for step in job["steps"]]
+    assert any(run.strip() == "pip install uv" for run in runs)
+    assert any(run.startswith("make qa-standalone") for run in runs)

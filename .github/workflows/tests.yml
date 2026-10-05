@@ -4,7 +4,8 @@ name: Tests
 # is main, re-run on each push to the PR head, on reopen, and when a draft is
 # marked ready. Pushes to feature branches do not run it. A newer run on the
 # same PR cancels the one it supersedes. workflow_dispatch allows a manual run.
-# Local parity: `make qa-fast`, `make qa`, `make package-smoke` (see Makefile).
+# Local parity: `make qa-fast`, `make qa`, `make package-smoke`, `make qa-standalone`
+# (see Makefile).
 on:
   pull_request:
     branches: [main]
@@ -86,3 +87,21 @@ jobs:
 
       - name: make package-smoke
         run: make package-smoke PYTHON=python
+
+  standalone-security:
+    name: standalone-security
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install uv
+        run: pip install uv
+
+      - name: make qa-standalone (security tests on a uv-managed CPython 3.13, uv.lock deps)
+        run: make qa-standalone PYTHON=python

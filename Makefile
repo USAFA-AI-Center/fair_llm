@@ -1,5 +1,5 @@
 # Local QA entrypoints - keep recipes identical to .github/workflows.
-# Usage: make qa-fast | make qa | make qa-security | make qa-deep
+# Usage: make qa-fast | make qa | make qa-security | make qa-standalone | make qa-deep
 #
 # Defaults to .venv when present. Override on the CLI, e.g.:
 #   make qa PYTHON=python
@@ -20,9 +20,11 @@ BASE_SHA ?= $(shell git merge-base HEAD origin/main 2>/dev/null)
 CHECK_REQUIREMENTS_DRIFT ?= 1
 # 1 = gitleaks scans every commit in the history (manual security runs).
 GITLEAKS_FULL_HISTORY ?= 0
+# The interpreter version make qa-standalone installs and runs.
+STANDALONE_PYTHON ?= 3.13
 
 .PHONY: qa-fast qa qa-types qa-security qa-deep qa-integrity package-smoke requirements \
-	qa-gitleaks qa-actionlint qa-semgrep install-security-cli
+	qa-gitleaks qa-actionlint qa-semgrep install-security-cli qa-standalone
 
 qa-fast:
 	git diff --check $(BASE_SHA)
@@ -141,4 +143,30 @@ package-smoke:
 	( cd "$$escape" && "$$tmpdir/venv/bin/python" -m pytest "$$escape" \
 		--rootdir "$$escape" -p no:cacheprovider -q -rs )
 
-qa-deep: qa qa-security qa-semgrep qa-integrity package-smoke
+# The security tests under a uv-managed CPython (python-build-standalone, never
+# a system interpreter) with dependencies pinned from uv.lock. They run from a
+# copy of the working tree (tracked and untracked files, ignored ones left out),
+# so an uncommitted change is what runs, and the copy keeps docs/ and demos/,
+# which some security tests read. uv keeps the interpreter in its own managed
+# directory, outside the repository, so no tool scans its standard library. The
+# interpreter is named by its absolute path: the isolation rows compare it
+# against resolved capability-bag prefixes.
+qa-standalone:
+	@set -e; \
+	tmpdir=$$(mktemp -d); \
+	trap 'rm -rf "$$tmpdir"' EXIT; \
+	mkdir "$$tmpdir/src"; \
+	git ls-files -co --exclude-standard -z \
+		| tar --null --ignore-failed-read -T - -cf - \
+		| tar -xf - -C "$$tmpdir/src"; \
+	$(UV) python install $(STANDALONE_PYTHON); \
+	$(UV) venv -q --python $(STANDALONE_PYTHON) --python-preference only-managed \
+		"$$tmpdir/venv"; \
+	$(UV) export --locked --extra test --no-emit-project --no-hashes --no-annotate \
+		-q -o "$$tmpdir/constraints.txt"; \
+	$(UV) pip install -q --python "$$tmpdir/venv/bin/python" \
+		-c "$$tmpdir/constraints.txt" "$$tmpdir/src[test]"; \
+	cd "$$tmpdir/src"; \
+	"$$tmpdir/venv/bin/python" -m pytest tests/modules/security -q -p no:cacheprovider
+
+qa-deep: qa qa-security qa-semgrep qa-integrity package-smoke qa-standalone
