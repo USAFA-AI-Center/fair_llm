@@ -79,7 +79,10 @@ each release.
 
 **Capability enforcement is opt-in by design:** `BasicSecurityManager()` leaves
 grants unenforced. Pass `capability_bag=CapabilityBag()` to deny every tool,
-path, host, and model, then grant only the resources your application needs.
+path, host, and model, then grant only the resources your application needs,
+or list the grants under `security.grants` in `settings.yml` and build the
+manager with `BasicSecurityManager.from_settings(settings)` (`grants: {}` is
+the deny-all bag; `grants: null`, the shipped value, enforces none).
 This is the deliberate 1.0 default; changing it requires a major version.
 See the [copyable secure agent configuration](docs/SECURITY.md),
 [threat model](docs/THREAT_MODEL.md), and

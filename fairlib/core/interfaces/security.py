@@ -152,12 +152,8 @@ class AbstractSecurityManager(abc.ABC):
         its own process is under Landlock and seccomp confinement, and
         refuses otherwise. A manager that reaches the isolated level by
         another mechanism, such as a container or a microVM, overrides this
-        method and asandbox_code_execution. A run requested where current_isolation() is not None (inside a bounded
-        child) is refused with SandboxUnavailableError: a bounded child does
-        not start another. The inherited implementations refuse it through
-        fairlib's runner; a manager that overrides this method keeps that
-        rule itself (security-manager conformance check
-        nested_bounded_run_refused).
+        method and asandbox_code_execution, and keeps the nested-run rule
+        run_bounded states.
 
         The code runs as a module body whose globals are the bindings. The
         result's value is the JSON value the code leaves in a global named
@@ -207,13 +203,8 @@ class AbstractSecurityManager(abc.ABC):
         """Run model-written code in an isolated child without blocking the loop.
 
         The asynchronous form of sandbox_code_execution, built on
-        arun_bounded, with the same parameters, return value and errors.
-        A run requested where current_isolation() is not None (inside a
-        bounded child) is refused with SandboxUnavailableError: a bounded
-        child does not start another. The inherited implementations refuse
-        it through fairlib's runner; a manager that overrides this method
-        keeps that rule itself (security-manager conformance check
-        nested_bounded_run_refused).
+        arun_bounded, with the same parameters, return value and errors,
+        the nested-run rule run_bounded states included.
         """
         arguments = code_run_arguments(code, language=language, bindings=bindings)
         result = await self.arun_bounded(
@@ -344,12 +335,20 @@ class AbstractSecurityManager(abc.ABC):
         blocks until the child has ended and returns what its entry point
         produced: a BoundedResult carrying the returned JSON value, or the
         exception the entry point raised inside the child. A refusal and a
-        tripped bound raise instead of returning. A run requested where current_isolation() is not None (inside a bounded
-        child) is refused with SandboxUnavailableError: a bounded child does
-        not start another. The inherited implementations refuse it through
-        fairlib's runner; a manager that overrides this method keeps that
-        rule itself (security-manager conformance check
-        nested_bounded_run_refused).
+        tripped bound raise instead of returning.
+
+        A bounded child does not start another: a run requested where
+        current_isolation() is not None (inside a bounded child) is refused
+        with SandboxUnavailableError. The inherited implementations of this
+        method, arun_bounded and the two sandbox_code_execution methods
+        refuse it through fairlib's runner; a manager that overrides any of
+        them keeps that rule itself (security-manager conformance check
+        nested_bounded_run_refused). The level is a context variable: the
+        entry point's own thread and the asyncio.to_thread and
+        copy_context().run calls fairlib makes carry it, but a plain thread,
+        a ThreadPoolExecutor.submit or a loop.run_in_executor that the entry
+        point's own code starts does not, so a run requested from one of
+        those is not refused.
 
         Args:
             entry_point: A caller constant of the form package.module:function
@@ -407,12 +406,8 @@ class AbstractSecurityManager(abc.ABC):
         return value and errors. The synchronous core runs on a worker
         thread, and a cancelled await stops the child. The default
         implementation always raises SandboxUnavailableError; it never
-        degrades to an in-process call. A run requested where current_isolation() is not None (inside a bounded
-        child) is refused with SandboxUnavailableError: a bounded child does
-        not start another. The inherited implementations refuse it through
-        fairlib's runner; a manager that overrides this method keeps that
-        rule itself (security-manager conformance check
-        nested_bounded_run_refused).
+        degrades to an in-process call. The nested-run rule run_bounded
+        states applies here too.
 
         Two things a tool run in the child reads come from fairlib's own
         bounded worker, not from this method's contract. The level
@@ -465,31 +460,32 @@ class AbstractSecurityManager(abc.ABC):
         this manager's own bag denies that resource; any other report is a
         plain tool failure, so a child cannot forge an audited denial.
 
-        Refused with ConfigurationError before any child starts: a
-        dispatch that is not a BoundedDispatch; a tool
-        whose class is defined in __main__, nested inside another
-        definition, in a module no clean interpreter can import (the
-        child runs with -I, so the class must live in an installed
-        package), or whose class path does not resolve back to the very
-        class the registered tool is; a constructor parameter that
-        bounded_construction() does not supply, or a construction key the
-        constructor does not take; a construction value that is not JSON; an
-        executables declaration that is not a tuple of bare program names;
-        a path_grants declaration that is not a PathGrants; and, for an
-        isolated dispatch, a declared path that does not exist, now passes
-        a link, or is one an isolated child is never granted, a declared
-        program name that does not
-        resolve to a program the child may be granted (the runner resolves
-        and grants each declared program before the child starts), or a
-        write grant that holds, or lies inside, anything the child starts
+        Refused with ConfigurationError before any child starts: a dispatch
+        that is not a BoundedDispatch; a tool whose class is defined in
+        __main__, nested inside another definition, in a module no clean
+        interpreter can import (the child runs with -I, so the class must
+        live in an installed package), or whose class path does not resolve
+        back to the very class the registered tool is; a constructor
+        parameter that bounded_construction() does not supply, a
+        construction key the constructor does not take, or a construction
+        value that is not JSON; an executables declaration that is not a
+        tuple of bare program names; and a path_grants declaration that is
+        not a PathGrants.
+
+        An isolated dispatch is also refused before any child starts when a
+        declared path does not exist, now passes a link, or is one an
+        isolated child is never granted; when a declared program name does
+        not resolve to a program the child may be granted (the runner
+        resolves and grants each declared program before the child starts);
+        when a write grant holds, or lies inside, anything the child starts
         from or a declared program's lookup reads (the interpreter and its
         environment file, its library directories, fairlib's package, the
         worker, the task scope launcher, each declared program and every
-        link on the way), a granted path reached through a link that a
-        path of its bag or a write grant holds, a write grant that is, or
-        holds, the temp directory the child's work directory is made in,
-        or an interpreter name (python3, python) that needs a script while
-        the work directory's mount executes nothing.
+        link on the way); when a granted path is reached through a link that
+        a path of its bag or a write grant holds; when a write grant is, or
+        holds, the temp directory the child's work directory is made in; or
+        when an interpreter name (python3, python) needs a script while the
+        work directory's mount executes nothing.
 
         In the child, current_isolation() reads the dispatch's level only
         under fairlib's bounded worker, which binds it once the child's own

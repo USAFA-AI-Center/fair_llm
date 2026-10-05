@@ -149,7 +149,7 @@ class SecuritySettings(BaseModel):
     allowed_egress: Optional[
         List[Tuple[str, Annotated[int, Field(ge=0, le=65535)]]]
     ] = None
-    """Allowlist of (host, port) pairs, each port in 0..65535; when set, BasicSecurityManager rejects other egress."""
+    """Allowlist of (host, port) pairs, ports 0..65535; when set, other egress is refused."""
 
     grants: Optional[GrantsSettings] = None
     """The capability bag BasicSecurityManager.from_settings attaches; None enforces no grants."""

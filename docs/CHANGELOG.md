@@ -1257,10 +1257,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   child (`passed` false, `exit_code` -1, the `MemoryError` and, for one
   raised while pytest ran, the tail of pytest's report, where its summary is, in `stderr`). Do not name the tool under
   `limits.compute.tools`: it already runs its work in a child of its own.
-  Named there, it runs inside a bounded child whose manager holds only the
-  capability bag: with no bag no manager is bound there and every call is
-  refused as having none; with a bag its run starts a further child from
-  inside that one, whose `BoundedRunEvent` reaches no bus. The module function `code_execution_tool.sandbox_code_execution(code,
+  Named there, it runs inside a bounded child, and a bounded child does not
+  start a bounded child: every call's run is refused with
+  `SandboxUnavailableError` naming the setting. The module function `code_execution_tool.sandbox_code_execution(code,
   tests)` is removed. The grade is not tamper-proof: the student code shares
   the driver's interpreter. Anything that uses multiprocessing fails in the
   child.
@@ -1750,11 +1749,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Multi-agent teams loaded with `AgentFactory.load_multi` /
   `from_multi_document` (and any `build_worker_manager` call given a
-  security manager but no capability bag) run every worker's own model
-  call. A worker executor carries the fail-closed empty bag between
-  delegations only when a bag governs it (the manager carries one or the
-  worker tool has a `parent_bag`); with no bag configured anywhere, the
-  propagated manager enforces none. Bagged teams are unchanged: default deny
+  security manager that carries no bag and no capability bag) run every
+  worker's own model call. A worker executor carries the fail-closed empty
+  bag between delegations only when a bag governs it (`capability_bag` is
+  given or the worker tool has a `parent_bag`); with no bag configured
+  anywhere, the propagated manager enforces none. Bagged teams are unchanged: default deny
   between delegations, the attenuated child bag during one.
 - `AdvancedCalculusTool`'s description names its one field, `expression`,
   and shows whole commands only, so no placeholder name (`expr`, `a`, `b`)
@@ -2510,10 +2509,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   child never reads it again from its own settings. Tool grants, the budget,
   the input scan and egress stay in the parent. The whole package directory
   of an isolated tool's module is readable by the child; keep secrets out of
-  that package. The bag's path grants are the only host paths an isolated
-  tool reaches beyond its code and working directory: a rooted file tool's
-  root is a constructor argument, not a grant, so a rooted file tool declared
-  `ISOLATED` under a manager with no bag reaches nothing under its root.
+  that package. Beyond its code and working directory an isolated tool
+  reaches its declared `path_grants`, under a bag only their intersection
+  with the bag's path prefixes: a rooted file tool declares its root, so with
+  no bag it reads its root (a rooted write tool also writes it) and nothing
+  else.
 
 - `ComputeBounds.file_bytes` and `limits.compute.file_bytes` (also a field of
   a `limits.compute.tools` entry) bound the size each file a bounded or
@@ -2607,8 +2607,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ENTRY_POINT`, `START`, `INTERNAL`, `CANCELLED`, `DIED`, `BAD_REPLY`, `CHILD_STATUS`); every `SandboxWorkerError`
   fairlib raises names one, and a tool failure caused by one of kind `DIED` or `START` is retryable.
 - `ResourceBoundExceededError.stdout` and `.stderr` (keywords `stdout=`, `stderr=` and `output_bytes=`): the
-  partial output of a run a bound stopped (wall, output, CPU, file size, memory), bounded by
-  `limits.compute.output_bytes` when set (the `output_bytes=` argument), else by the error-text ceiling, and never
+  partial output of a run a bound stopped (wall, output, CPU, file size, memory), each stream cut to as many
+  characters as `limits.compute.output_bytes` when it is set (the `output_bytes=` argument; text of multi-byte
+  characters can hold up to four times that many bytes), else to the 16384-character error-text ceiling, and never
   part of the message; `ResourceExhaustedError.stdout` and `.stderr` (keywords `stdout=` and `stderr=`) carry them
   through `classify` and `with_tool_name`, its observation shows them to the model, and `CodeExecutionTool`'s
   wall-clock report returns them.

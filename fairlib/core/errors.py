@@ -692,10 +692,12 @@ class ResourceBoundExceededError(FairlibError):
         stderr: The same for its standard error.
 
     The partial output is never part of the message. Each stream is cut
-    to output_bytes characters when that is set (the run's
-    limits.compute.output_bytes), and otherwise to the 16384-character
-    ceiling exception_text uses, so an error never carries an unbounded
-    copy of a child's output; the cut is marked with an ellipsis.
+    to as many characters as output_bytes when that is set (the run's
+    limits.compute.output_bytes; the cap counts characters of the decoded
+    text, so multi-byte characters can hold more bytes than it), and
+    otherwise to the 16384-character ceiling exception_text uses, so an
+    error never carries an unbounded copy of a child's output; the cut is
+    marked with an ellipsis.
 
     Args:
         message: The error text.
@@ -703,8 +705,9 @@ class ResourceBoundExceededError(FairlibError):
         limit: The configured value of that bound.
         stdout: The partial standard output, or None when not captured.
         stderr: The partial standard error, or None when not captured.
-        output_bytes: The run's limits.compute.output_bytes; 0 (the
-            default) cuts each stream at the 16384-character ceiling.
+        output_bytes: The run's limits.compute.output_bytes, applied as a
+            count of characters; 0 (the default) cuts each stream at the
+            16384-character ceiling.
     """
 
     def __init__(

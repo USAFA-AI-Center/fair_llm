@@ -678,12 +678,12 @@ class LoadBalancerAdapter(AbstractChatModel):
         yield result
 
     def control_token_texts(self) -> frozenset[str]:
-        """None of its own: the balancer forwards structured messages to its child adapters.
+        """An empty set: the balancer cannot know its nodes' vocabulary.
 
-        Each child adapter declares its own control-token texts and
-        neutralizes them where it builds its prompt; a server behind a child
-        that applies a template on its side is that child's residual, not
-        the balancer's.
+        It posts OpenAI-format messages to a remote manager whose nodes
+        apply their chat template on the server side, so control-token text
+        in a message is not neutralized on this route; that server-side
+        template is the residual the threat model names.
         """
         return frozenset()
 

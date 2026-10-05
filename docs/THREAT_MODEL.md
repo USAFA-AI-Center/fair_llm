@@ -133,16 +133,20 @@ with names (Qwen's `<tool_call>` and `</tool_call>`), and every added token
 when the formatter is not a template whose text the adapter can read (an
 Ollama model the server formats with a built-in `RENDERER`, or whose template
 names no control token, such as qwen3-vl's tool-response and think tags).
-The hosted adapters (OpenAI, Anthropic, Gemini) and `LoadBalancerAdapter`
-declare none: their wire carries roles as structure, and the balancer's
-children neutralize on their own.
+The hosted adapters (OpenAI, Anthropic, Gemini) declare none: their wire
+carries roles as structure. `LoadBalancerAdapter` declares none either: it
+posts OpenAI-format messages to a remote manager whose nodes apply their chat
+template on the server side, and it cannot know their vocabulary, so control
+text in its messages is not neutralized and that server-side template is the
+residual named below.
 
 What stays open:
 
 - On HuggingFace, a non-special added token the chat template does not name
   stays one token when text spells it (Qwen's `<|fim_prefix|>`,
   `<|fim_middle|>`, `<|fim_suffix|>`, `<|fim_pad|>`, `<|repo_name|>`,
-  `<|file_sep|>`; gemma's HTML-like tags and `<unusedN>`). None opens or
+  `<|file_sep|>`; Qwen3-Coder's `<think>` and `</think>`; gemma's HTML-like
+  tags and `<unusedN>`). None opens or
   closes a turn in the template the adapter formats with, but a model may
   react to it. On Ollama the same Qwen texts are control tokens and covered.
 - A server-side formatter whose framing strings are not tokens at all
@@ -163,9 +167,10 @@ What stays open:
   conformance check `control_token_text_inert` only when it declares a
   non-empty vocabulary or its case states the model's real one
   (`expected_control_texts`); an empty declaration for a templated model with
-  no expected set is the adapter author's word. OpenAI-compatible and
-  load-balanced servers that apply a template on their side are the same
-  residual.
+  no expected set is the adapter author's word. OpenAI-compatible servers
+  and the load balancer's nodes, which apply a template on their side, are
+  the same residual: fairlib sends them structured messages and neutralizes
+  nothing.
 - Semantic injection remains: a model told in plain text to ignore its
   instructions may comply. Narrow capability grants stay the defense for
   agents that read untrusted text.
@@ -328,6 +333,16 @@ What stays open:
   child reports is audited only when the parent's own bag denies that
   resource. A bounded child is a resource bound, not isolation: it runs as the
   same user and is for fairlib's own compute, never model-written code.
+- A bounded child does not start a bounded child: the inherited bounded-run
+  methods of `AbstractSecurityManager` refuse a run requested inside one with
+  `SandboxUnavailableError`, reading `current_isolation()`. That level is a
+  context variable: the thread the entry point runs on and the
+  `asyncio.to_thread` and `copy_context().run` calls fairlib makes carry it,
+  but a plain `threading.Thread`, a `ThreadPoolExecutor.submit` or a
+  `loop.run_in_executor` that the entry point's own code starts does not, so
+  a run requested from such a thread is not refused. Only the code an adopter
+  writes for the child starts those threads; model-written code runs at
+  `ISOLATED`, under the seccomp and Landlock rules a further child inherits.
 - An isolated child reaches a host path beyond its code and working directory
   only through its tool's declared `path_grants`, cut to the bag's path
   prefixes when a bag is carried (the intersection, never wider than either),

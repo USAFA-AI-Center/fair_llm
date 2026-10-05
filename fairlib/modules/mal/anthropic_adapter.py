@@ -440,7 +440,11 @@ class AnthropicAdapter(AbstractChatModel):
             yield Message(role="assistant", content="", usage=usage)
 
     def control_token_texts(self) -> frozenset[str]:
-        """None: Anthropic's Messages API carries each role as a structured field, never as text, so no message text can spell a turn marker."""
+        """An empty set: the wire carries each role as structure, never as text.
+
+        Anthropic's Messages API sends each role as a structured field, so no message text
+        can spell a turn marker.
+        """
         return frozenset()
 
     def get_model_capabilities(self) -> ModelCapabilities:
