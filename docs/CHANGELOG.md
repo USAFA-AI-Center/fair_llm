@@ -25,8 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or `content` is not a str is refused with `ConfigurationError` naming the message. A work-queue job file of that
   kind (an `attempt` that is not an int of at least 0, or a `restart_backoff_seconds` that is not a finite
   number, included) is quarantined with `JobQuarantinedEvent`; a job file whose move into `corrupt/` fails is
-  left in place with one warning naming it per queue instance (a queue remembers at most 1024 such files, the ones
-  still present first), and no event is emitted.
+  left in place with one warning naming it per queue instance, and no event is emitted; a queue names at most 1024
+  such files at a time and forgets one that a scan of its folder no longer lists, and a queue operation that meets
+  more counts them in one warning.
   `recover_interrupted_sessions` returns every session it marks interrupted; a running session it cannot rewrite
   (data the writer refuses, such as NaN) stays running and is named in a warning. A pending job, or a claimed job
   whose lease has expired, whose id is outside the alphabet is quarantined with `JobQuarantinedEvent`, and
@@ -71,31 +72,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rebuild and an `AgentCheckpoint` the store writes as it is.
 - The `CostBudget` day ledger is shared without losing a call or a charge. Each reserve, settle and release is one
   read-modify-write of the ledger (a model call writes it twice: reserve and settle). Budgets on one ledger in one
-  process take turns at an in-process gate, and on the async paths their steps run in order on one thread per
-  ledger (`fairlib-day-ledger`); the cross-process lock waits up to 30 s for another process, so
-  `DayLedgerBusyError` means a peer process held it that long. A stuck peer costs that wait once: until a step on
-  the ledger gets the lock again, the steps behind a wait that ran out, on every budget of the ledger, try the lock
-  once each, so a reserve is refused at once and a settle or release is kept in process. Each write fsyncs the file
-  under the lock and the directory after the lock is released. A settle or release that a busy lock or an
-  `OSError` keeps from the file is logged, kept in process and written by the next ledger write. The constructor, a
-  day roll and `gate_before_call` read the ledger without a lock, and `session_spent_usd`, `reserved_usd`,
-  `day_spent_usd` and `attach` never wait on a ledger write: they return the figures as of the last completed
-  reserve, settle or release. One ledger is a serial resource of about one call per two durable writes (about 8
-  calls/s across processes measured on a local disk).
+  process take turns at an in-process gate, and on the async paths their steps run in order on one thread per ledger
+  (`fairlib-day-ledger`); the cross-process lock waits up to 30 s for another process, so `DayLedgerBusyError` means a
+  peer process held it that long. A stuck peer costs that wait once: the steps queued on the ledger while a wait ran
+  out, on every budget of the ledger, try the lock once each, so a reserve among them is refused at once and a settle
+  or release is kept in process; a step queued after the wait ran out waits in full. Each write fsyncs the file under
+  the lock and the directory after the lock is released. A settle or release that a busy lock or an `OSError` keeps
+  from the file is logged, kept in process and written by the next ledger write. The constructor, a day roll and
+  `gate_before_call` read the ledger without a lock, and `session_spent_usd`, `reserved_usd`, `day_spent_usd` and
+  `attach` never wait on a ledger write: they return the figures as of the last completed reserve, settle or release,
+  whose reserved, session and day spend change together once its write lands or is deferred; after a UTC day roll
+  while a step holds the budget, `day_spent_usd` reads the new day's figure from the ledger file. One ledger is a
+  serial resource of about one call per two durable writes (about 8 calls/s across processes measured on a local
+  disk).
 - On the async paths a bound `CostBudget`'s ledger work never blocks the event loop: OpenAI, Anthropic, Gemini and
-  Ollama open `ModelInvocation` with `async with` in `ainvoke`, HuggingFace and the load balancer run `invoke` in
-  a worker thread, and `consume_model_stream` runs its reserve, settle and release on the ledger's thread. A
-  reservation a cancellation keeps from its caller is handed back. A cancelled caller whose reserve, settle or
-  release is waiting for the ledger lock is released within the lock's 20 ms retry: the reserve is refused, so
-  nothing is held, and the settle or release is kept in process for the next write, with a warning; a step not yet
-  started waits for the one ahead of it, at most one lock wait. For the adapters that open `async with` and for
+  Ollama open `ModelInvocation` with `async with` in `ainvoke`, HuggingFace and the load balancer run `invoke` in a
+  worker thread, and `consume_model_stream` runs its reserve, settle and release on the ledger's thread. A reservation
+  a cancellation keeps from its caller is handed back. A cancelled caller whose reserve, settle or release is waiting
+  for the ledger lock is released within the lock's 20 ms retry: the reserve is refused, so nothing is held, and the
+  settle or release is kept in process for the next write, with a warning; a step not yet started waits for the one
+  ahead of it, at most one lock wait, and a step waits for a synchronous call on the same budget that holds the budget
+  across its own ledger wait, until that wait ends. For the adapters that open `async with` and for
   `consume_model_stream`, `BudgetExceededEvent` is published on the event-loop thread, before the
-  `BudgetExceededError` it accompanies; HuggingFace and the load balancer publish it on their `invoke` worker
-  thread. `invoke` and the `CostBudget` methods stay synchronous; a ledger write made on an event-loop thread (a
-  plain `with` in an async adapter body, or a `CostBudget` method called from async code) logs one warning per
-  ledger path, naming it. A custom adapter opens
-  `self._invocation(messages)` with `async with` in its `ainvoke`; the `ainvoke_budget_steps_off_loop`
-  conformance check verifies it.
+  `BudgetExceededError` it accompanies; HuggingFace and the load balancer publish it on their `invoke` worker thread.
+  `invoke` and the `CostBudget` methods stay synchronous; a ledger write made on an event-loop thread (a plain `with`
+  in an async adapter body, or a `CostBudget` method called from async code) logs one warning per ledger path while a
+  budget on it is alive, naming it. A custom adapter opens `self._invocation(messages)` with `async with` in its
+  `ainvoke`; the `ainvoke_budget_steps_off_loop` conformance check verifies it.
 - The `CostBudget` day ledger is read with `read_json_document`: a ledger that is not valid UTF-8, repeats a day,
   holds a number too long to read or nests too deep is `ConfigurationError`, and the budget fails closed on it as
   on any corrupt ledger; a missing ledger is an empty day.
@@ -165,8 +168,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tools.
 - Session, checkpoint, trace, budget-ledger, queue, agent-config and FAISS `mapping.json` files are written
   atomically (a crash leaves the previous file). A symlink at the target is replaced by a regular file, not written
-  through; the file the link names is untouched. A directory fsync that fails with an I/O error is logged once per
-  directory; a platform that cannot sync a directory is not.
+  through; the file the link names is untouched. A directory fsync that fails with an I/O error is logged at most
+  once per directory until 256 directories have warned, when the record starts over; a platform that cannot sync a
+  directory is not.
 - When the summarizer's reply is cut off by its output budget or is empty, the history is kept verbatim and
   `MemorySummarizedEvent` fires with `SummarizationReason.SUMMARY_TRUNCATED` or `SUMMARY_EMPTY`.
 - MCP: resource URIs are normalized once, so a resource is listed and read under one URI; a connect

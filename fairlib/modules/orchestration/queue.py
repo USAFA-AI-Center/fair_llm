@@ -14,8 +14,9 @@ import os
 import time
 import uuid
 from collections.abc import Mapping
+from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Iterator, Optional, Sequence
 
 from fairlib.core.errors import (
     ConfigurationError,
@@ -69,7 +70,8 @@ logger = get_logger(__name__)
 
 _QUEUE_LOCK_TIMEOUT_S = 30.0
 _QUEUE_LOCK_RETRY_S = 0.02
-# How many unmovable job files one queue remembers having warned about.
+# How many unmovable job files one queue names in a warning; a queue
+# operation counts the ones past that in one warning.
 _UNMOVABLE_WARNED_MAX = 1024
 _FILE_MODE = 0o600
 _DIR_MODE = 0o700
@@ -126,21 +128,49 @@ class FileWorkQueue(AbstractWorkQueue):
         self._limits = resolved
         self._events = events
         self._lock_path = self._root / ".queue.lock"
-        # Job files whose move into corrupt/ failed and were warned about,
-        # oldest first, at most _UNMOVABLE_WARNED_MAX of them.
-        self._unmovable_warned: dict[str, None] = {}
+        # Job files whose move into corrupt/ failed and that a warning named,
+        # at most _UNMOVABLE_WARNED_MAX of them; a scan of their folder
+        # forgets the ones it no longer lists.
+        self._unmovable_warned: set[str] = set()
+        # Unmovable files the current queue operation met past that bound.
+        self._unmovable_unnamed = 0
 
-    def _queue_lock(self) -> PosixFileLock:
-        return PosixFileLock(
-            self._lock_path,
-            timeout_s=_QUEUE_LOCK_TIMEOUT_S,
-            retry_s=_QUEUE_LOCK_RETRY_S,
-            busy_error=WorkQueueBusyError,
-            busy_message=(
-                f"could not lock work queue at {self._lock_path} "
-                f"within {_QUEUE_LOCK_TIMEOUT_S:.2f}s"
-            ),
-        )
+    @contextmanager
+    def _queue_lock(self) -> Iterator[None]:
+        """Hold the queue's flock for one operation.
+
+        The unmovable job files the operation met but did not name, past
+        _UNMOVABLE_WARNED_MAX, are counted in one warning once the lock is
+        released.
+        """
+        unnamed = 0
+        try:
+            with PosixFileLock(
+                self._lock_path,
+                timeout_s=_QUEUE_LOCK_TIMEOUT_S,
+                retry_s=_QUEUE_LOCK_RETRY_S,
+                busy_error=WorkQueueBusyError,
+                busy_message=(
+                    f"could not lock work queue at {self._lock_path} "
+                    f"within {_QUEUE_LOCK_TIMEOUT_S:.2f}s"
+                ),
+            ):
+                self._unmovable_unnamed = 0
+                try:
+                    yield
+                finally:
+                    unnamed, self._unmovable_unnamed = self._unmovable_unnamed, 0
+        finally:
+            if unnamed:
+                logger.warning(
+                    "Work queue %s left %d more job file(s) in place that could "
+                    "not be moved into %s; %d such files are named already, the "
+                    "most one queue names.",
+                    self._root,
+                    unnamed,
+                    self._corrupt,
+                    len(self._unmovable_warned),
+                )
 
     def _emit(self, event: Any) -> None:
         if self._events is not None:
@@ -182,6 +212,7 @@ class FileWorkQueue(AbstractWorkQueue):
         with self._queue_lock():
             self._reclaim_expired_claims()
             pending = sorted(self._pending.glob("*.json"))
+            self._forget_unlisted_unmovable(self._pending, pending)
             for path in pending:
                 if not is_storage_id(path.stem):
                     self._quarantine(path, _OUTSIDE_ALPHABET)
@@ -503,7 +534,9 @@ class FileWorkQueue(AbstractWorkQueue):
             by_id: dict[str, JobRecord] = {}
             skipped: list[str] = []
             for folder in (self._pending, self._claimed, self._done):
-                for path in sorted(folder.glob("*.json")):
+                listed = sorted(folder.glob("*.json"))
+                self._forget_unlisted_unmovable(folder, listed)
+                for path in listed:
                     if not is_storage_id(path.stem):
                         skipped.append(f"{folder.name}/{path.name}")
                         continue
@@ -683,18 +716,17 @@ class FileWorkQueue(AbstractWorkQueue):
             self._quarantine(path, exception_text(exc))
             return None
 
-    def _remember_unmovable(self, key: str) -> None:
-        """Remember a warned unmovable file, keeping at most _UNMOVABLE_WARNED_MAX.
-
-        Files that no longer exist are forgotten first, then the oldest.
-        """
-        warned = self._unmovable_warned
-        if len(warned) >= _UNMOVABLE_WARNED_MAX:
-            for gone in [name for name in warned if not os.path.lexists(name)]:
-                del warned[gone]
-            while len(warned) >= _UNMOVABLE_WARNED_MAX:
-                del warned[next(iter(warned))]
-        warned[key] = None
+    def _forget_unlisted_unmovable(self, folder: Path, listed: Sequence[Path]) -> None:
+        """Forget the named unmovable files of folder that its scan no longer lists."""
+        if not self._unmovable_warned:
+            return
+        prefix = str(folder)
+        names = {str(path) for path in listed}
+        self._unmovable_warned = {
+            key
+            for key in self._unmovable_warned
+            if key in names or os.path.dirname(key) != prefix
+        }
 
     def _quarantine(self, path: Path, reason: str) -> None:
         """Move a job file the queue cannot use into corrupt/ with a reason note.
@@ -702,8 +734,11 @@ class FileWorkQueue(AbstractWorkQueue):
         A move that fails leaves the file where it is and emits no event: the
         next scan sees it again. The first failure for a file warns, naming
         it, once per queue instance, so a poll that keeps meeting the file
-        does not repeat the warning. The file name is shown on one visible
-        line in the note, the warning and the event.
+        does not repeat the warning; a scan that no longer lists the file
+        forgets it. A queue names at most _UNMOVABLE_WARNED_MAX such files at
+        a time; the queue operation counts the ones past that in one
+        warning. The file name is shown on one visible line in the note,
+        the warning and the event.
         """
         # The target is named by a uuid alone, so a long stem never makes the
         # rename fail; the reason file names the original file.
@@ -711,9 +746,13 @@ class FileWorkQueue(AbstractWorkQueue):
         try:
             path.replace(target)
         except OSError as exc:
-            if str(path) in self._unmovable_warned:
+            key = str(path)
+            if key in self._unmovable_warned:
                 return
-            self._remember_unmovable(str(path))
+            if len(self._unmovable_warned) >= _UNMOVABLE_WARNED_MAX:
+                self._unmovable_unnamed += 1
+                return
+            self._unmovable_warned.add(key)
             logger.warning(
                 "Job file %s/%s is left in place: it could not be moved into "
                 "%s (%s): %s",
@@ -724,7 +763,7 @@ class FileWorkQueue(AbstractWorkQueue):
                 exception_text(exc),
             )
             return
-        self._unmovable_warned.pop(str(path), None)
+        self._unmovable_warned.discard(str(path))
         note = target.with_suffix(target.suffix + ".reason")
         try:
             note.write_text(

@@ -19,7 +19,11 @@ import fairlib.core.budget as budget_module
 import fairlib.core.persistence as persistence_module
 import fairlib.core.posix_file_lock as lock_module
 from fairlib.core.budget import CostBudget, CostRates, budget_step_off_loop
-from fairlib.core.errors import BudgetExceededError, DayLedgerBusyError
+from fairlib.core.errors import (
+    BudgetExceededError,
+    ConfigurationError,
+    DayLedgerBusyError,
+)
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import BudgetExceededEvent
 from fairlib.core.message import Message, Usage
@@ -493,37 +497,57 @@ def test_steps_queued_behind_a_stuck_peer_cost_one_wait_not_one_each(
     assert budget._pending_day_deltas == {}
 
 
-def test_a_peer_seen_stuck_by_one_budget_fails_the_next_reserve_on_its_ledger_at_once(
+def test_a_wait_that_runs_out_fails_the_reserves_queued_behind_it_on_every_budget_of_its_ledger(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(budget_module._DayLedgerFileLock, "_LOCK_TIMEOUT_S", 0.3)
+    monkeypatch.setattr(budget_module._DayLedgerFileLock, "_LOCK_TIMEOUT_S", 0.5)
     ledger = tmp_path / "day.json"
     first, second = _budget(ledger), _budget(ledger)
+    outcomes: dict[str, tuple[float, Any]] = {}
+
+    def reserve(name: str, budget: CostBudget) -> None:
+        started = time.monotonic()
+        try:
+            outcome: Any = budget.reserve_before_call(0.01)
+        except DayLedgerBusyError as exc:
+            outcome = exc
+        outcomes[name] = (time.monotonic() - started, outcome)
 
     peer = _PeerHoldsTheLock(ledger)
+    releaser = threading.Timer(0.2, peer.release)
     try:
-        with pytest.raises(DayLedgerBusyError):
-            first.reserve_before_call(0.01)
+        waiting = threading.Thread(target=reserve, args=("first", first))
+        waiting.start()
+        time.sleep(0.15)
+        queued = threading.Thread(target=reserve, args=("second", second))
+        queued.start()
+        waiting.join(10)
+        queued.join(10)
+        # Issued after the wait ran out, while the peer still holds the lock:
+        # this reserve waits its whole wait and takes the lock once the peer
+        # lets go.
+        releaser.start()
         started = time.monotonic()
-        with pytest.raises(DayLedgerBusyError, match="still holds it"):
-            second.reserve_before_call(0.01)
-        at_once = time.monotonic() - started
+        late = first.reserve_before_call(0.01)
+        late_waited = time.monotonic() - started
     finally:
+        releaser.cancel()
+        releaser.join()
         peer.release()
-    assert at_once < 0.1
 
-    # A step that acquires the lock ends the busy state: the next wait is whole.
-    assert second.reserve_before_call(0.01) == pytest.approx(0.01)
-    peer = _PeerHoldsTheLock(ledger)
-    try:
-        started = time.monotonic()
-        with pytest.raises(DayLedgerBusyError):
-            first.reserve_before_call(0.01)
-        waited = time.monotonic() - started
-    finally:
-        peer.release()
-    assert waited >= 0.25
-    assert first.reserved_usd == 0.0
+    first_waited, first_outcome = outcomes["first"]
+    second_waited, second_outcome = outcomes["second"]
+    assert isinstance(first_outcome, DayLedgerBusyError)
+    assert "within 0.50s" in str(first_outcome)
+    assert first_waited >= 0.45
+    # Queued at the gate during that wait: refused when it ran out, not after
+    # a wait of its own.
+    assert isinstance(second_outcome, DayLedgerBusyError)
+    assert "while this call was queued" in str(second_outcome)
+    assert second_waited < 0.45
+    assert late == pytest.approx(0.01)
+    assert 0.15 <= late_waited < 0.45
+    assert second.reserved_usd == 0.0
     assert _day_total(ledger) == pytest.approx(0.01)
 
 
@@ -562,7 +586,10 @@ def test_a_cancelled_caller_stops_waiting_for_a_stuck_peer_and_changes_nothing(
     assert _day_total(ledger) == pytest.approx(0.1)
     assert budget._pending_day_deltas == {budget._day_key: pytest.approx(0.01)}
     abandoned = [
-        r.getMessage() for r in caplog.records if "cancelled" in r.getMessage()
+        r.getMessage()
+        for r in caplog.records
+        if "stopped waiting for the day ledger lock" in r.getMessage()
+        and "the caller was cancelled" in r.getMessage()
     ]
     assert len(abandoned) == 2
     budget.settle_usd(0.01)
@@ -633,3 +660,340 @@ def test_an_abandoned_wait_leaves_the_next_step_its_whole_wait(
 
     assert waited >= 0.45
     assert budget.reserved_usd == 0.0
+
+
+def _sampled_while_waiting(
+    budget: CostBudget, ledger: Path, step: Any
+) -> list[tuple[float, float, float]]:
+    """The figures read while step waits for a peer holding the ledger lock."""
+    samples: list[tuple[float, float, float]] = []
+    peer = _PeerHoldsTheLock(ledger)
+    worker = threading.Thread(target=step)
+    try:
+        worker.start()
+        while not budget._lock.locked():
+            time.sleep(0.001)
+        for _ in range(20):
+            samples.append(
+                (budget.session_spent_usd, budget.reserved_usd, budget.day_spent_usd)
+            )
+            time.sleep(0.01)
+    finally:
+        peer.release()
+        worker.join(10)
+    return samples
+
+
+def test_the_figures_read_while_a_step_waits_keep_what_that_step_commits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reserved, session and day spend move together when a step's write lands."""
+    ledger = tmp_path / "day.json"
+    budget = _budget(ledger)
+    # 1000 prompt tokens at 0.001 USD each.
+    usage = Usage(prompt_tokens=1000, completion_tokens=0)
+
+    def _figures() -> tuple[float, float, float]:
+        return (budget.session_spent_usd, budget.reserved_usd, budget.day_spent_usd)
+
+    reserved = budget.reserve_before_call(1.0)
+    during_consume = _sampled_while_waiting(
+        budget, ledger, lambda: budget.consume_reservation(reserved, usage)
+    )
+    after_consume = _figures()
+    budget.reserve_before_call(0.5)
+    during_release = _sampled_while_waiting(
+        budget, ledger, lambda: budget.release_reservation(0.5)
+    )
+    after_release = _figures()
+    during_settle = _sampled_while_waiting(
+        budget, ledger, lambda: budget.settle_usd(0.25)
+    )
+    after_settle = _figures()
+
+    assert all(s == pytest.approx((0.0, 1.0, 1.0)) for s in during_consume)
+    assert after_consume == pytest.approx((1.0, 0.0, 1.0))
+    assert all(s == pytest.approx((1.0, 0.5, 1.5)) for s in during_release)
+    assert after_release == pytest.approx((1.0, 0.0, 1.0))
+    assert all(s == pytest.approx((1.0, 0.0, 1.0)) for s in during_settle)
+    assert after_settle == pytest.approx((1.25, 0.0, 1.25))
+
+    # A step whose ledger write raises still hands its reservation back.
+    def _corrupt(*_args: Any, **_kwargs: Any) -> Any:
+        raise ConfigurationError("simulated corrupt ledger")
+
+    budget.reserve_before_call(0.5)
+    monkeypatch.setattr(budget, "_apply_day_deltas_locked", _corrupt)
+    with pytest.raises(ConfigurationError):
+        budget.consume_reservation(0.5, usage)
+    assert budget.reserved_usd == 0.0
+    assert budget.session_spent_usd == pytest.approx(1.25)
+
+
+class _FlappingPeer:
+    """A peer process that holds the ledger lock most of the time and frees it briefly."""
+
+    def __init__(
+        self, ledger: Path, *, first_hold: float, hold: float, free: float
+    ) -> None:
+        self._handle = _lock_path(ledger).open("a+", encoding="utf-8")
+        fcntl.flock(self._handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, args=(first_hold, hold, free))
+        self._thread.start()
+
+    def _run(self, first_hold: float, hold: float, free: float) -> None:
+        fileno = self._handle.fileno()
+        self._stop.wait(first_hold)
+        while not self._stop.is_set():
+            fcntl.flock(fileno, fcntl.LOCK_UN)
+            time.sleep(free)
+            fcntl.flock(fileno, fcntl.LOCK_EX)
+            self._stop.wait(hold)
+        fcntl.flock(fileno, fcntl.LOCK_UN)
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(10)
+        self._handle.close()
+
+
+def test_reserves_issued_after_a_wait_ran_out_take_the_lock_from_a_busy_live_peer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A wait that ran out does not make the reserves issued after it try only once."""
+    monkeypatch.setattr(budget_module._DayLedgerFileLock, "_LOCK_TIMEOUT_S", 0.4)
+    ledger = tmp_path / "day.json"
+    budget = _budget(ledger)
+    budget.settle_usd(0.1)
+    # Holds 0.6 s first, so the first reserve's 0.4 s wait runs out; then
+    # holds 0.1 s of every 0.13 s.
+    peer = _FlappingPeer(ledger, first_hold=0.6, hold=0.1, free=0.03)
+    outcomes: list[Any] = []
+    waits: list[float] = []
+    try:
+        with pytest.raises(DayLedgerBusyError, match="within 0.40s"):
+            budget.reserve_before_call(0.01)
+        for _ in range(8):
+            started = time.monotonic()
+            try:
+                outcomes.append(budget.reserve_before_call(0.01))
+            except DayLedgerBusyError as exc:
+                outcomes.append(exc)
+            waits.append(time.monotonic() - started)
+    finally:
+        peer.stop()
+
+    assert outcomes == [pytest.approx(0.01)] * 8
+    assert max(waits) < 0.4
+    assert budget.reserved_usd == pytest.approx(0.08)
+    assert _day_total(ledger) == pytest.approx(0.18)
+
+
+def test_sync_calls_on_one_budget_queued_behind_a_stuck_peer_cost_one_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Calls waiting for the budget's own lock during a wait that runs out fail with it."""
+    monkeypatch.setattr(budget_module._DayLedgerFileLock, "_LOCK_TIMEOUT_S", 0.4)
+    ledger = tmp_path / "day.json"
+    budget = _budget(ledger)
+    budget.settle_usd(0.1)
+    outcomes: list[Any] = []
+
+    def reserve() -> None:
+        try:
+            outcomes.append(budget.reserve_before_call(0.01))
+        except DayLedgerBusyError as exc:
+            outcomes.append(exc)
+
+    peer = _PeerHoldsTheLock(ledger)
+    threads = [threading.Thread(target=reserve) for _ in range(3)]
+    try:
+        started = time.monotonic()
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+        elapsed = time.monotonic() - started
+    finally:
+        peer.release()
+
+    assert [type(outcome) for outcome in outcomes] == [DayLedgerBusyError] * 3
+    # One 0.4 s wait; three in turn would take 1.2 s.
+    assert elapsed < 0.9
+    assert budget.reserved_usd == 0.0
+    assert _day_total(ledger) == pytest.approx(0.1)
+
+
+def test_a_cancelled_caller_stops_waiting_at_the_ledger_gate_another_budget_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(budget_module._DayLedgerFileLock, "_LOCK_TIMEOUT_S", 3.0)
+    ledger = tmp_path / "day.json"
+    holder, waiter = _budget(ledger), _budget(ledger)
+    holder.settle_usd(0.1)
+    gate = budget_module._ledger_lane(ledger).gate
+
+    async def _cancelled_at_the_gate() -> float:
+        started = time.monotonic()
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.2):
+                await budget_step_off_loop(
+                    waiter, lambda: waiter.reserve_before_call(0.01)
+                )
+        return time.monotonic() - started
+
+    peer = _PeerHoldsTheLock(ledger)
+    # A sync settle of another budget on the ledger holds the gate while it
+    # waits for the peer.
+    settler = threading.Thread(target=holder.settle_usd, args=(0.01,))
+    try:
+        settler.start()
+        while not gate.locked():
+            time.sleep(0.001)
+        with caplog.at_level(logging.WARNING, logger="fairlib.core.budget"):
+            elapsed = asyncio.run(_cancelled_at_the_gate())
+    finally:
+        peer.release()
+        settler.join(10)
+
+    assert elapsed < 1.0
+    assert waiter.reserved_usd == 0.0
+    assert any(
+        "the caller was cancelled" in r.getMessage()
+        and "stopped waiting for the day ledger lock" in r.getMessage()
+        for r in caplog.records
+    )
+    assert _day_total(ledger) == pytest.approx(0.11)
+
+
+def test_day_spent_rolls_to_the_new_utc_day_and_never_waits_for_a_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    day = ["2026-01-01"]
+    monkeypatch.setattr(budget_module, "_utc_day_key", lambda: day[0])
+    ledger = tmp_path / "day.json"
+    budget = _budget(ledger)
+    budget.settle_usd(0.3)
+    ledger.write_text(
+        json.dumps({"2026-01-01": 0.3, "2026-01-02": 0.7, "2026-01-03": 0.2}),
+        encoding="utf-8",
+    )
+
+    day[0] = "2026-01-02"
+    assert budget.day_spent_usd == pytest.approx(0.7)
+    assert budget._day_key == "2026-01-02"
+
+    # A step holds the budget across the next roll: the read neither waits
+    # nor rolls, and returns the new day's figure from the ledger.
+    day[0] = "2026-01-03"
+    read: list[float] = []
+    reader = threading.Thread(target=lambda: read.append(budget.day_spent_usd))
+    budget._lock.acquire()
+    try:
+        reader.start()
+        reader.join(2.0)
+        returned_while_held = not reader.is_alive()
+    finally:
+        budget._lock.release()
+        reader.join(10)
+
+    assert returned_while_held
+    assert read == [pytest.approx(0.2)]
+    assert budget._day_key == "2026-01-02"
+    assert budget.day_spent_usd == pytest.approx(0.2)
+    assert budget._day_key == "2026-01-03"
+
+
+def test_an_abandoned_wait_leaves_the_steps_queued_behind_it_their_whole_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(budget_module._DayLedgerFileLock, "_LOCK_TIMEOUT_S", 0.5)
+    ledger = tmp_path / "day.json"
+    budget = _budget(ledger)
+    budget.settle_usd(0.1)
+
+    async def _abandoned_then_queued() -> tuple[Any, float]:
+        async def abandoned() -> None:
+            with pytest.raises(TimeoutError):
+                async with asyncio.timeout(0.1):
+                    await budget_step_off_loop(
+                        budget, lambda: budget.reserve_before_call(0.01)
+                    )
+
+        async def queued() -> tuple[Any, float]:
+            started = time.monotonic()
+            try:
+                outcome: Any = await budget_step_off_loop(
+                    budget, lambda: budget.reserve_before_call(0.01)
+                )
+            except DayLedgerBusyError as exc:
+                outcome = exc
+            return outcome, time.monotonic() - started
+
+        _, result = await asyncio.gather(abandoned(), queued())
+        return result
+
+    peer = _PeerHoldsTheLock(ledger)
+    try:
+        outcome, waited = asyncio.run(_abandoned_then_queued())
+    finally:
+        peer.release()
+
+    assert isinstance(outcome, DayLedgerBusyError)
+    assert "within 0.50s" in str(outcome)
+    assert waited >= 0.45
+    assert budget.reserved_usd == 0.0
+
+
+def test_a_step_queued_after_a_wait_ran_out_waits_in_full_behind_a_step_that_tries_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a whole wait that runs out fails the steps queued during it."""
+    monkeypatch.setattr(budget_module._DayLedgerFileLock, "_LOCK_TIMEOUT_S", 0.5)
+    ledger = tmp_path / "day.json"
+    first, second, third = _budget(ledger), _budget(ledger), _budget(ledger)
+    first.settle_usd(0.1)
+    real_flock = lock_module.fcntl.flock
+
+    def slow_try_for_the_second(fd: int, op: int) -> None:
+        # The second step's one try takes 0.3 s, so the third queues behind it.
+        if threading.current_thread().name == "second" and op & fcntl.LOCK_NB:
+            time.sleep(0.3)
+        real_flock(fd, op)
+
+    monkeypatch.setattr(lock_module.fcntl, "flock", slow_try_for_the_second)
+    outcomes: dict[str, Any] = {}
+
+    def reserve(budget: CostBudget) -> None:
+        try:
+            outcomes[threading.current_thread().name] = budget.reserve_before_call(0.01)
+        except DayLedgerBusyError as exc:
+            outcomes[threading.current_thread().name] = exc
+
+    peer = _PeerHoldsTheLock(ledger)
+    releaser = threading.Timer(1.0, peer.release)
+    threads = {
+        name: threading.Thread(target=reserve, args=(budget,), name=name)
+        for name, budget in (("first", first), ("second", second), ("third", third))
+    }
+    try:
+        releaser.start()
+        threads["first"].start()
+        time.sleep(0.1)
+        threads["second"].start()
+        # The first wait runs out at 0.5 s; the second tries once until 0.8 s.
+        time.sleep(0.5)
+        threads["third"].start()
+        for thread in threads.values():
+            thread.join(10)
+    finally:
+        releaser.cancel()
+        releaser.join()
+        peer.release()
+
+    assert "within 0.50s" in str(outcomes["first"])
+    assert "while this call was queued" in str(outcomes["second"])
+    # Queued after the wait ran out: it waits, and takes the lock at 1.0 s.
+    assert outcomes["third"] == pytest.approx(0.01)
+    assert _day_total(ledger) == pytest.approx(0.11)

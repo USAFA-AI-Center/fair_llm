@@ -269,8 +269,9 @@ def fsync_directory(directory: Path) -> None:
 
     Nothing is raised. A directory that cannot be opened, or a platform that
     cannot sync a directory, is left as it is. A sync that fails otherwise
-    (an I/O error) logs a warning once per directory, since the rename it
-    should make durable may not survive a power loss.
+    (an I/O error) logs a warning, since the rename it should make durable
+    may not survive a power loss: at most once per directory until 256
+    directories have warned, when the record starts over.
     """
     try:
         dir_fd = os.open(directory, os.O_RDONLY)

@@ -327,3 +327,90 @@ def test_the_unmovable_files_a_queue_remembers_are_bounded(
     _place(tmp_path, "pending", "bad4", _job("bad4", lineage=5))
     assert queue.claim(worker_id="w") is None
     assert [Path(p).name for p in queue._unmovable_warned] == ["bad4.json"]
+
+
+def test_unmovable_files_past_the_bound_are_counted_once_per_scan_and_never_renamed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Past the bound, a scan warns once with a count; no file is named twice."""
+    queue, _quarantined = _queue(tmp_path)
+    total = queue_module._UNMOVABLE_WARNED_MAX + 76
+    for index in range(total):
+        _place(tmp_path, "pending", f"bad{index:05d}", _job("x", lineage=5))
+    real_replace = Path.replace
+
+    def refusing_replace(self: Path, target: Any) -> Path:
+        if Path(target).parent.name == "corrupt":
+            raise PermissionError(13, "Permission denied", str(target))
+        return real_replace(self, target)
+
+    lexists_calls: list[str] = []
+    real_lexists = os.path.lexists
+
+    def counting_lexists(path: Any) -> bool:
+        lexists_calls.append(str(path))
+        return real_lexists(path)
+
+    monkeypatch.setattr(Path, "replace", refusing_replace)
+    monkeypatch.setattr(queue_module.os.path, "lexists", counting_lexists)
+    caplog.set_level(logging.WARNING)
+    named: list[str] = []
+    summaries: list[list[str]] = []
+    seconds: list[float] = []
+    for _ in range(3):
+        caplog.clear()
+        started = time.monotonic()
+        queue.list_jobs()
+        seconds.append(time.monotonic() - started)
+        messages = [
+            r.getMessage() for r in caplog.records if r.levelno == logging.WARNING
+        ]
+        named.extend(m for m in messages if "is left in place" in m)
+        summaries.append([m for m in messages if "more job file" in m])
+
+    assert len(named) == queue_module._UNMOVABLE_WARNED_MAX
+    assert len(set(named)) == len(named)
+    assert [len(s) for s in summaries] == [1, 1, 1]
+    assert all(" 76 more job file" in s[0] for s in summaries)
+    # The bookkeeping costs nothing per file past the bound: the scans that
+    # name no file are no slower than the one that names 1024.
+    assert lexists_calls == []
+    assert max(seconds[1:]) < 2 * seconds[0] + 0.1
+
+
+def test_a_remembered_unmovable_file_that_leaves_its_folder_is_forgotten_at_the_next_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    queue, _quarantined = _queue(tmp_path)
+    kept = _place(tmp_path, "pending", "kept", _job("kept", lineage=5))
+    removed = _place(tmp_path, "pending", "removed", _job("removed", lineage=5))
+    real_replace = Path.replace
+
+    def refusing_replace(self: Path, target: Any) -> Path:
+        if Path(target).parent.name == "corrupt":
+            raise PermissionError(13, "Permission denied", str(target))
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", refusing_replace)
+    caplog.set_level(logging.WARNING)
+    queue.list_jobs()
+    assert sorted(Path(p).name for p in queue._unmovable_warned) == [
+        "kept.json",
+        "removed.json",
+    ]
+
+    removed.unlink()
+    caplog.clear()
+    queue.list_jobs()
+    assert [Path(p).name for p in queue._unmovable_warned] == ["kept.json"]
+    assert not [r for r in caplog.records if "is left in place" in r.getMessage()]
+
+    # Back in the folder, it is a new file to the queue and is named again.
+    _place(tmp_path, "pending", "removed", _job("removed", lineage=5))
+    caplog.clear()
+    queue.list_jobs()
+    renamed = [
+        r.getMessage() for r in caplog.records if "is left in place" in r.getMessage()
+    ]
+    assert len(renamed) == 1 and "removed.json" in renamed[0]
+    assert kept.exists()
