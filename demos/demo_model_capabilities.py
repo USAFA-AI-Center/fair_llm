@@ -12,7 +12,8 @@ the same questions - it never names an adapter class.
 
 A record may settle while the model is in use: the Ollama model reads
 tool_results from its server's /api/show reply on the first request that
-carries a tool turn, and a plain chat never reads it. So the demo prints
+carries a tool turn, or whose text holds < or [ (text that could spell a
+control token), and a request with neither never reads it. So the demo prints
 tool_results before any call, after the plain calls, and after one request
 carrying a paired tool turn (sent or refused typed). Read the record for
 each decision; never cache it.

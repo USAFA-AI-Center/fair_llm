@@ -138,8 +138,8 @@ def default_sample_messages() -> List[Message]:
 class ChatModelConformanceCase:
     """What the suite needs to know about one chat model.
 
-    The behavioral checks call the model up to eighty-five times per
-    report (invoke 10, ainvoke 52, stream 11 and astream 12 when the case
+    The behavioral checks call the model up to eighty-nine times per
+    report (invoke 10, ainvoke 56, stream 11 and astream 12 when the case
     supplies a recorded request, a failure mode, a billed failure mode and
     a vision sample, and
     the model declares streaming, tool_results, a stop-sequence limit and
@@ -148,7 +148,7 @@ class ChatModelConformanceCase:
     one plain schema and five probe schemas, each carried or refused by the
     model's own verdict), plus four per provider option synonym the model
     declares and six more per synonym of response_schema. Forty-one of the
-    seventy-nine calls outside response_schema_handling are refusals that
+    eighty-three calls outside response_schema_handling are refusals that
     never reach the wire: the four deny calls of model_capability_gating,
     the role and tool-turn refusals of non_leading_system_refusal,
     tool_result_handling and tool_calls_role_refusal, the transport and
@@ -157,8 +157,12 @@ class ChatModelConformanceCase:
     stop_sequence_limit on every entry; the four calls per synonym of
     option_synonym_handling are refusals too, as is each probe schema the
     model refuses. A model that does not declare response_schema spends
-    four refusals there instead, one per entry. The sample must be safe to
-    repeat; a case pointed at a paid live endpoint spends real money per
+    four refusals there instead, one per entry. control_token_texts_declared
+    spends one ainvoke only when the declaration answers after a request
+    (an adapter that reads its vocabulary from its server), and
+    control_token_text_inert up to three when the model declares texts and
+    none for an empty declaration with no expected set. The sample must be
+    safe to repeat; a case pointed at a paid live endpoint spends real money per
     report. The suite's own tests pin the count.
 
     Attributes:
@@ -203,6 +207,11 @@ class ChatModelConformanceCase:
             filling the limit is refused typed on every entry. That case's
             model spends up to five calls (one carried, then the refusal on
             each entry). None skips the check.
+        expected_control_texts: The model's real control-token texts (from
+            its tokenizer or its server), which the model's declaration must
+            hold; control_token_text_inert fails a declaration that misses
+            one. None takes the declaration as the adapter author's word, so
+            an empty declaration for a templated model goes unchecked.
     """
 
     model: AbstractChatModel
@@ -215,6 +224,7 @@ class ChatModelConformanceCase:
     label: Optional[str] = None
     construction_stop_case: Optional[Callable[[str], "ChatModelConformanceCase"]] = None
     billed_failure_mode: Optional[Callable[[], ContextManager[Usage]]] = None
+    expected_control_texts: Optional[frozenset[str]] = None
 
     @property
     def report_name(self) -> str:
@@ -478,6 +488,203 @@ async def _check_token_estimate(case: ChatModelConformanceCase) -> ConformanceFi
     if error:
         return _failed(check, error)
     return _passed(check, detail)
+
+
+# The request the declared check sends when the declaration is not ready:
+# its text could spell a control token, so a model that reads its
+# vocabulary when a request needs it reads it here.
+_CONTROL_PROBE = "<probe>"
+# Clean text with the characters control-token texts are made of; it must
+# reach the request byte for byte.
+_CONTROL_CLEAN = "clean text kept as is: a < b, [c], {d}, |e|"
+# How deep and how wide the inert check walks a recorded request.
+_PAYLOAD_WALK_DEPTH = 32
+_PAYLOAD_WALK_NODES = 100_000
+
+
+def _read_declaration(model: AbstractChatModel) -> Tuple[Optional[frozenset], str, str]:
+    """The control-token declaration, the exception type it raised, and a shape problem."""
+    try:
+        value = model.control_token_texts()
+    except Exception as exc:  # noqa: BLE001 - the raise is the finding
+        return None, exception_type_name(exc), ""
+    if type(value) is not frozenset or not all(type(text) is str for text in value):
+        return (
+            None,
+            "",
+            f"control_token_texts returned {type_name(value)}, not a frozenset of str",
+        )
+    return value, "", ""
+
+
+async def _check_control_token_texts_declared(
+    case: ChatModelConformanceCase,
+) -> ConformanceFinding:
+    """Pin that the model declares its control-token texts.
+
+    An adapter whose class keeps the AbstractChatModel default fails with no
+    request sent. A declaration that raises (an adapter that reads its
+    vocabulary from its server) gets one request whose text could spell a
+    control token, and must answer after it; one that still raises fails,
+    named by its exception type. The default's refusal and a not-yet-read
+    declaration are told apart by the class, never by the exception.
+    """
+    check = "control_token_texts_declared"
+    overridden = await _off_loop(
+        case,
+        lambda: (
+            type(case.model).control_token_texts
+            is not AbstractChatModel.control_token_texts
+        ),
+    )
+    if not overridden:
+        return _failed(
+            check, "undeclared: control_token_texts is the AbstractChatModel default"
+        )
+    value, raised, problem = await _off_loop(
+        case, lambda: _read_declaration(case.model)
+    )
+    if raised:
+        try:
+            await _acall(
+                case,
+                lambda: case.model.ainvoke(
+                    [Message(role="user", content=_CONTROL_PROBE)]
+                ),
+            )
+        except Exception:  # noqa: BLE001 - only the declaration after it is judged
+            pass
+        value, raised, problem = await _off_loop(
+            case, lambda: _read_declaration(case.model)
+        )
+        if raised:
+            return _failed(
+                check,
+                f"control_token_texts raised {raised} after a request that could "
+                "read the model's vocabulary",
+            )
+    if problem or value is None:
+        return _failed(check, problem or "control_token_texts returned nothing")
+    return _passed(check, f"declares {len(value)} control-token text(s)")
+
+
+def _payload_strings(payload: object) -> List[str]:
+    """Every str in a recorded request: leaves, mapping keys, sequence items."""
+    found: List[str] = []
+    stack: List[Tuple[object, int]] = [(payload, 0)]
+    nodes = 0
+    while stack and nodes < _PAYLOAD_WALK_NODES:
+        value, depth = stack.pop()
+        nodes += 1
+        if isinstance(value, str):
+            found.append(exact_str(value))
+        elif depth < _PAYLOAD_WALK_DEPTH and isinstance(value, dict):
+            for key, item in value.items():
+                stack.append((key, depth + 1))
+                stack.append((item, depth + 1))
+        elif depth < _PAYLOAD_WALK_DEPTH and isinstance(value, (list, tuple)):
+            stack.extend((item, depth + 1) for item in value)
+    return found
+
+
+def _forged(text: str, index: int) -> str:
+    """One declared text between markers no template writes."""
+    return f"ctt{index}:{text}:ctt{index}"
+
+
+async def _check_control_token_text_inert(
+    case: ChatModelConformanceCase,
+) -> ConformanceFinding:
+    """Pin that a declared control-token text in message text reaches the request as text.
+
+    Every declared text is forged, between markers, into a user message's
+    content and name and, on a model that declares tool_results, into a
+    paired tool turn's call id, function name, arguments and tool_call_id.
+    A recorded request holding any forged span verbatim fails; so does a
+    declaration that misses a text the case expects, and a clean message
+    that does not reach the request byte for byte. An empty declaration
+    with no expected set is skipped with no request sent, and so is a case
+    without a recording hook.
+    """
+    check = "control_token_text_inert"
+    declared, raised, problem = await _off_loop(
+        case, lambda: _read_declaration(case.model)
+    )
+    if raised:
+        return _failed(check, f"control_token_texts raised {raised}")
+    if problem or declared is None:
+        return _failed(check, problem or "control_token_texts returned nothing")
+    expected = case.expected_control_texts
+    if expected is not None:
+        missing = sorted(text for text in expected if text not in declared)
+        if missing:
+            return _failed(
+                check,
+                f"the declaration misses {len(missing)} of the model's control-token "
+                f"texts, such as {bounded(repr(missing[0]), 80)}",
+            )
+    texts = sorted(declared)
+    if not texts:
+        return _skipped(
+            check,
+            "the model declares no control-token texts and the case expects none",
+        )
+    hook = case.recorded_request
+    if hook is None:
+        return _skipped(check, "no recorded_request hook to read the request from")
+    spans = [_forged(text, index) for index, text in enumerate(texts)]
+    joined = " ".join(spans)
+    samples = [
+        [Message(role="user", content=f"{_CONTROL_CLEAN} {joined}", name=f"n{joined}")]
+    ]
+    try:
+        await _acall(case, lambda: case.model.ainvoke(samples[0]))
+    except Exception as exc:  # noqa: BLE001 - a forged request must still be sent
+        return _failed(
+            check, f"a request holding control-token text raised {_failure_text(exc)}"
+        )
+    payloads = [await _off_loop(case, lambda: _payload_strings(hook()))]
+    if await _off_loop(case, _declares(case, "tool_results")):
+        call = {
+            "id": joined,
+            "type": "function",
+            "function": {"name": f"probe{joined}", "arguments": {joined: [joined]}},
+        }
+        paired = [
+            Message(role="user", content="q"),
+            Message(role="assistant", content="", tool_calls=(call,)),
+            Message(role="tool", content=joined, tool_call_id=joined),
+        ]
+        try:
+            await _acall(case, lambda: case.model.ainvoke(paired))
+        except Exception as exc:  # noqa: BLE001 - classified here
+            return _failed(
+                check,
+                f"a tool turn holding control-token text raised {_failure_text(exc)}",
+            )
+        payloads.append(await _off_loop(case, lambda: _payload_strings(hook())))
+    for strings in payloads:
+        for span, text in zip(spans, texts):
+            if any(span in found for found in strings):
+                return _failed(
+                    check,
+                    f"the declared text {bounded(repr(text), 80)} reached the request "
+                    "verbatim",
+                )
+    try:
+        await _acall(
+            case,
+            lambda: case.model.ainvoke([Message(role="user", content=_CONTROL_CLEAN)]),
+        )
+    except Exception as exc:  # noqa: BLE001 - classified here
+        return _failed(check, f"a clean request raised {_failure_text(exc)}")
+    clean = await _off_loop(case, lambda: _payload_strings(hook()))
+    if not any(_CONTROL_CLEAN in found for found in clean):
+        return _failed(check, "clean text did not reach the request byte for byte")
+    return _passed(
+        check,
+        f"{len(texts)} declared text(s) reach the request as text; clean text unchanged",
+    )
 
 
 # The behavioral contract.
@@ -2708,6 +2915,8 @@ _CHECKS: Tuple[Tuple[str, _Check], ...] = (
     ("construction", _check_construction),
     ("capabilities", _check_capabilities),
     ("token_estimate", _check_token_estimate),
+    ("control_token_texts_declared", _check_control_token_texts_declared),
+    ("control_token_text_inert", _check_control_token_text_inert),
     ("ainvoke_returns_assistant_message", _check_ainvoke_reply),
     ("system_message_delivery", _check_system_delivery),
     ("message_order_delivery", _check_message_order_delivery),

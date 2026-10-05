@@ -677,6 +677,16 @@ class LoadBalancerAdapter(AbstractChatModel):
         result = await self.ainvoke(messages, **kwargs)
         yield result
 
+    def control_token_texts(self) -> frozenset[str]:
+        """None of its own: the balancer forwards structured messages to its child adapters.
+
+        Each child adapter declares its own control-token texts and
+        neutralizes them where it builds its prompt; a server behind a child
+        that applies a template on its side is that child's residual, not
+        the balancer's.
+        """
+        return frozenset()
+
     def get_model_capabilities(self) -> ModelCapabilities:
         """Return the record built at construction."""
         return self._capabilities

@@ -73,7 +73,14 @@ def _conforming_case(options=None) -> ChatModelConformanceCase:
     # path on purpose.
     show = MagicMock()
     show.raise_for_status = MagicMock()
-    show.json.return_value = {"capabilities": ["completion"], "template": ""}
+    show.json.return_value = {
+        "capabilities": ["completion"],
+        "template": "",
+        "model_info": {
+            "tokenizer.ggml.tokens": ["hi", "<|im_start|>", "<|im_end|>"],
+            "tokenizer.ggml.token_type": [1, 3, 3],
+        },
+    }
 
     async def post(url: str, **kwargs: object) -> MagicMock:
         return show if url.endswith("/api/show") else response
@@ -135,6 +142,7 @@ def _conforming_case(options=None) -> ChatModelConformanceCase:
             images=(b"\xff\xd8\xffconformance-frame",),
         ),
         timeout_seconds=10,
+        expected_control_texts=frozenset({"<|im_start|>", "<|im_end|>"}),
         construction_stop_case=(
             None if options else lambda stop: _conforming_case({"stop": [stop]})
         ),
@@ -154,3 +162,6 @@ def test_ollama_adapter_conforms():
     assert merge.status is CheckStatus.PASSED, report.render()
     billed = next(f for f in report.findings if f.check == "billed_failure_accounting")
     assert billed.status is CheckStatus.PASSED, report.render()
+    for check in ("control_token_texts_declared", "control_token_text_inert"):
+        finding = next(f for f in report.findings if f.check == check)
+        assert finding.status is CheckStatus.PASSED, report.render()

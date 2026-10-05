@@ -407,23 +407,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   decides at load by rendering a paired tool turn through the tokenizer's chat
   template (True for the cached Qwen2.5, Qwen3-Coder and Ministral-8B
   templates, False for gemma-3-12b-it, False before load); `OllamaAdapter`
-  reads it once from the server's `/api/show` reply on the first request that
-  carries a tool turn, under that call's deadline and circuit breaker, and
-  declares True only when the capabilities list contains "tools" and the
+  reads it once from the server's `/api/show` reply (verbose: the same reply
+  gives the model's control-token vocabulary) on the first request that
+  carries a tool turn or whose message text, tool-call names or tool-call
+  arguments hold `<` or `[`, under that call's deadline and circuit breaker,
+  and declares True only when the capabilities list contains "tools" and the
   template renders both a tool-role turn and the assistant's tool calls (False
-  before that request; a request with no tool turn never reads it and never
-  fails because of it; a failed read raises `DegradedResponse` on that request
-  only and is read again by the next request that carries a tool turn); on
+  before that request; a request with neither never reads it and never fails
+  because of it; a failed read, or a reply without the tokenizer arrays,
+  raises `DegradedResponse` on that request only and is read again by the next
+  request that needs it, so a server whose reply has no tokenizer arrays
+  cannot run tool turns or agent runs on that model); on
   True it sends the assistant's calls with object arguments and the tool turn
   in position. The shared checks are `AbstractChatModel._checked_messages` and
   `tool_turn_violation`; conformance checks `message_order_delivery`,
   `non_leading_system_refusal`, `tool_result_handling` and
   `tool_calls_role_refusal`, and every input-side refusal (role, tool turn,
   capability gate, image) is checked on `invoke`, `ainvoke`, `stream` and
-  `astream`. The contract holds at the message level: on the HuggingFace and
-  Ollama routes a template's control strings inside message content are
-  tokenized as control tokens, so content can still open a turn at the token
-  level (docs/THREAT_MODEL.md). Migration: a third-party adapter adds
+  `astream`. Control-token text inside a message reaches the HuggingFace and
+  Ollama models as text (see the `control_token_texts` bullets; the residual
+  is in docs/THREAT_MODEL.md). Migration: a third-party adapter adds
   `tool_results=` to its record and calls `self._checked_messages(messages)`
   where it builds provider messages; a caller that sends system text
   mid-conversation sends it as a user turn; a caller that sends a role "tool"
@@ -1531,6 +1534,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when a transaction lands during it, and otherwise refuses on an upper bound, never a lower one. A deferral whose
   file cannot be written is kept in process, logged, and written by that budget's next transaction; a side-file
   directory that is a symbolic link is refused with `ConfigurationError`.
+- **Breaking:** `check_chat_model_conformance` fails an adapter that does not override `control_token_texts`
+  (check `control_token_texts_declared`; an override that still refuses after one request fails too), and checks
+  that each declared text in message content, names, tool-call ids and tool-call arguments never reaches the
+  request verbatim (check `control_token_text_inert`; skipped for an empty declaration with no expected set).
+  Migration: an adapter returns its model's control-token texts, or `frozenset()` when its wire carries roles as
+  structure.
 - **Breaking:** integer settings have upper bounds: every integer field of the settings schema is at most
   `2**63 - 1`, and the seconds of `limits.compute` (`cpu_seconds`, `wall_seconds`, `kill_grace_seconds`, and
   `cpu_seconds` / `wall_seconds` under `limits.compute.tools`) and of `limits.shell` (`default_timeout_seconds`,
@@ -1806,6 +1815,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to read, a `worker_id` or `lease_token` that is not text) or one that is a symbolic link refuses that job's
   release, completion or renewal with `ConfigurationError` naming the marker; other jobs are unaffected, and once
   the lease runs out the job is reclaimed and its marker rewritten. A missing marker still reads as no marker.
+- Control-token text in message content, names, tool-call ids and tool-call arguments reaches HuggingFace and Ollama
+  models as text, never as a turn, tool-call or tool-result token: the model's control tokens, the added tokens its
+  chat template uses, and every added token of a model the server formats with a built-in renderer. An ASCII space
+  is written after the first character of each such text; text holding none is sent byte for byte.
 - `CostBudget.mark_ledger_unusable` returns without waiting on a ledger step.
 - The sandbox liveness pids file is written atomically: a caller polling it reads the earlier file or the whole
   list, never part of one.
@@ -2582,6 +2595,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   part of the message; `ResourceExhaustedError.stdout` and `.stderr` (keywords `stdout=` and `stderr=`) carry them
   through `classify` and `with_tool_name`, its observation shows them to the model, and `CodeExecutionTool`'s
   wall-clock report returns them.
+- `AbstractChatModel.control_token_texts()` (the default refuses with `ConfigurationError` until an adapter
+  declares; the shipped hosted adapters and `LoadBalancerAdapter` declare `frozenset()`, `HuggingFaceAdapter` its
+  tokenizer's texts, `OllamaAdapter` the texts of its server's verbose `/api/show` reply, refusing before that read);
+  the chat-model checks `control_token_texts_declared` and `control_token_text_inert`;
+  `ChatModelConformanceCase.expected_control_texts`.
 - `limits.persistence.max_document_bytes` (0, off by default): the bytes a persisted JSON file (a session,
   checkpoint, day ledger, work-queue job or claim marker, FAISS mapping) may hold when `read_json_document` reads
   it back; a longer file is refused with `ConfigurationError` naming the file and the cap, after at most one byte

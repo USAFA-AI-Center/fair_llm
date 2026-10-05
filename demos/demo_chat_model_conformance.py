@@ -12,6 +12,7 @@ every other turn reaching the provider payload in order, a late system
 message refused on every entry, tool turns carried or refused as declared,
 options carried or refused, usage on every reply and on the last stream
 chunk, one request and one invocation event per call on every bound bus,
+the model's control-token texts declared and reaching it only as text,
 and failures on the typed channel. The suite never raises; it returns a
 report you read.
 
@@ -28,7 +29,10 @@ settings cannot build it); and model_invocation_event and request_event,
 because a wrapper that does not forward the event bus it is bound to onto
 the model it wraps hides every model call, and every request it sends,
 from the agent's observers (so bus_fan_out has nothing to observe and
-reports skipped). Skipped lines are honest: a live model's responses are not
+reports skipped). The twin forwards control_token_texts to the model it
+wraps, so it passes control_token_texts_declared and
+control_token_text_inert, the two control-token checks, like the adapter.
+Skipped lines are honest: a live model's responses are not
 deterministic, so the content-comparison checks report skipped rather
 than passing on evidence they do not have. construction_stop_merge reports
 skipped as well: proving that a call's stop adds to a stop the model was
@@ -92,6 +96,9 @@ class SystemDroppingTwin(AbstractChatModel):
 
     def estimate_token_count(self, text: str) -> int:
         return self._inner.estimate_token_count(text)
+
+    def control_token_texts(self) -> frozenset[str]:
+        return self._inner.control_token_texts()
 
 
 def build_case(

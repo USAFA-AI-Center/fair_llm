@@ -490,6 +490,42 @@ def _renders_paired_tool_turn(tokenizer: Any) -> bool:
     return call >= 0 and text.find(_PROBE_RESULT, call) > call
 
 
+def _tokenizer_control_texts(tokenizer: Any) -> frozenset[str]:
+    """The control-token texts a tokenizer's own data names.
+
+    Its special tokens and every added token marked special, always; the
+    other added tokens (whitespace-only ones aside) whose text the chat
+    template names, since apply_chat_template formats every prompt with
+    it; and every such added token when the tokenizer has no template text
+    the adapter can read (no template, whose transcript names none of them,
+    or one that is neither a str nor a mapping of named str templates). A
+    tokenizer attribute of another shape contributes nothing.
+    """
+    texts: set[str] = set()
+    special = getattr(tokenizer, "all_special_tokens", None)
+    if type(special) is list or type(special) is tuple:
+        texts.update(text for text in special if type(text) is str and text.strip())
+    plain: List[str] = []
+    added = getattr(tokenizer, "added_tokens_decoder", None)
+    if type(added) is dict:
+        for token in added.values():
+            content = getattr(token, "content", None)
+            if type(content) is not str or not content.strip():
+                continue
+            if getattr(token, "special", False) is True:
+                texts.add(content)
+            else:
+                plain.append(content)
+    template = getattr(tokenizer, "chat_template", None)
+    if type(template) is dict:
+        template = "\n".join(text for text in template.values() if type(text) is str)
+    if type(template) is str:
+        texts.update(text for text in plain if text in template)
+    else:
+        texts.update(plain)
+    return frozenset(texts)
+
+
 class HuggingFaceAdapter(AbstractChatModel):
     """Chat adapter for local HuggingFace causal language models on transformers v4 or v5.
 
@@ -515,6 +551,8 @@ class HuggingFaceAdapter(AbstractChatModel):
     # The grammar compiler over the tokenizer, built at the first constrained
     # call (_grammar_compiler).
     _compiler: Optional["xgrammar.GrammarCompiler"] = None
+    # The control-token texts read from the tokenizer at the first request.
+    _control_texts: Optional[frozenset[str]] = None
 
     def __init__(
         self,
@@ -1217,12 +1255,20 @@ class HuggingFaceAdapter(AbstractChatModel):
         for name, param in fp8_params:
             param.data = param.data.to(dtype=target_dtype)
 
+    def control_token_texts(self) -> frozenset[str]:
+        """The tokenizer's control-token texts (see _tokenizer_control_texts), read once."""
+        if self._control_texts is None:
+            self._control_texts = _tokenizer_control_texts(self.tokenizer)
+        return self._control_texts
+
     def _prepare_messages(self, messages: List[Message]) -> List[Dict[str, Any]]:
         """
         Convert Message objects to dicts containing only populated fields.
 
         The role contract is checked first, so the list is the messages as
-        given, in order. Transformers v5 chat templates are strict:
+        given, in order, and every control-token text in their text fields
+        is made inert (_neutral_messages), so text never forges a turn,
+        tool-call or tool-result token. Transformers v5 chat templates are strict:
         unexpected keys such as metadata, or None-valued fields, break
         rendering or leak into the prompt. A tool_calls entry reaches the
         template as a plain dict with its arguments as a mapping, only on an
@@ -1232,7 +1278,7 @@ class HuggingFaceAdapter(AbstractChatModel):
         self._checked_messages(messages)
         self._refuse_images_without_vision(messages)
         prepared = []
-        for msg in messages:
+        for msg in self._neutral_messages(messages):
             msg_dict: Dict[str, Any] = {"role": msg.role, "content": msg.content or ""}
             if msg.name:
                 msg_dict["name"] = msg.name
@@ -1291,7 +1337,9 @@ class HuggingFaceAdapter(AbstractChatModel):
                     )
                 )
             return (
-                "\n".join(f"{msg.role}: {msg.content}" for msg in messages),
+                "\n".join(
+                    f"{entry['role']}: {entry['content']}" for entry in chat_history
+                ),
                 False,
             )
         try:

@@ -612,6 +612,10 @@ class GeminiAdapter(AbstractChatModel):
         async for msg in self._resilience.stream_async(_call):
             yield msg
 
+    def control_token_texts(self) -> frozenset[str]:
+        """None: Gemini's API carries each role as a structured field, never as text, so no message text can spell a turn marker."""
+        return frozenset()
+
     def get_model_capabilities(self) -> ModelCapabilities:
         """Describe the model's known capabilities.
 

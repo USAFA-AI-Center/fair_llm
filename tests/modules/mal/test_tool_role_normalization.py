@@ -34,8 +34,14 @@ class _GuardOnlySelf:
             max_stop_sequences=None,
         )
 
+    def control_token_texts(self) -> frozenset[str]:
+        return frozenset()
+
     _checked_messages = AbstractChatModel._checked_messages
     _refuse_images_without_vision = AbstractChatModel._refuse_images_without_vision
+    _neutral_messages = AbstractChatModel._neutral_messages
+    _control_text_pattern = AbstractChatModel._control_text_pattern
+    _control_text_cache = None
 
 
 class _ToolResultsSelf(_GuardOnlySelf):

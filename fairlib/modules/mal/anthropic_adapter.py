@@ -439,6 +439,10 @@ class AnthropicAdapter(AbstractChatModel):
         if usage is not None:
             yield Message(role="assistant", content="", usage=usage)
 
+    def control_token_texts(self) -> frozenset[str]:
+        """None: Anthropic's Messages API carries each role as a structured field, never as text, so no message text can spell a turn marker."""
+        return frozenset()
+
     def get_model_capabilities(self) -> ModelCapabilities:
         """Describe the model's known capabilities."""
         return ModelCapabilities(

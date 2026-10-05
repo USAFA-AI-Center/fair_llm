@@ -7,8 +7,10 @@ messages and is the primary interface for agentic workflows.
 """
 
 import abc
+import dataclasses
 import json
 import math
+import re
 import threading
 import unicodedata
 from dataclasses import dataclass
@@ -22,6 +24,7 @@ from typing import (
     List,
     Mapping,
     Optional,
+    Pattern,
     Sequence,
     Set,
     Tuple,
@@ -43,6 +46,7 @@ from fairlib.core.generation_options import (
     current_generation_options,
     option_name_labels,
 )
+from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import (
     bounded,
     exact_isinstance,
@@ -732,6 +736,26 @@ class AbstractChatModel(abc.ABC):
     same way, whatever the model declares (tool_calls_role_refusal). Every
     entry checks this through _checked_messages before any transport call.
 
+    Control tokens: message text is text. A span of a message's content,
+    name or tool_call_id, or of a tool call's id, function name or any
+    string of its arguments, that spells one of the model's control-token
+    texts never reaches the model as that token. control_token_texts
+    declares those texts: the model's control tokens and the added tokens
+    its prompt formatter frames turns, tool calls or tool results with, or
+    frozenset() when the provider's wire carries roles as structure and
+    never as text. The default refuses, so an adapter that has not declared
+    is never read as having none (control_token_texts_declared). An adapter
+    that formats a templated prompt passes the messages through
+    _neutral_messages, which writes an ASCII space after the first
+    character of each declared text it finds; the suite forges every
+    declared text into those fields and fails a request that carries one
+    verbatim (control_token_text_inert). An adapter that never calls the
+    helper is caught by that check only when it declares a non-empty
+    vocabulary or its case states the model's real one
+    (ChatModelConformanceCase.expected_control_texts); an empty declaration
+    for a templated model with no expected set is the adapter author's
+    word and goes unchecked.
+
     Tool turns: a model whose capabilities declare tool_results True carries
     a role "tool" message only when its tool_call_id equals the id of a
     tool_calls entry on the nearest preceding assistant message, and sends
@@ -945,6 +969,112 @@ class AbstractChatModel(abc.ABC):
     of one neutral option, so an adapter maps at most one of them onto its
     wire name. The empty default declares no synonym.
     """
+
+    def control_token_texts(self) -> frozenset[str]:
+        """The texts of the model's control tokens, which message text never reaches it as.
+
+        An adapter returns its model's control-token texts (the turn,
+        tool-call and tool-result markers its prompt formatter writes, and
+        the special tokens of its vocabulary), or frozenset() when the
+        provider's wire carries roles as structure and never as text, as
+        the hosted chat APIs do. Each text is at least two characters long:
+        _neutral_messages writes an ASCII space after its first character,
+        which neutralizes nothing in a one-character text. An adapter that
+        reads its vocabulary from its server may raise ConfigurationError
+        until that read has happened; the conformance check sends one
+        request and asks again.
+
+        Raises:
+            ConfigurationError: By default, naming the adapter: an adapter
+                that has not declared is never read as having no control
+                tokens.
+        """
+        raise ConfigurationError(
+            f"{type_name(self)} declares no control-token texts: return the "
+            "model's control-token texts, or frozenset() when the provider's wire "
+            "carries roles as structure and never as text."
+        )
+
+    def _control_text_pattern(self) -> Optional[Pattern[str]]:
+        """The pattern of the declared control-token texts, None when there are none.
+
+        The declaration is read on every call and checked: an exact
+        frozenset of exact str, each at least two characters. The pattern
+        is cached per instance and built again only when the declaration
+        changes; its alternatives run longest first, so the longest text
+        that matches at a position is the one rewritten.
+
+        Raises:
+            ConfigurationError: When the declaration refuses or breaks that
+                shape, naming the adapter.
+        """
+        declared = self.control_token_texts()
+        cached = self._control_text_cache
+        if cached is not None and cached[0] is declared:
+            return cached[1]
+        adapter = type_name(self)
+        if type(declared) is not frozenset:
+            raise ConfigurationError(
+                f"{adapter}.control_token_texts returned a {type_name(declared)}; "
+                "the control-token declaration is a frozenset of str."
+            )
+        for text in declared:
+            if type(text) is not str or len(text) < 2:
+                raise ConfigurationError(
+                    f"{adapter}.control_token_texts holds "
+                    f"{bounded(repr(text), _SCHEMA_REASON_CHARS)}; each control-token "
+                    "text is a str of at least two characters."
+                )
+        ordered = sorted(declared, key=lambda text: (-len(text), text))
+        pattern = re.compile("|".join(map(re.escape, ordered))) if ordered else None
+        self._control_text_cache = (declared, pattern)
+        return pattern
+
+    def _neutral_messages(self, messages: Sequence[Message]) -> List[Message]:
+        """Return messages with every declared control-token text made inert.
+
+        Each occurrence in a message's content, name and tool_call_id, and
+        in a tool call's id, function name and every string of its
+        arguments (keys included), gets an ASCII space after its first
+        character, in one pass, longest text first (<|im_end|> becomes
+        < |im_end|>). Text holding no declared text is returned byte for
+        byte, and with no declared text the messages come back unchanged.
+        An adapter calls this where it builds a templated prompt, after
+        _checked_messages.
+
+        Raises:
+            ConfigurationError: When the declaration refuses or is malformed
+                (see _control_text_pattern).
+        """
+        pattern = self._control_text_pattern()
+        if pattern is None:
+            return list(messages)
+
+        def text(value: str) -> str:
+            return pattern.sub(lambda found: found[0][0] + " " + found[0][1:], value)
+
+        def data(value: Any) -> Any:
+            if type(value) is str:
+                return text(value)
+            if type(value) is dict:
+                return {data(key): data(item) for key, item in value.items()}
+            if type(value) is list:
+                return [data(item) for item in value]
+            return value
+
+        neutral: List[Message] = []
+        for message in messages:
+            changes: Dict[str, Any] = {"content": text(message.content)}
+            if message.name is not None:
+                changes["name"] = text(message.name)
+            if message.tool_call_id is not None:
+                changes["tool_call_id"] = text(message.tool_call_id)
+            if message.tool_calls:
+                changes["tool_calls"] = tuple(
+                    data(plain_data(call)) for call in message.tool_calls
+                )
+            neutral.append(dataclasses.replace(message, **changes))
+        return neutral
 
     def estimate_token_count(self, text: str) -> int:
         """
@@ -1452,6 +1582,8 @@ class AbstractChatModel(abc.ABC):
     _bound_buses: Optional[Dict[int, Tuple["AbstractEventBus", int]]] = None
     _invocation_identity: Optional[ModelIdentity] = None
     _cost_budget: Optional["CostBudget"] = None
+    # The last control-token declaration read and the pattern built from it.
+    _control_text_cache: Optional[Tuple[frozenset, Optional[Pattern[str]]]] = None
 
     capture_rendered_prompt: bool = False
     """Whether ModelRequestEvent.rendered carries the text the model reads.

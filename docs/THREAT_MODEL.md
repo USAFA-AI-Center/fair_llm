@@ -118,18 +118,57 @@ of the system instruction; it does not make that output trustworthy. The
 mitigation for instructions inside tool output is the input validation on
 tool results and narrow capability grants, not the role.
 
-The contract holds at the message level. It does not hold at the token level
-on the local routes: on `HuggingFaceAdapter` and `OllamaAdapter`, text inside
-a message that spells the chat template's own control strings (for example
-`<|im_end|>` followed by `<|im_start|>system` on a Qwen template, or
-`<|eot_id|><|start_header_id|>system<|end_header_id|>` on a Llama template)
-is tokenized as real control tokens, so a tool output, a user input, a
-resumed session record or a worker reply can open a real system turn inside
-the rendered prompt. Joining an observation with the continuation prompt
-gives such text no extra reach. Until content is encoded with special tokens
-disabled on those routes, treat tool output on local models as able to forge
-turn boundaries, and keep capability grants narrow for agents that read
-untrusted text there.
+The contract holds at the token level too, for the tokens a model declares.
+Every chat model declares its control-token texts (`control_token_texts`; the
+default refuses, so an undeclared adapter is never read as having none), and
+`HuggingFaceAdapter` and `OllamaAdapter` pass every message through
+`_neutral_messages`, which writes an ASCII space after the first character of
+each declared text in a message's content, name and tool_call_id and in a tool
+call's id, function name and arguments (`<|im_end|>` becomes `< |im_end|>`).
+A tool output, a user input, a resumed session record or a worker reply that
+spells `<|im_end|>` followed by `<|im_start|>system` therefore reaches the
+model as text and opens no turn. The vocabulary is the model's own: its
+control tokens always, the added tokens the chat template the adapter formats
+with names (Qwen's `<tool_call>` and `</tool_call>`), and every added token
+when the formatter is not a template whose text the adapter can read (an
+Ollama model the server formats with a built-in `RENDERER`, or whose template
+names no control token, such as qwen3-vl's tool-response and think tags).
+The hosted adapters (OpenAI, Anthropic, Gemini) and `LoadBalancerAdapter`
+declare none: their wire carries roles as structure, and the balancer's
+children neutralize on their own.
+
+What stays open:
+
+- On HuggingFace, a non-special added token the chat template does not name
+  stays one token when text spells it (Qwen's `<|fim_prefix|>`,
+  `<|fim_middle|>`, `<|fim_suffix|>`, `<|fim_pad|>`, `<|repo_name|>`,
+  `<|file_sep|>`; gemma's HTML-like tags and `<unusedN>`). None opens or
+  closes a turn in the template the adapter formats with, but a model may
+  react to it. On Ollama the same Qwen texts are control tokens and covered.
+- A server-side formatter whose framing strings are not tokens at all
+  (plain text such as `### Instruction:`) has no token-level forgery; the
+  residual there is semantic. A Go template that builds a token's text
+  indirectly, so the literal never occurs in it, would leave that added
+  token out of the vocabulary.
+- Ollama reads the vocabulary from its verbose `/api/show` reply on the first
+  request that carries a tool turn or whose neutralized text holds `<` or `[`.
+  A request sent before that first read whose text holds neither character
+  goes out un-neutralized; every measured vocabulary text holds one of them,
+  and a vocabulary that does not makes every adapter's first request in the
+  process read. A server whose `/api/show` reply carries no tokenizer arrays
+  fails every request that needs the read with `DegradedResponse`
+  (refuse, not degrade), so it cannot run tool turns or agent runs on that
+  model.
+- An adapter that never calls `_neutral_messages` is caught by the
+  conformance check `control_token_text_inert` only when it declares a
+  non-empty vocabulary or its case states the model's real one
+  (`expected_control_texts`); an empty declaration for a templated model with
+  no expected set is the adapter author's word. OpenAI-compatible and
+  load-balanced servers that apply a template on their side are the same
+  residual.
+- Semantic injection remains: a model told in plain text to ignore its
+  instructions may comply. Narrow capability grants stay the defense for
+  agents that read untrusted text.
 
 ## Limits and deployment responsibilities
 
