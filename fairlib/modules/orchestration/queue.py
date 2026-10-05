@@ -132,8 +132,10 @@ class FileWorkQueue(AbstractWorkQueue):
         # at most _UNMOVABLE_WARNED_MAX of them; a scan of their folder
         # forgets the ones it no longer lists.
         self._unmovable_warned: set[str] = set()
-        # Unmovable files the current queue operation met past that bound.
+        # Unmovable files the current queue operation met past that bound,
+        # and the last such count a warning reported.
         self._unmovable_unnamed = 0
+        self._unmovable_unnamed_reported = 0
 
     @contextmanager
     def _queue_lock(self) -> Iterator[None]:
@@ -141,9 +143,11 @@ class FileWorkQueue(AbstractWorkQueue):
 
         The unmovable job files the operation met but did not name, past
         _UNMOVABLE_WARNED_MAX, are counted in one warning once the lock is
-        released.
+        released, when that count differs from the last one a warning
+        reported, so a flood that stays the same is reported once.
         """
         unnamed = 0
+        named = 0
         try:
             with PosixFileLock(
                 self._lock_path,
@@ -160,6 +164,11 @@ class FileWorkQueue(AbstractWorkQueue):
                     yield
                 finally:
                     unnamed, self._unmovable_unnamed = self._unmovable_unnamed, 0
+                    if unnamed == self._unmovable_unnamed_reported:
+                        unnamed = 0
+                    elif unnamed:
+                        self._unmovable_unnamed_reported = unnamed
+                        named = len(self._unmovable_warned)
         finally:
             if unnamed:
                 logger.warning(
@@ -169,7 +178,7 @@ class FileWorkQueue(AbstractWorkQueue):
                     self._root,
                     unnamed,
                     self._corrupt,
-                    len(self._unmovable_warned),
+                    named,
                 )
 
     def _emit(self, event: Any) -> None:
@@ -737,7 +746,8 @@ class FileWorkQueue(AbstractWorkQueue):
         does not repeat the warning; a scan that no longer lists the file
         forgets it. A queue names at most _UNMOVABLE_WARNED_MAX such files at
         a time; the queue operation counts the ones past that in one
-        warning. The file name is shown on one visible line in the note,
+        warning, given when the count differs from the last one reported.
+        The file name is shown on one visible line in the note,
         the warning and the event.
         """
         # The target is named by a uuid alone, so a long stem never makes the

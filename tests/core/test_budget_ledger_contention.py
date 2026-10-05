@@ -544,6 +544,10 @@ def test_a_wait_that_runs_out_fails_the_reserves_queued_behind_it_on_every_budge
     # a wait of its own.
     assert isinstance(second_outcome, DayLedgerBusyError)
     assert "while this call was queued" in str(second_outcome)
+    # It says what is known: a wait ran out and the lock was busy on its one try.
+    assert "a wait on this ledger ran out" in str(second_outcome)
+    assert "the lock was busy on its one try" in str(second_outcome)
+    assert "past the" not in str(second_outcome)
     assert second_waited < 0.45
     assert late == pytest.approx(0.01)
     assert 0.15 <= late_waited < 0.45
@@ -730,21 +734,86 @@ def test_the_figures_read_while_a_step_waits_keep_what_that_step_commits(
     assert budget.session_spent_usd == pytest.approx(1.25)
 
 
-class _FlappingPeer:
-    """A peer process that holds the ledger lock most of the time and frees it briefly."""
+def test_a_release_whose_ledger_write_raises_hands_back_only_its_hold(
+    tmp_path: Path,
+) -> None:
+    ledger = tmp_path / "day.json"
+    budget = _budget(ledger)
+    budget.settle_usd(0.25)
+    budget.reserve_before_call(0.5)
+    assert (budget.session_spent_usd, budget.reserved_usd, budget.day_spent_usd) == (
+        pytest.approx((0.25, 0.5, 0.75))
+    )
+    ledger.write_text("not a ledger", encoding="utf-8")
 
-    def __init__(
-        self, ledger: Path, *, first_hold: float, hold: float, free: float
-    ) -> None:
+    with pytest.raises(ConfigurationError, match="corrupt"):
+        budget.release_reservation(0.5)
+
+    # The hold is handed back; session and day spend keep their last figures.
+    assert budget.reserved_usd == 0.0
+    assert budget.session_spent_usd == pytest.approx(0.25)
+    assert budget.day_spent_usd == pytest.approx(0.75)
+    assert not budget._holds
+
+
+def test_a_deferred_consume_measures_its_charge_against_the_day_without_its_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The day ceiling crossing a deferred write reports is the day before the charge."""
+    monkeypatch.setattr(budget_module._DayLedgerFileLock, "_LOCK_TIMEOUT_S", 0.1)
+    ledger = tmp_path / "day.json"
+    bus = AgentEventBus()
+    crossings: list[BudgetExceededEvent] = []
+    bus.subscribe(BudgetExceededEvent, crossings.append)
+    budget = CostBudget(
+        day_usd_ceiling=1.0,
+        rates=CostRates(usd_per_prompt_token=0.001),
+        day_ledger_path=ledger,
+        events=bus,
+    )
+    budget.settle_usd(0.2)
+    reserved = budget.reserve_before_call(0.3)
+    assert budget.day_spent_usd == pytest.approx(0.5)
+    peer = _PeerHoldsTheLock(ledger)
+    try:
+        # 900 prompt tokens: 0.9 USD, on a day that holds 0.2 once the hold
+        # of 0.3 is undone, so it crosses the 1.0 ceiling from 0.2.
+        budget.consume_reservation(
+            reserved, Usage(prompt_tokens=900, completion_tokens=0)
+        )
+    finally:
+        peer.release()
+
+    assert budget._pending_day_deltas == {budget._day_key: pytest.approx(0.6)}
+    assert budget.day_spent_usd == pytest.approx(1.1)
+    assert budget.reserved_usd == 0.0
+    assert len(crossings) == 1
+    assert crossings[0].observed == pytest.approx(0.2)
+    assert crossings[0].estimate == pytest.approx(0.9)
+    assert _day_total(ledger) == pytest.approx(0.5)
+
+
+class _FlappingPeer:
+    """A peer process that holds the ledger lock until told, then frees it in turns."""
+
+    def __init__(self, ledger: Path, *, hold: float, free: float) -> None:
         self._handle = _lock_path(ledger).open("a+", encoding="utf-8")
         fcntl.flock(self._handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._run, args=(first_hold, hold, free))
+        self._flap = threading.Event()
+        self._still_hold = 0.0
+        self._thread = threading.Thread(target=self._run, args=(hold, free))
         self._thread.start()
 
-    def _run(self, first_hold: float, hold: float, free: float) -> None:
+    def flap_after(self, still_hold: float) -> None:
+        """Keep the lock still_hold seconds more, then hold and free it in turns."""
+        self._still_hold = still_hold
+        self._flap.set()
+
+    def _run(self, hold: float, free: float) -> None:
         fileno = self._handle.fileno()
-        self._stop.wait(first_hold)
+        self._flap.wait()
+        self._stop.wait(self._still_hold)
         while not self._stop.is_set():
             fcntl.flock(fileno, fcntl.LOCK_UN)
             time.sleep(free)
@@ -754,6 +823,7 @@ class _FlappingPeer:
 
     def stop(self) -> None:
         self._stop.set()
+        self._flap.set()
         self._thread.join(10)
         self._handle.close()
 
@@ -762,18 +832,20 @@ def test_reserves_issued_after_a_wait_ran_out_take_the_lock_from_a_busy_live_pee
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A wait that ran out does not make the reserves issued after it try only once."""
-    monkeypatch.setattr(budget_module._DayLedgerFileLock, "_LOCK_TIMEOUT_S", 0.4)
+    monkeypatch.setattr(budget_module._DayLedgerFileLock, "_LOCK_TIMEOUT_S", 0.6)
     ledger = tmp_path / "day.json"
     budget = _budget(ledger)
     budget.settle_usd(0.1)
-    # Holds 0.6 s first, so the first reserve's 0.4 s wait runs out; then
-    # holds 0.1 s of every 0.13 s.
-    peer = _FlappingPeer(ledger, first_hold=0.6, hold=0.1, free=0.03)
+    # Holds the lock until the first reserve's wait has run out, 0.2 s past
+    # it, then 0.1 s of every 0.2 s: each free window is five lock retries
+    # long, so a reserve that waits takes the lock in the first one it meets.
+    peer = _FlappingPeer(ledger, hold=0.1, free=0.1)
     outcomes: list[Any] = []
     waits: list[float] = []
     try:
-        with pytest.raises(DayLedgerBusyError, match="within 0.40s"):
+        with pytest.raises(DayLedgerBusyError, match="within 0.60s"):
             budget.reserve_before_call(0.01)
+        peer.flap_after(0.2)
         for _ in range(8):
             started = time.monotonic()
             try:
@@ -785,7 +857,10 @@ def test_reserves_issued_after_a_wait_ran_out_take_the_lock_from_a_busy_live_pee
         peer.stop()
 
     assert outcomes == [pytest.approx(0.01)] * 8
-    assert max(waits) < 0.4
+    # The first reserve after the wait ran out met the lock held and waited
+    # for it rather than trying once; none waited its whole wait.
+    assert waits[0] >= 0.15
+    assert max(waits) < 0.6
     assert budget.reserved_usd == pytest.approx(0.08)
     assert _day_total(ledger) == pytest.approx(0.18)
 

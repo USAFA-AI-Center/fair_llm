@@ -329,10 +329,10 @@ def test_the_unmovable_files_a_queue_remembers_are_bounded(
     assert [Path(p).name for p in queue._unmovable_warned] == ["bad4.json"]
 
 
-def test_unmovable_files_past_the_bound_are_counted_once_per_scan_and_never_renamed(
+def test_unmovable_files_past_the_bound_are_counted_in_one_warning_and_never_renamed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Past the bound, a scan warns once with a count; no file is named twice."""
+    """Past the bound, the count is warned once while it holds; no file is named twice."""
     queue, _quarantined = _queue(tmp_path)
     total = queue_module._UNMOVABLE_WARNED_MAX + 76
     for index in range(total):
@@ -370,8 +370,8 @@ def test_unmovable_files_past_the_bound_are_counted_once_per_scan_and_never_rena
 
     assert len(named) == queue_module._UNMOVABLE_WARNED_MAX
     assert len(set(named)) == len(named)
-    assert [len(s) for s in summaries] == [1, 1, 1]
-    assert all(" 76 more job file" in s[0] for s in summaries)
+    assert [len(s) for s in summaries] == [1, 0, 0]
+    assert " 76 more job file" in summaries[0][0]
     # The bookkeeping costs nothing per file past the bound: the scans that
     # name no file are no slower than the one that names 1024.
     assert lexists_calls == []
@@ -414,3 +414,42 @@ def test_a_remembered_unmovable_file_that_leaves_its_folder_is_forgotten_at_the_
     ]
     assert len(renamed) == 1 and "removed.json" in renamed[0]
     assert kept.exists()
+
+
+def test_a_steady_flood_of_unmovable_files_past_the_bound_is_counted_in_one_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The count past the bound is warned again only when it changes."""
+    monkeypatch.setattr(queue_module, "_UNMOVABLE_WARNED_MAX", 4)
+    queue, _quarantined = _queue(tmp_path)
+    for index in range(7):
+        _place(tmp_path, "pending", f"bad{index}", _job("x", lineage=5))
+    real_replace = Path.replace
+
+    def refusing_replace(self: Path, target: Any) -> Path:
+        if Path(target).parent.name == "corrupt":
+            raise PermissionError(13, "Permission denied", str(target))
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", refusing_replace)
+    caplog.set_level(logging.WARNING)
+
+    def summaries() -> list[str]:
+        return [
+            r.getMessage() for r in caplog.records if "more job file" in r.getMessage()
+        ]
+
+    for _ in range(5):
+        queue.list_jobs()
+        assert queue.claim(worker_id="w") is None
+    assert len(summaries()) == 1
+    assert " 3 more job file" in summaries()[0]
+
+    # One more unmovable file changes the count: one more warning, then quiet.
+    _place(tmp_path, "pending", "bad7", _job("x", lineage=5))
+    caplog.clear()
+    for _ in range(5):
+        queue.list_jobs()
+        assert queue.claim(worker_id="w") is None
+    assert len(summaries()) == 1
+    assert " 4 more job file" in summaries()[0]

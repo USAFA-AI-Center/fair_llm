@@ -773,3 +773,20 @@ def test_an_unreadable_day_ledger_is_a_configuration_error(tmp_path: Path):
             )
     finally:
         ledger.chmod(0o600)
+
+
+def test_release_hands_the_hold_back_on_a_budget_without_a_ledger():
+    budget = CostBudget(
+        session_usd_ceiling=1.0,
+        rates=CostRates(usd_per_prompt_token=0.001),
+        estimated_completion_tokens=0,
+    )
+    budget.reserve_before_call(0.5)
+    assert budget.reserved_usd == pytest.approx(0.5)
+
+    budget.release_reservation(0.5)
+
+    assert budget.reserved_usd == 0.0
+    assert budget.session_spent_usd == 0.0
+    # The headroom is free again: a reserve of the whole ceiling is granted.
+    assert budget.reserve_before_call(1.0) == pytest.approx(1.0)

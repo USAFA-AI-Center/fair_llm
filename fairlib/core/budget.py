@@ -152,10 +152,12 @@ class CostBudget:
     (an unbounded wait, so budgets in one process take turns), then a
     cross-process flock that waits up to 30 s for another process, so
     concurrent charges never lose an update and DayLedgerBusyError means a
-    peer process held the lock that long. That wait is paid once per stuck
-    peer: the steps queued on the ledger path while a wait ran out, on any
-    budget of the path, try the lock once each, so a reserve among them is
-    refused at once, and a step queued after it waits in full.
+    peer process held the lock that long. That wait is paid once per queue
+    of steps waiting behind it: the steps queued on the ledger path while a
+    wait ran out, on any budget of the path, try the lock once each, so a
+    reserve among them is refused at once. A step that arrives after the
+    wait ran out waits in full again, so a peer that stays stuck costs each
+    later arrival a whole wait.
     The settle and release a busy or failing write cannot land are kept in
     process, logged, and written by the next transaction. Reads that only
     advise (the constructor, a day roll, gate_before_call) take no lock:
@@ -167,9 +169,10 @@ class CostBudget:
     never wait on a ledger step: they use a short lock that is never held
     across file work, and return the figures as of the last completed step,
     since a step publishes reserved, session and day spend together once
-    its write has landed or been deferred. The exception is a UTC day roll
-    while a step holds the budget: day_spent_usd then reads the new day's
-    figure from the ledger file.
+    its write has landed or been deferred. A step whose write raises hands
+    back only its hold: session and day spend are not advanced. The other
+    exception is a UTC day roll while a step holds the budget: day_spent_usd
+    then reads the new day's figure from the ledger file.
 
     The methods are synchronous. The async paths (ModelInvocation under
     async with, and consume_model_stream) run them through
@@ -1011,9 +1014,9 @@ class _DayLedgerFileLock(PosixFileLock):
             )
         else:
             message = (
-                f"could not lock day ledger at {lock_path}: another process "
-                f"held it past the {self._LOCK_TIMEOUT_S:.2f}s wait while "
-                "this call was queued"
+                f"could not lock day ledger at {lock_path}: a wait on this "
+                "ledger ran out while this call was queued, and the lock was "
+                "busy on its one try"
             )
         super().__init__(
             lock_path,

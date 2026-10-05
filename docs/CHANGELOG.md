@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   number, included) is quarantined with `JobQuarantinedEvent`; a job file whose move into `corrupt/` fails is
   left in place with one warning naming it per queue instance, and no event is emitted; a queue names at most 1024
   such files at a time and forgets one that a scan of its folder no longer lists, and a queue operation that meets
-  more counts them in one warning.
+  more counts them in one warning, given when that count differs from the last one the queue reported.
   `recover_interrupted_sessions` returns every session it marks interrupted; a running session it cannot rewrite
   (data the writer refuses, such as NaN) stays running and is named in a warning. A pending job, or a claimed job
   whose lease has expired, whose id is outside the alphabet is quarantined with `JobQuarantinedEvent`, and
@@ -74,14 +74,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read-modify-write of the ledger (a model call writes it twice: reserve and settle). Budgets on one ledger in one
   process take turns at an in-process gate, and on the async paths their steps run in order on one thread per ledger
   (`fairlib-day-ledger`); the cross-process lock waits up to 30 s for another process, so `DayLedgerBusyError` means a
-  peer process held it that long. A stuck peer costs that wait once: the steps queued on the ledger while a wait ran
-  out, on every budget of the ledger, try the lock once each, so a reserve among them is refused at once and a settle
-  or release is kept in process; a step queued after the wait ran out waits in full. Each write fsyncs the file under
+  peer process held it that long. That wait is paid once per queue of steps waiting behind it: the steps queued on the
+  ledger while a wait ran out, on every budget of the ledger, try the lock once each, so a reserve among them is
+  refused at once and a settle or release is kept in process; a step that arrives after the wait ran out waits in
+  full again, so a peer that stays stuck costs each later arrival a whole wait. Each write fsyncs the file under
   the lock and the directory after the lock is released. A settle or release that a busy lock or an `OSError` keeps
   from the file is logged, kept in process and written by the next ledger write. The constructor, a day roll and
   `gate_before_call` read the ledger without a lock, and `session_spent_usd`, `reserved_usd`, `day_spent_usd` and
   `attach` never wait on a ledger write: they return the figures as of the last completed reserve, settle or release,
-  whose reserved, session and day spend change together once its write lands or is deferred; after a UTC day roll
+  whose reserved, session and day spend change together once its write lands or is deferred (a step whose write
+  raises hands back only its hold, and session and day spend are not advanced); after a UTC day roll
   while a step holds the budget, `day_spent_usd` reads the new day's figure from the ledger file. One ledger is a
   serial resource of about one call per two durable writes (about 8 calls/s across processes measured on a local
   disk).
