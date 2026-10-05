@@ -16,7 +16,7 @@ stateless construction transform with no state or polymorphism to earn a
 class.
 """
 
-from typing import Any, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from fairlib.core.capability_bag import CapabilityBag, attenuate
 from fairlib.core.errors import CapabilityAttenuationError, ConfigurationError
@@ -27,6 +27,7 @@ from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.limits import exact_isinstance, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.prompts import PromptBuilder
 from fairlib.modules.action.executor import ToolExecutor
@@ -155,7 +156,7 @@ def _worker_ceilings(
     capability_bag: Optional[CapabilityBag],
     parent_agent_id: str,
     *,
-    visited: Optional[set[int]] = None,
+    visited: Optional[Dict[int, Tuple[Optional[CapabilityBag], str]]] = None,
 ) -> List[Tuple[WorkerAgentTool, Optional[CapabilityBag], str]]:
     """Each WorkerAgentTool reachable from worker_tools, the bag wiring stamps on it, and its delegator's id.
 
@@ -164,16 +165,36 @@ def _worker_ceilings(
     delegating tool installs on each delegation: that tool's child bag under
     its own parent bag, or under its ceiling when it has none, so a
     grandchild never recovers a grant the intermediate worker never held.
-    Raises CapabilityAttenuationError, naming the tool, when a delegating
-    tool's worker_bag widens the bag it attenuates under.
+    Each tool is reached under exactly one ceiling: one tool instance
+    reached on two paths (on the roster and under another worker, or under
+    two workers) must be reached under equal ceilings, since wiring stamps
+    one parent bag on it.
+
+    Raises:
+        CapabilityAttenuationError: When a delegating tool's worker_bag
+            widens the bag it attenuates under, naming the tool.
+        ConfigurationError: When one tool is reached under two different
+            ceilings, naming the tool and both delegators.
     """
     if visited is None:
-        visited = set()
+        visited = {}
     walked: List[Tuple[WorkerAgentTool, Optional[CapabilityBag], str]] = []
     for tool in worker_tools:
-        if not isinstance(tool, WorkerAgentTool) or id(tool) in visited:
+        if not isinstance(tool, WorkerAgentTool):
             continue
-        visited.add(id(tool))
+        seen = visited.get(id(tool))
+        if seen is not None:
+            earlier_ceiling, earlier_delegator = seen
+            if earlier_ceiling != capability_bag:
+                raise ConfigurationError(
+                    f"Worker tool '{tool.name}' is reached under two different "
+                    f"capability ceilings, from '{earlier_delegator}' and from "
+                    f"'{parent_agent_id}', and wiring stamps one parent bag on "
+                    "it. Give each delegation path its own WorkerAgentTool "
+                    "instance."
+                )
+            continue
+        visited[id(tool)] = (capability_bag, parent_agent_id)
         walked.append((tool, capability_bag, parent_agent_id))
         nested = _nested_worker_tools(tool)
         if not nested:
@@ -279,8 +300,9 @@ def build_worker_manager(
             (role, examples, workflow). fairlib ships no prompt content;
             the planner merges its mandatory format instructions either way.
         events: An event bus shared by the manager and its executor.
-        security_manager: Optional security component forwarded to the
-            executor, which then screens every delegation's validated
+        security_manager: Optional AbstractSecurityManager forwarded to the
+            executor (any other object is refused with ConfigurationError),
+            which then screens every delegation's validated
             input before dispatch. The same manager is also applied to each
             nested worker agent's ToolExecutor so egress policy is enforced at
             every delegation level (set security_manager on each agent if you
@@ -336,6 +358,14 @@ def build_worker_manager(
 
     # Every refusal below is decided before any caller object changes: the
     # walk reads the tools and changes nothing.
+    if security_manager is not None and not exact_isinstance(
+        security_manager, AbstractSecurityManager
+    ):
+        raise ConfigurationError(
+            f"build_worker_manager was given a {type_name(security_manager)} as "
+            "its security manager; it takes an AbstractSecurityManager, whose "
+            "capability bag, clones and event bus the wiring reads."
+        )
     manager_bag = (
         security_manager.get_capability_bag() if security_manager is not None else None
     )

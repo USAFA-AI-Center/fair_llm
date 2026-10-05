@@ -630,3 +630,70 @@ def test_a_nested_worker_document_runs_under_the_settings_bag(
     assert len(llm.seen_bags) == 5
     for bag in llm.seen_bags:
         assert bag is not None and bag.is_subset_of(settings_bag)
+
+
+@pytest.mark.parametrize("order", ["leaf-first", "mid-first"])
+def test_a_worker_tool_reached_under_two_ceilings_is_refused(order: str) -> None:
+    """A tool both on the roster and nested under another worker has no single ceiling."""
+    llm = _ScriptedModel([])
+    leaf_worker = _worker_with(llm, _ExternalProbeTool())
+    leaf = WorkerAgentTool(leaf_worker, name="leaf", description="Leaf.")
+    mid = WorkerAgentTool(_worker_with(llm, leaf), name="mid", description="Mid.")
+    team = CapabilityBag.from_grants(
+        tools=["leaf", "mid", "external_probe"], models=[MODEL_ID]
+    )
+    roster = [leaf, mid] if order == "leaf-first" else [mid, leaf]
+    with pytest.raises(ConfigurationError, match="'leaf'") as info:
+        build_worker_manager(
+            llm,
+            roster,
+            security_manager=BasicSecurityManager(capability_bag=team),
+            capability_bag=team,
+        )
+    assert "two different capability ceilings" in str(info.value)
+    assert leaf.parent_bag is None and mid.parent_bag is None
+    assert leaf_worker.tool_executor.security_manager is None
+
+
+def test_a_worker_tool_reached_twice_under_one_ceiling_builds() -> None:
+    """The same tool reached on two paths under an equal ceiling is wired once."""
+    llm = _ScriptedModel([])
+    leaf = WorkerAgentTool(
+        _worker_with(llm, _ExternalProbeTool()), name="leaf", description="Leaf."
+    )
+    team = CapabilityBag.from_grants(
+        tools=["leaf", "mid", "external_probe"], models=[MODEL_ID]
+    )
+    mid = WorkerAgentTool(
+        _worker_with(llm, leaf), name="mid", description="Mid.", worker_bag=team
+    )
+    build_worker_manager(
+        llm,
+        [leaf, mid],
+        security_manager=BasicSecurityManager(capability_bag=team),
+        capability_bag=team,
+    )
+    assert leaf.parent_bag == team
+
+
+class _DuckSecurityManager:
+    """A security manager that is not an AbstractSecurityManager."""
+
+    def validate_input(self, value: object, schema: object = None) -> bool:
+        return True
+
+    def bind_event_bus(self, bus: object) -> None:
+        self.bus = bus
+
+
+def test_a_security_manager_outside_the_interface_is_refused_typed() -> None:
+    llm = _ScriptedModel([])
+    leaf = WorkerAgentTool(_simple_worker(llm), name="leaf", description="Leaf.")
+    with pytest.raises(ConfigurationError, match="_DuckSecurityManager") as info:
+        build_worker_manager(
+            llm,
+            [leaf],
+            security_manager=_DuckSecurityManager(),  # type: ignore[arg-type]
+        )
+    assert "AbstractSecurityManager" in str(info.value)
+    assert leaf.parent_bag is None

@@ -320,10 +320,6 @@ class WorkerAgentTool(AbstractTool):
                 return name
         return None
 
-    def _requested_bag(self) -> Optional[CapabilityBag]:
-        """Child grants requested for this spawn."""
-        return self._requested_bag_under(self.parent_bag)
-
     def _requested_bag_under(
         self, parent_bag: Optional[CapabilityBag]
     ) -> Optional[CapabilityBag]:

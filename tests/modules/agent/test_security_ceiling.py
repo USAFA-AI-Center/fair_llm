@@ -20,6 +20,7 @@ from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
     BudgetExceededError,
     CapabilityAttenuationError,
+    ConfigurationError,
     ToolInvocationError,
 )
 from fairlib.core.event_bus import AgentEventBus
@@ -565,3 +566,32 @@ def test_a_nested_agent_without_a_manager_leaves_the_outer_external_count() -> N
     assert not third.succeeded
     assert third.error is not None
     assert isinstance(third.error.__cause__, BudgetExceededError)
+
+
+class _MalformedBagManager(BasicSecurityManager):
+    """A manager whose bag answer is not a CapabilityBag."""
+
+    def get_capability_bag(self) -> Any:
+        return {"tools": ["echo"]}
+
+
+@pytest.mark.parametrize("where", ["enclosing", "own"])
+def test_a_bag_answer_that_is_not_a_capability_bag_is_refused(where: str) -> None:
+    """A malformed bag answer never reads as no bag, which would drop the ceiling."""
+    echo = _Recorded("echo")
+    llm = _RecordingModel(_turn(("echo", {"input": "x"})), _final("done"))
+    if where == "enclosing":
+        own = BasicSecurityManager(
+            capability_bag=CapabilityBag.from_grants(tools=["echo"], models=[MODEL])
+        )
+        scope = security_manager_scope(_MalformedBagManager())
+    else:
+        own = _MalformedBagManager()
+        scope = _scope("echo")
+    agent = _agent(llm, echo, manager=own)
+    with scope:
+        with pytest.raises(ConfigurationError, match="_MalformedBagManager") as info:
+            asyncio.run(agent.arun("hi"))
+    assert "dict" in str(info.value)
+    assert llm.calls == 0
+    assert echo.runs == []

@@ -120,13 +120,28 @@ def _effective_security_manager(
 def _bag_of(manager: "AbstractSecurityManager") -> Optional["CapabilityBag"]:
     """The bag manager carries, or None for a manager that reports none.
 
-    A manager that answers anything but a CapabilityBag carries none.
+    A manager with no get_capability_bag, or whose answer is None, carries
+    none. Any other answer that is not a CapabilityBag is refused, so a
+    malformed answer never reads as no bag and drops the ceiling.
+
+    Raises:
+        ConfigurationError: When the answer is neither None nor a
+            CapabilityBag, naming the manager and the answer's type.
     """
     from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.core.limits import exact_isinstance, type_name
 
     read = getattr(manager, "get_capability_bag", None)
     bag = read() if callable(read) else None
-    return bag if isinstance(bag, CapabilityBag) else None
+    if bag is None or exact_isinstance(bag, CapabilityBag):
+        return bag
+    from fairlib.core.errors import ConfigurationError
+
+    raise ConfigurationError(
+        f"The security manager {type_name(manager)} answered get_capability_bag "
+        f"with a {type_name(bag)}; it answers a CapabilityBag, or None when it "
+        "carries no bag."
+    )
 
 
 def current_isolation() -> Optional["IsolationLevel"]:

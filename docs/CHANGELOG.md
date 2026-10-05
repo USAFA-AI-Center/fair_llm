@@ -1491,8 +1491,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the workers everything: a delegation under it ends the manager's run with `CapabilityAttenuationError`, since the
   worker's own model is not granted), and refuses a `capability_bag` that grants anything the manager's own bag does not
   (`CapabilityAttenuationError` naming the excess). A `WorkerAgentTool` that carries a `worker_bag` and would get no
-  `parent_bag` from wiring is refused with `ConfigurationError` naming the tool; every refusal of the build is raised
-  before any tool, communicator or clone is changed, and a tool used outside the helper is refused when it delegates.
+  `parent_bag` from wiring is refused with `ConfigurationError` naming the tool, and so is one `WorkerAgentTool`
+  instance reached under two different ceilings (on the roster and under another worker, or under two workers;
+  the error names both delegators); a security manager that is not an `AbstractSecurityManager` is refused with
+  `ConfigurationError` naming its type. Every refusal of the build is raised before any tool, communicator or clone
+  is changed, and a tool used outside the helper is refused when it delegates.
   A team built by the agent factory under `security.grants` runs its workers under that bag: the manager's executor
   checks each worker's tool name against `security.grants.tools`, so the worker names are listed there, and a nested
   worker document runs under the same settings bag, never wider.
@@ -1500,7 +1503,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   under the manager of the enclosing `security_manager_scope` when it has none. When the enclosing manager carries
   a bag, the executor's manager must carry a bag inside it (`CapabilityBag.is_subset_of`, which compares tool
   grants by name or tag literally); an executor manager with no bag or a wider bag is refused with
-  `CapabilityAttenuationError` naming both before any tool runs. The enclosing bag is the ceiling; input
+  `CapabilityAttenuationError` naming both before any tool runs; a manager whose `get_capability_bag` answers
+  anything but `None` or a `CapabilityBag` is refused with `ConfigurationError` naming it, never read as carrying
+  no bag. The enclosing bag is the ceiling; input
   validation, isolation levels, `allowed_egress`, bounded-run policy and the EXTERNAL ceiling stay the executor
   manager's. A call refused with `CapabilityAttenuationError` (the executor's bag, a nested agent's refusal, or a
   worker bag wider than its parent) settles in `aexecute_batch` as a failed `ToolCallResult` whose
@@ -1508,6 +1513,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SimpleAgent.arun` raises it before any observation of that batch reaches the model or memory, and dispatches no
   further tool retry once any result of the turn carries it. A run resets the EXTERNAL counters of its executor's
   own manager only, never of an enclosing manager it inherits.
+- **Breaking:** `SimpleAgent` binds its event bus on its executor's security manager only when that manager is an
+  `AbstractSecurityManager`; a manager outside the interface receives no bus, so it publishes no `BoundedRunEvent` or
+  `BudgetExceededEvent` where the agent listens. Migration: subclass `AbstractSecurityManager`.
 - **Breaking:** a bounded child does not start a bounded child. A tool that runs its own bounded run (such as
   `CodeExecutionTool`) and is named under `limits.compute.tools` has its inner run refused with
   `SandboxUnavailableError` naming the setting.
