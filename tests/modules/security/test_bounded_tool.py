@@ -1759,8 +1759,44 @@ class TestTheRuleSetOfADeclaration:
         if prefixes is not None:
             arguments["capability_bag"] = bag_to_wire(_bag(path_prefixes=prefixes))
         return bounded_runner._path_grants(
-            arguments, {"read": [], "write": [], **declared}, "the tool"
+            arguments,
+            {"read": [], "write": [], **declared},
+            "the tool",
+            bounded_runner._carried_prefixes(arguments, "the tool"),
         )
+
+    @linux_only
+    def test_an_isolated_dispatch_rebuilds_the_carried_bag_once(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        from fairlib.core.capability_bag import bag_to_wire
+        from fairlib.core.sandbox import BOUNDED_TOOL_ENTRY_POINT
+        from fairlib.modules.security import bounded_runner
+
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        rebuilt: list = []
+        real = bounded_runner.bag_from_wire
+
+        def counting(wire: Any) -> CapabilityBag:
+            rebuilt.append(wire)
+            return real(wire)
+
+        monkeypatch.setattr(bounded_runner, "bag_from_wire", counting)
+        arguments = {
+            "tool": "fairlib.modules.security.sandbox_selftest:SelftestTool",
+            "capability_bag": bag_to_wire(_bag(path_prefixes=[str(ws)])),
+        }
+        _, grants, _ = bounded_runner.BoundedRunner()._isolated_rules(
+            BOUNDED_TOOL_ENTRY_POINT,
+            bounded_runner._module_of(BOUNDED_TOOL_ENTRY_POINT),
+            arguments,
+            bounded_runner._Declared(None, False, {"read": [str(ws)], "write": []}),
+            "the tool",
+            None,
+        )
+        assert grants[protocol.FIELD_READ_DIRS] == (os.path.realpath(ws),)
+        assert len(rebuilt) == 1
 
     def test_a_declaration_is_attenuated_under_the_bag(self, tmp_path) -> None:
         inside = tmp_path / "ws" / "a"

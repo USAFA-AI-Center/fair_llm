@@ -776,6 +776,7 @@ def _path_grants(
     arguments: Mapping[str, JsonValue],
     declared: Optional[JsonValue],
     subject: str,
+    prefixes: Optional[tuple[str, ...]],
 ) -> dict[str, tuple[str, ...]]:
     """The kernel rules an isolated tool dispatch gets, as named.
 
@@ -787,9 +788,9 @@ def _path_grants(
     no rule. A rule needs an existing path, so a path that does not exist is
     refused here, before any child starts; nothing is created for it. The
     paths are the declaration's and the bag's own, so the links on the way
-    to each can be checked; the child is sent their real paths.
+    to each can be checked; the child is sent their real paths. prefixes
+    are the carried bag's (_carried_prefixes), None when no bag is carried.
     """
-    prefixes = _carried_prefixes(arguments, subject)
     if declared is not None:
         read, write = _carried_path_grants(declared, subject)
         if prefixes is not None:
@@ -2741,11 +2742,11 @@ class BoundedRunner:
         grants = _NO_GRANTS
         bag_paths: tuple[str, ...] = ()
         if entry_point == BOUNDED_TOOL_ENTRY_POINT:
-            grants = _path_grants(arguments, declared.paths, subject)
-            prefixes = _carried_prefixes(arguments, subject) or ()
+            prefixes = _carried_prefixes(arguments, subject)
+            grants = _path_grants(arguments, declared.paths, subject, prefixes)
             # Every existing prefix of the bag: a tool that declares no path
             # grants and mutates writes each of them under the same bag.
-            bag_paths = tuple(p for p in prefixes if os.path.lexists(p))
+            bag_paths = tuple(p for p in prefixes or () if os.path.lexists(p))
         path_grants = grants
         programs: Optional[_Programs] = None
         if declared.carries_programs:

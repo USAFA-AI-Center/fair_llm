@@ -1136,7 +1136,12 @@ def test_a_side_file_that_cannot_be_written_keeps_the_delta_in_process_and_logs(
     finally:
         peer.release()
     assert budget._pending_day_deltas == {budget._day_key: pytest.approx(0.25)}
-    assert any("kept in process" in r.getMessage() for r in caplog.records)
+    assert any(
+        r.levelno == logging.WARNING
+        and "to a side file" in r.getMessage()
+        and "kept in process" in r.getMessage()
+        for r in caplog.records
+    )
     assert _side_names(ledger) == []
     _transact(budget)
     assert _day_total(ledger) == pytest.approx(1.25)
@@ -1305,7 +1310,7 @@ def test_a_read_straddling_a_fold_and_a_prune_retries_and_is_exact(
 
 
 def test_a_read_every_attempt_of_which_is_crossed_returns_the_fail_closed_bound(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     ledger = tmp_path / "day.json"
     ledger.write_text(json.dumps({_today(): 5.0, "seq": 1}), encoding="utf-8")
@@ -1321,10 +1326,14 @@ def test_a_read_every_attempt_of_which_is_crossed_returns_the_fail_closed_bound(
         return seen
 
     monkeypatch.setattr(budget_module, "_read_side_files", a_commit_lands_each_time)
-    spent = budget_module._read_day_spent_unlocked(ledger, _today())
+    with caplog.at_level(logging.WARNING, logger="fairlib.core.budget"):
+        spent = budget_module._read_day_spent_unlocked(ledger, _today())
     # The true spend is 4.0; the bound counts the positive delta only.
     assert spent == pytest.approx(6.0)
     assert _document(ledger)["seq"] == 1 + 3
+    (warned,) = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert str(ledger) in warned.getMessage()
+    assert "upper bound" in warned.getMessage()
 
 
 def test_after_release_the_ledger_directory_syncs_then_files_go_then_their_directory(

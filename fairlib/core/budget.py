@@ -1381,7 +1381,7 @@ def _read_day_spent_unlocked(path: Path, day_key: str) -> float:
     result is the last ledger read's day value plus only the positive deltas
     of the files its record does not hold, a bound never below the spend of
     the deferrals the read saw, so a gate deciding on it refuses early
-    rather than late.
+    rather than late; that fallback is logged as a warning.
     """
     last: dict = {}
     deferred: Dict[str, Dict[str, float]] = {}
@@ -1398,6 +1398,12 @@ def _read_day_spent_unlocked(path: Path, day_key: str) -> float:
             )
             return max(0.0, spent)
     recorded = set(_folded_ids(last, path))
+    logger.warning(
+        "CostBudget day ledger %s changed during each of %d reads; the day's "
+        "spend is read as an upper bound (positive deferred deltas only).",
+        path,
+        _UNLOCKED_READ_ATTEMPTS,
+    )
     return CostBudget._require_day_usd(last, day_key, path) + sum(
         max(0.0, deltas.get(day_key, 0.0))
         for side_id, deltas in deferred.items()

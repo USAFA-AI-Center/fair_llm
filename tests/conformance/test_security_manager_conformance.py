@@ -15,6 +15,7 @@ from fairlib.conformance import (
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
     CapabilityDeniedError,
+    EgressPolicyDeniedError,
     GrantKind,
     SandboxUnavailableError,
 )
@@ -186,3 +187,38 @@ def test_a_factory_returning_one_object_twice_fails_the_case() -> None:
     findings = _findings(lambda: shared)
     assert {f.status for f in findings.values()} == {CheckStatus.FAILED}
     assert all("fresh manager" in f.detail for f in findings.values())
+
+
+class _AllowlistFirst(_Bare):
+    """An allowlist checked before the host check, admitting only its hosts."""
+
+    allowed: frozenset = frozenset({("example.org", 443)})
+
+    def validate_network_egress(self, host: str, port: int) -> None:
+        if (host, port) not in self.allowed:
+            raise EgressPolicyDeniedError("not allowlisted", host=host, port=port)
+        super().validate_network_egress(host, port)
+
+
+class _AllowlistAdmitsTheProbe(_AllowlistFirst):
+    allowed = frozenset({("conformance.invalid", 443)})
+
+
+class _AllowlistAdmitsTheProbeSkipsTheHostCheck(_AllowlistAdmitsTheProbe):
+    def validate_network_egress(self, host: str, port: int) -> None:
+        if (host, port) not in self.allowed:
+            raise EgressPolicyDeniedError("not allowlisted", host=host, port=port)
+
+
+def test_an_allowlist_refusing_the_probe_skips_the_egress_check() -> None:
+    finding = _findings(_AllowlistFirst)["egress_reaches_host_check"]
+    assert finding.status is CheckStatus.SKIPPED
+    assert "conformance.invalid:443" in finding.detail
+    assert "allow" in finding.detail and "not checked" in finding.detail
+
+
+def test_an_allowlist_that_admits_the_probe_is_checked() -> None:
+    findings = _findings(_AllowlistAdmitsTheProbe)
+    assert findings["egress_reaches_host_check"].status is CheckStatus.PASSED
+    skipping = _findings(_AllowlistAdmitsTheProbeSkipsTheHostCheck)
+    assert skipping["egress_reaches_host_check"].status is CheckStatus.FAILED

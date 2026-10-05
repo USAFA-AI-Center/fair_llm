@@ -26,15 +26,8 @@ class WorkingMemory(AbstractMemory):
                 the smallest window that holds the request of the turn in
                 progress and the newest message after it.
         """
-        if type(max_size) is int and max_size < 2:
-            raise ConfigurationError(
-                f"WorkingMemory max_size must be at least 2, got {max_size}: "
-                "the window keeps the request of the turn in progress and the "
-                "newest message after it."
-            )
-        exact_int(max_size, "WorkingMemory max_size", minimum=2)
         self.history: List[Message] = []
-        self.max_size = max_size
+        self.max_size = exact_int(max_size, "WorkingMemory max_size", minimum=2)
 
     def add_message(self, message: Message):
         """Adds a message to the history and trims if it exceeds max_size.

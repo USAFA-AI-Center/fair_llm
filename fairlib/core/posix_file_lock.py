@@ -67,24 +67,28 @@ class PosixFileLock:
             raise
         self._handle = handle
         deadline = time.monotonic() + self._timeout_s
-        while True:
-            try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return self
-            except BlockingIOError:
-                if time.monotonic() >= deadline or self._stop_waiting():
-                    self._close()
-                    message = self._busy_message or (
-                        f"could not lock {self._lock_path} "
-                        f"within {self._timeout_s:.2f}s"
-                    )
-                    raise self._busy_error(message)
-                time.sleep(self._retry_s)
-            except OSError as exc:
-                self._close()
-                raise ConfigurationError(
-                    f"could not lock {self._lock_path}: {exception_text(exc)}"
-                ) from exc
+        try:
+            while True:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return self
+                except BlockingIOError:
+                    if time.monotonic() >= deadline or self._stop_waiting():
+                        message = self._busy_message or (
+                            f"could not lock {self._lock_path} "
+                            f"within {self._timeout_s:.2f}s"
+                        )
+                        raise self._busy_error(message)
+                    time.sleep(self._retry_s)
+                except OSError as exc:
+                    raise ConfigurationError(
+                        f"could not lock {self._lock_path}: {exception_text(exc)}"
+                    ) from exc
+        except BaseException:
+            # Nothing is held yet: the descriptor closes whatever ended the
+            # wait, an interrupt or a subclass's _stop_waiting included.
+            self._close()
+            raise
 
     def _close(self) -> None:
         handle, self._handle = self._handle, None

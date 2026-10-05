@@ -230,7 +230,10 @@ def _check_egress_reaches_host_check(
         if not seen:
             return _skipped(
                 check,
-                "the manager's allowlist refused the probe host before its host check",
+                f"the manager's allowlist refused the probe address "
+                f"{_PROBE_HOST}:{_PROBE_PORT} before its host check, so whether "
+                "validate_network_egress asks check_host_capability is not "
+                "checked; allow that address in the case's manager to check it",
             )
     except Exception as exc:
         return _failed(check, f"validate_network_egress raised {_raised(exc)}")

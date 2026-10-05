@@ -38,3 +38,39 @@ def test_the_lock_open_refuses_a_planted_symlink(tmp_path: Path, user) -> None:
         use()
     assert not target.exists()
     assert lock_path.is_symlink()
+
+
+def test_an_interrupted_wait_closes_the_lock_descriptor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A BaseException in the wait loop leaves no descriptor open."""
+    import fcntl
+    import os
+
+    from fairlib.core import posix_file_lock as module
+
+    lock_path = tmp_path / "x.lock"
+    opened: list[int] = []
+    real_open = os.open
+
+    def recording_open(*args: object, **kwargs: object) -> int:
+        fd = real_open(*args, **kwargs)  # type: ignore[arg-type]
+        opened.append(fd)
+        return fd
+
+    def busy(fd: int, operation: int) -> None:
+        raise BlockingIOError
+
+    def interrupted(seconds: float) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(module.os, "open", recording_open)
+    monkeypatch.setattr(fcntl, "flock", busy)
+    monkeypatch.setattr(module.time, "sleep", interrupted)
+    lock = module.PosixFileLock(lock_path, timeout_s=5.0)
+    with pytest.raises(KeyboardInterrupt):
+        lock.__enter__()
+    (fd,) = opened
+    with pytest.raises(OSError):
+        os.fstat(fd)
+    assert lock._handle is None

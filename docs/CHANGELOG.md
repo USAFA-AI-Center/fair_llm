@@ -1539,7 +1539,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on the day it was deferred for, by the next ledger transaction of any process; a folded file is removed only
   after the ledger's directory is synced. The ledger records the folded files under the key `folded` until they
   are removed and counts its writes under the key `seq`; a read of the day's spend outside the ledger lock retries
-  when a transaction lands during it, and otherwise refuses on an upper bound, never a lower one. A deferral whose
+  when a transaction lands during it, and otherwise refuses on an upper bound, never a lower one, with a warning
+  naming the ledger. A deferral whose
   file cannot be written is kept in process, logged, and written by that budget's next transaction; a side-file
   directory that is a symbolic link is refused with `ConfigurationError`.
 - **Breaking:** `check_chat_model_conformance` fails an adapter that does not override `control_token_texts`
@@ -1836,8 +1837,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   list, never part of one.
 - Memory exhaustion while collecting artifacts is reported as memory: under a memory bound, a child that runs out
   of memory opening or reading its working directory or a file in it answers the memory status, and a file it could
-  not read for lack of memory no longer comes back as an OK result without it (the file is still named on its
-  standard error).
+  not read for lack of memory is never an OK result without it (the file is still named on its
+  standard error). `sandbox_worker.collect_artifacts(..., memory_bound=True)` answers None for such a collection.
+- A cross-process lock file (the day ledger's, the work queue's) is closed when its wait ends by any exception, an
+  interrupt included, so no descriptor is left open.
 - Worker security-manager clones publish `BoundedRunEvent` and `BudgetExceededEvent` on the manager's bus.
 - A model-capability denial publishes one `CapabilityDeniedEvent` on every bus bound to the model, inside or outside
   an agent run; a registry lookup that raises `CapabilityDeniedError` publishes one too. The chat-model check
@@ -2591,7 +2594,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `make qa-standalone`: the security tests under a managed CPython 3.13 built from `uv.lock`, run from a copy of
   the working tree; the CI job `standalone-security` runs it.
 - `fairlib.conformance.check_security_manager_conformance`, `SecurityManagerConformanceCase(name, make_manager)`
-  and `SECURITY_MANAGER_CHECKS`: the security-manager conformance suite.
+  and `SECURITY_MANAGER_CHECKS`: the security-manager conformance suite. Its `egress_reaches_host_check` is skipped
+  for a manager whose allowlist refuses the probe address `conformance.invalid:443` before its host check; the
+  finding names the address, and a case whose manager allows it is checked.
 - `security.grants` in settings (null by default: no bag); `BasicSecurityManager.from_settings` attaches the bag it
   lists. Path prefixes are absolute after `~` expansion; `models` holds model ids as the adapter reports them
   (`describe_config().model_name`), not aliases.

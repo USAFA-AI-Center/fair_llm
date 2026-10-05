@@ -5137,6 +5137,44 @@ class TestTheTripCarriesThePartialOutput:
         assert tripped.stderr == "partial-err"
         assert tripped.stdout == ""
 
+    @pytest.mark.parametrize(
+        ("body", "bounds", "bound"),
+        [
+            (
+                "os.kill(os.getpid(), signal.SIGXCPU)\ntime.sleep(60)\n",
+                ComputeBounds(cpu_seconds=30.0, wall_seconds=PATIENCE_SECONDS),
+                Bound.CPU,
+            ),
+            (
+                "signal.signal(signal.SIGXFSZ, signal.SIG_DFL)\n"
+                "os.kill(os.getpid(), signal.SIGXFSZ)\ntime.sleep(60)\n",
+                ComputeBounds(file_bytes=1 << 16, wall_seconds=PATIENCE_SECONDS),
+                Bound.FILE_SIZE,
+            ),
+            (
+                "send(fd, handshake(address_space_bytes=1 << 28)"
+                " + result('memory', text='out of memory'))\n"
+                "os._exit(68)\n",
+                ComputeBounds(memory_bytes=1 << 28, wall_seconds=PATIENCE_SECONDS),
+                Bound.MEMORY,
+            ),
+        ],
+        ids=["cpu", "file_size", "memory"],
+    )
+    def test_a_cpu_file_size_or_memory_trip_carries_the_partial_output(
+        self, tmp_path, body, bounds, bound
+    ):
+        with pytest.raises(ResourceBoundExceededError) as caught:
+            _run_fake(
+                tmp_path,
+                "os.write(1, b'partial-out')\nos.write(2, b'partial-err')\n" + body,
+                bounds,
+            )
+        assert caught.value.bound is bound
+        assert caught.value.stdout == "partial-out"
+        assert caught.value.stderr == "partial-err"
+        assert "partial-out" not in str(caught.value)
+
     def test_the_partial_output_is_bounded_by_output_bytes(self):
         with pytest.raises(ResourceBoundExceededError) as caught:
             _run(
