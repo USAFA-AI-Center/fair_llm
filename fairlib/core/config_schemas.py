@@ -758,6 +758,17 @@ class OrchestrationSettings(BaseModel):
     """Cap on exponential backoff after a reclaim/restart."""
 
 
+class PersistenceLimits(BaseModel):
+    """Caps on the persisted files fairlib reads back. 0 = unlimited."""
+
+    max_document_bytes: int = Field(default=0, ge=0, le=_COUNT_CEILING)
+    """Bytes a persisted JSON file may hold when it is read: a session,
+    checkpoint, day ledger and its deferred side files, work-queue job,
+    claim marker, or FAISS mapping. A longer file is refused with
+    ConfigurationError naming it, after at most one byte past the cap is
+    read. 0 = unlimited."""
+
+
 class LimitsSettings(BaseModel):
     """Every cap in fairlib, grouped by the component that reads it.
 
@@ -780,6 +791,7 @@ class LimitsSettings(BaseModel):
     events: EventLimits = Field(default_factory=EventLimits)
     budget: BudgetLimits = Field(default_factory=BudgetLimits)
     orchestration: OrchestrationSettings = Field(default_factory=OrchestrationSettings)
+    persistence: PersistenceLimits = Field(default_factory=PersistenceLimits)
 
 
 class LoggingSettings(BaseModel):

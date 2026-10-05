@@ -25,7 +25,13 @@ from typing import Any, Callable, NamedTuple, Optional, Sequence
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.json_utils import MAX_JSON_DEPTH, MAX_QUOTED_KEY_CHARS, nests_too_deep
-from fairlib.core.limits import exact_isinstance, exact_str, exception_text, type_name
+from fairlib.core.limits import (
+    exact_isinstance,
+    exact_str,
+    exception_text,
+    limit,
+    type_name,
+)
 from fairlib.core.log import get_logger
 from fairlib.core.text_hygiene import LONE_SURROGATE, log_safe
 
@@ -43,6 +49,9 @@ __all__ = [
 logger = get_logger(__name__)
 
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
+_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
+_READ_CHUNK_BYTES = 1 << 16
 _STORAGE_ID = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}")
 _PLAIN_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,79}")
 # Ints this long are measured against the interpreter's limit on the digits
@@ -209,21 +218,116 @@ def read_json_document(path: str | Path, *, what: str) -> Any:
     The bytes are decoded as strict UTF-8 and parsed as one JSON value. NaN,
     Infinity and -Infinity are accepted, because earlier writers wrote them
     (the next save of such a value refuses it, see strict_json_data). The
-    shape of the value is the caller's to check.
+    shape of the value is the caller's to check. When
+    limits.persistence.max_document_bytes is set, at most one byte past it
+    is read, and a longer file is refused; 0, the default, reads the whole
+    file.
 
     Args:
         path: The file to read.
         what: What the file is, named with the path in a refusal.
 
     Raises:
-        ConfigurationError: Naming the file, when it is not valid UTF-8 or
-            not one JSON value, repeats a key in an object, holds a number
-            too long to read, or nests deeper than MAX_JSON_DEPTH.
+        ConfigurationError: Naming the file, when it is longer than
+            limits.persistence.max_document_bytes, not valid UTF-8 or not
+            one JSON value, repeats a key in an object, holds a number too
+            long to read, or nests deeper than MAX_JSON_DEPTH.
         OSError: When the file cannot be read (FileNotFoundError included).
     """
     target = Path(path)
     where = f"{what} {target}"
-    raw = target.read_bytes()
+    with open(target, "rb") as handle:
+        raw = _read_capped(handle.fileno(), where)
+    return _parse_document(raw, where)
+
+
+def _read_json_document_no_follow(path: str | Path, *, what: str) -> Any:
+    """Read a persisted JSON file as read_json_document does, never through a link.
+
+    The file is opened by _open_regular_no_follow, so a symbolic link at
+    the path, or anything that is not a regular file, is refused before a
+    byte is read. The day ledger, its deferred side files and the work
+    queue's claim markers are read this way: a link planted at one of those
+    paths never makes fairlib read, or later replace, the file it names.
+
+    Raises:
+        ConfigurationError: As read_json_document does, and when the path is
+            a symbolic link or not a regular file.
+        OSError: When the file cannot be opened or read (FileNotFoundError
+            included).
+    """
+    target = Path(path)
+    where = f"{what} {target}"
+    fd = _open_regular_no_follow(target, where)
+    try:
+        raw = _read_capped(fd, where)
+    finally:
+        os.close(fd)
+    return _parse_document(raw, where)
+
+
+def _open_regular_no_follow(target: Path, where: str) -> int:
+    """Open target for reading without following a link; return the descriptor.
+
+    One open with O_NOFOLLOW, never a check of the path followed by an open
+    of it, so a link swapped in between cannot be followed. The open does
+    not block, so a FIFO planted at the path cannot stall it, and the
+    descriptor is checked to be a regular file before it is returned.
+
+    Raises:
+        ConfigurationError: Naming the file, when it is a symbolic link (the
+            open fails with ELOOP) or not a regular file.
+        OSError: When the open fails otherwise (FileNotFoundError included).
+    """
+    try:
+        fd = os.open(target, os.O_RDONLY | _NOFOLLOW | _CLOEXEC | _NONBLOCK)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ConfigurationError(
+                f"{where} is a symbolic link, which is never followed."
+            ) from exc
+        raise
+    try:
+        regular = stat.S_ISREG(os.fstat(fd).st_mode)
+    except BaseException:
+        os.close(fd)
+        raise
+    if not regular:
+        os.close(fd)
+        raise ConfigurationError(f"{where} is not a regular file.")
+    return fd
+
+
+def _read_capped(fd: int, where: str) -> bytes:
+    """Read fd to its end, refusing more than limits.persistence.max_document_bytes.
+
+    With the cap set, at most one byte past it is read before the refusal;
+    0 reads everything.
+    """
+    cap = limit("limits", "persistence", "max_document_bytes")
+    chunks: list[bytes] = []
+    taken = 0
+    while True:
+        want = (
+            _READ_CHUNK_BYTES if cap == 0 else min(_READ_CHUNK_BYTES, cap + 1 - taken)
+        )
+        if want <= 0:
+            break
+        chunk = os.read(fd, want)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        taken += len(chunk)
+    if cap and taken > cap:
+        raise ConfigurationError(
+            f"{where} is longer than limits.persistence.max_document_bytes "
+            f"({cap} bytes)."
+        )
+    return b"".join(chunks)
+
+
+def _parse_document(raw: bytes, where: str) -> Any:
+    """Decode raw as strict UTF-8 and parse it as one JSON value (see read_json_document)."""
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as exc:

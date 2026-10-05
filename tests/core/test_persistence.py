@@ -531,3 +531,85 @@ def test_fsync_directory_is_silent_where_the_platform_cannot_sync_a_directory(
         fsync_directory(tmp_path)
 
     assert [r for r in caplog.records if r.levelno == logging.WARNING] == []
+
+
+def test_the_document_size_cap_is_off_by_default(tmp_path: Path) -> None:
+    from fairlib.core.config import settings
+    from fairlib.core.persistence import read_json_document
+
+    assert settings.limits.persistence.max_document_bytes == 0
+    target = tmp_path / "big.json"
+    target.write_text(json.dumps({"k": "x" * 200_000}), encoding="utf-8")
+    assert len(read_json_document(target, what="Session file")["k"]) == 200_000
+
+
+def test_a_document_past_the_cap_is_refused_after_at_most_one_byte_past_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fairlib.core.config import settings_overlay
+    from fairlib.core.persistence import read_json_document
+
+    real_read = os.read
+    taken: list[int] = []
+
+    def counting_read(fd: int, size: int) -> bytes:
+        chunk = real_read(fd, size)
+        taken.append(len(chunk))
+        return chunk
+
+    over = tmp_path / "over.json"
+    over.write_text(json.dumps({"k": "x" * 10_000}), encoding="utf-8")
+    fits = tmp_path / "fits.json"
+    fits.write_text(json.dumps({"k": "x" * 50}), encoding="utf-8")
+    assert fits.stat().st_size <= 64
+    monkeypatch.setattr(persistence_module.os, "read", counting_read)
+    with settings_overlay({"limits.persistence.max_document_bytes": 64}):
+        with pytest.raises(ConfigurationError) as caught:
+            read_json_document(over, what="Session file")
+        assert sum(taken) <= 65
+        assert read_json_document(fits, what="Session file") == {"k": "x" * 50}
+    assert "over.json" in str(caught.value)
+    assert "limits.persistence.max_document_bytes" in str(caught.value)
+    assert "64" in str(caught.value)
+
+
+def test_the_document_size_cap_is_read_from_settings_by_the_stores(
+    tmp_path: Path,
+) -> None:
+    from fairlib.core.config import settings_overlay
+
+    store = JsonSessionStore(tmp_path / "sessions")
+    store.save("s1", [Message(role="user", content="x" * 4000)])
+    checkpoint = tmp_path / "cp.json"
+    AgentCheckpoint(history_length=1, metadata={"note": "x" * 4000}).save(checkpoint)
+    with settings_overlay({"limits.persistence.max_document_bytes": 1024}):
+        with pytest.raises(ConfigurationError, match="max_document_bytes"):
+            store.load("s1")
+        with pytest.raises(ConfigurationError, match="max_document_bytes"):
+            AgentCheckpoint.load(checkpoint)
+    assert store.load("s1") is not None
+    AgentCheckpoint.load(checkpoint)
+
+
+def test_the_no_follow_open_refuses_a_link_a_fifo_and_a_directory(
+    tmp_path: Path,
+) -> None:
+    from fairlib.core.persistence import _read_json_document_no_follow
+
+    real = tmp_path / "real.json"
+    real.write_text('{"a": 1}', encoding="utf-8")
+    assert _read_json_document_no_follow(real, what="Day ledger") == {"a": 1}
+    link = tmp_path / "link.json"
+    link.symlink_to(real)
+    with pytest.raises(ConfigurationError, match="symbolic link"):
+        _read_json_document_no_follow(link, what="Day ledger")
+    fifo = tmp_path / "fifo.json"
+    os.mkfifo(fifo)
+    with pytest.raises(ConfigurationError, match="not a regular file"):
+        _read_json_document_no_follow(fifo, what="Day ledger")
+    folder = tmp_path / "folder.json"
+    folder.mkdir()
+    with pytest.raises(ConfigurationError, match="not a regular file"):
+        _read_json_document_no_follow(folder, what="Day ledger")
+    with pytest.raises(FileNotFoundError):
+        _read_json_document_no_follow(tmp_path / "absent.json", what="Day ledger")

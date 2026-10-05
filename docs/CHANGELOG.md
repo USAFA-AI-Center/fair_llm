@@ -1792,6 +1792,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A bound too large for the kernel call that applies it (`setrlimit` for the CPU, memory and file-size bounds,
   `setitimer` for the wall clock) is reported by the sandbox worker as the `confinement_failed` status naming that
   bound, never as an internal failure.
+- A malformed work-queue claim marker (not valid UTF-8, not one JSON object, nested too deep, a number too long
+  to read, a `worker_id` or `lease_token` that is not text) or one that is a symbolic link refuses that job's
+  release, completion or renewal with `ConfigurationError` naming the marker; other jobs are unaffected, and once
+  the lease runs out the job is reclaimed and its marker rewritten. A missing marker still reads as no marker.
 - The sandbox liveness pids file is written atomically: a caller polling it reads the earlier file or the whole
   list, never part of one.
 - Memory exhaustion while collecting artifacts is reported as memory: under a memory bound, a child that runs out
@@ -2567,6 +2571,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   part of the message; `ResourceExhaustedError.stdout` and `.stderr` (keywords `stdout=` and `stderr=`) carry them
   through `classify` and `with_tool_name`, its observation shows them to the model, and `CodeExecutionTool`'s
   wall-clock report returns them.
+- `limits.persistence.max_document_bytes` (0, off by default): the bytes a persisted JSON file (a session,
+  checkpoint, day ledger, work-queue job or claim marker, FAISS mapping) may hold when `read_json_document` reads
+  it back; a longer file is refused with `ConfigurationError` naming the file and the cap, after at most one byte
+  past the cap is read.
 - `ToolCallResult.security_refusal`: the `CapabilityAttenuationError` a call was refused with, else None; an agent
   loop that dispatches through `aexecute_batch` raises it before rendering that batch's observations.
 - `AbstractSecurityManager.bind_event_bus` (no-op default): the bus a manager publishes on, replaced by a later

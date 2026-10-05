@@ -316,6 +316,11 @@ limits:
     max_attempts: 0
     base_backoff_seconds: 0.5
     max_backoff_seconds: 30.0
+  persistence:
+    # Bytes a persisted JSON file (session, checkpoint, day ledger and its
+    # deferred side files, work-queue job, claim marker, FAISS mapping) may
+    # hold when read back; a longer file is refused. 0 = unlimited.
+    max_document_bytes: 0
 
 # --- Logging ---
 # When safe_logs is true every fairlib log record, including any exception

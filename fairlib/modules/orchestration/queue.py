@@ -49,6 +49,7 @@ from fairlib.core.limits import (
 )
 from fairlib.core.log import get_logger
 from fairlib.core.persistence import (
+    _read_json_document_no_follow,
     checked_storage_id,
     fsync_directory,
     is_storage_id,
@@ -499,34 +500,46 @@ class FileWorkQueue(AbstractWorkQueue):
 
     def _claim_worker_id(self, claim_marker: Path) -> Optional[str]:
         data = self._claim_marker_data(claim_marker)
-        if data is None:
-            return None
-        if exact_isinstance(data, dict):
-            owner = data.get("worker_id")
-            if owner is not None:
-                return exact_str(owner)
-            return None
-        text = exact_str(data).strip()
-        return text or None
+        return None if data is None else data.get("worker_id")
 
     def _claim_lease_token(self, claim_marker: Path) -> Optional[str]:
         data = self._claim_marker_data(claim_marker)
-        if not exact_isinstance(data, dict):
-            return None
-        token = data.get("lease_token")
-        if token is None:
-            return None
-        return exact_str(token)
+        return None if data is None else data.get("lease_token")
 
-    def _claim_marker_data(self, claim_marker: Path) -> Any:
+    def _claim_marker_data(self, claim_marker: Path) -> Optional[dict[str, Any]]:
+        """Read a claim marker as the JSON object a claim wrote; None when it is gone.
+
+        The marker is read with the strict persisted-file reader through a
+        no-follow open. A missing marker is None (a reclaim raced the
+        caller). Anything else that is not a JSON object whose worker_id and
+        lease_token are text or absent refuses this job's call with
+        ConfigurationError; every other job is unaffected, and once the
+        lease runs out the job is reclaimed and its marker rewritten.
+        """
         try:
-            raw = claim_marker.read_text(encoding="utf-8")
-        except OSError:
+            data = _read_json_document_no_follow(claim_marker, what="Claim marker")
+        except FileNotFoundError:
             return None
-        try:
-            return json.loads(raw)
-        except json.JSONDecodeError:
-            return raw.strip()
+        except ConfigurationError as exc:
+            raise ConfigurationError(
+                f"corrupt claim marker {claim_marker}: {exception_text(exc)}"
+            ) from exc
+        except OSError as exc:
+            raise ConfigurationError(
+                f"corrupt claim marker {claim_marker}: it cannot be read: "
+                f"{exception_text(exc)}"
+            ) from exc
+        if not exact_isinstance(data, dict):
+            raise ConfigurationError(
+                f"corrupt claim marker {claim_marker}: not a JSON object"
+            )
+        for key in ("worker_id", "lease_token"):
+            value = data.get(key)
+            if value is not None and type(value) is not str:
+                raise ConfigurationError(
+                    f"corrupt claim marker {claim_marker}: {key} is not text"
+                )
+        return data
 
     def get(self, job_id: str) -> Optional[JobRecord]:
         jid = _safe_job_id(job_id)
