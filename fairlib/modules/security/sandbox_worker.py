@@ -1020,7 +1020,9 @@ def collect_artifacts(
     directory: str,
     ceiling: int = ARTIFACT_BYTES_CEILING,
     skipped: Optional[list[str]] = None,
-) -> Union[dict[str, str], str]:
+    *,
+    memory_bound: bool = False,
+) -> Union[dict[str, str], str, "_OutOfMemory"]:
     """Read the regular files at the top level of directory; return why not.
 
     The answer maps each file's name to its bytes in base64. Every name is
@@ -1030,7 +1032,11 @@ def collect_artifacts(
     symbolic link, a device, a pipe, a file that cannot be opened or read,
     a name that is not text - is appended to skipped as the name and the
     reason. Files that hold more than ceiling bytes in all are refused with
-    the reason rather than cut.
+    the reason rather than cut. Under a memory bound, running out of memory
+    (ENOMEM) at the directory or at any file ends the collection with the
+    module's out-of-memory marker, after the file's name and reason are
+    appended to skipped: the bound was reached, which is not a file to
+    leave out.
     """
     notes: list[str] = [] if skipped is None else skipped
     found: dict[str, str] = {}
@@ -1038,6 +1044,8 @@ def collect_artifacts(
     try:
         directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     except OSError as exc:
+        if _out_of_memory(exc, memory_bound):
+            return _OUT_OF_MEMORY
         return (
             f"The working directory could not be opened: {os.strerror(exc.errno or 0)}."
         )
@@ -1059,6 +1067,8 @@ def collect_artifacts(
                 continue
             except OSError as exc:
                 notes.append(f"{name}: {_errno_name(exc)}")
+                if _out_of_memory(exc, memory_bound):
+                    return _OUT_OF_MEMORY
                 continue
             try:
                 mode = os.fstat(fd).st_mode
@@ -1081,17 +1091,34 @@ def collect_artifacts(
                     chunks.append(chunk)
             except OSError as exc:
                 notes.append(f"{name}: {_errno_name(exc)}")
+                if _out_of_memory(exc, memory_bound):
+                    return _OUT_OF_MEMORY
                 continue
             finally:
                 os.close(fd)
             found[name] = base64.b64encode(b"".join(chunks)).decode("ascii")
     except OSError as exc:
+        if _out_of_memory(exc, memory_bound):
+            return _OUT_OF_MEMORY
         return (
             f"The working directory could not be read: {os.strerror(exc.errno or 0)}."
         )
     finally:
         os.close(directory_fd)
     return found
+
+
+class _OutOfMemory:
+    """The answer of a memory-bounded collection that ran out of memory."""
+
+
+_OUT_OF_MEMORY = _OutOfMemory()
+"""What collect_artifacts answers when a memory-bounded collection met ENOMEM."""
+
+
+def _out_of_memory(exc: OSError, memory_bound: bool) -> bool:
+    """Whether a failed call of a memory-bounded collection ran out of memory."""
+    return memory_bound and exc.errno == errno.ENOMEM
 
 
 def _errno_name(exc: OSError) -> str:
@@ -1722,11 +1749,11 @@ class _Worker:
             raised = Reply(
                 STATUS_RAISED, text, type_name=name, kind=kind, denied=denied
             )
-            return self._with_artifacts(raised) if collect else raised
+            return self._with_artifacts(raised, memory_bound) if collect else raised
         returned = Reply(STATUS_OK, value=value)
-        return self._with_artifacts(returned) if collect else returned
+        return self._with_artifacts(returned, memory_bound) if collect else returned
 
-    def _with_artifacts(self, reply: Reply) -> Reply:
+    def _with_artifacts(self, reply: Reply, memory_bound: bool = False) -> Reply:
         """The reply with the files the entry point left, or without them and why.
 
         The working directory is the one the child started in; a worker that
@@ -1734,15 +1761,29 @@ class _Worker:
         over the ceiling refuse a value with the not_serializable status; a
         raise keeps its type, text, kind and denial, carries no files, and
         says in its text that they were not returned. A file left out is
-        named on descriptor 2, the entry point's standard error.
+        named on descriptor 2, the entry point's standard error. Under a
+        memory bound, a collection that ran out of memory is the memory
+        status, whatever the entry point returned or raised.
         """
         if not self._work_dir:
             return reply
         skipped: list[str] = []
-        found = collect_artifacts(self._work_dir, ARTIFACT_BYTES_CEILING, skipped)
+        try:
+            found = collect_artifacts(
+                self._work_dir,
+                ARTIFACT_BYTES_CEILING,
+                skipped,
+                memory_bound=memory_bound,
+            )
+        except MemoryError:
+            if not memory_bound:
+                raise
+            found = _OUT_OF_MEMORY
         for note in skipped:
             line = f"fairlib: file not returned: {note}"
             _write_all(2, bounded_text(line, 400).encode("ascii", "replace") + b"\n")
+        if isinstance(found, _OutOfMemory):
+            return Reply(STATUS_MEMORY, _MEMORY_TEXT)
         if isinstance(found, str):
             if reply.status != STATUS_RAISED:
                 return Reply(STATUS_NOT_SERIALIZABLE, found)

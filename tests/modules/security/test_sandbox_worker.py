@@ -1783,3 +1783,65 @@ class TestTheLibraryRefusalInTheHandshake:
             "which is refused in this test" in handshake[protocol.FIELD_LIBRARY_REFUSAL]
         )
         assert result["status"] == protocol.STATUS_NOT_IMPORTABLE
+
+
+def _no_memory(*args: Any, **kwargs: Any) -> Any:
+    raise OSError(errno.ENOMEM, "Cannot allocate memory")
+
+
+class TestMemoryExhaustionWhileCollectingArtifacts:
+    """A collection that ran out of memory under the memory bound is the memory bound."""
+
+    def _collect(self, tmp_path: Path, memory_bound: bool) -> Any:
+        worker = protocol._Worker()
+        worker._work_dir = str(tmp_path)
+        return worker._with_artifacts(
+            protocol.Reply(protocol.STATUS_OK, value=1), memory_bound=memory_bound
+        )
+
+    def test_enomem_at_the_directory_under_a_memory_bound_is_the_memory_status(
+        self, tmp_path, monkeypatch
+    ):
+        (tmp_path / "left.txt").write_text("left")
+        with monkeypatch.context() as patch:
+            patch.setattr(protocol.os, "open", _no_memory)
+            reply = self._collect(tmp_path, memory_bound=True)
+        assert reply.status == protocol.STATUS_MEMORY
+        with monkeypatch.context() as patch:
+            patch.setattr(protocol.os, "listdir", _no_memory)
+            reply = self._collect(tmp_path, memory_bound=True)
+        assert reply.status == protocol.STATUS_MEMORY
+
+    def test_other_failures_while_collecting_stay_not_serializable(
+        self, tmp_path, monkeypatch
+    ):
+        def denied(*args: Any, **kwargs: Any) -> Any:
+            raise OSError(errno.EACCES, "Permission denied")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(protocol.os, "open", denied)
+            reply = self._collect(tmp_path, memory_bound=True)
+        assert reply.status == protocol.STATUS_NOT_SERIALIZABLE
+        with monkeypatch.context() as patch:
+            patch.setattr(protocol.os, "open", _no_memory)
+            reply = self._collect(tmp_path, memory_bound=False)
+        assert reply.status == protocol.STATUS_NOT_SERIALIZABLE
+
+    def test_a_file_that_runs_out_of_memory_ends_collection_as_memory(
+        self, tmp_path, monkeypatch, capfd
+    ):
+        (tmp_path / "a.txt").write_text("first")
+        (tmp_path / "b.txt").write_text("second")
+        real_read = os.read
+
+        def read(fd: int, size: int) -> bytes:
+            if os.path.basename(os.readlink(f"/proc/self/fd/{fd}")) == "a.txt":
+                raise OSError(errno.ENOMEM, "Cannot allocate memory")
+            return real_read(fd, size)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(protocol.os, "read", read)
+            reply = self._collect(tmp_path, memory_bound=True)
+        assert reply.status == protocol.STATUS_MEMORY
+        assert not reply.artifacts
+        assert "file not returned: a.txt: ENOMEM" in capfd.readouterr().err

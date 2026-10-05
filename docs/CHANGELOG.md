@@ -1780,6 +1780,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bounded and rendered from the exception's real type; a file tool's failed read or write reports the system's
   message for the error number, never the host path the exception holds.
 - The tool conformance check `catalog_from_schema` passes tools with formatted or constrained string fields.
+- Memory exhaustion while collecting artifacts is reported as memory: under a memory bound, a child that runs out
+  of memory opening or reading its working directory or a file in it answers the memory status, and a file it could
+  not read for lack of memory no longer comes back as an OK result without it (the file is still named on its
+  standard error).
 - Worker security-manager clones publish `BoundedRunEvent` and `BudgetExceededEvent` on the manager's bus.
 - A model-capability denial publishes one `CapabilityDeniedEvent` on every bus bound to the model, inside or outside
   an agent run; a registry lookup that raises `CapabilityDeniedError` publishes one too. The chat-model check
