@@ -1,5 +1,5 @@
 import os
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
 
 from pydantic import (
     AwareDatetime,
@@ -146,8 +146,10 @@ class SecuritySettings(BaseModel):
     max_input_length: int = Field(default=10000, le=_COUNT_CEILING)
     """Maximum allowed length for user inputs."""
 
-    allowed_egress: Optional[List[Tuple[str, int]]] = None
-    """Allowlist of (host, port) pairs; when set, BasicSecurityManager rejects other egress."""
+    allowed_egress: Optional[
+        List[Tuple[str, Annotated[int, Field(ge=0, le=65535)]]]
+    ] = None
+    """Allowlist of (host, port) pairs, each port in 0..65535; when set, BasicSecurityManager rejects other egress."""
 
     grants: Optional[GrantsSettings] = None
     """The capability bag BasicSecurityManager.from_settings attaches; None enforces no grants."""
@@ -367,7 +369,7 @@ class ToolDispatchSettings(BaseModel):
     max_actions_per_turn: int = Field(default=16, ge=1, le=_COUNT_CEILING)
     """Upper bound on actions per planner turn; an oversized turn raises PlannerParseError before dispatch."""
 
-    max_tool_retries: StrictInt = Field(default=0, ge=0)
+    max_tool_retries: StrictInt = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Re-dispatch budget for retryable read-only tool failures within one turn; 0 disables. SimpleAgent's max_tool_retries None reads it."""
 
 
@@ -376,10 +378,10 @@ class LoopGuardSettings(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    repeat_signature_threshold: StrictInt = Field(default=3, ge=0)
+    repeat_signature_threshold: StrictInt = Field(default=3, ge=0, le=_COUNT_CEILING)
     """Consecutive turns with the same tool-call signature before the guard trips; 0 disables."""
 
-    consecutive_error_threshold: StrictInt = Field(default=3, ge=0)
+    consecutive_error_threshold: StrictInt = Field(default=3, ge=0, le=_COUNT_CEILING)
     """Consecutive turns with a failed or rejected call before the guard trips; 0 disables."""
 
     stop_on_trip: StrictBool = False
@@ -391,7 +393,7 @@ class AgentSettings(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    max_parse_attempts: StrictInt = Field(default=2, ge=1)
+    max_parse_attempts: StrictInt = Field(default=2, ge=1, le=_COUNT_CEILING)
     """Planner parse attempts per step before PlannerParseError propagates, counting the first."""
 
     loop_guard: LoopGuardSettings = Field(default_factory=LoopGuardSettings)

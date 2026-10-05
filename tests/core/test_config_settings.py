@@ -794,6 +794,8 @@ def test_a_malformed_grant_is_refused_at_load(
         ("limits:\n  compute:\n    wall_seconds: {}\n", "1.0e10", 2**31 - 1),
         ("limits:\n  files:\n    max_read_bytes: {}\n", 2**63, 2**63 - 1),
         ("rag_system:\n  retrieval:\n    default_top_k: {}\n", 2**63, 2**63 - 1),
+        ("agent:\n  max_parse_attempts: {}\n", 2**63, 2**63 - 1),
+        ("security:\n  allowed_egress: [['example.org', {}]]\n", 65536, 65535),
     ],
     ids=[
         "compute_memory",
@@ -802,6 +804,8 @@ def test_a_malformed_grant_is_refused_at_load(
         "compute_wall",
         "files",
         "retrieval",
+        "agent_parse_attempts",
+        "egress_port",
     ],
 )
 def test_a_cap_past_its_ceiling_is_refused_at_load(
@@ -813,3 +817,57 @@ def test_a_cap_past_its_ceiling_is_refused_at_load(
         load_settings(settings_file)
     settings_file.write_text(_MINIMAL_SETTINGS + section.format(at), encoding="utf-8")
     load_settings(settings_file)
+
+
+def _integer_slots(annotation: object, metadata: list, path: str) -> Iterator[tuple]:
+    """Every integer the settings schema can hold under annotation, with the constraints on it.
+
+    A model is walked field by field; an Optional passes its constraints to
+    its inner type; a list, tuple or dict element carries the constraints
+    written on the element type itself.
+    """
+    import types
+    import typing
+
+    from pydantic import BaseModel
+    from pydantic.fields import FieldInfo
+
+    origin = typing.get_origin(annotation)
+    if origin is typing.Annotated:
+        base, *extra = typing.get_args(annotation)
+        found = list(metadata)
+        for item in extra:
+            found.extend(item.metadata if isinstance(item, FieldInfo) else [item])
+        yield from _integer_slots(base, found, path)
+    elif annotation is bool:
+        return
+    elif annotation is int:
+        yield path, metadata
+    elif isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        for name, info in annotation.model_fields.items():
+            yield from _integer_slots(info.annotation, info.metadata, f"{path}.{name}")
+    elif origin in (typing.Union, types.UnionType):
+        for arg in typing.get_args(annotation):
+            yield from _integer_slots(arg, metadata, path)
+    elif origin is not None:
+        for index, arg in enumerate(typing.get_args(annotation)):
+            if arg is not Ellipsis:
+                yield from _integer_slots(arg, [], f"{path}[{index}]")
+
+
+def test_every_integer_setting_has_a_ceiling() -> None:
+    from fairlib.core.config_schemas import AppSettings
+    from fairlib.core.limits import _COUNT_CEILING
+
+    slots = list(_integer_slots(AppSettings, [], "settings"))
+    assert len(slots) > 50
+    unbounded = [
+        path
+        for path, metadata in slots
+        if not any(
+            getattr(item, "le", None) is not None
+            and getattr(item, "le") <= _COUNT_CEILING
+            for item in metadata
+        )
+    ]
+    assert unbounded == []

@@ -1548,8 +1548,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request verbatim (check `control_token_text_inert`; skipped for an empty declaration with no expected set).
   Migration: an adapter returns its model's control-token texts, or `frozenset()` when its wire carries roles as
   structure.
-- **Breaking:** integer settings have upper bounds: every integer field of the settings schema is at most
-  `2**63 - 1`, and the seconds of `limits.compute` (`cpu_seconds`, `wall_seconds`, `kill_grace_seconds`, and
+- **Breaking:** integer settings have upper bounds: every integer field of the settings schema (the agent's
+  `max_parse_attempts`, its loop-guard thresholds and `tool_dispatch.max_tool_retries` included) is at most
+  `2**63 - 1`, each `security.allowed_egress` port is in 0..65535, and the seconds of `limits.compute` (`cpu_seconds`, `wall_seconds`, `kill_grace_seconds`, and
   `cpu_seconds` / `wall_seconds` under `limits.compute.tools`) and of `limits.shell` (`default_timeout_seconds`,
   `max_timeout_seconds`) at most `2**31 - 1`. The ceilings are checked at load and when a `ComputeBounds` is built
   in code; a value past its ceiling is `ConfigurationError`. A cap read from settings that holds an int wider than
