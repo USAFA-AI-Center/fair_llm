@@ -18,9 +18,10 @@ entry point runs, and nothing else in fairlib binds it.
 
 from __future__ import annotations
 
+import weakref
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
-from typing import TYPE_CHECKING, Iterator, Optional
+from typing import TYPE_CHECKING, Dict, Iterator, Optional
 
 if TYPE_CHECKING:
     from fairlib.core.capability_bag import CapabilityBag
@@ -35,6 +36,26 @@ _CURRENT_SECURITY: ContextVar[Optional["AbstractSecurityManager"]] = ContextVar(
 _CURRENT_ISOLATION: ContextVar[Optional["IsolationLevel"]] = ContextVar(
     "fairlib_current_isolation", default=None
 )
+
+
+# Every refusal _bag_of raised, and every per-call copy a dispatch settled
+# from one, by identity while it lives: a call that failed with one of them
+# as its cause was refused by its security manager, wherever the read was.
+_SECURITY_REFUSALS: Dict[int, "weakref.ref[BaseException]"] = {}
+
+
+def _mark_security_refusal(refusal: BaseException) -> None:
+    """Record refusal as a security refusal for as long as it lives."""
+    key = id(refusal)
+    _SECURITY_REFUSALS[key] = weakref.ref(
+        refusal, lambda _: _SECURITY_REFUSALS.pop(key, None)
+    )
+
+
+def _is_security_refusal(value: object) -> bool:
+    """Whether value is a refusal _mark_security_refusal recorded, by identity."""
+    held = _SECURITY_REFUSALS.get(id(value))
+    return held is not None and held() is value
 
 
 def current_security_manager() -> Optional["AbstractSecurityManager"]:
@@ -126,7 +147,11 @@ def _bag_of(manager: "AbstractSecurityManager") -> Optional["CapabilityBag"]:
     so a malformed answer never reads as no bag and drops the ceiling, and
     an exception the read raises that is not a ConfigurationError is
     refused the same way, chained, so an adopter's failure never crosses a
-    fairlib boundary raw.
+    fairlib boundary raw; a ConfigurationError the read raises passes
+    unchanged, and a MemoryError, or any BaseException that is not an
+    Exception, propagates as raised. Every refusal raised here is a
+    security refusal (ToolCallResult.security_refusal reads it), so a
+    dispatch whose read fails ends its agent's run, wherever the read was.
 
     Raises:
         ConfigurationError: When the answer is neither None nor a
@@ -145,21 +170,28 @@ def _bag_of(manager: "AbstractSecurityManager") -> Optional["CapabilityBag"]:
     try:
         read = getattr(manager, "get_capability_bag", None)
         bag = read() if callable(read) else None
+    except MemoryError:
+        raise
     except Exception as exc:
         if exact_isinstance(exc, ConfigurationError):
+            _mark_security_refusal(exc)
             raise
-        raise ConfigurationError(
+        refusal = ConfigurationError(
             f"The security manager {type_name(manager)} raised "
             f"{exception_type_name(exc)} from get_capability_bag: "
             f"{exception_text(exc)}"
-        ) from exc
+        )
+        _mark_security_refusal(refusal)
+        raise refusal from exc
     if bag is None or exact_isinstance(bag, CapabilityBag):
         return bag
-    raise ConfigurationError(
+    refusal = ConfigurationError(
         f"The security manager {type_name(manager)} answered get_capability_bag "
         f"with a {type_name(bag)}; it answers a CapabilityBag, or None when it "
         "carries no bag."
     )
+    _mark_security_refusal(refusal)
+    raise refusal
 
 
 def current_isolation() -> Optional["IsolationLevel"]:

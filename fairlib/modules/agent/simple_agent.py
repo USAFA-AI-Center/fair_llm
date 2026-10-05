@@ -1719,10 +1719,11 @@ class SimpleAgent(BaseAgent):
     def _raise_security_refusal(results: Sequence[ToolCallResult]) -> None:
         """Raise the first security refusal a settled batch carries.
 
-        A call refused with CapabilityAttenuationError settles in the batch
-        like any failure; the run ends here with the refusal, typed, before
-        any observation, hook, verifier or memory append sees it, so the
-        model never reads it.
+        A call refused for security (ToolCallResult.security_refusal: a
+        CapabilityAttenuationError, or the ConfigurationError of a refused
+        bag answer) settles in the batch like any failure; the run ends here
+        with the refusal, typed, before any observation, hook, verifier or
+        memory append sees it, so the model never reads it.
         """
         for result in results:
             refusal = result.security_refusal

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, List, Optional, Sequence, cast
 
 from fairlib.core.errors import (
     CapabilityAttenuationError,
+    ConfigurationError,
     FairlibError,
     ToolInvocationError,
 )
@@ -22,6 +23,7 @@ from fairlib.core.interfaces.tools import (
 )
 from fairlib.core.limits import exact_isinstance
 from fairlib.core.message import Action
+from fairlib.core.security_context import _is_security_refusal
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.security import AbstractSecurityManager
@@ -56,10 +58,13 @@ class ToolCallResult:
             planners; a native tool-calling planner uses it to key the
             observation back to the provider's tool_call_id.
 
-    A call refused with CapabilityAttenuationError (an executor manager
-    wider than the enclosing scope's, a nested agent's refusal, a worker bag
-    wider than its parent) settles like any failed call, with the refusal
-    as its error's __cause__; security_refusal reads it.
+    A call refused for security settles like any failed call, with the
+    refusal as its error's __cause__; security_refusal reads it. That is a
+    CapabilityAttenuationError (an executor manager wider than the enclosing
+    scope's, a nested agent's refusal, a worker bag wider than its parent),
+    or the ConfigurationError a security manager's bag answer was refused
+    with (a read that raised or answered something other than a
+    CapabilityBag), wherever the dispatch or the tool read it.
     """
 
     tool_name: str
@@ -70,19 +75,25 @@ class ToolCallResult:
     call_id: Optional[str] = None
 
     @property
-    def security_refusal(self) -> Optional[CapabilityAttenuationError]:
-        """The CapabilityAttenuationError this call was refused with, else None.
+    def security_refusal(self) -> Optional[ConfigurationError]:
+        """The security refusal this call was refused with, else None.
 
         It is the error's __cause__ when that is a CapabilityAttenuationError
-        by its real type. An agent loop that dispatches through
-        aexecute_batch raises it before it renders any observation of the
-        batch, so the refusal never reaches the model or memory.
+        by its real type, or a ConfigurationError the typed bag reader
+        raised for this call, or the executor settled for it from the
+        dispatch's refused security snapshot, read by identity, so a
+        ConfigurationError the tool raises for itself is not one. An agent
+        loop that dispatches through aexecute_batch raises it before it
+        renders any observation of the batch, so the refusal never reaches
+        the model or memory.
         """
         if self.error is None:
             return None
         cause = self.error.__cause__
-        if exact_isinstance(cause, CapabilityAttenuationError):
-            return cast(CapabilityAttenuationError, cause)
+        if exact_isinstance(cause, CapabilityAttenuationError) or (
+            exact_isinstance(cause, ConfigurationError) and _is_security_refusal(cause)
+        ):
+            return cast(ConfigurationError, cause)
         return None
 
 
@@ -263,8 +274,9 @@ class AbstractToolExecutor(ABC):
         outcome of calls[i], success or failure. A call that fails becomes a
         result with succeeded False carrying the typed error; it never aborts
         another call and never raises across the batch boundary. A call
-        refused with CapabilityAttenuationError settles the same way, as a
-        failed result whose error's __cause__ is the refusal (read as
+        refused for security (a CapabilityAttenuationError, or a refused
+        bag answer; see ToolCallResult) settles the same way, as a failed
+        result whose error's __cause__ is the refusal (read as
         ToolCallResult.security_refusal); the executor never raises it across
         the batch boundary, and the agent loop raises it. Each result
         copies its call's call_id. An implementer reads each tool's member

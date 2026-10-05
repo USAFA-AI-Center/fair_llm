@@ -14,6 +14,7 @@ from typing import AsyncGenerator, Generator, List, Optional
 
 import pytest
 
+from fairlib.core.base_agent import BaseAgent
 from fairlib.core.budget import BudgetScope
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
@@ -781,3 +782,67 @@ def test_a_hand_wired_parent_bag_stands_in_a_team_built_with_no_ceiling() -> Non
     leaf = _leaf_tool(llm, parent_bag=_NARROW)
     build_worker_manager(llm, [leaf])
     assert leaf.parent_bag == _NARROW
+
+
+class _RecordingWorker(BaseAgent):
+    """A bare worker that records each delegation it runs."""
+
+    def __init__(self) -> None:
+        self.runs: List[str] = []
+
+    async def arun(self, user_input: object, **kwargs: object) -> str:  # type: ignore[override]
+        self.runs.append(str(user_input))
+        return "ran"
+
+
+@pytest.mark.parametrize("worker_bag", [_WIDE, None], ids=["worker-bag", "derived"])
+def test_a_worker_tool_wired_after_the_build_with_a_wider_parent_bag_is_refused(
+    worker_bag: Optional[CapabilityBag],
+) -> None:
+    """A delegation whose child bag reaches outside the delegating run's bag ends the run typed."""
+    narrow = CapabilityBag.from_grants(tools=["leaf", "late"], models=[MODEL_ID])
+    llm = _ScriptedModel([_manager_delegates("late", "go"), _manager_final("done")])
+    manager = _team(llm, _leaf_tool(llm), narrow)
+    worker = _RecordingWorker()
+    late = WorkerAgentTool(
+        worker,
+        name="late",
+        description="Wired after the build.",
+        parent_bag=_WIDE,
+        worker_bag=worker_bag,
+    )
+    manager.tool_executor.tool_registry.register_tool(late)
+    if worker_bag is None:
+        # The derived child bag holds the worker's model only, inside the
+        # narrow bag, so the delegation runs.
+        assert asyncio.run(manager.arun("go")) == "done"
+        assert worker.runs == ["go"]
+        return
+    with pytest.raises(CapabilityAttenuationError) as info:
+        asyncio.run(manager.arun("go"))
+    assert "'late'" in str(info.value)
+    assert worker.runs == []
+    assert len(llm.seen_bags) == 1
+    history = "\n".join(str(m.content) for m in manager.memory.get_history())
+    assert "wider" not in history
+
+
+def test_a_nested_tool_with_a_hand_set_parent_bag_names_its_delegators_child_bag() -> (
+    None
+):
+    """With no capability_bag a nested tool is held to its delegator's child bag, and the refusal says so."""
+    llm = _ScriptedModel([])
+    bag = CapabilityBag.from_grants(
+        tools=["leaf", "mid", "external_probe"], models=[MODEL_ID]
+    )
+    leaf = _leaf_tool(llm, parent_bag=bag)
+    mid = WorkerAgentTool(
+        _worker_with(llm, leaf), name="mid", description="Mid.", parent_bag=bag
+    )
+    with pytest.raises(ConfigurationError) as info:
+        build_worker_manager(llm, [mid])
+    text = str(info.value)
+    assert "'leaf'" in text
+    assert "its delegator's child bag" in text
+    assert "'mid'" in text
+    assert "capability ceiling" not in text

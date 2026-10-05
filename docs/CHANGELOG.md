@@ -1495,9 +1495,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instance reached under two different ceilings (on the roster and under another worker, or under two workers;
   the error names both delegators), or one already carrying a `parent_bag` other than the ceiling the build gives
   it, set by hand or stamped by an earlier build under another bag (a tool reused in a team under an equal bag
-  builds; with no `capability_bag` a tool's own `parent_bag` stands); a security manager that is not an `AbstractSecurityManager` is refused with
+  builds). With no `capability_bag` a roster tool's own `parent_bag` stands; a tool nested under a delegating worker
+  is held to its delegator's child bag, and one with a hand-set `parent_bag` other than that is refused naming
+  "its delegator's child bag". A security manager that is not an `AbstractSecurityManager` is refused with
   `ConfigurationError` naming its type. Every refusal of the build is raised before any tool, communicator or clone
-  is changed, and a tool used outside the helper is refused when it delegates.
+  is changed, and a tool used outside the helper is refused when it delegates. A delegation whose child bag grants
+  outside the bag of the run delegating to it (a `WorkerAgentTool` wired or changed after the build with a wider
+  `parent_bag`) is refused with `CapabilityAttenuationError` naming the tool before its worker runs, and ends that
+  run.
   A team built by the agent factory under `security.grants` runs its workers under that bag: the manager's executor
   checks each worker's tool name against `security.grants.tools`, so the worker names are listed there, and a nested
   worker document runs under the same settings bag, never wider.
@@ -1509,16 +1514,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   anything but `None` or a `CapabilityBag`, or raises anything but a `ConfigurationError`, is refused with
   `ConfigurationError` naming it (the raised exception chained), never read as carrying no bag. Every read of a
   manager's bag in fairlib reads it so: the run, the dispatch, `build_worker_manager`, the agent factory, the model
-  check and the checks `AbstractSecurityManager` implements. In `aexecute_batch` that refusal settles each call as a
-  failed result whose error's `__cause__` is the `ConfigurationError`, and `aexecute` raises it typed; each call of a
-  batch carries its own copy of a refusal. The enclosing bag is the ceiling; input
-  validation, isolation levels, `allowed_egress`, bounded-run policy and the EXTERNAL ceiling stay the executor
-  manager's. A call refused with `CapabilityAttenuationError` (the executor's bag, a nested agent's refusal, or a
-  worker bag wider than its parent) settles in `aexecute_batch` as a failed `ToolCallResult` whose
-  `security_refusal` is the refusal, so every other call of the batch still settles; `aexecute` raises it typed;
-  `SimpleAgent.arun` raises it before any observation of that batch reaches the model or memory, and dispatches no
-  further tool retry once any result of the turn carries it. A run resets the EXTERNAL counters of its executor's
-  own manager only, never of an enclosing manager it inherits.
+  check and the checks `AbstractSecurityManager` implements; a `ConfigurationError` the read raises passes unchanged,
+  and a `MemoryError` propagates as raised. The enclosing bag is the ceiling; input validation, isolation levels,
+  `allowed_egress`, bounded-run policy and the EXTERNAL ceiling stay the executor manager's. A call refused for
+  security settles in `aexecute_batch` as a failed `ToolCallResult` whose `security_refusal` is the refusal, so every
+  other call of the batch still settles; `aexecute` raises it typed; `SimpleAgent.arun` raises it before any
+  observation of that batch reaches the model or memory, and dispatches no further tool retry once any result of the
+  turn carries it. A security refusal is a `CapabilityAttenuationError` (the executor's bag, a nested agent's
+  refusal, or a worker bag wider than its parent) or the refusal of a bag read, wherever the dispatch or the tool
+  read the bag (the run's start, the dispatch, the tool check, the egress check, a bounded run, a path or model check
+  inside the tool), so a bag read that fails at any point of a run ends it typed; a `ConfigurationError` a tool
+  raises for itself is an observation as before. `ToolCallResult.security_refusal` is typed
+  `Optional[ConfigurationError]`. Each call of a batch refused by the dispatch's security decision carries its own
+  refusal: an exact `CapabilityAttenuationError` or `ConfigurationError` is built again from its message, fields and
+  cause, and any other refusal (a subclass a manager raised, whatever its constructor takes) is carried as a
+  `ConfigurationError` naming its type, chained from it. A run resets the EXTERNAL counters of its executor's own
+  manager only, never of an enclosing manager it inherits.
 - **Breaking:** `SimpleAgent` binds its event bus on its executor's security manager only when that manager is an
   `AbstractSecurityManager`; a manager outside the interface receives no bus, so it publishes no `BoundedRunEvent` or
   `BudgetExceededEvent` where the agent listens. Migration: subclass `AbstractSecurityManager`.

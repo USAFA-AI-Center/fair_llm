@@ -41,6 +41,7 @@ from pydantic import BaseModel, Field
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.capability_bag import CapabilityBag, attenuate
 from fairlib.core.errors import (
+    CapabilityAttenuationError,
     ConfigurationError,
     ToolInputValidationError,
     ToolInvocationError,
@@ -58,6 +59,7 @@ from fairlib.core.limits import bounded, exception_text, limit, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.core.security_context import (
+    _bag_of,
     current_security_manager,
     security_manager_scope,
 )
@@ -435,6 +437,16 @@ class WorkerAgentTool(AbstractTool):
         executor when present rather than mutating a shared parent bag, so
         concurrent fan-out cannot race on grants. Ambient scope in acall
         binds the child for every worker shape, including bare BaseAgent.
+        The child bag must lie inside the bag of the security manager the
+        delegating dispatch runs under (the ambient one), so a tool wired
+        or changed after build_worker_manager with a wider parent_bag never
+        runs its worker wider than its delegator.
+
+        Raises:
+            CapabilityAttenuationError: When the child bag grants outside
+                the ambient manager's bag, naming the tool and the excess.
+            ConfigurationError: When the tool carries a worker_bag and no
+                parent_bag, or the ambient manager's bag answer is refused.
         """
         parent = self.parent_bag
         if parent is None:
@@ -446,7 +458,31 @@ class WorkerAgentTool(AbstractTool):
                     "and a capability_bag, or set parent_bag on the tool."
                 )
             return _NO_BAG_RESTORE, None
-        return self._derive_child_manager(self._attenuated_under(parent))
+        child = self._attenuated_under(parent)
+        self._hold_to_ambient(child)
+        return self._derive_child_manager(child)
+
+    def _hold_to_ambient(self, child: CapabilityBag) -> None:
+        """Refuse a child bag that grants outside the delegating dispatch's bag."""
+        ambient = current_security_manager()
+        if ambient is None:
+            return
+        ceiling = _bag_of(ambient)
+        if ceiling is None or child.is_subset_of(ceiling):
+            return
+        try:
+            attenuate(ceiling, child)
+            excess = "it grants outside that bag"
+        except CapabilityAttenuationError as exc:
+            excess = exception_text(exc)
+        raise CapabilityAttenuationError(
+            f"Worker tool '{self.name}' would run its worker under a bag wider "
+            f"than the bag of the run delegating to it: {excess}. A worker "
+            "tool's parent_bag lies inside the bag its delegator runs under; "
+            "build the team with build_worker_manager under that bag.",
+            parent=ceiling,
+            requested=child,
+        )
 
     def _restore_bag(self, previous: _BagRestoreToken) -> None:
         """Restore the worker executor's prior security manager after a run."""

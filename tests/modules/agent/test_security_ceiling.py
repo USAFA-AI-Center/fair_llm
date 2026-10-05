@@ -21,6 +21,7 @@ from fairlib.core.errors import (
     BudgetExceededError,
     CapabilityAttenuationError,
     ConfigurationError,
+    SandboxUnavailableError,
     ToolInvocationError,
 )
 from fairlib.core.event_bus import AgentEventBus
@@ -35,6 +36,7 @@ from fairlib.core.interfaces.tools import (
     ToolOutput,
 )
 from fairlib.core.message import Action, Message
+from fairlib.core.sandbox import IsolationLevel
 from fairlib.core.security_context import security_manager_scope
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
@@ -707,3 +709,205 @@ def test_every_bag_read_in_fairlib_goes_through_the_typed_reader() -> None:
             ):
                 callers.append(f"{relative}:{node.lineno}")
     assert callers == []
+
+
+class _TwoArgumentRefusal(ConfigurationError):
+    """An adopter refusal whose constructor takes two arguments."""
+
+    def __init__(self, store: str, code: int) -> None:
+        super().__init__(f"{store} answered {code}")
+        self.code = code
+
+
+class _KeywordRefusal(ConfigurationError):
+    """An adopter refusal whose constructor takes a keyword-only argument."""
+
+    def __init__(self, message: str, *, store: str) -> None:
+        super().__init__(message)
+        self.store = store
+
+
+class _NarrowerRefusal(CapabilityAttenuationError):
+    """An adopter attenuation refusal whose constructor takes no message."""
+
+    def __init__(self) -> None:
+        super().__init__("store offline")
+
+
+_READ_FAILURES = {
+    "untyped": lambda: RuntimeError("store offline"),
+    "two-argument": lambda: _TwoArgumentRefusal("store offline", 503),
+    "keyword-only": lambda: _KeywordRefusal("store offline", store="primary"),
+    "sandbox": lambda: SandboxUnavailableError(
+        "store offline", required=IsolationLevel.ISOLATED
+    ),
+    "attenuation-subclass": lambda: _NarrowerRefusal(),
+}
+
+
+class _Egress(_Recorded):
+    """A READ_ONLY tool that declares the one host it reaches."""
+
+    network_egress = (("api.example.invalid", 443),)
+
+
+def _failing_read(read: int, failure: str) -> type:
+    """A manager class whose bag read number read raises the named failure."""
+
+    class _FailingRead(BasicSecurityManager):
+        reads = 0
+
+        def get_capability_bag(self) -> Any:
+            type(self).reads += 1
+            if type(self).reads == read:
+                raise _READ_FAILURES[failure]()
+            return super().get_capability_bag()
+
+    return _FailingRead
+
+
+@pytest.mark.parametrize("tool_type", [_Recorded, _Egress], ids=["plain", "egress"])
+@pytest.mark.parametrize("failure", sorted(_READ_FAILURES))
+def test_a_bag_read_that_fails_at_any_read_ends_the_run_before_the_model_sees_it(
+    failure: str, tool_type: type
+) -> None:
+    """Whichever read of the run fails, arun raises it typed and no model input or memory holds it."""
+
+    def run(read: int) -> tuple:
+        manager = _failing_read(read, failure)
+        tool = tool_type("echo")
+        llm = _RecordingModel(
+            _turn(("echo", {"input": "x"})),
+            _turn(("echo", {"input": "y"})),
+            _final("done"),
+        )
+        bag = CapabilityBag.from_grants(
+            tools=["echo"], models=[MODEL], hosts=["api.example.invalid:443"]
+        )
+        agent = _agent(llm, tool, manager=manager(capability_bag=bag))
+        with security_manager_scope(BasicSecurityManager(capability_bag=bag)):
+            try:
+                answer: object = asyncio.run(agent.arun("hi"))
+            except ConfigurationError as exc:
+                answer = exc
+        return answer, manager.reads, llm, agent
+
+    answer, reads, _, _ = run(0)
+    assert answer == "done"
+    assert reads >= 7
+    for read in range(1, reads + 1):
+        answer, _, llm, agent = run(read)
+        assert isinstance(answer, ConfigurationError), (read, answer)
+        assert "store offline" in str(answer), read
+        assert not any("store offline" in text for text in llm.inputs), read
+        assert "store offline" not in _memory_text(agent), read
+
+
+@pytest.mark.parametrize(
+    "failure", ["two-argument", "keyword-only", "sandbox", "attenuation-subclass"]
+)
+def test_an_adopter_refusal_is_the_cause_of_each_calls_own_typed_refusal(
+    failure: str,
+) -> None:
+    """A refusal fairlib cannot rebuild is carried as a fresh ConfigurationError chained from it."""
+    raised: List[BaseException] = []
+
+    class _Refusing(BasicSecurityManager):
+        def get_capability_bag(self) -> Any:
+            refusal = _READ_FAILURES[failure]()
+            raised.append(refusal)
+            raise refusal
+
+    echo = _Recorded("echo")
+    executor = ToolExecutor(_registry(echo), _Refusing())
+    calls = [
+        Action(tool_name="echo", tool_input={"input": "a"}),
+        Action(tool_name="echo", tool_input={"input": "b"}),
+    ]
+    with _scope("echo"):
+        results = asyncio.run(executor.aexecute_batch(calls))
+        with pytest.raises(ConfigurationError) as info:
+            asyncio.run(executor.aexecute("echo", {"input": "c"}))
+    refusals = [result.security_refusal for result in results]
+    assert all(type(refusal) is ConfigurationError for refusal in refusals)
+    assert refusals[0] is not refusals[1]
+    for refusal in refusals:
+        assert refusal is not None and refusal.__cause__ is raised[0]
+        assert type(raised[0]).__name__ in str(refusal)
+        assert "store offline" in str(refusal)
+    assert type(info.value) is ConfigurationError
+    assert info.value.__cause__ is raised[-1]
+    assert echo.runs == []
+
+
+def test_a_tools_own_configuration_error_reaches_the_model_as_an_observation() -> None:
+    """Only a refused bag answer or an attenuation refusal ends the run; a tool's ConfigurationError does not."""
+
+    class _Misconfigured(_Recorded):
+        async def acall(self, tool_input: StringInput) -> ToolOutput:
+            self.runs.append(tool_input.input)
+            raise ConfigurationError("the tool's own setting is missing")
+
+    tool = _Misconfigured("echo")
+    llm = _RecordingModel(_turn(("echo", {"input": "x"})), _final("done"))
+    agent = _agent(llm, tool)
+    assert asyncio.run(agent.arun("hi")) == "done"
+    assert tool.runs == ["x"]
+    assert any("own setting is missing" in text for text in llm.inputs)
+
+
+def test_security_refusal_reads_a_configuration_error_only_when_a_bag_read_raised_it() -> (
+    None
+):
+    """A ConfigurationError cause is a refusal only when the typed bag reader raised it."""
+    from fairlib.core.security_context import _bag_of
+
+    def result(cause: BaseException) -> ToolCallResult:
+        error = ToolInvocationError("failed", tool_name="t")
+        error.__cause__ = cause
+        return ToolCallResult(
+            tool_name="t",
+            observation="failed",
+            succeeded=False,
+            side_effect=SideEffect.READ_ONLY,
+            error=error,
+        )
+
+    assert result(ConfigurationError("a tool setting")).security_refusal is None
+    with pytest.raises(ConfigurationError) as read:
+        _bag_of(_RaisingBagManager())
+    assert result(read.value).security_refusal is read.value
+    passed = _KeywordRefusal("store offline", store="primary")
+
+    class _Passing(BasicSecurityManager):
+        def get_capability_bag(self) -> Any:
+            raise passed
+
+    with pytest.raises(_KeywordRefusal):
+        _bag_of(_Passing())
+    assert result(passed).security_refusal is passed
+
+
+@pytest.mark.parametrize(
+    "raised",
+    [
+        CapabilityAttenuationError("narrower than asked"),
+        _TwoArgumentRefusal("store offline", 503),
+        MemoryError(),
+        KeyboardInterrupt(),
+    ],
+    ids=["attenuation", "configuration-subclass", "memory", "interrupt"],
+)
+def test_the_bag_reader_passes_a_configuration_error_and_a_memory_error_unchanged(
+    raised: BaseException,
+) -> None:
+    """A manager's own ConfigurationError, a MemoryError and a BaseException leave the reader as raised."""
+    from fairlib.core.security_context import _bag_of
+
+    class _Raising(BasicSecurityManager):
+        def get_capability_bag(self) -> Any:
+            raise raised
+
+    with pytest.raises(BaseException) as caught:
+        _bag_of(_Raising())
+    assert caught.value is raised

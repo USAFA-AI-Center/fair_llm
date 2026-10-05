@@ -1,7 +1,6 @@
 # action/executor.py
 
 import asyncio
-import copy
 import json
 from dataclasses import dataclass
 from dataclasses import fields as dataclass_fields
@@ -19,6 +18,7 @@ from pydantic import BaseModel, ValidationError
 
 from fairlib.core.errors import (
     BudgetExceededError,
+    CapabilityAttenuationError,
     CapabilityDeniedError,
     ConfigurationError,
     EgressPolicyDeniedError,
@@ -67,6 +67,7 @@ from fairlib.core.prompts.schema_render import render_schema_hint
 from fairlib.core.sandbox import BoundedDispatch, IsolationLevel, isolation_satisfies
 from fairlib.core.security_context import (
     _effective_security_manager,
+    _mark_security_refusal,
     reset_security_manager,
     set_security_manager,
 )
@@ -86,7 +87,7 @@ class _SecuritySnapshot:
 
     The refusal is a CapabilityAttenuationError, or the ConfigurationError
     of a manager whose bag answer was refused (see _bag_of). Each call
-    raises its own copy (fresh_refusal), so no instance is shared between
+    raises its own refusal (fresh_refusal), so no instance is shared between
     the calls of a batch.
     """
 
@@ -94,10 +95,32 @@ class _SecuritySnapshot:
     refusal: Optional[ConfigurationError]
 
     def fresh_refusal(self) -> ConfigurationError:
-        """A new error like the refusal: same type, message, fields and cause, its own traceback."""
+        """A new security refusal for one call, built without the refusal's own constructor.
+
+        An exact CapabilityAttenuationError or ConfigurationError is built
+        again from its message, fields and cause. Any other refusal (a
+        subclass an adopter's manager raised, whose constructor fairlib
+        does not know) is carried as a ConfigurationError naming its type,
+        chained from it, so its type stays visible as the cause.
+        """
         refusal = cast(ConfigurationError, self.refusal)
-        fresh = copy.copy(refusal)
-        fresh.__cause__ = refusal.__cause__
+        if type(refusal) is CapabilityAttenuationError:
+            fresh: ConfigurationError = CapabilityAttenuationError(
+                exception_text(refusal),
+                parent=refusal.parent,
+                requested=refusal.requested,
+            )
+            fresh.__cause__ = refusal.__cause__
+        elif type(refusal) is ConfigurationError:
+            fresh = ConfigurationError(exception_text(refusal))
+            fresh.__cause__ = refusal.__cause__
+        else:
+            fresh = ConfigurationError(
+                "The security manager refused the dispatch with "
+                f"{exception_type_name(refusal)}: {exception_text(refusal)}"
+            )
+            fresh.__cause__ = refusal
+        _mark_security_refusal(fresh)
         return fresh
 
 
@@ -345,7 +368,8 @@ class ToolExecutor(AbstractToolExecutor):
                 scope's, or a nested agent or delegation was refused so.
             ConfigurationError: when the call was refused because a
                 security manager's bag answer is not a CapabilityBag, or
-                reading it raised.
+                reading it raised, wherever the dispatch or the tool read
+                it (ToolCallResult.security_refusal).
         """
         action = Action(tool_name=tool_name, tool_input=tool_input)
         security = self._security_snapshot()
@@ -358,16 +382,12 @@ class ToolExecutor(AbstractToolExecutor):
         self._emit_tool_post(action, 0, result, None)
         if result.error is not None:
             # Single-call aexecute still surfaces BudgetExceededError and a
-            # CapabilityAttenuationError refusal typed, after the call has
-            # settled; batch keeps each as a failed ToolCallResult.
+            # security refusal typed, after the call has settled; batch keeps
+            # each as a failed ToolCallResult.
             refusal = result.security_refusal
             if refusal is not None:
                 raise refusal
             cause = result.error.__cause__
-            if security.refusal is not None and exact_isinstance(
-                cause, ConfigurationError
-            ):
-                raise cause
             if exact_isinstance(cause, BudgetExceededError):
                 raise cause
             raise result.error

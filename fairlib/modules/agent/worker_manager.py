@@ -158,6 +158,7 @@ def _worker_ceilings(
     parent_agent_id: str,
     *,
     visited: Optional[Dict[int, Tuple[Optional[CapabilityBag], str]]] = None,
+    nested: bool = False,
 ) -> List[Tuple[WorkerAgentTool, Optional[CapabilityBag], str]]:
     """Each WorkerAgentTool reachable from worker_tools, the bag wiring stamps on it, and its delegator's id.
 
@@ -171,8 +172,10 @@ def _worker_ceilings(
     workers) must be reached under equal ceilings, since wiring stamps one
     parent bag on it, and a tool that already carries a parent bag (set by
     hand, or stamped by an earlier build) must carry the ceiling this build
-    gives it. With no ceiling (no capability_bag) a tool's own parent bag
-    stands.
+    gives it. With no capability_bag a roster tool has no ceiling and its own
+    parent bag stands; a tool nested under a delegating worker still has
+    one, its delegator's child bag, so a hand-set parent bag other than that
+    is refused. nested is True for the tools below the roster.
 
     Raises:
         CapabilityAttenuationError: When a delegating tool's worker_bag
@@ -205,18 +208,23 @@ def _worker_ceilings(
             and tool.parent_bag is not None
             and tool.parent_bag != capability_bag
         ):
+            ceiling_text = (
+                f"its delegator's child bag ('{parent_agent_id}' delegates to it)"
+                if nested
+                else f"the capability ceiling '{parent_agent_id}' gives it"
+            )
             raise ConfigurationError(
                 f"Worker tool '{tool.name}' already carries a parent_bag other "
-                f"than the capability ceiling '{parent_agent_id}' gives it in this "
-                "build (a parent_bag set by hand, or stamped by an earlier "
-                "build_worker_manager under another bag), and a worker tool "
-                "belongs to exactly one ceiling. Give each team its own "
-                "WorkerAgentTool instance, or leave parent_bag unset."
+                f"than {ceiling_text} in this build (a parent_bag set by hand, "
+                "or stamped by an earlier build_worker_manager under another "
+                "bag), and a worker tool belongs to exactly one ceiling. Give "
+                "each team its own WorkerAgentTool instance, or leave parent_bag "
+                "unset."
             )
         visited[id(tool)] = (capability_bag, parent_agent_id)
         walked.append((tool, capability_bag, parent_agent_id))
-        nested = _nested_worker_tools(tool)
-        if not nested:
+        below = _nested_worker_tools(tool)
+        if not below:
             continue
         held = tool.parent_bag if tool.parent_bag is not None else capability_bag
         try:
@@ -229,7 +237,9 @@ def _worker_ceilings(
                 requested=exc.requested,
             ) from exc
         walked.extend(
-            _worker_ceilings(nested, nested_ceiling, tool.name, visited=visited)
+            _worker_ceilings(
+                below, nested_ceiling, tool.name, visited=visited, nested=True
+            )
         )
     return walked
 
