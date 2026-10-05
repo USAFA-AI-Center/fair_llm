@@ -510,12 +510,16 @@ class CodeExecutionTool(AbstractTool):
         except ResourceBoundExceededError as exc:
             if exc.bound is not Bound.WALL:
                 raise
+            # The output the run wrote before the bound comes back with the
+            # report, already bounded by the error that carries it.
+            partial_stderr = exc.stderr or ""
             return CodeTestReport(
                 exit_code=-1,
                 passed=False,
-                stdout="",
+                stdout=exc.stdout or "",
                 stderr=(
-                    f"The run was stopped at the wall-clock bound of {exc.limit} "
+                    (partial_stderr + "\n" if partial_stderr else "")
+                    + f"The run was stopped at the wall-clock bound of {exc.limit} "
                     "seconds; the code may contain an infinite loop."
                 ),
                 timed_out=True,

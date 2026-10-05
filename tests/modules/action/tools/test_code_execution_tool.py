@@ -426,10 +426,14 @@ def test_a_raise_in_the_child_is_not_passed_and_carries_its_text():
 
 
 def test_a_wall_trip_is_timed_out():
-    error = ResourceBoundExceededError("wall", bound=Bound.WALL, limit=3.0)
+    error = ResourceBoundExceededError(
+        "wall", bound=Bound.WALL, limit=3.0, stdout="collected 2 items", stderr="warn"
+    )
     report = _call(_FakeManager(error=error), _submission("while True: pass\n"))
     assert (report.exit_code, report.passed, report.timed_out) == (-1, False, True)
     assert "3.0 seconds" in report.stderr
+    assert report.stdout == "collected 2 items"
+    assert report.stderr.startswith("warn\n")
     assert "(timed out)" in report.render()
 
 

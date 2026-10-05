@@ -5109,3 +5109,49 @@ class TestTheKindOfAWorkerError:
                 ):
                     unnamed.append(f"{source.relative_to(package)}:{node.lineno}")
         assert unnamed == []
+
+
+@linux_only
+class TestTheTripCarriesThePartialOutput:
+    """A bound trip carries what the child wrote before it, bounded."""
+
+    @staticmethod
+    def _wall_trip(tmp_path: Path, body: str) -> ResourceBoundExceededError:
+        with pytest.raises(ResourceBoundExceededError) as caught:
+            _run_fake(
+                tmp_path,
+                body + "time.sleep(60)\n",
+                ComputeBounds(wall_seconds=1.0),
+            )
+        assert caught.value.bound is Bound.WALL
+        return caught.value
+
+    def test_a_wall_trip_carries_the_partial_stdout(self, tmp_path):
+        tripped = self._wall_trip(tmp_path, "os.write(1, b'partial-out')\n")
+        assert tripped.stdout == "partial-out"
+        assert tripped.stderr == ""
+        assert "partial-out" not in str(tripped)
+
+    def test_a_wall_trip_carries_the_partial_stderr(self, tmp_path):
+        tripped = self._wall_trip(tmp_path, "os.write(2, b'partial-err')\n")
+        assert tripped.stderr == "partial-err"
+        assert tripped.stdout == ""
+
+    def test_the_partial_output_is_bounded_by_output_bytes(self):
+        with pytest.raises(ResourceBoundExceededError) as caught:
+            _run(
+                "flood",
+                {"megabytes": 8, "stream": "stdout", "seconds": PATIENCE_SECONDS},
+                ComputeBounds(output_bytes=4096, wall_seconds=PATIENCE_SECONDS),
+            )
+        assert caught.value.bound is Bound.OUTPUT
+        assert caught.value.stdout is not None
+        assert 0 < len(caught.value.stdout) <= 4096
+
+    def test_the_partial_output_is_bounded_by_the_text_ceiling_without_output_bytes(
+        self, tmp_path
+    ):
+        tripped = self._wall_trip(tmp_path, "os.write(1, b'x' * 40000)\n")
+        assert tripped.stdout is not None
+        assert len(tripped.stdout) == 16 * 1024
+        assert tripped.stdout.endswith("...")

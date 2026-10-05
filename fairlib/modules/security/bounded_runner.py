@@ -2264,12 +2264,32 @@ class _Run:
     def _tripped(
         self, bound: Bound, value: float, unit: str
     ) -> ResourceBoundExceededError:
-        return ResourceBoundExceededError(
+        return self._bound_error(
             f"The bounded run of {self._subject} reached its {bound.value} "
             f"bound of {value} {unit}; its process group was killed.",
+            bound,
+            value,
+        )
+
+    def _bound_error(
+        self, message: str, bound: Bound, value: float
+    ) -> ResourceBoundExceededError:
+        """A bound error carrying what the child wrote before the bound, bounded."""
+        texts = {pump.name: pump.text() for pump in self._outputs.values()}
+        return ResourceBoundExceededError(
+            message,
             bound=bound,
             limit=value,
+            stdout=texts.get(_STDOUT),
+            stderr=texts.get(_STDERR),
+            output_bytes=self._bounds.output_bytes,
         )
+
+    def _with_partial_output(self, error: FairlibError) -> FairlibError:
+        """The child's reported failure, a bound error given the partial output."""
+        if type(error) is not ResourceBoundExceededError:
+            return error
+        return self._bound_error(str(error), error.bound, error.limit)
 
     def _judge(self, problem: Optional[str]) -> BoundedResult:
         """Read the frames of a run the parent did not stop."""
@@ -2302,7 +2322,7 @@ class _Run:
         level = reader.handshake(frames[0])
         verdict = reader.status(frames[1])
         if verdict not in (protocol.STATUS_OK, protocol.STATUS_RAISED):
-            raise reader.failure(verdict, frames[1])
+            raise self._with_partial_output(reader.failure(verdict, frames[1]))
         if status != protocol.EXIT_CODES[verdict]:
             raise self._died(
                 f"its result says {verdict} but {_exit_text(status)}, so the "
@@ -2343,7 +2363,7 @@ class _Run:
             raise reader.confinement_refusal(
                 frame, self._available - {IsolationLevel.ISOLATED}
             )
-        raise reader.failure(verdict, frame)
+        raise self._with_partial_output(reader.failure(verdict, frame))
 
     def _launcher_failure(
         self, status: Optional[int]

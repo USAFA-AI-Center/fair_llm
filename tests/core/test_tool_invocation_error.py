@@ -426,3 +426,28 @@ def test_wrap_copies_a_degraded_response_back_off() -> None:
         2.5,
     )
     assert err.raw_output == "slow"
+
+
+def test_classify_carries_the_partial_output_and_never_into_the_text():
+    from fairlib.core.errors import ResourceBoundExceededError, ResourceExhaustedError
+    from fairlib.core.sandbox import Bound
+
+    class _Loud(str):
+        def __str__(self) -> str:
+            return "loud"
+
+    tripped = ResourceBoundExceededError(
+        "the wall", bound=Bound.WALL, limit=1.0, stdout=_Loud("out"), stderr=None
+    )
+    assert type(tripped.stdout) is str and tripped.stdout == "out"
+    assert tripped.stderr is None
+    classified = ToolInvocationError.classify(tripped, tool_name="t")
+    assert type(classified) is ResourceExhaustedError
+    assert (classified.stdout, classified.stderr) == ("out", None)
+    assert "out" not in str(classified)
+    renamed = classified.with_tool_name("u")
+    assert (renamed.stdout, renamed.stderr) == ("out", None)
+    wide = ResourceBoundExceededError(
+        "the output", bound=Bound.OUTPUT, limit=8.0, stdout="y" * 64, output_bytes=8
+    )
+    assert wide.stdout == "yyyyy..."

@@ -47,8 +47,10 @@ from typing import TYPE_CHECKING, Any, Iterable, List, Mapping, Optional, Union
 from pydantic import ValidationError
 
 from fairlib.core.limits import (
+    _EXCEPTION_TEXT_CHARS,
     bounded,
     exact_isinstance,
+    exact_str,
     exception_text,
     exception_type_name,
     limit,
@@ -529,6 +531,8 @@ class ToolInvocationError(FairlibError):
                 bound=exc.bound,
                 limit=exc.limit,
                 tool_name=tool_name,
+                stdout=exc.stdout,
+                stderr=exc.stderr,
             )
 
         if exact_isinstance(exc, SandboxWorkerError):
@@ -683,12 +687,44 @@ class ResourceBoundExceededError(FairlibError):
         limit: The configured value of that bound: seconds for the CPU and
             wall-clock bounds, bytes for the memory, output and file size
             bounds.
+        stdout: What the run wrote to its standard output before the bound
+            stopped it, or None when it was not captured.
+        stderr: The same for its standard error.
+
+    The partial output is never part of the message. Each stream is cut
+    to output_bytes characters when that is set (the run's
+    limits.compute.output_bytes), and otherwise to the 16384-character
+    ceiling exception_text uses, so an error never carries an unbounded
+    copy of a child's output; the cut is marked with an ellipsis.
     """
 
-    def __init__(self, message: str, *, bound: "Bound", limit: float) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        bound: "Bound",
+        limit: float,
+        stdout: Optional[str] = None,
+        stderr: Optional[str] = None,
+        output_bytes: int = 0,
+    ) -> None:
         super().__init__(message)
         self.bound = _checked_bound(bound)
         self.limit = limit
+        cap = output_bytes if exact_isinstance(output_bytes, int) else 0
+        self.stdout = _partial_output(stdout, cap or _EXCEPTION_TEXT_CHARS)
+        self.stderr = _partial_output(stderr, cap or _EXCEPTION_TEXT_CHARS)
+
+
+def _partial_output(value: object, cap: Optional[int]) -> Optional[str]:
+    """A stream's partial output as an exact str cut to cap, None when not captured."""
+    if value is None:
+        return None
+    try:
+        text = exact_str(value)
+    except Exception:  # a hostile __str__ must not break the error being built
+        text = f"<unrenderable {type_name(value)}>"
+    return bounded(text, cap)
 
 
 def _checked_bound(bound: object) -> "Bound":
@@ -925,6 +961,11 @@ class ResourceExhaustedError(ToolInvocationError):
 
     Attributes:
         bound: Which bound stopped the run (a Bound member).
+        stdout: What the run wrote to its standard output before the bound
+            stopped it, carried from the ResourceBoundExceededError the
+            boundary classified (already bounded there), or None when it
+            was not captured. Never part of the message.
+        stderr: The same for its standard error.
     """
 
     def __init__(
@@ -934,6 +975,8 @@ class ResourceExhaustedError(ToolInvocationError):
         bound: "Bound",
         limit: float = 0.0,
         tool_name: str = "",
+        stdout: Optional[str] = None,
+        stderr: Optional[str] = None,
     ) -> None:
         super().__init__(
             message,
@@ -943,6 +986,8 @@ class ResourceExhaustedError(ToolInvocationError):
         )
         self.bound = _checked_bound(bound)
         self.limit = limit
+        self.stdout = _partial_output(stdout, None)
+        self.stderr = _partial_output(stderr, None)
 
     def with_tool_name(self, tool_name: str) -> "ResourceExhaustedError":
         if self.tool_name == tool_name:
@@ -952,15 +997,22 @@ class ResourceExhaustedError(ToolInvocationError):
             bound=self.bound,
             limit=self.limit,
             tool_name=tool_name,
+            stdout=self.stdout,
+            stderr=self.stderr,
         )
 
     def render_observation(self) -> str:
-        """The base failure text plus the bound that stopped the run.
+        """The base failure text, the partial output, and the bound that stopped the run.
 
-        The model reads which bound it was and that resending the same
-        call reaches it again, so its next step can be a different one.
+        The model reads what the run wrote before it stopped, which bound it
+        was, and that resending the same call reaches it again, so its next
+        step can be a different one.
         """
         text = super().render_observation()
+        for name, output in (("stdout", self.stdout), ("stderr", self.stderr)):
+            if output:
+                shown = collapse_untrusted_text(output, None)
+                text += f"\nPartial {name} before the bound:\n{shown}"
         text += (
             f"\nThe run was stopped at its '{self.bound.value}' resource bound. "
             "The same call will reach that bound again; change the input or "
