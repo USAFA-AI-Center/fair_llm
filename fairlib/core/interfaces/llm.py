@@ -765,6 +765,20 @@ def _plain_tool_call_data(value: Any, field: str, leaf: Callable[[str], str]) ->
         ) from exc
 
 
+def _space_after_first_characters(value: str, pattern: Pattern[str]) -> str:
+    """Return value with an ASCII space after the first character of every text pattern finds.
+
+    pattern matches, by a lookahead, at every position where a declared
+    control-token text starts, nested and overlapping ones included.
+    """
+    cuts = sorted({match.start() + 1 for match in pattern.finditer(value)})
+    if not cuts:
+        return value
+    return " ".join(
+        value[start:end] for start, end in zip([0, *cuts], [*cuts, len(value)])
+    )
+
+
 class AbstractChatModel(abc.ABC):
     """
     An abstract interface for a chat-based language model.
@@ -820,8 +834,9 @@ class AbstractChatModel(abc.ABC):
     never as text. The default refuses, so an adapter that has not declared
     is never read as having none (control_token_texts_declared). An adapter
     that formats a templated prompt passes the messages through
-    _neutral_messages, which writes an ASCII space inside every declared
-    text it finds until none is left; the suite forges every declared
+    _neutral_messages, which writes an ASCII space after the first
+    character of every declared text it finds, in one pass that leaves
+    none; the suite forges every declared
     text into those fields and fails a request that carries one verbatim
     (control_token_text_inert). An adapter that never calls the
     helper is caught by that check only when it declares a non-empty
@@ -1052,10 +1067,10 @@ class AbstractChatModel(abc.ABC):
         the special tokens of its vocabulary), or frozenset() when the
         provider's wire carries roles as structure and never as text, as
         the hosted chat APIs do. Each text holds at least two characters
-        besides its leading and trailing ASCII spaces: _neutral_messages
-        writes an ASCII space after its first character that is not a
-        space, and no space written into a shorter one breaks it. An
-        adapter that reads its vocabulary from its server may raise
+        and no whitespace character: _neutral_messages writes an ASCII
+        space after its first character, which breaks no shorter text, and
+        a text holding whitespace could be completed by a space it writes.
+        An adapter that reads its vocabulary from its server may raise
         ConfigurationError until that read has happened; the conformance
         check sends one request and asks again.
 
@@ -1070,21 +1085,16 @@ class AbstractChatModel(abc.ABC):
             "carries roles as structure and never as text."
         )
 
-    def _control_text_pattern(self) -> Optional[Tuple[Pattern[str], int]]:
-        """The pattern and the most passes for the declared control-token texts; None for none.
+    def _control_text_pattern(self) -> Optional[Pattern[str]]:
+        """The pattern for the declared control-token texts; None for none.
 
         The declaration is read on every call and checked: an exact
-        frozenset of exact str, each holding at least two characters once
-        its leading and trailing ASCII spaces are set aside (no inserted
-        space can break a shorter one). The pattern is a lookahead that
+        frozenset of exact str, each holding at least two characters and no
+        whitespace character (str.isspace). The pattern is a lookahead that
         matches at every position where a declared text starts, nested and
-        overlapping ones included, and captures the text found there; two
-        texts that start at one position hold the same leading spaces, so
-        the order of the alternatives never changes where a space goes.
-        The most passes the neutralizer makes is the longest declared
-        text's length plus two. Both are cached per instance and built
-        again only when the declaration changes value, so an adapter that
-        returns a fresh equal frozenset on every call compiles once.
+        overlapping ones included. It is cached per instance and built again
+        only when the declaration changes value, so an adapter that returns
+        a fresh equal frozenset on every call compiles once.
 
         Raises:
             ConfigurationError: When the declaration refuses or breaks that
@@ -1101,18 +1111,18 @@ class AbstractChatModel(abc.ABC):
                 "the control-token declaration is a frozenset of str."
             )
         for text in declared:
-            if type(text) is not str or len(text.strip(" ")) < 2:
+            if (
+                type(text) is not str
+                or len(text) < 2
+                or any(character.isspace() for character in text)
+            ):
                 raise ConfigurationError(
                     f"{adapter}.control_token_texts holds "
                     f"{bounded(repr(text), _SCHEMA_REASON_CHARS)}; each control-token "
-                    "text is a str of at least two characters besides its leading "
-                    "and trailing spaces."
+                    "text is a str of at least two characters holding no whitespace."
                 )
         found = (
-            (
-                re.compile("(?=(" + "|".join(map(re.escape, declared)) + "))"),
-                max(map(len, declared)) + 2,
-            )
+            re.compile("(?=(?:" + "|".join(map(re.escape, declared)) + "))")
             if declared
             else None
         )
@@ -1126,20 +1136,23 @@ class AbstractChatModel(abc.ABC):
         ones included, in a message's content, name and tool_call_id, and
         in a tool call's id, function name and every string of its
         arguments, keys included, gets an ASCII space after its first
-        character that is not a space (<|im_end|> becomes < |im_end|>). A
-        tool call is read as plain JSON data (_plain_tool_call_data): a str
+        character (<|im_end|> becomes < |im_end|>), in one pass. A tool
+        call is read as plain JSON data (_plain_tool_call_data): a str
         subclass is read as its text, any mapping as a dict and any list or
         tuple as a tuple, and a value of any other type is refused rather
-        than passed to the template. A pass that writes a space which
-        completes a declared text (one that holds a space) is followed by
-        another, until no declared text is left. That ends: each space
-        either parts two characters that are not spaces, which no space
-        written later rejoins, or lengthens a run of spaces lying wholly
-        inside a declared text, which a run longer than every declared
-        text's inner runs never does; so the passes never number more than
-        the longest declared text's length plus two, and a text still
-        changing after that many is refused. Text holding no declared text
-        is returned byte for byte, and with no declared text the messages
+        than passed to the template.
+
+        One pass leaves no declared text. A declared text found in the
+        result holds no whitespace, so no written space: it lies within one
+        stretch of the input between two neighbouring cuts (an end of the
+        input counting as a cut) and starts there
+        at some position s. The input holds it at s as well, so the pass
+        cut at s + 1, which lies inside that stretch because the text holds
+        at least two characters; but no cut lies inside a stretch between
+        neighbouring cuts, so no such text exists. The result is scanned
+        once more all the same, and a text that still holds a declared
+        text is refused rather than sent. Text holding no declared text is
+        returned byte for byte, and with no declared text the messages
         come back unchanged. An adapter calls this where it builds a
         templated prompt, after _checked_messages.
 
@@ -1148,31 +1161,20 @@ class AbstractChatModel(abc.ABC):
                 (see _control_text_pattern), when a tool call holds data that
                 is not JSON data or two keys that read alike once
                 neutralized, naming the message and the field, or when a text
-                still changes after the most passes.
+                still holds a declared text after its pass.
         """
-        found = self._control_text_pattern()
-        if found is None:
+        pattern = self._control_text_pattern()
+        if pattern is None:
             return list(messages)
-        pattern, passes = found
 
         def text(value: str) -> str:
-            for _ in range(passes):
-                cuts = sorted(
-                    {
-                        match.start() + len(match[1]) - len(match[1].lstrip(" ")) + 1
-                        for match in pattern.finditer(value)
-                    }
+            neutral = _space_after_first_characters(value, pattern)
+            if pattern.search(neutral) is not None:
+                raise ConfigurationError(
+                    f"{type_name(self)}: a text still holds a declared control-token "
+                    "text after its pass; it is refused rather than sent."
                 )
-                if not cuts:
-                    return value
-                value = " ".join(
-                    value[start:end]
-                    for start, end in zip([0, *cuts], [*cuts, len(value)])
-                )
-            raise ConfigurationError(
-                f"{type_name(self)}: a text still holds a declared control-token "
-                f"text after {passes} passes, the most its declaration allows."
-            )
+            return neutral
 
         neutral: List[Message] = []
         for index, message in enumerate(messages):
@@ -1697,11 +1699,8 @@ class AbstractChatModel(abc.ABC):
     _bound_buses: Optional[Dict[int, Tuple["AbstractEventBus", int]]] = None
     _invocation_identity: Optional[ModelIdentity] = None
     _cost_budget: Optional["CostBudget"] = None
-    # The last control-token declaration read, and the pattern and the most
-    # passes built from it.
-    _control_text_cache: Optional[
-        Tuple[frozenset, Optional[Tuple[Pattern[str], int]]]
-    ] = None
+    # The last control-token declaration read, and the pattern built from it.
+    _control_text_cache: Optional[Tuple[frozenset, Optional[Pattern[str]]]] = None
 
     capture_rendered_prompt: bool = False
     """Whether ModelRequestEvent.rendered carries the text the model reads.

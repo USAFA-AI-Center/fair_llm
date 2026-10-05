@@ -1842,18 +1842,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   release, completion or renewal with `ConfigurationError` naming the marker; other jobs are unaffected, and once
   the lease runs out the job is reclaimed and its marker rewritten. A missing marker still reads as no marker.
 - Control-token text in message content, names, tool-call ids and tool-call arguments (every string at any depth,
-  keys included, a `str` subclass read as its text, inside any mapping, list or tuple) reaches HuggingFace and Ollama models as text, never as a turn,
-  tool-call or tool-result token: the model's control tokens, the added tokens its chat template uses, and every
-  added token of a model the server formats with a built-in renderer. An ASCII space is written after the first
-  character that is not a space of every occurrence of every such text, nested and overlapping ones included, and
-  again until none is left (a space that completes a declared text holding a space is broken in turn), so no
-  declared text reaches the model verbatim; text holding none is sent byte for byte. A declared text with fewer than
-  two characters besides its leading and trailing spaces, which no inserted space can break, is refused with
-  `ConfigurationError` naming the adapter. The HuggingFace transcript of a tokenizer
-  with no chat template is built from the same neutralized messages. The declared texts are compiled once per
-  declared value, so an adapter that returns a fresh equal set on every call costs no recompilation. Neutralizing
-  makes at most the longest declared text's length plus two passes over a text; a text still changing after that
-  many is refused with `ConfigurationError` naming the adapter.
+  keys included, a `str` subclass read as its text, inside any mapping, list or tuple) reaches HuggingFace and
+  Ollama models as text, never as a turn, tool-call or tool-result token: the model's control tokens, the added
+  tokens its chat template uses, and every added token of a model the server formats with a built-in renderer. An
+  ASCII space is written after the first character of every occurrence of every such text, nested and overlapping
+  ones included, in one pass, so no declared text reaches the model verbatim; text holding none is sent byte for
+  byte. A declared text of fewer than two characters, or holding a whitespace character, is refused with
+  `ConfigurationError` naming the adapter: under that rule one pass leaves no declared text, and a text that still
+  holds one after it is refused with `ConfigurationError` rather than sent. The HuggingFace transcript of a
+  tokenizer with no chat template is built from the same neutralized messages. The declared texts are compiled once
+  per declared value, so an adapter that returns a fresh equal set on every call costs no recompilation.
 - `CostBudget.mark_ledger_unusable` returns without waiting on a ledger step.
 - The sandbox liveness pids file is written atomically: a caller polling it reads the earlier file or the whole
   list, never part of one.

@@ -162,31 +162,36 @@ def test_overlapping_prefix_suffix_and_repeated_declarations_are_neutralized() -
     assert _neutral_text(model, "aaa") == "a a a"
 
 
-def test_an_inserted_space_never_completes_a_declared_text() -> None:
+def test_a_declared_text_holding_whitespace_is_refused_at_declaration() -> None:
     model = _Declared()
-    model.declared = frozenset({"ab", "a b"})
-    # One pass over "ab" writes "a b", itself declared; the neutralizer
-    # keeps going until no declared text is left.
-    assert _neutral_text(model, "ab") == "a  b"
-    model.declared = frozenset({"ab", "a b", "a  b", "a   b"})
-    assert _neutral_text(model, "xaby") == "xa    by"
-    model.declared = frozenset({"ab", " bc"})
-    neutral = _neutral_text(model, "abc")
-    assert _survivors(model.declared, neutral) == []
-    assert neutral.replace(" ", "") == "abc"
+    # A space written into "ab" would complete "a b": such a declaration is
+    # refused, so no written space ever completes or lengthens a declared text.
+    for bad in (
+        "a b",
+        "<|im end|>",
+        "<|x|>\t",
+        "\n<|x|>",
+        "<|x\u00a0|>",
+        "<|x\u3000|>",
+    ):
+        model.declared = frozenset({"ab", bad})
+        with pytest.raises(ConfigurationError, match="whitespace") as caught:
+            model._neutral_messages([Message(role="user", content="ab")])
+        assert "_Declared.control_token_texts" in str(caught.value)
 
 
-def test_a_text_with_outer_spaces_is_broken_inside_and_its_core_alone_is_kept() -> None:
+def test_one_pass_breaks_every_declared_text_after_its_first_character() -> None:
     model = _Declared()
-    model.declared = frozenset({" <x> ", "<y>  "})
+    model.declared = frozenset({"<x>", "<y>"})
     assert _neutral_text(model, "a <x> b") == "a < x> b"
     assert _neutral_text(model, "<y>  ") == "< y>  "
-    assert _neutral_text(model, "<x> and <y> ") == "<x> and <y> "
+    assert _neutral_text(model, "<x> and <y> ") == "< x> and < y> "
+    assert _neutral_text(model, "no tokens here") == "no tokens here"
 
 
 def test_a_text_that_no_inserted_space_can_break_is_refused() -> None:
     model = _Declared()
-    for bad in (" x", "x ", "   ", " x  "):
+    for bad in (" x", "x ", "   ", " x  ", "x", " <|ok|>", "<|ok|> "):
         model.declared = frozenset({"<|ok|>", bad})
         with pytest.raises(ConfigurationError, match="control-token"):
             model._neutral_messages([Message(role="user", content="x")])
@@ -197,8 +202,8 @@ def test_no_declared_text_survives_in_any_field_of_random_text() -> None:
 
     declarations = (
         frozenset({"<|im_end|>", "|im_end|", "im", "<|", "|>", "<|im_start|>"}),
-        frozenset({"ab", "ba", "aba", "a b", "b  a", " ab", "ba "}),
-        frozenset({"xx", "xxx", "x x", "x  x", "xyx"}),
+        frozenset({"ab", "ba", "aba", "bab", "abab"}),
+        frozenset({"xx", "xxx", "xyx", "yxxy"}),
         frozenset({"[INST]", "[/INST]", "INST", "<s>", "</s>", "s>"}),
     )
     pieces = (" ", "  ", "a", "b", "x", "y", "<", ">", "|", "/", "\n")
@@ -393,16 +398,50 @@ def test_a_container_that_holds_itself_is_refused() -> None:
         _neutral_call(model, {"a": looped})
 
 
-def test_a_pass_count_past_the_bound_fails_by_refusal_not_by_hang() -> None:
-    import re
+def test_a_declared_text_left_after_the_pass_is_refused_not_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fairlib.core.interfaces import llm
 
     model = _Declared()
     model.declared = frozenset({"<|im_end|>"})
-    found = model._control_text_pattern()
-    assert found is not None
-    _, passes = found
-    # A pattern that matches at every position stands for a regression of
-    # the declaration check: each pass writes spaces that match again.
-    model._control_text_cache = (model.declared, (re.compile("(?=(.))"), passes))
-    with pytest.raises(ConfigurationError, match="12 passes"):
-        _neutral_text(model, "ab")
+    assert _neutral_text(model, "a<|im_end|>") == "a< |im_end|>"
+    # A pass that writes nothing stands for a regression of the pass: the
+    # scan after it refuses rather than sends the declared text.
+    monkeypatch.setattr(llm, "_space_after_first_characters", lambda value, _: value)
+    with pytest.raises(ConfigurationError, match="still holds a declared"):
+        _neutral_text(model, "a<|im_end|>")
+    assert _neutral_text(model, "plain text") == "plain text"
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        frozenset({"aa"}),
+        frozenset({"aa", "aaa", "aaaa"}),
+        frozenset({"<<", "<<<", "||aa"}),
+        frozenset({"ab", "ba", "aba", "bab"}),
+        frozenset({"<|im_end|>", "|im_end|", "<|", "|>", "im"}),
+    ],
+    ids=["self-overlap", "nested-runs", "mixed-runs", "alternating", "chatml"],
+)
+def test_one_pass_leaves_no_declared_text_in_long_self_overlapping_text(
+    declared: frozenset[str],
+) -> None:
+    import random
+
+    model = _Declared()
+    model.declared = declared
+    pieces = sorted(declared) + ["a", "b", "<", "|", " ", "  ", "x"]
+    values = ["a" * 5000, "<" * 4000 + " <", " " + "a" * 3000, "ab" * 2500]
+    for seed in range(40):
+        chance = random.Random(seed)
+        values.append(
+            "".join(chance.choice(pieces) for _ in range(chance.randint(500, 3000)))
+        )
+    for value in values:
+        neutral = _neutral_text(model, value)
+        assert _survivors(declared, neutral) == [], value[:40]
+        assert neutral.replace(" ", "") == value.replace(" ", "")
+        if not _survivors(declared, value):
+            assert neutral == value
