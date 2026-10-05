@@ -1815,10 +1815,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to read, a `worker_id` or `lease_token` that is not text) or one that is a symbolic link refuses that job's
   release, completion or renewal with `ConfigurationError` naming the marker; other jobs are unaffected, and once
   the lease runs out the job is reclaimed and its marker rewritten. A missing marker still reads as no marker.
-- Control-token text in message content, names, tool-call ids and tool-call arguments reaches HuggingFace and Ollama
-  models as text, never as a turn, tool-call or tool-result token: the model's control tokens, the added tokens its
-  chat template uses, and every added token of a model the server formats with a built-in renderer. An ASCII space
-  is written after the first character of each such text; text holding none is sent byte for byte.
+- Control-token text in message content, names, tool-call ids and tool-call arguments (every string at any depth,
+  keys included, inside dicts, lists and tuples) reaches HuggingFace and Ollama models as text, never as a turn,
+  tool-call or tool-result token: the model's control tokens, the added tokens its chat template uses, and every
+  added token of a model the server formats with a built-in renderer. An ASCII space is written after the first
+  character of each such text; text holding none is sent byte for byte. The HuggingFace transcript of a tokenizer
+  with no chat template is built from the same neutralized messages. The declared texts are compiled once per
+  declared value, so an adapter that returns a fresh equal set on every call costs no recompilation.
 - `CostBudget.mark_ledger_unusable` returns without waiting on a ledger step.
 - The sandbox liveness pids file is written atomically: a caller polling it reads the earlier file or the whole
   list, never part of one.

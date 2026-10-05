@@ -1001,8 +1001,9 @@ class AbstractChatModel(abc.ABC):
         The declaration is read on every call and checked: an exact
         frozenset of exact str, each at least two characters. The pattern
         is cached per instance and built again only when the declaration
-        changes; its alternatives run longest first, so the longest text
-        that matches at a position is the one rewritten.
+        changes value, so an adapter that returns a fresh equal frozenset
+        on every call compiles it once; its alternatives run longest first,
+        so the longest text that matches at a position is the one rewritten.
 
         Raises:
             ConfigurationError: When the declaration refuses or breaks that
@@ -1010,7 +1011,7 @@ class AbstractChatModel(abc.ABC):
         """
         declared = self.control_token_texts()
         cached = self._control_text_cache
-        if cached is not None and cached[0] is declared:
+        if cached is not None and type(declared) is frozenset and declared == cached[0]:
             return cached[1]
         adapter = type_name(self)
         if type(declared) is not frozenset:
@@ -1035,7 +1036,8 @@ class AbstractChatModel(abc.ABC):
 
         Each occurrence in a message's content, name and tool_call_id, and
         in a tool call's id, function name and every string of its
-        arguments (keys included), gets an ASCII space after its first
+        arguments (keys included, through every dict, read-only mapping,
+        list and tuple it holds), gets an ASCII space after its first
         character, in one pass, longest text first (<|im_end|> becomes
         < |im_end|>). Text holding no declared text is returned byte for
         byte, and with no declared text the messages come back unchanged.
@@ -1056,10 +1058,12 @@ class AbstractChatModel(abc.ABC):
         def data(value: Any) -> Any:
             if type(value) is str:
                 return text(value)
-            if type(value) is dict:
+            if type(value) is dict or type(value) is MappingProxyType:
                 return {data(key): data(item) for key, item in value.items()}
             if type(value) is list:
                 return [data(item) for item in value]
+            if type(value) is tuple:
+                return tuple(data(item) for item in value)
             return value
 
         neutral: List[Message] = []
