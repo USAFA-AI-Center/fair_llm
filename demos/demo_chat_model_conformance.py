@@ -21,14 +21,17 @@ generation pipeline so the suite can see the whole payload each call
 sends (the messages and the generation options), and prints the report. It then
 wraps the same model in a twin that silently drops system turns - the
 classic quiet divergence the suite exists to catch - and prints that
-report. The twin fails six checks, all real: system_message_delivery and
+report. The twin fails eight checks, all real: system_message_delivery and
 message_order_delivery (the dropped system turn); non_leading_system_refusal
 (a late system message is dropped instead of refused); construction (the
 wrapper takes the model it wraps, not model_name, timeout and options, so
-settings cannot build it); and model_invocation_event and request_event,
-because a wrapper that does not forward the event bus it is bound to onto
-the model it wraps hides every model call, and every request it sends,
-from the agent's observers (so bus_fan_out has nothing to observe and
+settings cannot build it); response_schema_handling (the twin forwards the
+capabilities, which declare response_schema, but not the schema dialect the
+model names, so it declares a capability it cannot carry out); and
+model_invocation_event, request_event and model_capability_gating, because
+a wrapper that does not forward the event bus it is bound to onto the model
+it wraps hides every model call, every request it sends and every denied
+call from the agent's observers (so bus_fan_out has nothing to observe and
 reports skipped). The twin forwards control_token_texts to the model it
 wraps, so it passes control_token_texts_declared and
 control_token_text_inert, the two control-token checks, like the adapter.
@@ -67,7 +70,9 @@ class SystemDroppingTwin(AbstractChatModel):
     agent's role definition simply stops arriving, and nothing raises. The
     twin also leaves bind_event_bus at the base behavior, so the bus lands
     on the twin while the wrapped model keeps emitting on its own; the
-    suite reports that on both event checks.
+    suite reports that on the two event checks and on
+    model_capability_gating, whose denial event never reaches the twin's
+    bus.
     """
 
     def __init__(self, inner: AbstractChatModel) -> None:

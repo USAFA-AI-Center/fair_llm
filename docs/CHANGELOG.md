@@ -2601,6 +2601,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lists. Path prefixes are absolute after `~` expansion; `models` holds model ids as the adapter reports them
   (`describe_config().model_name`), not aliases.
 - `fairlib.core.limits.exact_int(value, name, minimum=0)`: an integer setting or argument read without conversion.
+- `SelftestTool` command `tick:seconds`: burns CPU for that long and writes `tick N` to its standard output each
+  second, so a bound that stops it shows the partial output the tripped bound carries.
 - `AbstractTool.path_grants` and `PathGrants(read=, write=)`: the host paths a tool's isolated child is granted,
   absolute and resolved when built; the tool conformance check `path_grants_well_formed`.
 - `SandboxWorkerError.Kind` (keyword `kind=`, `UNKNOWN` by default): which part of a bounded run failed (`REQUEST`,

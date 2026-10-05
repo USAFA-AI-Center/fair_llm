@@ -2,15 +2,24 @@
 
 Loads HuggingFaceAdapter (FAIR_LLM_DEMO_MODEL, default
 Qwen/Qwen2.5-7B-Instruct) and shows three halves with the same builder the
-docs pin, then the same grants with the file tool isolated:
+docs pin, the same grants read from settings, then the same grants with the
+file tool isolated:
 
   (a) empty bag refuses the model before any generation
   (b) a narrow bag lets the agent read a granted file and answer
   (c) the same bag refuses an ungranted path as CAPABILITY_DENIED
+  (e) the same grants written as settings.security.grants: the manager
+      BasicSecurityManager.from_settings builds carries that bag, and the
+      granted read completes under it
   (d) the read tool declared IsolationLevel.ISOLATED on its instance: the
       manager runs every read in a confined child that reaches only the
       granted paths, the granted read completes there, and the ungranted
       read comes back from the child as CAPABILITY_DENIED
+
+Every refusal publishes one CapabilityDeniedEvent, printed as a denial
+event line. Part (e) is configuration only: the grants block a deployment
+writes in settings.yml (here applied with settings_overlay), and the manager
+built from the settings.
 
 Part (d) is the adopter's path and nothing more: declare the isolation
 level on the tool and pass the manager that holds the bag to the executor.
@@ -50,6 +59,7 @@ from fairlib import (
     ToolRegistry,
     WorkingMemory,
 )
+from fairlib.core.config import settings_overlay
 from fairlib.core.errors import CapabilityDeniedError, ToolInvocationError
 from fairlib.core.events import CapabilityDeniedEvent, ToolCallPostEvent
 
@@ -129,12 +139,17 @@ async def main() -> int:
 
     print("\n(a) empty bag - model refusal before generation")
     empty_agent = build_secure_agent(llm, ToolRegistry())
+    denials_a: list[CapabilityDeniedEvent] = []
+    empty_agent.events.subscribe(CapabilityDeniedEvent, denials_a.append)
     try:
         await empty_agent.arun("Say hello.")
         print("empty bag: UNEXPECTED SUCCESS")
         return 1
     except CapabilityDeniedError as exc:
         print(f"refused: {type(exc).__name__} {exc.grant_kind} {exc.resource}")
+    for denial in denials_a:
+        print(f"denial event: {denial.grant_kind} {denial.resource}")
+    print(f"denial events for the one refusal: {len(denials_a)}")
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -208,6 +223,41 @@ async def main() -> int:
             return 1
         if "TOP SECRET" in (answer_c or ""):
             print("ungranted path: FAIL (secret leaked into final answer)")
+            return 1
+
+        print("\n(e) settings - the same grants as settings.security.grants")
+        grants_block = {
+            "tools": ["read_file"],
+            "path_prefixes": [str(public)],
+            "models": [model_id],
+        }
+        print("settings.yml block:")
+        print("  security:")
+        print("    grants:")
+        for key, values in grants_block.items():
+            print(f"      {key}: {values}")
+        with settings_overlay({"security.grants": grants_block}) as live:
+            manager_e = BasicSecurityManager.from_settings(live)
+        bag_e = manager_e.get_capability_bag()
+        if bag_e is None:
+            print("settings grants: FAIL (the manager carries no bag)")
+            return 1
+        print(
+            f"bag from settings.security.grants: tools={sorted(bag_e.tools)} "
+            f"path_prefixes={sorted(bag_e.path_prefixes)} "
+            f"models={sorted(bag_e.models)}"
+        )
+        agent_e = build_isolated_agent(llm, registry, manager_e)
+        posts_e: list[ToolCallPostEvent] = []
+        agent_e.events.subscribe(ToolCallPostEvent, posts_e.append)
+        answer_e = await agent_e.arun(
+            "Read the file public/notes.txt with the read_file tool and "
+            "report the code word. Reply with only the code word."
+        )
+        print(f"answer: {answer_e}")
+        print_posts(posts_e)
+        if not any(p.succeeded and p.tool_name == "read_file" for p in posts_e):
+            print("settings grants: FAIL (no successful read_file)")
             return 1
 
         print("\n(d) isolated - the same grants, the read tool in a confined child")

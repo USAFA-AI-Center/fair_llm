@@ -71,8 +71,8 @@ def build_recording_adapter(vision: bool) -> ChatModelConformanceCase:
     recorded = {}
     original_body = adapter._payload_body
 
-    def recording_body(messages, stream, options):
-        payload = original_body(messages, stream, options)
+    def recording_body(messages, stream, options, schema=None):
+        payload = original_body(messages, stream, options, schema)
         recorded["json"] = payload
         return payload
 

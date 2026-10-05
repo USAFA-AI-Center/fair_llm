@@ -984,7 +984,9 @@ class SelftestTool(AbstractTool):
 
     The input is a command, optionally followed by a colon and an argument:
     echo:text returns the text; spin:seconds burns CPU for that long;
-    sleep:seconds blocks for that long; write:bytes writes a file of that
+    tick:seconds burns CPU for that long and writes "tick N" to its standard
+    output at the start of each second, so a bound that stops it shows the
+    progress made; sleep:seconds blocks for that long; write:bytes writes a file of that
     size in the working directory; raise:text raises ConfigurationError;
     raise_tool:text raises ToolInputValidationError, which carries a kind;
     wrong_type returns something that is not a ToolOutput; manager reports
@@ -1025,6 +1027,16 @@ class SelftestTool(AbstractTool):
         if command == "spin":
             spin(self._seconds(command, argument))
             return TextResult(result=f"spun {argument}")
+        if command == "tick":
+            seconds = self._seconds(command, argument)
+            started = time.monotonic()
+            ticks = 0
+            while time.monotonic() - started < seconds:
+                if time.monotonic() - started >= ticks:
+                    ticks += 1
+                    os.write(1, f"tick {ticks}\n".encode("ascii"))
+                spin(0.01)
+            return TextResult(result=f"ticked {ticks}")
         if command == "sleep":
             sleep(self._seconds(command, argument))
             return TextResult(result=f"slept {argument}")

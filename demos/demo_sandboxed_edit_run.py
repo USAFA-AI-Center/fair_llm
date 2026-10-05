@@ -21,7 +21,8 @@ are ended. The demo prints every tool call with its input as it returns, a
 BoundedRunEvent for every shell call naming the level the child reached, and
 at the end the shell output of the last check the agent ran. Last, with no bag
 at all, an isolated read_file reads the fixed source from its declared root
-alone.
+alone, its child run and call printed as events, and a read of a file
+outside that root is refused typed.
 """
 
 import asyncio
@@ -29,10 +30,12 @@ import tempfile
 from pathlib import Path
 
 from fairlib import (
+    AgentEventBus,
     BasicSecurityManager,
     BoundedRunEvent,
     CapabilityBag,
     EditFileTool,
+    FairlibError,
     GlobTool,
     GrepTool,
     HuggingFaceAdapter,
@@ -227,17 +230,36 @@ async def main():
         print((root / "app" / "calculator.py").read_text())
 
         # With no capability bag the declaration alone applies: an isolated
-        # read_file reaches its own root, and nothing outside it.
+        # read_file reaches its own root, and nothing outside it. The bus is
+        # bound on the executor and the manager, so the child run and the call
+        # print as events here too.
+        print("\n" + "=" * 60)
         bagless = BasicSecurityManager()
         reader = ReadFileTool(root)
         reader.isolation = IsolationLevel.ISOLATED
         reader_registry = ToolRegistry()
         reader_registry.register_tool(reader)
+        reader_bus = AgentEventBus()
+        reader_bus.subscribe(BoundedRunEvent, on_bounded_run)
+        reader_bus.subscribe(ToolCallPostEvent, on_tool_call)
+        bagless.bind_event_bus(reader_bus)
+        reader_executor = ToolExecutor(reader_registry, bagless, events=reader_bus)
         print(f"No bag; read_file declares {reader.path_grants}.")
-        text = await ToolExecutor(reader_registry, bagless).aexecute(
+        text = await reader_executor.aexecute(
             "read_file", {"path": "app/calculator.py"}
         )
         print(f"Isolated read_file of app/calculator.py with no bag:\n{text}")
+
+        with tempfile.TemporaryDirectory() as elsewhere:
+            outside = Path(elsewhere).resolve() / "secret.txt"
+            outside.write_text("Outside the root; never read.\n")
+            escape = f"../{outside.parent.name}/secret.txt"
+            print(f"\nIsolated read_file of {escape!r}, outside the root, with no bag:")
+            try:
+                await reader_executor.aexecute("read_file", {"path": escape})
+                print("  read (this line should never print)")
+            except FairlibError as exc:
+                print(f"  refused: {type(exc).__name__}: {exc}")
 
 
 if __name__ == "__main__":

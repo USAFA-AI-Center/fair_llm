@@ -278,6 +278,20 @@ class TestThroughTheRealChild:
         assert info.value.bound is Bound.WALL
         assert "sandbox_selftest_tool" in info.value.render_observation()
 
+    def test_progress_printed_before_a_trip_reaches_the_observation(
+        self, work_root
+    ) -> None:
+        manager = BasicSecurityManager(
+            compute_bounds=ComputeBounds(cpu_seconds=2, wall_seconds=10)
+        )
+        executor = _executor(SelftestTool(), manager)
+        with pytest.raises(ResourceExhaustedError) as info:
+            _run(executor, "sandbox_selftest_tool", "tick:30")
+        assert info.value.bound is Bound.CPU
+        assert info.value.stdout is not None
+        assert info.value.stdout.startswith("tick 1\n")
+        assert "tick 1" in info.value.render_observation()
+
     def test_a_file_written_past_its_bound_reaches_the_agent_as_resource_exhausted(
         self, work_root
     ) -> None:
