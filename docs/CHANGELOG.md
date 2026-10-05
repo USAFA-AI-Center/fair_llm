@@ -1470,6 +1470,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on that field), or a `Literal` or union tag whose value is a member of a plain `Enum` or `Flag` (write
   `Literal["abc"]` or use the Enum type). A `Literal` of a `str`/`int` Enum member and every non-strict Enum field
   register as before. MCP tools are not affected: their input model holds JSON scalar or `Any` fields only.
+- **Breaking:** `AbstractSecurityManager` enforces the capability bag a manager stores. The default
+  `check_tool_capability`, `check_path_capability`, `check_host_capability` and `check_model_capability` read
+  `get_capability_bag()`: with no bag every check permits; with a bag, a resource the bag does not grant is refused
+  with `CapabilityDeniedError` carrying the grant kind and the resource. The default `set_capability_bag` accepts
+  `None` and refuses a bag with `ConfigurationError` naming `get_capability_bag`, `set_capability_bag` and
+  `with_capability_bag`, the three methods a manager implements to hold one. The default `validate_network_egress`
+  calls `check_host_capability`. Migration: a custom manager that is handed a bag implements the three bag methods;
+  a manager whose `get_capability_bag` returns a bag and whose `check_*` methods are inherited enforces that bag.
 
 ### Fixed
 
@@ -2470,6 +2478,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   orchestration job returned, `None` otherwise.
 - `make qa-standalone`: the security tests under a managed CPython 3.13 built from `uv.lock`, run from a copy of
   the working tree; the CI job `standalone-security` runs it.
+- `fairlib.conformance.check_security_manager_conformance`, `SecurityManagerConformanceCase(name, make_manager)`
+  and `SECURITY_MANAGER_CHECKS`: the security-manager conformance suite.
 
 ## [0.6.4] - 2026-09-23
 

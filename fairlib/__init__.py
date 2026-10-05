@@ -345,6 +345,9 @@ _LAZY_LOAD_MAP = {
     "VectorStoreConformanceCase": "fairlib.conformance",
     "VECTOR_STORE_CHECKS": "fairlib.conformance",
     "check_vector_store_conformance": "fairlib.conformance",
+    "SecurityManagerConformanceCase": "fairlib.conformance",
+    "SECURITY_MANAGER_CHECKS": "fairlib.conformance",
+    "check_security_manager_conformance": "fairlib.conformance",
 }
 
 # A literal list rather than one computed from _LAZY_LOAD_MAP, because static
@@ -672,6 +675,9 @@ __all__ = [
     "VectorStoreConformanceCase",
     "VECTOR_STORE_CHECKS",
     "check_vector_store_conformance",
+    "SecurityManagerConformanceCase",
+    "SECURITY_MANAGER_CHECKS",
+    "check_security_manager_conformance",
 ]
 
 
@@ -946,6 +952,9 @@ if TYPE_CHECKING:
         VectorStoreConformanceCase,
         VECTOR_STORE_CHECKS,
         check_vector_store_conformance,
+        SecurityManagerConformanceCase,
+        SECURITY_MANAGER_CHECKS,
+        check_security_manager_conformance,
     )
 
     # isort: on

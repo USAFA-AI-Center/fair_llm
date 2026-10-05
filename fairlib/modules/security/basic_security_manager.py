@@ -28,10 +28,8 @@ from fairlib.core.budget import BudgetScope
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
     BudgetExceededError,
-    CapabilityDeniedError,
     ConfigurationError,
     EgressPolicyDeniedError,
-    GrantKind,
     ResourceBoundExceededError,
     SandboxUnavailableError,
     SandboxWorkerError,
@@ -374,60 +372,6 @@ class BasicSecurityManager(AbstractSecurityManager):
         derived._owns_external_run = False
         derived.set_capability_bag(bag)
         return derived
-
-    def check_tool_capability(
-        self, tool_name: str, required_capability: Optional[str] = None
-    ) -> None:
-        """Deny tools not granted by the attached bag."""
-        bag = self._capability_bag
-        if bag is None:
-            return
-        if bag.allows_tool(tool_name, required_capability):
-            return
-        raise CapabilityDeniedError(
-            f"Tool '{tool_name}' is not granted by the capability bag.",
-            grant_kind=GrantKind.TOOL,
-            resource=tool_name,
-        )
-
-    def check_path_capability(self, path: str) -> None:
-        """Deny paths not under a granted (normalized) prefix."""
-        bag = self._capability_bag
-        if bag is None:
-            return
-        if bag.allows_path(path):
-            return
-        raise CapabilityDeniedError(
-            f"Path '{path}' is not granted by the capability bag.",
-            grant_kind=GrantKind.PATH,
-            resource=path,
-        )
-
-    def check_host_capability(self, host: str, port: int) -> None:
-        """Deny hosts not granted by the attached bag."""
-        bag = self._capability_bag
-        if bag is None:
-            return
-        if bag.allows_host(host, port):
-            return
-        raise CapabilityDeniedError(
-            f"Host '{host}:{port}' is not granted by the capability bag.",
-            grant_kind=GrantKind.HOST,
-            resource=f"{host}:{port}",
-        )
-
-    def check_model_capability(self, model: str) -> None:
-        """Deny models not granted by the attached bag."""
-        bag = self._capability_bag
-        if bag is None:
-            return
-        if bag.allows_model(model):
-            return
-        raise CapabilityDeniedError(
-            f"Model '{model}' is not granted by the capability bag.",
-            grant_kind=GrantKind.MODEL,
-            resource=model,
-        )
 
     def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
         """

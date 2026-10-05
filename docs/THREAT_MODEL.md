@@ -234,13 +234,13 @@ untrusted text there.
   `wall_seconds` and `limits.compute.wall_seconds` both 0, the default, a
   grade that hangs never returns: the agent's run waits on it until a cancel
   or the end of the process. Set `wall_seconds` per assignment.
-- A custom `AbstractSecurityManager` must override `check_tool_capability`,
-  `check_path_capability`, `check_model_capability`, and
-  `validate_network_egress`; the interface defaults permit even when an
-  attached bag is present. fairlib gates hosts only through
-  `validate_network_egress`, so `check_host_capability` takes effect only if
-  the manager's own `validate_network_egress` delegates to it, as
-  `BasicSecurityManager`'s does.
+- A custom `AbstractSecurityManager` that holds capability bags implements
+  `get_capability_bag`, `set_capability_bag` and `with_capability_bag`; the
+  inherited `check_*` methods enforce the bag it returns and the inherited
+  `validate_network_egress` asks `check_host_capability`. A manager that
+  overrides `validate_network_egress` (to add an allowlist) or a `check_*`
+  method keeps the bag rule itself; the security-manager conformance suite
+  (`check_security_manager_conformance`) fails one that does not.
 - A custom manager whose `arun_bounded` runs tool children without
   fairlib's bounded worker does not bind the level `current_isolation()`
   reads in the child: it stays `None` there, so `ShellTool` refuses under

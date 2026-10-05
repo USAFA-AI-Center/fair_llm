@@ -90,11 +90,17 @@ class AbstractSecurityManager(abc.ABC):
     Alongside both, input validation inspects data from external sources (users,
     tools) so it is safe and conforms to the expected format.
 
-    Capability enforcement is opt-in by design for 1.0. The default hooks
-    permit access and expose no bag. A manager that supports capability bags
-    treats None as no grant enforcement and any supplied bag as default-deny;
-    an empty bag denies every tool, path, host, and model. Changing the
-    enforcement default requires a major-version release.
+    Capability enforcement is opt-in by design for 1.0: a manager with no
+    capability bag enforces no grants. The inherited check_tool_capability,
+    check_path_capability, check_host_capability and check_model_capability
+    enforce whatever get_capability_bag returns: None permits, and any bag
+    is default-deny, so an empty bag denies every tool, path, host, and
+    model. The base class stores no bag: its set_capability_bag refuses one,
+    so a manager that holds bags implements get_capability_bag,
+    set_capability_bag and with_capability_bag, and inherits the checks.
+    The default validate_network_egress asks check_host_capability, so a bag
+    governs declared egress too. Changing the enforcement default requires a
+    major-version release.
     """
 
     def check_external_tool_budget(self, *, tool_name: str = "") -> None:
@@ -226,9 +232,11 @@ class AbstractSecurityManager(abc.ABC):
         Returns None when the egress is allowed. Denial is signaled by raising
         EgressPolicyDeniedError for an allowlist denial or CapabilityDeniedError
         for a bag denial, not by a return value. The executor wraps denials
-        with the dispatching tool's name and preserves the cause.
+        with the dispatching tool's name and preserves the cause. The default
+        asks check_host_capability, so a manager's bag governs egress; an
+        override that adds an allowlist keeps that call.
         """
-        return
+        self.check_host_capability(host, port)
 
     def requires_declared_egress(self) -> bool:
         """True when EXTERNAL tools must declare network_egress before dispatch."""
@@ -495,30 +503,86 @@ class AbstractSecurityManager(abc.ABC):
         return bounded_tool_output(tool, result, tool_name=name, capability_bag=bag)
 
     def get_capability_bag(self) -> Optional["CapabilityBag"]:
-        """Return the attached capability bag, or None when grants are not enforced."""
+        """Return the attached capability bag, or None when grants are not enforced.
+
+        The default holds no bag. A manager that stores one returns it here,
+        and the inherited check_* methods enforce it.
+        """
         return None
 
     def set_capability_bag(self, bag: Optional["CapabilityBag"]) -> None:
-        """Attach or clear the capability bag. Default: ignore (no bag support)."""
-        return
+        """Attach or clear the capability bag.
+
+        The default stores nothing: clearing (None) is accepted, and a bag is
+        refused with ConfigurationError rather than silently ignored, so a
+        manager that is handed a bag implements get_capability_bag,
+        set_capability_bag and with_capability_bag.
+        """
+        if bag is None:
+            return
+        raise ConfigurationError(
+            f"{type_name(self)} stores no capability bag; a manager that holds "
+            "one implements get_capability_bag, set_capability_bag and "
+            "with_capability_bag."
+        )
 
     def check_tool_capability(
         self, tool_name: str, required_capability: Optional[str] = None
     ) -> None:
-        """Raise CapabilityDeniedError when the tool is not granted. Default: permit."""
-        return
+        """Raise CapabilityDeniedError when the bag grants neither the tool's name nor its tag.
+
+        With no bag (get_capability_bag returns None) every tool is permitted.
+        """
+        bag = self.get_capability_bag()
+        if bag is None or bag.allows_tool(tool_name, required_capability):
+            return
+        raise CapabilityDeniedError(
+            f"Tool '{tool_name}' is not granted by the capability bag.",
+            grant_kind=GrantKind.TOOL,
+            resource=tool_name,
+        )
 
     def check_path_capability(self, path: str) -> None:
-        """Raise CapabilityDeniedError when the path is not granted. Default: permit."""
-        return
+        """Raise CapabilityDeniedError when the path is not under a granted, normalized prefix.
+
+        With no bag every path is permitted.
+        """
+        bag = self.get_capability_bag()
+        if bag is None or bag.allows_path(path):
+            return
+        raise CapabilityDeniedError(
+            f"Path '{path}' is not granted by the capability bag.",
+            grant_kind=GrantKind.PATH,
+            resource=path,
+        )
 
     def check_host_capability(self, host: str, port: int) -> None:
-        """Raise CapabilityDeniedError when the host is not granted. Default: permit."""
-        return
+        """Raise CapabilityDeniedError when neither host nor host:port is granted.
+
+        With no bag every host is permitted.
+        """
+        bag = self.get_capability_bag()
+        if bag is None or bag.allows_host(host, port):
+            return
+        raise CapabilityDeniedError(
+            f"Host '{host}:{port}' is not granted by the capability bag.",
+            grant_kind=GrantKind.HOST,
+            resource=f"{host}:{port}",
+        )
 
     def check_model_capability(self, model: str) -> None:
-        """Raise CapabilityDeniedError when the model is not granted. Default: permit."""
-        return
+        """Raise CapabilityDeniedError when the model identifier is not granted.
+
+        With no bag every model is permitted.
+        """
+        bag = self.get_capability_bag()
+        if bag is None or bag.allows_model(model):
+            return
+        raise CapabilityDeniedError(
+            f"Model '{model}' is not granted by the capability bag.",
+            grant_kind=GrantKind.MODEL,
+            resource=model,
+        )
 
     def with_capability_bag(
         self, bag: Optional["CapabilityBag"]

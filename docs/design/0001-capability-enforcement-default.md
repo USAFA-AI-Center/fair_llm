@@ -18,9 +18,17 @@ explicitly; the default is not a compatibility accident.
 | `BasicSecurityManager(capability_bag=CapabilityBag())` | On; every tool, path, host, and model is denied |
 | `BasicSecurityManager(capability_bag=CapabilityBag.from_grants(...))` | On; only explicitly granted resources are allowed |
 
-The abstract interface's capability hooks permit access by default. A concrete
-manager must implement bag enforcement; the base interface alone does not
-provide it. An empty bag is an enforcement policy, never shorthand for `None`.
+The abstract interface enforces the bag a manager stores: its
+`check_tool_capability`, `check_path_capability`, `check_host_capability` and
+`check_model_capability` read `get_capability_bag()`, permit everything when it
+is `None` and deny anything a bag does not grant, and its
+`validate_network_egress` asks `check_host_capability`. The base class stores
+no bag: its `set_capability_bag` refuses one with `ConfigurationError`, so a
+manager that holds bags implements `get_capability_bag`, `set_capability_bag`
+and `with_capability_bag` and inherits the checks. The security-manager
+conformance suite (`fairlib.conformance.check_security_manager_conformance`)
+checks a manager against this contract. An empty bag is an enforcement policy,
+never shorthand for `None`.
 Other configured controls, such as the egress allowlist and input validation,
 still apply independently when capability enforcement is off.
 
