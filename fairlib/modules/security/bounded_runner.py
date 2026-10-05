@@ -248,10 +248,9 @@ _PIDS_CONTROLLER = "pids"
 _MICROSECONDS = 1_000_000
 
 _LAUNCHER_EXIT_FAILURE = 1
-"""The status systemd-run exits with when it could not start the scope."""
-
-_LAUNCHER_FAILURE_PREFIX = "Failed to "
-"""How each error line systemd-run writes before it starts the child begins."""
+"""The status systemd-run exits with when it could not start the scope. The
+worker's own exits are 64 and above, so a scoped run that exits 1 before its
+handshake never came from the worker's code."""
 
 _SHORTEST_STOP_MICROSECONDS = 1000
 """The scope's stop timeout when the kill grace is 0. A timeout of 0 would
@@ -2195,28 +2194,30 @@ class _Run:
     ) -> Optional[SandboxUnavailableError]:
         """The refusal for a task scope that did not start; None for anything else.
 
-        systemd-run replaces itself with the child once the scope exists, so
-        a scoped run that exits with the launcher's failure status, wrote no
-        frame, and whose standard error opens with the launcher's own error
-        line never reached the child: the user's service manager went away
-        after the probe before the spawn. That is the task bound being
-        unreachable here, the same refusal the probe gives, and not a
-        failed child.
+        systemd-run replaces itself with the child once the scope exists, and
+        the worker's own exits are 64 and above, so a scoped run that exits
+        with the launcher's failure status and wrote no frame never reached a
+        controlled child result: the launcher could not start the scope (the
+        user's service manager went away after the probe) or the interpreter
+        died before its handshake. Either way the task bound is not reached
+        here, the same refusal the probe gives. The standard error is quoted
+        whole up to the excerpt bound, its tail kept, so a launcher's line and
+        an interpreter's traceback both stay readable.
         """
         if self._scope is None or status != _LAUNCHER_EXIT_FAILURE:
             return None
         pump = next(
             (item for item in self._outputs.values() if item.name == _STDERR), None
         )
-        first = pump.text().lstrip().partition("\n")[0] if pump is not None else ""
-        if not first.startswith(_LAUNCHER_FAILURE_PREFIX):
-            return None
+        text = pump.text().strip() if pump is not None else ""
+        quoted = text[-_STDERR_EXCERPT_CHARS:]
         return SandboxUnavailableError(
             f"The bounded run of {self._subject} has a task bound of "
             f"{self._bounds.max_tasks} (max_tasks, limits.compute.max_tasks), and "
-            f"{_TASK_LAUNCHER} could not start its scope: "
-            f"{bounded(first, _LOG_TEXT_CHARS)} The run is refused rather than "
-            "run without the bound.",
+            f"the scoped run exited {_LAUNCHER_EXIT_FAILURE} before its handshake: "
+            f"{_TASK_LAUNCHER} could not start its scope, or the interpreter died "
+            f"before it started. Its standard error ends: {quoted!r}. The run is "
+            "refused rather than run without the bound.",
             required=self._required,
             available=frozenset(),
         )

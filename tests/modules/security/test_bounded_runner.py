@@ -2269,12 +2269,33 @@ class TestAScopeThatDidNotStart:
         assert caught.value.required is IsolationLevel.BOUNDED
         assert caught.value.available == frozenset()
 
-    def test_a_child_that_exits_1_with_its_own_text_is_a_failed_child(
+    def test_a_no_frame_exit_1_with_any_stderr_is_the_launcher_refusal_quoting_stderr(
         self, monkeypatch, tmp_path
     ):
-        _fake_launcher(monkeypatch, tmp_path, "Traceback (most recent call last):", 1)
-        with pytest.raises(SandboxWorkerError, match="wrote no reply"):
+        """Exit 1 before the handshake is never a controlled child result."""
+        _fake_launcher(
+            monkeypatch,
+            tmp_path,
+            "Traceback (most recent call last):\nImportError: no module named x",
+            1,
+        )
+        with pytest.raises(SandboxUnavailableError, match="systemd-run") as caught:
             _run("echo", {"value": 1}, ComputeBounds(max_tasks=8))
+        assert "Traceback (most recent call last):" in str(caught.value)
+        assert "ImportError: no module named x" in str(caught.value)
+        assert caught.value.required is IsolationLevel.BOUNDED
+
+    def test_a_launcher_refusal_quotes_a_long_stderr_bounded(
+        self, monkeypatch, tmp_path
+    ):
+        stderr = "Failed to start: " + "x" * 5000 + " the last words"
+        _fake_launcher(monkeypatch, tmp_path, stderr, 1)
+        with pytest.raises(SandboxUnavailableError) as caught:
+            _run("echo", {"value": 1}, ComputeBounds(max_tasks=8))
+        message = str(caught.value)
+        assert "the last words" in message
+        assert "x" * 1000 not in message
+        assert len(message) < 2000
 
     def test_the_launchers_text_with_another_status_is_a_failed_child(
         self, monkeypatch, tmp_path

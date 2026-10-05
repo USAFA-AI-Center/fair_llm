@@ -1484,8 +1484,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   manager that overrides `run_bounded`, `arun_bounded`, `sandbox_code_execution` or `asandbox_code_execution`
   refuses a run requested inside a bounded child.
 - **Breaking:** `build_worker_manager` refuses a security manager that carries a bag when no `capability_bag` is
-  given (`ConfigurationError`; pass `capability_bag=CapabilityBag()` to deny the workers everything, or the bag the
-  workers run under), and refuses a `capability_bag` that grants anything the manager's own bag does not
+  given (`ConfigurationError`; pass the bag the workers run under, or `capability_bag=CapabilityBag()`, which denies
+  the workers everything: a delegation under it ends the manager's run with `CapabilityAttenuationError`, since the
+  worker's own model is not granted), and refuses a `capability_bag` that grants anything the manager's own bag does not
   (`CapabilityAttenuationError` naming the excess). A `WorkerAgentTool` that carries a `worker_bag` and would get no
   `parent_bag` from wiring is refused with `ConfigurationError` naming the tool; every refusal of the build is raised
   before any tool, communicator or clone is changed, and a tool used outside the helper is refused when it delegates.
@@ -1510,6 +1511,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** a capability-bag path prefix that would give an isolated child the filesystem root, the
   interpreter or the fairlib package, for reading or for writing, is refused with `ConfigurationError` before any
   process starts.
+- **Breaking:** a scoped bounded run that exits 1 before its handshake is reported as `SandboxUnavailableError`
+  naming the launcher, with its stderr quoted (bounded), whatever that stderr says.
 - **Breaking:** integer settings and arguments read by the file tools, the security manager, the executor, the
   summarizer and the cost budget are exact integers or `ConfigurationError`:
   `BasicSecurityManager(external_call_ceiling=...)`, `set_external_tool_ceiling`, `limits.budget.max_external_calls`,

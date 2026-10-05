@@ -295,7 +295,8 @@ def build_worker_manager(
             when security_manager carries no bag, a copy of it carrying this
             one is. A security_manager that carries a bag requires this
             argument (ConfigurationError without it; CapabilityBag() denies
-            the workers everything), and it must lie inside that bag
+            the workers everything, so a delegation under it ends the run
+            with CapabilityAttenuationError), and it must lie inside that bag
             (CapabilityAttenuationError naming the excess). A worker tool
             that carries a worker_bag and would get no parent_bag from
             wiring is refused with ConfigurationError naming it, and
@@ -343,7 +344,8 @@ def build_worker_manager(
             raise ConfigurationError(
                 "build_worker_manager was given a security manager that carries a "
                 "capability bag but no bag for the workers; pass capability_bag= "
-                "(capability_bag=CapabilityBag() denies the workers everything)."
+                "(capability_bag=CapabilityBag() denies the workers everything: a "
+                "delegation under it ends the run with CapabilityAttenuationError)."
             )
         if not capability_bag.is_subset_of(manager_bag):
             try:
