@@ -90,10 +90,12 @@ class ToolCallResult:
         if self.error is None:
             return None
         cause = self.error.__cause__
-        if exact_isinstance(cause, CapabilityAttenuationError) or (
-            exact_isinstance(cause, ConfigurationError) and _is_security_refusal(cause)
-        ):
-            return cast(ConfigurationError, cause)
+        if exact_isinstance(cause, ConfigurationError):
+            refusal = cast(ConfigurationError, cause)
+            if exact_isinstance(
+                refusal, CapabilityAttenuationError
+            ) or _is_security_refusal(refusal):
+                return refusal
         return None
 
 
