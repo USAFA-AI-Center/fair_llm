@@ -504,13 +504,15 @@ def _module_of(entry_point: object) -> str:
     ):
         raise SandboxWorkerError(
             "A bounded entry point must be of the form package.module:function; "
-            f"got {bounded(repr(entry_point), _LOG_TEXT_CHARS)}."
+            f"got {bounded(repr(entry_point), _LOG_TEXT_CHARS)}.",
+            kind=SandboxWorkerError.Kind.ENTRY_POINT,
         )
     module = entry_point.partition(":")[0]
     if module == _MAIN_MODULE or module.startswith(_MAIN_MODULE + "."):
         raise SandboxWorkerError(
             f"{entry_point} names the {_MAIN_MODULE} module, which the bounded "
-            "child cannot import. Move the function into an installed package."
+            "child cannot import. Move the function into an installed package.",
+            kind=SandboxWorkerError.Kind.ENTRY_POINT,
         )
     _module_spec(module, entry_point)
     return module
@@ -524,13 +526,15 @@ def _module_spec(module: str, subject: str) -> ModuleSpec:
         if not names_missing_module(exc, module):
             raise SandboxWorkerError(
                 f"The module of {subject} could not be looked up: "
-                f"{exception_type_name(exc)}: {exception_text(exc)}"
+                f"{exception_type_name(exc)}: {exception_text(exc)}",
+                kind=SandboxWorkerError.Kind.ENTRY_POINT,
             ) from exc
         spec = None
     if spec is None:
         raise SandboxWorkerError(
             f"The module of {subject} cannot be found. A bounded entry "
-            "point must live in an installed package."
+            "point must live in an installed package.",
+            kind=SandboxWorkerError.Kind.ENTRY_POINT,
         )
     return spec
 
@@ -544,7 +548,8 @@ def _file_of(spec: ModuleSpec, subject: str) -> str:
     if not spec.has_location or type(spec.origin) is not str:
         raise SandboxWorkerError(
             f"The module {spec.name} of {subject} has no file an isolated child "
-            "could be granted."
+            "could be granted.",
+            kind=SandboxWorkerError.Kind.ENTRY_POINT,
         )
     return os.path.abspath(spec.origin)
 
@@ -579,7 +584,8 @@ def _reached(
             end = walks[path].reached
             if end is None:
                 raise SandboxWorkerError(
-                    f"internal: the walk of {path} reached no path to send."
+                    f"internal: the walk of {path} reached no path to send.",
+                    kind=SandboxWorkerError.Kind.INTERNAL,
                 )
             ends.append(end)
         reached[kind] = tuple(ends)
@@ -651,7 +657,8 @@ def _modules_to_grant(
         ):
             raise SandboxWorkerError(
                 "A bounded tool dispatch names its tool as package.module:ClassName; "
-                f"got {bounded(repr(tool), _LOG_TEXT_CHARS)}."
+                f"got {bounded(repr(tool), _LOG_TEXT_CHARS)}.",
+                kind=SandboxWorkerError.Kind.REQUEST,
             )
         modules.append(tool.partition(":")[0])
     return modules
@@ -689,7 +696,8 @@ def _carried_prefixes(
     except ConfigurationError as exc:
         raise SandboxWorkerError(
             f"The capability bag carried by {subject} is not one a child can "
-            f"rebuild: {exception_text(exc)}"
+            f"rebuild: {exception_text(exc)}",
+            kind=SandboxWorkerError.Kind.REQUEST,
         ) from exc
 
 
@@ -1692,11 +1700,15 @@ class _Run:
         if any(type(name) is not str for name in self._arguments):
             raise SandboxWorkerError(
                 f"The arguments of {self._subject} are not plain JSON data: "
-                "an argument name is not text."
+                "an argument name is not text.",
+                kind=SandboxWorkerError.Kind.REQUEST,
             )
         work_dir = self._work_dir
         if work_dir is None:
-            raise SandboxWorkerError("The bounded child has no work directory.")
+            raise SandboxWorkerError(
+                "The bounded child has no work directory.",
+                kind=SandboxWorkerError.Kind.INTERNAL,
+            )
         frame = protocol.encode_frame(
             protocol.build_request(
                 entry_point=self._entry_point,
@@ -1721,19 +1733,22 @@ class _Run:
         if frame is None:
             raise SandboxWorkerError(
                 f"The arguments of {self._subject} are not plain JSON data "
-                "that fits one request."
+                "that fits one request.",
+                kind=SandboxWorkerError.Kind.REQUEST,
             )
         cap = self._knobs.request_bytes
         if cap != 0 and len(frame) > cap:
             raise SandboxWorkerError(
                 f"The request for {self._subject} is {len(frame)} bytes, over "
-                f"the cap of {cap} (limits.compute.request_bytes)."
+                f"the cap of {cap} (limits.compute.request_bytes).",
+                kind=SandboxWorkerError.Kind.REQUEST,
             )
         longest = protocol.MAX_REQUEST_BYTES
         if len(frame) - protocol.PREFIX_DIGITS > longest:
             raise SandboxWorkerError(
                 f"The request for {self._subject} is longer than the "
-                f"{longest} bytes the bounded child reads."
+                f"{longest} bytes the bounded child reads.",
+                kind=SandboxWorkerError.Kind.REQUEST,
             )
         return frame
 
@@ -1807,7 +1822,8 @@ class _Run:
         except ValueError as exc:
             raise SandboxWorkerError(
                 f"The settings of {self._subject}'s isolated child could not be "
-                f"written as JSON: {exception_text(exc)}"
+                f"written as JSON: {exception_text(exc)}",
+                kind=SandboxWorkerError.Kind.INTERNAL,
             ) from exc
         directory = os.path.join(work_dir, _SETTINGS_DIRECTORY)
         path = os.path.join(directory, _SETTINGS_FILE)
@@ -1828,11 +1844,15 @@ class _Run:
         if executable is None or executable == "":
             raise SandboxWorkerError(
                 "This interpreter does not know its own executable, so the "
-                "bounded child cannot be started."
+                "bounded child cannot be started.",
+                kind=SandboxWorkerError.Kind.START,
             )
         work_dir = self._work_dir
         if work_dir is None:
-            raise SandboxWorkerError("The bounded child has no work directory.")
+            raise SandboxWorkerError(
+                "The bounded child has no work directory.",
+                kind=SandboxWorkerError.Kind.INTERNAL,
+            )
         command = [executable, "-I", self._worker_path]
         if self._scope is not None:
             command = self._scope.command(
@@ -1879,9 +1899,15 @@ class _Run:
         """Make every pipe non-blocking and register it with one selector."""
         proc = self._proc
         if proc is None or proc.stdin is None or proc.stdout is None:
-            raise SandboxWorkerError("The bounded child was started without its pipes.")
+            raise SandboxWorkerError(
+                "The bounded child was started without its pipes.",
+                kind=SandboxWorkerError.Kind.INTERNAL,
+            )
         if proc.stderr is None:
-            raise SandboxWorkerError("The bounded child was started without its pipes.")
+            raise SandboxWorkerError(
+                "The bounded child was started without its pipes.",
+                kind=SandboxWorkerError.Kind.INTERNAL,
+            )
         cap = self._bounds.output_bytes
         try:
             self._request_fd = proc.stdin.fileno()
@@ -2171,20 +2197,23 @@ class _Run:
         if self._stop == _Stop.CANCEL:
             raise SandboxWorkerError(
                 f"The bounded run of {self._subject} was cancelled and its "
-                "process group was killed."
+                "process group was killed.",
+                kind=SandboxWorkerError.Kind.CANCELLED,
             )
         if self._stop == _Stop.STOPPED:
             raise SandboxWorkerError(
                 f"The bounded child running {self._subject} was stopped by a "
                 "signal (SIGSTOP or another stop signal, which a process of its "
                 "own group can send), so it could not end on its own; its "
-                "process group was killed."
+                "process group was killed.",
+                kind=SandboxWorkerError.Kind.DIED,
             )
         problem = None if self._reply is None else self._reply.problem
         if self._stop == _Stop.REPLY and problem is not None:
             raise SandboxWorkerError(
                 f"The bounded child's reply to {self._subject} was refused: "
-                f"{problem}. Its process group was killed."
+                f"{problem}. Its process group was killed.",
+                kind=SandboxWorkerError.Kind.BAD_REPLY,
             )
         if self._status_lost and not self._problems:
             self._problems.append(
@@ -2195,7 +2224,8 @@ class _Run:
             raise SandboxWorkerError(
                 f"The bounded run of {self._subject} could not be verified: "
                 + "; ".join(self._problems)
-                + "."
+                + ".",
+                kind=SandboxWorkerError.Kind.INTERNAL,
             )
         return self._judge(problem)
 
@@ -2245,7 +2275,10 @@ class _Run:
         """Read the frames of a run the parent did not stop."""
         proc, reply = self._proc, self._reply
         if proc is None or reply is None:
-            raise SandboxWorkerError("The bounded child was never started.")
+            raise SandboxWorkerError(
+                "The bounded child was never started.",
+                kind=SandboxWorkerError.Kind.INTERNAL,
+            )
         status = self._exit_status
         if status is not None and status < 0:
             raise self._died(f"{_exit_text(status)} and gave no usable result")
@@ -2352,7 +2385,8 @@ class _Run:
                 tail = pump.text()[-_STDERR_EXCERPT_CHARS:]
                 excerpt = f" Its standard error ends: {tail!r}"
         return SandboxWorkerError(
-            f"The bounded child running {self._subject} failed: {how}.{excerpt}"
+            f"The bounded child running {self._subject} failed: {how}.{excerpt}",
+            kind=SandboxWorkerError.Kind.DIED,
         )
 
     def _result(
@@ -2379,7 +2413,8 @@ class _Run:
     def _os_failure(self, what: str, exc: BaseException) -> SandboxWorkerError:
         return SandboxWorkerError(
             f"{what} for the bounded run of {self._subject}: "
-            f"{exception_type_name(exc)}: {exception_text(exc)}"
+            f"{exception_type_name(exc)}: {exception_text(exc)}",
+            kind=SandboxWorkerError.Kind.START,
         )
 
 
@@ -2596,7 +2631,8 @@ class BoundedRunner:
         if cancel is not None and cancel.is_set():
             raise SandboxWorkerError(
                 f"The bounded run of {bounded(_subject_of(entry_point, label), _LOG_TEXT_CHARS)} "
-                "was cancelled before it started; no process was started."
+                "was cancelled before it started; no process was started.",
+                kind=SandboxWorkerError.Kind.CANCELLED,
             )
         module = _module_of(entry_point)
         is_tool = entry_point == BOUNDED_TOOL_ENTRY_POINT
@@ -2625,7 +2661,8 @@ class BoundedRunner:
             )
         if not os.path.isfile(self._worker_path):
             raise SandboxWorkerError(
-                f"The bounded child's script is not a file: {self._worker_path}"
+                f"The bounded child's script is not a file: {self._worker_path}",
+                kind=SandboxWorkerError.Kind.INTERNAL,
             )
         run = _Run(
             self._worker_path,

@@ -844,3 +844,31 @@ class TestHostileClassAtBoundaries:
         from fairlib.modules.mal.circuit_breaker import counts_against_breaker
 
         assert counts_against_breaker(_HostileClassException("boom")) is False
+
+
+def test_the_sandbox_worker_error_kind_is_checked_and_sets_retryability():
+    """The kind is keyword-only and a member; classify retries DIED and START only."""
+    from fairlib import ConfigurationError, SandboxWorkerError
+
+    Kind = SandboxWorkerError.Kind
+    assert SandboxWorkerError("boom").kind is Kind.UNKNOWN
+    assert SandboxWorkerError("boom", kind=Kind.DIED).kind is Kind.DIED
+    with pytest.raises(ConfigurationError, match="Kind member"):
+        SandboxWorkerError("boom", kind="died")  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        SandboxWorkerError("boom", Kind.DIED)  # type: ignore[misc]
+    retryable = {
+        kind: ToolInvocationError.classify(
+            SandboxWorkerError("boom", kind=kind), tool_name="t"
+        ).retryable
+        for kind in Kind
+    }
+    assert {kind for kind, flag in retryable.items() if flag} == {
+        Kind.DIED,
+        Kind.START,
+    }
+    classified = ToolInvocationError.classify(
+        SandboxWorkerError("boom", kind=Kind.DIED), tool_name="t"
+    )
+    assert classified.kind is ToolInvocationError.Kind.UNKNOWN
+    assert "boom" in str(classified)

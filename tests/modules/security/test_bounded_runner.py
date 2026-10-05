@@ -5007,3 +5007,105 @@ class TestAnOverWideGrantIsRefusedBeforeAnySpawn:
         refusal = _refused_before_any_spawn(_WRITER, config)
         assert "never granted" in str(refusal)
         assert spawned == []
+
+
+def _kind_of(call: Any) -> SandboxWorkerError.Kind:
+    with pytest.raises(SandboxWorkerError) as caught:
+        call()
+    assert type(caught.value) is SandboxWorkerError
+    return caught.value.kind
+
+
+def _start_fails(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise OSError(errno.EAGAIN, "Resource temporarily unavailable")
+
+    monkeypatch.setattr(bounded_runner.subprocess, "Popen", refuse)
+    _run("echo", {"value": 1})
+
+
+def _cancelled(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    cancel = threading.Event()
+    cancel.set()
+    BoundedRunner().run(_entry("echo"), {}, ComputeBounds(), cancel=cancel)
+
+
+_KIND_SITES = {
+    "entry_point": lambda mp, tp: BoundedRunner().run(
+        "fairlib_no_such_package.module:function", {}, ComputeBounds()
+    ),
+    "request": lambda mp, tp: _run("echo", {"value": float("nan")}),
+    "start": _start_fails,
+    "internal": lambda mp, tp: BoundedRunner(worker_path=str(tp / "gone.py")).run(
+        _entry("echo"), {}, ComputeBounds()
+    ),
+    "cancelled": _cancelled,
+    "died": lambda mp, tp: _run_fake(tp, "os._exit(3)\n"),
+    "bad_reply": lambda mp, tp: _run_fake(
+        tp, "send(fd, result() + result())\nos._exit(0)\n"
+    ),
+    "child_status": lambda mp, tp: _run_fake(
+        tp,
+        "send(fd, handshake() + result('not_serializable', text='x'))\nos._exit(67)\n",
+    ),
+}
+
+
+@linux_only
+class TestTheKindOfAWorkerError:
+    @pytest.mark.parametrize("kind", sorted(_KIND_SITES))
+    def test_each_raise_site_group_carries_its_kind(self, kind, monkeypatch, tmp_path):
+        site = _KIND_SITES[kind]
+        assert _kind_of(lambda: site(monkeypatch, tmp_path)) is (
+            SandboxWorkerError.Kind(kind)
+        )
+
+    def test_the_child_status_maps_to_its_kind(self):
+        from fairlib.modules.security.bounded_io import ReplyReader
+
+        Kind = SandboxWorkerError.Kind
+        expected = {
+            protocol.STATUS_BAD_REQUEST: Kind.REQUEST,
+            protocol.STATUS_NOT_IMPORTABLE: Kind.ENTRY_POINT,
+            protocol.STATUS_NOT_REGISTERED: Kind.ENTRY_POINT,
+            protocol.STATUS_INTERNAL: Kind.INTERNAL,
+            protocol.STATUS_NOT_SERIALIZABLE: Kind.CHILD_STATUS,
+            protocol.STATUS_CONFINEMENT_FAILED: Kind.CHILD_STATUS,
+            protocol.STATUS_ISOLATION_FAILED: Kind.CHILD_STATUS,
+            protocol.STATUS_MEMORY: Kind.CHILD_STATUS,
+        }
+        assert set(expected) == protocol.STATUSES - {
+            protocol.STATUS_OK,
+            protocol.STATUS_RAISED,
+        }
+        reader = ReplyReader(
+            "the entry point", ComputeBounds(), IsolationLevel.BOUNDED, 1000, 1
+        )
+        for status, kind in expected.items():
+            failure = reader.failure(status, {"text": "x"})
+            assert type(failure) is SandboxWorkerError
+            assert failure.kind is kind, status
+
+    def test_no_shipped_raise_site_leaves_the_kind_unknown(self):
+        """Every SandboxWorkerError fairlib builds names a kind other than UNKNOWN."""
+        import ast
+
+        import fairlib
+
+        package = Path(fairlib.__file__).parent
+        unnamed: list[str] = []
+        for source in sorted(package.rglob("*.py")):
+            tree = ast.parse(source.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if not (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id == "SandboxWorkerError"
+                ):
+                    continue
+                kinds = [k.value for k in node.keywords if k.arg == "kind"]
+                if not kinds or (
+                    isinstance(kinds[0], ast.Attribute) and kinds[0].attr == "UNKNOWN"
+                ):
+                    unnamed.append(f"{source.relative_to(package)}:{node.lineno}")
+        assert unnamed == []

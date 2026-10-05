@@ -531,6 +531,18 @@ class ToolInvocationError(FairlibError):
                 tool_name=tool_name,
             )
 
+        if exact_isinstance(exc, SandboxWorkerError):
+            # A bounded child that died or could not start may run when the
+            # call is sent again; every other worker failure would fail alike.
+            text = exception_text(exc)
+            return cls(
+                f"Tool '{tool_name}' raised: {text}",
+                tool_name=tool_name,
+                raw_output=text,
+                kind=cls.Kind.UNKNOWN,
+                retryable=exc.kind in _RETRYABLE_SANDBOX_KINDS,
+            )
+
         if exact_isinstance(exc, DegradedResponse):
             # A model call inside the tool failed typed: its kind keeps its
             # name where the tool kinds have it, and its retryability and
@@ -698,8 +710,59 @@ class SandboxWorkerError(FairlibError):
 
     The child could not be spawned, its entry point could not be imported
     or is not registered, its reply is missing, malformed or oversized, or
-    it died without replying.
+    it died without replying. kind says which, so a caller routes recovery
+    by the member rather than by the text.
+
+    Attributes:
+        kind: What failed (a SandboxWorkerError.Kind member; UNKNOWN when
+            the raiser named none). A failure of kind DIED or START may
+            succeed when the same call is sent again, so
+            ToolInvocationError.classify marks it retryable; REQUEST,
+            ENTRY_POINT, BAD_REPLY, CHILD_STATUS, INTERNAL, CANCELLED and
+            UNKNOWN are not.
     """
+
+    class Kind(Enum):
+        """Which part of a bounded run failed.
+
+        REQUEST: the request cannot be sent (arguments that are not plain
+        JSON data or over the request cap, a malformed tool or bag) or the
+        child reported it bad. ENTRY_POINT: the entry point is malformed,
+        cannot be found or imported, or is not registered. START: the child
+        could not be started or reached (a pipe, its work directory or
+        files, the spawn, the I/O with it). INTERNAL: fairlib's runner or
+        the child's worker failed in itself. CANCELLED: the caller
+        cancelled the run. DIED: the child died, or was stopped, without a
+        usable result. BAD_REPLY: the child's reply broke the protocol and
+        was refused. CHILD_STATUS: the child reported a failure status of
+        its own. UNKNOWN: no kind was named.
+        """
+
+        REQUEST = "request"
+        ENTRY_POINT = "entry_point"
+        START = "start"
+        INTERNAL = "internal"
+        CANCELLED = "cancelled"
+        DIED = "died"
+        BAD_REPLY = "bad_reply"
+        CHILD_STATUS = "child_status"
+        UNKNOWN = "unknown"
+
+    def __init__(
+        self, message: str, *, kind: "SandboxWorkerError.Kind" = Kind.UNKNOWN
+    ) -> None:
+        super().__init__(message)
+        if type(kind) is not SandboxWorkerError.Kind:
+            raise ConfigurationError(
+                "kind must be a SandboxWorkerError.Kind member, not a "
+                f"{type_name(kind)}."
+            )
+        self.kind = kind
+
+
+_RETRYABLE_SANDBOX_KINDS = frozenset(
+    {SandboxWorkerError.Kind.DIED, SandboxWorkerError.Kind.START}
+)
 
 
 class GrantKind(Enum):

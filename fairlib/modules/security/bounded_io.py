@@ -111,7 +111,8 @@ def _read_available(fd: int, want: int, channel: str) -> Optional[bytes]:
     except OSError as exc:
         raise SandboxWorkerError(
             f"Reading the bounded child's {channel} failed: "
-            f"{exception_type_name(exc)}: {exception_text(exc)}"
+            f"{exception_type_name(exc)}: {exception_text(exc)}",
+            kind=SandboxWorkerError.Kind.START,
         ) from exc
 
 
@@ -147,7 +148,8 @@ class RequestPump:
         except OSError as exc:
             raise SandboxWorkerError(
                 "Writing the request to the bounded child failed: "
-                f"{exception_type_name(exc)}: {exception_text(exc)}"
+                f"{exception_type_name(exc)}: {exception_text(exc)}",
+                kind=SandboxWorkerError.Kind.START,
             ) from exc
         self._unsent = self._unsent[sent:]
 
@@ -341,6 +343,16 @@ point's module did not import, and internal, any failure of the child
 itself, fairlib's own import among them."""
 
 
+_KIND_OF_STATUS: Mapping[str, SandboxWorkerError.Kind] = {
+    protocol.STATUS_BAD_REQUEST: SandboxWorkerError.Kind.REQUEST,
+    protocol.STATUS_NOT_IMPORTABLE: SandboxWorkerError.Kind.ENTRY_POINT,
+    protocol.STATUS_NOT_REGISTERED: SandboxWorkerError.Kind.ENTRY_POINT,
+    protocol.STATUS_INTERNAL: SandboxWorkerError.Kind.INTERNAL,
+}
+"""The kind of a failure status the child reported, where a kind names it;
+every other failure status is CHILD_STATUS."""
+
+
 class ReplyReader:
     """Reads the child's frames as untrusted data and says what they amount to.
 
@@ -369,7 +381,8 @@ class ReplyReader:
 
     def _refuse(self, reason: str) -> SandboxWorkerError:
         return SandboxWorkerError(
-            f"The bounded child's reply to {self._entry_point} was refused: {reason}."
+            f"The bounded child's reply to {self._entry_point} was refused: {reason}.",
+            kind=SandboxWorkerError.Kind.BAD_REPLY,
         )
 
     def handshake(self, frame: Mapping[str, object]) -> IsolationLevel:
@@ -474,7 +487,8 @@ class ReplyReader:
         if status in _LOAD_FAILURE_STATUSES:
             text += self._library_note
         return SandboxWorkerError(
-            f"The bounded child did not complete {self._entry_point}: {status}: {text}"
+            f"The bounded child did not complete {self._entry_point}: {status}: {text}",
+            kind=_KIND_OF_STATUS.get(status, SandboxWorkerError.Kind.CHILD_STATUS),
         )
 
     def confinement_refusal(
