@@ -320,6 +320,10 @@ def build_worker_manager(
         max_actions_per_turn=max_actions_per_turn,
     )
     executor = ToolExecutor(registry, security_manager, events=bus)
+    # The bus is bound before the workers' managers are derived, so every
+    # derived manager starts with it and publishes where the team listens.
+    if security_manager is not None:
+        security_manager.bind_event_bus(bus)
     _propagate_security_manager(tools, security_manager)
     manager_memory = memory if memory is not None else WorkingMemory()
     manager = SimpleAgent(

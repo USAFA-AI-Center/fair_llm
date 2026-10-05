@@ -303,16 +303,18 @@ class BasicSecurityManager(AbstractSecurityManager):
         return self._external_run.ceiling
 
     def bind_event_bus(self, events: Optional[AbstractEventBus]) -> None:
-        """Attach the bus this manager emits on.
+        """Attach the bus this manager emits on, replacing any bus bound before.
 
         It carries BudgetExceededEvent when the EXTERNAL call ceiling is
         crossed and one BoundedRunEvent for each bounded or isolated run,
         including the runs of sandbox_code_execution. from_settings binds no
-        bus, a copy from with_capability_bag shares this one, and a manager
-        without a bus emits nothing. A SimpleAgent whose executor holds this
-        manager binds it to the agent's own bus when the agent is built,
-        replacing any bus bound before, so the runs of that agent's tools are
-        seen by subscribing on the agent's events.
+        bus, and a manager without a bus emits nothing. A copy from
+        with_capability_bag starts with the bus this manager holds when the
+        copy is made; a later bind on either one does not reach the other.
+        A SimpleAgent whose executor holds this manager binds it to the
+        agent's own bus when the agent is built, so the runs of that agent's
+        tools are seen by subscribing on the agent's events; a manager
+        shared by two agents emits on the bus of the agent built last.
         """
         self._events = events
 

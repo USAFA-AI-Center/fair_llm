@@ -79,6 +79,7 @@ from fairlib.core.interfaces.lifecycle_hooks import (
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import ToolRunContext
 from fairlib.core.limits import (
     bounded,
@@ -438,10 +439,8 @@ class SimpleAgent(BaseAgent):
         if exec_bus is not self.events:
             executor.bind_event_bus(self.events)
         security = getattr(executor, "security_manager", None)
-        if security is not None:
-            bind_sm = getattr(security, "bind_event_bus", None)
-            if callable(bind_sm):
-                bind_sm(self.events)
+        if isinstance(security, AbstractSecurityManager):
+            security.bind_event_bus(self.events)
         self._tool_executor = executor
 
     @BaseAgent.role_description.setter

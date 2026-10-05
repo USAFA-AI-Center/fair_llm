@@ -1737,6 +1737,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bounded and rendered from the exception's real type; a file tool's failed read or write reports the system's
   message for the error number, never the host path the exception holds.
 - The tool conformance check `catalog_from_schema` passes tools with formatted or constrained string fields.
+- Worker security-manager clones publish `BoundedRunEvent` and `BudgetExceededEvent` on the manager's bus.
 
 ### Added
 
@@ -2491,6 +2492,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lists. Path prefixes are absolute after `~` expansion; `models` holds model ids as the adapter reports them
   (`describe_config().model_name`), not aliases.
 - `fairlib.core.limits.exact_int(value, name, minimum=0)`: an integer setting or argument read without conversion.
+- `AbstractSecurityManager.bind_event_bus` (no-op default): the bus a manager publishes on, replaced by a later
+  bind; `SimpleAgent` and `build_worker_manager` bind theirs through it. The security-manager suite checks it
+  (`bind_event_bus_accepts`).
 
 ## [0.6.4] - 2026-09-23
 

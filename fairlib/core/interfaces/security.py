@@ -53,6 +53,7 @@ from fairlib.core.tool_input_schema import input_wire_dump
 
 if TYPE_CHECKING:
     from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.core.interfaces.event_bus import AbstractEventBus
 
 
 _DECLARED_TEXT_CHARS = 200
@@ -115,6 +116,21 @@ class AbstractSecurityManager(abc.ABC):
         """Record one authorized EXTERNAL / EXTERNAL_READ dispatch.
 
         Default no-op. Concrete managers that meter EXTERNAL calls override this.
+        """
+        return
+
+    def bind_event_bus(self, events: Optional["AbstractEventBus"]) -> None:
+        """Attach the bus this manager publishes its events on; None detaches it.
+
+        A manager publishes on the one bus bound last: a later bind
+        replaces the earlier one, and with_capability_bag hands the derived
+        manager the bus this manager holds at that moment. SimpleAgent binds
+        its own bus on the manager its executor holds when the agent is
+        built, and build_worker_manager binds the team's bus before it
+        derives the workers' managers, so every derived manager publishes
+        where the team's subscribers listen. The default publishes nothing
+        and keeps nothing; a manager that emits events (BudgetExceededEvent,
+        BoundedRunEvent) overrides it.
         """
         return
 

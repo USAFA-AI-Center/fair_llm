@@ -221,3 +221,37 @@ def test_the_new_error_and_event_are_exported_from_fairlib():
         errors.PromptConfigurationUnsupportedError, errors.ConfigurationError
     )
     assert fairlib.AddedNullsRemovedEvent is events.AddedNullsRemovedEvent
+
+
+def test_the_agent_binds_its_bus_on_any_abstract_security_manager():
+    """The agent hands its bus to the executor's manager through the interface."""
+    from typing import Any, List, Optional
+
+    from fairlib.core.interfaces.event_bus import AbstractEventBus
+    from fairlib.core.interfaces.security import AbstractSecurityManager
+    from fairlib.modules.action.executor import ToolExecutor
+    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.modules.memory.base import WorkingMemory
+    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+    from tests.modules.planning.scripted_model import ReplyModel
+
+    bound: List[Optional[AbstractEventBus]] = []
+
+    class _BusRecording(AbstractSecurityManager):
+        def validate_input(
+            self, input_data: Any, schema: Optional[dict] = None
+        ) -> bool:
+            return True
+
+        def bind_event_bus(self, events: Optional[AbstractEventBus]) -> None:
+            bound.append(events)
+
+    llm = ReplyModel("Thought: t\nAction:\ntool_name: final_answer\ntool_input: done")
+    registry = ToolRegistry()
+    agent = SimpleAgent(
+        llm=llm,
+        planner=SimpleReActPlanner(llm, registry),
+        tool_executor=ToolExecutor(registry, _BusRecording()),
+        memory=WorkingMemory(),
+    )
+    assert bound == [agent.events]

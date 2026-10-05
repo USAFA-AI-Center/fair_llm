@@ -979,3 +979,40 @@ def test_a_run_s_generation_options_reach_a_delegated_worker_of_any_agent_type()
     )
     assert asyncio.run(manager.arun("go", generation_options={"seed": 11})) == "done"
     assert worker_model.requests[-1]["generation"] == {"seed": 11}
+
+
+def test_a_fresh_child_manager_publishes_on_the_worker_executor_bus():
+    """With no manager to copy, the delegation's child manager emits on the worker's bus."""
+    from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.events import BoundedRunEvent
+    from fairlib.core.sandbox import CODE_RUN_ENTRY_POINT, IsolationLevel
+
+    bus = AgentEventBus()
+    seen = []
+    bus.subscribe(BoundedRunEvent, seen.append)
+
+    class _Prober(BaseAgent):
+        def __init__(self):
+            self.tool_executor = ToolExecutor(ToolRegistry(), None, events=bus)
+
+        async def arun(self, user_input):
+            manager = self.tool_executor.security_manager
+            assert manager is not None
+            with pytest.raises(ConfigurationError):
+                manager.run_bounded(
+                    CODE_RUN_ENTRY_POINT,
+                    {"code": "pass"},
+                    required=IsolationLevel.BOUNDED,
+                )
+            return "probed"
+
+    tool = WorkerAgentTool(
+        _Prober(),
+        name="prober",
+        description="probes",
+        parent_bag=CapabilityBag.from_grants(tools=["prober"]),
+    )
+    result = asyncio.run(tool.acall(WorkerSubtaskInput(subtask="probe")))
+    assert result.summary == "probed"
+    assert [event.outcome for event in seen] == [BoundedRunEvent.Outcome.REFUSED]

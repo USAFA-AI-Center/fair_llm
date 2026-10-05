@@ -14,16 +14,26 @@ from typing import AsyncGenerator, Generator, List, Optional
 
 import pytest
 
+from fairlib.core.budget import BudgetScope
 from fairlib.core.capability_bag import CapabilityBag
-from fairlib.core.errors import CapabilityDeniedError
+from fairlib.core.errors import CapabilityDeniedError, ConfigurationError
+from fairlib.core.events import BoundedRunEvent, BudgetExceededEvent
 from fairlib.core.interfaces.llm import (
     GENERATION_OPTION_NAMES,
     AbstractChatModel,
     ModelCapabilities,
     ModelDescription,
 )
-from fairlib.core.interfaces.tools import SideEffect
+from fairlib.core.interfaces.tools import (
+    VERIFIED_NO_AGENT_SIDE_EGRESS,
+    AbstractTool,
+    SideEffect,
+    StringInput,
+    TextResult,
+    ToolOutput,
+)
 from fairlib.core.message import Message
+from fairlib.core.sandbox import CODE_RUN_ENTRY_POINT, IsolationLevel
 from fairlib.core.security_context import current_security_manager
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
@@ -296,3 +306,111 @@ def test_manager_bag_without_parent_bag_keeps_worker_fail_closed() -> None:
     assert worker.tool_executor.security_manager.get_capability_bag() == (
         CapabilityBag()
     )
+
+
+class _BoundedProbeTool(AbstractTool):
+    """Asks the bound manager for a run it refuses before any child starts."""
+
+    name = "bounded_probe"
+    description = "Asks the bound security manager for a bounded run."
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        manager = current_security_manager()
+        assert manager is not None
+        try:
+            manager.run_bounded(
+                CODE_RUN_ENTRY_POINT,
+                {"code": "pass"},
+                required=IsolationLevel.BOUNDED,
+                tool_name=self.name,
+            )
+        except ConfigurationError:
+            return TextResult(result="refused")
+        return TextResult(result="ran")
+
+
+class _ExternalProbeTool(AbstractTool):
+    """An EXTERNAL tool the manager's per-run ceiling meters."""
+
+    name = "external_probe"
+    description = "Reaches an external system."
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.EXTERNAL
+    network_egress = VERIFIED_NO_AGENT_SIDE_EGRESS
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        return TextResult(result="reached")
+
+
+def _worker_calls(tool_name: str) -> str:
+    return json.dumps(
+        {
+            "thought": "call",
+            "action": {"tool_name": tool_name, "tool_input": {"input": "x"}},
+        }
+    )
+
+
+def _worker_with(llm: AbstractChatModel, tool: AbstractTool) -> SimpleAgent:
+    registry = ToolRegistry()
+    registry.register_tool(tool)
+    return SimpleAgent(
+        llm=llm,
+        planner=ReActPlanner(llm, registry),
+        tool_executor=ToolExecutor(registry),
+        memory=WorkingMemory(),
+        max_steps=4,
+        stateless=True,
+    )
+
+
+def test_a_worker_bounded_run_event_reaches_the_manager_bus() -> None:
+    """A bounded run a worker's tool asks for is reported on the manager's bus."""
+    llm = _ScriptedModel(
+        [
+            _manager_delegates("helper", "probe"),
+            _worker_calls("bounded_probe"),
+            _worker_final("probed"),
+            _manager_final("done"),
+        ]
+    )
+    worker = _worker_with(llm, _BoundedProbeTool())
+    tool = WorkerAgentTool(worker, name="helper", description="Probes.")
+    manager = build_worker_manager(llm, [tool], security_manager=BasicSecurityManager())
+    seen: List[BoundedRunEvent] = []
+    manager.events.subscribe(BoundedRunEvent, seen.append)
+
+    assert asyncio.run(manager.arun("probe")) == "done"
+
+    assert [event.outcome for event in seen] == [BoundedRunEvent.Outcome.REFUSED]
+    assert seen[0].tool_name == "bounded_probe"
+
+
+def test_a_worker_budget_exceeded_event_reaches_the_manager_bus() -> None:
+    """A worker crossing the manager's EXTERNAL ceiling is reported on the manager's bus."""
+    llm = _ScriptedModel(
+        [
+            _manager_delegates("helper", "reach twice"),
+            _worker_calls("external_probe"),
+            _worker_calls("external_probe"),
+            _worker_final("reached"),
+            _manager_final("done"),
+        ]
+    )
+    worker = _worker_with(llm, _ExternalProbeTool())
+    tool = WorkerAgentTool(worker, name="helper", description="Reaches out.")
+    manager = build_worker_manager(
+        llm, [tool], security_manager=BasicSecurityManager(external_call_ceiling=1)
+    )
+    seen: List[BudgetExceededEvent] = []
+    manager.events.subscribe(BudgetExceededEvent, seen.append)
+
+    assert asyncio.run(manager.arun("reach")) == "done"
+
+    assert len(seen) == 1
+    assert seen[0].scope is BudgetScope.EXTERNAL_TOOL
+    assert seen[0].limit == 1.0

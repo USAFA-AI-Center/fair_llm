@@ -8,6 +8,7 @@ import pytest
 
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import CapabilityDeniedError, ConfigurationError, GrantKind
+from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.security import AbstractSecurityManager
 
 
@@ -82,3 +83,11 @@ def test_the_inherited_checks_enforce_the_stored_bag(kind, call, resource) -> No
         tools=["echo"], path_prefixes=["/srv"], hosts=["api.example.com"], models=["m1"]
     )
     call(_Storing(granted))
+
+
+def test_bind_event_bus_default_is_a_no_op() -> None:
+    """A manager that emits nothing accepts a bus and a cleared bus and keeps no state."""
+    manager = _Bare()
+    assert manager.bind_event_bus(AgentEventBus()) is None
+    assert manager.bind_event_bus(None) is None
+    assert vars(manager) == {}

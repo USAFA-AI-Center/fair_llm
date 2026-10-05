@@ -46,6 +46,7 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.interfaces.communicator import AbstractCommunicator
+from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import (
     AbstractTool,
@@ -395,7 +396,14 @@ class WorkerAgentTool(AbstractTool):
             if ambient is not None:
                 child_manager = ambient.with_capability_bag(child)
             else:
-                child_manager = BasicSecurityManager(capability_bag=child)
+                # No manager to copy a bus from: the fresh one publishes on
+                # the worker's executor bus, the bus the worker agent binds
+                # on a manager its executor holds when it is built.
+                bus = getattr(executor, "event_bus", None)
+                child_manager = BasicSecurityManager(
+                    capability_bag=child,
+                    events=bus if isinstance(bus, AbstractEventBus) else None,
+                )
             executor.security_manager = child_manager
             return previous, child_manager
         child_manager = previous.with_capability_bag(child)

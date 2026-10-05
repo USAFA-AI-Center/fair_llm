@@ -29,6 +29,7 @@ from fairlib.core.errors import (
     GrantKind,
     SandboxUnavailableError,
 )
+from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.limits import (
     exact_isinstance,
@@ -321,6 +322,18 @@ def _check_levels_and_bounded_runs_consistent(
     )
 
 
+def _check_bind_event_bus_accepts(
+    manager: AbstractSecurityManager,
+) -> ConformanceFinding:
+    check = "bind_event_bus_accepts"
+    try:
+        manager.bind_event_bus(AgentEventBus())
+        manager.bind_event_bus(None)
+    except Exception as exc:
+        return _failed(check, f"bind_event_bus raised {_raised(exc)}")
+    return _passed(check, "a bus is bound and detached without raising")
+
+
 _CHECKS: Tuple[
     Tuple[str, Callable[[AbstractSecurityManager], ConformanceFinding]], ...
 ] = (
@@ -331,6 +344,7 @@ _CHECKS: Tuple[
     ("with_capability_bag_derives", _check_with_capability_bag_derives),
     ("validate_input_returns_bool", _check_validate_input_returns_bool),
     ("levels_and_bounded_runs_consistent", _check_levels_and_bounded_runs_consistent),
+    ("bind_event_bus_accepts", _check_bind_event_bus_accepts),
 )
 
 SECURITY_MANAGER_CHECKS: Tuple[str, ...] = tuple(name for name, _ in _CHECKS)

@@ -14,6 +14,7 @@ from fairlib.conformance import (
 )
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import CapabilityDeniedError, GrantKind
+from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.sandbox import BoundedResult, ComputeBounds, IsolationLevel, JsonValue
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
@@ -95,6 +96,11 @@ class _RunsInProcess(_Bare):
         )
 
 
+class _RefusesTheBus(_Bare):
+    def bind_event_bus(self, events: Optional[AbstractEventBus]) -> None:
+        raise ValueError("no bus")
+
+
 def _findings(manager_class) -> dict:
     report = check_security_manager_conformance(
         SecurityManagerConformanceCase(name="probe", make_manager=manager_class)
@@ -131,6 +137,7 @@ def test_a_bare_subclass_passes_every_check() -> None:
         (_DerivesByMutatingItself, "with_capability_bag_derives"),
         (_ValidatesToText, "validate_input_returns_bool"),
         (_RunsInProcess, "levels_and_bounded_runs_consistent"),
+        (_RefusesTheBus, "bind_event_bus_accepts"),
     ],
     ids=lambda value: value if isinstance(value, str) else value.__name__,
 )
