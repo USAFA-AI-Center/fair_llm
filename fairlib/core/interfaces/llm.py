@@ -7,6 +7,7 @@ messages and is the primary interface for agentic workflows.
 """
 
 import abc
+import collections.abc
 import dataclasses
 import json
 import math
@@ -19,6 +20,7 @@ from typing import (
     TYPE_CHECKING,
     Any,
     AsyncIterator,
+    Callable,
     Dict,
     Iterator,
     List,
@@ -691,6 +693,78 @@ class AbstractLanguageModel(abc.ABC):
         ...
 
 
+def _plain_tool_call_data(value: Any, field: str, leaf: Callable[[str], str]) -> Any:
+    """Return tool-call data as plain JSON data, with leaf applied to every str in it.
+
+    The value is read by its real type. A str, a str subclass included,
+    goes to leaf as an exact str; a mapping of any kind becomes a dict,
+    its keys read the same way; a list or a tuple, a subclass included,
+    becomes a tuple; None, a bool, and an int or a float (a subclass read
+    as its exact base) are kept. Anything else (a set, bytes, a deque, any
+    other object) can carry text that no template or scan reads safely,
+    so it is refused rather than passed through. The control-token
+    neutralizer and every scan of the text a request carries read tool
+    calls through this one walk.
+
+    Raises:
+        ConfigurationError: Naming field and the path to the value, for a
+            value of any other type, a key that is not a str, two keys that
+            read alike once leaf has rewritten them, a container that holds
+            itself, or a container whose own methods fail while it is read.
+    """
+    active: Set[int] = set()
+
+    def refused(path: str, problem: str) -> ConfigurationError:
+        return ConfigurationError(
+            f"{field}{bounded(path, _SCHEMA_REASON_CHARS)} {problem}; tool-call "
+            "data is JSON data: a str, an int, a float, a bool, None, a mapping "
+            "with str keys, or a list."
+        )
+
+    def walk(value: Any, path: str) -> Any:
+        if exact_isinstance(value, str):
+            return leaf(str.__str__(value))
+        if value is None or type(value) is bool:
+            return value
+        if exact_isinstance(value, int):
+            return int.__int__(value)
+        if exact_isinstance(value, float):
+            return float.__float__(value)
+        if not exact_isinstance(value, (collections.abc.Mapping, list, tuple)):
+            raise refused(path, f"is a {type_name(value)}")
+        if id(value) in active:
+            raise refused(path, "holds itself")
+        active.add(id(value))
+        try:
+            if not exact_isinstance(value, collections.abc.Mapping):
+                return tuple(
+                    walk(item, f"{path}[{index}]") for index, item in enumerate(value)
+                )
+            plain: Dict[str, Any] = {}
+            for key, item in list(value.items()):
+                if not exact_isinstance(key, str):
+                    raise refused(
+                        f"{path}[<{type_name(key)}>]", "is a key that is not a str"
+                    )
+                where = f"{path}[{str.__str__(key)!r}]"
+                name = leaf(str.__str__(key))
+                if name in plain:
+                    raise refused(where, "reads alike another key of its mapping")
+                plain[name] = walk(item, where)
+            return plain
+        finally:
+            active.discard(id(value))
+
+    try:
+        return walk(value, "")
+    except ConfigurationError:
+        raise
+    except Exception as exc:
+        raise ConfigurationError(
+            f"{field} could not be read as tool-call data: {exception_text(exc)}"
+        ) from exc
+
+
 class AbstractChatModel(abc.ABC):
     """
     An abstract interface for a chat-based language model.
@@ -996,18 +1070,21 @@ class AbstractChatModel(abc.ABC):
             "carries roles as structure and never as text."
         )
 
-    def _control_text_pattern(self) -> Optional[Pattern[str]]:
-        """The pattern that finds where a declared control-token text starts, None when there are none.
+    def _control_text_pattern(self) -> Optional[Tuple[Pattern[str], int]]:
+        """The pattern and the most passes for the declared control-token texts; None for none.
 
         The declaration is read on every call and checked: an exact
         frozenset of exact str, each holding at least two characters once
         its leading and trailing ASCII spaces are set aside (no inserted
         space can break a shorter one). The pattern is a lookahead that
         matches at every position where a declared text starts, nested and
-        overlapping ones included, and captures the text found there. It
-        is cached per instance and built again only when the declaration
-        changes value, so an adapter that returns a fresh equal frozenset
-        on every call compiles it once.
+        overlapping ones included, and captures the text found there; two
+        texts that start at one position hold the same leading spaces, so
+        the order of the alternatives never changes where a space goes.
+        The most passes the neutralizer makes is the longest declared
+        text's length plus two. Both are cached per instance and built
+        again only when the declaration changes value, so an adapter that
+        returns a fresh equal frozenset on every call compiles once.
 
         Raises:
             ConfigurationError: When the declaration refuses or breaks that
@@ -1031,14 +1108,16 @@ class AbstractChatModel(abc.ABC):
                     "text is a str of at least two characters besides its leading "
                     "and trailing spaces."
                 )
-        ordered = sorted(declared, key=lambda text: (-len(text), text))
-        pattern = (
-            re.compile("(?=(" + "|".join(map(re.escape, ordered)) + "))")
-            if ordered
+        found = (
+            (
+                re.compile("(?=(" + "|".join(map(re.escape, declared)) + "))"),
+                max(map(len, declared)) + 2,
+            )
+            if declared
             else None
         )
-        self._control_text_cache = (declared, pattern)
-        return pattern
+        self._control_text_cache = (declared, found)
+        return found
 
     def _neutral_messages(self, messages: Sequence[Message]) -> List[Message]:
         """Return messages with every declared control-token text made inert.
@@ -1046,33 +1125,42 @@ class AbstractChatModel(abc.ABC):
         Every occurrence of every declared text, nested and overlapping
         ones included, in a message's content, name and tool_call_id, and
         in a tool call's id, function name and every string of its
-        arguments (keys included, through every dict, read-only mapping,
-        list and tuple it holds), gets an ASCII space after its first
+        arguments, keys included, gets an ASCII space after its first
         character that is not a space (<|im_end|> becomes < |im_end|>). A
-        pass that writes a space which completes a declared text (one that
-        holds a space) is followed by another, until no declared text is
-        left. That ends: each space either parts two characters that are
-        not spaces, which no space written later rejoins, or lengthens a
-        run of spaces lying wholly inside a declared text, which a run
-        longer than every declared text's inner runs never does. Text
-        holding no declared text is returned byte for byte, and with no
-        declared text the messages come back unchanged. An adapter calls
-        this where it builds a templated prompt, after _checked_messages.
+        tool call is read as plain JSON data (_plain_tool_call_data): a str
+        subclass is read as its text, any mapping as a dict and any list or
+        tuple as a tuple, and a value of any other type is refused rather
+        than passed to the template. A pass that writes a space which
+        completes a declared text (one that holds a space) is followed by
+        another, until no declared text is left. That ends: each space
+        either parts two characters that are not spaces, which no space
+        written later rejoins, or lengthens a run of spaces lying wholly
+        inside a declared text, which a run longer than every declared
+        text's inner runs never does; so the passes never number more than
+        the longest declared text's length plus two, and a text still
+        changing after that many is refused. Text holding no declared text
+        is returned byte for byte, and with no declared text the messages
+        come back unchanged. An adapter calls this where it builds a
+        templated prompt, after _checked_messages.
 
         Raises:
             ConfigurationError: When the declaration refuses or is malformed
-                (see _control_text_pattern).
+                (see _control_text_pattern), when a tool call holds data that
+                is not JSON data or two keys that read alike once
+                neutralized, naming the message and the field, or when a text
+                still changes after the most passes.
         """
-        pattern = self._control_text_pattern()
-        if pattern is None:
+        found = self._control_text_pattern()
+        if found is None:
             return list(messages)
+        pattern, passes = found
 
         def text(value: str) -> str:
-            while True:
+            for _ in range(passes):
                 cuts = sorted(
                     {
-                        found.start() + len(found[1]) - len(found[1].lstrip(" ")) + 1
-                        for found in pattern.finditer(value)
+                        match.start() + len(match[1]) - len(match[1].lstrip(" ")) + 1
+                        for match in pattern.finditer(value)
                     }
                 )
                 if not cuts:
@@ -1081,20 +1169,13 @@ class AbstractChatModel(abc.ABC):
                     value[start:end]
                     for start, end in zip([0, *cuts], [*cuts, len(value)])
                 )
-
-        def data(value: Any) -> Any:
-            if type(value) is str:
-                return text(value)
-            if type(value) is dict or type(value) is MappingProxyType:
-                return {data(key): data(item) for key, item in value.items()}
-            if type(value) is list:
-                return [data(item) for item in value]
-            if type(value) is tuple:
-                return tuple(data(item) for item in value)
-            return value
+            raise ConfigurationError(
+                f"{type_name(self)}: a text still holds a declared control-token "
+                f"text after {passes} passes, the most its declaration allows."
+            )
 
         neutral: List[Message] = []
-        for message in messages:
+        for index, message in enumerate(messages):
             changes: Dict[str, Any] = {"content": text(message.content)}
             if message.name is not None:
                 changes["name"] = text(message.name)
@@ -1102,7 +1183,10 @@ class AbstractChatModel(abc.ABC):
                 changes["tool_call_id"] = text(message.tool_call_id)
             if message.tool_calls:
                 changes["tool_calls"] = tuple(
-                    data(plain_data(call)) for call in message.tool_calls
+                    _plain_tool_call_data(
+                        plain_data(call), f"message {index} tool_calls[{number}]", text
+                    )
+                    for number, call in enumerate(message.tool_calls)
                 )
             neutral.append(dataclasses.replace(message, **changes))
         return neutral
@@ -1613,8 +1697,11 @@ class AbstractChatModel(abc.ABC):
     _bound_buses: Optional[Dict[int, Tuple["AbstractEventBus", int]]] = None
     _invocation_identity: Optional[ModelIdentity] = None
     _cost_budget: Optional["CostBudget"] = None
-    # The last control-token declaration read and the pattern built from it.
-    _control_text_cache: Optional[Tuple[frozenset, Optional[Pattern[str]]]] = None
+    # The last control-token declaration read, and the pattern and the most
+    # passes built from it.
+    _control_text_cache: Optional[
+        Tuple[frozenset, Optional[Tuple[Pattern[str], int]]]
+    ] = None
 
     capture_rendered_prompt: bool = False
     """Whether ModelRequestEvent.rendered carries the text the model reads.

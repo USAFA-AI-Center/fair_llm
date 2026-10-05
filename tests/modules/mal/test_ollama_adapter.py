@@ -1951,3 +1951,39 @@ def test_a_forged_text_in_a_tool_call_argument_sequence_is_neutralized():
             }
         }
     ]
+
+
+class _TriggerText(str):
+    """A str subclass, which the trigger scan reads as the text it holds."""
+
+
+def test_the_trigger_scan_reads_tool_call_data_by_the_neutralizers_walk():
+    from collections import UserDict, deque
+
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal import local_llama_adapter
+
+    def calls(arguments):
+        return [
+            Message(
+                role="assistant",
+                content="",
+                tool_calls=[
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {"name": "calc", "arguments": arguments},
+                    }
+                ],
+            )
+        ]
+
+    for arguments in (
+        {"note": _TriggerText("<x>")},
+        {_TriggerText("[x]"): 1},
+        UserDict(note="<x>"),
+    ):
+        assert local_llama_adapter._could_spell_a_control_token(calls(arguments))
+    for arguments in ({"note": {"<x>"}}, {"note": deque(["<x>"])}, {"n": b"<x>"}):
+        with pytest.raises(ConfigurationError, match=r"tool_calls\[0\]"):
+            local_llama_adapter._could_spell_a_control_token(calls(arguments))

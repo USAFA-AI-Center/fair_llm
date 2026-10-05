@@ -1542,6 +1542,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   naming the ledger. A deferral whose
   file cannot be written is kept in process, logged, and written by that budget's next transaction; a side-file
   directory that is a symbolic link is refused with `ConfigurationError`.
+- **Breaking:** a tool call sent to a HuggingFace or Ollama model is plain JSON data or is refused. Its data is read
+  by its real type: a `str` subclass as its text, any mapping as a dict, a list or tuple (a subclass included) as
+  a tuple, an `int` or `float` subclass as its exact base; a set, bytes, a deque or any other object, a key that is
+  not a `str`, two keys that read alike once their control-token texts are made inert, and a container that holds
+  itself are refused with `ConfigurationError` naming the message and the field. The Ollama adapter reads tool
+  calls for its vocabulary trigger by the same walk. Migration: build tool-call arguments from str, int, float,
+  bool, None, mappings and lists.
 - **Breaking:** `check_chat_model_conformance` fails an adapter that does not override `control_token_texts`
   (check `control_token_texts_declared`; an override that still refuses after one request fails too), and checks
   that each declared text in message content, names, tool-call ids and tool-call arguments never reaches the
@@ -1825,7 +1832,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   release, completion or renewal with `ConfigurationError` naming the marker; other jobs are unaffected, and once
   the lease runs out the job is reclaimed and its marker rewritten. A missing marker still reads as no marker.
 - Control-token text in message content, names, tool-call ids and tool-call arguments (every string at any depth,
-  keys included, inside dicts, lists and tuples) reaches HuggingFace and Ollama models as text, never as a turn,
+  keys included, a `str` subclass read as its text, inside any mapping, list or tuple) reaches HuggingFace and Ollama models as text, never as a turn,
   tool-call or tool-result token: the model's control tokens, the added tokens its chat template uses, and every
   added token of a model the server formats with a built-in renderer. An ASCII space is written after the first
   character that is not a space of every occurrence of every such text, nested and overlapping ones included, and
@@ -1834,7 +1841,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   two characters besides its leading and trailing spaces, which no inserted space can break, is refused with
   `ConfigurationError` naming the adapter. The HuggingFace transcript of a tokenizer
   with no chat template is built from the same neutralized messages. The declared texts are compiled once per
-  declared value, so an adapter that returns a fresh equal set on every call costs no recompilation.
+  declared value, so an adapter that returns a fresh equal set on every call costs no recompilation. Neutralizing
+  makes at most the longest declared text's length plus two passes over a text; a text still changing after that
+  many is refused with `ConfigurationError` naming the adapter.
 - `CostBudget.mark_ledger_unusable` returns without waiting on a ledger step.
 - The sandbox liveness pids file is written atomically: a caller polling it reads the earlier file or the whole
   list, never part of one.

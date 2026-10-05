@@ -28,6 +28,7 @@ from fairlib.core.interfaces.llm import (
     AbstractChatModel,
     ModelCapabilities,
     ModelDescription,
+    _plain_tool_call_data,
 )
 from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import exception_text, exception_type_name
@@ -208,33 +209,40 @@ _CONTROL_TOKEN_TYPE = 3
 _ADDED_TOKEN_TYPE = 4
 
 
-def _string_leaves(value: Any) -> Iterator[str]:
-    """Every str in value: itself, or a mapping's keys and values, or a list's items."""
-    if type(value) is str:
-        yield value
-    elif type(value) is dict:
-        for key, item in value.items():
-            yield from _string_leaves(key)
-            yield from _string_leaves(item)
-    elif type(value) in (list, tuple):
-        for item in value:
-            yield from _string_leaves(item)
-
-
 def _neutralized_fields(messages: List[Message]) -> Iterator[str]:
     """The text the payload carries and the neutralizer rewrites.
 
     Each message's content, and each tool call's function name and every
-    string of its arguments, keys included; the payload carries no name or
-    tool_call_id, and images are bytes.
+    string of its arguments, keys included, read by the neutralizer's own
+    walk (_plain_tool_call_data), so a str subclass is read as its text and
+    data that is not JSON data is refused here as it is there; the payload
+    carries no name or tool_call_id, and images are bytes.
+
+    Raises:
+        ConfigurationError: When a tool call holds data that is not JSON
+            data, naming the message and the field.
     """
-    for message in messages:
+    texts: List[str] = []
+
+    def read(text: str) -> str:
+        texts.append(text)
+        return text
+
+    for index, message in enumerate(messages):
         yield message.content
-        for call in message.tool_calls or ():
+        for number, call in enumerate(message.tool_calls or ()):
             function = plain_data(call).get("function")
             if type(function) is dict:
-                yield from _string_leaves(function.get("name"))
-                yield from _string_leaves(function.get("arguments"))
+                _plain_tool_call_data(
+                    {
+                        "name": function.get("name"),
+                        "arguments": function.get("arguments"),
+                    },
+                    f"message {index} tool_calls[{number}]['function']",
+                    read,
+                )
+                yield from texts
+                texts.clear()
 
 
 def _could_spell_a_control_token(messages: List[Message]) -> bool:
