@@ -1887,3 +1887,46 @@ def test_the_pids_file_is_written_whole(tmp_path, monkeypatch):
     sandbox_selftest._write_pids(str(pid_file), [1, 2])
     assert json.loads(pid_file.read_text(encoding="ascii")) == [1, 2]
     assert sorted(p.name for p in tmp_path.iterdir()) == ["pids.json"]
+
+
+@linux_only
+class TestAnOverflowingBound:
+    """A bound too large for the kernel call that applies it is refused naming that bound."""
+
+    def test_an_overflow_at_setrlimit_is_a_typed_refusal_naming_the_bound(
+        self, spawn, monkeypatch
+    ):
+        child, code = _run(spawn, _request("echo", {"value": 1}, cpu_seconds=1e20))
+        assert code == protocol.EXIT_CODES[protocol.STATUS_CONFINEMENT_FAILED], (
+            child.stderr
+        )
+        failure = child.frames[-1]
+        assert failure["status"] == protocol.STATUS_CONFINEMENT_FAILED
+        assert "cpu_seconds" in failure["text"]
+        assert "OverflowError" not in failure["text"]
+
+        import resource
+
+        before = resource.getrlimit(resource.RLIMIT_AS)
+
+        def overflow(which: int, limits: tuple[int, int]) -> None:
+            if which != resource.RLIMIT_AS:
+                return
+            raise OverflowError("Python int too large to convert to C long")
+
+        monkeypatch.setattr(resource, "setrlimit", overflow)
+        reply = protocol._Worker()._apply_limits(1 << 30, 0)
+        assert isinstance(reply, protocol.Reply)
+        assert reply.status == protocol.STATUS_CONFINEMENT_FAILED
+        assert "memory_bytes" in reply.text
+        assert resource.getrlimit(resource.RLIMIT_AS) == before
+
+    def test_an_overflow_at_setitimer_is_a_typed_refusal_naming_the_bound(self, spawn):
+        child, code = _run(spawn, _request("echo", {"value": 1}, wall_seconds=1e10))
+        assert code == protocol.EXIT_CODES[protocol.STATUS_CONFINEMENT_FAILED], (
+            child.stderr
+        )
+        failure = child.frames[-1]
+        assert failure["status"] == protocol.STATUS_CONFINEMENT_FAILED
+        assert "wall_seconds" in failure["text"]
+        assert "OverflowError" not in failure["text"]

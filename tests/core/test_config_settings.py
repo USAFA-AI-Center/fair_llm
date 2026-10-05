@@ -779,3 +779,37 @@ def test_a_malformed_grant_is_refused_at_load(
         load_settings(path=_settings_with(tmp_path, "security:\n  grants:\n" + grants))
     assert "grants" in str(caught.value)
     assert reason in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("section", "past", "at"),
+    [
+        ("limits:\n  compute:\n    memory_bytes: {}\n", 2**63, 2**63 - 1),
+        (
+            "limits:\n  compute:\n    tools:\n      t:\n        memory_bytes: {}\n",
+            2**63,
+            2**63 - 1,
+        ),
+        ("limits:\n  compute:\n    cpu_seconds: {}\n", 2**31, 2**31 - 1),
+        ("limits:\n  compute:\n    wall_seconds: {}\n", "1.0e10", 2**31 - 1),
+        ("limits:\n  files:\n    max_read_bytes: {}\n", 2**63, 2**63 - 1),
+        ("rag_system:\n  retrieval:\n    default_top_k: {}\n", 2**63, 2**63 - 1),
+    ],
+    ids=[
+        "compute_memory",
+        "compute_tool_memory",
+        "compute_cpu",
+        "compute_wall",
+        "files",
+        "retrieval",
+    ],
+)
+def test_a_cap_past_its_ceiling_is_refused_at_load(
+    tmp_path: Path, section: str, past: object, at: int
+) -> None:
+    settings_file = tmp_path / "ceiling.yml"
+    settings_file.write_text(_MINIMAL_SETTINGS + section.format(past), encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="less than or equal"):
+        load_settings(settings_file)
+    settings_file.write_text(_MINIMAL_SETTINGS + section.format(at), encoding="utf-8")
+    load_settings(settings_file)

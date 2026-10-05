@@ -47,6 +47,16 @@ __all__ = [
 
 _N = TypeVar("_N", int, float)
 
+# The largest value an integer cap may hold: the largest a signed 64-bit
+# kernel or C long argument carries.
+_COUNT_CEILING = 2**63 - 1
+
+# The largest number of seconds a seconds cap may hold. A bounded child adds
+# a grace period to its wall clock and rounds CPU seconds up before the
+# kernel calls that apply them, so the ceiling sits far below what those
+# calls overflow at.
+_SECONDS_CEILING = 2**31 - 1
+
 
 def _read(path: tuple[str, ...]) -> object:
     try:
@@ -104,12 +114,14 @@ def _read_number(path: tuple[str, ...], convert: "type[_N]") -> "Optional[_N]":
             return number
     from fairlib.core.errors import ConfigurationError
 
+    where = "Setting path '" + ".".join(path) + "'"
+    if exact_isinstance(value, int) and not exact_isinstance(value, bool):
+        raise ConfigurationError(
+            where + " holds an int wider than 64 bits, which no cap can hold."
+        )
     raise ConfigurationError(
-        "Setting path '"
-        + ".".join(path)
-        + "' holds a "
-        + type(value).__name__
-        + " that is not a finite number."
+        where + " holds a value of type " + type_name(value) + " that is not a "
+        "finite number."
     )
 
 

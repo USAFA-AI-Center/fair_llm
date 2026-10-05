@@ -13,7 +13,12 @@ from pydantic import (
 )
 from pydantic_core import PydanticCustomError
 
-from fairlib.core.limits import exception_text, optional_float
+from fairlib.core.limits import (
+    _COUNT_CEILING,
+    _SECONDS_CEILING,
+    exception_text,
+    optional_float,
+)
 
 """Pydantic schemas for settings.yml; AppSettings is the validated root."""
 
@@ -43,7 +48,7 @@ class ModelSettings(BaseModel):
     temperature: Optional[float] = None
     """Sampling temperature, 0.0 to 2.0. None means the adapter default applies."""
 
-    max_tokens: Optional[int] = None
+    max_tokens: Optional[int] = Field(default=None, le=_COUNT_CEILING)
     """Maximum tokens to generate. None means the adapter default applies."""
 
     kwargs: Dict[str, Any] = Field(default_factory=dict)
@@ -138,7 +143,7 @@ class SecuritySettings(BaseModel):
     enable_input_validation: bool = True
     """If True, user prompts are scanned for malicious patterns."""
 
-    max_input_length: int = 10000
+    max_input_length: int = Field(default=10000, le=_COUNT_CEILING)
     """Maximum allowed length for user inputs."""
 
     allowed_egress: Optional[List[Tuple[str, int]]] = None
@@ -177,7 +182,7 @@ class DocumentProcessingSettings(BaseModel):
     )
     """List of supported file extensions for processing"""
 
-    max_chunk_chars: int = Field(default=1500, ge=100)
+    max_chunk_chars: int = Field(default=1500, ge=100, le=_COUNT_CEILING)
     """Maximum characters per chunk when splitting documents"""
 
     enable_ocr: bool = False
@@ -196,20 +201,20 @@ class EmbeddingSettings(BaseModel):
     cross_encoder_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
     """Model for re-ranking retrieved documents"""
 
-    batch_size: int = Field(default=64, ge=1)
+    batch_size: int = Field(default=64, ge=1, le=_COUNT_CEILING)
     """Batch size for embedding generation"""
 
 
 class RetrievalSettings(BaseModel):
     """Schema for retrieval configuration."""
 
-    default_top_k: int = Field(default=15, ge=1)
+    default_top_k: int = Field(default=15, ge=1, le=_COUNT_CEILING)
     """Default number of documents to retrieve"""
 
-    pool_multiplier: int = Field(default=3, ge=1)
+    pool_multiplier: int = Field(default=3, ge=1, le=_COUNT_CEILING)
     """Multiplier for initial retrieval pool size"""
 
-    max_initial_retrieval_docs: int = Field(default=75, ge=1)
+    max_initial_retrieval_docs: int = Field(default=75, ge=1, le=_COUNT_CEILING)
     """Maximum documents in initial retrieval"""
 
     rerank_enabled: bool = True
@@ -259,10 +264,10 @@ class CacheSettings(BaseModel):
     query_cache_enabled: bool = True
     """Enable query result caching"""
 
-    max_cache_size: int = Field(default=1000, ge=1)
+    max_cache_size: int = Field(default=1000, ge=1, le=_COUNT_CEILING)
     """Maximum number of cached items"""
 
-    cache_ttl: int = Field(default=3600, ge=0)
+    cache_ttl: int = Field(default=3600, ge=0, le=_COUNT_CEILING)
     """Cache time-to-live in seconds (0 = no expiry)"""
 
     redis_url: Optional[str] = None
@@ -275,10 +280,10 @@ class CacheSettings(BaseModel):
 class LLMSettings(BaseModel):
     """Schema for LLM-specific settings."""
 
-    max_retries: int = Field(default=3, ge=0)
+    max_retries: int = Field(default=3, ge=0, le=_COUNT_CEILING)
     """Maximum retry attempts for LLM calls"""
 
-    timeout: int = Field(default=120, ge=10)
+    timeout: int = Field(default=120, ge=10, le=_COUNT_CEILING)
     """Timeout in seconds for LLM calls"""
 
 
@@ -309,20 +314,20 @@ class MCPServerConfig(BaseModel):
     """URL for SSE transport."""
 
     # Common options
-    timeout: int = Field(default=30, ge=1)
+    timeout: int = Field(default=30, ge=1, le=_COUNT_CEILING)
     """Timeout in seconds for MCP operations."""
 
     enabled: bool = True
     """Whether this server is enabled."""
 
-    max_tool_description_chars: int = Field(default=0, ge=0)
+    max_tool_description_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Characters of this server's tool descriptions kept in the catalog. 0 = unlimited."""
 
-    max_tool_schema_properties: int = Field(default=0, ge=0)
+    max_tool_schema_properties: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Properties of a tool input schema turned into typed fields; a schema past
     this falls back to a permissive model. 0 = unlimited."""
 
-    max_tools_per_server: int = Field(default=0, ge=0)
+    max_tools_per_server: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Tools registered from this server; the overflow is dropped with a warning. 0 = unlimited."""
 
 
@@ -356,10 +361,10 @@ class ToolDispatchSettings(BaseModel):
     parallel_read_only: bool = True
     """If True, contiguous tool calls whose side effect is SideEffect.parallel_safe run concurrently."""
 
-    max_parallel_tools: int = Field(default=8, ge=1)
+    max_parallel_tools: int = Field(default=8, ge=1, le=_COUNT_CEILING)
     """Maximum parallel-safe tool calls to run at once within a parallel group."""
 
-    max_actions_per_turn: int = Field(default=16, ge=1)
+    max_actions_per_turn: int = Field(default=16, ge=1, le=_COUNT_CEILING)
     """Upper bound on actions per planner turn; an oversized turn raises PlannerParseError before dispatch."""
 
     max_tool_retries: StrictInt = Field(default=0, ge=0)
@@ -399,7 +404,7 @@ class BreakerSettings(BaseModel):
     enabled: bool = False
     """If False, breakers are not consulted on ainvoke/astream paths."""
 
-    failure_threshold: int = Field(default=5, ge=1)
+    failure_threshold: int = Field(default=5, ge=1, le=_COUNT_CEILING)
     """Provider-health failures within the window that trip the breaker open."""
 
     window_seconds: float = Field(default=60.0, gt=0)
@@ -441,81 +446,81 @@ class StreamingSettings(BaseModel):
 class ObservationLimits(BaseModel):
     """Caps on what one tool call may put into the agent's observation. 0 = unlimited."""
 
-    max_result_chars: int = Field(default=0, ge=0)
+    max_result_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Characters of one tool result or failure text kept in the observation."""
 
-    max_schema_hint_chars: int = Field(default=0, ge=0)
+    max_schema_hint_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Characters of the schema correction block appended to a validation failure."""
 
 
 class PlannerLimits(BaseModel):
     """Caps on planner-side text. 0 = unlimited."""
 
-    max_raw_output_chars: int = Field(default=0, ge=0)
+    max_raw_output_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Characters of raw model output kept on a PlannerParseError."""
 
-    max_stream_hold_chars: int = Field(default=0, ge=0)
+    max_stream_hold_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Characters the streaming parser may buffer while waiting for a delimiter."""
 
-    max_kv_response_chars: int = Field(default=0, ge=0)
+    max_kv_response_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Characters of a completion the key-value planner will parse."""
 
 
 class AgentLimits(BaseModel):
     """Caps on agent-loop text and timing. 0 = unlimited."""
 
-    max_event_raw_output_chars: int = Field(default=0, ge=0)
+    max_event_raw_output_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Characters of raw output carried on agent events."""
 
-    max_verification_feedback_chars: int = Field(default=0, ge=0)
+    max_verification_feedback_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Characters of action-verifier feedback appended to an observation."""
 
     max_tool_retry_after_seconds: float = Field(default=0.0, ge=0)
     """Ceiling on a tool-supplied retry_after delay."""
 
-    max_steps_ceiling: int = Field(default=0, ge=0)
+    max_steps_ceiling: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Largest max_steps the agent factory accepts."""
 
-    max_worker_raw_output_chars: int = Field(default=0, ge=0)
+    max_worker_raw_output_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Characters of a worker's rejected answer kept as raw_output on the error."""
 
-    max_correction_chars: int = Field(default=0, ge=0)
+    max_correction_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Characters of a parse error's wording quoted in the correction message."""
 
-    length_retry_max_tokens_step: int = Field(default=0, ge=0)
+    length_retry_max_tokens_step: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Tokens added to the run's max_tokens when a planner turn was cut off on LENGTH and is retried. 0 = the retry keeps its budget."""
 
-    length_retry_max_tokens_ceiling: int = Field(default=0, ge=0)
+    length_retry_max_tokens_ceiling: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Largest max_tokens the length retry may reach. 0 = no ceiling."""
 
 
 class LoggingLimits(BaseModel):
     """Caps on fairlib log records. 0 = unlimited."""
 
-    max_record_chars: int = Field(default=0, ge=0)
+    max_record_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Characters of one log record when logging.safe_logs is on."""
 
 
 class MemoryLimits(BaseModel):
     """Caps on text that compaction writes back into memory. 0 = unlimited or off."""
 
-    max_summary_chars: int = Field(default=0, ge=0)
+    max_summary_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Characters of a model-written summary reinjected after compaction."""
 
-    observation_snip_chars: int = Field(default=0, ge=0)
+    observation_snip_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Head plus tail characters kept when a long observation is snipped; 0 never snips."""
 
-    max_artifact_chars: int = Field(default=0, ge=0)
+    max_artifact_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Characters of a re-grounded artifact body."""
 
 
 class MCPLimits(BaseModel):
     """Caps on text a remote MCP server may place in the tool catalog. 0 = unlimited."""
 
-    max_schema_text_chars: int = Field(default=0, ge=0)
+    max_schema_text_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Characters of one schema property description or field name."""
 
-    max_tool_name_chars: int = Field(default=0, ge=0)
+    max_tool_name_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Characters of a server-declared tool name."""
 
 
@@ -525,14 +530,14 @@ class MalLimits(BaseModel):
     max_retry_after_seconds: float = Field(default=0.0, ge=0)
     """Ceiling on a provider-supplied Retry-After delay."""
 
-    max_rendered_prompt_chars: int = Field(default=0, ge=0)
+    max_rendered_prompt_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Characters of a captured rendered prompt on ModelRequestEvent."""
 
 
 class DocumentLimits(BaseModel):
     """Caps on document ingestion. 0 = unlimited."""
 
-    max_upload_name_chars: int = Field(default=0, ge=0)
+    max_upload_name_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Characters of a stored upload filename."""
 
     max_upload_mb: float = Field(default=0.0, ge=0)
@@ -542,20 +547,20 @@ class DocumentLimits(BaseModel):
 class AutograderLimits(BaseModel):
     """Caps on autograder report text. 0 = unlimited."""
 
-    max_report_name_chars: int = Field(default=0, ge=0)
+    max_report_name_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Characters of a student or assignment name in a report."""
 
-    max_raw_output_chars: int = Field(default=0, ge=0)
+    max_raw_output_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Characters of raw grader output kept in a report."""
 
 
 class FileLimits(BaseModel):
     """Caps on the built-in file tools. 0 = unlimited."""
 
-    max_read_bytes: int = Field(default=0, ge=0)
+    max_read_bytes: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Bytes a file read tool returns."""
 
-    max_write_bytes: int = Field(default=0, ge=0)
+    max_write_bytes: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Bytes a file write tool accepts."""
 
 
@@ -567,10 +572,10 @@ class ShellLimits(BaseModel):
     marked timed out. 0 = no timeout.
     """
 
-    default_timeout_seconds: int = Field(default=0, ge=0)
+    default_timeout_seconds: int = Field(default=0, ge=0, le=_SECONDS_CEILING)
     """Timeout applied when a call does not pass one; 0 = none."""
 
-    max_timeout_seconds: int = Field(default=0, ge=0)
+    max_timeout_seconds: int = Field(default=0, ge=0, le=_SECONDS_CEILING)
     """Largest timeout a call may request; when set, a call left with no
     timeout is refused too. 0 = no ceiling."""
 
@@ -607,23 +612,27 @@ class ComputeToolLimits(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    cpu_seconds: float = Field(default=0.0, ge=0, allow_inf_nan=False)
+    cpu_seconds: float = Field(
+        default=0.0, ge=0, allow_inf_nan=False, le=_SECONDS_CEILING
+    )
     """CPU seconds for this tool's child; 0 inherits limits.compute."""
 
-    memory_bytes: int = Field(default=0, ge=0)
+    memory_bytes: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Address-space bytes for this tool's child; 0 inherits limits.compute."""
 
-    wall_seconds: float = Field(default=0.0, ge=0, allow_inf_nan=False)
+    wall_seconds: float = Field(
+        default=0.0, ge=0, allow_inf_nan=False, le=_SECONDS_CEILING
+    )
     """Wall-clock seconds for this tool's child; 0 inherits limits.compute."""
 
-    output_bytes: int = Field(default=0, ge=0)
+    output_bytes: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Output bytes kept for this tool's child; 0 inherits limits.compute."""
 
-    file_bytes: int = Field(default=0, ge=0)
+    file_bytes: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Size each file this tool's child writes may reach; 0 inherits
     limits.compute."""
 
-    max_tasks: int = Field(default=0, ge=0)
+    max_tasks: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Processes and threads this tool's child tree may hold; 0 inherits
     limits.compute."""
 
@@ -642,30 +651,34 @@ class ComputeLimits(BaseModel):
     loosest.
     """
 
-    cpu_seconds: float = Field(default=0.0, ge=0, allow_inf_nan=False)
+    cpu_seconds: float = Field(
+        default=0.0, ge=0, allow_inf_nan=False, le=_SECONDS_CEILING
+    )
     """CPU seconds the child's leader process may use; 0 = unlimited. The
     kernel counts per process, not per process tree, in whole seconds."""
 
-    memory_bytes: int = Field(default=0, ge=0)
+    memory_bytes: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Bytes of address space the child may map; 0 = unlimited. This bounds
     address space, not resident memory, and it requires wall_seconds: a
     child below its address-space floor can spin instead of failing."""
 
-    wall_seconds: float = Field(default=0.0, ge=0, allow_inf_nan=False)
+    wall_seconds: float = Field(
+        default=0.0, ge=0, allow_inf_nan=False, le=_SECONDS_CEILING
+    )
     """Wall-clock seconds from spawn until the child's whole process group
     is killed; 0 = unlimited."""
 
-    output_bytes: int = Field(default=0, ge=0)
+    output_bytes: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Bytes kept from each of the child's output streams before the run is
     stopped; 0 = unlimited."""
 
-    file_bytes: int = Field(default=0, ge=0)
+    file_bytes: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Size each file the child writes may reach; 0 = unlimited. The kernel
     holds every file to it, not the total, so a child that writes many files
     uses the cap once per file until another bound ends it. A write past it
     kills the child and trips the file_size bound."""
 
-    max_tasks: int = Field(default=0, ge=0)
+    max_tasks: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Processes and threads the child's whole tree may hold at once; 0 =
     unlimited. A user systemd scope enforces it, so a run with it set is
     refused where no user systemd session with the pids controller is
@@ -677,14 +690,16 @@ class ComputeLimits(BaseModel):
     def _at_least_the_child_itself(cls, value: int) -> int:
         return _task_bound(value)
 
-    reply_bytes: int = Field(default=0, ge=0)
+    reply_bytes: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Bytes of the child's reply the parent reads; 0 = up to the protocol's
     fixed ceiling of 64 MiB, which also holds any larger value."""
 
-    request_bytes: int = Field(default=0, ge=0)
+    request_bytes: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Bytes of one request the parent sends to the child; 0 = unlimited."""
 
-    kill_grace_seconds: float = Field(default=0.0, ge=0, allow_inf_nan=False)
+    kill_grace_seconds: float = Field(
+        default=0.0, ge=0, allow_inf_nan=False, le=_SECONDS_CEILING
+    )
     """Seconds between SIGTERM and SIGKILL when a run is stopped. 0 means
     SIGKILL at once, the strictest value, so this field does not follow
     the 0 = unlimited rule and has no per-call override."""
@@ -698,7 +713,7 @@ class ComputeLimits(BaseModel):
 class EventLimits(BaseModel):
     """Thresholds on the event bus. 0 = off."""
 
-    subscriber_warn_threshold: int = Field(default=0, ge=0)
+    subscriber_warn_threshold: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Subscriber count on one event type that triggers a warning."""
 
 
@@ -717,10 +732,10 @@ class BudgetLimits(BaseModel):
     usd_per_completion_token: float = Field(default=0.0, ge=0)
     """USD charged per completion token for estimates and settlement."""
 
-    estimated_completion_tokens: int = Field(default=0, ge=0)
+    estimated_completion_tokens: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Completion tokens assumed in the pre-call cost estimate."""
 
-    max_external_calls: int = Field(default=0, ge=0)
+    max_external_calls: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Per-run EXTERNAL and EXTERNAL_READ tool calls; 0 means unlimited."""
 
     day_ledger_path: Optional[str] = Field(default=None)
@@ -733,7 +748,7 @@ class OrchestrationSettings(BaseModel):
     claim_lease_seconds: float = Field(default=300.0, gt=0)
     """Seconds a claim stays live without renew(); must be > 0."""
 
-    max_attempts: int = Field(default=0, ge=0)
+    max_attempts: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Claim generations before dead-letter; 0 means unlimited."""
 
     base_backoff_seconds: float = Field(default=0.5, ge=0)

@@ -448,8 +448,24 @@ def test_a_value_no_number_can_be_read_from_is_a_configuration_error(
     import fairlib.core.limits as limits_mod
 
     monkeypatch.setattr(limits_mod, "_read", lambda path: value)
-    with pytest.raises(ConfigurationError, match="not a finite number"):
+    with pytest.raises(
+        ConfigurationError, match="not a finite number|wider than 64 bits"
+    ):
         reader("limits", "anything")
+
+
+def test_an_int_too_wide_for_a_cap_is_named_for_its_width(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A finite int past a machine word is refused for its width, not as not finite."""
+    import fairlib.core.limits as limits_mod
+
+    monkeypatch.setattr(limits_mod, "_read", lambda path: 2**64)
+    with pytest.raises(ConfigurationError) as caught:
+        limit("limits", "anything")
+    text = str(caught.value)
+    assert "'limits.anything' holds an int wider than 64 bits" in text
+    assert "a int" not in text and "not a finite number" not in text
 
 
 def test_a_numeric_string_setting_reads_as_its_number(

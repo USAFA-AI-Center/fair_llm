@@ -941,6 +941,19 @@ def cpu_limit(
     return soft, hard
 
 
+def _too_large(field: str, value: "int | float") -> "Reply":
+    """The confinement_failed reply for a bound the kernel call cannot hold.
+
+    A value past what the call converts to a C integer raises OverflowError
+    there; the reply names the bound and its value rather than reporting
+    the conversion as an internal failure.
+    """
+    return Reply(
+        STATUS_CONFINEMENT_FAILED,
+        f"The {field} bound {value!r} is larger than this platform can apply.",
+    )
+
+
 _THREAD_START_FAILURE = "can't start new thread"
 
 
@@ -1533,14 +1546,17 @@ class _Worker:
                 # A child started under an isolated child's filter inherits
                 # the limit and may not set it again, even to the same value.
                 resource.setrlimit(resource.RLIMIT_CORE, (no_core, no_core))
-            for number, wanted in (
-                (resource.RLIMIT_AS, memory_bytes),
-                (resource.RLIMIT_FSIZE, file_bytes),
+            for field, number, wanted in (
+                (FIELD_MEMORY_BYTES, resource.RLIMIT_AS, memory_bytes),
+                (FIELD_FILE_BYTES, resource.RLIMIT_FSIZE, file_bytes),
             ):
                 if wanted != 0:
                     hard = resource.getrlimit(number)[1]
                     granted = wanted if hard == infinity else min(wanted, hard)
-                    resource.setrlimit(number, (granted, granted))
+                    try:
+                        resource.setrlimit(number, (granted, granted))
+                    except OverflowError:
+                        return _too_large(field, wanted)
             address_space = resource.getrlimit(resource.RLIMIT_AS)[0]
             core = resource.getrlimit(resource.RLIMIT_CORE)[0]
             file_size = resource.getrlimit(resource.RLIMIT_FSIZE)[0]
@@ -1599,7 +1615,10 @@ class _Worker:
             backstop = request.wall_seconds + request.kill_grace_seconds
             signal.signal(signal.SIGALRM, signal.SIG_DFL)
             signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
-            signal.setitimer(signal.ITIMER_REAL, backstop)
+            try:
+                signal.setitimer(signal.ITIMER_REAL, backstop)
+            except OverflowError:
+                return _too_large(FIELD_WALL_SECONDS, request.wall_seconds)
         except (OSError, ValueError, AttributeError, RuntimeError) as exc:
             name, text = describe_exception(exc, 200)
             return Reply(
@@ -1640,10 +1659,13 @@ class _Worker:
             ceiling = None if hard == resource.RLIM_INFINITY else hard
             signal.signal(signal.SIGXCPU, signal.SIG_DFL)
             signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGXCPU})
-            resource.setrlimit(
-                resource.RLIMIT_CPU,
-                cpu_limit(time.process_time(), cpu_seconds, ceiling),
-            )
+            try:
+                resource.setrlimit(
+                    resource.RLIMIT_CPU,
+                    cpu_limit(time.process_time(), cpu_seconds, ceiling),
+                )
+            except OverflowError:
+                return _too_large(FIELD_CPU_SECONDS, cpu_seconds)
         except (ImportError, OSError, ValueError, AttributeError) as exc:
             name, text = describe_exception(exc, 200)
             return Reply(

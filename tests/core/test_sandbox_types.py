@@ -206,6 +206,19 @@ class TestComputeBoundsConstruction:
         with pytest.raises(ConfigurationError, match="wall_seconds"):
             ComputeBounds(wall_seconds=10**400)
 
+    def test_a_value_past_its_ceiling_is_refused_when_built_in_code(self) -> None:
+        """Counts stop at 2**63 - 1 and seconds at 2**31 - 1, as in settings."""
+        for field in ("memory_bytes", "output_bytes", "file_bytes", "max_tasks"):
+            with pytest.raises(ConfigurationError, match=f"{field}.*at most"):
+                ComputeBounds(**{field: 2**63})
+            assert getattr(ComputeBounds(**{field: 2**63 - 1}), field) == 2**63 - 1
+        for field, past in (("cpu_seconds", 1e19), ("wall_seconds", 1e10)):
+            with pytest.raises(ConfigurationError, match=f"{field}.*at most"):
+                ComputeBounds(**{field: past})
+            with pytest.raises(ConfigurationError, match=field):
+                ComputeBounds(**{field: 2**31})
+            assert getattr(ComputeBounds(**{field: 2**31 - 1}), field) == 2**31 - 1
+
 
 _TABLE = [
     # (mine, ceiling, expected): 0 stands for no bound on either side.

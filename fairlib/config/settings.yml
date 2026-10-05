@@ -249,6 +249,8 @@ limits:
     # bounded run, a tool that declares an isolation level, and the code
     # sandbox_code_execution runs).
     # A per-call ComputeBounds can tighten these values and never widen them.
+    # Each count is at most 2**63 - 1 and each seconds value at most
+    # 2**31 - 1; a larger value is refused at load.
     #
     # memory_bytes bounds ADDRESS SPACE (RLIMIT_AS), not resident memory, and
     # a numeric library maps far more than it touches. Measured floors on a

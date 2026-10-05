@@ -30,6 +30,8 @@ from weakref import WeakSet
 
 from fairlib.core.errors import ConfigurationError, GrantKind, ToolInvocationError
 from fairlib.core.limits import (
+    _COUNT_CEILING,
+    _SECONDS_CEILING,
     bounded,
     exact_isinstance,
     limit,
@@ -307,7 +309,10 @@ class ComputeBounds:
     and is stored as an exact int. A negative value, NaN, an infinity (it would
     be a second spelling of 0), a bool, and any other type are refused
     with ConfigurationError, and so is a max_tasks of 1, below the two
-    tasks every child holds.
+    tasks every child holds. A count is at most the largest signed 64-bit
+    integer and a seconds field at most the largest signed 32-bit one, the
+    ceilings the settings schema holds the same fields to, so no value
+    reaches a kernel call it overflows.
 
     A value with memory_bytes set and no wall clock constructs, so that a
     per-call value can inherit the wall clock from settings; whether the
@@ -330,6 +335,12 @@ class ComputeBounds:
                 raise ConfigurationError(
                     f"ComputeBounds.{item.name} must be {_KIND_TEXT[kind]} "
                     "that is 0 (unlimited) or greater."
+                )
+            ceiling = _SECONDS_CEILING if kind == _SECONDS else _COUNT_CEILING
+            if value > ceiling:
+                raise ConfigurationError(
+                    f"ComputeBounds.{item.name} must be {_KIND_TEXT[kind]} "
+                    f"that is at most {ceiling}."
                 )
             object.__setattr__(self, item.name, value)
         if self.max_tasks == 1:

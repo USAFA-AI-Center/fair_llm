@@ -1521,6 +1521,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is built, and a dispatch whose declared path has come to pass a link is refused with `ConfigurationError` before
   any process starts. Migration: a bag keeps the path prefixes it grants; they are the ceiling each tool's root is
   cut to.
+- **Breaking:** integer settings have upper bounds: every integer field of the settings schema is at most
+  `2**63 - 1`, and the seconds of `limits.compute` (`cpu_seconds`, `wall_seconds`, `kill_grace_seconds`, and
+  `cpu_seconds` / `wall_seconds` under `limits.compute.tools`) and of `limits.shell` (`default_timeout_seconds`,
+  `max_timeout_seconds`) at most `2**31 - 1`. The ceilings are checked at load and when a `ComputeBounds` is built
+  in code; a value past its ceiling is `ConfigurationError`. A cap read from settings that holds an int wider than
+  64 bits is refused naming its width.
 - **Breaking:** integer settings and arguments read by the file tools, the security manager, the executor, the
   summarizer and the cost budget are exact integers or `ConfigurationError`:
   `BasicSecurityManager(external_call_ceiling=...)`, `set_external_tool_ceiling`, `limits.budget.max_external_calls`,
@@ -1783,6 +1789,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The tool conformance check `catalog_from_schema` passes tools with formatted or constrained string fields.
 - Glob results with equal modification times come back in path order.
 - The shell tool and the sandbox worker signal their process group by its id.
+- A bound too large for the kernel call that applies it (`setrlimit` for the CPU, memory and file-size bounds,
+  `setitimer` for the wall clock) is reported by the sandbox worker as the `confinement_failed` status naming that
+  bound, never as an internal failure.
 - The sandbox liveness pids file is written atomically: a caller polling it reads the earlier file or the whole
   list, never part of one.
 - Memory exhaustion while collecting artifacts is reported as memory: under a memory bound, a child that runs out
