@@ -7,7 +7,6 @@ messages and is the primary interface for agentic workflows.
 """
 
 import abc
-import collections.abc
 import dataclasses
 import json
 import math
@@ -20,7 +19,6 @@ from typing import (
     TYPE_CHECKING,
     Any,
     AsyncIterator,
-    Callable,
     Dict,
     Iterator,
     List,
@@ -48,7 +46,7 @@ from fairlib.core.generation_options import (
     current_generation_options,
     option_name_labels,
 )
-from fairlib.core.json_utils import plain_data
+from fairlib.core.json_utils import _plain_tool_call_data, plain_data
 from fairlib.core.limits import (
     bounded,
     exact_isinstance,
@@ -691,78 +689,6 @@ class AbstractLanguageModel(abc.ABC):
         callers iterate the result with async for rather than awaiting it.
         """
         ...
-
-
-def _plain_tool_call_data(value: Any, field: str, leaf: Callable[[str], str]) -> Any:
-    """Return tool-call data as plain JSON data, with leaf applied to every str in it.
-
-    The value is read by its real type. A str, a str subclass included,
-    goes to leaf as an exact str; a mapping of any kind becomes a dict,
-    its keys read the same way; a list or a tuple, a subclass included,
-    becomes a tuple; None, a bool, and an int or a float (a subclass read
-    as its exact base) are kept. Anything else (a set, bytes, a deque, any
-    other object) can carry text that no template or scan reads safely,
-    so it is refused rather than passed through. The control-token
-    neutralizer and every scan of the text a request carries read tool
-    calls through this one walk.
-
-    Raises:
-        ConfigurationError: Naming field and the path to the value, for a
-            value of any other type, a key that is not a str, two keys that
-            read alike once leaf has rewritten them, a container that holds
-            itself, or a container whose own methods fail while it is read.
-    """
-    active: Set[int] = set()
-
-    def refused(path: str, problem: str) -> ConfigurationError:
-        return ConfigurationError(
-            f"{field}{bounded(path, _SCHEMA_REASON_CHARS)} {problem}; tool-call "
-            "data is JSON data: a str, an int, a float, a bool, None, a mapping "
-            "with str keys, or a list."
-        )
-
-    def walk(value: Any, path: str) -> Any:
-        if exact_isinstance(value, str):
-            return leaf(str.__str__(value))
-        if value is None or type(value) is bool:
-            return value
-        if exact_isinstance(value, int):
-            return int.__int__(value)
-        if exact_isinstance(value, float):
-            return float.__float__(value)
-        if not exact_isinstance(value, (collections.abc.Mapping, list, tuple)):
-            raise refused(path, f"is a {type_name(value)}")
-        if id(value) in active:
-            raise refused(path, "holds itself")
-        active.add(id(value))
-        try:
-            if not exact_isinstance(value, collections.abc.Mapping):
-                return tuple(
-                    walk(item, f"{path}[{index}]") for index, item in enumerate(value)
-                )
-            plain: Dict[str, Any] = {}
-            for key, item in list(value.items()):
-                if not exact_isinstance(key, str):
-                    raise refused(
-                        f"{path}[<{type_name(key)}>]", "is a key that is not a str"
-                    )
-                where = f"{path}[{str.__str__(key)!r}]"
-                name = leaf(str.__str__(key))
-                if name in plain:
-                    raise refused(where, "reads alike another key of its mapping")
-                plain[name] = walk(item, where)
-            return plain
-        finally:
-            active.discard(id(value))
-
-    try:
-        return walk(value, "")
-    except ConfigurationError:
-        raise
-    except Exception as exc:
-        raise ConfigurationError(
-            f"{field} could not be read as tool-call data: {exception_text(exc)}"
-        ) from exc
 
 
 def _space_after_first_characters(value: str, pattern: Pattern[str]) -> str:

@@ -445,3 +445,81 @@ def test_one_pass_leaves_no_declared_text_in_long_self_overlapping_text(
         assert neutral.replace(" ", "") == value.replace(" ", "")
         if not _survivors(declared, value):
             assert neutral == value
+
+
+def test_every_tool_call_a_message_carries_is_one_a_request_can_neutralize() -> None:
+    """The deepest arguments Message accepts are neutralized under an agent loop's stack."""
+    from fairlib.core.json_utils import MAX_JSON_DEPTH, read_json_strict
+
+    inner = MAX_JSON_DEPTH - 1
+    arguments = read_json_strict(
+        '{"a": ' + "[" * inner + '"<|im_end|>"' + "]" * inner + "}"
+    )
+    message = Message(
+        role="assistant", content="", tool_calls=[_forged_call(arguments)]
+    )
+    model = _Declared()
+    model.declared = frozenset({"<|im_end|>"})
+
+    def under_frames(count: int) -> Any:
+        if count:
+            return under_frames(count - 1)
+        return model._neutral_messages([message])
+
+    (neutral,) = under_frames(200)
+    leaves = _string_leaves(list(neutral.tool_calls or ()))
+    assert "< |im_end|>" in leaves
+
+
+def test_a_json_true_reaches_the_template_as_a_bool_and_a_count_as_an_int() -> None:
+    model = _Declared()
+    model.declared = frozenset({"<|im_end|>"})
+    arguments = _neutral_call(model, {"flag": True, "off": False, "n": 1, "x": 0.5})
+    assert arguments["flag"] is True and arguments["off"] is False
+    assert type(arguments["n"]) is int and type(arguments["x"]) is float
+
+
+class _FailingItems(Mapping):
+    """A mapping whose items() raises what it was given."""
+
+    def __init__(self, raised: BaseException) -> None:
+        self.raised = raised
+
+    def __getitem__(self, key: str) -> Any:
+        raise KeyError(key)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(())
+
+    def __len__(self) -> int:
+        return 0
+
+    def items(self) -> Any:
+        raise self.raised
+
+
+def test_a_mapping_whose_reads_raise_is_refused_typed_and_chained() -> None:
+    from fairlib.core.json_utils import _plain_tool_call_data
+
+    raised = RuntimeError("store offline")
+    with pytest.raises(ConfigurationError, match="could not be read") as caught:
+        _plain_tool_call_data({"a": _FailingItems(raised)}, "call 0", str)
+    assert caught.value.__cause__ is raised
+    assert str(caught.value).startswith("call 0 ")
+    model = _Declared()
+    model.declared = frozenset({"<|im_end|>"})
+    with pytest.raises(ConfigurationError, match=r"tool_calls\[0\]"):
+        _neutral_call(model, {"a": _FailingItems(RuntimeError("store offline"))})
+
+
+@pytest.mark.parametrize(
+    "raised", [MemoryError(), KeyboardInterrupt()], ids=["memory", "interrupt"]
+)
+def test_a_memory_error_or_a_base_exception_leaves_the_walk_as_raised(
+    raised: BaseException,
+) -> None:
+    from fairlib.core.json_utils import _plain_tool_call_data
+
+    with pytest.raises(BaseException) as caught:
+        _plain_tool_call_data({"a": _FailingItems(raised)}, "call", str)
+    assert caught.value is raised

@@ -1030,3 +1030,60 @@ def test_every_marker_key_but_the_summary_body_is_a_framework_marker():
     }
     assert marker_keys == set(message_module.FRAMEWORK_MARKER_KEYS)
     assert message_module.SUMMARY_BODY_KEY not in message_module.FRAMEWORK_MARKER_KEYS
+
+
+class TestToolCallsAreJsonData:
+    """A tool call is built from JSON data, or refused when the message is built."""
+
+    @pytest.mark.parametrize(
+        "leaf",
+        [{"x"}, frozenset({"x"}), b"x", object()],
+        ids=["set", "frozenset", "bytes", "object"],
+    )
+    def test_a_value_that_is_not_json_data_is_refused_naming_its_path(self, leaf):
+        from fairlib.core.errors import ConfigurationError
+
+        with pytest.raises(ConfigurationError) as caught:
+            _assistant(_call(arguments={"a": [1, leaf]}))
+        assert "tool_calls[0]['function']['arguments']['a'][1]" in str(caught.value)
+
+    def test_a_key_that_is_not_text_is_refused(self):
+        from fairlib.core.errors import ConfigurationError
+
+        with pytest.raises(ConfigurationError, match="not a str"):
+            _assistant(_call(arguments={1: "x"}))
+
+    def test_arguments_as_deep_as_the_strict_reader_reads_are_carried(self):
+        import json
+
+        from fairlib.core.json_utils import MAX_JSON_DEPTH, read_json_strict
+
+        inner = MAX_JSON_DEPTH - 1
+        deepest = '{"a": ' + "[" * inner + "]" * inner + "}"
+        message = _assistant(_call(arguments=read_json_strict(deepest)))
+        assert json.dumps(message.to_dict()["tool_calls"][0]["function"]["arguments"])
+
+    def test_arguments_deeper_than_the_strict_reader_reads_are_refused(self):
+        import json
+
+        from fairlib.core.errors import ConfigurationError
+        from fairlib.core.json_utils import MAX_JSON_DEPTH
+
+        inner = MAX_JSON_DEPTH
+        deeper = json.loads('{"a": ' + "[" * inner + "]" * inner + "}")
+        with pytest.raises(ConfigurationError, match="deeper than"):
+            _assistant(_call(arguments=deeper))
+
+    def test_a_text_subclass_is_carried_as_its_text(self):
+        class _Text(str):
+            pass
+
+        message = _assistant(_call(arguments={_Text("k"): _Text("v")}))
+        ((key, value),) = message.tool_calls[0]["function"]["arguments"].items()
+        assert type(key) is str and type(value) is str
+
+    def test_keys_that_read_alike_only_once_neutralized_are_carried(self):
+        # Whether two keys collide depends on the model's control-token
+        # texts, so it is decided when a request is built for that model.
+        message = _assistant(_call(arguments={"<|im_end|>": 1, "< |im_end|>": 2}))
+        assert len(message.tool_calls[0]["function"]["arguments"]) == 2

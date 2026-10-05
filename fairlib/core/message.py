@@ -22,7 +22,7 @@ from typing import (
 )
 
 from fairlib.core.errors import ConfigurationError, FairlibError, PlannerParseError
-from fairlib.core.json_utils import plain_data
+from fairlib.core.json_utils import _plain_tool_call_data, plain_data
 from fairlib.core.limits import (
     exact_bytes,
     exact_isinstance,
@@ -361,13 +361,25 @@ class Message:
                     f"Message tool_calls is {type_name(self.tool_calls)}; "
                     "expected a list."
                 )
-            # Each entry is copied through plain_data and stored read-only, so
-            # no holder of the message can change the calls memory stores.
+            # Each entry is copied through plain_data, read as JSON data by
+            # the walk every request reads it with (so a turn no request
+            # could carry is refused here, once, not on each later request),
+            # and stored read-only, so no holder of the message can change
+            # the calls memory stores. Whether two keys read alike once a
+            # model's control-token texts are made inert depends on the
+            # model, so that is decided when a request is built for it.
             entries = _materialized(tuple, self.tool_calls, "tool_calls")
             object.__setattr__(
                 self,
                 "tool_calls",
-                tuple(_read_only(plain_data(entry)) for entry in entries),
+                tuple(
+                    _read_only(
+                        _plain_tool_call_data(
+                            plain_data(entry), f"Message tool_calls[{number}]", str
+                        )
+                    )
+                    for number, entry in enumerate(entries)
+                ),
             )
         if exact_isinstance(self.images, (list, tuple)):
             object.__setattr__(

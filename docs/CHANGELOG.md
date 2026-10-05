@@ -1560,13 +1560,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   naming the ledger the first time it happens for that ledger path in the process (later ones log at debug). A deferral whose
   file cannot be written is kept in process, logged, and written by that budget's next transaction; a side-file
   directory that is a symbolic link is refused with `ConfigurationError`.
-- **Breaking:** a tool call sent to a HuggingFace or Ollama model is plain JSON data or is refused. Its data is read
-  by its real type: a `str` subclass as its text, any mapping as a dict, a list or tuple (a subclass included) as
-  a tuple, an `int` or `float` subclass as its exact base; a set, bytes, a deque or any other object, a key that is
-  not a `str`, two keys that read alike once their control-token texts are made inert, and a container that holds
-  itself are refused with `ConfigurationError` naming the message and the field. The Ollama adapter reads tool
-  calls for its vocabulary trigger by the same walk. Migration: build tool-call arguments from str, int, float,
-  bool, None, mappings and lists.
+- **Breaking:** a `Message`'s tool calls are plain JSON data, or the message is refused when it is built. A tool
+  call is read by its real type: a `str` subclass as its text, any mapping as a dict, a list or tuple (a subclass
+  included) as a tuple, an `int` or `float` subclass as its exact base; a set, bytes, a deque or any other object, a
+  key that is not a `str`, a container that contains itself, and arguments nesting more than `MAX_JSON_DEPTH`
+  containers (the strict reader's bound for a model's tool input) are refused with `ConfigurationError` naming the
+  tool call and the path, so a turn no request could carry is refused once, when it is built, rather than on every
+  later request. A request to a HuggingFace or Ollama model that declares control-token texts reads each tool call
+  by the same walk and also refuses two keys that read alike once their control-token texts are made inert; that
+  depends on the model's texts, so it is decided when the request is built. The Ollama adapter reads tool calls for
+  its vocabulary trigger by the same walk. Migration: build tool-call arguments from str, int, float, bool, None,
+  mappings and lists.
 - **Breaking:** `sandbox_worker.collect_artifacts` returns a `CollectedArtifacts` (`files`, the files by name in
   base64; `refusal`, why they were refused, else None; `out_of_memory`, True when a memory-bounded collection ran
   out of memory) in place of a dict of files or a str reason. Migration: read `.files` and `.refusal`.

@@ -28,9 +28,8 @@ from fairlib.core.interfaces.llm import (
     AbstractChatModel,
     ModelCapabilities,
     ModelDescription,
-    _plain_tool_call_data,
 )
-from fairlib.core.json_utils import plain_data
+from fairlib.core.json_utils import _plain_tool_call_data, plain_data
 from fairlib.core.limits import exception_text, exception_type_name
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Role, Usage
