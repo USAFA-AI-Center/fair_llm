@@ -595,3 +595,115 @@ def test_a_bag_answer_that_is_not_a_capability_bag_is_refused(where: str) -> Non
     assert "dict" in str(info.value)
     assert llm.calls == 0
     assert echo.runs == []
+
+
+class _RaisingBagManager(BasicSecurityManager):
+    """A manager whose bag read raises an exception that is not a fairlib error."""
+
+    def get_capability_bag(self) -> Any:
+        raise RuntimeError("bag store offline")
+
+
+@pytest.mark.parametrize("manager", [_MalformedBagManager, _RaisingBagManager])
+def test_a_bag_read_refusal_settles_every_batch_call_and_aexecute_raises_it_typed(
+    manager: type,
+) -> None:
+    """A malformed or raising bag answer settles each call failed, never raising out of the batch."""
+    echo = _Recorded("echo")
+    executor = ToolExecutor(_registry(echo), manager())
+    calls = [
+        Action(tool_name="echo", tool_input={"input": "a"}),
+        Action(tool_name="echo", tool_input={"input": "b"}),
+    ]
+    with _scope("echo"):
+        results = asyncio.run(executor.aexecute_batch(calls))
+        with pytest.raises(ConfigurationError, match=manager.__name__) as info:
+            asyncio.run(executor.aexecute("echo", {"input": "c"}))
+    assert type(info.value) is ConfigurationError
+    assert [r.succeeded for r in results] == [False, False]
+    causes = [r.error.__cause__ if r.error is not None else None for r in results]
+    assert all(type(cause) is ConfigurationError for cause in causes)
+    assert causes[0] is not causes[1]
+    if manager is _RaisingBagManager:
+        assert all(type(c.__cause__) is RuntimeError for c in causes if c is not None)
+        assert "bag store offline" in str(info.value)
+    assert echo.runs == []
+
+
+def test_a_snapshot_refusal_is_a_fresh_error_for_each_call_of_the_batch() -> None:
+    """No refusal instance is shared between calls, so no traceback grows with the batch."""
+    echo = _Recorded("echo")
+    executor = ToolExecutor(_registry(echo), BasicSecurityManager())
+    calls = [Action(tool_name="echo", tool_input={"input": str(n)}) for n in range(3)]
+    with _scope("echo"):
+        results = asyncio.run(executor.aexecute_batch(calls))
+    refusals = [r.security_refusal for r in results]
+    assert all(type(r) is CapabilityAttenuationError for r in refusals)
+    assert len({id(r) for r in refusals}) == 3
+    assert len({str(r) for r in refusals}) == 1
+    assert all(r is not None and r.parent is not None for r in refusals)
+
+
+@pytest.mark.parametrize("bag", [CapabilityBag(), None])
+@pytest.mark.parametrize("manager", [_MalformedBagManager, _RaisingBagManager])
+def test_build_worker_manager_reads_the_bag_answer_through_the_typed_reader(
+    manager: type, bag: Any
+) -> None:
+    """The build path refuses a malformed or raising bag answer as the run path does."""
+    tool = WorkerAgentTool(_EchoWorker(), name="helper", description="Helps.")
+    with pytest.raises(ConfigurationError, match=manager.__name__) as info:
+        build_worker_manager(
+            _RecordingModel(_final("done")),
+            [tool],
+            capability_bag=bag,
+            security_manager=manager(),
+        )
+    assert "get_capability_bag" in str(info.value)
+    assert tool.parent_bag is None
+
+
+@pytest.mark.parametrize("manager", [_MalformedBagManager, _RaisingBagManager])
+def test_the_inherited_checks_and_the_model_check_read_the_bag_typed(
+    manager: type,
+) -> None:
+    """Every inherited check, and the model check under a scope, refuses a bad answer typed."""
+    from fairlib.core.security_context import enforce_model_capability_for_llm
+
+    held = manager()
+    for check in (
+        lambda: held.check_tool_capability("echo"),
+        lambda: held.check_path_capability("/tmp"),
+        lambda: held.check_model_capability(MODEL),
+        lambda: held.check_host_capability("example.invalid", 443),
+    ):
+        with pytest.raises(ConfigurationError, match=manager.__name__):
+            check()
+    with security_manager_scope(held):
+        with pytest.raises(ConfigurationError, match=manager.__name__):
+            enforce_model_capability_for_llm(_RecordingModel(_final("done")))
+
+
+def test_every_bag_read_in_fairlib_goes_through_the_typed_reader() -> None:
+    """Only the reader itself, and the conformance suite that inspects raw answers, call get_capability_bag."""
+    import ast
+    from pathlib import Path
+
+    import fairlib
+
+    root = Path(fairlib.__file__).parent
+    allowed = {
+        "core/security_context.py",
+        "conformance/security_managers.py",
+    }
+    callers = []
+    for path in sorted(root.rglob("*.py")):
+        relative = path.relative_to(root).as_posix()
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "get_capability_bag"
+                and relative not in allowed
+            ):
+                callers.append(f"{relative}:{node.lineno}")
+    assert callers == []

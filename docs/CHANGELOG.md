@@ -1503,8 +1503,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a bag, the executor's manager must carry a bag inside it (`CapabilityBag.is_subset_of`, which compares tool
   grants by name or tag literally); an executor manager with no bag or a wider bag is refused with
   `CapabilityAttenuationError` naming both before any tool runs; a manager whose `get_capability_bag` answers
-  anything but `None` or a `CapabilityBag` is refused with `ConfigurationError` naming it, never read as carrying
-  no bag. The enclosing bag is the ceiling; input
+  anything but `None` or a `CapabilityBag`, or raises anything but a `ConfigurationError`, is refused with
+  `ConfigurationError` naming it (the raised exception chained), never read as carrying no bag. Every read of a
+  manager's bag in fairlib reads it so: the run, the dispatch, `build_worker_manager`, the agent factory, the model
+  check and the checks `AbstractSecurityManager` implements. In `aexecute_batch` that refusal settles each call as a
+  failed result whose error's `__cause__` is the `ConfigurationError`, and `aexecute` raises it typed; each call of a
+  batch carries its own copy of a refusal. The enclosing bag is the ceiling; input
   validation, isolation levels, `allowed_egress`, bounded-run policy and the EXTERNAL ceiling stay the executor
   manager's. A call refused with `CapabilityAttenuationError` (the executor's bag, a nested agent's refusal, or a
   worker bag wider than its parent) settles in `aexecute_batch` as a failed `ToolCallResult` whose

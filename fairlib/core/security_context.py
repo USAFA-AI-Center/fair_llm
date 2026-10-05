@@ -120,23 +120,41 @@ def _effective_security_manager(
 def _bag_of(manager: "AbstractSecurityManager") -> Optional["CapabilityBag"]:
     """The bag manager carries, or None for a manager that reports none.
 
-    A manager with no get_capability_bag, or whose answer is None, carries
-    none. Any other answer that is not a CapabilityBag is refused, so a
-    malformed answer never reads as no bag and drops the ceiling.
+    Every read of a manager's get_capability_bag in fairlib goes through
+    here. A manager with no get_capability_bag, or whose answer is None,
+    carries none. Any other answer that is not a CapabilityBag is refused,
+    so a malformed answer never reads as no bag and drops the ceiling, and
+    an exception the read raises that is not a ConfigurationError is
+    refused the same way, chained, so an adopter's failure never crosses a
+    fairlib boundary raw.
 
     Raises:
         ConfigurationError: When the answer is neither None nor a
-            CapabilityBag, naming the manager and the answer's type.
+            CapabilityBag, or the read raises, naming the manager and the
+            answer's type or the exception.
     """
     from fairlib.core.capability_bag import CapabilityBag
-    from fairlib.core.limits import exact_isinstance, type_name
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.core.limits import (
+        exact_isinstance,
+        exception_text,
+        exception_type_name,
+        type_name,
+    )
 
-    read = getattr(manager, "get_capability_bag", None)
-    bag = read() if callable(read) else None
+    try:
+        read = getattr(manager, "get_capability_bag", None)
+        bag = read() if callable(read) else None
+    except Exception as exc:
+        if exact_isinstance(exc, ConfigurationError):
+            raise
+        raise ConfigurationError(
+            f"The security manager {type_name(manager)} raised "
+            f"{exception_type_name(exc)} from get_capability_bag: "
+            f"{exception_text(exc)}"
+        ) from exc
     if bag is None or exact_isinstance(bag, CapabilityBag):
         return bag
-    from fairlib.core.errors import ConfigurationError
-
     raise ConfigurationError(
         f"The security manager {type_name(manager)} answered get_capability_bag "
         f"with a {type_name(bag)}; it answers a CapabilityBag, or None when it "
@@ -186,7 +204,7 @@ def enforce_model_capability_for_llm(llm: "AbstractChatModel") -> None:
     manager = current_security_manager()
     if manager is None:
         return
-    bag = manager.get_capability_bag()
+    bag = _bag_of(manager)
     if bag is None:
         return
     model = getattr(llm, "model_name", None)

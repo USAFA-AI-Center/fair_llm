@@ -50,6 +50,7 @@ from fairlib.core.sandbox import (
     isolation_satisfies,
     names_missing_module,
 )
+from fairlib.core.security_context import _bag_of
 from fairlib.core.tool_input_schema import input_wire_dump
 
 if TYPE_CHECKING:
@@ -527,7 +528,7 @@ class AbstractSecurityManager(abc.ABC):
                 f"answered, not a {type_name(dispatch)}."
             )
         name = _tool_name_of(tool, tool_name)
-        bag = self.get_capability_bag()
+        bag = _bag_of(self)
         request = bounded_tool_request(
             tool, tool_input, tool_name=name, capability_bag=bag
         )
@@ -572,7 +573,7 @@ class AbstractSecurityManager(abc.ABC):
 
         With no bag (get_capability_bag returns None) every tool is permitted.
         """
-        bag = self.get_capability_bag()
+        bag = _bag_of(self)
         if bag is None or bag.allows_tool(tool_name, required_capability):
             return
         raise CapabilityDeniedError(
@@ -586,7 +587,7 @@ class AbstractSecurityManager(abc.ABC):
 
         With no bag every path is permitted.
         """
-        bag = self.get_capability_bag()
+        bag = _bag_of(self)
         if bag is None or bag.allows_path(path):
             return
         raise CapabilityDeniedError(
@@ -600,7 +601,7 @@ class AbstractSecurityManager(abc.ABC):
 
         With no bag every host is permitted.
         """
-        bag = self.get_capability_bag()
+        bag = _bag_of(self)
         if bag is None or bag.allows_host(host, port):
             return
         raise CapabilityDeniedError(
@@ -614,7 +615,7 @@ class AbstractSecurityManager(abc.ABC):
 
         With no bag every model is permitted.
         """
-        bag = self.get_capability_bag()
+        bag = _bag_of(self)
         if bag is None or bag.allows_model(model):
             return
         raise CapabilityDeniedError(

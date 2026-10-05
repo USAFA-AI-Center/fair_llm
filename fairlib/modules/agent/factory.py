@@ -49,6 +49,7 @@ from fairlib.core.log import get_logger
 from fairlib.core.persistence import write_text_atomic
 from fairlib.core.prompts import PromptBuilder
 from fairlib.core.prompts.models import PromptCapture, PromptContent, PromptsSection
+from fairlib.core.security_context import _bag_of
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
     SafeCalculatorTool,
@@ -441,7 +442,7 @@ class AgentFactory:
             # The settings bag, when security.grants sets one, is the bag the
             # workers attenuate under; the manager's executor checks each
             # worker's tool name against it on every delegation.
-            capability_bag=worker_security.get_capability_bag(),
+            capability_bag=_bag_of(worker_security),
             budget=worker_budget,
         )
         _apply_planner_switches(manager.planner, doc.manager.prompts.content)
@@ -598,7 +599,7 @@ class AgentFactory:
             worker = self._build_from_document(
                 worker_doc,
                 budget=budget,
-                security=security.with_capability_bag(security.get_capability_bag()),
+                security=security.with_capability_bag(_bag_of(security)),
             )
             tool_registry.register_tool(
                 self._wrap_worker_tool(worker_name, worker, worker_doc)

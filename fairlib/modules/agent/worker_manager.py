@@ -30,6 +30,7 @@ from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import exact_isinstance, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.prompts import PromptBuilder
+from fairlib.core.security_context import _bag_of
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
@@ -59,7 +60,7 @@ def _idle_worker_bag(
     anywhere in the team, and an empty bag would deny the worker's own
     model call on every delegation, so the clone carries no bag either.
     """
-    if security_manager.get_capability_bag() is not None:
+    if _bag_of(security_manager) is not None:
         return CapabilityBag()
     if tool.parent_bag is not None:
         return CapabilityBag()
@@ -366,9 +367,7 @@ def build_worker_manager(
             "its security manager; it takes an AbstractSecurityManager, whose "
             "capability bag, clones and event bus the wiring reads."
         )
-    manager_bag = (
-        security_manager.get_capability_bag() if security_manager is not None else None
-    )
+    manager_bag = _bag_of(security_manager) if security_manager is not None else None
     if manager_bag is not None:
         if capability_bag is None:
             raise ConfigurationError(
@@ -377,16 +376,15 @@ def build_worker_manager(
                 "(capability_bag=CapabilityBag() denies the workers everything: a "
                 "delegation under it ends the run with CapabilityAttenuationError)."
             )
-        if not capability_bag.is_subset_of(manager_bag):
-            try:
-                attenuate(manager_bag, capability_bag)
-            except CapabilityAttenuationError as exc:
-                raise CapabilityAttenuationError(
-                    "build_worker_manager's capability_bag grants what the security "
-                    f"manager's own bag does not: {exc}",
-                    parent=manager_bag,
-                    requested=capability_bag,
-                ) from exc
+        try:
+            attenuate(manager_bag, capability_bag)
+        except CapabilityAttenuationError as exc:
+            raise CapabilityAttenuationError(
+                "build_worker_manager's capability_bag grants what the security "
+                f"manager's own bag does not: {exc}",
+                parent=manager_bag,
+                requested=capability_bag,
+            ) from exc
     ceilings = _worker_ceilings(tools, capability_bag, parent_agent_id)
     _refuse_unbagged_worker_bags(ceilings)
 

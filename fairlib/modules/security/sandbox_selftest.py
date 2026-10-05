@@ -58,7 +58,11 @@ from fairlib.core.interfaces.tools import (
 from fairlib.core.limits import exception_text
 from fairlib.core.persistence import write_text_atomic
 from fairlib.core.sandbox import IsolationLevel, JsonValue, bounded_entry_point
-from fairlib.core.security_context import current_isolation, current_security_manager
+from fairlib.core.security_context import (
+    _bag_of,
+    current_isolation,
+    current_security_manager,
+)
 from fairlib.modules.security.confinement import prctl, syscall, table_for_machine
 
 _PIPE_ATOMIC_BYTES = 4096
@@ -969,7 +973,7 @@ def _bound_bag_view() -> dict[str, JsonValue]:
     }
     if manager is None:
         return view
-    bag = manager.get_capability_bag()
+    bag = _bag_of(manager)
     if bag is not None:
         view["bag"] = bag_to_wire(bag)
     ceiling = getattr(manager, "get_external_tool_ceiling", None)

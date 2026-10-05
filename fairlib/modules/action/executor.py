@@ -1,6 +1,7 @@
 # action/executor.py
 
 import asyncio
+import copy
 import json
 from dataclasses import dataclass
 from dataclasses import fields as dataclass_fields
@@ -11,13 +12,13 @@ from typing import (
     Optional,
     Sequence,
     Tuple,
+    cast,
 )
 
 from pydantic import BaseModel, ValidationError
 
 from fairlib.core.errors import (
     BudgetExceededError,
-    CapabilityAttenuationError,
     CapabilityDeniedError,
     ConfigurationError,
     EgressPolicyDeniedError,
@@ -81,10 +82,23 @@ logger = get_logger(__name__)
 
 @dataclass(frozen=True)
 class _SecuritySnapshot:
-    """The effective security manager of a dispatch, or the refusal deciding it raised."""
+    """The effective security manager of a dispatch, or the refusal deciding it raised.
+
+    The refusal is a CapabilityAttenuationError, or the ConfigurationError
+    of a manager whose bag answer was refused (see _bag_of). Each call
+    raises its own copy (fresh_refusal), so no instance is shared between
+    the calls of a batch.
+    """
 
     manager: Optional[AbstractSecurityManager]
-    refusal: Optional[CapabilityAttenuationError]
+    refusal: Optional[ConfigurationError]
+
+    def fresh_refusal(self) -> ConfigurationError:
+        """A new error like the refusal: same type, message, fields and cause, its own traceback."""
+        refusal = cast(ConfigurationError, self.refusal)
+        fresh = copy.copy(refusal)
+        fresh.__cause__ = refusal.__cause__
+        return fresh
 
 
 # Appended to an observation cut at max_observation_chars; the cap counts it.
@@ -329,6 +343,9 @@ class ToolExecutor(AbstractToolExecutor):
             CapabilityAttenuationError: when the call was refused because
                 the executor's security manager is wider than the enclosing
                 scope's, or a nested agent or delegation was refused so.
+            ConfigurationError: when the call was refused because a
+                security manager's bag answer is not a CapabilityBag, or
+                reading it raised.
         """
         action = Action(tool_name=tool_name, tool_input=tool_input)
         security = self._security_snapshot()
@@ -347,6 +364,10 @@ class ToolExecutor(AbstractToolExecutor):
             if refusal is not None:
                 raise refusal
             cause = result.error.__cause__
+            if security.refusal is not None and exact_isinstance(
+                cause, ConfigurationError
+            ):
+                raise cause
             if exact_isinstance(cause, BudgetExceededError):
                 raise cause
             raise result.error
@@ -818,7 +839,7 @@ class ToolExecutor(AbstractToolExecutor):
         """
         try:
             if security.refusal is not None:
-                raise security.refusal
+                raise security.fresh_refusal()
             observation = await self._run_to_observation(action, security.manager)
             return ToolCallResult(
                 tool_name=action.tool_name,
@@ -881,14 +902,16 @@ class ToolExecutor(AbstractToolExecutor):
 
         Decided once, so every read of the manager during the dispatch sees
         the same answer even when a delegation swaps a shared executor's
-        manager meanwhile.
+        manager meanwhile. A CapabilityAttenuationError, and the
+        ConfigurationError of a refused bag answer, become the refusal every
+        call of the dispatch settles with.
         """
         try:
             return _SecuritySnapshot(
                 manager=_effective_security_manager(self.security_manager),
                 refusal=None,
             )
-        except CapabilityAttenuationError as exc:
+        except ConfigurationError as exc:
             return _SecuritySnapshot(manager=None, refusal=exc)
 
     def _scheduling_side_effect(self, action: Action) -> SideEffect:
