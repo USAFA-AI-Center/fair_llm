@@ -1793,13 +1793,19 @@ def probe_support() -> ConfinementSupport:
     try:
         abi, code = _landlock_abi_and_errno(table)
         seccomp = seccomp_filter_available(table)
-    except (OSError, AttributeError) as exc:
+    except OSError:
         return ConfinementSupport(
             machine,
             0,
             False,
-            f"The kernel could not be asked through the C library: "
-            f"{type(exc).__name__}.",
+            "The kernel could not be asked through the C library: OSError.",
+        )
+    except AttributeError:
+        return ConfinementSupport(
+            machine,
+            0,
+            False,
+            "The kernel could not be asked through the C library: AttributeError.",
         )
     if abi == 0 and code and code not in _LANDLOCK_ABSENT_ERRNOS:
         return ConfinementSupport(

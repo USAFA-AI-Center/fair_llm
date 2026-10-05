@@ -14,13 +14,16 @@ from pydantic import BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import ToolOutput
-from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import RootedFileTool
+from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
+    RootedFileTool,
+    RootedPattern,
+)
 
 
 class GlobInput(BaseModel):
     """A glob pattern, matched against paths relative to the tool's root."""
 
-    pattern: str = Field(
+    pattern: RootedPattern = Field(
         description="Glob pattern relative to the root, e.g. '**/*.py' or 'src/*.md'.",
     )
     limit: int = Field(

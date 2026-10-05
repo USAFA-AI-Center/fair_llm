@@ -1606,3 +1606,86 @@ class TestDistinctKeysJsonWritesAlike:
         model = _AnyKeyedInput.model_validate({"m": {1: "a", "2": "b", None: "c"}})
         request = bounded_tool_request(_AnyKeyed(), model)
         assert list(request["tool_input"]["m"]) == ["1", "2", "null"]
+
+
+class TestTheChildRendersExceptionsByTheirRealType:
+    """The stdlib-only child keeps its own exact-type renderers."""
+
+    def test_describe_exception_bounds_a_huge_message(self) -> None:
+        name, text = protocol.describe_exception(ValueError("x" * 10_000), 100)
+        assert name == "ValueError"
+        assert len(text) == 100
+
+    def test_describe_exception_reads_a_raising_message_as_a_fixed_word(self) -> None:
+        class _Raising(Exception):
+            def __str__(self) -> str:
+                raise RuntimeError("no message")
+
+        assert protocol.describe_exception(_Raising(), 100) == (
+            "_Raising",
+            "<unrenderable _Raising>",
+        )
+
+    def test_describe_exception_reads_a_hostile_type_name_as_a_fixed_word(
+        self,
+    ) -> None:
+        class _Meta(type):
+            @property
+            def __name__(cls) -> str:  # type: ignore[override]
+                raise RuntimeError("no name")
+
+        class _Hostile(Exception, metaclass=_Meta):
+            pass
+
+        name, text = protocol.describe_exception(_Hostile("boom"), 100)
+        assert name == "exception"
+        assert text == "boom"
+
+    def test_describe_exception_flattens_a_str_subclass(self) -> None:
+        class _Loud(str):
+            def __str__(self) -> str:
+                return "changed"
+
+        class _Error(Exception):
+            def __str__(self) -> str:
+                return _Loud("plain")
+
+        _, text = protocol.describe_exception(_Error(), 100)
+        assert type(text) is str
+        assert text == "plain"
+
+    def test_a_memory_error_subclass_is_not_the_memory_status(
+        self, monkeypatch
+    ) -> None:
+        class _PosingMemory(MemoryError):
+            pass
+
+        worker = protocol._Worker()
+
+        def failing(*args: Any, **kwargs: Any) -> object:
+            raise _PosingMemory("posing")
+
+        monkeypatch.setattr(protocol, "resolve_entry_point", lambda *a: failing)
+        monkeypatch.setattr(worker, "_limit_cpu", lambda seconds: None)
+        request = protocol.WorkerRequest(**{**_request_fields(), "memory_bytes": 1})
+        reply = worker._serve(request)
+        assert reply.status == protocol.STATUS_RAISED
+        assert reply.type_name == "_PosingMemory"
+
+    def test_sandbox_worker_imports_the_standard_library_only(self) -> None:
+        # Importing the module (what the child does before it confines
+        # itself) loads the standard library alone; fairlib is imported only
+        # inside the functions that run after confinement.
+        import ast
+        import sys
+
+        tree = ast.parse(inspect.getsource(protocol))
+        imported = set()
+        for node in tree.body:
+            if isinstance(node, ast.Import):
+                imported |= {alias.name.split(".")[0] for alias in node.names}
+            elif isinstance(node, ast.ImportFrom):
+                assert node.level == 0, "the child imports nothing relative"
+                imported.add((node.module or "").split(".")[0])
+        assert imported
+        assert imported <= set(sys.stdlib_module_names) | {"__future__"}

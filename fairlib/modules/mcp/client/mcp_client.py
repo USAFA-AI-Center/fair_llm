@@ -377,7 +377,9 @@ class MCPClient:
                         interrupted = exc
                 if not task.done():
                     task.cancel()
-                interrupted = await _finished(task) or interrupted
+                finished = await _finished(task)
+                if finished is not None:
+                    interrupted = finished
         finally:
             self.session = None
             self._connection_task = None

@@ -380,7 +380,7 @@ class CostBudget:
                 exception_type_name(exc),
                 exception_text(exc),
             )
-            self.mark_ledger_unusable(exc)
+            self.mark_ledger_unusable()
 
     def _raise_if_ledger_unusable_locked(self) -> None:
         if not self._ledger_unusable:

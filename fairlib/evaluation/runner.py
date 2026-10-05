@@ -381,6 +381,13 @@ def _copies_placeholder(tool_input: object, fields: FrozenSet[str]) -> bool:
     return False
 
 
+def _provider_failed(error: Optional[BaseException]) -> bool:
+    """Whether a run's error is a DegradedResponse of an operational kind."""
+    if exact_isinstance(error, DegradedResponse):
+        return error.kind in OPERATIONAL_FAILURE_KINDS
+    return False
+
+
 def _task_result(
     task: TaskSpec,
     events: Sequence[FairlibEvent],
@@ -434,8 +441,7 @@ def _task_result(
             (e.usage.completion_tokens or 0) for e in invocations if e.usage is not None
         ),
         wall_seconds=wall_seconds,
-        provider_failed=exact_isinstance(error, DegradedResponse)
-        and error.kind in OPERATIONAL_FAILURE_KINDS,
+        provider_failed=_provider_failed(error),
         schema_declared=schema_declared,
         schema_calls=sum(
             1

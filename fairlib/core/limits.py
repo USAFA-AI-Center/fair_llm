@@ -63,7 +63,10 @@ def _read(path: tuple[str, ...]) -> object:
             value = getattr(value, attr)
         except AttributeError as exc:
             raise ConfigurationError(
-                "Setting path '" + ".".join(path) + "' does not exist: " + str(exc)
+                "Setting path '"
+                + ".".join(path)
+                + "' does not exist: "
+                + exception_text(exc)
             ) from exc
     return value
 

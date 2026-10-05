@@ -11,6 +11,7 @@ breaks the role contract is refused before any request is published.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
 from typing import Iterator, List, Tuple
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -555,7 +556,7 @@ def _huggingface_streaming(v5: bool):
     def start(model, inputs, generation_args, streamer):
         import threading
 
-        return thread, threading.Event(), []
+        return thread, threading.Event(), concurrent.futures.Future()
 
     class _AsyncStreamer:
         def __init__(self, *args, **kwargs):

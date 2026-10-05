@@ -794,3 +794,19 @@ def test_for_tools_reads_a_lying_str_subclass_by_its_real_value() -> None:
 
     bag = CapabilityBag.for_tools([_LyingNameTool()])
     assert bag.tools == frozenset({"echo"})
+
+
+@pytest.mark.parametrize(
+    "grant",
+    [
+        lambda path: normalize_path_grant(path),
+        lambda path: CapabilityBag.from_grants(path_prefixes=[path]),
+        lambda path: CapabilityBag.from_grants(path_prefixes=["/srv"]).allows_path(
+            path
+        ),
+    ],
+    ids=["normalize_path_grant", "from_grants", "allows_path"],
+)
+def test_a_grant_holding_a_nul_byte_is_a_configuration_error(grant) -> None:
+    with pytest.raises(ConfigurationError, match="NUL"):
+        grant("/srv/a\0b")

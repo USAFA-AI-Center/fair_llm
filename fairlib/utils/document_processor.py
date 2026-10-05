@@ -402,7 +402,7 @@ class DocumentProcessor:
                             }
                         )
         except Exception as e:
-            logger.error(f"PDF processing error for {filename}: {e}")
+            logger.error(f"PDF processing error for {filename}: {exception_text(e)}")
             raise
 
         return segments
@@ -423,7 +423,9 @@ class DocumentProcessor:
                 self.stats["ocr_successes"] += 1
                 return text
         except Exception as ocr_e:
-            logger.warning(f"OCR failed for page {page_index + 1}: {ocr_e}")
+            logger.warning(
+                f"OCR failed for page {page_index + 1}: {exception_text(ocr_e)}"
+            )
         return ""
 
     def _extract_docx(self, file_path: str, filename: str) -> List[Dict[str, Any]]:
@@ -449,7 +451,7 @@ class DocumentProcessor:
                     }
                 )
         except Exception as e:
-            logger.error(f"DOCX processing error for {filename}: {e}")
+            logger.error(f"DOCX processing error for {filename}: {exception_text(e)}")
             raise
 
         return segments
@@ -471,9 +473,13 @@ class DocumentProcessor:
                                 ocr_texts.append(text)
                                 self.stats["ocr_successes"] += 1
                         except Exception as img_e:
-                            logger.warning(f"Could not OCR image {name}: {img_e}")
+                            logger.warning(
+                                f"Could not OCR image {name}: {exception_text(img_e)}"
+                            )
         except Exception as zip_e:
-            logger.warning(f"Could not process zip for docx images: {zip_e}")
+            logger.warning(
+                f"Could not process zip for docx images: {exception_text(zip_e)}"
+            )
 
         return ocr_texts
 
@@ -509,7 +515,7 @@ class DocumentProcessor:
                         }
                     )
         except Exception as e:
-            logger.error(f"PPTX processing error for {filename}: {e}")
+            logger.error(f"PPTX processing error for {filename}: {exception_text(e)}")
             raise
 
         return segments
@@ -529,7 +535,7 @@ class DocumentProcessor:
                         ocr_texts.append(text)
                         self.stats["ocr_successes"] += 1
                 except Exception as img_e:
-                    logger.warning(f"Could not OCR image: {img_e}")
+                    logger.warning(f"Could not OCR image: {exception_text(img_e)}")
 
         return ocr_texts
 
@@ -559,10 +565,10 @@ class DocumentProcessor:
                     )
                 except Exception as sheet_e:
                     logger.warning(
-                        f"Error reading sheet '{sheet_name}' from {filename}: {sheet_e}"
+                        f"Error reading sheet '{sheet_name}' from {filename}: {exception_text(sheet_e)}"
                     )
         except Exception as e:
-            logger.error(f"XLSX processing error for {filename}: {e}")
+            logger.error(f"XLSX processing error for {filename}: {exception_text(e)}")
             raise
 
         return segments
@@ -579,7 +585,9 @@ class DocumentProcessor:
                 with open(file_path, "rb") as f_bin:
                     text = f_bin.read().decode("latin-1", errors="replace")
             except Exception as e:
-                logger.error(f"Text file processing error for {filename}: {e}")
+                logger.error(
+                    f"Text file processing error for {filename}: {exception_text(e)}"
+                )
                 raise
 
         if text.strip():
@@ -653,7 +661,7 @@ class DocumentProcessor:
             try:
                 total_size_bytes += os.path.getsize(p)
             except OSError as e:
-                logger.warning(f"Could not get size of {p}: {e}")
+                logger.warning(f"Could not get size of {p}: {exception_text(e)}")
 
         if not paths:
             logger.warning("No supported files found in the document directory.")
@@ -787,9 +795,9 @@ class DocumentProcessor:
                 result = per_file(path)
             except MissingExtraError as e:
                 skipped += 1
-                guidance.add(str(e))
+                guidance.add(exception_text(e))
                 self.stats["files_skipped_missing_deps"] += 1
-                logger.warning(f"Skipping {path}: {e}")
+                logger.warning(f"Skipping {path}: {exception_text(e)}")
                 continue
             yield result
         if skipped:

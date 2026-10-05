@@ -18,14 +18,18 @@ from fairlib.core.interfaces.tools import ToolOutput
 from fairlib.core.sandbox import JsonValue
 from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
     RootedFileTool,
+    RootedPath,
     looks_binary,
+    os_failure_text,
 )
 
 
 class ReadFileInput(BaseModel):
     """A path within the tool's root and an optional line window."""
 
-    path: str = Field(description="File path relative to the tool's root directory.")
+    path: RootedPath = Field(
+        description="File path relative to the tool's root directory."
+    )
     offset: int = Field(
         default=0,
         ge=0,
@@ -98,9 +102,7 @@ class ReadFileTool(RootedFileTool):
     async def acall(self, tool_input: ReadFileInput) -> ToolOutput:
         target = self._resolve(tool_input.path)
         if not target.exists():
-            raise ToolInvocationError(
-                f"File '{tool_input.path}' does not exist.", tool_name=self.name
-            )
+            raise self._missing("File", tool_input.path)
         if not target.is_file():
             raise ToolInvocationError(
                 f"Path '{tool_input.path}' is not a file.", tool_name=self.name
@@ -111,10 +113,11 @@ class ReadFileTool(RootedFileTool):
             with target.open("rb") as handle:
                 raw = handle.read(self._max_bytes or -1)
         except OSError as exc:
+            reason = os_failure_text(exc)
             raise ToolInvocationError(
-                f"Could not read '{tool_input.path}': {exc}",
+                f"Could not read '{tool_input.path}': {reason}",
                 tool_name=self.name,
-                raw_output=str(exc),
+                raw_output=reason,
             ) from exc
 
         if looks_binary(raw):

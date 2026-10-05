@@ -29,6 +29,7 @@ from fairlib.core.interfaces.grounding import (
     AbstractCitationVerifier,
     AbstractSourceLookup,
 )
+from fairlib.core.limits import exception_text
 from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
@@ -218,7 +219,7 @@ class CitationVerifier(AbstractCitationVerifier):
         except (TimeoutError, asyncio.TimeoutError) as exc:
             return SourceLookupResult(
                 status=SourceLookupStatus.UNAVAILABLE,
-                detail=str(exc) or "Lookup timed out.",
+                detail=exception_text(exc) or "Lookup timed out.",
             )
         except FairlibError as exc:
             raise CitationVerificationError(

@@ -599,7 +599,7 @@ def _wrap_parse_error(exc: Exception, label: str, *, source: str) -> NoReturn:
     if exact_isinstance(exc, RecursionError):
         raise ConfigurationError(CONFIG_RECURSION_MSG) from exc
     raise ConfigurationError(
-        f"Config file {source} is not valid {label}: {exc}"
+        f"Config file {source} is not valid {label}: {exception_text(exc)}"
     ) from exc
 
 
@@ -616,7 +616,7 @@ def parse_config_file_text(text: str, *, source: str, suffix: str) -> Dict[str, 
             _wrap_parse_error(exc, "YAML", source=source)
         except yaml.YAMLError as exc:
             raise ConfigurationError(
-                f"Config file {source} is not valid YAML: {exc}"
+                f"Config file {source} is not valid YAML: {exception_text(exc)}"
             ) from exc
     else:
         try:
@@ -624,7 +624,7 @@ def parse_config_file_text(text: str, *, source: str, suffix: str) -> Dict[str, 
         except json.JSONDecodeError as json_exc:
             if suffix == ".json":
                 raise ConfigurationError(
-                    f"Config file {source} is not valid JSON: {json_exc}"
+                    f"Config file {source} is not valid JSON: {exception_text(json_exc)}"
                 ) from json_exc
             try:
                 loaded = yaml.load(  # nosec B506 - _NoAliasSafeLoader subclass rejects YAML aliases
@@ -634,7 +634,7 @@ def parse_config_file_text(text: str, *, source: str, suffix: str) -> Dict[str, 
                 _wrap_parse_error(exc, "YAML", source=source)
             except yaml.YAMLError:
                 raise ConfigurationError(
-                    f"Config file {source} is not valid JSON: {json_exc}"
+                    f"Config file {source} is not valid JSON: {exception_text(json_exc)}"
                 ) from json_exc
         except parse_errors as exc:
             _wrap_parse_error(exc, "JSON", source=source)

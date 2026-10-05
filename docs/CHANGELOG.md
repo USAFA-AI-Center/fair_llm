@@ -1707,6 +1707,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the manager calls the tool once more, and if it fails again it answers
   that no grade was produced.
 
+- Rooted file tools refuse a path holding a NUL byte with `ToolInputValidationError`, a capability grant holding one
+  with `ConfigurationError`; `GlobTool` and `GrepTool` refuse a `..` or absolute pattern before reading the
+  filesystem; `GrepTool` reads no file a symbolic link inside a granted prefix points outside it.
+- A missing path names the tool's root and the root-relative rule.
+- Exception text that fairlib renders from a caught exception (tool `raw_output`, error messages, log records) is
+  bounded and rendered from the exception's real type; a file tool's failed read or write reports the system's
+  message for the error number, never the host path the exception holds.
+
 ### Added
 
 - `BaseAgent.replace_checkpoints(checkpoints)`: replaces the agent's recorded checkpoints, refusing an entry that is

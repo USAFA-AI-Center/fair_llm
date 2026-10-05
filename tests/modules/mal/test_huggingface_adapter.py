@@ -6,6 +6,7 @@ All tests mock torch, transformers, model, and tokenizer - no GPU or downloads n
 """
 
 import asyncio
+import concurrent.futures
 import enum
 import queue
 import threading
@@ -2656,7 +2657,7 @@ class TestGreedyDecoding:
             captured.update(generation_args)
             thread = MagicMock()
             thread.is_alive.return_value = False
-            return thread, threading.Event(), []
+            return thread, threading.Event(), concurrent.futures.Future()
 
         with (
             patch("fairlib.modules.mal.huggingface_adapter.TextIteratorStreamer") as st,
@@ -2889,7 +2890,7 @@ class TestStreamUsage:
             thread.is_alive.return_value = False
             import threading
 
-            return thread, threading.Event(), []
+            return thread, threading.Event(), concurrent.futures.Future()
 
         streamer = MagicMock()
         streamer.__iter__.return_value = iter(list(chunks))

@@ -32,6 +32,7 @@ from fairlib.core.config_schemas import AppSettings, ModelSettings
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.llm import AbstractChatModel, AbstractLanguageModel
 from fairlib.core.interfaces.model_manager import AbstractModelManager
+from fairlib.core.limits import exception_text
 
 Model = Union[AbstractChatModel, AbstractLanguageModel]
 AdapterFactory = Callable[..., Model]
@@ -216,7 +217,7 @@ class ModelManager(AbstractModelManager):
             signature(factory).bind(**kwargs)
         except TypeError as exc:
             raise ConfigurationError(
-                f"Invalid configuration for model {model_id!r}: {exc}"
+                f"Invalid configuration for model {model_id!r}: {exception_text(exc)}"
             ) from exc
         try:
             return factory(**kwargs)

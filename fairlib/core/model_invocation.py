@@ -220,13 +220,13 @@ def failure_usage(exc: object) -> Optional[Usage]:
     Usage, is None: that call is released uncharged. The read never fails
     the error path it sits on.
     """
-    try:
-        if not exact_isinstance(exc, DegradedResponse):
+    if exact_isinstance(exc, DegradedResponse):
+        try:
+            usage = exc.usage
+        except Exception:  # noqa: BLE001 - the failure may be a plugin's subclass
             return None
-        usage = exc.usage
-    except Exception:  # noqa: BLE001 - the failure may be a plugin's subclass
-        return None
-    return usage if exact_isinstance(usage, Usage) else None
+        return usage if exact_isinstance(usage, Usage) else None
+    return None
 
 
 class HoldOwner(Enum):

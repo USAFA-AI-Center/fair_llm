@@ -34,7 +34,12 @@ from fairlib.core.generation_options import checked_generation_options
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractArtifactReGrounder, AbstractMemory
-from fairlib.core.limits import exact_isinstance, exact_str, type_name
+from fairlib.core.limits import (
+    exact_isinstance,
+    exact_str,
+    exception_text,
+    type_name,
+)
 from fairlib.core.log import get_logger
 from fairlib.core.message import (
     CORRECTION_MARKER_KEY,
@@ -393,7 +398,7 @@ class SummarizingMemory(AbstractMemory):
             except Exception as exc:
                 _logger.warning(
                     "estimate_token_count failed (%s); using len//4 fallback.",
-                    exc,
+                    exception_text(exc),
                 )
                 self._plugin_degraded_pending.add("estimate_token_count")
                 return len(text) // 4
@@ -637,7 +642,7 @@ class SummarizingMemory(AbstractMemory):
         except Exception as exc:
             _logger.warning(
                 "Artifact re-grounder failed after compaction: %s. Continuing without refresh.",
-                exc,
+                exception_text(exc),
             )
             self._emit_plugin_degraded_event("artifact_re_grounder")
             self._refresh_cache = []

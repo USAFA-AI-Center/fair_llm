@@ -692,3 +692,23 @@ def test_the_agent_section_refuses_counts_that_are_not_exact_ints(
     assert loaded.agent.max_parse_attempts == 3
     assert loaded.agent.loop_guard.stop_on_trip is True
     assert loaded.agent.loop_guard.repeat_signature_threshold == 3
+
+
+def test_an_invalid_settings_message_holds_no_raw_exception_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pydantic import ValidationError
+
+    class _Unrenderable(ValidationError):
+        def __str__(self) -> str:
+            raise RuntimeError("a message that cannot be rendered")
+
+    def _refuse(**kwargs: object) -> None:
+        raise _Unrenderable.from_exception_data("AppSettings", [])
+
+    settings_file = tmp_path / "settings.yml"
+    settings_file.write_text("logging: {}\n", encoding="utf-8")
+    monkeypatch.setattr(config_mod, "AppSettings", _refuse)
+    with pytest.raises(ConfigurationError) as caught:
+        load_settings(path=settings_file)
+    assert "<unrenderable" in str(caught.value)

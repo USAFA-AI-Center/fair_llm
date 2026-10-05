@@ -64,7 +64,7 @@ async def verify_observation(
                 step=step,
                 tool_name=outcome.tool_name,
                 passed=False,
-                feedback=bound_feedback(str(exc)),
+                feedback=bound_feedback(exception_text(exc)),
                 call_id=outcome.call_id,
             )
         )

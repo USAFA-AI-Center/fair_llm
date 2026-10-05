@@ -178,12 +178,12 @@ def names_missing_module(exc: BaseException, module: str) -> bool:
     The exception is a caught raw one, so its real type and its name field
     are read through fairlib's own readers.
     """
-    if not exact_isinstance(exc, ModuleNotFoundError):
-        return False
-    missing = optional_str(getattr(exc, "name", None))
-    if missing is None:
-        return False
-    return module == missing or module.startswith(missing + ".")
+    if exact_isinstance(exc, ModuleNotFoundError):
+        missing = optional_str(exc.name)
+        if missing is None:
+            return False
+        return module == missing or module.startswith(missing + ".")
+    return False
 
 
 BOUNDED_TOOL_ENTRY_POINT = "fairlib.modules.security.bounded_tool:run_tool"

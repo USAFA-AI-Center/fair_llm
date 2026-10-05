@@ -258,15 +258,15 @@ class AgentFactory:
             raise
         except UnicodeDecodeError as exc:
             raise ConfigurationError(
-                f"Config file {filepath} is not valid UTF-8: {exc}"
+                f"Config file {filepath} is not valid UTF-8: {exception_text(exc)}"
             ) from exc
         except OSError as exc:
             raise ConfigurationError(
-                f"Cannot read config file {filepath}: {exc}"
+                f"Cannot read config file {filepath}: {exception_text(exc)}"
             ) from exc
         except ValueError as exc:
             raise ConfigurationError(
-                f"Cannot read config file {filepath}: {exc}"
+                f"Cannot read config file {filepath}: {exception_text(exc)}"
             ) from exc
         suffix = filepath.suffix.lower()
         source = str(filepath)
@@ -758,7 +758,7 @@ class AgentFactory:
             filepath.parent.mkdir(parents=True, exist_ok=True)
         except (OSError, ValueError) as exc:
             raise ConfigurationError(
-                f"Cannot create config directory for {filepath}: {exc}"
+                f"Cannot create config directory for {filepath}: {exception_text(exc)}"
             ) from exc
         resolved = output_format or self._infer_format(filepath)
         if resolved not in _ALLOWED_OUTPUT_FORMATS:
@@ -779,11 +779,11 @@ class AgentFactory:
             raise ConfigurationError(CONFIG_RECURSION_MSG) from exc
         except (TypeError, ValueError) as exc:
             raise ConfigurationError(
-                f"Cannot serialize agent config for {filepath}: {exc}"
+                f"Cannot serialize agent config for {filepath}: {exception_text(exc)}"
             ) from exc
         except OSError as exc:
             raise ConfigurationError(
-                f"Cannot write config file {filepath}: {exc}"
+                f"Cannot write config file {filepath}: {exception_text(exc)}"
             ) from exc
         logger.info("Saved agent configuration to %s", filepath)
 

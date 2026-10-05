@@ -15,13 +15,16 @@ from pydantic import BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import ToolOutput
-from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import RootedFileTool
+from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
+    RootedFileTool,
+    RootedPath,
+)
 
 
 class ListDirInput(BaseModel):
     """A directory path within the tool's root, or empty for the root itself."""
 
-    path: str = Field(
+    path: RootedPath = Field(
         default="",
         description="Directory path relative to the root; empty lists the root itself.",
     )
@@ -70,9 +73,7 @@ class ListDirTool(RootedFileTool):
     async def acall(self, tool_input: ListDirInput) -> ToolOutput:
         target = self._resolve(tool_input.path)
         if not target.exists():
-            raise ToolInvocationError(
-                f"Directory '{tool_input.path}' does not exist.", tool_name=self.name
-            )
+            raise self._missing("Directory", tool_input.path)
         if not target.is_dir():
             raise ToolInvocationError(
                 f"Path '{tool_input.path}' is not a directory.", tool_name=self.name
