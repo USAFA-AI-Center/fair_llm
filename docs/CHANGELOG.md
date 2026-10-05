@@ -1463,6 +1463,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `SafeCalculatorTool` evaluates numbers through its `ast.Constant` branch
   only (Python 3.11 and later parse every number literal as
   `ast.Constant`).
+- **Breaking:** an Enum member in a tool call is validated as its value (an `int` field refuses a member whose value
+  is `"abc"`). A tool is refused at registration with `ConfigurationError` naming the field and the fix when its
+  input schema holds an undiscriminated union of models on a recursive definition (`Field(discriminator=...)` on
+  each such union), a strict field of any `Enum` type (`Field(strict=True)` or a strict model config; drop `strict`
+  on that field), or a `Literal` or union tag whose value is a member of a plain `Enum` or `Flag` (write
+  `Literal["abc"]` or use the Enum type). A `Literal` of a `str`/`int` Enum member and every non-strict Enum field
+  register as before. MCP tools are not affected: their input model holds JSON scalar or `Any` fields only.
 
 ### Fixed
 
@@ -1714,6 +1721,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Exception text that fairlib renders from a caught exception (tool `raw_output`, error messages, log records) is
   bounded and rendered from the exception's real type; a file tool's failed read or write reports the system's
   message for the error number, never the host path the exception holds.
+- The tool conformance check `catalog_from_schema` passes tools with formatted or constrained string fields.
 
 ### Added
 

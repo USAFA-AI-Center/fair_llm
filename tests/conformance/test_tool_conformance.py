@@ -6,6 +6,7 @@ import enum
 import os
 import sys
 import time
+import uuid
 from typing import Annotated, Mapping, Optional
 
 import pytest
@@ -1026,9 +1027,9 @@ class _SpeedTool(EchoTool):
             _WhenInput(when=datetime.datetime(2026, 10, 2, 12), text="fail"),
             "echo: 2026-10-02T12:00:00",
             # The catalog's example call writes a bracket placeholder where
-            # a datetime goes, which validation refuses; the sample's own
-            # checks are what this row holds.
-            {"catalog_from_schema"},
+            # a datetime goes; a refusal located only at a placeholder is
+            # the value the model fills in, not a catalog defect.
+            set(),
         ),
         (
             _SpeedTool(),
@@ -2168,3 +2169,44 @@ def test_the_suite_starts_a_run_before_each_behavioural_call_and_checks_on_run_s
     report = check_tool_conformance(_case(_AsyncRunStart()))
     assert _status(report, "on_run_start") is CheckStatus.FAILED
     assert "None" in _detail(report, "on_run_start")
+
+
+class _DayInput(BaseModel):
+    day: datetime.date
+
+
+class _IdInput(BaseModel):
+    ident: uuid.UUID
+
+
+class _CodeInput(BaseModel):
+    code: str = Field(pattern="^[A-Z]{3}$")
+
+
+class _LongInput(BaseModel):
+    text: str = Field(min_length=40)
+
+
+class _AlwaysRefusedInput(BaseModel):
+    text: str
+
+    @model_validator(mode="after")
+    def _refuse(self):
+        raise ValueError("this tool refuses every input")
+
+
+@pytest.mark.parametrize(
+    ("schema", "status"),
+    [
+        (_DayInput, CheckStatus.PASSED),
+        (_IdInput, CheckStatus.PASSED),
+        (_CodeInput, CheckStatus.PASSED),
+        (_LongInput, CheckStatus.PASSED),
+        (_AlwaysRefusedInput, CheckStatus.FAILED),
+    ],
+    ids=["date", "uuid", "pattern", "min_length", "refused_off_placeholder"],
+)
+def test_a_catalog_example_refused_only_at_a_placeholder_passes(schema, status):
+    tool_class = type("_TypedLeafTool", (EchoTool,), {"input_schema": schema})
+    report = check_tool_conformance(_case(tool_class()))
+    assert _status(report, "catalog_from_schema") is status, report.render()

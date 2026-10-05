@@ -53,6 +53,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import json
 import os
 import sys
 import time
@@ -71,9 +72,11 @@ from typing import (
     Tuple,
     Type,
     TypeVar,
+    get_args,
 )
 
 from pydantic import BaseModel, ValidationError
+from pydantic_core.core_schema import ErrorType
 
 from fairlib.conformance._bounded import CallDeadlineError, bounded_await, off_loop
 from fairlib.core.errors import (
@@ -889,19 +892,75 @@ def _check_catalog_from_schema(case: ToolConformanceCase) -> ConformanceFinding:
             check, "the schema's field lines are absent from the catalog entry"
         )
     # The entry's example call is what a model copies: sent as text, it
-    # must convert and validate with no refusal.
+    # must convert and validate with no refusal, except at a placeholder,
+    # the bracketed slot the model fills in, which a typed or constrained
+    # leaf (a date, a UUID, a pattern, a length) refuses as written. A
+    # refusal by the tool's own validator is a real one.
     keys = list(input_schema_keys(case.tool.input_schema))
     if keys:
         example = render_schema_example(case.tool.input_schema)
         try:
             ToolExecutor(registry)._normalize_input(case.tool, example)
         except ToolInvocationError as exc:
-            return _failed(
-                check,
-                f"the catalog's example call {example} is refused: "
-                f"{_failure_text(exc)}",
-            )
+            if _placeholder_refusals(case.tool.input_schema, example) is None:
+                return _failed(
+                    check,
+                    f"the catalog's example call {example} is refused: "
+                    f"{_failure_text(exc)}",
+                )
     return _passed(check, f"{len(keys)} field(s) rendered from the schema: {keys}")
+
+
+# The error types pydantic's own type and constraint checks raise; a
+# validator's own refusal is value_error, assertion_error or a custom type.
+_LEAF_CHECK_ERRORS = frozenset(get_args(ErrorType)) - {"value_error", "assertion_error"}
+
+
+def _is_placeholder(value: object) -> bool:
+    """Whether value is the bracketed slot text an example call writes for a value to fill in."""
+    if not exact_isinstance(value, str):
+        return False
+    text = exact_str(value)
+    return len(text) > 2 and text.startswith("[") and text.endswith("]")
+
+
+def _placeholder_refusals(schema: type[BaseModel], example: str) -> Optional[list[str]]:
+    """The paths of an example call's refused placeholders, or None when anything else is refused.
+
+    Each validation error is followed from the example's top level along
+    its location; it is a placeholder refusal when pydantic's own type or
+    constraint check raised it and the value it reaches is the bracketed
+    slot text. An error a validator raised (value_error, assertion_error or
+    a custom error type), any other error, or an example that validates
+    here, is a real refusal.
+    """
+    data = json.loads(example)
+    try:
+        schema.model_validate(data)
+    except ValidationError as exc:
+        errors = exc.errors(include_input=False, include_url=False)
+    else:
+        return None
+    found: list[str] = []
+    for error in errors:
+        if error.get("type") not in _LEAF_CHECK_ERRORS:
+            return None
+        value: object = data
+        path: list[str] = []
+        for step in error.get("loc", ()):
+            if exact_isinstance(value, dict) and step in value:
+                value = value[step]
+            elif exact_isinstance(value, list) and exact_isinstance(step, int):
+                if not 0 <= step < len(value):
+                    return None
+                value = value[step]
+            else:
+                break
+            path.append(str(step))
+        if not _is_placeholder(value):
+            return None
+        found.append(".".join(path))
+    return found or None
 
 
 # The tool on its sample input.
