@@ -721,8 +721,12 @@ class ResourceBoundExceededError(FairlibError):
         self.bound = _checked_bound(bound)
         self.limit = limit
         cap = output_bytes if exact_isinstance(output_bytes, int) else 0
-        self.stdout = _partial_output(stdout, cap or _EXCEPTION_TEXT_CHARS)
-        self.stderr = _partial_output(stderr, cap or _EXCEPTION_TEXT_CHARS)
+        self.stdout: Optional[str] = _partial_output(
+            stdout, cap or _EXCEPTION_TEXT_CHARS
+        )
+        self.stderr: Optional[str] = _partial_output(
+            stderr, cap or _EXCEPTION_TEXT_CHARS
+        )
 
 
 def _partial_output(value: object, cap: Optional[int]) -> Optional[str]:
@@ -1004,8 +1008,8 @@ class ResourceExhaustedError(ToolInvocationError):
         )
         self.bound = _checked_bound(bound)
         self.limit = limit
-        self.stdout = _partial_output(stdout, None)
-        self.stderr = _partial_output(stderr, None)
+        self.stdout: Optional[str] = _partial_output(stdout, None)
+        self.stderr: Optional[str] = _partial_output(stderr, None)
 
     def with_tool_name(self, tool_name: str) -> "ResourceExhaustedError":
         if self.tool_name == tool_name:

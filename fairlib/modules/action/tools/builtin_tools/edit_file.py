@@ -10,14 +10,15 @@ is refused.
 
 import asyncio
 from pathlib import Path
+from typing import Annotated
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import ToolOutput
 from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
-    RootedPath,
     RootedWriteTool,
+    checked_relative_path,
     is_binary_file,
     os_failure_text,
 )
@@ -26,7 +27,7 @@ from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
 class EditFileInput(BaseModel):
     """A path within the root and the exact substring swap to apply."""
 
-    path: RootedPath = Field(
+    path: Annotated[str, AfterValidator(checked_relative_path)] = Field(
         description="File path relative to the tool's root directory."
     )
     old_string: str = Field(

@@ -8,13 +8,15 @@ changing an existing file is the edit tool's job. Missing parent directories
 within the root are created.
 """
 
-from pydantic import BaseModel, Field
+from typing import Annotated
+
+from pydantic import AfterValidator, BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import ToolOutput
 from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
-    RootedPath,
     RootedWriteTool,
+    checked_relative_path,
     os_failure_text,
 )
 
@@ -22,7 +24,7 @@ from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
 class WriteFileInput(BaseModel):
     """A path within the tool's root and the text to write there."""
 
-    path: RootedPath = Field(
+    path: Annotated[str, AfterValidator(checked_relative_path)] = Field(
         description="File path relative to the tool's root directory."
     )
     content: str = Field(description="The full text content to write to the new file.")

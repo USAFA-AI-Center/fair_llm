@@ -9,9 +9,9 @@ truncated flag, so the agent knows whether there is more to fetch. A binary
 file is refused.
 """
 
-from typing import Mapping, Optional
+from typing import Annotated, Mapping, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import ToolOutput
@@ -19,7 +19,7 @@ from fairlib.core.limits import exact_int
 from fairlib.core.sandbox import JsonValue
 from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
     RootedFileTool,
-    RootedPath,
+    checked_relative_path,
     looks_binary,
     os_failure_text,
 )
@@ -28,7 +28,7 @@ from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
 class ReadFileInput(BaseModel):
     """A path within the tool's root and an optional line window."""
 
-    path: RootedPath = Field(
+    path: Annotated[str, AfterValidator(checked_relative_path)] = Field(
         description="File path relative to the tool's root directory."
     )
     offset: int = Field(

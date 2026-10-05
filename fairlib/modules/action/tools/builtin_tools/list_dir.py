@@ -9,22 +9,22 @@ sort first, then by name.
 """
 
 import time
-from typing import List
+from typing import Annotated, List
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import ToolOutput
 from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
     RootedFileTool,
-    RootedPath,
+    checked_relative_path,
 )
 
 
 class ListDirInput(BaseModel):
     """A directory path within the tool's root, or empty for the root itself."""
 
-    path: RootedPath = Field(
+    path: Annotated[str, AfterValidator(checked_relative_path)] = Field(
         default="",
         description="Directory path relative to the root; empty lists the root itself.",
     )

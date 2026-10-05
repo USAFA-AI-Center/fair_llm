@@ -11,17 +11,17 @@ glob filter on a follow-up call. Binary files are skipped.
 
 import re
 from pathlib import Path
-from typing import List, Optional
+from typing import Annotated, List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import ToolOutput
 from fairlib.core.limits import exception_text
 from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
     RootedFileTool,
-    RootedPath,
-    RootedPattern,
+    checked_relative_path,
+    checked_relative_pattern,
     is_binary_file,
 )
 
@@ -32,11 +32,11 @@ class GrepInput(BaseModel):
     pattern: str = Field(
         description="Regular expression to search for in file contents."
     )
-    path: RootedPath = Field(
+    path: Annotated[str, AfterValidator(checked_relative_path)] = Field(
         default="",
         description="File or directory within the root to search; empty searches the whole root.",
     )
-    glob: Optional[RootedPattern] = Field(
+    glob: Optional[Annotated[str, AfterValidator(checked_relative_pattern)]] = Field(
         default=None,
         description="Optional glob to restrict which files are searched, e.g. '*.py'.",
     )

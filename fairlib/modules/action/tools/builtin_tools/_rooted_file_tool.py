@@ -11,9 +11,8 @@ including by way of a symlink.
 
 import os
 from pathlib import Path
-from typing import Annotated, List, Mapping
+from typing import List, Mapping
 
-from pydantic import AfterValidator
 from pydantic_core import PydanticCustomError
 
 from fairlib.core.errors import (
@@ -59,19 +58,19 @@ def _checked_path(value: str, *, pattern: bool) -> str:
     return value
 
 
-def _checked_relative_path(value: str) -> str:
+# The validators of the rooted tools' input fields, a path and a glob matched
+# under the root. Each tool writes its field as
+# Annotated[str, AfterValidator(checked_relative_path)] in its own module, so
+# the field's type is complete where the input model is declared; the refusal
+# reaches the model as a ToolInputValidationError carrying the schema hint.
+def checked_relative_path(value: str) -> str:
+    """A rooted tool's path field, checked: relative, NUL-free, no parent step."""
     return _checked_path(value, pattern=False)
 
 
-def _checked_relative_pattern(value: str) -> str:
+def checked_relative_pattern(value: str) -> str:
+    """A rooted tool's glob field, checked like a path."""
     return _checked_path(value, pattern=True)
-
-
-# The input field types of the rooted tools: a path, and a glob matched under
-# the root. Each is validated with the tool's input, so a refusal reaches the
-# model as a ToolInputValidationError carrying the schema hint.
-RootedPath = Annotated[str, AfterValidator(_checked_relative_path)]
-RootedPattern = Annotated[str, AfterValidator(_checked_relative_pattern)]
 
 
 def os_failure_text(exc: BaseException) -> str:

@@ -27,7 +27,7 @@ class WorkingMemory(AbstractMemory):
                 progress and the newest message after it.
         """
         self.history: List[Message] = []
-        self.max_size = exact_int(max_size, "WorkingMemory max_size", minimum=2)
+        self.max_size: int = exact_int(max_size, "WorkingMemory max_size", minimum=2)
 
     def add_message(self, message: Message):
         """Adds a message to the history and trims if it exceeds max_size.
