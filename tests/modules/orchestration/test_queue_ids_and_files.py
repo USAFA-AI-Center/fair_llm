@@ -339,8 +339,11 @@ def test_unmovable_files_past_the_bound_are_counted_in_one_warning_and_never_ren
         _place(tmp_path, "pending", f"bad{index:05d}", _job("x", lineage=5))
     real_replace = Path.replace
 
+    replaced: list[str] = []
+
     def refusing_replace(self: Path, target: Any) -> Path:
         if Path(target).parent.name == "corrupt":
+            replaced.append(str(self))
             raise PermissionError(13, "Permission denied", str(target))
         return real_replace(self, target)
 
@@ -356,12 +359,14 @@ def test_unmovable_files_past_the_bound_are_counted_in_one_warning_and_never_ren
     caplog.set_level(logging.WARNING)
     named: list[str] = []
     summaries: list[list[str]] = []
-    seconds: list[float] = []
+    attempts: list[int] = []
+    remembered: list[int] = []
     for _ in range(3):
         caplog.clear()
-        started = time.monotonic()
+        replaced.clear()
         queue.list_jobs()
-        seconds.append(time.monotonic() - started)
+        attempts.append(len(replaced))
+        remembered.append(len(queue._unmovable_warned))
         messages = [
             r.getMessage() for r in caplog.records if r.levelno == logging.WARNING
         ]
@@ -376,10 +381,12 @@ def test_unmovable_files_past_the_bound_are_counted_in_one_warning_and_never_ren
         f"; {queue_module._UNMOVABLE_WARNED_MAX} such files are named already"
         in summaries[0][0]
     )
-    # The bookkeeping costs nothing per file past the bound: the scans that
-    # name no file are no slower than the one that names 1024.
+    # The bookkeeping costs nothing per file past the bound: every scan
+    # tries each file's move once, checks no path for existence, and
+    # remembers no more than the bound.
+    assert attempts == [total, total, total]
     assert lexists_calls == []
-    assert max(seconds[1:]) < 2 * seconds[0] + 0.1
+    assert remembered == [queue_module._UNMOVABLE_WARNED_MAX] * 3
 
 
 def test_a_remembered_unmovable_file_that_leaves_its_folder_is_forgotten_at_the_next_scan(

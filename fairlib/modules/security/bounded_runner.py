@@ -2795,6 +2795,9 @@ class BoundedRunner:
         )
         if declared.paths is not None:
             _refuse_a_moved_declaration(subject, path_grants, walks)
+        # The never-granted refusal comes before the write checks below: a
+        # path both refuse (the base prefix, the fairlib configuration) is
+        # refused by it on every host.
         _refuse_over_wide_grants(
             subject, _reached(path_grants, walks), declared=declared.paths is not None
         )

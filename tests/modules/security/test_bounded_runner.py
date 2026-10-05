@@ -3965,8 +3965,29 @@ class TestAWriteGrantOnWhatAChildStartsFrom:
         )
         _refused_before_the_spawn(spawned, _INTERPRETER_DIR, entry)
 
-    def test_the_directory_holding_the_interpreter_s_prefix(self, spawned):
+    def test_the_directory_holding_the_interpreter_s_prefix(
+        self, tmp_path, spawned, monkeypatch
+    ):
+        """A prefix other than the base prefix (a virtual environment's) is a start dependency."""
+        # The base prefix is never granted, and that refusal comes first, so
+        # the prefix is held apart from it here on every host: a hosted
+        # interpreter outside a virtual environment has the two equal.
+        monkeypatch.setattr(sys, "base_prefix", str(tmp_path / "base"))
         _refused_before_the_spawn(spawned, sys.prefix, os.path.realpath(sys.prefix))
+
+    def test_the_base_prefix_is_refused_as_never_granted_before_the_write_check(
+        self, spawned
+    ):
+        """Both rules refuse a write grant on the base prefix; the never-granted one answers, on every host."""
+        with pytest.raises(ConfigurationError) as info:
+            _writing_dispatch(
+                BoundedRunner(isolation_probe=_supported), sys.base_prefix
+            )
+        text = str(info.value)
+        assert os.path.realpath(sys.base_prefix) in text
+        assert "would grant the whole of it" in text
+        assert "scratch copy" not in text
+        assert spawned == []
 
     def test_the_interpreter_s_site_packages(self, spawned):
         purelib = os.path.realpath(confinement.InterpreterLayout.current().purelib)
