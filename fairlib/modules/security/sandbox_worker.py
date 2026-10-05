@@ -1627,7 +1627,7 @@ class _Worker:
             except OSError:
                 break
         if self._owns_group:
-            os.killpg(0, signal.SIGKILL)
+            os.killpg(os.getpgrp(), signal.SIGKILL)
         os.kill(os.getpid(), signal.SIGKILL)
 
     def _limit_cpu(self, cpu_seconds: float) -> Optional[Reply]:

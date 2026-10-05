@@ -1775,11 +1775,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Rooted file tools refuse a path holding a NUL byte with `ToolInputValidationError`, a capability grant holding one
   with `ConfigurationError`; `GlobTool` and `GrepTool` refuse a `..` or absolute pattern before reading the
   filesystem; `GrepTool` reads no file a symbolic link inside a granted prefix points outside it.
-- A missing path names the tool's root and the root-relative rule.
+- A missing path names the tool's root and the root-relative rule; an isolated shell command that is not runnable
+  (exit 126) names the runnable programs, taken from the tool's declaration.
 - Exception text that fairlib renders from a caught exception (tool `raw_output`, error messages, log records) is
   bounded and rendered from the exception's real type; a file tool's failed read or write reports the system's
   message for the error number, never the host path the exception holds.
 - The tool conformance check `catalog_from_schema` passes tools with formatted or constrained string fields.
+- Glob results with equal modification times come back in path order.
+- The shell tool and the sandbox worker signal their process group by its id.
 - Memory exhaustion while collecting artifacts is reported as memory: under a memory bound, a child that runs out
   of memory opening or reading its working directory or a file in it answers the memory status, and a file it could
   not read for lack of memory no longer comes back as an OK result without it (the file is still named on its

@@ -557,7 +557,7 @@ def test_the_group_is_signalled_with_sigterm_ignored_then_restored():
     asyncio.run(scenario())
     assert signals.calls == [
         ("handler", signal.SIGTERM, signal.SIG_IGN),
-        ("kill", 0, signal.SIGTERM),
+        ("kill", os.getpgrp(), signal.SIGTERM),
         ("handler", signal.SIGTERM, signal.default_int_handler),
     ]
 
@@ -714,7 +714,7 @@ def test_the_runner_times_out_with_partial_output(root):
     assert result.exit_code == -1
     assert "partial-out" in result.stdout
     assert "partial-err" in result.stderr
-    assert ("kill", 0, signal.SIGTERM) in signals.calls
+    assert ("kill", os.getpgrp(), signal.SIGTERM) in signals.calls
     assert "timeout signal could not be sent" not in result.stderr
 
 
@@ -924,6 +924,12 @@ class TestInTheIsolatedChild:
         assert "(exit 126)" in text
         assert "Permission denied" in text
         assert "file contents here" not in text
+
+    def test_a_denied_program_names_that_it_is_not_allowed(self, root):
+        tool = ShellTool(root, executables=("ls",))
+        text = _shell(_executor(tool), "cat hello.txt")
+        assert "(exit 126)" in text
+        assert "not runnable here; runnable programs: sh, python3, ls" in text
 
     def test_no_bag_runs_in_the_declared_root(self, root):
         executor = _executor(ShellTool(root), manager=BasicSecurityManager())

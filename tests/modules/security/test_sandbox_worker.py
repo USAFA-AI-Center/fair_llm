@@ -1845,3 +1845,24 @@ class TestMemoryExhaustionWhileCollectingArtifacts:
         assert reply.status == protocol.STATUS_MEMORY
         assert not reply.artifacts
         assert "file not returned: a.txt: ENOMEM" in capfd.readouterr().err
+
+
+def test_the_liveness_watch_kills_its_group_by_the_group_id(monkeypatch):
+    """The group signal names the worker's own group id, never pid 0."""
+    read_end, write_end = os.pipe()
+    os.close(write_end)
+    sent: list[tuple[str, int, int]] = []
+    monkeypatch.setattr(
+        protocol.os, "killpg", lambda pgid, signum: sent.append(("group", pgid, signum))
+    )
+    monkeypatch.setattr(
+        protocol.os, "kill", lambda pid, signum: sent.append(("process", pid, signum))
+    )
+    worker = protocol._Worker()
+    worker._owns_group = True
+    try:
+        worker._watch(read_end)
+    finally:
+        os.close(read_end)
+    assert sent[0] == ("group", os.getpgrp(), signal.SIGKILL)
+    assert 0 not in [pgid for kind, pgid, _ in sent if kind == "group"]

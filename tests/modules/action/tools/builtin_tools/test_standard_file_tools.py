@@ -649,3 +649,19 @@ async def test_grep_reads_no_file_a_link_in_a_granted_prefix_points_outside_it(
             GrepInput(pattern="TOPSECRET", path="public")
         )
     assert [m.path for m in out.matches] == ["public/plain.txt"]
+
+
+@pytest.mark.asyncio
+async def test_glob_equal_mtimes_come_back_in_path_order(tree):
+    for name in ("c.txt", "a.txt", "b.txt"):
+        path = tree / "same" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(name)
+        os.utime(path, (3_000_000, 3_000_000))
+    for _ in range(3):
+        out = await GlobTool(tree).acall(GlobInput(pattern="same/*.txt"))
+        assert [m.path for m in out.matches] == [
+            "same/a.txt",
+            "same/b.txt",
+            "same/c.txt",
+        ]

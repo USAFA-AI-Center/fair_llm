@@ -96,6 +96,10 @@ ShellTool(root, executables=(*DEFAULT_SHELL_EXECUTABLES, "git")).
 # and the interpreter.
 _ALWAYS_DECLARED: Tuple[str, ...] = ("sh", "python3")
 
+# The shell's status for a command it found but could not execute; in the
+# isolated child, a program the tool does not declare.
+_NOT_RUNNABLE = 126
+
 # Bytes kept of each of stdout and stderr; the rest is read and dropped. Far
 # below the ceiling on a child's reply, so a noisy command still returns.
 _OUTPUT_CAP_BYTES = 1024 * 1024
@@ -421,7 +425,7 @@ async def _end_own_group(
         ) from exc
     try:
         try:
-            kill_group(0, signal.SIGTERM)
+            kill_group(os.getpgrp(), signal.SIGTERM)
         except OSError as exc:
             # The command keeps running only until the call returns: the
             # parent kills the child's whole group as the child exits.
@@ -591,6 +595,18 @@ class ShellTool(_RootedTool):
                 "so no command can run.",
                 tool_name=self.name,
             )
-        return await _run_command(
+        result = await _run_command(
             shell, tool_input.command, self._root, timeout, tool_name=self.name
+        )
+        if result.exit_code != _NOT_RUNNABLE:
+            return result
+        # The note is built from the declaration, never read from the
+        # command's own output, so the model learns which programs it has.
+        note = (
+            f"[exit {_NOT_RUNNABLE}: a program the command ran is not runnable "
+            f"here; runnable programs: {', '.join(self.executables)}]"
+        )
+        stderr = result.stderr.rstrip("\n")
+        return result.model_copy(
+            update={"stderr": f"{stderr}\n{note}" if stderr else note}
         )

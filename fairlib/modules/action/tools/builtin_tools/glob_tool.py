@@ -104,7 +104,9 @@ class GlobTool(RootedFileTool):
                 continue
             scored.append((stat.st_mtime, path, stat))
 
-        scored.sort(key=lambda item: item[0], reverse=True)
+        # Newest first; equal times in path order, so a coarse clock gives
+        # the same order on every run.
+        scored.sort(key=lambda item: (-item[0], str(item[1])))
         truncated = len(scored) > tool_input.limit
         scored = scored[: tool_input.limit]
 
