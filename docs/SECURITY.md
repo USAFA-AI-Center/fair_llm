@@ -153,18 +153,22 @@ the bag's grants intact. The bag travels to the child, and a manager built
 from that bag alone (it reads no settings and holds no key, bounds, allowlist,
 or bus) is bound around the tool's `acall`, so a rooted file tool checks every
 path against the grants it meets in-process. At `IsolationLevel.ISOLATED`
-each granted path prefix is also a kernel rule in the child: read-only for a
-tool that does not declare `SideEffect.MUTATING`, read-write for one that
-does. A granted path must exist before an isolated dispatch; a missing one is
+the tool's declared `path_grants` are kernel rules in the child: with no bag
+the declaration alone, under a bag the intersection of the declaration and the
+bag's path prefixes (a declared path wider than a prefix is cut to that
+prefix, one no prefix meets is dropped). A rooted file tool declares its root,
+read for a read-only tool and written by a mutating one, so a bag's wider read
+prefixes never widen what `ShellTool` writes. A tool that declares no path
+grants gets each bag prefix as a rule, read-only for a tool that does not
+declare `SideEffect.MUTATING` and read-write for one that does. A granted path
+must exist before an isolated dispatch; a missing one is
 refused with `ConfigurationError` before any child starts, and nothing is
 created for it. So is a granted path the child is never given: the filesystem
 root, the interpreter's prefix, the fairlib package or its configuration, for
-reading or for writing. Those prefixes are the only host paths an isolated tool
-reaches beyond the code it runs and its own working directory. A rooted file
-tool's `root` is a constructor argument, not a grant, so `ReadFileTool(root=...)`
-declared `IsolationLevel.ISOLATED` under a manager with no bag reaches nothing
-under its root: every read fails with a permission error. Grant the root in
-the bag. A denial in the child is a `CapabilityDeniedError` and a
+reading or for writing, and a declared path that has come to pass a link since
+the declaration was built. Those rules are the only host paths an isolated tool
+reaches beyond the code it runs and its own working directory. A denial in the
+child is a `CapabilityDeniedError` and a
 `CapabilityDeniedEvent` only when the manager's own bag denies that resource,
 so a child cannot forge an audited denial. Tool grants, the budget, input
 screening, and egress are decided in the parent before dispatch. A tool that

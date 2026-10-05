@@ -4,6 +4,7 @@ the way back."""
 
 import asyncio
 import inspect
+import os
 from typing import Any, Optional
 
 import pytest
@@ -1715,3 +1716,152 @@ def test_a_bounded_run_inside_a_bounded_child_is_refused(entry) -> None:
         contextvars.copy_context().run(in_child)
     assert "limits.compute.tools" in str(caught.value)
     assert "inside a bounded child" in str(caught.value)
+
+
+def _declaring(paths: Any) -> SelftestTool:
+    """The selftest tool, isolated, declaring paths as its path grants."""
+    from fairlib.core.sandbox import PathGrants
+
+    tool = SelftestTool()
+    tool.isolation = IsolationLevel.ISOLATED
+    tool.path_grants = paths if type(paths) is PathGrants else PathGrants(**paths)
+    return tool
+
+
+class TestThePathGrantsInTheRequest:
+    def test_the_request_carries_the_declaration_and_none_when_empty(
+        self, tmp_path
+    ) -> None:
+        from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
+        from fairlib.modules.action.tools.builtin_tools.write_file import (
+            WriteFileTool,
+        )
+
+        root = str(tmp_path.resolve())
+        reader = bounded_tool_request(ReadFileTool(root), StringInput(input="x"))
+        assert reader["path_grants"] == {"read": [root], "write": []}
+        writer = bounded_tool_request(WriteFileTool(root), StringInput(input="x"))
+        assert writer["path_grants"] == {"read": [], "write": [root]}
+        assert "path_grants" not in bounded_tool_request(
+            _Echo(), StringInput(input="x")
+        )
+
+
+class TestTheRuleSetOfADeclaration:
+    """The runner's rules for a declared tool: the declaration, cut to the bag."""
+
+    @staticmethod
+    def _rules(tmp_path, declared: dict, prefixes: Optional[list] = None) -> dict:
+        from fairlib.core.capability_bag import bag_to_wire
+        from fairlib.modules.security import bounded_runner
+
+        arguments: dict[str, Any] = {"tool": "x.y:Z"}
+        if prefixes is not None:
+            arguments["capability_bag"] = bag_to_wire(_bag(path_prefixes=prefixes))
+        return bounded_runner._path_grants(
+            arguments, {"read": [], "write": [], **declared}, "the tool"
+        )
+
+    def test_a_declaration_is_attenuated_under_the_bag(self, tmp_path) -> None:
+        inside = tmp_path / "ws" / "a"
+        outside = tmp_path / "elsewhere"
+        inside.mkdir(parents=True)
+        outside.mkdir()
+        ws = str(tmp_path / "ws")
+        rules = self._rules(
+            tmp_path, {"read": [str(inside), str(outside)]}, prefixes=[ws]
+        )
+        assert rules[protocol.FIELD_READ_DIRS] == (str(inside),)
+        assert rules[protocol.FIELD_WRITE_DIRS] == ()
+        nothing = self._rules(tmp_path, {"write": [str(outside)]}, prefixes=[ws])
+        assert all(paths == () for paths in nothing.values())
+
+    def test_a_declaration_wider_than_a_bag_prefix_is_cut_to_it(self, tmp_path) -> None:
+        ws = tmp_path / "srv" / "ws"
+        ws.mkdir(parents=True)
+        rules = self._rules(
+            tmp_path, {"write": [str(tmp_path / "srv")]}, prefixes=[str(ws)]
+        )
+        assert rules[protocol.FIELD_WRITE_DIRS] == (str(ws),)
+        assert rules[protocol.FIELD_READ_DIRS] == ()
+
+
+@linux_only
+@supported_host_only
+class TestTheDeclaredPathsInTheIsolatedChild:
+    def test_an_isolated_rooted_tool_with_no_bag_reads_under_its_root(
+        self, work_root, granted_tree
+    ) -> None:
+        from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
+
+        reader = ReadFileTool(root=granted_tree)
+        reader.isolation = IsolationLevel.ISOLATED
+        manager = BasicSecurityManager()
+        text = _through_executor(reader, manager, {"path": "public/notes.txt"})
+        assert "public notes" in text
+        text = _through_executor(reader, manager, {"path": "secret/key.txt"})
+        assert "secret key" in text
+
+    def test_an_isolated_tool_with_no_bag_reads_nothing_outside_its_declaration(
+        self, work_root, granted_tree
+    ) -> None:
+        tool = _declaring({"read": (str(granted_tree / "public"),)})
+        manager = BasicSecurityManager()
+        public = granted_tree / "public" / "notes.txt"
+        secret = granted_tree / "secret" / "key.txt"
+        assert _through_executor(tool, manager, f"read_raw:{public}") == "ok"
+        assert _through_executor(tool, manager, f"read_raw:{secret}") == "EACCES"
+        assert _through_executor(tool, manager, f"write_raw:{public}") == "EACCES"
+
+    def test_a_tool_writes_only_where_it_declared_under_a_wider_bag(
+        self, work_root, granted_tree
+    ) -> None:
+        public = granted_tree / "public"
+        secret = granted_tree / "secret"
+        manager = BasicSecurityManager(
+            capability_bag=_bag(
+                tools=["sandbox_selftest_tool"],
+                path_prefixes=[str(public), str(secret)],
+            )
+        )
+        tool = _declaring({"write": (str(public),)})
+        written = public / "notes.txt"
+        assert _through_executor(tool, manager, f"write_raw:{written}") == "ok"
+        assert _through_executor(tool, manager, f"write_raw:{secret}/key.txt") == (
+            "EACCES"
+        )
+        assert _through_executor(tool, manager, f"read_raw:{secret}/key.txt") == (
+            "EACCES"
+        )
+
+
+@linux_only
+class TestADeclarationRefusedBeforeAnySpawn:
+    def test_a_declared_path_an_isolated_child_is_never_granted(
+        self, work_root, spawned
+    ) -> None:
+        import fairlib
+
+        package = os.path.dirname(os.path.realpath(fairlib.__file__))
+        tool = _declaring({"read": (package,)})
+        with pytest.raises(ToolInvocationError) as info:
+            _through_executor(tool, BasicSecurityManager(), "echo:x")
+        cause = info.value.__cause__
+        assert type(cause) is ConfigurationError
+        assert "declares the path grant" in str(cause)
+        assert spawned == []
+
+    def test_a_declared_path_now_reached_through_a_link_is_refused(
+        self, work_root, granted_tree, spawned
+    ) -> None:
+        declared = granted_tree / "public"
+        tool = _declaring({"read": (str(declared),)})
+        moved = granted_tree / "moved"
+        declared.rename(moved)
+        declared.symlink_to(granted_tree / "secret")
+        with pytest.raises(ToolInvocationError) as info:
+            _through_executor(tool, BasicSecurityManager(), "echo:x")
+        cause = info.value.__cause__
+        assert type(cause) is ConfigurationError
+        assert "through a link" in str(cause)
+        assert spawned == []

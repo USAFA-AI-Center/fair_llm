@@ -11,6 +11,7 @@ import it.
 """
 
 import math
+import os
 from dataclasses import dataclass, field, fields
 from enum import Enum
 from types import FunctionType, MappingProxyType
@@ -48,6 +49,7 @@ __all__ = [
     "DeniedGrant",
     "IsolationLevel",
     "JsonValue",
+    "PathGrants",
     "RaisedInChild",
     "bounded_entry_point",
     "is_bounded_entry_point",
@@ -523,6 +525,61 @@ class ComputeBounds:
         clamped = requested.clamped_to(ceiling)
         clamped.require_enforceable()
         return clamped
+
+
+def _granted_paths(field_name: str, value: object) -> tuple[str, ...]:
+    """The paths of one PathGrants field: absolute, link-resolved, deduplicated, sorted."""
+    # capability_bag imports this module, so its normalization is imported
+    # here, where it is used, and the declaration meets the bag's prefixes.
+    from fairlib.core.capability_bag import normalize_path_grant
+
+    if type(value) is not tuple:
+        raise ConfigurationError(
+            f"PathGrants.{field_name} must be a tuple of str, not a {type_name(value)}."
+        )
+    paths: set[str] = set()
+    for path in value:
+        if type(path) is not str:
+            raise ConfigurationError(
+                f"PathGrants.{field_name} holds a {type_name(path)}; each path is a str."
+            )
+        if "\0" in path or not os.path.isabs(path):
+            raise ConfigurationError(
+                f"PathGrants.{field_name} holds {bounded(repr(path), 200)}; each path "
+                "is absolute and holds no NUL byte."
+            )
+        paths.add(normalize_path_grant(path))
+    return tuple(sorted(paths))
+
+
+@dataclass(frozen=True, kw_only=True)
+class PathGrants:
+    """The host paths a tool's isolated child is granted beyond its own working directory.
+
+    A tool declares them on AbstractTool.path_grants. Each path is absolute;
+    it is resolved through its links when the declaration is built, so a
+    path that later comes to pass a link refuses the dispatch. A write path
+    is read as well. At IsolationLevel.ISOLATED the backend turns each path
+    into a kernel rule: with no capability bag the declaration alone
+    applies; under a bag the child gets the intersection of the declaration
+    and the bag's path prefixes, a declared path wider than a prefix cut to
+    that prefix and one no prefix meets dropped, never widened. Every path
+    must exist, and a path that would give the child the filesystem root,
+    the interpreter or the fairlib package is refused before any process
+    starts. An in-process or bounded dispatch has no rule to make and
+    ignores it. The default, empty, grants nothing.
+
+    Attributes:
+        read: Paths the child may read.
+        write: Paths the child may read and write.
+    """
+
+    read: tuple[str, ...] = ()
+    write: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "read", _granted_paths("read", self.read))
+        object.__setattr__(self, "write", _granted_paths("write", self.write))
 
 
 @dataclass(frozen=True, kw_only=True)

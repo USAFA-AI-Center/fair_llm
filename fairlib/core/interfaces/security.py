@@ -44,6 +44,7 @@ from fairlib.core.sandbox import (
     DeniedGrant,
     IsolationLevel,
     JsonValue,
+    PathGrants,
     is_json_value,
     is_plain_name,
     isolation_satisfies,
@@ -419,11 +420,13 @@ class AbstractSecurityManager(abc.ABC):
         worker, once the child's confinement at that level took, so a
         manager whose arun_bounded runs its own child without it leaves the
         level None there, and a tool that requires a level (ShellTool
-        requires IsolationLevel.ISOLATED) refuses. The executables field of
-        an isolated tool request (see bounded_tool_request) is resolved and
-        granted by fairlib's runner before the child starts; a manager
-        that runs the request itself resolves and grants those programs, or
-        refuses the run with ConfigurationError before any child starts.
+        requires IsolationLevel.ISOLATED) refuses. The executables and
+        path_grants fields of an isolated tool request (see
+        bounded_tool_request) are resolved and granted by fairlib's runner
+        before the child starts; a manager that runs the request itself
+        grants those programs and paths, under the same intersection with
+        its capability bag, or refuses the run with ConfigurationError before
+        any child starts.
         """
         raise SandboxUnavailableError(
             f"{type(self).__name__} does not implement arun_bounded; use a "
@@ -472,7 +475,10 @@ class AbstractSecurityManager(abc.ABC):
         bounded_construction() does not supply, or a construction key the
         constructor does not take; a construction value that is not JSON; an
         executables declaration that is not a tuple of bare program names;
-        and, for an isolated dispatch, a declared program name that does not
+        a path_grants declaration that is not a PathGrants; and, for an
+        isolated dispatch, a declared path that does not exist, now passes
+        a link, or is one an isolated child is never granted, a declared
+        program name that does not
         resolve to a program the child may be granted (the runner resolves
         and grants each declared program before the child starts), or a
         write grant that holds, or lies inside, anything the child starts
@@ -504,7 +510,7 @@ class AbstractSecurityManager(abc.ABC):
                 user systemd session to hold it, or the result reports a
                 level that does not satisfy the required one.
             ConfigurationError: The tool cannot be rebuilt in a child, its
-                executables declaration is malformed, or an isolated
+                executables or path_grants declaration is malformed, or an isolated
                 dispatch carries a bag that grants a path that does not
                 exist, declares a program that does not resolve to one the
                 child may be granted, may write what a child starts from
@@ -762,17 +768,17 @@ def dispatch_bounds(
     with the request, and the child binds a manager built from that bag
     alone around acall, so a path grant a tool checks there (the rooted
     file tools check every path) is checked against the same bag. At
-    IsolationLevel.ISOLATED each granted path prefix is also a kernel rule
-    in the child: read-only for a tool that does not declare
-    SideEffect.MUTATING, read-write for one that does, and a prefix that
-    does not exist is refused with ConfigurationError before any child
-    starts, because a rule needs an existing path. Those prefixes are the
-    only paths an isolated tool reaches beyond the code it runs and its own
-    working directory: with no bag
-    the child holds no path rule at all, so a rooted file tool declared
-    IsolationLevel.ISOLATED reaches nothing under its root until a bag
-    grants that root. Tool grants, the budget, the input scan and egress
-    are decided in the parent before dispatch.
+    IsolationLevel.ISOLATED the tool's path_grants are kernel rules in the
+    child: with no bag the declaration alone, under a bag the intersection
+    of the declaration and the bag's path prefixes. A tool that declares
+    none gets each bag prefix as a rule, read-only for a tool that does not
+    declare SideEffect.MUTATING and read-write for one that does, and with
+    no bag no path rule at all. A granted path that does not exist is
+    refused with ConfigurationError before any child starts, because a rule
+    needs an existing path. Those rules are the only paths an isolated tool
+    reaches beyond the code it runs and its own working directory. Tool
+    grants, the budget, the input scan and egress are decided in the parent
+    before dispatch.
 
     tool_name is the name the registry dispatches the tool under, which the
     executor passes so the settings entry for a registered name is the one
@@ -814,9 +820,12 @@ def bounded_tool_request(
     When the tool declares host programs, the request also carries an
     executables entry: the list of the bare program names it declares,
     absent when it declares none. A declaration that is not a tuple of
-    bare program names is refused here. The entry point takes no such
-    argument: the backend resolves and grants the names for an isolated
-    dispatch and removes the entry before the entry point runs, as
+    bare program names is refused here. When the tool declares path_grants,
+    the request carries a path_grants entry, a mapping of read and write to
+    the lists of its paths, absent when it declares none; a declaration
+    that is not a PathGrants is refused here. The entry point takes
+    neither argument: the backend resolves and grants them for an isolated
+    dispatch and removes both entries before the entry point runs, as
     fairlib's runner does for every dispatch.
 
     The request's tool_input is the validated input's wire form: its wire
@@ -924,6 +933,7 @@ def bounded_tool_request(
                     "which its constructor does not take."
                 )
     programs = _declared_executables(tool, tool_name)
+    paths = _declared_path_grants(tool, tool_name)
     request: dict[str, JsonValue] = {
         "tool": f"{module}:{qualname}",
         "construction": arguments,
@@ -933,6 +943,8 @@ def bounded_tool_request(
         request["capability_bag"] = bag_to_wire(capability_bag)
     if programs:
         request["executables"] = programs
+    if paths.read or paths.write:
+        request["path_grants"] = {"read": list(paths.read), "write": list(paths.write)}
     return request
 
 
@@ -1097,6 +1109,27 @@ def _declared_executables(tool: "AbstractTool", tool_name: str) -> list[JsonValu
     if refusal is not None:
         raise ConfigurationError(f"Tool {tool_name!r}: executables {refusal}")
     return list(declared)
+
+
+def _declared_path_grants(tool: "AbstractTool", tool_name: str) -> PathGrants:
+    """The host paths the tool declares, read once for the request.
+
+    The backend turns them into rules, and only for an isolated dispatch;
+    here the declaration is held to its type, a PathGrants.
+    """
+    try:
+        declared = getattr(tool, "path_grants", PathGrants())
+    except Exception as exc:  # an attribute that raises is the tool author's defect
+        raise ConfigurationError(
+            f"Tool {tool_name!r}: reading its path_grants raised "
+            f"{exception_type_name(exc)}: {exception_text(exc)}"
+        ) from exc
+    if type(declared) is not PathGrants:
+        raise ConfigurationError(
+            f"Tool {tool_name!r}: path_grants must be a PathGrants, not a "
+            f"{type_name(declared)}."
+        )
+    return declared
 
 
 def _bag_denies(bag: "CapabilityBag", denied: DeniedGrant) -> bool:

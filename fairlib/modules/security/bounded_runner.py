@@ -669,54 +669,134 @@ def _tool_mutates(tool: str) -> bool:
     return getattr(cls, "side_effect", None) is SideEffect.MUTATING
 
 
-def _path_grants(
-    arguments: Mapping[str, JsonValue], subject: str
-) -> dict[str, tuple[str, ...]]:
-    """The kernel rules an isolated tool dispatch gets from its carried bag, as named.
+_CARRIED_PATH_GRANTS = "path_grants"
+"""The argument of a tool dispatch that carries the tool's declared path
+grants. The runner takes it out of the arguments, so the entry point never
+receives it."""
 
-    Each path prefix of the bag becomes a rule on that path: read for a tool
-    that does not mutate, read and write for one that does, a directory
-    rule or a single-file rule by what the path is now. A rule needs an
-    existing path, so a prefix that does not exist is refused here, before
-    any child starts; nothing is created for it. The paths are the bag's
-    own, so the links on the way to each can be checked; the child is sent
-    their real paths.
-    """
+_PATH_GRANT_KEYS = ("read", "write")
+
+
+def _carried_prefixes(
+    arguments: Mapping[str, JsonValue], subject: str
+) -> Optional[tuple[str, ...]]:
+    """The path prefixes of the carried bag, sorted; None when no bag is carried."""
     carried = arguments.get(_CARRIED_BAG)
     if carried is None:
-        return dict(_NO_GRANTS)
+        return None
     try:
-        prefixes = sorted(bag_from_wire(carried).path_prefixes)
+        return tuple(sorted(bag_from_wire(carried).path_prefixes))
     except ConfigurationError as exc:
         raise SandboxWorkerError(
             f"The capability bag carried by {subject} is not one a child can "
             f"rebuild: {exception_text(exc)}"
         ) from exc
-    dirs: list[str] = []
-    files: list[str] = []
-    for prefix in prefixes:
-        if not os.path.exists(prefix):
+
+
+def _carried_path_grants(
+    carried: JsonValue, subject: str
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The read and write paths of a carried path_grants entry, as sent.
+
+    The paths are taken as given and never resolved here: the declaration
+    resolved them when it was built, and the walk of each is what the
+    rule is taken from.
+    """
+    if type(carried) is not dict or sorted(carried) != list(_PATH_GRANT_KEYS):
+        raise ConfigurationError(
+            f"The path_grants of {subject} must be a mapping of read and write "
+            "to lists of absolute paths."
+        )
+    found: list[tuple[str, ...]] = []
+    for key in _PATH_GRANT_KEYS:
+        entry = carried[key]
+        paths = (
+            [path for path in entry if type(path) is str] if type(entry) is list else []
+        )
+        if (
+            type(entry) is not list
+            or len(paths) != len(entry)
+            or not all(os.path.isabs(path) and "\0" not in path for path in paths)
+        ):
             raise ConfigurationError(
-                f"The capability bag grants {prefix}, which does not exist; at the "
-                f"{IsolationLevel.ISOLATED.value} level each granted path is a "
-                f"kernel rule in the child of {subject}, and a rule needs an "
-                "existing path. Create it, or remove the grant."
+                f"The path_grants {key} entry of {subject} must be a list of "
+                "absolute paths holding no NUL byte."
             )
-        (dirs if os.path.isdir(prefix) else files).append(prefix)
+        found.append(tuple(paths))
+    return found[0], found[1]
+
+
+def _cut_to(declared: Sequence[str], prefixes: Sequence[str]) -> tuple[str, ...]:
+    """The intersection of declared paths with bag prefixes, never wider than either.
+
+    A declared path a prefix covers is kept; a prefix a declared path covers
+    is kept in its place, so a declaration wider than the bag is cut to the
+    bag; a declared path no prefix meets is dropped.
+    """
+    kept: set[str] = set()
+    for path in declared:
+        for prefix in prefixes:
+            if _within_any(path, (prefix,)) is not None:
+                kept.add(path)
+            elif _within_any(prefix, (path,)) is not None:
+                kept.add(prefix)
+    return tuple(sorted(kept))
+
+
+def _rules_of(
+    read: Sequence[str], write: Sequence[str], subject: str, source: str
+) -> dict[str, tuple[str, ...]]:
+    """Read and write rules on existing paths, a directory or a file rule by what each is now."""
+    rules: dict[str, list[str]] = {name: [] for name in protocol.GRANT_FIELDS}
+    for paths, dirs, files in (
+        (read, protocol.FIELD_READ_DIRS, protocol.FIELD_READ_FILES),
+        (write, protocol.FIELD_WRITE_DIRS, protocol.FIELD_WRITE_FILES),
+    ):
+        for path in paths:
+            if not os.path.exists(path):
+                raise ConfigurationError(
+                    f"{source} {path}, which does not exist; at the "
+                    f"{IsolationLevel.ISOLATED.value} level each granted path is a "
+                    f"kernel rule in the child of {subject}, and a rule needs an "
+                    "existing path. Create it, or remove the grant."
+                )
+            rules[dirs if os.path.isdir(path) else files].append(path)
+    return {name: tuple(paths) for name, paths in rules.items()}
+
+
+def _path_grants(
+    arguments: Mapping[str, JsonValue],
+    declared: Optional[JsonValue],
+    subject: str,
+) -> dict[str, tuple[str, ...]]:
+    """The kernel rules an isolated tool dispatch gets, as named.
+
+    A tool that declares path grants gets its declaration with no bag, and
+    under a bag the intersection of its declaration and the bag's path
+    prefixes, a write path a write rule and a read path a read rule. A tool
+    that declares none gets each bag prefix as a rule: read for a tool that
+    does not mutate, read and write for one that does; with no bag it gets
+    no rule. A rule needs an existing path, so a path that does not exist is
+    refused here, before any child starts; nothing is created for it. The
+    paths are the declaration's and the bag's own, so the links on the way
+    to each can be checked; the child is sent their real paths.
+    """
+    prefixes = _carried_prefixes(arguments, subject)
+    if declared is not None:
+        read, write = _carried_path_grants(declared, subject)
+        if prefixes is not None:
+            read, write = _cut_to(read, prefixes), _cut_to(write, prefixes)
+        return _rules_of(read, write, subject, f"{subject} declares the path grant")
+    if prefixes is None:
+        return dict(_NO_GRANTS)
     tool = arguments.get("tool")
-    if type(tool) is str and _tool_mutates(tool):
-        return {
-            protocol.FIELD_READ_DIRS: (),
-            protocol.FIELD_READ_FILES: (),
-            protocol.FIELD_WRITE_DIRS: tuple(dirs),
-            protocol.FIELD_WRITE_FILES: tuple(files),
-        }
-    return {
-        protocol.FIELD_READ_DIRS: tuple(dirs),
-        protocol.FIELD_READ_FILES: tuple(files),
-        protocol.FIELD_WRITE_DIRS: (),
-        protocol.FIELD_WRITE_FILES: (),
-    }
+    mutates = type(tool) is str and _tool_mutates(tool)
+    return _rules_of(
+        () if mutates else prefixes,
+        prefixes if mutates else (),
+        subject,
+        "The capability bag grants",
+    )
 
 
 _CARRIED_EXECUTABLES = "executables"
@@ -761,6 +841,19 @@ class _Dependency:
     label: str
     path: str
     tree: bool = False
+
+
+@dataclass(frozen=True)
+class _Declared:
+    """What a tool dispatch carried beside its arguments.
+
+    programs is the executables entry and carries_programs whether there
+    was one; paths is the path_grants entry, None when there was none.
+    """
+
+    programs: Optional[JsonValue]
+    carries_programs: bool
+    paths: Optional[JsonValue]
 
 
 @dataclass(frozen=True)
@@ -1090,15 +1183,41 @@ def _environment_homes(config: str) -> list[str]:
     return homes
 
 
-def _refuse_over_wide_grants(
-    subject: str, grants: Mapping[str, tuple[str, ...]]
+def _refuse_a_moved_declaration(
+    subject: str,
+    grants: Mapping[str, tuple[str, ...]],
+    walks: Mapping[str, confinement.LinkWalk],
 ) -> None:
-    """Refuse a bag path the child's rules never grant, before any child starts.
+    """Refuse a declared path whose walk now follows a link, before any child starts.
 
-    grants are the bag's rules on the paths their checked walks reached;
-    each is held to the check the child's rule build applies, on that same
-    path: the filesystem root, the interpreter's prefix, the fairlib
-    package and its configuration are never granted, read or write.
+    A declaration resolves its paths when it is built, so a link on the way
+    to one since then was put there, and whoever wrote it could point it
+    elsewhere and move the grant.
+    """
+    for paths in grants.values():
+        for path in paths:
+            walk = walks[path]
+            if walk.links:
+                raise ConfigurationError(
+                    f"{subject} declares the path grant {path}, which is now "
+                    f"reached through a link ({walk.links[0]}); a declared path is "
+                    "resolved when the declaration is built, so the link was put "
+                    "there since and could move the grant. Declare the real path "
+                    "again, or remove the link."
+                )
+
+
+def _refuse_over_wide_grants(
+    subject: str, grants: Mapping[str, tuple[str, ...]], *, declared: bool
+) -> None:
+    """Refuse a granted path the child's rules never grant, before any child starts.
+
+    grants are the dispatch's path rules on the paths their checked walks
+    reached; each is held to the check the child's rule build applies, on
+    that same path: the filesystem root, the interpreter's prefix, the
+    fairlib package and its configuration are never granted, read or
+    write. declared says whether the rules come from the tool's declared
+    path grants or from its capability bag, which the refusal names.
     """
     layout = confinement.InterpreterLayout.current()
     kinds = (
@@ -1113,10 +1232,14 @@ def _refuse_over_wide_grants(
                 path, layout, directory=directory, writes=writes
             )
             if refusal is not None:
+                granted = (
+                    f"{subject} declares the path grant {path}"
+                    if declared
+                    else f"The capability bag of {subject} grants {path}"
+                )
                 raise ConfigurationError(
-                    f"The capability bag of {subject} grants {path}, which an "
-                    f"isolated child is never granted: {refusal} Grant a "
-                    "narrower path."
+                    f"{granted}, which an isolated child is never granted: "
+                    f"{refusal} Grant a narrower path."
                 )
 
 
@@ -2476,24 +2599,29 @@ class BoundedRunner:
                 "was cancelled before it started; no process was started."
             )
         module = _module_of(entry_point)
-        carries_programs = (
-            entry_point == BOUNDED_TOOL_ENTRY_POINT
-            and _CARRIED_EXECUTABLES in arguments
-        )
+        is_tool = entry_point == BOUNDED_TOOL_ENTRY_POINT
+        carries_programs = is_tool and _CARRIED_EXECUTABLES in arguments
         declared: Optional[JsonValue] = None
-        if carries_programs:
-            declared = arguments[_CARRIED_EXECUTABLES]
+        declared_paths: Optional[JsonValue] = None
+        if is_tool:
+            declared = arguments.get(_CARRIED_EXECUTABLES)
+            declared_paths = arguments.get(_CARRIED_PATH_GRANTS)
             arguments = {
                 name: value
                 for name, value in arguments.items()
-                if name != _CARRIED_EXECUTABLES
+                if name not in (_CARRIED_EXECUTABLES, _CARRIED_PATH_GRANTS)
             }
         origins = _NO_ORIGINS
         grants = _NO_GRANTS
         programs: Optional[_Programs] = None
         if required is IsolationLevel.ISOLATED:
             origins, grants, programs = self._isolated_rules(
-                entry_point, module, arguments, declared, carries_programs, label, scope
+                entry_point,
+                module,
+                arguments,
+                _Declared(declared, carries_programs, declared_paths),
+                label,
+                scope,
             )
         if not os.path.isfile(self._worker_path):
             raise SandboxWorkerError(
@@ -2526,8 +2654,7 @@ class BoundedRunner:
         entry_point: str,
         module: str,
         arguments: Mapping[str, JsonValue],
-        declared: Optional[JsonValue],
-        carries_programs: bool,
+        declared: "_Declared",
         label: Optional[str],
         scope: Optional[_TaskScope],
     ) -> tuple[
@@ -2541,7 +2668,9 @@ class BoundedRunner:
         refusals of an isolated run's paths and programs are raised here,
         before any process starts: a declared program that does not resolve,
         a path whose walk cannot finish or passes a link the dispatch or its
-        bag may write, a write grant over what a child starts from or a
+        bag may write, a declared path that now passes any link, a grant
+        an isolated child is never given, a write grant over what a child
+        starts from or a
         declared program's lookup reads, and a write grant over the temp
         directory. Two pre-spawn refusals are raised elsewhere: a work
         directory on a noexec mount, as _Run makes it, and a worker script
@@ -2553,13 +2682,17 @@ class BoundedRunner:
             _modules_to_grant(entry_point, module, arguments), subject
         )
         grants = _NO_GRANTS
+        bag_paths: tuple[str, ...] = ()
         if entry_point == BOUNDED_TOOL_ENTRY_POINT:
-            grants = _path_grants(arguments, subject)
-        bag_grants = grants
-        bag_paths = tuple(path for paths in grants.values() for path in paths)
+            grants = _path_grants(arguments, declared.paths, subject)
+            prefixes = _carried_prefixes(arguments, subject) or ()
+            # Every existing prefix of the bag: a tool that declares no path
+            # grants and mutates writes each of them under the same bag.
+            bag_paths = tuple(p for p in prefixes if os.path.lexists(p))
+        path_grants = grants
         programs: Optional[_Programs] = None
-        if carries_programs:
-            programs = resolve_executables(declared, subject)
+        if declared.carries_programs:
+            programs = resolve_executables(declared.programs, subject)
             if programs.files:
                 grants = {
                     **grants,
@@ -2588,7 +2721,7 @@ class BoundedRunner:
                 for path in paths
             ),
         ]
-        walks = _walk_each(path for _, path in labelled)
+        walks = _walk_each((*(path for _, path in labelled), *bag_paths))
         for what, path in labelled:
             # Walked against no roots, so only a walk that cannot finish
             # has a reason here.
@@ -2597,8 +2730,16 @@ class BoundedRunner:
                 raise _grant_link_refusal(subject, reason)
         origins = _reached(origins, walks)
         grants = _reached(grants, walks)
-        bag_reached = _reached({"bag": bag_paths}, walks)["bag"]
-        _refuse_over_wide_grants(subject, _reached(bag_grants, walks))
+        bag_reached = tuple(
+            reached
+            for reached in (walks[path].reached for path in bag_paths)
+            if reached is not None
+        )
+        if declared.paths is not None:
+            _refuse_a_moved_declaration(subject, path_grants, walks)
+        _refuse_over_wide_grants(
+            subject, _reached(path_grants, walks), declared=declared.paths is not None
+        )
         write_grants = (
             *grants[protocol.FIELD_WRITE_DIRS],
             *grants[protocol.FIELD_WRITE_FILES],

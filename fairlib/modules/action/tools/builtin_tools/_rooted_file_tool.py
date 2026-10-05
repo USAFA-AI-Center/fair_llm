@@ -23,7 +23,7 @@ from fairlib.core.errors import (
 )
 from fairlib.core.interfaces.tools import AbstractTool, SideEffect
 from fairlib.core.limits import exact_int, exact_isinstance, exception_text, type_name
-from fairlib.core.sandbox import JsonValue
+from fairlib.core.sandbox import JsonValue, PathGrants
 from fairlib.core.security_context import current_security_manager
 
 # Bytes sampled from the head of a file to decide whether it is binary. A NUL in
@@ -180,6 +180,16 @@ class _RootedTool(AbstractTool):
                 names a home directory that cannot be determined.
         """
         self._root = normalize_root(root)
+        # The root is the tool's path grant: read for a read-only tool and
+        # written by a mutating one. An isolated child reaches it through
+        # this declaration, with no capability bag the root itself and under
+        # a bag the part of it the bag's path prefixes grant.
+        granted = (str(self._root),)
+        self.path_grants = (
+            PathGrants(write=granted)
+            if self.side_effect is SideEffect.MUTATING
+            else PathGrants(read=granted)
+        )
 
     @property
     def root(self) -> Path:
@@ -191,9 +201,8 @@ class _RootedTool(AbstractTool):
 
         A subclass with further constructor parameters adds them, resolved
         here in the parent, so the child never reads them again from its
-        own settings. The root is a construction argument, not a grant: an
-        isolated child reaches the root only when the manager's capability
-        bag grants it, and with no bag it reaches nothing under the root.
+        own settings. The root is a construction argument; what an isolated
+        child may reach of it is path_grants.
         """
         return {"root": str(self._root)}
 

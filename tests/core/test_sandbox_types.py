@@ -1162,3 +1162,25 @@ class TestANamedEntryThatIsNotANumber:
         text = str(caught.value)
         assert "counts take a whole number" in text
         assert "byte counts" not in text
+
+
+def test_path_grants_refuse_a_relative_or_nul_path_and_resolve_links(
+    tmp_path: Path,
+) -> None:
+    from fairlib.core.sandbox import PathGrants
+
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real)
+    grants = PathGrants(
+        read=(str(tmp_path / "link"), str(real), str(tmp_path)),
+        write=(str(tmp_path / "link"),),
+    )
+    assert grants.read == tuple(sorted({str(real.resolve()), str(tmp_path.resolve())}))
+    assert grants.write == (str(real.resolve()),)
+    for bad in ("relative/dir", "~/notes", f"{tmp_path}/a\0b", ""):
+        with pytest.raises(ConfigurationError):
+            PathGrants(read=(bad,))
+    for wrong in ([str(tmp_path)], (Path(tmp_path),)):
+        with pytest.raises(ConfigurationError):
+            PathGrants(write=wrong)  # type: ignore[arg-type]

@@ -273,13 +273,15 @@ answer = result.value if result.completed else result.raised.text
   and seccomp. Everywhere else, and on aarch64 until it is verified, a run that
   requires it raises `SandboxUnavailableError`; it never runs at a weaker
   level or in-process. `BOUNDED` runs on Linux only.
-- A manager that holds a `CapabilityBag` carries it into the child. At
-  `ISOLATED` each granted path prefix is also a kernel rule, and those grants
-  are the only host paths the tool reaches: a rooted file tool such as
-  `ReadFileTool(root=...)` declared `ISOLATED` under a manager with no bag
-  reaches nothing under its root, because its root is a constructor argument,
-  not a grant. Grant the root in the bag. A granted path must exist; a missing
-  one is refused with `ConfigurationError` before any child starts.
+- At `ISOLATED` a tool reaches the host paths its `path_grants` declares,
+  each a kernel rule: a rooted file tool such as `ReadFileTool(root=...)`
+  declares its root (read, and written by a mutating tool such as `ShellTool`
+  or `WriteFileTool`). Without a bag the declaration alone applies. A manager
+  that holds a `CapabilityBag` carries it into the child, and its path
+  prefixes are the ceiling each tool's declaration is cut to: the tool gets
+  the intersection of the two, never more than either. A granted path must
+  exist; a missing one is refused with `ConfigurationError` before any child
+  starts.
 - The whole package directory of an isolated tool's module is readable by the
   child; keep secrets out of that package.
 - `limits.compute.max_tasks` bounds the processes AND threads of the child's

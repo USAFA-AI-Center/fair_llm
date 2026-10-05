@@ -825,13 +825,15 @@ class TestInTheIsolatedChild:
         assert "Permission denied" in text
         assert not (outside / "leak.txt").exists()
 
-    def test_a_second_bag_path_is_writable_too(self, root, tmp_path):
+    def test_a_second_bag_path_is_not_the_shells_to_write(self, root, tmp_path):
+        """The shell writes its declared root cut to the bag, never another prefix."""
         other = tmp_path / "other"
         other.mkdir()
         executor = _executor(ShellTool(root), paths=[str(root), str(other)])
         text = _shell(executor, f"echo x > {other}/also.txt")
-        assert "(exit 0)" in text
-        assert (other / "also.txt").read_text() == "x\n"
+        assert "(exit 0)" not in text
+        assert "Permission denied" in text
+        assert not (other / "also.txt").exists()
 
     def test_a_socket_fails(self, root):
         probe = (
@@ -923,11 +925,23 @@ class TestInTheIsolatedChild:
         assert "Permission denied" in text
         assert "file contents here" not in text
 
-    def test_no_bag_refuses_the_root_naming_the_fix(self, root):
+    def test_no_bag_runs_in_the_declared_root(self, root):
         executor = _executor(ShellTool(root), manager=BasicSecurityManager())
-        with pytest.raises(ToolInvocationError) as caught:
-            _shell(executor, "echo hi")
-        assert "grant the root in a CapabilityBag path prefix" in str(caught.value)
+        text = _shell(executor, "cat hello.txt")
+        assert "(exit 0)" in text
+        assert "file contents here" in text
+
+    def test_no_bag_writes_the_root_and_only_the_root(self, root, tmp_path):
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        executor = _executor(ShellTool(root), manager=BasicSecurityManager())
+        text = _shell(executor, "echo written > made.txt")
+        assert "(exit 0)" in text
+        assert (root / "made.txt").read_text() == "written\n"
+        text = _shell(executor, f"echo x > {outside}/leak.txt")
+        assert "(exit 0)" not in text
+        assert "Permission denied" in text
+        assert not (outside / "leak.txt").exists()
 
     def test_an_added_program_runs(self, root):
         from fairlib.modules.security.bounded_runner import missing_executables

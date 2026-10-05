@@ -448,12 +448,13 @@ component of the agent's design.
   manager says which levels this host reaches.
 \item
   \textbf{Grants inside the child:} A security manager that holds a
-  capability bag carries it into the child. At the isolated level each
-  granted path is also a kernel rule, and those grants are the only host
-  paths the tool reaches, so a rooted file tool declared isolated under a
-  manager with no bag reaches nothing under its root. A tool that mutates
-  writes every path its bag grants, so the ShellTool's bag should hold
-  only its root.
+  capability bag carries it into the child. At the isolated level a tool
+  reaches the host paths its path\_grants declares, each a kernel rule: a
+  rooted file tool declares its root, read for a read-only tool and
+  written by a mutating one such as the ShellTool. With no bag the
+  declaration alone applies; under a bag the tool gets the intersection of
+  its declaration and the bag's path prefixes, so a bag may grant wider
+  read prefixes without widening what the ShellTool writes.
 \end{itemize}
 
 What is still the adopter's responsibility:

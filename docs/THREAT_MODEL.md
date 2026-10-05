@@ -209,8 +209,11 @@ untrusted text there.
   rule either. The rules for the child's own code (the tool module's
   origin rules) do not count there, since no dispatch writes them: a
   package linked into site-packages keeps its rule. The refusal sees only the write grants of the dispatch being
-  resolved: a path that another manager's bag grants is outside it, and a
-  program planted there shadows a declared one as a package's script does.
+  resolved: a path that another manager's bag grants is outside it, and so is
+  the declared write root of another tool run with no bag; a program planted
+  there shadows a declared one as a package's script does. A declared path
+  grant is held to more: any link on its way is refused, since the
+  declaration resolved it when it was built.
   A declared program whose loader the interpreter's
   own library directories do not hold (an interpreter built apart from the
   system's, as uv, pyenv, conda and setup-python install, or a host whose
@@ -276,8 +279,9 @@ untrusted text there.
 - A manager that holds a capability bag carries it into a bounded or isolated
   child, where a manager built from that bag alone checks the grants a tool
   checks in `acall`; that check is as cooperative as it is in-process. At
-  `ISOLATED` the granted path prefixes are also Landlock rules, each bound to
-  the object at the prefix's real path when the child starts, so code in the
+  `ISOLATED` the granted paths (the tool's declared `path_grants`, cut to the
+  bag's prefixes) are also Landlock rules, each bound to the object at the
+  path's real path when the child starts, so code in the
   child reaches no host path beyond its own code, its working directory and
   those grants, even past the tool's own checks (the next item says what the
   child's code covers); at
@@ -286,9 +290,14 @@ untrusted text there.
   resource. A bounded child is a resource bound, not isolation: it runs as the
   same user and is for fairlib's own compute, never model-written code.
 - An isolated child reaches a host path beyond its code and working directory
-  only through the bag's path grants. With no bag it holds no path rule at
-  all, so an isolated rooted file tool reaches nothing under its root; the
-  root is a constructor argument, not a grant. The whole package directory of
+  only through its tool's declared `path_grants`, cut to the bag's path
+  prefixes when a bag is carried (the intersection, never wider than either),
+  or, for a tool that declares none, through the bag's path prefixes. With no
+  bag the declaration alone applies: an isolated rooted file tool reads its
+  root, and an isolated `ShellTool` or rooted write tool writes its root, and
+  only its root. A declared path is resolved when the declaration is built,
+  so a dispatch whose declared path has come to pass a link is refused before
+  any child starts. The whole package directory of
   an isolated tool's module is readable by the child, so keep secrets out of
   that package.
 - The isolated child's seccomp filter lets a call that names a process by pid

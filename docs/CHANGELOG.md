@@ -1508,11 +1508,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** a bounded child does not start a bounded child. A tool that runs its own bounded run (such as
   `CodeExecutionTool`) and is named under `limits.compute.tools` has its inner run refused with
   `SandboxUnavailableError` naming the setting.
-- **Breaking:** a capability-bag path prefix that would give an isolated child the filesystem root, the
-  interpreter or the fairlib package, for reading or for writing, is refused with `ConfigurationError` before any
-  process starts.
+- **Breaking:** a capability-bag path prefix or a declared path grant that would give an isolated child the
+  filesystem root, the interpreter or the fairlib package, for reading or for writing, is refused with
+  `ConfigurationError` before any process starts.
 - **Breaking:** a scoped bounded run that exits 1 before its handshake is reported as `SandboxUnavailableError`
   naming the launcher, with its stderr quoted (bounded), whatever that stderr says.
+- **Breaking:** an isolated tool runs with its declared `path_grants`. With no bag, a rooted file tool reads its
+  root, and a rooted write tool or `ShellTool` also writes it (and only it). Under a bag, a tool gets the
+  intersection of its declaration and the bag's path prefixes (a declared path wider than a prefix is cut to that
+  prefix), and a mutating tool with a declaration writes only that intersection of its write paths; a tool that
+  declares no path grants keeps the bag's prefixes as its rules. A declared path is resolved when the declaration
+  is built, and a dispatch whose declared path has come to pass a link is refused with `ConfigurationError` before
+  any process starts. Migration: a bag keeps the path prefixes it grants; they are the ceiling each tool's root is
+  cut to.
 - **Breaking:** integer settings and arguments read by the file tools, the security manager, the executor, the
   summarizer and the cost budget are exact integers or `ConfigurationError`:
   `BasicSecurityManager(external_call_ceiling=...)`, `set_external_tool_ceiling`, `limits.budget.max_external_calls`,
@@ -2530,6 +2538,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lists. Path prefixes are absolute after `~` expansion; `models` holds model ids as the adapter reports them
   (`describe_config().model_name`), not aliases.
 - `fairlib.core.limits.exact_int(value, name, minimum=0)`: an integer setting or argument read without conversion.
+- `AbstractTool.path_grants` and `PathGrants(read=, write=)`: the host paths a tool's isolated child is granted,
+  absolute and resolved when built; the tool conformance check `path_grants_well_formed`.
 - `ToolCallResult.security_refusal`: the `CapabilityAttenuationError` a call was refused with, else None; an agent
   loop that dispatches through `aexecute_batch` raises it before rendering that batch's observations.
 - `AbstractSecurityManager.bind_event_bus` (no-op default): the bus a manager publishes on, replaced by a later

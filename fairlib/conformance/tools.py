@@ -113,7 +113,7 @@ from fairlib.core.prompts.schema_render import (
     render_schema_example,
     render_schema_fields,
 )
-from fairlib.core.sandbox import IsolationLevel, is_json_value
+from fairlib.core.sandbox import IsolationLevel, PathGrants, is_json_value
 from fairlib.core.security_context import (
     current_security_manager,
     security_manager_scope,
@@ -820,6 +820,55 @@ def _check_executables(case: ToolConformanceCase) -> ConformanceFinding:
     return _passed(check, f"{len(declared)} program(s) resolve on this host")
 
 
+def _check_path_grants(case: ToolConformanceCase) -> ConformanceFinding:
+    """The host paths a tool declares are a PathGrants an isolated child may be given.
+
+    Each declared path exists here, is not one an isolated child is never
+    granted (the filesystem root, the interpreter, the fairlib package),
+    and only a MUTATING tool declares a write path. The declaration is
+    honored at the isolated level only; a tool that runs in-process by
+    default may still declare its paths for an instance raised to it.
+    """
+    check = "path_grants_well_formed"
+    declared = getattr(case.tool, "path_grants", PathGrants())
+    if type(declared) is not PathGrants:
+        return _failed(
+            check, f"path_grants must be a PathGrants, not a {type_name(declared)}"
+        )
+    paths = (*declared.read, *declared.write)
+    if not paths:
+        return _passed(check, "none declared")
+    if declared.write and getattr(case.tool, "side_effect", None) is not (
+        SideEffect.MUTATING
+    ):
+        return _failed(
+            check,
+            "a tool that declares a write path is SideEffect.MUTATING; declare "
+            "the path read, or the tool MUTATING",
+        )
+    for path in paths:
+        if not os.path.exists(path):
+            return _failed(check, f"the declared path {path} does not exist")
+    if sys.platform.startswith("linux"):
+        from fairlib.modules.security import confinement
+
+        layout = confinement.InterpreterLayout.current()
+        for path in paths:
+            refusal = confinement.reached_grant_refusal(
+                path,
+                layout,
+                directory=os.path.isdir(path),
+                writes=path in declared.write,
+            )
+            if refusal is not None:
+                return _failed(
+                    check,
+                    f"the declared path {path} is one an isolated child is never "
+                    f"granted: {refusal}",
+                )
+    return _passed(check, f"{len(paths)} path(s) declared, honored when isolated")
+
+
 def _check_child_construction(case: ToolConformanceCase) -> ConformanceFinding:
     """A tool that runs in a child can be rebuilt there before any child starts.
 
@@ -1390,6 +1439,7 @@ _CHECKS: Tuple[Tuple[str, _Check], ...] = (
     ("network_declaration", _bounded_static(_check_network_declaration)),
     ("isolation_declaration", _bounded_static(_check_isolation_declaration)),
     ("executables", _bounded_static(_check_executables)),
+    ("path_grants_well_formed", _bounded_static(_check_path_grants)),
     ("child_construction", _bounded_static(_check_child_construction)),
     ("catalog_from_schema", _bounded_static(_check_catalog_from_schema)),
     ("on_run_start", _bounded_static(_check_on_run_start)),

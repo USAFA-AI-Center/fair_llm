@@ -14,12 +14,14 @@ Two containment boundaries are on display. Every file tool is confined to the
 granted root, so an edit cannot land outside the project. The shell tool runs
 every command in an isolated child process: the executor's security manager
 (BasicSecurityManager) carries a capability bag that grants the tools, the
-agent's model and exactly the project root, and the child is confined by the
-kernel to what that bag grants. Each shell call runs under a timeout, after
-which the command and everything it started are ended. The demo prints every
-tool call with its input as it returns, a BoundedRunEvent for every shell
-call naming the level the child reached, and at the end the shell output of
-the last check the agent ran.
+agent's model and the project root, and the kernel confines the child to the
+shell's declared path grant (its root, written) cut to that bag. Each shell
+call runs under a timeout, after which the command and everything it started
+are ended. The demo prints every tool call with its input as it returns, a
+BoundedRunEvent for every shell call naming the level the child reached, and
+at the end the shell output of the last check the agent ran. Last, with no bag
+at all, an isolated read_file reads the fixed source from its declared root
+alone.
 """
 
 import asyncio
@@ -34,6 +36,7 @@ from fairlib import (
     GlobTool,
     GrepTool,
     HuggingFaceAdapter,
+    IsolationLevel,
     ListDirTool,
     ReadFileTool,
     RoleDefinition,
@@ -56,9 +59,10 @@ SHELL_TIMEOUT_SECONDS = 60
 
 # What the shell's isolated child can and cannot do with the bag built below.
 CONFINEMENT_CLAIM = (
-    "Commands run in a confined child. It writes only the paths its capability "
-    "bag grants (here, just the project root) and its own scratch directory; it "
-    "reads only those plus the interpreter, the system libraries, fairlib's code "
+    "Commands run in a confined child. It writes only its declared root cut to "
+    "the capability bag's path prefixes (here, the project root) and its own "
+    "scratch directory; it reads only those plus the interpreter, the system "
+    "libraries, fairlib's code "
     "and the declared programs; it opens no network or listening socket (only a "
     "connected Unix stream pair); it can still read any path's metadata and see "
     "which processes exist."
@@ -131,9 +135,10 @@ async def main():
         build_fixture(root)
 
         # One capability bag for the whole executor: the tools by capability,
-        # the agent's own model, and exactly the project root. The shell's
-        # isolated child writes every path the bag grants, so the bag holds
-        # only the root.
+        # the agent's own model, and the project root. Each tool declares its
+        # root as its path grant, and the bag's path prefixes are the ceiling
+        # that declaration is cut to, so the shell writes only the root even
+        # when a bag grants wider read prefixes for other tools.
         model_id = llm.describe_config().model_name
         bag = CapabilityBag.from_grants(
             tools=["shell.exec", "filesystem.read", "filesystem.write"],
@@ -220,6 +225,19 @@ async def main():
         # changed the file on disk, not just claimed to.
         print("\nFinal app/calculator.py on disk:")
         print((root / "app" / "calculator.py").read_text())
+
+        # With no capability bag the declaration alone applies: an isolated
+        # read_file reaches its own root, and nothing outside it.
+        bagless = BasicSecurityManager()
+        reader = ReadFileTool(root)
+        reader.isolation = IsolationLevel.ISOLATED
+        reader_registry = ToolRegistry()
+        reader_registry.register_tool(reader)
+        print(f"No bag; read_file declares {reader.path_grants}.")
+        text = await ToolExecutor(reader_registry, bagless).aexecute(
+            "read_file", {"path": "app/calculator.py"}
+        )
+        print(f"Isolated read_file of app/calculator.py with no bag:\n{text}")
 
 
 if __name__ == "__main__":

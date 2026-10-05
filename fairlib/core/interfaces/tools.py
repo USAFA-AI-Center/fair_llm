@@ -38,7 +38,7 @@ from fairlib.core.errors import (
 )
 from fairlib.core.limits import exact_isinstance, exact_str, exception_text, type_name
 from fairlib.core.message import FINAL_ANSWER_TOOL
-from fairlib.core.sandbox import IsolationLevel, JsonValue
+from fairlib.core.sandbox import IsolationLevel, JsonValue, PathGrants
 from fairlib.core.tool_input_schema import input_json_schema
 
 
@@ -314,11 +314,12 @@ class AbstractTool(ABC):
     # none, and where no manager reaches that level the dispatch raises
     # SandboxUnavailableError, never in-process. The manager's capability
     # bag travels to the child, where a manager built from it alone checks
-    # the grants acall checks; at ISOLATED its path grants are also kernel
-    # rules, and the only paths it reaches: with no bag an isolated child
-    # holds no path rule, so a rooted file tool reaches nothing under its
-    # root; a MUTATING isolated tool writes every path the bag grants. The
-    # child holds no egress allowlist, so a tool that reaches the network
+    # the grants acall checks. At ISOLATED the child reaches the paths of
+    # path_grants: with no bag the declaration alone, under a bag the
+    # intersection of the declaration and the bag's path prefixes; a
+    # MUTATING isolated tool that declares nothing writes every path the
+    # bag grants, and with no bag reaches no path. The child holds no
+    # egress allowlist, so a tool that reaches the network
     # cannot declare an isolation level. An instance may raise its class's
     # level, never lower it: the executor refuses an instance whose level
     # does not satisfy the class declaration.
@@ -346,6 +347,23 @@ class AbstractTool(ABC):
     program it starts, so subprocess.run with a timeout cannot end one below
     Landlock ABI 6; a declared program's time bound is the dispatch wall
     (limits.compute.tools.<name>.wall_seconds).
+    """
+
+    path_grants: PathGrants = PathGrants()
+    """Host paths this tool's isolated child is granted, read and write (PathGrants).
+
+    A class attribute, or an instance attribute set at construction: a
+    rooted file tool declares its root, read for a read-only tool and write
+    for a mutating one. Honored at IsolationLevel.ISOLATED only, where each path
+    is a kernel rule; with no capability bag the declaration alone applies,
+    and under a bag the child gets the intersection of the declaration and
+    the bag's path prefixes, never wider than either. The dispatch reads it
+    once, before any child starts, and refuses a value that is not a
+    PathGrants, a path that does not exist, one that now passes a link, and
+    one an isolated child is never granted (the filesystem root, the
+    interpreter, the fairlib package). A write path belongs to a MUTATING
+    tool. A manager that runs the request itself honors the declaration or
+    refuses the run. The default, empty, grants nothing.
     """
 
     def bounded_construction(self) -> Mapping[str, JsonValue]:

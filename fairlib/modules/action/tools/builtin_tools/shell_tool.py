@@ -319,8 +319,9 @@ def _check_root_reachable(root: Path, tool_name: str) -> None:
     except PermissionError as exc:
         raise ToolInvocationError(
             f"The shell's root {root} is not readable in its isolated child: "
-            "it is not granted, or not readable by this user. If it is not "
-            "granted, grant the root in a CapabilityBag path prefix: "
+            "the capability bag's path prefixes do not cover it, or it is not "
+            "readable by this user. If the bag does not cover it, grant the root "
+            "in a CapabilityBag path prefix: "
             "CapabilityBag.from_grants(tools=['shell.exec'], "
             f"path_prefixes=['{root}'], models=[<the agent's model>]) on the "
             "executor's security manager (an agent's run also needs its model "
@@ -547,9 +548,11 @@ class ShellTool(_RootedTool):
         """Run commands from root with the named host programs.
 
         Args:
-            root: the directory a command runs in (its working directory). The
-                executor's security manager must grant it in its capability
-                bag, or every call is refused naming the fix.
+            root: the directory a command runs in (its working directory),
+                and the tool's path grant: the isolated child writes it and
+                nothing else of the host. When the executor's security manager
+                carries a capability bag, the bag's path prefixes must cover
+                the root, or every call is refused naming the fix.
             executables: the host programs the child may run, each a bare
                 program name; sh and python3 are always added. It replaces
                 DEFAULT_SHELL_EXECUTABLES.

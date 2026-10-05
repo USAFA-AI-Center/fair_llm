@@ -2210,3 +2210,27 @@ def test_a_catalog_example_refused_only_at_a_placeholder_passes(schema, status):
     tool_class = type("_TypedLeafTool", (EchoTool,), {"input_schema": schema})
     report = check_tool_conformance(_case(tool_class()))
     assert _status(report, "catalog_from_schema") is status, report.render()
+
+
+def test_a_malformed_path_grants_declaration_fails_the_check(tmp_path):
+    from fairlib.core.sandbox import PathGrants
+
+    assert _status(
+        check_tool_conformance(_case(EchoTool())), "path_grants_well_formed"
+    ) is (CheckStatus.PASSED)
+    readable = PathGrants(read=(str(tmp_path),))
+    declared = _IsolatedEchoTool()
+    declared.path_grants = readable
+    report = check_tool_conformance(_case(declared))
+    assert _status(report, "path_grants_well_formed") is CheckStatus.PASSED
+
+    def failure(value: object) -> str:
+        tool = _IsolatedEchoTool()
+        tool.path_grants = value
+        report = check_tool_conformance(_case(tool))
+        assert _status(report, "path_grants_well_formed") is CheckStatus.FAILED
+        return _detail(report, "path_grants_well_formed")
+
+    assert "PathGrants" in failure({"read": [str(tmp_path)]})
+    assert "does not exist" in failure(PathGrants(read=(str(tmp_path / "gone"),)))
+    assert "MUTATING" in failure(PathGrants(write=(str(tmp_path),)))
