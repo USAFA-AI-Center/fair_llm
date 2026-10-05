@@ -373,3 +373,116 @@ def test_the_seam_never_probes_a_budget_method(module):
         and node.args[1].value in _BUDGET_METHODS
     ]
     assert probes == []
+
+
+_DEFERRING_CHILD = """
+import sys
+import time
+from pathlib import Path
+
+import fairlib.core.budget as budget_module
+from fairlib.core.budget import CostBudget, CostRates
+
+budget_module._DayLedgerFileLock._LOCK_TIMEOUT_S = 0.05
+budget = CostBudget(
+    day_usd_ceiling=100.0,
+    rates=CostRates(usd_per_prompt_token=0.001),
+    day_ledger_path=Path(sys.argv[1]),
+)
+budget.settle_usd(0.75)
+print("deferred", flush=True)
+time.sleep(120)
+"""
+
+
+def _ledger_budget(ledger: Path) -> CostBudget:
+    from fairlib.core.budget import CostRates
+
+    return CostBudget(
+        day_usd_ceiling=100.0,
+        rates=CostRates(usd_per_prompt_token=0.001),
+        day_ledger_path=ledger,
+    )
+
+
+def _transact(budget: CostBudget) -> None:
+    with budget._lock:
+        budget._ledger_transaction(lambda data: None)
+
+
+def _day_of(ledger: Path) -> float:
+    import json
+
+    from fairlib.core.budget import _utc_day_key
+
+    return json.loads(ledger.read_text(encoding="utf-8")).get(_utc_day_key(), 0.0)
+
+
+def test_a_settle_past_the_wait_survives_a_process_exit(tmp_path: Path) -> None:
+    """A deferred charge outlives its SIGKILLed writer and another process folds it."""
+    import os
+    import select
+    import signal
+    import subprocess
+    import sys
+
+    fcntl = pytest.importorskip("fcntl")
+    ledger = tmp_path / "day.json"
+    script = tmp_path / "defer.py"
+    script.write_text(_DEFERRING_CHILD, encoding="utf-8")
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(_CORE.parents[1])
+    holder = (tmp_path / "day.json.lock").open("a+", encoding="utf-8")
+    fcntl.flock(holder.fileno(), fcntl.LOCK_EX)
+    child = subprocess.Popen(
+        [sys.executable, str(script), str(ledger)],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        ready, _, _ = select.select([child.stdout], [], [], 60)
+        assert ready, "the child never reported its deferral"
+        assert child.stdout is not None
+        assert child.stdout.readline().strip() == b"deferred"
+    finally:
+        child.send_signal(signal.SIGKILL)
+        child.wait(30)
+        fcntl.flock(holder.fileno(), fcntl.LOCK_UN)
+        holder.close()
+    assert child.returncode == -signal.SIGKILL
+    survivor = _ledger_budget(ledger)
+    assert survivor.day_spent_usd == pytest.approx(0.75)
+    _transact(survivor)
+    assert _day_of(ledger) == pytest.approx(0.75)
+
+
+def test_the_side_file_is_replayed_once(tmp_path: Path) -> None:
+    import fairlib.core.budget as budget_module
+    from fairlib.core.budget import _utc_day_key
+
+    ledger = tmp_path / "day.json"
+    first = _ledger_budget(ledger)
+    second = _ledger_budget(ledger)
+    first.settle_usd(1.0)
+    budget_module._write_side_file(ledger, {_utc_day_key(): 0.5})
+    assert _ledger_budget(ledger).day_spent_usd == pytest.approx(1.5)
+    for budget in (first, second, first, second):
+        _transact(budget)
+    assert _day_of(ledger) == pytest.approx(1.5)
+    assert _ledger_budget(ledger).day_spent_usd == pytest.approx(1.5)
+
+
+def test_a_torn_side_file_is_typed(tmp_path: Path) -> None:
+    ledger = tmp_path / "day.json"
+    budget = _ledger_budget(ledger)
+    budget.settle_usd(1.0)
+    side = tmp_path / "day.json.deferred"
+    side.mkdir()
+    (side / ("f" * 32 + ".json")).write_text('{"2026-', encoding="utf-8")
+    before = ledger.read_text(encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="side file"):
+        _transact(budget)
+    assert ledger.read_text(encoding="utf-8") == before
+    with pytest.raises(ConfigurationError, match="side file"):
+        _ledger_budget(ledger)

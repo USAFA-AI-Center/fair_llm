@@ -1521,6 +1521,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is built, and a dispatch whose declared path has come to pass a link is refused with `ConfigurationError` before
   any process starts. Migration: a bag keeps the path prefixes it grants; they are the ceiling each tool's root is
   cut to.
+- **Breaking:** the day ledger refuses a ledger path that is a symbolic link (an `O_NOFOLLOW` open, at construction
+  and in every transaction) and a ledger file holding a negative day value (`ConfigurationError`); the ledger,
+  side-file and work-queue lock files are opened without following a symbolic link. A charge or release deferred
+  past the ledger wait is written to its own file in `<ledger>.deferred/` and folded into the ledger exactly once,
+  on the day it was deferred for, by the next ledger transaction of any process; a folded file is removed only
+  after the ledger's directory is synced. The ledger records the folded files under the key `folded` until they
+  are removed and counts its writes under the key `seq`; a read of the day's spend outside the ledger lock retries
+  when a transaction lands during it, and otherwise refuses on an upper bound, never a lower one. A deferral whose
+  file cannot be written is kept in process, logged, and written by that budget's next transaction; a side-file
+  directory that is a symbolic link is refused with `ConfigurationError`.
 - **Breaking:** integer settings have upper bounds: every integer field of the settings schema is at most
   `2**63 - 1`, and the seconds of `limits.compute` (`cpu_seconds`, `wall_seconds`, `kill_grace_seconds`, and
   `cpu_seconds` / `wall_seconds` under `limits.compute.tools`) and of `limits.shell` (`default_timeout_seconds`,
@@ -1796,6 +1806,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to read, a `worker_id` or `lease_token` that is not text) or one that is a symbolic link refuses that job's
   release, completion or renewal with `ConfigurationError` naming the marker; other jobs are unaffected, and once
   the lease runs out the job is reclaimed and its marker rewritten. A missing marker still reads as no marker.
+- `CostBudget.mark_ledger_unusable` returns without waiting on a ledger step.
 - The sandbox liveness pids file is written atomically: a caller polling it reads the earlier file or the whole
   list, never part of one.
 - Memory exhaustion while collecting artifacts is reported as memory: under a memory bound, a child that runs out

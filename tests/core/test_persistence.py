@@ -613,3 +613,28 @@ def test_the_no_follow_open_refuses_a_link_a_fifo_and_a_directory(
         _read_json_document_no_follow(folder, what="Day ledger")
     with pytest.raises(FileNotFoundError):
         _read_json_document_no_follow(tmp_path / "absent.json", what="Day ledger")
+
+
+def test_the_confirming_directory_fsync_reports_what_it_could_not_make_durable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fairlib.core.persistence import _fsync_directory_confirmed
+
+    monkeypatch.setattr(persistence_module, "_UNSYNCED_DIRECTORIES", set())
+    assert _fsync_directory_confirmed(tmp_path) is True
+    assert _fsync_directory_confirmed(tmp_path / "absent") is False
+    real_fsync = os.fsync
+    with monkeypatch.context() as patch:
+
+        def cannot(fd: int) -> None:
+            raise OSError(errno.EINVAL, "Invalid argument")
+
+        patch.setattr(persistence_module.os, "fsync", cannot)
+        assert _fsync_directory_confirmed(tmp_path) is True
+
+        def failing(fd: int) -> None:
+            raise OSError(errno.EIO, "Input/output error")
+
+        patch.setattr(persistence_module.os, "fsync", failing)
+        assert _fsync_directory_confirmed(tmp_path) is False
+    assert os.fsync is real_fsync

@@ -241,7 +241,9 @@ def read_json_document(path: str | Path, *, what: str) -> Any:
     return _parse_document(raw, where)
 
 
-def _read_json_document_no_follow(path: str | Path, *, what: str) -> Any:
+def _read_json_document_no_follow(
+    path: str | Path, *, what: str, dir_fd: Optional[int] = None
+) -> Any:
     """Read a persisted JSON file as read_json_document does, never through a link.
 
     The file is opened by _open_regular_no_follow, so a symbolic link at
@@ -249,6 +251,8 @@ def _read_json_document_no_follow(path: str | Path, *, what: str) -> Any:
     byte is read. The day ledger, its deferred side files and the work
     queue's claim markers are read this way: a link planted at one of those
     paths never makes fairlib read, or later replace, the file it names.
+    With dir_fd, path is a name inside the directory that descriptor holds
+    open, so the directory is not looked up by path again.
 
     Raises:
         ConfigurationError: As read_json_document does, and when the path is
@@ -258,7 +262,7 @@ def _read_json_document_no_follow(path: str | Path, *, what: str) -> Any:
     """
     target = Path(path)
     where = f"{what} {target}"
-    fd = _open_regular_no_follow(target, where)
+    fd = _open_regular_no_follow(target, where, dir_fd=dir_fd)
     try:
         raw = _read_capped(fd, where)
     finally:
@@ -266,7 +270,9 @@ def _read_json_document_no_follow(path: str | Path, *, what: str) -> Any:
     return _parse_document(raw, where)
 
 
-def _open_regular_no_follow(target: Path, where: str) -> int:
+def _open_regular_no_follow(
+    target: Path, where: str, *, dir_fd: Optional[int] = None
+) -> int:
     """Open target for reading without following a link; return the descriptor.
 
     One open with O_NOFOLLOW, never a check of the path followed by an open
@@ -280,7 +286,9 @@ def _open_regular_no_follow(target: Path, where: str) -> int:
         OSError: When the open fails otherwise (FileNotFoundError included).
     """
     try:
-        fd = os.open(target, os.O_RDONLY | _NOFOLLOW | _CLOEXEC | _NONBLOCK)
+        fd = os.open(
+            target, os.O_RDONLY | _NOFOLLOW | _CLOEXEC | _NONBLOCK, dir_fd=dir_fd
+        )
     except OSError as exc:
         if exc.errno == errno.ELOOP:
             raise ConfigurationError(
@@ -388,6 +396,32 @@ def fsync_directory(directory: Path) -> None:
             _warn_unsynced_directory(directory, exc)
     finally:
         os.close(dir_fd)
+
+
+def _fsync_directory_confirmed(directory: Path) -> bool:
+    """Flush a directory entry change and report whether it is known durable.
+
+    True when the sync succeeded or the platform cannot sync a directory
+    (the errnos fsync_directory treats the same way); False when the
+    directory cannot be opened or the sync fails otherwise, which logs the
+    same bounded warning fsync_directory logs. Nothing is raised. A caller
+    that removes a file only once a rename is durable acts on True alone.
+    """
+    try:
+        dir_fd = os.open(directory, os.O_RDONLY)
+    except OSError as exc:
+        _warn_unsynced_directory(directory, exc)
+        return False
+    try:
+        os.fsync(dir_fd)
+    except OSError as exc:
+        if exc.errno in _CANNOT_SYNC_A_DIRECTORY:
+            return True
+        _warn_unsynced_directory(directory, exc)
+        return False
+    finally:
+        os.close(dir_fd)
+    return True
 
 
 def _warn_unsynced_directory(directory: Path, exc: OSError) -> None:
