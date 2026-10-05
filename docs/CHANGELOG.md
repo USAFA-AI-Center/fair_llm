@@ -1467,12 +1467,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ast.Constant`).
 - **Breaking:** an Enum member in a tool call is validated as its value (an `int` field refuses a member whose value
   is `"abc"`, and a field typed `Any` receives the member's value, not the member; a field of the Enum type still
-  receives the member). A tool is refused at registration with `ConfigurationError` naming the field and the fix
-  when its input schema holds an undiscriminated union of models on a recursive definition (`Field(discriminator=...)` on
-  each such union), a strict field of any `Enum` type (`Field(strict=True)` or a strict model config; drop `strict`
-  on that field), or a `Literal` or union tag whose value is a member of a plain `Enum` or `Flag` (write
-  `Literal["abc"]` or use the Enum type). A `Literal` of a `str`/`int` Enum member and every non-strict Enum field
-  register as before. MCP tools are not affected: their input model holds JSON scalar or `Any` fields only.
+  receives the member). A tool is refused at registration with `ConfigurationError` naming the field and the fix when
+  its input schema holds an undiscriminated union of models on a recursive definition (`Field(discriminator=...)` on
+  each such union), a strict field of any `Enum` type (`Field(strict=True)` or a strict model config; drop `strict` on
+  that field), or a `Literal` or union tag whose value is a member of a plain `Enum` or `Flag` (write `Literal["abc"]`
+  or use the Enum type). A `Literal` of a `str`/`int` Enum member and every non-strict Enum field register as before.
+  MCP tools are not affected: their input model holds JSON scalar or `Any` fields only.
 - **Breaking:** `AbstractSecurityManager` enforces the capability bag a manager stores. The default
   `check_tool_capability`, `check_path_capability`, `check_host_capability` and `check_model_capability` read
   `get_capability_bag()`: with no bag every check permits; with a bag, a resource the bag does not grant is refused
@@ -1551,15 +1551,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cut to.
 - **Breaking:** the day ledger refuses a ledger path that is a symbolic link (an `O_NOFOLLOW` open, at construction
   and in every transaction) and a ledger file holding a negative day value (`ConfigurationError`); the ledger,
-  side-file and work-queue lock files are opened without following a symbolic link. A charge or release deferred
-  past the ledger wait is written to its own file in `<ledger>.deferred/` and folded into the ledger exactly once,
-  on the day it was deferred for, by the next ledger transaction of any process; a folded file is removed only
-  after the ledger's directory is synced. The ledger records the folded files under the key `folded` until they
-  are removed and counts its writes under the key `seq`; a read of the day's spend outside the ledger lock retries
-  when a transaction lands during it, and otherwise refuses on an upper bound, never a lower one, with a warning
-  naming the ledger the first time it happens for that ledger path in the process and again after a read of that
-  path is exact (the fallbacks between log at debug). A deferral whose file cannot be written is kept in process, logged, and written by that budget's next transaction; a side-file
-  directory that is a symbolic link is refused with `ConfigurationError`.
+  side-file and work-queue lock files are opened without following a symbolic link. A charge or release deferred past
+  the ledger wait is written to its own file in `<ledger>.deferred/` and folded into the ledger exactly once, on the
+  day it was deferred for, by the next ledger transaction of any process; a folded file is removed only after the
+  ledger's directory is synced. The ledger records the folded files under the key `folded` until they are removed and
+  counts its writes under the key `seq`; a read of the day's spend outside the ledger lock retries when a transaction
+  lands during it, and otherwise refuses on an upper bound, never a lower one, with a warning naming the ledger the
+  first time it happens for that ledger path in the process and again after a read of that path is exact (the
+  fallbacks between log at debug). A deferral whose file cannot be written is kept in process, logged, and written by
+  that budget's next transaction; a side-file directory that is a symbolic link is refused with `ConfigurationError`.
 - **Breaking:** a `Message`'s tool calls are plain JSON data, or the message is refused when it is built. A tool
   call is read by its real type: a `str` subclass as its text, any mapping as a dict, a list or tuple (a subclass
   included) as a tuple, an `int` or `float` subclass as its exact base; a set, bytes, a deque or any other object, a
@@ -1582,12 +1582,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Migration: an adapter returns its model's control-token texts, or `frozenset()` when its wire carries roles as
   structure.
 - **Breaking:** integer settings have upper bounds: every integer field of the settings schema (the agent's
-  `max_parse_attempts`, its loop-guard thresholds and `tool_dispatch.max_tool_retries` included) is at most
-  `2**63 - 1`, each `security.allowed_egress` port is in 0..65535, and the seconds of `limits.compute`
-  (`cpu_seconds`, `wall_seconds`, `kill_grace_seconds`, and `cpu_seconds` / `wall_seconds` under `limits.compute.tools`) and of `limits.shell` (`default_timeout_seconds`,
-  `max_timeout_seconds`) at most `2**31 - 1`. The ceilings are checked at load and when a `ComputeBounds` is built
-  in code; a value past its ceiling is `ConfigurationError`. A cap read from settings that holds an int wider than
-  64 bits is refused naming its width.
+  `max_parse_attempts`, its loop-guard thresholds and `tool_dispatch.max_tool_retries` included) is at most `2**63 -
+  1`, each `security.allowed_egress` port is in 0..65535, and the seconds of `limits.compute` (`cpu_seconds`,
+  `wall_seconds`, `kill_grace_seconds`, and `cpu_seconds` / `wall_seconds` under `limits.compute.tools`) and of
+  `limits.shell` (`default_timeout_seconds`, `max_timeout_seconds`) at most `2**31 - 1`. The ceilings are checked at
+  load and when a `ComputeBounds` is built in code; a value past its ceiling is `ConfigurationError`. A cap read from
+  settings that holds an int wider than 64 bits is refused naming its width.
 - **Breaking:** integer settings and arguments read by the file tools, the security manager, the executor, the
   summarizer and the cost budget are exact integers or `ConfigurationError`:
   `BasicSecurityManager(external_call_ceiling=...)`, `set_external_tool_ceiling`, `limits.budget.max_external_calls`,
