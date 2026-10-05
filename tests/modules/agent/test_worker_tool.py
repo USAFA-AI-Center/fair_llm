@@ -860,7 +860,7 @@ def test_nested_worker_cannot_recover_tool_absent_from_delegator():
     from fairlib.core.interfaces.tools import AbstractTool, StringInput, TextResult
     from fairlib.modules.action.executor import ToolExecutor
     from fairlib.modules.action.tools.registry import ToolRegistry
-    from fairlib.modules.agent.worker_manager import _wire_isolation
+    from fairlib.modules.agent.worker_manager import _wire_isolation, _worker_ceilings
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
     class _Shell(AbstractTool):
@@ -910,9 +910,7 @@ def test_nested_worker_cannot_recover_tool_absent_from_delegator():
         side_effect=SideEffect.READ_ONLY,
         parent_bag=parent,
     )
-    _wire_isolation(
-        [mid], capability_bag=parent, communicator=None, parent_agent_id="mgr"
-    )
+    _wire_isolation(_worker_ceilings([mid], parent, "mgr"), communicator=None)
     assert mid.effective_child_bag() is not None
     assert "shell" not in mid.effective_child_bag().tools
     assert inner.parent_bag is not None
@@ -1016,3 +1014,62 @@ def test_a_fresh_child_manager_publishes_on_the_worker_executor_bus():
     result = asyncio.run(tool.acall(WorkerSubtaskInput(subtask="probe")))
     assert result.summary == "probed"
     assert [event.outcome for event in seen] == [BoundedRunEvent.Outcome.REFUSED]
+
+
+def _mock_manager_llm():
+    from unittest.mock import MagicMock
+
+    from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+
+    llm = MagicMock(spec=AbstractChatModel)
+    llm.describe_config.return_value = ModelDescription(
+        adapter="Mock", model_name="mock", provider="mal", adapter_kwargs={}
+    )
+    return llm
+
+
+def test_a_worker_bag_with_no_parent_bag_is_refused_at_the_end_of_wiring():
+    """A top-level worker_bag that wiring would leave with no parent bag is refused."""
+    from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+
+    tool = _tool(worker_bag=CapabilityBag.from_grants(tools=["x"]))
+    with pytest.raises(ConfigurationError, match="echo_worker"):
+        build_worker_manager(_mock_manager_llm(), [tool])
+    assert tool.parent_bag is None
+
+
+def test_a_worker_bag_with_no_parent_bag_is_refused_for_a_nested_worker():
+    """A nested worker_bag whose delegator installs no bag is refused by name."""
+    from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+
+    inner = _tool(
+        name="inner_worker", worker_bag=CapabilityBag.from_grants(tools=["x"])
+    )
+
+    class _Mid(BaseAgent):
+        def __init__(self):
+            registry = ToolRegistry()
+            registry.register_tool(inner)
+            self.tool_executor = ToolExecutor(registry)
+            self.planner = type("P", (), {"tool_registry": registry})()
+
+        async def arun(self, user_input):
+            return "mid"
+
+    mid = _tool(_Mid(), name="mid_worker")
+    with pytest.raises(ConfigurationError, match="inner_worker"):
+        build_worker_manager(_mock_manager_llm(), [mid])
+    assert inner.parent_bag is None and mid.parent_bag is None
+
+
+def test_a_worker_bag_with_no_parent_bag_is_refused_at_delegation():
+    """A tool used outside the helper refuses to run its worker unscoped."""
+    from fairlib.core.capability_bag import CapabilityBag
+
+    worker = _EchoWorker()
+    tool = _tool(worker, worker_bag=CapabilityBag.from_grants(tools=["x"]))
+    with pytest.raises(ConfigurationError, match="echo_worker"):
+        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+    assert worker.seen == []

@@ -16,7 +16,11 @@ import pytest
 
 from fairlib.core.budget import BudgetScope
 from fairlib.core.capability_bag import CapabilityBag
-from fairlib.core.errors import CapabilityDeniedError, ConfigurationError
+from fairlib.core.errors import (
+    CapabilityAttenuationError,
+    CapabilityDeniedError,
+    ConfigurationError,
+)
 from fairlib.core.events import BoundedRunEvent, BudgetExceededEvent
 from fairlib.core.interfaces.llm import (
     GENERATION_OPTION_NAMES,
@@ -293,19 +297,19 @@ def test_tool_parent_bag_keeps_worker_fail_closed_without_manager_bag() -> None:
     )
 
 
-def test_manager_bag_without_parent_bag_keeps_worker_fail_closed() -> None:
-    """A manager that carries a bag never hands its worker an open manager."""
+def test_a_bagged_manager_with_no_capability_bag_is_refused() -> None:
+    """A manager that carries a bag must be told which bag the workers run under."""
     llm = _ScriptedModel([])
     worker = _simple_worker(llm)
     tool = WorkerAgentTool(worker, name="helper", description="Says hi.")
     bagged = BasicSecurityManager(
         capability_bag=CapabilityBag.from_grants(tools=["helper"], models=[MODEL_ID])
     )
-    build_worker_manager(llm, [tool], security_manager=bagged)
+    with pytest.raises(ConfigurationError, match="capability_bag="):
+        build_worker_manager(llm, [tool], security_manager=bagged)
 
-    assert worker.tool_executor.security_manager.get_capability_bag() == (
-        CapabilityBag()
-    )
+    assert worker.tool_executor.security_manager is None
+    assert tool.parent_bag is None
 
 
 class _BoundedProbeTool(AbstractTool):
@@ -414,3 +418,209 @@ def test_a_worker_budget_exceeded_event_reaches_the_manager_bus() -> None:
     assert len(seen) == 1
     assert seen[0].scope is BudgetScope.EXTERNAL_TOOL
     assert seen[0].limit == 1.0
+
+
+def test_an_explicit_empty_bag_denies_every_worker() -> None:
+    """capability_bag=CapabilityBag() runs every delegation under no grants."""
+    llm = _ScriptedModel(
+        [
+            _manager_delegates("helper", "say hi"),
+            _manager_final("no answer"),
+        ]
+    )
+    worker = _simple_worker(llm)
+    tool = WorkerAgentTool(worker, name="helper", description="Says hi.")
+    bagged = BasicSecurityManager(
+        capability_bag=CapabilityBag.from_grants(tools=["helper"], models=[MODEL_ID])
+    )
+    manager = build_worker_manager(
+        llm, [tool], security_manager=bagged, capability_bag=CapabilityBag()
+    )
+
+    assert asyncio.run(manager.arun("greet")) == "no answer"
+    assert tool.parent_bag == CapabilityBag()
+    # The worker never reached its model: only the manager's two calls ran.
+    assert len(llm.seen_bags) == 2
+
+
+def test_a_capability_bag_wider_than_the_managers_bag_is_refused() -> None:
+    """The workers' bag lies inside the manager's own; the excess is named."""
+    llm = _ScriptedModel([])
+    tool = WorkerAgentTool(_simple_worker(llm), name="helper", description="Hi.")
+    bagged = BasicSecurityManager(
+        capability_bag=CapabilityBag.from_grants(tools=["helper"], models=[MODEL_ID])
+    )
+    wider = CapabilityBag.from_grants(tools=["helper", "shell"], models=[MODEL_ID])
+    with pytest.raises(CapabilityAttenuationError, match="shell"):
+        build_worker_manager(llm, [tool], security_manager=bagged, capability_bag=wider)
+    assert tool.parent_bag is None
+
+
+def test_a_capability_bag_inside_the_managers_bag_is_accepted() -> None:
+    """A subset of the manager's bag is stamped as the workers' parent bag."""
+    llm = _ScriptedModel([])
+    tool = WorkerAgentTool(_simple_worker(llm), name="helper", description="Hi.")
+    bagged = BasicSecurityManager(
+        capability_bag=CapabilityBag.from_grants(
+            tools=["helper", "shell"], models=[MODEL_ID]
+        )
+    )
+    narrower = CapabilityBag.from_grants(tools=["helper"], models=[MODEL_ID])
+    manager = build_worker_manager(
+        llm, [tool], security_manager=bagged, capability_bag=narrower
+    )
+    assert tool.parent_bag == narrower
+    assert manager.tool_executor.security_manager is bagged
+
+
+class _RecordingCommunicator:
+    def __init__(self) -> None:
+        self.registered: List[str] = []
+
+    def register_agent(self, agent_id: str) -> None:
+        self.registered.append(agent_id)
+
+
+def test_a_refused_build_leaves_every_caller_object_unchanged() -> None:
+    """A build refused by the dry walk registers, stamps and clones nothing."""
+    llm = _ScriptedModel([])
+    first_worker = _simple_worker(llm)
+    first = WorkerAgentTool(first_worker, name="first", description="First.")
+    second = WorkerAgentTool(
+        _simple_worker(llm),
+        name="second",
+        description="Second.",
+        worker_bag=CapabilityBag.from_grants(models=[MODEL_ID]),
+    )
+    communicator = _RecordingCommunicator()
+    with pytest.raises(ConfigurationError, match="second"):
+        build_worker_manager(
+            llm,
+            [first, second],
+            security_manager=BasicSecurityManager(),
+            communicator=communicator,  # type: ignore[arg-type]
+        )
+    assert communicator.registered == []
+    assert first.communicator is None and second.communicator is None
+    assert first.parent_agent_id == "manager"
+    assert first_worker.tool_executor.security_manager is None
+
+
+def _grants_team(tmp_path, llm, **grants: object) -> SimpleAgent:
+    import fairlib.core.config as config_mod
+    from fairlib.core.config_schemas import GrantsSettings
+
+    config_mod.settings.security.grants = GrantsSettings(**grants)
+    return AgentFactory(llm).load_multi(_team_document(tmp_path))
+
+
+def test_a_factory_team_under_grants_runs_its_workers_under_that_bag(
+    tmp_path, restore_settings_singleton
+) -> None:
+    """security.grants is the team's bag; each worker runs under its attenuation."""
+    llm = _ScriptedModel(
+        [
+            _manager_delegates("Calculator", "12 * 7"),
+            _worker_final("84"),
+            _manager_final("The answer is 84."),
+        ]
+    )
+    manager = _grants_team(
+        tmp_path, llm, tools=["Calculator", "safe_calculator"], models=[MODEL_ID]
+    )
+    settings_bag = manager.tool_executor.security_manager.get_capability_bag()
+    assert settings_bag is not None
+
+    assert asyncio.run(manager.arun("What is 12 * 7?")) == "The answer is 84."
+    manager_bag, worker_bag, final_bag = llm.seen_bags
+    assert manager_bag == settings_bag and final_bag == settings_bag
+    assert worker_bag is not None and worker_bag.is_subset_of(settings_bag)
+    assert worker_bag.tools == frozenset({"safe_calculator"})
+
+
+def test_grants_that_omit_a_worker_name_deny_its_delegation(
+    tmp_path, restore_settings_singleton
+) -> None:
+    """The manager checks each worker's tool name against security.grants.tools."""
+    from fairlib.core.events import ToolCallPostEvent
+
+    llm = _ScriptedModel(
+        [
+            _manager_delegates("Calculator", "12 * 7"),
+            _manager_final("Calculator was refused."),
+        ]
+    )
+    manager = _grants_team(tmp_path, llm, tools=["safe_calculator"], models=[MODEL_ID])
+    posts: List[ToolCallPostEvent] = []
+    manager.events.subscribe(ToolCallPostEvent, posts.append)
+
+    assert asyncio.run(manager.arun("What is 12 * 7?")) == "Calculator was refused."
+    (post,) = posts
+    assert post.error is not None
+    cause = post.error.__cause__
+    assert isinstance(cause, CapabilityDeniedError)
+    assert cause.resource == "Calculator"
+
+
+def test_a_nested_worker_document_runs_under_the_settings_bag(
+    tmp_path, restore_settings_singleton
+) -> None:
+    """A worker's own worker runs inside the settings grants, never wider."""
+    import fairlib.core.config as config_mod
+    from fairlib.core.config_schemas import GrantsSettings
+
+    config = tmp_path / "nested.json"
+    config.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "multi_agent",
+                "manager": {"prompts": {"role_definition": "Coordinates."}},
+                "workers": {
+                    "Researcher": {
+                        "prompts": {"role_definition": "Researches."},
+                        "agent": {"tools": [], "max_steps": 3},
+                        "workers": {
+                            "Calculator": {
+                                "prompts": {"role_definition": "Does arithmetic."},
+                                "agent": {
+                                    "tools": ["SafeCalculatorTool"],
+                                    "max_steps": 3,
+                                },
+                            }
+                        },
+                    }
+                },
+                "max_delegation_steps": 4,
+            }
+        )
+    )
+    llm = _ScriptedModel(
+        [
+            _manager_delegates("Researcher", "work out 12 * 7"),
+            json.dumps(
+                {
+                    "thought": "delegate",
+                    "action": {
+                        "tool_name": "Calculator",
+                        "tool_input": {"subtask": "12 * 7"},
+                    },
+                }
+            ),
+            _worker_final("84"),
+            _worker_final("84"),
+            _manager_final("84"),
+        ]
+    )
+    config_mod.settings.security.grants = GrantsSettings(
+        tools=["Researcher", "Calculator", "safe_calculator"], models=[MODEL_ID]
+    )
+    manager = AgentFactory(llm).load_multi(str(config))
+    settings_bag = manager.tool_executor.security_manager.get_capability_bag()
+    assert settings_bag is not None
+
+    assert asyncio.run(manager.arun("What is 12 * 7?")) == "84"
+    assert "not granted" not in _delegation_observation(manager)
+    assert len(llm.seen_bags) == 5
+    for bag in llm.seen_bags:
+        assert bag is not None and bag.is_subset_of(settings_bag)

@@ -310,6 +310,8 @@ def test_duplicate_worker_names_rejected():
 def test_security_manager_forwarded_to_executor():
     llm = _mock_llm()
     security = MagicMock()
+    # A manager with no bag; a bagged one is refused without capability_bag=.
+    security.get_capability_bag.return_value = None
     manager = build_worker_manager(llm, [_ro_tool("alpha")], security_manager=security)
     assert manager.tool_executor.security_manager is security
 

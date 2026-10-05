@@ -438,6 +438,10 @@ class AgentFactory:
                 doc.max_delegation_steps, "max_delegation_steps"
             ),
             security_manager=worker_security,
+            # The settings bag, when security.grants sets one, is the bag the
+            # workers attenuate under; the manager's executor checks each
+            # worker's tool name against it on every delegation.
+            capability_bag=worker_security.get_capability_bag(),
             budget=worker_budget,
         )
         _apply_planner_switches(manager.planner, doc.manager.prompts.content)

@@ -1478,6 +1478,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `with_capability_bag`, the three methods a manager implements to hold one. The default `validate_network_egress`
   calls `check_host_capability`. Migration: a custom manager that is handed a bag implements the three bag methods;
   a manager whose `get_capability_bag` returns a bag and whose `check_*` methods are inherited enforces that bag.
+- **Breaking:** `build_worker_manager` refuses a security manager that carries a bag when no `capability_bag` is
+  given (`ConfigurationError`; pass `capability_bag=CapabilityBag()` to deny the workers everything, or the bag the
+  workers run under), and refuses a `capability_bag` that grants anything the manager's own bag does not
+  (`CapabilityAttenuationError` naming the excess). A `WorkerAgentTool` that carries a `worker_bag` and would get no
+  `parent_bag` from wiring is refused with `ConfigurationError` naming the tool; every refusal of the build is raised
+  before any tool, communicator or clone is changed, and a tool used outside the helper is refused when it delegates.
+  A team built by the agent factory under `security.grants` runs its workers under that bag: the manager's executor
+  checks each worker's tool name against `security.grants.tools`, so the worker names are listed there, and a nested
+  worker document runs under the same settings bag, never wider.
 - **Breaking:** integer settings and arguments read by the file tools, the security manager, the executor, the
   summarizer and the cost budget are exact integers or `ConfigurationError`:
   `BasicSecurityManager(external_call_ceiling=...)`, `set_external_tool_ceiling`, `limits.budget.max_external_calls`,

@@ -322,9 +322,15 @@ class WorkerAgentTool(AbstractTool):
 
     def _requested_bag(self) -> Optional[CapabilityBag]:
         """Child grants requested for this spawn."""
+        return self._requested_bag_under(self.parent_bag)
+
+    def _requested_bag_under(
+        self, parent_bag: Optional[CapabilityBag]
+    ) -> Optional[CapabilityBag]:
+        """Child grants a spawn requests when parent_bag is the tool's parent bag."""
         if self.worker_bag is not None:
             return self.worker_bag
-        if self.parent_bag is None:
+        if parent_bag is None:
             return None
         # Default request: parent tools intersect the worker's registered
         # tools, each granted by name and by its required_capability tag
@@ -351,7 +357,7 @@ class WorkerAgentTool(AbstractTool):
             tools, models=[model_id] if model_id else None
         )
         return CapabilityBag(
-            tools=requested.tools & self.parent_bag.tools,
+            tools=requested.tools & parent_bag.tools,
             path_prefixes=frozenset(),
             hosts=frozenset(),
             models=requested.models,
@@ -363,13 +369,26 @@ class WorkerAgentTool(AbstractTool):
         Used when wiring nested WorkerAgentTools so grandchildren attenuate
         under this tool's actual ceiling, not the raw parent grants.
         """
-        parent = self.parent_bag
-        if parent is None:
+        return self._child_bag_under(self.parent_bag)
+
+    def _child_bag_under(
+        self, parent_bag: Optional[CapabilityBag]
+    ) -> Optional[CapabilityBag]:
+        """The bag a spawn installs when parent_bag is the tool's parent bag.
+
+        Pure: reads the tool and its worker, changes neither. Raises
+        CapabilityAttenuationError when the request widens parent_bag.
+        """
+        if parent_bag is None:
             return self.worker_bag
-        requested = self._requested_bag()
+        return self._attenuated_under(parent_bag)
+
+    def _attenuated_under(self, parent_bag: CapabilityBag) -> CapabilityBag:
+        """The requested grants attenuated under parent_bag, refusing a widening."""
+        requested = self._requested_bag_under(parent_bag)
         if requested is None:
             requested = CapabilityBag()
-        return attenuate(parent, requested)
+        return attenuate(parent_bag, requested)
 
     def _derive_child_manager(
         self, child: CapabilityBag
@@ -423,12 +442,15 @@ class WorkerAgentTool(AbstractTool):
         """
         parent = self.parent_bag
         if parent is None:
+            if self.worker_bag is not None:
+                raise ConfigurationError(
+                    f"Worker tool '{self.name}' carries a worker_bag but no "
+                    "parent_bag to attenuate it under, so its worker would run "
+                    "with no bag at all. Build the team with build_worker_manager "
+                    "and a capability_bag, or set parent_bag on the tool."
+                )
             return _NO_BAG_RESTORE, None
-        requested = self._requested_bag()
-        if requested is None:
-            requested = CapabilityBag()
-        child = attenuate(parent, requested)
-        return self._derive_child_manager(child)
+        return self._derive_child_manager(self._attenuated_under(parent))
 
     def _restore_bag(self, previous: _BagRestoreToken) -> None:
         """Restore the worker executor's prior security manager after a run."""

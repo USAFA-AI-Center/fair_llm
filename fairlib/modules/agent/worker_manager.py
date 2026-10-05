@@ -16,9 +16,9 @@ stateless construction transform with no state or polymorphism to earn a
 class.
 """
 
-from typing import Any, Optional, Sequence
+from typing import Any, List, Optional, Sequence, Tuple
 
-from fairlib.core.capability_bag import CapabilityBag
+from fairlib.core.capability_bag import CapabilityBag, attenuate
 from fairlib.core.errors import CapabilityAttenuationError, ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.communicator import AbstractCommunicator
@@ -150,35 +150,37 @@ def _nested_worker_tools(tool: WorkerAgentTool) -> list[AbstractTool]:
     return nested
 
 
-def _wire_isolation(
+def _worker_ceilings(
     worker_tools: Sequence[AbstractTool],
-    *,
     capability_bag: Optional[CapabilityBag],
-    communicator: Optional[AbstractCommunicator],
     parent_agent_id: str,
-) -> None:
-    """Stamp parent bag, communicator, and parent id onto WorkerAgentTools.
+    *,
+    visited: Optional[set[int]] = None,
+) -> List[Tuple[WorkerAgentTool, Optional[CapabilityBag], str]]:
+    """Each WorkerAgentTool reachable from worker_tools, the bag wiring stamps on it, and its delegator's id.
 
-    Recurses into nested worker tools so attenuation applies at every
-    delegation level, not only the top-level roster.
+    Pure: reads the tools and their workers, changes nothing. A top-level
+    tool's ceiling is capability_bag. A nested tool's ceiling is the bag its
+    delegating tool installs on each delegation: that tool's child bag under
+    its own parent bag, or under its ceiling when it has none, so a
+    grandchild never recovers a grant the intermediate worker never held.
+    Raises CapabilityAttenuationError, naming the tool, when a delegating
+    tool's worker_bag widens the bag it attenuates under.
     """
+    if visited is None:
+        visited = set()
+    walked: List[Tuple[WorkerAgentTool, Optional[CapabilityBag], str]] = []
     for tool in worker_tools:
-        if not isinstance(tool, WorkerAgentTool):
+        if not isinstance(tool, WorkerAgentTool) or id(tool) in visited:
             continue
-        if capability_bag is not None and tool.parent_bag is None:
-            tool.parent_bag = capability_bag
-        if communicator is not None and tool.communicator is None:
-            tool.communicator = communicator
-        if tool.parent_agent_id == "manager":
-            tool.parent_agent_id = parent_agent_id
-        # Nested workers attenuate under this tool's effective child bag,
-        # not the raw parent grants (otherwise a grandchild can recover a
-        # tool name the intermediate worker never held).
+        visited.add(id(tool))
+        walked.append((tool, capability_bag, parent_agent_id))
         nested = _nested_worker_tools(tool)
         if not nested:
             continue
+        held = tool.parent_bag if tool.parent_bag is not None else capability_bag
         try:
-            nested_ceiling = tool.effective_child_bag()
+            nested_ceiling = tool._child_bag_under(held)
         except CapabilityAttenuationError as exc:
             raise CapabilityAttenuationError(
                 f"Worker tool '{tool.name}' widens parent grants during "
@@ -186,12 +188,48 @@ def _wire_isolation(
                 parent=exc.parent,
                 requested=exc.requested,
             ) from exc
-        _wire_isolation(
-            nested,
-            capability_bag=nested_ceiling,
-            communicator=communicator,
-            parent_agent_id=tool.name,
+        walked.extend(
+            _worker_ceilings(nested, nested_ceiling, tool.name, visited=visited)
         )
+    return walked
+
+
+def _refuse_unbagged_worker_bags(
+    ceilings: Sequence[Tuple[WorkerAgentTool, Optional[CapabilityBag], str]],
+) -> None:
+    """Refuse a tool whose worker_bag wiring would leave with no parent bag.
+
+    Such a tool would run its worker with no bag at all, its worker_bag
+    ignored, so the build is refused naming it, before anything is wired.
+    """
+    for tool, ceiling, _ in ceilings:
+        if tool.worker_bag is not None and tool.parent_bag is None and ceiling is None:
+            raise ConfigurationError(
+                f"Worker tool '{tool.name}' carries a worker_bag but wiring gives "
+                "it no parent_bag to attenuate it under, so its worker would run "
+                "with no bag at all. Pass capability_bag= to build_worker_manager "
+                "(or set parent_bag on the tool, or on the tool that delegates "
+                "to it)."
+            )
+
+
+def _wire_isolation(
+    ceilings: Sequence[Tuple[WorkerAgentTool, Optional[CapabilityBag], str]],
+    *,
+    communicator: Optional[AbstractCommunicator],
+) -> None:
+    """Stamp each tool's ceiling as its parent bag, the communicator, and its delegator's id.
+
+    The ceilings come from _worker_ceilings, so attenuation applies at every
+    delegation level, not only the top-level roster.
+    """
+    for tool, ceiling, parent_agent_id in ceilings:
+        if ceiling is not None and tool.parent_bag is None:
+            tool.parent_bag = ceiling
+        if communicator is not None and tool.communicator is None:
+            tool.communicator = communicator
+        if tool.parent_agent_id == "manager":
+            tool.parent_agent_id = parent_agent_id
 
 
 def build_worker_manager(
@@ -250,12 +288,21 @@ def build_worker_manager(
             already carries a security manager keeps its own; under a
             capability bag its delegations still run under the attenuated
             child bag.
-        capability_bag: Optional default-deny grant bag for the manager and
-            attenuated onto worker tools that do not already set parent_bag.
-            When set and security_manager is None, a BasicSecurityManager
-            carrying the bag is constructed. Intermediate nested workers
-            whose worker_bag widens the parent raise CapabilityAttenuationError
-            at build time (named by tool); leaf tools still raise on first
+        capability_bag: Optional default-deny grant bag the workers run
+            under, stamped as the parent bag of every worker tool that does
+            not already set parent_bag. When set and security_manager is
+            None, a BasicSecurityManager carrying the bag is constructed;
+            when security_manager carries no bag, a copy of it carrying this
+            one is. A security_manager that carries a bag requires this
+            argument (ConfigurationError without it; CapabilityBag() denies
+            the workers everything), and it must lie inside that bag
+            (CapabilityAttenuationError naming the excess). A worker tool
+            that carries a worker_bag and would get no parent_bag from
+            wiring is refused with ConfigurationError naming it, and
+            intermediate nested workers whose worker_bag widens the bag they
+            attenuate under raise CapabilityAttenuationError named by tool.
+            Every refusal is decided before any tool, communicator or
+            security manager is changed; leaf tools still raise on first
             acall.
         communicator: Optional AbstractCommunicator for worker summary
             handoff. Opt-in: when None, summaries are not posted (no
@@ -286,11 +333,36 @@ def build_worker_manager(
             "manager with no workers cannot delegate."
         )
 
+    # Every refusal below is decided before any caller object changes: the
+    # walk reads the tools and changes nothing.
+    manager_bag = (
+        security_manager.get_capability_bag() if security_manager is not None else None
+    )
+    if manager_bag is not None:
+        if capability_bag is None:
+            raise ConfigurationError(
+                "build_worker_manager was given a security manager that carries a "
+                "capability bag but no bag for the workers; pass capability_bag= "
+                "(capability_bag=CapabilityBag() denies the workers everything)."
+            )
+        if not capability_bag.is_subset_of(manager_bag):
+            try:
+                attenuate(manager_bag, capability_bag)
+            except CapabilityAttenuationError as exc:
+                raise CapabilityAttenuationError(
+                    "build_worker_manager's capability_bag grants what the security "
+                    f"manager's own bag does not: {exc}",
+                    parent=manager_bag,
+                    requested=capability_bag,
+                ) from exc
+    ceilings = _worker_ceilings(tools, capability_bag, parent_agent_id)
+    _refuse_unbagged_worker_bags(ceilings)
+
     if capability_bag is not None and security_manager is None:
         security_manager = BasicSecurityManager(capability_bag=capability_bag)
     elif capability_bag is not None and security_manager is not None:
         # Derive a manager-local copy; never mutate the caller's shared manager.
-        if security_manager.get_capability_bag() is None:
+        if manager_bag is None:
             security_manager = security_manager.with_capability_bag(capability_bag)
 
     # Communicator is opt-in: only wire when the caller passes one.
@@ -302,12 +374,7 @@ def build_worker_manager(
                 if isinstance(tool, WorkerAgentTool):
                     register(tool.name)
 
-    _wire_isolation(
-        tools,
-        capability_bag=capability_bag,
-        communicator=communicator,
-        parent_agent_id=parent_agent_id,
-    )
+    _wire_isolation(ceilings, communicator=communicator)
 
     registry = ToolRegistry()
     for tool in tools:

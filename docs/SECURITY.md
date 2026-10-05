@@ -138,6 +138,16 @@ agent factory builds its manager through `from_settings`, so its agents run
 under the same bag. Code may also attach a bag explicitly with the construction
 above; `with_capability_bag` replaces the bag a manager holds.
 
+A team built by the factory under `security.grants` runs its workers under that
+bag: the manager's executor checks each worker's tool name against
+`security.grants.tools` on every delegation, so the worker names are listed
+there beside the workers' own tools, and `models` lists each model id the
+manager and the workers run. Each worker runs under the attenuation of the bag
+(its own registered tools and its model), and a nested worker document runs
+under the same settings bag, never wider. In code, `build_worker_manager` refuses
+a security manager that carries a bag unless `capability_bag=` names the bag the
+workers run under, and that bag must lie inside the manager's own.
+
 A manager that holds a capability bag runs bounded and isolated tools with
 the bag's grants intact. The bag travels to the child, and a manager built
 from that bag alone (it reads no settings and holds no key, bounds, allowlist,
