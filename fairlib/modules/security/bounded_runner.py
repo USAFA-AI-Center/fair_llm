@@ -148,6 +148,7 @@ from fairlib.core.sandbox import (
     isolation_satisfies,
     names_missing_module,
 )
+from fairlib.core.security_context import current_isolation
 from fairlib.modules.security import confinement
 from fairlib.modules.security import sandbox_worker as protocol
 from fairlib.modules.security.bounded_io import (
@@ -2228,6 +2229,29 @@ class _Run:
         )
 
 
+def _refuse_a_nested_run(
+    entry_point: str, label: Optional[str], required: IsolationLevel
+) -> None:
+    """Refuse a bounded run requested inside a bounded child.
+
+    The running code is inside a bounded child when current_isolation() is
+    not None; a child there would be a child of the child, outside the
+    bounds and the events of the run that holds it.
+    """
+    level = current_isolation()
+    if level is None:
+        return
+    raise SandboxUnavailableError(
+        f"The bounded run of {bounded(_subject_of(entry_point, label), _LOG_TEXT_CHARS)} "
+        f"was requested inside a bounded child (confined at the {level.value} "
+        "level), and a bounded child does not start another. A tool that runs "
+        "its own bounded run, such as CodeExecutionTool, is not named under "
+        "limits.compute.tools.",
+        required=required,
+        available=(),
+    )
+
+
 class BoundedRunner:
     """Runs a registered entry point in a bounded child process and waits for it.
 
@@ -2325,7 +2349,9 @@ class BoundedRunner:
                 raises. Set before the call, nothing is started.
 
         Raises:
-            SandboxUnavailableError: This platform cannot enforce a bound,
+            SandboxUnavailableError: The run is requested inside a bounded
+                child (current_isolation() is not None; checked first),
+                this platform cannot enforce a bound,
                 required is a level this runner does not reach, the bounds
                 set a task bound and no user systemd scope can be started,
                 or an isolated child could not confine itself before its
@@ -2397,6 +2423,9 @@ class BoundedRunner:
         audit: _Audit,
         label: Optional[str] = None,
     ) -> BoundedResult:
+        # First, before any platform or level check: a bounded child does not
+        # start another, so the refusal reads the same on every host.
+        _refuse_a_nested_run(entry_point, label, required)
         self._require(required)
         if label is not None and type(label) is not str:
             raise ConfigurationError(

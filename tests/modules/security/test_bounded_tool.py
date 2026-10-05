@@ -1689,3 +1689,29 @@ class TestTheChildRendersExceptionsByTheirRealType:
                 imported.add((node.module or "").split(".")[0])
         assert imported
         assert imported <= set(sys.stdlib_module_names) | {"__future__"}
+
+
+@pytest.mark.parametrize("entry", ["run_bounded", "arun_bounded"])
+def test_a_bounded_run_inside_a_bounded_child_is_refused(entry) -> None:
+    """A bounded child does not start a bounded child, from either entry, on any host."""
+    import contextvars
+
+    from fairlib.core.security_context import _bind_isolation
+
+    manager = BasicSecurityManager()
+
+    def in_child() -> None:
+        _bind_isolation(IsolationLevel.BOUNDED)
+        if entry == "run_bounded":
+            manager.run_bounded("fairlib.modules.security.sandbox_selftest:echo", {})
+        else:
+            asyncio.run(
+                manager.arun_bounded(
+                    "fairlib.modules.security.sandbox_selftest:echo", {}
+                )
+            )
+
+    with pytest.raises(SandboxUnavailableError) as caught:
+        contextvars.copy_context().run(in_child)
+    assert "limits.compute.tools" in str(caught.value)
+    assert "inside a bounded child" in str(caught.value)

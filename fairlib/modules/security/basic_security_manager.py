@@ -4,6 +4,7 @@ This module provides a basic implementation of the AbstractSecurityManager.
 """
 
 import asyncio
+import contextvars
 import copy
 import os
 import re
@@ -566,7 +567,10 @@ class BasicSecurityManager(AbstractSecurityManager):
         effective = self._accept_bounded_request(bounds, required, tool_name)
         cancel = threading.Event()
         loop = asyncio.get_running_loop()
+        # The run reads the caller's context (the level a bounded child is
+        # confined at), so the pool thread runs it in a copy of that context.
         pending = _bounded_pool().submit(
+            contextvars.copy_context().run,
             self._bounded_report,
             entry_point,
             arguments,

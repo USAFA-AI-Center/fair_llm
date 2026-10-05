@@ -1476,8 +1476,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `CapabilityDeniedError` carrying the grant kind and the resource. The default `set_capability_bag` accepts
   `None` and refuses a bag with `ConfigurationError` naming `get_capability_bag`, `set_capability_bag` and
   `with_capability_bag`, the three methods a manager implements to hold one. The default `validate_network_egress`
-  calls `check_host_capability`. Migration: a custom manager that is handed a bag implements the three bag methods;
-  a manager whose `get_capability_bag` returns a bag and whose `check_*` methods are inherited enforces that bag.
+  calls `check_host_capability`. A bounded run requested inside a bounded child is refused with
+  `SandboxUnavailableError` by the inherited bounded-run methods; a manager that overrides them does not inherit
+  that refusal and must keep the rule itself, and the security-manager suite's `nested_bounded_run_refused` check
+  fails a manager that does not. Migration: a custom manager that is handed a bag implements the three bag methods;
+  a manager whose `get_capability_bag` returns a bag and whose `check_*` methods are inherited enforces that bag; a
+  manager that overrides `run_bounded`, `arun_bounded`, `sandbox_code_execution` or `asandbox_code_execution`
+  refuses a run requested inside a bounded child.
 - **Breaking:** `build_worker_manager` refuses a security manager that carries a bag when no `capability_bag` is
   given (`ConfigurationError`; pass `capability_bag=CapabilityBag()` to deny the workers everything, or the bag the
   workers run under), and refuses a `capability_bag` that grants anything the manager's own bag does not
@@ -1499,6 +1504,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SimpleAgent.arun` raises it before any observation of that batch reaches the model or memory, and dispatches no
   further tool retry once any result of the turn carries it. A run resets the EXTERNAL counters of its executor's
   own manager only, never of an enclosing manager it inherits.
+- **Breaking:** a bounded child does not start a bounded child. A tool that runs its own bounded run (such as
+  `CodeExecutionTool`) and is named under `limits.compute.tools` has its inner run refused with
+  `SandboxUnavailableError` naming the setting.
 - **Breaking:** integer settings and arguments read by the file tools, the security manager, the executor, the
   summarizer and the cost budget are exact integers or `ConfigurationError`:
   `BasicSecurityManager(external_call_ceiling=...)`, `set_external_tool_ceiling`, `limits.budget.max_external_calls`,

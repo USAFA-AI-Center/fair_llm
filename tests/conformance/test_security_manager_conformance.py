@@ -13,10 +13,15 @@ from fairlib.conformance import (
     check_security_manager_conformance,
 )
 from fairlib.core.capability_bag import CapabilityBag
-from fairlib.core.errors import CapabilityDeniedError, GrantKind
+from fairlib.core.errors import (
+    CapabilityDeniedError,
+    GrantKind,
+    SandboxUnavailableError,
+)
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.sandbox import BoundedResult, ComputeBounds, IsolationLevel, JsonValue
+from fairlib.core.security_context import current_isolation
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 
@@ -84,16 +89,41 @@ class _RunsInProcess(_Bare):
         required: IsolationLevel = IsolationLevel.BOUNDED,
         tool_name: Optional[str] = None,
     ) -> BoundedResult:
-        return BoundedResult(
-            value=None,
-            raised=None,
-            stdout="",
-            stderr="",
-            truncated=frozenset(),
-            isolation=required,
-            exit_status=0,
-            duration_seconds=0.0,
-        )
+        # It refuses a nested run, so the levels rule is the one it breaks.
+        if current_isolation() is not None:
+            raise SandboxUnavailableError("nested", required=required, available=())
+        return _completed(required)
+
+
+def _completed(required: IsolationLevel) -> BoundedResult:
+    return BoundedResult(
+        value=None,
+        raised=None,
+        stdout="",
+        stderr="",
+        truncated=frozenset(),
+        isolation=required,
+        exit_status=0,
+        duration_seconds=0.0,
+    )
+
+
+class _StartsANestedRun(_Bare):
+    """Reaches every level, and runs a bounded run requested inside a bounded child."""
+
+    def available_levels(self) -> frozenset[IsolationLevel]:
+        return frozenset(IsolationLevel)
+
+    def run_bounded(
+        self,
+        entry_point: str,
+        arguments: Mapping[str, JsonValue],
+        *,
+        bounds: Optional[ComputeBounds] = None,
+        required: IsolationLevel = IsolationLevel.BOUNDED,
+        tool_name: Optional[str] = None,
+    ) -> BoundedResult:
+        return _completed(required)
 
 
 class _RefusesTheBus(_Bare):
@@ -138,6 +168,7 @@ def test_a_bare_subclass_passes_every_check() -> None:
         (_ValidatesToText, "validate_input_returns_bool"),
         (_RunsInProcess, "levels_and_bounded_runs_consistent"),
         (_RefusesTheBus, "bind_event_bus_accepts"),
+        (_StartsANestedRun, "nested_bounded_run_refused"),
     ],
     ids=lambda value: value if isinstance(value, str) else value.__name__,
 )

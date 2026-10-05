@@ -8,11 +8,15 @@ check's bag. A check never raises: its verdict is a ConformanceFinding, and
 the findings for one manager form a ConformanceReport, as in the tool
 suite. The suite is pytest-free, opens no socket and starts no process: a
 bounded run is asked only for a level the manager says it does not reach,
-which the contract refuses before anything starts.
+or inside a bounded child, which the contract refuses before anything
+starts.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
+import threading
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Tuple
 
@@ -38,6 +42,7 @@ from fairlib.core.limits import (
     type_name,
 )
 from fairlib.core.sandbox import IsolationLevel, isolation_satisfies
+from fairlib.core.security_context import _bind_isolation
 
 
 @dataclass(frozen=True)
@@ -334,6 +339,62 @@ def _check_bind_event_bus_accepts(
     return _passed(check, "a bus is bound and detached without raising")
 
 
+def _check_nested_bounded_run_refused(
+    manager: AbstractSecurityManager,
+) -> ConformanceFinding:
+    """Every bounded-run entry refuses a run requested inside a bounded child.
+
+    Run in-process on every platform: the check binds the bounded level in
+    a copy of its context, as fairlib's child worker does, and asks each of
+    the four entries for a run of fairlib's own echo there. A refusal from
+    a manager that runs nothing bounded passes too: it never nests.
+    """
+    check = "nested_bounded_run_refused"
+    entries: Tuple[Tuple[str, Callable[[], object]], ...] = (
+        ("run_bounded", lambda: manager.run_bounded(_PROBE_ENTRY_POINT, {"value": 0})),
+        (
+            "arun_bounded",
+            lambda: asyncio.run(manager.arun_bounded(_PROBE_ENTRY_POINT, {"value": 0})),
+        ),
+        ("sandbox_code_execution", lambda: manager.sandbox_code_execution("pass")),
+        (
+            "asandbox_code_execution",
+            lambda: asyncio.run(manager.asandbox_code_execution("pass")),
+        ),
+    )
+    for name, call in entries:
+        verdict = _in_a_bounded_child(call)
+        if verdict is not None:
+            return _failed(check, f"{name} inside a bounded child {verdict}")
+    return _passed(check, "each bounded-run entry refuses a run inside a bounded child")
+
+
+def _in_a_bounded_child(call: Callable[[], object]) -> Optional[str]:
+    """Run call where the bounded level is bound; None when it refused the run.
+
+    Otherwise the text says what it did instead. It runs on a thread of its
+    own, in a copy of this context, so the binding never leaks and an event
+    loop running here does not stop the asynchronous entries from running
+    one of their own.
+    """
+    verdict: List[Optional[str]] = ["started a bounded run"]
+
+    def in_child() -> None:
+        _bind_isolation(IsolationLevel.BOUNDED)
+        try:
+            call()
+        except SandboxUnavailableError:
+            verdict[0] = None
+        except Exception as exc:  # noqa: BLE001 - the verdict is the check's
+            verdict[0] = f"raised {_raised(exc)}, not SandboxUnavailableError"
+
+    context = contextvars.copy_context()
+    thread = threading.Thread(target=context.run, args=(in_child,), daemon=True)
+    thread.start()
+    thread.join()
+    return verdict[0]
+
+
 _CHECKS: Tuple[
     Tuple[str, Callable[[AbstractSecurityManager], ConformanceFinding]], ...
 ] = (
@@ -345,6 +406,7 @@ _CHECKS: Tuple[
     ("validate_input_returns_bool", _check_validate_input_returns_bool),
     ("levels_and_bounded_runs_consistent", _check_levels_and_bounded_runs_consistent),
     ("bind_event_bus_accepts", _check_bind_event_bus_accepts),
+    ("nested_bounded_run_refused", _check_nested_bounded_run_refused),
 )
 
 SECURITY_MANAGER_CHECKS: Tuple[str, ...] = tuple(name for name, _ in _CHECKS)

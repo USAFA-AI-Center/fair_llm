@@ -151,7 +151,12 @@ class AbstractSecurityManager(abc.ABC):
         its own process is under Landlock and seccomp confinement, and
         refuses otherwise. A manager that reaches the isolated level by
         another mechanism, such as a container or a microVM, overrides this
-        method and asandbox_code_execution.
+        method and asandbox_code_execution. A run requested where current_isolation() is not None (inside a bounded
+        child) is refused with SandboxUnavailableError: a bounded child does
+        not start another. The inherited implementations refuse it through
+        fairlib's runner; a manager that overrides this method keeps that
+        rule itself (security-manager conformance check
+        nested_bounded_run_refused).
 
         The code runs as a module body whose globals are the bindings. The
         result's value is the JSON value the code leaves in a global named
@@ -202,6 +207,12 @@ class AbstractSecurityManager(abc.ABC):
 
         The asynchronous form of sandbox_code_execution, built on
         arun_bounded, with the same parameters, return value and errors.
+        A run requested where current_isolation() is not None (inside a
+        bounded child) is refused with SandboxUnavailableError: a bounded
+        child does not start another. The inherited implementations refuse
+        it through fairlib's runner; a manager that overrides this method
+        keeps that rule itself (security-manager conformance check
+        nested_bounded_run_refused).
         """
         arguments = code_run_arguments(code, language=language, bindings=bindings)
         result = await self.arun_bounded(
@@ -332,7 +343,12 @@ class AbstractSecurityManager(abc.ABC):
         blocks until the child has ended and returns what its entry point
         produced: a BoundedResult carrying the returned JSON value, or the
         exception the entry point raised inside the child. A refusal and a
-        tripped bound raise instead of returning.
+        tripped bound raise instead of returning. A run requested where current_isolation() is not None (inside a bounded
+        child) is refused with SandboxUnavailableError: a bounded child does
+        not start another. The inherited implementations refuse it through
+        fairlib's runner; a manager that overrides this method keeps that
+        rule itself (security-manager conformance check
+        nested_bounded_run_refused).
 
         Args:
             entry_point: A caller constant of the form package.module:function
@@ -390,7 +406,12 @@ class AbstractSecurityManager(abc.ABC):
         return value and errors. The synchronous core runs on a worker
         thread, and a cancelled await stops the child. The default
         implementation always raises SandboxUnavailableError; it never
-        degrades to an in-process call.
+        degrades to an in-process call. A run requested where current_isolation() is not None (inside a bounded
+        child) is refused with SandboxUnavailableError: a bounded child does
+        not start another. The inherited implementations refuse it through
+        fairlib's runner; a manager that overrides this method keeps that
+        rule itself (security-manager conformance check
+        nested_bounded_run_refused).
 
         Two things a tool run in the child reads come from fairlib's own
         bounded worker, not from this method's contract. The level

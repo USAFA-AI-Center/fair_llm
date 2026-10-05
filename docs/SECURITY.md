@@ -169,7 +169,10 @@ screening, and egress are decided in the parent before dispatch. A tool that
 reaches the network runs in-process: declaring `IsolationLevel.ISOLATED` on
 it is refused with `ConfigurationError`, and so is declaring
 `IsolationLevel.BOUNDED` on it or naming it under `limits.compute.tools`
-while a compute bound is configured.
+while a compute bound is configured. A bounded child does not start another:
+a bounded run requested inside one is refused with `SandboxUnavailableError`,
+so a tool that runs its own bounded run, such as `CodeExecutionTool`, is not
+named under `limits.compute.tools`.
 The whole package directory of an ISOLATED tool's module is readable by the
 child. Keep secrets (keys, `.env` files, credentials) out of that package; a
 plain top-level module exposes only its own file.
