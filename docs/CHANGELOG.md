@@ -1828,7 +1828,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keys included, inside dicts, lists and tuples) reaches HuggingFace and Ollama models as text, never as a turn,
   tool-call or tool-result token: the model's control tokens, the added tokens its chat template uses, and every
   added token of a model the server formats with a built-in renderer. An ASCII space is written after the first
-  character of each such text; text holding none is sent byte for byte. The HuggingFace transcript of a tokenizer
+  character that is not a space of every occurrence of every such text, nested and overlapping ones included, and
+  again until none is left (a space that completes a declared text holding a space is broken in turn), so no
+  declared text reaches the model verbatim; text holding none is sent byte for byte. A declared text with fewer than
+  two characters besides its leading and trailing spaces, which no inserted space can break, is refused with
+  `ConfigurationError` naming the adapter. The HuggingFace transcript of a tokenizer
   with no chat template is built from the same neutralized messages. The declared texts are compiled once per
   declared value, so an adapter that returns a fresh equal set on every call costs no recompilation.
 - `CostBudget.mark_ledger_unusable` returns without waiting on a ledger step.

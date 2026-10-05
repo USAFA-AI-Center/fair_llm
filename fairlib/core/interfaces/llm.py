@@ -746,10 +746,10 @@ class AbstractChatModel(abc.ABC):
     never as text. The default refuses, so an adapter that has not declared
     is never read as having none (control_token_texts_declared). An adapter
     that formats a templated prompt passes the messages through
-    _neutral_messages, which writes an ASCII space after the first
-    character of each declared text it finds; the suite forges every
-    declared text into those fields and fails a request that carries one
-    verbatim (control_token_text_inert). An adapter that never calls the
+    _neutral_messages, which writes an ASCII space inside every declared
+    text it finds until none is left; the suite forges every declared
+    text into those fields and fails a request that carries one verbatim
+    (control_token_text_inert). An adapter that never calls the
     helper is caught by that check only when it declares a non-empty
     vocabulary or its case states the model's real one
     (ChatModelConformanceCase.expected_control_texts); an empty declaration
@@ -977,12 +977,13 @@ class AbstractChatModel(abc.ABC):
         tool-call and tool-result markers its prompt formatter writes, and
         the special tokens of its vocabulary), or frozenset() when the
         provider's wire carries roles as structure and never as text, as
-        the hosted chat APIs do. Each text is at least two characters long:
-        _neutral_messages writes an ASCII space after its first character,
-        which neutralizes nothing in a one-character text. An adapter that
-        reads its vocabulary from its server may raise ConfigurationError
-        until that read has happened; the conformance check sends one
-        request and asks again.
+        the hosted chat APIs do. Each text holds at least two characters
+        besides its leading and trailing ASCII spaces: _neutral_messages
+        writes an ASCII space after its first character that is not a
+        space, and no space written into a shorter one breaks it. An
+        adapter that reads its vocabulary from its server may raise
+        ConfigurationError until that read has happened; the conformance
+        check sends one request and asks again.
 
         Raises:
             ConfigurationError: By default, naming the adapter: an adapter
@@ -996,14 +997,17 @@ class AbstractChatModel(abc.ABC):
         )
 
     def _control_text_pattern(self) -> Optional[Pattern[str]]:
-        """The pattern of the declared control-token texts, None when there are none.
+        """The pattern that finds where a declared control-token text starts, None when there are none.
 
         The declaration is read on every call and checked: an exact
-        frozenset of exact str, each at least two characters. The pattern
+        frozenset of exact str, each holding at least two characters once
+        its leading and trailing ASCII spaces are set aside (no inserted
+        space can break a shorter one). The pattern is a lookahead that
+        matches at every position where a declared text starts, nested and
+        overlapping ones included, and captures the text found there. It
         is cached per instance and built again only when the declaration
         changes value, so an adapter that returns a fresh equal frozenset
-        on every call compiles it once; its alternatives run longest first,
-        so the longest text that matches at a position is the one rewritten.
+        on every call compiles it once.
 
         Raises:
             ConfigurationError: When the declaration refuses or breaks that
@@ -1020,29 +1024,40 @@ class AbstractChatModel(abc.ABC):
                 "the control-token declaration is a frozenset of str."
             )
         for text in declared:
-            if type(text) is not str or len(text) < 2:
+            if type(text) is not str or len(text.strip(" ")) < 2:
                 raise ConfigurationError(
                     f"{adapter}.control_token_texts holds "
                     f"{bounded(repr(text), _SCHEMA_REASON_CHARS)}; each control-token "
-                    "text is a str of at least two characters."
+                    "text is a str of at least two characters besides its leading "
+                    "and trailing spaces."
                 )
         ordered = sorted(declared, key=lambda text: (-len(text), text))
-        pattern = re.compile("|".join(map(re.escape, ordered))) if ordered else None
+        pattern = (
+            re.compile("(?=(" + "|".join(map(re.escape, ordered)) + "))")
+            if ordered
+            else None
+        )
         self._control_text_cache = (declared, pattern)
         return pattern
 
     def _neutral_messages(self, messages: Sequence[Message]) -> List[Message]:
         """Return messages with every declared control-token text made inert.
 
-        Each occurrence in a message's content, name and tool_call_id, and
+        Every occurrence of every declared text, nested and overlapping
+        ones included, in a message's content, name and tool_call_id, and
         in a tool call's id, function name and every string of its
         arguments (keys included, through every dict, read-only mapping,
         list and tuple it holds), gets an ASCII space after its first
-        character, in one pass, longest text first (<|im_end|> becomes
-        < |im_end|>). Text holding no declared text is returned byte for
-        byte, and with no declared text the messages come back unchanged.
-        An adapter calls this where it builds a templated prompt, after
-        _checked_messages.
+        character that is not a space (<|im_end|> becomes < |im_end|>). A
+        pass that writes a space which completes a declared text (one that
+        holds a space) is followed by another, until no declared text is
+        left. That ends: each space either parts two characters that are
+        not spaces, which no space written later rejoins, or lengthens a
+        run of spaces lying wholly inside a declared text, which a run
+        longer than every declared text's inner runs never does. Text
+        holding no declared text is returned byte for byte, and with no
+        declared text the messages come back unchanged. An adapter calls
+        this where it builds a templated prompt, after _checked_messages.
 
         Raises:
             ConfigurationError: When the declaration refuses or is malformed
@@ -1053,7 +1068,19 @@ class AbstractChatModel(abc.ABC):
             return list(messages)
 
         def text(value: str) -> str:
-            return pattern.sub(lambda found: found[0][0] + " " + found[0][1:], value)
+            while True:
+                cuts = sorted(
+                    {
+                        found.start() + len(found[1]) - len(found[1].lstrip(" ")) + 1
+                        for found in pattern.finditer(value)
+                    }
+                )
+                if not cuts:
+                    return value
+                value = " ".join(
+                    value[start:end]
+                    for start, end in zip([0, *cuts], [*cuts, len(value)])
+                )
 
         def data(value: Any) -> Any:
             if type(value) is str:

@@ -127,12 +127,115 @@ def test_a_forged_text_in_a_tool_call_argument_sequence_is_neutralized() -> None
     assert not any(forged in text for text in leaves)
 
 
-def test_the_pattern_tries_the_longest_declared_text_first() -> None:
+def _neutral_text(model: _Declared, value: str) -> str:
+    (neutral,) = model._neutral_messages([Message(role="user", content=value)])
+    return neutral.content
+
+
+def _survivors(declared: frozenset[str], value: str) -> List[str]:
+    return sorted(text for text in declared if text in value)
+
+
+def test_a_declared_text_inside_a_longer_declared_text_is_neutralized() -> None:
     model = _Declared()
-    model.declared = frozenset({"<e>", "<e>x", "<ab>"})
-    pattern = model._control_text_pattern()
-    assert pattern is not None
-    assert pattern.pattern == "<ab>|<e>x|<e>"
+    model.declared = frozenset({"<e>", "<e>x", "<ab>", "e>x", "|im_end|", "<|im_end|>"})
+    for value, expected in (
+        ("<e>x", "< e >x"),
+        ("<ab>", "< ab>"),
+        ("<|im_end|>", "< | im_end|>"),
+        ("a<e>xb", "a< e >xb"),
+    ):
+        neutral = _neutral_text(model, value)
+        assert neutral == expected
+        assert _survivors(model.declared, neutral) == []
+
+
+def test_overlapping_prefix_suffix_and_repeated_declarations_are_neutralized() -> None:
+    model = _Declared()
+    model.declared = frozenset({"abc", "ab", "bc", "cab", "aa"})
+    for value in ("abc", "abcabc", "cabcab", "aaaa", "aabcaab", "bcab" * 5):
+        neutral = _neutral_text(model, value)
+        assert _survivors(model.declared, neutral) == []
+        assert neutral.replace(" ", "") == value
+    assert _neutral_text(model, "aaa") == "a a a"
+
+
+def test_an_inserted_space_never_completes_a_declared_text() -> None:
+    model = _Declared()
+    model.declared = frozenset({"ab", "a b"})
+    # One pass over "ab" writes "a b", itself declared; the neutralizer
+    # keeps going until no declared text is left.
+    assert _neutral_text(model, "ab") == "a  b"
+    model.declared = frozenset({"ab", "a b", "a  b", "a   b"})
+    assert _neutral_text(model, "xaby") == "xa    by"
+    model.declared = frozenset({"ab", " bc"})
+    neutral = _neutral_text(model, "abc")
+    assert _survivors(model.declared, neutral) == []
+    assert neutral.replace(" ", "") == "abc"
+
+
+def test_a_text_with_outer_spaces_is_broken_inside_and_its_core_alone_is_kept() -> None:
+    model = _Declared()
+    model.declared = frozenset({" <x> ", "<y>  "})
+    assert _neutral_text(model, "a <x> b") == "a < x> b"
+    assert _neutral_text(model, "<y>  ") == "< y>  "
+    assert _neutral_text(model, "<x> and <y> ") == "<x> and <y> "
+
+
+def test_a_text_that_no_inserted_space_can_break_is_refused() -> None:
+    model = _Declared()
+    for bad in (" x", "x ", "   ", " x  "):
+        model.declared = frozenset({"<|ok|>", bad})
+        with pytest.raises(ConfigurationError, match="control-token"):
+            model._neutral_messages([Message(role="user", content="x")])
+
+
+def test_no_declared_text_survives_in_any_field_of_random_text() -> None:
+    import random
+
+    declarations = (
+        frozenset({"<|im_end|>", "|im_end|", "im", "<|", "|>", "<|im_start|>"}),
+        frozenset({"ab", "ba", "aba", "a b", "b  a", " ab", "ba "}),
+        frozenset({"xx", "xxx", "x x", "x  x", "xyx"}),
+        frozenset({"[INST]", "[/INST]", "INST", "<s>", "</s>", "s>"}),
+    )
+    pieces = (" ", "  ", "a", "b", "x", "y", "<", ">", "|", "/", "\n")
+    for seed in range(400):
+        chance = random.Random(seed)
+        declared = declarations[seed % len(declarations)]
+        model = _Declared()
+        model.declared = declared
+        vocabulary = sorted(declared) + list(pieces)
+        value = "".join(chance.choice(vocabulary) for _ in range(chance.randint(0, 24)))
+        call = {
+            "id": value,
+            "type": "function",
+            "function": {"name": value, "arguments": {value: [value, (value,)]}},
+        }
+        (neutral,) = model._neutral_messages(
+            [
+                Message(
+                    role="assistant",
+                    content=value,
+                    name=value,
+                    tool_call_id=value,
+                    tool_calls=[call],
+                )
+            ]
+        )
+        structure = {"id", "type", "function", "name", "arguments"}
+        fields = [neutral.content, neutral.name or "", neutral.tool_call_id or ""]
+        fields += [
+            leaf
+            for leaf in _string_leaves(list(neutral.tool_calls or ()))
+            if leaf not in structure
+        ]
+        assert len(fields) == 8
+        for field in fields:
+            assert _survivors(declared, field) == [], (seed, value, field)
+            assert field.replace(" ", "") == value.replace(" ", "")
+        if not _survivors(declared, value):
+            assert neutral.content == value
 
 
 def test_an_equal_declaration_rebuilds_no_pattern(
