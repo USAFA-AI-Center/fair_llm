@@ -65,6 +65,7 @@ from typing import (
     Set,
     Tuple,
     TypeVar,
+    Union,
     cast,
 )
 
@@ -211,7 +212,11 @@ class ChatModelConformanceCase:
             its tokenizer or its server), which the model's declaration must
             hold; control_token_text_inert fails a declaration that misses
             one. None takes the declaration as the adapter author's word, so
-            an empty declaration for a templated model goes unchecked.
+            an empty declaration for a templated model goes unchecked. A
+            set, frozenset, list or tuple of str is read as a frozenset;
+            anything else (a bare str included, which would be read
+            character by character) is refused with ConfigurationError
+            when the case is built.
     """
 
     model: AbstractChatModel
@@ -224,7 +229,27 @@ class ChatModelConformanceCase:
     label: Optional[str] = None
     construction_stop_case: Optional[Callable[[str], "ChatModelConformanceCase"]] = None
     billed_failure_mode: Optional[Callable[[], ContextManager[Usage]]] = None
-    expected_control_texts: Optional[frozenset[str]] = None
+    expected_control_texts: Optional[
+        Union[frozenset[str], Set[str], List[str], Tuple[str, ...]]
+    ] = None
+
+    def __post_init__(self) -> None:
+        expected = self.expected_control_texts
+        if expected is None:
+            return
+        if not exact_isinstance(expected, (set, frozenset, list, tuple)) or any(
+            not exact_isinstance(text, str) for text in expected
+        ):
+            raise ConfigurationError(
+                f"ChatModelConformanceCase.expected_control_texts is a "
+                f"{type_name(expected)}; it is a set, frozenset, list or tuple of "
+                "str, or None."
+            )
+        object.__setattr__(
+            self,
+            "expected_control_texts",
+            frozenset(str.__str__(text) for text in expected),
+        )
 
     @property
     def report_name(self) -> str:

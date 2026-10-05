@@ -20,6 +20,7 @@ import asyncio
 import contextvars
 import errno
 import json
+import logging
 import math
 import os
 import re
@@ -43,6 +44,7 @@ from typing import (
     List,
     Optional,
     Sequence,
+    Set,
     Tuple,
     TypeVar,
 )
@@ -1144,6 +1146,10 @@ _FOLDED_PRUNE_ABOVE = 64
 # Reads of the ledger an unlocked read of the day's spend makes before it
 # settles for its fail-closed bound.
 _UNLOCKED_READ_ATTEMPTS = 3
+# The ledger paths whose unlocked read has settled for that bound in this
+# process: the fallback warns once per path, and logs at debug after that.
+_UPPER_BOUND_WARNED: Set[str] = set()
+_UPPER_BOUND_WARNED_LOCK = threading.Lock()
 _O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _O_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
@@ -1381,7 +1387,9 @@ def _read_day_spent_unlocked(path: Path, day_key: str) -> float:
     result is the last ledger read's day value plus only the positive deltas
     of the files its record does not hold, a bound never below the spend of
     the deferrals the read saw, so a gate deciding on it refuses early
-    rather than late; that fallback is logged as a warning.
+    rather than late; that fallback is logged as a warning the first time
+    it happens for a ledger path in the process, and at debug after that,
+    so a writer storm that keeps crossing the reads warns once.
     """
     last: dict = {}
     deferred: Dict[str, Dict[str, float]] = {}
@@ -1398,7 +1406,11 @@ def _read_day_spent_unlocked(path: Path, day_key: str) -> float:
             )
             return max(0.0, spent)
     recorded = set(_folded_ids(last, path))
-    logger.warning(
+    with _UPPER_BOUND_WARNED_LOCK:
+        first = str(path) not in _UPPER_BOUND_WARNED
+        _UPPER_BOUND_WARNED.add(str(path))
+    logger.log(
+        logging.WARNING if first else logging.DEBUG,
         "CostBudget day ledger %s changed during each of %d reads; the day's "
         "spend is read as an upper bound (positive deferred deltas only).",
         path,

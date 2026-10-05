@@ -1,5 +1,5 @@
 import os
-from typing import Annotated, Any, ClassVar, Dict, List, Literal, Optional, Tuple
+from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
 
 from pydantic import (
     AwareDatetime,
@@ -70,7 +70,7 @@ class GrantsSettings(BaseModel):
     model; leaving grants null enforces no grants at all.
     """
 
-    model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid")
 
     tools: List[str] = Field(default_factory=list)
     """Tool names or required_capability tags."""

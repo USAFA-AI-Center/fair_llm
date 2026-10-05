@@ -15,6 +15,7 @@ from fairlib.conformance import (
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
     CapabilityDeniedError,
+    ConfigurationError,
     EgressPolicyDeniedError,
     GrantKind,
     SandboxUnavailableError,
@@ -222,3 +223,11 @@ def test_an_allowlist_that_admits_the_probe_is_checked() -> None:
     assert findings["egress_reaches_host_check"].status is CheckStatus.PASSED
     skipping = _findings(_AllowlistAdmitsTheProbeSkipsTheHostCheck)
     assert skipping["egress_reaches_host_check"].status is CheckStatus.FAILED
+
+
+@pytest.mark.parametrize("factory", [None, _Bare, "BasicSecurityManager"])
+def test_a_case_refuses_a_factory_that_is_not_callable(factory: Any) -> None:
+    """A manager or a name in place of its factory is refused when the case is built."""
+    made = factory() if callable(factory) else factory
+    with pytest.raises(ConfigurationError, match="make_manager"):
+        SecurityManagerConformanceCase("bad", made)  # type: ignore[arg-type]

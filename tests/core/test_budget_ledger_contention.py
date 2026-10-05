@@ -1486,3 +1486,34 @@ def test_mark_ledger_unusable_never_waits_on_a_step(
     assert elapsed < 1.0
     assert not step.is_alive()
     assert budget._ledger_unusable
+
+
+def test_the_upper_bound_fallback_warns_once_per_ledger_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Under a writer storm every crossed read falls back; only the first one per ledger warns."""
+    ledgers = [tmp_path / "a.json", tmp_path / "b.json"]
+    for ledger in ledgers:
+        ledger.write_text(json.dumps({_today(): 5.0, "seq": 1}), encoding="utf-8")
+    real_files = budget_module._read_side_files
+
+    def a_commit_lands_each_time(path: Path) -> dict[str, Any]:
+        seen = real_files(path)
+        document = _document(path)
+        document["seq"] += 1
+        path.write_text(json.dumps(document), encoding="utf-8")
+        return seen
+
+    monkeypatch.setattr(budget_module, "_read_side_files", a_commit_lands_each_time)
+    with caplog.at_level(logging.DEBUG, logger="fairlib.core.budget"):
+        for ledger in (*ledgers, *ledgers, *ledgers):
+            assert budget_module._read_day_spent_unlocked(
+                ledger, _today()
+            ) == pytest.approx(5.0)
+    fallbacks = [r for r in caplog.records if "upper bound" in r.getMessage()]
+    assert len(fallbacks) == 6
+    warned = [r for r in fallbacks if r.levelno == logging.WARNING]
+    assert sorted(r.getMessage().split()[3] for r in warned) == sorted(
+        str(ledger) for ledger in ledgers
+    )
+    assert all(r.levelno == logging.DEBUG for r in fallbacks if r not in warned)

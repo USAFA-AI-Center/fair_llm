@@ -8,20 +8,20 @@ file tool isolated:
   (a) empty bag refuses the model before any generation
   (b) a narrow bag lets the agent read a granted file and answer
   (c) the same bag refuses an ungranted path as CAPABILITY_DENIED
-  (e) the same grants written as settings.security.grants: the manager
+  (d) the same grants written as settings.security.grants: the manager
       BasicSecurityManager.from_settings builds carries that bag, and the
       granted read completes under it
-  (d) the read tool declared IsolationLevel.ISOLATED on its instance: the
+  (e) the read tool declared IsolationLevel.ISOLATED on its instance: the
       manager runs every read in a confined child that reaches only the
       granted paths, the granted read completes there, and the ungranted
       read comes back from the child as CAPABILITY_DENIED
 
 Every refusal publishes one CapabilityDeniedEvent, printed as a denial
-event line. Part (e) is configuration only: the grants block a deployment
+event line. Part (d) is configuration only: the grants block a deployment
 writes in settings.yml (here applied with settings_overlay), and the manager
 built from the settings.
 
-Part (d) is the adopter's path and nothing more: declare the isolation
+Part (e) is the adopter's path and nothing more: declare the isolation
 level on the tool and pass the manager that holds the bag to the executor.
 The agent binds that manager to its own bus, so each child run prints as a
 BoundedRunEvent subscribed on the agent's events. A host that does not offer the isolated level (the manager's
@@ -225,7 +225,7 @@ async def main() -> int:
             print("ungranted path: FAIL (secret leaked into final answer)")
             return 1
 
-        print("\n(e) settings - the same grants as settings.security.grants")
+        print("\n(d) settings - the same grants as settings.security.grants")
         grants_block = {
             "tools": ["read_file"],
             "path_prefixes": [str(public)],
@@ -260,7 +260,7 @@ async def main() -> int:
             print("settings grants: FAIL (no successful read_file)")
             return 1
 
-        print("\n(d) isolated - the same grants, the read tool in a confined child")
+        print("\n(e) isolated - the same grants, the read tool in a confined child")
         # The whole adopter's path: declare the level on the tool instance,
         # pass the manager holding the bag to the executor, bind the bus.
         manager = BasicSecurityManager(capability_bag=grants)
@@ -294,7 +294,7 @@ async def main() -> int:
                 "isolated: this host does not offer IsolationLevel.ISOLATED; "
                 "the declared tool was refused, never run in-process"
             )
-            print("\ndemo_secure_configuration: OK (part (d) refused on this host)")
+            print("\ndemo_secure_configuration: OK (part (e) refused on this host)")
             return 0
 
         if not any(

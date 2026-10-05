@@ -1812,6 +1812,20 @@ def seccomp_filter_available(table: SyscallTable) -> bool:
     return True
 
 
+def _unasked(machine: str, kind: str) -> ConfinementSupport:
+    """The support of a kernel the C library could not ask, naming the kind of failure.
+
+    The except clause names the kind, so the caught exception itself is
+    never read.
+    """
+    return ConfinementSupport(
+        machine,
+        0,
+        False,
+        f"The kernel could not be asked through the C library: {kind}.",
+    )
+
+
 def probe_support() -> ConfinementSupport:
     """Ask this kernel what the isolated level needs. Changes nothing."""
     machine = os.uname().machine
@@ -1822,19 +1836,9 @@ def probe_support() -> ConfinementSupport:
         abi, code = _landlock_abi_and_errno(table)
         seccomp = seccomp_filter_available(table)
     except OSError:
-        return ConfinementSupport(
-            machine,
-            0,
-            False,
-            "The kernel could not be asked through the C library: OSError.",
-        )
+        return _unasked(machine, "OSError")
     except AttributeError:
-        return ConfinementSupport(
-            machine,
-            0,
-            False,
-            "The kernel could not be asked through the C library: AttributeError.",
-        )
+        return _unasked(machine, "AttributeError")
     if abi == 0 and code and code not in _LANDLOCK_ABSENT_ERRNOS:
         return ConfinementSupport(
             machine, 0, seccomp, _failure("Reading the Landlock ABI", code)

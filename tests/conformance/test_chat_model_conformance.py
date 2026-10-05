@@ -2605,3 +2605,31 @@ def test_a_deferring_declaration_fails_after_one_request_and_a_cold_ollama_passe
     finding = _finding("control_token_texts_declared", cold)
     assert finding.status is CheckStatus.PASSED, finding.detail
     assert len(client.show_posts()) == 1
+
+
+@pytest.mark.parametrize(
+    "expected", ["<|im_end|>", frozenset({"<|im_end|>", 7}), {"<|im_end|>": 1}, 3]
+)
+def test_a_case_refuses_expected_control_texts_that_are_not_a_collection_of_str(
+    expected: Any,
+) -> None:
+    """A bare str would be read character by character; it is refused at construction."""
+    with pytest.raises(ConfigurationError, match="expected_control_texts"):
+        _case(ConformingFakeModel(), expected_control_texts=expected)
+
+
+@pytest.mark.parametrize(
+    "expected",
+    [
+        ["<|im_end|>", "<|im_start|>"],
+        ("<|im_end|>", "<|im_start|>"),
+        {"<|im_end|>", "<|im_start|>"},
+        frozenset({"<|im_end|>", "<|im_start|>"}),
+    ],
+)
+def test_a_case_reads_expected_control_texts_from_any_collection_of_str(
+    expected: Any,
+) -> None:
+    case = _case(ConformingFakeModel(), expected_control_texts=expected)
+    assert case.expected_control_texts == frozenset({"<|im_end|>", "<|im_start|>"})
+    assert type(case.expected_control_texts) is frozenset

@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterator, Optional, Union
+from typing import Any, Iterator, Optional
 
 import pytest
 
@@ -1846,16 +1846,16 @@ class TestMemoryExhaustionWhileCollectingArtifacts:
         assert not reply.artifacts
         assert "file not returned: a.txt: ENOMEM" in capfd.readouterr().err
 
-    def test_an_exhausted_collection_answers_none_and_its_type_says_so(
-        self, tmp_path, monkeypatch
-    ):
+    def test_an_exhausted_collection_says_so_by_name(self, tmp_path, monkeypatch):
         import typing
 
         with monkeypatch.context() as patch:
             patch.setattr(protocol.os, "open", _no_memory)
-            assert protocol.collect_artifacts(str(tmp_path), memory_bound=True) is None
+            collected = protocol.collect_artifacts(str(tmp_path), memory_bound=True)
+        assert collected == protocol.CollectedArtifacts({}, out_of_memory=True)
+        assert collected.refusal is None
         hints = typing.get_type_hints(protocol.collect_artifacts)
-        assert hints["return"] == Optional[Union[dict[str, str], str]]
+        assert hints["return"] is protocol.CollectedArtifacts
 
 
 def test_the_liveness_watch_kills_its_group_by_the_group_id(monkeypatch):

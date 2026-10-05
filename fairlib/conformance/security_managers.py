@@ -51,11 +51,20 @@ class SecurityManagerConformanceCase:
 
     make_manager returns a new manager each time it is called, built as the
     application builds it; the suite fails the case when two calls return
-    the same object.
+    the same object. A make_manager that is not callable is refused with
+    ConfigurationError when the case is built.
     """
 
     name: str
     make_manager: Callable[[], AbstractSecurityManager]
+
+    def __post_init__(self) -> None:
+        if not callable(self.make_manager):
+            raise ConfigurationError(
+                f"SecurityManagerConformanceCase.make_manager is a "
+                f"{type_name(self.make_manager)}; it is a callable that returns a "
+                "new manager each time it is called."
+            )
 
 
 # A probe for each axis: the check's name, the call, its grant kind and the

@@ -819,6 +819,16 @@ def test_a_cap_past_its_ceiling_is_refused_at_load(
     load_settings(settings_file)
 
 
+def test_an_egress_port_below_zero_is_refused_at_load(tmp_path: Path) -> None:
+    section = "security:\n  allowed_egress: [['example.org', {}]]\n"
+    settings_file = tmp_path / "floor.yml"
+    settings_file.write_text(_MINIMAL_SETTINGS + section.format(-1), encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="greater than or equal"):
+        load_settings(settings_file)
+    settings_file.write_text(_MINIMAL_SETTINGS + section.format(0), encoding="utf-8")
+    assert load_settings(settings_file).security.allowed_egress == [("example.org", 0)]
+
+
 def _integer_slots(annotation: object, metadata: list, path: str) -> Iterator[tuple]:
     """Every integer the settings schema can hold under annotation, with the constraints on it.
 

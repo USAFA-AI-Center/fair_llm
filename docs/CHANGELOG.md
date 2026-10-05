@@ -1466,7 +1466,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only (Python 3.11 and later parse every number literal as
   `ast.Constant`).
 - **Breaking:** an Enum member in a tool call is validated as its value (an `int` field refuses a member whose value
-  is `"abc"`). A tool is refused at registration with `ConfigurationError` naming the field and the fix when its
+  is `"abc"`, and a field typed `Any` receives the member's value, not the member; a field of the Enum type still
+  receives the member). A tool is refused at registration with `ConfigurationError` naming the field and the fix when its
   input schema holds an undiscriminated union of models on a recursive definition (`Field(discriminator=...)` on
   each such union), a strict field of any `Enum` type (`Field(strict=True)` or a strict model config; drop `strict`
   on that field), or a `Literal` or union tag whose value is a member of a plain `Enum` or `Flag` (write
@@ -1545,7 +1546,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after the ledger's directory is synced. The ledger records the folded files under the key `folded` until they
   are removed and counts its writes under the key `seq`; a read of the day's spend outside the ledger lock retries
   when a transaction lands during it, and otherwise refuses on an upper bound, never a lower one, with a warning
-  naming the ledger. A deferral whose
+  naming the ledger the first time it happens for that ledger path in the process (later ones log at debug). A deferral whose
   file cannot be written is kept in process, logged, and written by that budget's next transaction; a side-file
   directory that is a symbolic link is refused with `ConfigurationError`.
 - **Breaking:** a tool call sent to a HuggingFace or Ollama model is plain JSON data or is refused. Its data is read
@@ -1555,6 +1556,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   itself are refused with `ConfigurationError` naming the message and the field. The Ollama adapter reads tool
   calls for its vocabulary trigger by the same walk. Migration: build tool-call arguments from str, int, float,
   bool, None, mappings and lists.
+- **Breaking:** `sandbox_worker.collect_artifacts` returns a `CollectedArtifacts` (`files`, the files by name in
+  base64; `refusal`, why they were refused, else None; `out_of_memory`, True when a memory-bounded collection ran
+  out of memory) in place of a dict of files or a str reason. Migration: read `.files` and `.refusal`.
 - **Breaking:** `check_chat_model_conformance` fails an adapter that does not override `control_token_texts`
   (check `control_token_texts_declared`; an override that still refuses after one request fails too), and checks
   that each declared text in message content, names, tool-call ids and tool-call arguments never reaches the
@@ -1856,7 +1860,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Memory exhaustion while collecting artifacts is reported as memory: under a memory bound, a child that runs out
   of memory opening or reading its working directory or a file in it answers the memory status, and a file it could
   not read for lack of memory is never an OK result without it (the file is still named on its
-  standard error). `sandbox_worker.collect_artifacts(..., memory_bound=True)` answers None for such a collection.
+  standard error). `sandbox_worker.collect_artifacts(..., memory_bound=True)` reports such a collection with
+  `out_of_memory` True.
 - A cross-process lock file (the day ledger's, the work queue's) is closed when its wait ends by any exception, an
   interrupt included, so no descriptor is left open.
 - Worker security-manager clones publish `BoundedRunEvent` and `BudgetExceededEvent` on the manager's bus.
@@ -2615,7 +2620,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `fairlib.conformance.check_security_manager_conformance`, `SecurityManagerConformanceCase(name, make_manager)`
   and `SECURITY_MANAGER_CHECKS`: the security-manager conformance suite. Its `egress_reaches_host_check` is skipped
   for a manager whose allowlist refuses the probe address `conformance.invalid:443` before its host check; the
-  finding names the address, and a case whose manager allows it is checked.
+  finding names the address, and a case whose manager allows it is checked. A case whose `make_manager` is not
+  callable is refused with `ConfigurationError` when it is built.
 - `security.grants` in settings (null by default: no bag); `BasicSecurityManager.from_settings` attaches the bag it
   lists. Path prefixes are absolute after `~` expansion; `models` holds model ids as the adapter reports them
   (`describe_config().model_name`), not aliases.
@@ -2638,7 +2644,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   declares; the shipped hosted adapters and `LoadBalancerAdapter` declare `frozenset()`, `HuggingFaceAdapter` its
   tokenizer's texts, `OllamaAdapter` the texts of its server's verbose `/api/show` reply, refusing before that read);
   the chat-model checks `control_token_texts_declared` and `control_token_text_inert`;
-  `ChatModelConformanceCase.expected_control_texts`.
+  `ChatModelConformanceCase.expected_control_texts` (a set, frozenset, list or tuple of str, read as a frozenset;
+  anything else, a bare str included, is refused with `ConfigurationError` when the case is built).
 - `limits.persistence.max_document_bytes` (0, off by default): the bytes a persisted JSON file (a session,
   checkpoint, day ledger, work-queue job or claim marker, FAISS mapping) may hold when `read_json_document` reads
   it back; a longer file is refused with `ConfigurationError` naming the file and the cap, after at most one byte
