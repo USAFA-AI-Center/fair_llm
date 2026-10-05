@@ -1492,7 +1492,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`CapabilityAttenuationError` naming the excess). A `WorkerAgentTool` that carries a `worker_bag` and would get no
   `parent_bag` from wiring is refused with `ConfigurationError` naming the tool, and so is one `WorkerAgentTool`
   instance reached under two different ceilings (on the roster and under another worker, or under two workers;
-  the error names both delegators); a security manager that is not an `AbstractSecurityManager` is refused with
+  the error names both delegators), or one already carrying a `parent_bag` other than the ceiling the build gives
+  it, set by hand or stamped by an earlier build under another bag (a tool reused in a team under an equal bag
+  builds; with no `capability_bag` a tool's own `parent_bag` stands); a security manager that is not an `AbstractSecurityManager` is refused with
   `ConfigurationError` naming its type. Every refusal of the build is raised before any tool, communicator or clone
   is changed, and a tool used outside the helper is refused when it delegates.
   A team built by the agent factory under `security.grants` runs its workers under that bag: the manager's executor

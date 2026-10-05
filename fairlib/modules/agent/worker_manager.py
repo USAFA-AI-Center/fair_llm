@@ -166,16 +166,21 @@ def _worker_ceilings(
     delegating tool installs on each delegation: that tool's child bag under
     its own parent bag, or under its ceiling when it has none, so a
     grandchild never recovers a grant the intermediate worker never held.
-    Each tool is reached under exactly one ceiling: one tool instance
-    reached on two paths (on the roster and under another worker, or under
-    two workers) must be reached under equal ceilings, since wiring stamps
-    one parent bag on it.
+    Each tool belongs to exactly one ceiling: one tool instance reached on
+    two paths (on the roster and under another worker, or under two
+    workers) must be reached under equal ceilings, since wiring stamps one
+    parent bag on it, and a tool that already carries a parent bag (set by
+    hand, or stamped by an earlier build) must carry the ceiling this build
+    gives it. With no ceiling (no capability_bag) a tool's own parent bag
+    stands.
 
     Raises:
         CapabilityAttenuationError: When a delegating tool's worker_bag
             widens the bag it attenuates under, naming the tool.
         ConfigurationError: When one tool is reached under two different
-            ceilings, naming the tool and both delegators.
+            ceilings, naming the tool and both delegators, or carries a
+            parent bag other than its ceiling, naming the tool and its
+            delegator.
     """
     if visited is None:
         visited = {}
@@ -195,6 +200,19 @@ def _worker_ceilings(
                     "instance."
                 )
             continue
+        if (
+            capability_bag is not None
+            and tool.parent_bag is not None
+            and tool.parent_bag != capability_bag
+        ):
+            raise ConfigurationError(
+                f"Worker tool '{tool.name}' already carries a parent_bag other "
+                f"than the capability ceiling '{parent_agent_id}' gives it in this "
+                "build (a parent_bag set by hand, or stamped by an earlier "
+                "build_worker_manager under another bag), and a worker tool "
+                "belongs to exactly one ceiling. Give each team its own "
+                "WorkerAgentTool instance, or leave parent_bag unset."
+            )
         visited[id(tool)] = (capability_bag, parent_agent_id)
         walked.append((tool, capability_bag, parent_agent_id))
         nested = _nested_worker_tools(tool)
@@ -313,7 +331,10 @@ def build_worker_manager(
             child bag.
         capability_bag: Optional default-deny grant bag the workers run
             under, stamped as the parent bag of every worker tool that does
-            not already set parent_bag. When set and security_manager is
+            not already set parent_bag; a worker tool whose parent_bag is
+            already set to anything other than the ceiling this build gives
+            it (by hand, or by an earlier build under another bag) is
+            refused with ConfigurationError naming it. When set and security_manager is
             None, a BasicSecurityManager carrying the bag is constructed;
             when security_manager carries no bag, a copy of it carrying this
             one is. A security_manager that carries a bag requires this

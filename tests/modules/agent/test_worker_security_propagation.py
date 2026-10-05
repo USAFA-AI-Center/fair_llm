@@ -697,3 +697,87 @@ def test_a_security_manager_outside_the_interface_is_refused_typed() -> None:
         )
     assert "AbstractSecurityManager" in str(info.value)
     assert leaf.parent_bag is None
+
+
+def _leaf_tool(llm: AbstractChatModel, **kwargs: object) -> WorkerAgentTool:
+    return WorkerAgentTool(
+        _worker_with(llm, _ExternalProbeTool()),
+        name="leaf",
+        description="Leaf.",
+        **kwargs,  # type: ignore[arg-type]
+    )
+
+
+def _team(llm: AbstractChatModel, tool: WorkerAgentTool, bag: CapabilityBag):
+    return build_worker_manager(
+        llm,
+        [tool],
+        security_manager=BasicSecurityManager(capability_bag=bag),
+        capability_bag=bag,
+    )
+
+
+_WIDE = CapabilityBag.from_grants(
+    tools=["leaf", "external_probe", "shell"], path_prefixes=["/"], models=[MODEL_ID]
+)
+_NARROW = CapabilityBag.from_grants(tools=["leaf"], models=[MODEL_ID])
+
+
+def test_a_worker_tool_wired_by_one_team_is_refused_by_a_team_under_another_ceiling() -> (
+    None
+):
+    """The stamp an earlier build wrote is held to the later build's ceiling, before any change."""
+    llm = _ScriptedModel([])
+    leaf = _leaf_tool(llm)
+    _team(llm, leaf, _WIDE)
+    assert leaf.parent_bag == _WIDE
+    with pytest.raises(ConfigurationError) as info:
+        _team(llm, leaf, _NARROW)
+    assert "'leaf'" in str(info.value)
+    assert "parent_bag" in str(info.value)
+    assert leaf.parent_bag == _WIDE
+
+
+def test_a_reused_worker_tool_never_delegates_under_the_earlier_wider_team_bag() -> (
+    None
+):
+    """The narrow team is never built, so no delegation of it runs under the wide stamp."""
+    llm = _ScriptedModel([])
+    leaf = _leaf_tool(
+        llm,
+        worker_bag=CapabilityBag.from_grants(tools=["shell"], path_prefixes=["/etc"]),
+    )
+    _team(llm, leaf, _WIDE)
+    with pytest.raises(ConfigurationError, match="'leaf'"):
+        _team(llm, leaf, _NARROW)
+
+
+def test_a_hand_wired_parent_bag_other_than_the_builds_ceiling_is_refused() -> None:
+    """A parent_bag set by hand is held to the build's ceiling, wider or narrower."""
+    llm = _ScriptedModel([])
+    for preset in (_WIDE, CapabilityBag.from_grants(tools=["leaf"])):
+        leaf = _leaf_tool(llm, parent_bag=preset)
+        with pytest.raises(ConfigurationError, match="'leaf'"):
+            _team(llm, leaf, _NARROW)
+        assert leaf.parent_bag == preset
+        assert leaf.worker.tool_executor.security_manager is None
+
+
+def test_a_worker_tool_reused_in_an_identical_team_builds_again() -> None:
+    """Reusing a tool under an equal ceiling, or with a hand-wired equal bag, still builds."""
+    llm = _ScriptedModel([])
+    leaf = _leaf_tool(llm)
+    _team(llm, leaf, _NARROW)
+    _team(llm, leaf, CapabilityBag.from_grants(tools=["leaf"], models=[MODEL_ID]))
+    assert leaf.parent_bag == _NARROW
+    preset = _leaf_tool(llm, parent_bag=_NARROW)
+    _team(llm, preset, _NARROW)
+    assert preset.parent_bag == _NARROW
+
+
+def test_a_hand_wired_parent_bag_stands_in_a_team_built_with_no_ceiling() -> None:
+    """With no capability_bag the build computes no ceiling, and the tool's own parent_bag is its bound."""
+    llm = _ScriptedModel([])
+    leaf = _leaf_tool(llm, parent_bag=_NARROW)
+    build_worker_manager(llm, [leaf])
+    assert leaf.parent_bag == _NARROW
