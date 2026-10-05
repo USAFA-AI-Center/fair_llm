@@ -1866,3 +1866,24 @@ def test_the_liveness_watch_kills_its_group_by_the_group_id(monkeypatch):
         os.close(read_end)
     assert sent[0] == ("group", os.getpgrp(), signal.SIGKILL)
     assert 0 not in [pgid for kind, pgid, _ in sent if kind == "group"]
+
+
+def test_the_pids_file_is_written_whole(tmp_path, monkeypatch):
+    """A pids write that fails part way leaves the earlier file whole and nothing else."""
+    pid_file = tmp_path / "pids.json"
+    pid_file.write_text("[7]", encoding="ascii")
+
+    def torn(self, value, _one_shot=False):
+        yield "[1, "
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(json.JSONEncoder, "iterencode", torn)
+        with pytest.raises(OSError):
+            sandbox_selftest._write_pids(str(pid_file), [1, 2])
+    assert pid_file.read_text(encoding="ascii") == "[7]"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["pids.json"]
+
+    sandbox_selftest._write_pids(str(pid_file), [1, 2])
+    assert json.loads(pid_file.read_text(encoding="ascii")) == [1, 2]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["pids.json"]

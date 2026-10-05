@@ -1783,6 +1783,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The tool conformance check `catalog_from_schema` passes tools with formatted or constrained string fields.
 - Glob results with equal modification times come back in path order.
 - The shell tool and the sandbox worker signal their process group by its id.
+- The sandbox liveness pids file is written atomically: a caller polling it reads the earlier file or the whole
+  list, never part of one.
 - Memory exhaustion while collecting artifacts is reported as memory: under a memory bound, a child that runs out
   of memory opening or reading its working directory or a file in it answers the memory status, and a file it could
   not read for lack of memory no longer comes back as an OK result without it (the file is still named on its
@@ -2550,11 +2552,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `SandboxWorkerError.Kind` (keyword `kind=`, `UNKNOWN` by default): which part of a bounded run failed (`REQUEST`,
   `ENTRY_POINT`, `START`, `INTERNAL`, `CANCELLED`, `DIED`, `BAD_REPLY`, `CHILD_STATUS`); every `SandboxWorkerError`
   fairlib raises names one, and a tool failure caused by one of kind `DIED` or `START` is retryable.
-- `ResourceBoundExceededError.stdout` and `.stderr`: the partial output of a run a bound stopped (wall, output, CPU,
-  file size, memory), bounded by `limits.compute.output_bytes` when set (the `output_bytes=` argument), else by the
-  error-text ceiling, and never part of the message; `ResourceExhaustedError` carries them through `classify` and
-  `with_tool_name`, its observation shows them to the model, and `CodeExecutionTool`'s wall-clock report returns
-  them.
+- `ResourceBoundExceededError.stdout` and `.stderr` (keywords `stdout=`, `stderr=` and `output_bytes=`): the
+  partial output of a run a bound stopped (wall, output, CPU, file size, memory), bounded by
+  `limits.compute.output_bytes` when set (the `output_bytes=` argument), else by the error-text ceiling, and never
+  part of the message; `ResourceExhaustedError.stdout` and `.stderr` (keywords `stdout=` and `stderr=`) carry them
+  through `classify` and `with_tool_name`, its observation shows them to the model, and `CodeExecutionTool`'s
+  wall-clock report returns them.
 - `ToolCallResult.security_refusal`: the `CapabilityAttenuationError` a call was refused with, else None; an agent
   loop that dispatches through `aexecute_batch` raises it before rendering that batch's observations.
 - `AbstractSecurityManager.bind_event_bus` (no-op default): the bus a manager publishes on, replaced by a later

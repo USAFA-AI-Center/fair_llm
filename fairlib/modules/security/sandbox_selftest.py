@@ -56,6 +56,7 @@ from fairlib.core.interfaces.tools import (
     ToolOutput,
 )
 from fairlib.core.limits import exception_text
+from fairlib.core.persistence import write_text_atomic
 from fairlib.core.sandbox import IsolationLevel, JsonValue, bounded_entry_point
 from fairlib.core.security_context import current_isolation, current_security_manager
 from fairlib.modules.security.confinement import prctl, syscall, table_for_machine
@@ -139,9 +140,13 @@ def _start_grandchild(
 
 
 def _write_pids(pid_file: str, pids: list[int]) -> None:
+    """Write pids to pid_file as a JSON list when pid_file is not empty.
+
+    The file is replaced whole (write_text_atomic), so a caller polling it
+    reads either the earlier file or the complete list, never part of one.
+    """
     if pid_file:
-        with open(pid_file, "w", encoding="ascii") as handle:
-            json.dump(pids, handle)
+        write_text_atomic(pid_file, json.dumps(pids))
 
 
 @bounded_entry_point

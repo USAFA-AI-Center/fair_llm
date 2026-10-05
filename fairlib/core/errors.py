@@ -696,6 +696,15 @@ class ResourceBoundExceededError(FairlibError):
     limits.compute.output_bytes), and otherwise to the 16384-character
     ceiling exception_text uses, so an error never carries an unbounded
     copy of a child's output; the cut is marked with an ellipsis.
+
+    Args:
+        message: The error text.
+        bound: The Bound member that stopped the run.
+        limit: The configured value of that bound.
+        stdout: The partial standard output, or None when not captured.
+        stderr: The partial standard error, or None when not captured.
+        output_bytes: The run's limits.compute.output_bytes; 0 (the
+            default) cuts each stream at the 16384-character ceiling.
     """
 
     def __init__(
@@ -966,6 +975,15 @@ class ResourceExhaustedError(ToolInvocationError):
             boundary classified (already bounded there), or None when it
             was not captured. Never part of the message.
         stderr: The same for its standard error.
+
+    Args:
+        message: The error text.
+        bound: The Bound member that stopped the run.
+        limit: The configured value of that bound.
+        tool_name: The tool whose run was stopped.
+        stdout: The partial standard output, already bounded by the
+            manager-side error, or None when not captured.
+        stderr: The same for the standard error.
     """
 
     def __init__(
