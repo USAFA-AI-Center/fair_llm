@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import ToolOutput
+from fairlib.core.limits import exact_int
 from fairlib.core.sandbox import JsonValue
 from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
     RootedFileTool,
@@ -91,9 +92,8 @@ class ReadFileTool(RootedFileTool):
         from fairlib.core.config import resolve_setting
 
         super().__init__(root)
-        self._max_bytes = int(
-            resolve_setting(max_bytes, "limits", "files", "max_read_bytes") or 0
-        )
+        cap = resolve_setting(max_bytes, "limits", "files", "max_read_bytes")
+        self._max_bytes = exact_int(0 if cap is None else cap, "ReadFileTool max_bytes")
 
     def bounded_construction(self) -> Mapping[str, JsonValue]:
         """Return the root and the byte cap this tool resolved at construction."""

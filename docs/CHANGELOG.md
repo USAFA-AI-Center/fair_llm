@@ -1478,6 +1478,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `with_capability_bag`, the three methods a manager implements to hold one. The default `validate_network_egress`
   calls `check_host_capability`. Migration: a custom manager that is handed a bag implements the three bag methods;
   a manager whose `get_capability_bag` returns a bag and whose `check_*` methods are inherited enforces that bag.
+- **Breaking:** integer settings and arguments read by the file tools, the security manager, the executor, the
+  summarizer and the cost budget are exact integers or `ConfigurationError`:
+  `BasicSecurityManager(external_call_ceiling=...)`, `set_external_tool_ceiling`, `limits.budget.max_external_calls`,
+  the `read_file` and write-tool byte caps, `ToolExecutor(max_observation_chars=...)`, `SummarizingMemory`'s
+  `observation_snip_chars` and `max_summary_chars`, `CostBudget(estimated_completion_tokens=...)` and
+  `CostBudget.cost_usd` refuse a string, a float or a bool (such as `"2"`, `2.0`, `True`) they converted with
+  `int()` before, a negative value they clamped to 0, and an int wider than 64 bits.
 
 ### Fixed
 
@@ -2480,6 +2487,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the working tree; the CI job `standalone-security` runs it.
 - `fairlib.conformance.check_security_manager_conformance`, `SecurityManagerConformanceCase(name, make_manager)`
   and `SECURITY_MANAGER_CHECKS`: the security-manager conformance suite.
+- `security.grants` in settings (null by default: no bag); `BasicSecurityManager.from_settings` attaches the bag it
+  lists. Path prefixes are absolute after `~` expansion; `models` holds model ids as the adapter reports them
+  (`describe_config().model_name`), not aliases.
+- `fairlib.core.limits.exact_int(value, name, minimum=0)`: an integer setting or argument read without conversion.
 
 ## [0.6.4] - 2026-09-23
 

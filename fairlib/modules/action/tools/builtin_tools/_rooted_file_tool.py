@@ -22,7 +22,7 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.interfaces.tools import AbstractTool, SideEffect
-from fairlib.core.limits import exact_isinstance, exception_text
+from fairlib.core.limits import exact_int, exact_isinstance, exception_text, type_name
 from fairlib.core.sandbox import JsonValue
 from fairlib.core.security_context import current_security_manager
 
@@ -273,8 +273,9 @@ class RootedWriteTool(_RootedTool):
         from fairlib.core.config import resolve_setting
 
         super().__init__(root)
-        self._max_bytes = int(
-            resolve_setting(max_bytes, "limits", "files", "max_write_bytes") or 0
+        cap = resolve_setting(max_bytes, "limits", "files", "max_write_bytes")
+        self._max_bytes = exact_int(
+            0 if cap is None else cap, f"{type_name(self)} max_bytes"
         )
 
     def bounded_construction(self) -> Mapping[str, JsonValue]:

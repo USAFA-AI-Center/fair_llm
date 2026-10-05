@@ -951,3 +951,58 @@ class TestTheReplyCeilingIsAFailedRun:
         assert events[0].bound is None
         assert events[0].required is IsolationLevel.BOUNDED
         assert events[0].achieved is None
+
+
+def _grants_settings(**grants: object) -> object:
+    from types import SimpleNamespace
+
+    from fairlib.core.config_schemas import GrantsSettings, SecuritySettings
+
+    return SimpleNamespace(
+        security=SecuritySettings(grants=GrantsSettings(**grants)), limits=None
+    )
+
+
+def test_from_settings_applies_the_grants() -> None:
+    from fairlib.core.errors import CapabilityDeniedError
+
+    manager = BasicSecurityManager.from_settings(_grants_settings(tools=["echo"]))
+    manager.check_tool_capability("echo")
+    with pytest.raises(CapabilityDeniedError):
+        manager.check_tool_capability("shell")
+
+
+def test_a_model_alias_in_the_grants_grants_nothing() -> None:
+    from fairlib.core.errors import CapabilityDeniedError
+
+    manager = BasicSecurityManager.from_settings(_grants_settings(models=["qwen25-7b"]))
+    with pytest.raises(CapabilityDeniedError):
+        manager.check_model_capability("Qwen/Qwen2.5-7B-Instruct")
+
+
+@pytest.mark.parametrize("value", ["2", -1, True], ids=["text", "negative", "bool"])
+@pytest.mark.parametrize(
+    "site", ["constructor", "set_external_tool_ceiling", "from_settings", "read_file"]
+)
+def test_a_non_integer_ceiling_is_a_configuration_error(site, value, tmp_path) -> None:
+    from types import SimpleNamespace
+
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
+
+    with pytest.raises(ConfigurationError):
+        if site == "constructor":
+            BasicSecurityManager(external_call_ceiling=value)
+        elif site == "set_external_tool_ceiling":
+            BasicSecurityManager().set_external_tool_ceiling(value)
+        elif site == "from_settings":
+            BasicSecurityManager.from_settings(
+                SimpleNamespace(
+                    security=None,
+                    limits=SimpleNamespace(
+                        budget=SimpleNamespace(max_external_calls=value)
+                    ),
+                )
+            )
+        else:
+            ReadFileTool(tmp_path, max_bytes=value)

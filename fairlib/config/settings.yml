@@ -78,6 +78,18 @@ default_model: "openai_gpt4"
 security:
   enable_input_validation: true
   max_input_length: 10000
+  # The capability bag BasicSecurityManager.from_settings attaches (and the
+  # agent factory's manager with it). null (the default) enforces no grants.
+  # A block is default-deny: only what it lists is granted, and an empty
+  # block (grants: {}) denies every tool, path, host and model.
+  #   tools:         tool names or required_capability tags
+  #   path_prefixes: absolute paths; a leading ~ is expanded, a relative path
+  #                  is refused
+  #   hosts:         name, name:port or [ipv6]:port
+  #   models:        model ids as the adapter reports them (for example
+  #                  "Qwen/Qwen2.5-7B-Instruct"); a models: alias such as
+  #                  qwen25-7b grants nothing
+  grants: null
 
 # --- RAG System Configuration ---
 rag_system:

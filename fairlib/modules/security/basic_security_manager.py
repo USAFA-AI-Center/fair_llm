@@ -37,7 +37,7 @@ from fairlib.core.errors import (
 from fairlib.core.events import BoundedRunEvent, BudgetExceededEvent
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.security import AbstractSecurityManager, dispatch_bounds
-from fairlib.core.limits import bounded, type_name
+from fairlib.core.limits import bounded, exact_int, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.sandbox import (
     CODE_RUN_ENTRY_POINT,
@@ -234,7 +234,9 @@ class BasicSecurityManager(AbstractSecurityManager):
         self._allowed_egress = _normalize_allowed_egress(allowed_egress)
         self._capability_bag = capability_bag
         self._external_run = _ExternalRunBudget(
-            ceiling=max(0, int(external_call_ceiling))
+            ceiling=exact_int(
+                external_call_ceiling, "BasicSecurityManager external_call_ceiling"
+            )
         )
         # Clones from with_capability_bag share _external_run but must not
         # reset it when a worker agent begins its own arun().
@@ -248,19 +250,45 @@ class BasicSecurityManager(AbstractSecurityManager):
 
     @classmethod
     def from_settings(cls, settings: object) -> "BasicSecurityManager":
-        """Construct a manager from AppSettings.security, including its allowlist."""
+        """Construct a manager from AppSettings: the egress allowlist, the grants and the EXTERNAL ceiling.
+
+        security.grants, when set, becomes the manager's capability bag
+        (CapabilityBag.from_grants); null attaches none, so no grants are
+        enforced. limits.budget.max_external_calls is read as an exact int.
+        """
         security = getattr(settings, "security", None)
         allowed = (
             getattr(security, "allowed_egress", None) if security is not None else None
         )
+        grants = getattr(security, "grants", None) if security is not None else None
+        bag = (
+            None
+            if grants is None
+            else CapabilityBag.from_grants(
+                tools=grants.tools,
+                path_prefixes=grants.path_prefixes,
+                hosts=grants.hosts,
+                models=grants.models,
+            )
+        )
         budget = getattr(getattr(settings, "limits", None), "budget", None)
-        ceiling = int(getattr(budget, "max_external_calls", 0) or 0) if budget else 0
-        return cls(allowed_egress=allowed, external_call_ceiling=ceiling)
+        ceiling = getattr(budget, "max_external_calls", 0) if budget else 0
+        return cls(
+            allowed_egress=allowed,
+            external_call_ceiling=exact_int(
+                0 if ceiling is None else ceiling, "limits.budget.max_external_calls"
+            ),
+            capability_bag=bag,
+        )
 
     def set_external_tool_ceiling(self, ceiling: int) -> None:
-        """Set the per-run EXTERNAL tool-call ceiling; 0 means unlimited."""
+        """Set the per-run EXTERNAL tool-call ceiling; 0 means unlimited.
+
+        ceiling is an exact non-negative int, or ConfigurationError.
+        """
+        checked = exact_int(ceiling, "BasicSecurityManager external tool ceiling")
         with self._external_run.lock:
-            self._external_run.ceiling = max(0, int(ceiling))
+            self._external_run.ceiling = checked
             self._external_run.count = 0
             self._external_run.crossed = False
 

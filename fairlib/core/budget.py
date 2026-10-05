@@ -51,6 +51,7 @@ from fairlib.core.errors import (
 )
 from fairlib.core.events import BudgetExceededEvent
 from fairlib.core.limits import (
+    exact_int,
     exact_isinstance,
     exact_str,
     exception_text,
@@ -133,6 +134,12 @@ def estimate_messages_tokens(
         except Exception:  # noqa: BLE001 - estimator is adapter code
             total += len(content) // 4
     return max(0, total)
+
+
+def _setting_int(group: object, name: str) -> int:
+    """An integer setting under limits.budget as an exact int; unset reads as 0."""
+    value = getattr(group, name, 0)
+    return exact_int(0 if value is None else value, f"limits.budget.{name}")
 
 
 class CostBudget:
@@ -223,7 +230,9 @@ class CostBudget:
         self._session_ceiling = session_ceiling
         self._day_ceiling = day_ceiling
         self._rates = rates
-        self._estimated_completion_tokens = max(0, int(estimated_completion_tokens))
+        self._estimated_completion_tokens = exact_int(
+            estimated_completion_tokens, "CostBudget estimated_completion_tokens"
+        )
         self._day_ledger_path = (
             Path(day_ledger_path) if day_ledger_path is not None else None
         )
@@ -282,8 +291,8 @@ class CostBudget:
                     getattr(budget, "usd_per_completion_token", 0.0) or 0.0
                 ),
             ),
-            estimated_completion_tokens=int(
-                getattr(budget, "estimated_completion_tokens", 0) or 0
+            estimated_completion_tokens=_setting_int(
+                budget, "estimated_completion_tokens"
             ),
             day_ledger_path=Path(ledger_raw) if ledger_raw else None,
             events=events,
@@ -328,9 +337,12 @@ class CostBudget:
             self._attachments.add(events)
 
     def cost_usd(self, prompt_tokens: int, completion_tokens: int = 0) -> float:
-        """USD for the given token counts at configured rates."""
-        prompt = max(0, int(prompt_tokens))
-        completion = max(0, int(completion_tokens))
+        """USD for the given token counts at configured rates.
+
+        Each count is an exact non-negative int, or ConfigurationError.
+        """
+        prompt = exact_int(prompt_tokens, "CostBudget prompt_tokens")
+        completion = exact_int(completion_tokens, "CostBudget completion_tokens")
         return (
             prompt * self._rates.usd_per_prompt_token
             + completion * self._rates.usd_per_completion_token
@@ -584,7 +596,7 @@ class CostBudget:
         completion_n = completion or 0
         if prompt_n <= 0 and completion_n <= 0:
             return floor
-        return self.cost_usd(prompt_n, completion_n)
+        return self.cost_usd(max(0, prompt_n), max(0, completion_n))
 
     def settle_usd(self, usd: float) -> None:
         """Add a positive USD amount to the ledgers; mark hard-stop if crossed.

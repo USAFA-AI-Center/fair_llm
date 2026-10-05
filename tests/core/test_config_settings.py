@@ -712,3 +712,70 @@ def test_an_invalid_settings_message_holds_no_raw_exception_text(
     with pytest.raises(ConfigurationError) as caught:
         load_settings(path=settings_file)
     assert "<unrenderable" in str(caught.value)
+
+
+def _settings_with(tmp_path: Path, security: str) -> Path:
+    settings_file = tmp_path / "grants.yml"
+    settings_file.write_text(_MINIMAL_SETTINGS + security, encoding="utf-8")
+    return settings_file
+
+
+def test_a_grants_block_builds_the_bag(tmp_path: Path) -> None:
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    loaded = load_settings(
+        path=_settings_with(
+            tmp_path,
+            "security:\n  grants:\n"
+            "    tools: [read_file]\n"
+            f"    path_prefixes: ['{workspace}']\n"
+            "    hosts: ['api.example.com:443']\n"
+            "    models: ['Qwen/Qwen2.5-7B-Instruct']\n",
+        )
+    )
+    bag = BasicSecurityManager.from_settings(loaded).get_capability_bag()
+    assert bag is not None
+    assert bag.tools == frozenset({"read_file"})
+    assert bag.allows_path(str(workspace / "a.txt"))
+    assert bag.allows_host("api.example.com", 443)
+    assert bag.allows_model("Qwen/Qwen2.5-7B-Instruct")
+    assert load_settings(path=_settings_with(tmp_path, "")).security.grants is None
+
+
+def test_a_home_relative_grant_is_expanded_to_an_absolute_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    loaded = load_settings(
+        path=_settings_with(
+            tmp_path, "security:\n  grants:\n    path_prefixes: ['~/ws']\n"
+        )
+    )
+    assert loaded.security.grants is not None
+    assert loaded.security.grants.path_prefixes == [
+        os.path.realpath(str(tmp_path / "ws"))
+    ]
+
+
+@pytest.mark.parametrize(
+    ("grants", "reason"),
+    [
+        ("    path_prefixes: ['ws']\n", "relative"),
+        ('    path_prefixes: ["/srv/a\\0b"]\n', "NUL"),
+        ("    paths: ['/srv']\n", "paths"),
+        ("    tools: ['']\n", "non-empty"),
+        ("    hosts: ['[::1']\n", "host grant"),
+    ],
+    ids=["relative_prefix", "nul_prefix", "unknown_key", "empty_grant", "bad_host"],
+)
+def test_a_malformed_grant_is_refused_at_load(
+    tmp_path: Path, grants: str, reason: str
+) -> None:
+    with pytest.raises(ConfigurationError) as caught:
+        load_settings(path=_settings_with(tmp_path, "security:\n  grants:\n" + grants))
+    assert "grants" in str(caught.value)
+    assert reason in str(caught.value)

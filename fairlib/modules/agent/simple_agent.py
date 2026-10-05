@@ -82,6 +82,7 @@ from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import ToolRunContext
 from fairlib.core.limits import (
     bounded,
+    exact_int,
     exact_isinstance,
     exact_str,
     exception_text,
@@ -178,14 +179,7 @@ def _checked_count(value: object, name: str, minimum: int) -> int:
     The value is never converted: a str, a bool, a float or an int subclass
     is refused by type, an int below minimum by value.
     """
-    wanted = "a non-negative int" if minimum == 0 else f"an int of at least {minimum}"
-    if type(value) is not int:
-        raise ConfigurationError(
-            f"SimpleAgent {name} must be {wanted}; got {type_name(value)}."
-        )
-    if value < minimum:
-        raise ConfigurationError(f"SimpleAgent {name} must be {wanted}; got {value}.")
-    return value
+    return exact_int(value, f"SimpleAgent {name}", minimum=minimum)
 
 
 def _checked_max_tool_retries(value: object) -> int:

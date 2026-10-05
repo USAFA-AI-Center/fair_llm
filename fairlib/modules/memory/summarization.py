@@ -35,6 +35,7 @@ from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractArtifactReGrounder, AbstractMemory
 from fairlib.core.limits import (
+    exact_int,
     exact_isinstance,
     exact_str,
     exception_text,
@@ -300,16 +301,19 @@ class SummarizingMemory(AbstractMemory):
         from fairlib.core.config import resolve_setting
 
         # 0 means never snip / no cap; defaults come from limits.memory.
-        self.observation_snip_chars = int(
-            resolve_setting(
-                observation_snip_chars, "limits", "memory", "observation_snip_chars"
-            )
-            or 0
+        snip = resolve_setting(
+            observation_snip_chars, "limits", "memory", "observation_snip_chars"
+        )
+        self.observation_snip_chars = exact_int(
+            0 if snip is None else snip, "SummarizingMemory observation_snip_chars"
         )
         self.artifact_re_grounder = artifact_re_grounder
-        self.max_summary_chars = int(
-            resolve_setting(max_summary_chars, "limits", "memory", "max_summary_chars")
-            or 0
+        summary_cap = resolve_setting(
+            max_summary_chars, "limits", "memory", "max_summary_chars"
+        )
+        self.max_summary_chars = exact_int(
+            0 if summary_cap is None else summary_cap,
+            "SummarizingMemory max_summary_chars",
         )
 
         # Incremental pin counter. Updated on

@@ -1,3 +1,4 @@
+import os
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from pydantic import (
@@ -12,7 +13,7 @@ from pydantic import (
 )
 from pydantic_core import PydanticCustomError
 
-from fairlib.core.limits import optional_float
+from fairlib.core.limits import exception_text, optional_float
 
 """Pydantic schemas for settings.yml; AppSettings is the validated root."""
 
@@ -49,6 +50,86 @@ class ModelSettings(BaseModel):
     """Additional keyword arguments passed to the selected MAL adapter."""
 
 
+class GrantsSettings(BaseModel):
+    """The capability bag BasicSecurityManager.from_settings attaches: what it grants, default-deny.
+
+    Each list holds grants as CapabilityBag.from_grants reads them. A path
+    prefix is absolute after a leading ~ is expanded against the loading
+    process's HOME, and is stored as its absolute, symlink-resolved form; a
+    relative prefix would resolve against whatever directory the process
+    started in, so it is refused, and so is one holding a NUL byte. A host is
+    name, name:port or [ipv6]:port. models holds model identifiers as the
+    adapter reports them (describe_config().model_name), not ModelManager
+    aliases: an alias grants nothing. An empty grant is refused. An empty
+    block (grants: {}) is an empty bag that denies every tool, path, host and
+    model; leaving grants null enforces no grants at all.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    tools: List[str] = Field(default_factory=list)
+    """Tool names or required_capability tags."""
+
+    path_prefixes: List[str] = Field(default_factory=list)
+    """Absolute filesystem prefixes (a leading ~ is expanded)."""
+
+    hosts: List[str] = Field(default_factory=list)
+    """Network hosts, each name, name:port or [ipv6]:port."""
+
+    models: List[str] = Field(default_factory=list)
+    """Model identifiers as the adapter reports them."""
+
+    @field_validator("tools", "path_prefixes", "hosts", "models")
+    @classmethod
+    def _no_empty_grant(cls, values: List[str]) -> List[str]:
+        """Refuse an empty or blank grant, which from_grants would drop silently."""
+        if any(not value.strip() for value in values):
+            raise PydanticCustomError(
+                "empty_grant", "a grant is a non-empty name; remove the empty entry"
+            )
+        return values
+
+    @field_validator("path_prefixes")
+    @classmethod
+    def _absolute_prefix(cls, values: List[str]) -> List[str]:
+        """Refuse a relative or NUL-holding prefix; store each as its resolved absolute form."""
+        from fairlib.core.capability_bag import normalize_path_grant
+
+        resolved = []
+        for value in values:
+            if "\0" in value:
+                raise PydanticCustomError(
+                    "path_grant_holds_nul",
+                    "a path prefix cannot hold a NUL byte",
+                )
+            if not os.path.isabs(os.path.expanduser(value)):
+                raise PydanticCustomError(
+                    "path_grant_relative",
+                    "a path prefix is absolute (a leading ~ is expanded); a "
+                    "relative one would resolve against the working directory",
+                )
+            resolved.append(normalize_path_grant(value))
+        return resolved
+
+    @field_validator("hosts")
+    @classmethod
+    def _host_grant(cls, values: List[str]) -> List[str]:
+        """Refuse a host the capability bag's own parser cannot read."""
+        from fairlib.core.capability_bag import CapabilityBag
+        from fairlib.core.errors import ConfigurationError
+
+        for value in values:
+            try:
+                CapabilityBag.from_grants(hosts=[value])
+            except ConfigurationError as exc:
+                raise PydanticCustomError(
+                    "host_grant_malformed",
+                    "a host grant is name, name:port or [ipv6]:port: {reason}",
+                    {"reason": exception_text(exc)},
+                ) from exc
+        return values
+
+
 class SecuritySettings(BaseModel):
     """Security feature switches."""
 
@@ -62,6 +143,9 @@ class SecuritySettings(BaseModel):
 
     allowed_egress: Optional[List[Tuple[str, int]]] = None
     """Allowlist of (host, port) pairs; when set, BasicSecurityManager rejects other egress."""
+
+    grants: Optional[GrantsSettings] = None
+    """The capability bag BasicSecurityManager.from_settings attaches; None enforces no grants."""
 
 
 # RAG system configuration

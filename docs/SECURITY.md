@@ -115,11 +115,23 @@ cause. `CapabilityDeniedEvent` reports all four axes.
 The separate `allowed_egress` allowlist is also opt-in. When both a bag and an
 allowlist are supplied, both must permit the checked host. Bag denials occur
 first; allowlist denials raise `EgressPolicyDeniedError`.
-`BasicSecurityManager.from_settings(settings)` configures the allowlist and
-external-call ceiling, but does not attach a capability bag. In 1.0, capability
-enforcement is enabled in code by passing a bag to the security manager; it is
-not configurable through `settings.yml` or the agent factory. Attach a bag
-explicitly or use the construction above.
+`BasicSecurityManager.from_settings(settings)` configures the allowlist, the
+external-call ceiling and, when `security.grants` is set, the capability bag:
+
+```yaml
+security:
+  grants:
+    tools: [read_file, grep]
+    path_prefixes: ["~/workspace"]   # absolute after ~ expansion; relative refused
+    hosts: ["api.example.com:443"]
+    models: ["Qwen/Qwen2.5-7B-Instruct"]   # model ids, not models: aliases
+```
+
+`grants: null`, the default, attaches no bag, so no grants are enforced; an
+empty block (`grants: {}`) attaches an empty bag that denies everything. The
+agent factory builds its manager through `from_settings`, so its agents run
+under the same bag. Code may also attach a bag explicitly with the construction
+above; `with_capability_bag` replaces the bag a manager holds.
 
 A manager that holds a capability bag runs bounded and isolated tools with
 the bag's grants intact. The bag travels to the child, and a manager built

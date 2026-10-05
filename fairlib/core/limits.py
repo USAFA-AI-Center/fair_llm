@@ -17,7 +17,8 @@ display,
 exact_isinstance classifies them, and optional_int, optional_float, and
 optional_str keep an untrusted scalar only when it already is that type,
 dropping it to None otherwise, all without trusting the object to
-describe itself.
+describe itself. exact_int reads an integer setting or argument the same
+way, refusing what it does not keep.
 """
 
 import math
@@ -27,6 +28,7 @@ __all__ = [
     "bounded",
     "clamp_retry_after_seconds",
     "exact_bytes",
+    "exact_int",
     "exact_isinstance",
     "exact_str",
     "exception_text",
@@ -174,6 +176,30 @@ def exact_str(value: object) -> str:
     if not isinstance(value, str):
         value = str(value)
     return str.__str__(value)
+
+
+def exact_int(value: object, name: str, *, minimum: int = 0) -> int:
+    """Return value when it is an exact int of at least minimum, else raise ConfigurationError naming name.
+
+    For an integer setting or argument (a cap, a ceiling, a count). The
+    value is never converted: a str, a float, a bool, None or an int
+    subclass is refused by its type, as int() would have turned "2", 2.0
+    or True into a number. An int below minimum is refused by its value,
+    and one wider than 64 bits, which no cap uses and which every later
+    render of it would fail on, by its width.
+    """
+    from fairlib.core.errors import ConfigurationError
+
+    wanted = "a non-negative int" if minimum == 0 else f"an int of at least {minimum}"
+    if type(value) is not int:
+        raise ConfigurationError(f"{name} must be {wanted}; got {type_name(value)}.")
+    if int.bit_length(value) > 64:
+        raise ConfigurationError(
+            f"{name} must be {wanted}; got an int wider than 64 bits."
+        )
+    if value < minimum:
+        raise ConfigurationError(f"{name} must be {wanted}; got {value}.")
+    return value
 
 
 def optional_int(value: object) -> Optional[int]:

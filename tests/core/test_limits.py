@@ -509,3 +509,77 @@ def test_named_limits_is_public() -> None:
 
     assert "named_limits" in limits.__all__
     assert limits.__all__ == sorted(limits.__all__)
+
+
+def test_exact_int_keeps_an_exact_int_in_range() -> None:
+    from fairlib.core.limits import exact_int
+
+    assert exact_int(0, "cap") == 0
+    assert exact_int(2**64 - 1, "cap") == 2**64 - 1
+    assert exact_int(2, "cap", minimum=1) == 2
+
+
+def test_exact_int_refuses_what_int_would_convert() -> None:
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.core.limits import exact_int
+
+    class _Count(int):
+        pass
+
+    for value in ("2", 2.0, float("nan"), True, None, _Count(2), -1, 2**64, 10**5000):
+        with pytest.raises(ConfigurationError, match="cap"):
+            exact_int(value, "cap")
+    with pytest.raises(ConfigurationError, match="at least 1"):
+        exact_int(0, "cap", minimum=1)
+
+
+_BAD_INTS = ["abc", float("nan"), 1.9, True, -5, 10**30]
+
+
+def _int_site(site: str, value: object, tmp_path, monkeypatch) -> None:
+    from unittest.mock import MagicMock
+
+    from fairlib.core.budget import CostBudget
+    from fairlib.core.interfaces.llm import AbstractChatModel
+    from fairlib.modules.action.executor import ToolExecutor
+    from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileTool
+    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.modules.memory.summarization import SummarizingMemory
+
+    if site == "write_tool_max_bytes":
+        WriteFileTool(tmp_path, max_bytes=value)  # type: ignore[arg-type]
+    elif site == "executor_max_observation_chars":
+        ToolExecutor(ToolRegistry(), max_observation_chars=value)  # type: ignore[arg-type]
+    elif site in ("observation_snip_chars", "max_summary_chars"):
+        SummarizingMemory(MagicMock(spec=AbstractChatModel), **{site: value})
+    elif site == "budget_estimated_completion_tokens":
+        CostBudget(estimated_completion_tokens=value)  # type: ignore[arg-type]
+    elif site == "budget_from_settings":
+        import fairlib.core.config as config_mod
+
+        monkeypatch.setattr(
+            config_mod.settings.limits.budget, "estimated_completion_tokens", value
+        )
+        CostBudget.from_settings()
+    else:
+        CostBudget().cost_usd(value, 0)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "site",
+    [
+        "write_tool_max_bytes",
+        "executor_max_observation_chars",
+        "observation_snip_chars",
+        "max_summary_chars",
+        "budget_estimated_completion_tokens",
+        "budget_from_settings",
+        "budget_cost_usd",
+    ],
+)
+def test_an_integer_setting_is_read_exactly(site, tmp_path, monkeypatch) -> None:
+    from fairlib.core.errors import ConfigurationError
+
+    for value in _BAD_INTS:
+        with pytest.raises(ConfigurationError):
+            _int_site(site, value, tmp_path, monkeypatch)

@@ -51,6 +51,7 @@ from fairlib.core.interfaces.tools import (
 from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS, read_json_strict
 from fairlib.core.limits import (
     bounded,
+    exact_int,
     exact_isinstance,
     exact_str,
     exception_text,
@@ -242,11 +243,12 @@ class ToolExecutor(AbstractToolExecutor):
         )
         self._parallel_read_only = bool(parallel_read_only)
         self._max_parallel_tools = max(1, int(max_parallel_tools))
-        self._max_observation_chars = int(
-            resolve_setting(
-                max_observation_chars, "limits", "observation", "max_result_chars"
-            )
-            or 0
+        observation_cap = resolve_setting(
+            max_observation_chars, "limits", "observation", "max_result_chars"
+        )
+        self._max_observation_chars = exact_int(
+            0 if observation_cap is None else observation_cap,
+            "ToolExecutor max_observation_chars",
         )
 
     def _cap_observation(self, text: str) -> str:

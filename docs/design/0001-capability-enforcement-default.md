@@ -44,10 +44,13 @@ used by their agent's executor. Granting a tool does not grant its paths,
 hosts, or models. Grants are resource authorization at framework enforcement
 points, not process isolation or a network sandbox.
 
-In 1.0, capability enforcement is enabled in code by passing a bag to the
-security manager; it is not configurable through `settings.yml` or the agent
-factory. `SecuritySettings` and `BasicSecurityManager.from_settings` configure
-the allowlist and external-call ceiling only.
+Capability enforcement is enabled by passing a bag to the security manager in
+code, or by `security.grants` in `settings.yml`: `BasicSecurityManager.from_settings`
+(and so the agent factory's manager) attaches the bag the block lists. `null`,
+the default, keeps enforcement off, so the opt-in rule above holds. Path
+prefixes are absolute after `~` expansion; `models` holds model ids, not
+`ModelManager` aliases. Code that calls `with_capability_bag` replaces the bag a
+manager holds, so a settings bag is the default and code configures explicitly.
 
 The copyable construction is in the [security guide](../SECURITY.md) and
 [threat model](../THREAT_MODEL.md). The
