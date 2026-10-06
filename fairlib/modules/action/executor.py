@@ -67,6 +67,8 @@ from fairlib.core.prompts.schema_render import render_schema_hint
 from fairlib.core.sandbox import BoundedDispatch, IsolationLevel, isolation_satisfies
 from fairlib.core.security_context import (
     _effective_security_manager,
+    _is_security_refusal,
+    _manager_method,
     _mark_security_refusal,
     reset_security_manager,
     set_security_manager,
@@ -98,19 +100,27 @@ class _SecuritySnapshot:
         """A new security refusal for one call, built without the refusal's own constructor.
 
         An exact CapabilityAttenuationError or ConfigurationError is built
-        again from its message, fields and cause. Any other refusal (a
-        subclass an adopter's manager raised, whose constructor fairlib
-        does not know) is carried as a ConfigurationError naming its type,
-        chained from it, so its type stays visible as the cause.
+        again from its message, fields and cause. A subclass of
+        CapabilityAttenuationError an adopter's manager raised is built as
+        an exact CapabilityAttenuationError from its message and fields,
+        chained from it, so a caller routing on that type sees it whichever
+        read of the bag failed. Any other refusal (a subclass whose
+        constructor fairlib does not know) is carried as a
+        ConfigurationError naming its type, chained from it, so its type
+        stays visible as the cause.
         """
         refusal = cast(ConfigurationError, self.refusal)
-        if type(refusal) is CapabilityAttenuationError:
+        if exact_isinstance(refusal, CapabilityAttenuationError):
             fresh: ConfigurationError = CapabilityAttenuationError(
                 exception_text(refusal),
-                parent=refusal.parent,
-                requested=refusal.requested,
+                parent=_field_of(refusal, "parent"),
+                requested=_field_of(refusal, "requested"),
             )
-            fresh.__cause__ = refusal.__cause__
+            fresh.__cause__ = (
+                refusal.__cause__
+                if type(refusal) is CapabilityAttenuationError
+                else refusal
+            )
         elif type(refusal) is ConfigurationError:
             fresh = ConfigurationError(exception_text(refusal))
             fresh.__cause__ = refusal.__cause__
@@ -122,6 +132,16 @@ class _SecuritySnapshot:
             fresh.__cause__ = refusal
         _mark_security_refusal(fresh)
         return fresh
+
+
+def _field_of(refusal: BaseException, name: str) -> object:
+    """A field of an adopter's refusal, or None when reading it fails."""
+    try:
+        return getattr(refusal, name, None)
+    except MemoryError:
+        raise
+    except Exception:
+        return None
 
 
 # Appended to an observation cut at max_observation_chars; the cap counts it.
@@ -203,9 +223,13 @@ def _hold_to_class(
 
 
 def _levels_of(manager: AbstractSecurityManager) -> frozenset[IsolationLevel]:
-    """Return what manager says it reaches, refusing an answer that is not levels."""
-    ask = getattr(manager, "available_levels", None)
-    if not callable(ask):
+    """Return what manager says it reaches, refusing an answer that is not levels.
+
+    A manager that holds no available_levels reaches none; one that holds
+    it and it is not callable is refused (_manager_method).
+    """
+    ask = _manager_method(manager, "available_levels")
+    if ask is None:
         return frozenset()
     answer = ask()
     if type(answer) is not frozenset or any(
@@ -425,8 +449,8 @@ class ToolExecutor(AbstractToolExecutor):
         # Default-deny capability bag: deny tools not granted before any
         # input scan or network check runs.
         if manager is not None:
-            check_cap = getattr(manager, "check_tool_capability", None)
-            if callable(check_cap):
+            check_cap = _manager_method(manager, "check_tool_capability")
+            if check_cap is not None:
                 try:
                     check_cap(
                         tool_name,
@@ -449,15 +473,16 @@ class ToolExecutor(AbstractToolExecutor):
         # Per-run EXTERNAL / EXTERNAL_READ side-effect budget.
         # Checked before input scan so a spent ceiling never runs the tool;
         # recorded only after pre-dispatch checks pass so a failed scan does
-        # not burn the counter. Duck-typed managers omit the hooks safely.
+        # not burn the counter. Duck-typed managers omit the hooks safely; a
+        # hook a manager holds that is not callable is refused, never skipped.
         side_effect = scheduling_side_effect(tool)
         external_budgeted = side_effect in (
             SideEffect.EXTERNAL,
             SideEffect.EXTERNAL_READ,
         )
         if external_budgeted and manager is not None:
-            check_budget = getattr(manager, "check_external_tool_budget", None)
-            if callable(check_budget):
+            check_budget = _manager_method(manager, "check_external_tool_budget")
+            if check_budget is not None:
                 check_budget(tool_name=tool_name)
 
         # The security scanner inspects strings, so scan the normalized model's
@@ -485,8 +510,8 @@ class ToolExecutor(AbstractToolExecutor):
         self._check_network_egress(tool, manager)
 
         if external_budgeted and manager is not None:
-            record_call = getattr(manager, "record_external_tool_call", None)
-            if callable(record_call):
+            record_call = _manager_method(manager, "record_external_tool_call")
+            if record_call is not None:
                 record_call()
 
         security_token = set_security_manager(manager)
@@ -708,10 +733,11 @@ class ToolExecutor(AbstractToolExecutor):
         manager.
         """
         _hold_to_class(tool, tool_name, manager)
-        if manager is not None and callable(
-            getattr(manager, "compute_bounds_for", None)
-        ):
-            decided = manager.compute_bounds_for(tool, tool_name=tool_name)
+        compute = (
+            None if manager is None else _manager_method(manager, "compute_bounds_for")
+        )
+        if manager is not None and compute is not None:
+            decided = compute(tool, tool_name=tool_name)
             if decided is not None and type(decided) is not BoundedDispatch:
                 raise ConfigurationError(
                     f"{type(manager).__name__}.compute_bounds_for must return a "
@@ -1007,7 +1033,9 @@ class ToolExecutor(AbstractToolExecutor):
         destinations derived from tool_input. Tools that connect to hosts named
         in their input must call security_manager.validate_network_egress with
         the actual target inside acall. manager is the call's effective
-        security manager.
+        security manager. A security refusal the manager's host check raises
+        (a CapabilityAttenuationError, or a refused read of its bag) is
+        passed on unchanged, never logged or reported as an egress denial.
         """
         if manager is None:
             return
@@ -1063,8 +1091,8 @@ class ToolExecutor(AbstractToolExecutor):
                 tool_name=tool.name,
                 kind=ToolInvocationError.Kind.EGRESS_DENIED,
             ) from exc
-        validate_egress = getattr(manager, "validate_network_egress", None)
-        if not callable(validate_egress):
+        validate_egress = _manager_method(manager, "validate_network_egress")
+        if validate_egress is None:
             logger.warning(
                 "security_manager %s does not implement validate_network_egress; "
                 "cannot validate declared egress for tool '%s'.",
@@ -1104,6 +1132,13 @@ class ToolExecutor(AbstractToolExecutor):
                     retryable=False,
                 ) from exc
             except ConfigurationError as exc:
+                if exact_isinstance(
+                    exc, CapabilityAttenuationError
+                ) or _is_security_refusal(exc):
+                    # The manager's own refusal (a refused bag read inside
+                    # the host check) decided no host: it is passed on
+                    # unchanged, never reported as an egress denial.
+                    raise
                 # Malformed declared host (e.g. unclosed brackets) must not
                 # escape as kind=UNKNOWN; match the declaration-shape wrap.
                 logger.warning(

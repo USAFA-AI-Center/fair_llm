@@ -1535,9 +1535,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   raises for itself is an observation as before. `ToolCallResult.security_refusal` is typed
   `Optional[ConfigurationError]`. Each call of a batch refused by the dispatch's security decision carries its own
   refusal: an exact `CapabilityAttenuationError` or `ConfigurationError` is built again from its message, fields and
-  cause, and any other refusal (a subclass a manager raised, whatever its constructor takes) is carried as a
-  `ConfigurationError` naming its type, chained from it. A run resets the EXTERNAL counters of its executor's own
-  manager only, never of an enclosing manager it inherits.
+  cause, a subclass of `CapabilityAttenuationError` a manager raised is built as an exact
+  `CapabilityAttenuationError` chained from it (so a caller routing on that type sees it whichever bag read failed),
+  and any other refusal (a subclass a manager raised, whatever its constructor takes) is carried as a
+  `ConfigurationError` naming its type, chained from it. A refused bag read inside the egress check is passed on as
+  that refusal: no `NetworkEgressDeniedEvent` and no malformed-host warning is reported for it. A run resets the
+  EXTERNAL counters of its executor's own manager only, never of an enclosing manager it inherits.
+- **Breaking:** a security manager that holds `get_capability_bag`, or a method the dispatch reads by name
+  (`check_tool_capability`, `check_external_tool_budget`, `record_external_tool_call`, `compute_bounds_for`,
+  `validate_network_egress`, `available_levels`), as something that is not callable (a property or an instance
+  attribute holding a value), or whose read of it raises, is refused with `ConfigurationError` naming the manager,
+  the method and what it holds, and the refusal ends the agent's run as a refused bag read does; the check is never
+  skipped and the bag never read as absent. A manager that does not hold the method is read as not offering it.
+  Migration: define the method as a method.
 - **Breaking:** `SimpleAgent` binds its event bus on its executor's security manager only when that manager is an
   `AbstractSecurityManager`; a manager outside the interface receives no bus, so it publishes no `BoundedRunEvent` or
   `BudgetExceededEvent` where the agent listens. Migration: subclass `AbstractSecurityManager`.

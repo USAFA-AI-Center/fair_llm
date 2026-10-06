@@ -765,8 +765,19 @@ class _Egress(_Recorded):
     network_egress = (("api.example.invalid", 443),)
 
 
+class _StoreOfflineAnswer:
+    """A bag answer that is not a CapabilityBag; the refusal names its type."""
+
+
+# The bag read answers a value that is not a bag instead of raising.
+_MALFORMED = "malformed"
+# The text each failure puts in its refusal.
+_FAILURE_TEXT = {failure: "store offline" for failure in _READ_FAILURES}
+_FAILURE_TEXT[_MALFORMED] = "_StoreOfflineAnswer"
+
+
 def _failing_read(read: int, failure: str) -> type:
-    """A manager class whose bag read number read raises the named failure."""
+    """A manager class whose bag read number read fails the named way."""
 
     class _FailingRead(BasicSecurityManager):
         reads = 0
@@ -774,6 +785,8 @@ def _failing_read(read: int, failure: str) -> type:
         def get_capability_bag(self) -> Any:
             type(self).reads += 1
             if type(self).reads == read:
+                if failure == _MALFORMED:
+                    return _StoreOfflineAnswer()
                 raise _READ_FAILURES[failure]()
             return super().get_capability_bag()
 
@@ -781,11 +794,18 @@ def _failing_read(read: int, failure: str) -> type:
 
 
 @pytest.mark.parametrize("tool_type", [_Recorded, _Egress], ids=["plain", "egress"])
-@pytest.mark.parametrize("failure", sorted(_READ_FAILURES))
+@pytest.mark.parametrize("failure", sorted([*_READ_FAILURES, _MALFORMED]))
 def test_a_bag_read_that_fails_at_any_read_ends_the_run_before_the_model_sees_it(
     failure: str, tool_type: type
 ) -> None:
-    """Whichever read of the run fails, arun raises it typed and no model input or memory holds it."""
+    """Whichever read of the run fails, arun raises it typed and no model input or memory holds it.
+
+    No egress denial is reported for it either: a refused bag read is the
+    manager's failure, not a host the dispatch decided.
+    """
+    from fairlib.core.events import NetworkEgressDeniedEvent
+
+    marker = _FAILURE_TEXT[failure]
 
     def run(read: int) -> tuple:
         manager = _failing_read(read, failure)
@@ -799,22 +819,25 @@ def test_a_bag_read_that_fails_at_any_read_ends_the_run_before_the_model_sees_it
             tools=["echo"], models=[MODEL], hosts=["api.example.invalid:443"]
         )
         agent = _agent(llm, tool, manager=manager(capability_bag=bag))
+        denials: List[NetworkEgressDeniedEvent] = []
+        agent.events.subscribe(NetworkEgressDeniedEvent, denials.append)
         with security_manager_scope(BasicSecurityManager(capability_bag=bag)):
             try:
                 answer: object = asyncio.run(agent.arun("hi"))
             except ConfigurationError as exc:
                 answer = exc
-        return answer, manager.reads, llm, agent
+        return answer, manager.reads, llm, agent, denials
 
-    answer, reads, _, _ = run(0)
+    answer, reads, _, _, _ = run(0)
     assert answer == "done"
     assert reads >= 7
     for read in range(1, reads + 1):
-        answer, _, llm, agent = run(read)
+        answer, _, llm, agent, denials = run(read)
         assert isinstance(answer, ConfigurationError), (read, answer)
-        assert "store offline" in str(answer), read
-        assert not any("store offline" in text for text in llm.inputs), read
-        assert "store offline" not in _memory_text(agent), read
+        assert marker in str(answer), read
+        assert not any(marker in text for text in llm.inputs), read
+        assert marker not in _memory_text(agent), read
+        assert denials == [], read
 
 
 @pytest.mark.parametrize(
@@ -823,7 +846,17 @@ def test_a_bag_read_that_fails_at_any_read_ends_the_run_before_the_model_sees_it
 def test_an_adopter_refusal_is_the_cause_of_each_calls_own_typed_refusal(
     failure: str,
 ) -> None:
-    """A refusal fairlib cannot rebuild is carried as a fresh ConfigurationError chained from it."""
+    """Each call's refusal is fresh and chained from the adopter's.
+
+    An attenuation refusal of any type is rebuilt as an exact
+    CapabilityAttenuationError, so a caller routing on that type sees it
+    whichever read failed; any other is carried as a ConfigurationError.
+    """
+    expected = (
+        CapabilityAttenuationError
+        if failure == "attenuation-subclass"
+        else ConfigurationError
+    )
     raised: List[BaseException] = []
 
     class _Refusing(BasicSecurityManager):
@@ -843,13 +876,14 @@ def test_an_adopter_refusal_is_the_cause_of_each_calls_own_typed_refusal(
         with pytest.raises(ConfigurationError) as info:
             asyncio.run(executor.aexecute("echo", {"input": "c"}))
     refusals = [result.security_refusal for result in results]
-    assert all(type(refusal) is ConfigurationError for refusal in refusals)
+    assert all(type(refusal) is expected for refusal in refusals)
     assert refusals[0] is not refusals[1]
     for refusal in refusals:
         assert refusal is not None and refusal.__cause__ is raised[0]
-        assert type(raised[0]).__name__ in str(refusal)
         assert "store offline" in str(refusal)
-    assert type(info.value) is ConfigurationError
+        if expected is ConfigurationError:
+            assert type(raised[0]).__name__ in str(refusal)
+    assert type(info.value) is expected
     assert info.value.__cause__ is raised[-1]
     assert echo.runs == []
 
@@ -1039,3 +1073,210 @@ def test_a_refused_bag_read_at_the_seam_is_a_security_refusal() -> None:
         with pytest.raises(ConfigurationError, match="_RaisingBagManager") as info:
             _bind_with_scope(_bagged("echo"))
     assert _is_security_refusal(info.value)
+
+
+_OTHER_ONLY = CapabilityBag.from_grants(tools=["other"], models=[MODEL])
+
+
+class _PropertyBagManager(BasicSecurityManager):
+    """A manager that exposes its bag as a property rather than a method."""
+
+    @property
+    def get_capability_bag(self) -> Any:  # type: ignore[override]
+        return _OTHER_ONLY
+
+
+def _attribute_bag_manager() -> BasicSecurityManager:
+    """A manager whose get_capability_bag is an instance attribute holding a bag."""
+    manager = BasicSecurityManager()
+    manager.get_capability_bag = _OTHER_ONLY  # type: ignore[method-assign,assignment]
+    return manager
+
+
+@pytest.mark.parametrize(
+    "make", [_PropertyBagManager, _attribute_bag_manager], ids=["property", "attribute"]
+)
+def test_a_bag_reader_that_is_not_callable_is_refused_and_the_tool_never_runs(
+    make: Any,
+) -> None:
+    """A present get_capability_bag that is not callable is refused, never read as no bag."""
+    from fairlib.core.security_context import _bag_of, _is_security_refusal
+
+    echo = _Recorded("echo")
+    llm = _RecordingModel(_turn(("echo", {"input": "x"})), _final("done"))
+    agent = _agent(llm, echo, manager=make())
+    with pytest.raises(ConfigurationError, match="get_capability_bag") as info:
+        asyncio.run(agent.arun("hi"))
+    assert "CapabilityBag" in str(info.value)
+    assert echo.runs == []
+    with pytest.raises(ConfigurationError) as read:
+        _bag_of(make())
+    assert _is_security_refusal(read.value)
+
+
+def test_a_manager_without_a_bag_reader_still_carries_no_bag() -> None:
+    """An absent get_capability_bag reads as no bag, as before any bag existed."""
+    from fairlib.core.security_context import _bag_of
+
+    class _Duck:
+        pass
+
+    assert _bag_of(_Duck()) is None  # type: ignore[arg-type]
+
+
+_DISPATCH_METHODS = {
+    "check_tool_capability": _Recorded,
+    "compute_bounds_for": _Recorded,
+    "check_external_tool_budget": _External,
+    "record_external_tool_call": _External,
+    "validate_network_egress": _Egress,
+}
+
+
+@pytest.mark.parametrize("method", sorted(_DISPATCH_METHODS))
+@pytest.mark.parametrize("shape", ["property", "attribute"])
+def test_a_dispatch_method_that_is_not_callable_ends_the_run_and_the_tool_never_runs(
+    method: str, shape: str
+) -> None:
+    """A manager method the dispatch reads that is present but not callable is refused, never skipped."""
+    # The grant check is the method under test in its own row, so only that
+    # row leaves the tool ungranted; every other row grants it, so the
+    # dispatch reaches the method.
+    granted = ["other"] if method == "check_tool_capability" else ["echo"]
+    bag = CapabilityBag.from_grants(
+        tools=granted, models=[MODEL], hosts=["api.example.invalid:443"]
+    )
+    if shape == "property":
+        manager_type = type(
+            "_NotCallable", (BasicSecurityManager,), {method: property(lambda _: bag)}
+        )
+        manager = manager_type(capability_bag=bag)
+    else:
+        manager = BasicSecurityManager(capability_bag=bag)
+        setattr(manager, method, bag)
+    tool = _DISPATCH_METHODS[method]("echo")
+    llm = _RecordingModel(_turn(("echo", {"input": "x"})), _final("done"))
+    agent = _agent(llm, tool, manager=manager)
+    with pytest.raises(ConfigurationError, match=method) as info:
+        asyncio.run(agent.arun("hi"))
+    assert "CapabilityBag" in str(info.value)
+    assert tool.runs == []
+    assert not any(method in text for text in llm.inputs)
+
+
+def test_available_levels_that_is_not_callable_is_refused() -> None:
+    """The levels a refusal reports are read by the same strict reader."""
+    from fairlib.modules.action.executor import _levels_of
+
+    manager = BasicSecurityManager()
+    manager.available_levels = frozenset()  # type: ignore[method-assign,assignment]
+    with pytest.raises(ConfigurationError, match="available_levels"):
+        _levels_of(manager)
+
+
+def test_the_refusal_registry_holds_no_entry_once_its_refusals_are_gone() -> None:
+    """A recorded refusal leaves the registry when it is collected, so it never grows with the process."""
+    import gc
+
+    from fairlib.core import security_context
+
+    gc.collect()
+    before = len(security_context._SECURITY_REFUSALS)
+    for _ in range(200):
+        try:
+            security_context._bag_of(_RaisingBagManager())
+        except ConfigurationError:
+            pass
+    gc.collect()
+    assert len(security_context._SECURITY_REFUSALS) <= before
+
+
+class _HostReadRefused(BasicSecurityManager):
+    """A manager whose bag read fails only while it checks a host."""
+
+    checking_host = False
+
+    def check_host_capability(self, host: str, port: int) -> None:
+        self.checking_host = True
+        try:
+            super().check_host_capability(host, port)
+        finally:
+            self.checking_host = False
+
+    def get_capability_bag(self) -> Any:
+        if self.checking_host:
+            raise RuntimeError("store offline")
+        return super().get_capability_bag()
+
+
+def test_a_refused_bag_read_at_the_egress_check_is_no_egress_denial(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The egress check passes a security refusal on: no denial event, no malformed-host log."""
+    import logging
+
+    from fairlib.core.events import NetworkEgressDeniedEvent
+
+    bag = CapabilityBag.from_grants(
+        tools=["echo"], models=[MODEL], hosts=["api.example.invalid:443"]
+    )
+    tool = _Egress("echo")
+    llm = _RecordingModel(_turn(("echo", {"input": "x"})), _final("done"))
+    agent = _agent(llm, tool, manager=_HostReadRefused(capability_bag=bag))
+    denials: List[NetworkEgressDeniedEvent] = []
+    agent.events.subscribe(NetworkEgressDeniedEvent, denials.append)
+    with caplog.at_level(logging.WARNING, logger="fairlib"):
+        with pytest.raises(ConfigurationError, match="store offline"):
+            asyncio.run(agent.arun("hi"))
+    assert denials == []
+    assert not any("Malformed" in r.getMessage() for r in caplog.records)
+    assert tool.runs == []
+
+
+@pytest.mark.parametrize("read", ["snapshot", "dispatch"])
+def test_an_attenuation_refusal_routes_as_one_whichever_read_failed(read: str) -> None:
+    """The same adopter refusal reaches the caller as a CapabilityAttenuationError at either read."""
+    raised: List[BaseException] = []
+
+    class _Refusing(BasicSecurityManager):
+        def get_capability_bag(self) -> Any:
+            refusal = _NarrowerRefusal()
+            raised.append(refusal)
+            raise refusal
+
+    echo = _Recorded("echo")
+    executor = ToolExecutor(_registry(echo), _Refusing())
+    call = [Action(tool_name="echo", tool_input={"input": "a"})]
+    if read == "snapshot":
+        with _scope("echo"):
+            (result,) = asyncio.run(executor.aexecute_batch(call))
+    else:
+        (result,) = asyncio.run(executor.aexecute_batch(call))
+    refusal = result.security_refusal
+    assert isinstance(refusal, CapabilityAttenuationError)
+    assert refusal is raised[0] or refusal.__cause__ is raised[0]
+    assert echo.runs == []
+
+
+def test_an_exact_attenuation_refusal_is_rebuilt_with_its_own_cause() -> None:
+    """The per-call copy of an exact CapabilityAttenuationError keeps the cause it was raised from."""
+    root = RuntimeError("store offline")
+    parent = CapabilityBag.from_grants(tools=["echo"])
+
+    class _Refusing(BasicSecurityManager):
+        def get_capability_bag(self) -> Any:
+            raise CapabilityAttenuationError("narrower", parent=parent) from root
+
+    echo = _Recorded("echo")
+    executor = ToolExecutor(_registry(echo), _Refusing())
+    calls = [
+        Action(tool_name="echo", tool_input={"input": "a"}),
+        Action(tool_name="echo", tool_input={"input": "b"}),
+    ]
+    with _scope("echo"):
+        results = asyncio.run(executor.aexecute_batch(calls))
+    refusals = [result.security_refusal for result in results]
+    assert all(type(r) is CapabilityAttenuationError for r in refusals)
+    assert refusals[0] is not refusals[1]
+    assert all(r is not None and r.__cause__ is root for r in refusals)
+    assert all(r is not None and r.parent == parent for r in refusals)

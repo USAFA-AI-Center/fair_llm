@@ -18,10 +18,11 @@ entry point runs, and nothing else in fairlib binds it.
 
 from __future__ import annotations
 
+import inspect
 import weakref
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
-from typing import TYPE_CHECKING, Dict, Iterator, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, Optional
 
 if TYPE_CHECKING:
     from fairlib.core.capability_bag import CapabilityBag
@@ -184,12 +185,72 @@ def _hold_to_bound(
     )
 
 
+# What inspect.getattr_static answers for a name a manager does not hold.
+_ABSENT = object()
+
+
+def _manager_method(manager: object, name: str) -> Optional[Callable[..., Any]]:
+    """The method name of manager, or None when manager holds no such attribute.
+
+    Every read of a security manager's method that fairlib makes by name
+    goes through here. An attribute manager does not hold reads as absent,
+    so a manager outside the interface that leaves a hook out is read as
+    not offering it. One it holds that is not callable (a property or an
+    instance attribute holding a value) is refused, never read as absent,
+    so a check is never skipped and a bag is never dropped for it; so is
+    one whose read raises, chained. A MemoryError, and a BaseException that
+    is not an Exception, propagates as raised. Every refusal raised here is
+    a security refusal (ToolCallResult.security_refusal reads it).
+
+    Raises:
+        ConfigurationError: When manager holds name and it is not callable,
+            or reading it raises, naming the manager, the method and the
+            type of what it holds or the exception.
+    """
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.core.limits import (
+        exact_isinstance,
+        exception_text,
+        exception_type_name,
+        type_name,
+    )
+
+    try:
+        value = getattr(manager, name)
+    except MemoryError:
+        raise
+    except Exception as exc:
+        if (
+            exact_isinstance(exc, AttributeError)
+            and inspect.getattr_static(manager, name, _ABSENT) is _ABSENT
+        ):
+            return None
+        refusal = ConfigurationError(
+            f"The security manager {type_name(manager)} raised "
+            f"{exception_type_name(exc)} when its {name} was read: "
+            f"{exception_text(exc)}"
+        )
+        _mark_security_refusal(refusal)
+        raise refusal from exc
+    if callable(value):
+        return value
+    refusal = ConfigurationError(
+        f"The security manager {type_name(manager)} holds a {type_name(value)} "
+        f"as {name}, which is not callable; {name} is a method, so the check it "
+        "makes is refused rather than skipped."
+    )
+    _mark_security_refusal(refusal)
+    raise refusal
+
+
 def _bag_of(manager: "AbstractSecurityManager") -> Optional["CapabilityBag"]:
     """The bag manager carries, or None for a manager that reports none.
 
     Every read of a manager's get_capability_bag in fairlib goes through
-    here. A manager with no get_capability_bag, or whose answer is None,
-    carries none. Any other answer that is not a CapabilityBag is refused,
+    here. A manager that holds no get_capability_bag, or whose answer is
+    None, carries none; one that holds a get_capability_bag that is not
+    callable is refused (_manager_method). Any other answer that is not a
+    CapabilityBag is refused,
     so a malformed answer never reads as no bag and drops the ceiling, and
     an exception the read raises that is not a ConfigurationError is
     refused the same way, chained, so an adopter's failure never crosses a
@@ -201,8 +262,9 @@ def _bag_of(manager: "AbstractSecurityManager") -> Optional["CapabilityBag"]:
 
     Raises:
         ConfigurationError: When the answer is neither None nor a
-            CapabilityBag, or the read raises, naming the manager and the
-            answer's type or the exception.
+            CapabilityBag, get_capability_bag is not callable, or the read
+            raises, naming the manager and the answer's type or the
+            exception.
     """
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.errors import ConfigurationError
@@ -214,8 +276,8 @@ def _bag_of(manager: "AbstractSecurityManager") -> Optional["CapabilityBag"]:
     )
 
     try:
-        read = getattr(manager, "get_capability_bag", None)
-        bag = read() if callable(read) else None
+        read = _manager_method(manager, "get_capability_bag")
+        bag = None if read is None else read()
     except MemoryError:
         raise
     except Exception as exc:
