@@ -574,8 +574,10 @@ class WorkerAgentTool(AbstractTool):
                 # Ambient contextvar is the single source of truth for the
                 # delegation: model/path/host guards read it even when the
                 # worker has no tool_executor to install onto. It is bound
-                # before anything of the delegation runs, so a refused
-                # binding leaves the worker untouched.
+                # before the subtask is composed, so on a refused binding the
+                # worker never runs (no model call, no tool, no subtask
+                # composed or logged); the finally restores the worker
+                # executor's manager and clears the worker's memory.
                 with self._child_scope(child_manager):
                     self._clear_worker_memory()
                     subtask = self._compose_task(tool_input)

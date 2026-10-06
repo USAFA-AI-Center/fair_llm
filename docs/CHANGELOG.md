@@ -1894,7 +1894,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   per declared value, so an adapter that returns a fresh equal set on every call costs no recompilation, and they
   are compiled as a prefix tree, so the cost at each position of a text follows how many declared texts share the
   prefix found there, not how many are declared (a megabyte under a thousand-text vocabulary is neutralized in
-  hundredths of a second, prose and text dense in `<` alike).
+  hundredths of a second, prose and text dense in `<` alike), except a declaration whose tree would nest deeper than
+  64 branches, which is compiled as one flat alternation whose cost grows with the number of declared texts.
 - `CostBudget.mark_ledger_unusable` returns without waiting on a ledger step.
 - The sandbox liveness pids file is written atomically: a caller polling it reads the earlier file or the whole
   list, never part of one.

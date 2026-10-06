@@ -1082,7 +1082,9 @@ class AbstractChatModel(abc.ABC):
         whitespace character (str.isspace). The pattern is a lookahead that
         matches at every position where a declared text starts, nested and
         overlapping ones included (_text_start_pattern, a prefix tree whose
-        cost at a position does not grow with the number of declared texts).
+        cost at a position does not grow with the number of declared texts,
+        except a declaration nesting deeper than _PREFIX_TREE_DEPTH branches,
+        which uses one flat alternation whose cost does).
         It is cached per instance and built again
         only when the declaration changes value, so an adapter that returns
         a fresh equal frozenset on every call compiles once.
