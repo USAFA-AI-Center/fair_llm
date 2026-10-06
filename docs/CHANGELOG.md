@@ -1972,7 +1972,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - exact budget and event invariants;
   - exit 1 for a timing outside the baseline margin, 3 for an invariant breach, 2 for refused input.
 - `make load-baseline` and `make load-test`: the live load test of `LoadBalancerAdapter` on this host
-  (`scripts/lb_load_rig.sh` with the reference load manager `scripts/lb_reference_manager.py`, outside `make qa`).
+  (`scripts/lb_load_rig.sh` with the reference load manager `scripts/lb_reference_manager.py`, outside `make qa`);
+  the baseline in `docs/evaluation/load/`.
 - `demos/demo_multi_agent_load_balancer.py` reads its manager and model from `FAIR_LLM_LB_HOST`,
   `FAIR_LLM_LB_PORT` and `FAIR_LLM_LB_MODEL`.
 - `ConcurrencyGate` (in `fairlib.conformance` and at the top level); `ChatModelConformanceCase.concurrency_gate` and
