@@ -11,7 +11,6 @@ loop) and the stream entry (consume_model_stream over astream).
 import asyncio
 import json
 import threading
-import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -176,15 +175,10 @@ def no_backoff(monkeypatch):
     """The adapter's retry back-off returns at once; the delays are recorded."""
     slept: List[float] = []
 
-    class _Time:
-        def __getattr__(self, name: str) -> object:
-            return getattr(time, name)
+    async def back_off(seconds: float) -> None:
+        slept.append(seconds)
 
-        @staticmethod
-        def sleep(seconds: float) -> None:
-            slept.append(seconds)
-
-    monkeypatch.setattr(lb_module, "time", _Time())
+    monkeypatch.setattr(lb_module, "back_off", back_off)
     return slept
 
 

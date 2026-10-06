@@ -1,8 +1,10 @@
 """Wall-clock and availability guard for MAL adapter calls.
 
 Sync adapter paths rely on their transport's own deadline (SDK timeout
-kwargs, httpx and requests timeouts, transformers max_time) because a
-wrapper thread cannot cancel a running call. Resilience validates the
+kwargs, httpx timeouts, transformers max_time) because a wrapper thread
+cannot cancel a running call; an adapter whose sync entries run its async
+path to the end on an event loop of their own (the MAL's run_sync) gets
+the async deadline and breaker on them too. Resilience validates the
 timeout, applies an asyncio.wait_for deadline to ainvoke and a per-chunk
 deadline to astream, and owns an optional per-provider circuit breaker
 that fails fast while a provider is unhealthy.

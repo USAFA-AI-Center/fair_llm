@@ -152,22 +152,20 @@ def _huggingface(**kwargs) -> Iterator[Tuple[AbstractChatModel, MagicMock]]:
 
 
 def _load_balancer():
-    import requests as real_requests
+    from tests.modules.mal.lb_transport import patched_transport
 
-    module = "fairlib.modules.mal.load_balancer_adapter"
     stack = contextlib.ExitStack()
-    mock_requests = stack.enter_context(patch(f"{module}.requests"))
-    mock_requests.exceptions = real_requests.exceptions
+    transport = stack.enter_context(patched_transport())
     listing = MagicMock()
     listing.json.return_value = {"supported_models": ["lb-model"]}
-    mock_requests.get.return_value = listing
+    transport.get.return_value = listing
     reply = MagicMock()
     reply.status_code = 200
     reply.json.return_value = {
         "choices": [{"message": {"content": "5"}, "finish_reason": "stop"}],
         "usage": {"prompt_tokens": 9, "completion_tokens": 1},
     }
-    mock_requests.post.return_value = reply
+    transport.post.return_value = reply
 
     from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 

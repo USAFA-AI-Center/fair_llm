@@ -2,14 +2,15 @@
 
 Each request carries the full chat history in OpenAI-compatible format.
 The adapter validates the model against the manager's supported list,
-optionally sends a warm-up request, and retries once on timeout or 503.
+optionally sends a warm-up request, and retries once on transient failure.
+Every call entry runs one async path over httpx under the MAL resilience
+guard, bounded as a whole by the adapter's timeout.
 """
 
 import asyncio
 import ipaddress
 import math
 import re
-import time
 from typing import (
     Any,
     AsyncIterator,
@@ -18,12 +19,13 @@ from typing import (
     Iterator,
     List,
     Mapping,
+    NamedTuple,
     Optional,
     cast,
 )
 from urllib.parse import urlsplit
 
-import requests
+import httpx
 
 from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
 from fairlib.core.interfaces.llm import (
@@ -42,6 +44,12 @@ from fairlib.core.limits import (
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Role, Usage
+from fairlib.modules.mal._sync_bridge import (
+    LoopBoundClient,
+    back_off,
+    call_client,
+    run_sync,
+)
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.schema_dialects import (
     OPENAI_STRICT,
@@ -241,16 +249,120 @@ def _validate_manager_host(manager_ip: str) -> None:
         )
 
 
+def _uncapped_limits() -> Any:
+    """httpx connection limits with no cap, for every client the adapter builds.
+
+    The manager admits and queues requests, and the adapter declares no
+    client-side bound (guaranteed_concurrent_calls None), so its clients
+    carry none: a pool cap would hold the call past it in the client.
+    """
+    return httpx.Limits(max_connections=None, max_keepalive_connections=None)
+
+
+def _transport_failure(exc: Any, after_retry: bool = False) -> DegradedResponse:
+    """The typed failure for an httpx error raised before any reply arrived.
+
+    Timeouts are TIMEOUT and a connection that failed, or closed before the
+    reply, is CONNECTION; httpx names some of those in ways the generic
+    classifier cannot read, so they are mapped here. Any other httpx error
+    is classified from its status and name.
+    """
+    text = bounded(exception_text(exc), RAW_OUTPUT_CHARS)
+    if exact_isinstance(exc, httpx.TimeoutException):
+        kind = DegradedResponse.Kind.TIMEOUT
+    elif exact_isinstance(exc, (httpx.NetworkError, httpx.RemoteProtocolError)):
+        kind = DegradedResponse.Kind.CONNECTION
+    else:
+        return DegradedResponse.classify(exc, provider="load_balancer")
+    suffix = " after retry" if after_retry else ""
+    return DegradedResponse.for_kind(
+        kind,
+        f"Request failed{suffix}: {text}",
+        provider="load_balancer",
+        raw_output=text,
+    )
+
+
+def _status_failure(
+    status: int,
+    error_msg: str,
+    after_retry: bool,
+    retry_after: Optional[float] = None,
+) -> DegradedResponse:
+    """The typed failure for an HTTP error status the manager answered with."""
+    suffix = " after retry" if after_retry else ""
+    cause = RuntimeError(
+        bounded(f"Request failed{suffix}: {error_msg}", RAW_OUTPUT_CHARS)
+    )
+    failure = DegradedResponse.classify(
+        cause, provider="load_balancer", status_code=status
+    )
+    if retry_after is not None:
+        failure.retry_after = retry_after
+    return failure
+
+
+def _error_text(response: Any, status: int) -> str:
+    """The error entry of a failed response's JSON body, rendered exactly and cut."""
+    try:
+        error_data = response.json()
+        # The body is the provider's; render whatever it put under
+        # "error" as an exact str.
+        error_msg = exact_str(error_data.get("error", f"HTTP {status}"))
+    except Exception:
+        error_msg = f"HTTP {status}"
+    return bounded(error_msg, RAW_OUTPUT_CHARS)
+
+
+def _busy_text(response: Any) -> str:
+    """The manager's reason for a 503, rendered exactly and cut.
+
+    The manager sends a JSON body, but a reverse proxy may answer with
+    HTML, an empty body, or a bare JSON scalar; none of those change the
+    classification.
+    """
+    try:
+        error_body = response.json().get("error", "No online nodes available")
+    except (ValueError, AttributeError):
+        error_body = response.text or "No online nodes available"
+    return bounded(error_body, RAW_OUTPUT_CHARS)
+
+
+def _fits(
+    delay: float, deadline: Optional[float], loop: asyncio.AbstractEventLoop
+) -> bool:
+    """Whether a back-off of delay seconds ends before the call's deadline."""
+    return deadline is None or loop.time() + delay < deadline
+
+
+class _PreparedCall(NamedTuple):
+    """One call's request, built and checked before anything is sent."""
+
+    api_messages: List[Dict[str, Any]]
+    gen_kwargs: Dict[str, Any]
+    schema: Optional[Mapping[str, Any]]
+    prepared: Any
+
+
+# The per-request bound of the manager reads made outside a call.
+_MANAGER_READ_SECONDS = 30.0
+
+
 class LoadBalancerAdapter(AbstractChatModel):
     """Adapter for a vLLM load manager service.
 
     Forwards chat requests in OpenAI-compatible format, with model
     validation, optional pre-loading, and a single retry on transient
-    failures. When the deployer declares response_schema among the
-    generation_options, a call's schema is sent as a strict json_schema
-    response_format in the openai_strict dialect
-    (fairlib.modules.mal.schema_dialects), and the nulls strict mode makes
-    the model write for unset optional fields are removed from the reply.
+    failures. invoke, ainvoke, stream and astream all run one async call
+    path over httpx under the MAL resilience guard, so the timeout bounds
+    the whole call on every entry, a cancelled async call closes its
+    request, the circuit breaker sees every call, and concurrent calls are
+    not limited by a thread pool or a connection pool. When the deployer
+    declares response_schema among the generation_options, a call's schema
+    is sent as a strict json_schema response_format in the openai_strict
+    dialect (fairlib.modules.mal.schema_dialects), and the nulls strict
+    mode makes the model write for unset optional fields are removed from
+    the reply.
     """
 
     def __init__(
@@ -272,9 +384,10 @@ class LoadBalancerAdapter(AbstractChatModel):
             model: Model identifier, such as mistralai/Mistral-7B-Instruct-v0.3.
                 Exactly one of model or model_name must be set.
             port: Port of the load manager.
-            timeout: Per-attempt request timeout in seconds; None means no
-                deadline. With the single retry, one invoke can take up to
-                2x timeout plus a short back-off sleep.
+            timeout: The whole call's budget in seconds - every attempt,
+                back-off and wait, on invoke, ainvoke, stream and astream;
+                None means no client deadline. Construction and
+                get_health_status keep a 30 s per-request bound.
             verbose: Whether to log status messages.
             preload_model: Whether to send a warm-up request at construction.
             generation_options: The provider-neutral generation options the
@@ -308,9 +421,12 @@ class LoadBalancerAdapter(AbstractChatModel):
         self.manager_ip = manager_ip
         self.port = port
         self.model = resolved_model
-        self.timeout = Resilience.normalize_timeout(timeout)
+        self._resilience = Resilience(
+            provider="load_balancer", timeout=timeout, emit=self._emit_event
+        )
         self.verbose = verbose
 
+        # base_url is the manager endpoint the egress declaration reads.
         self.base_url = f"http://{manager_ip}:{port}"
         try:
             self.generation_options = frozenset(
@@ -364,6 +480,11 @@ class LoadBalancerAdapter(AbstractChatModel):
                 self.default_gen_kwargs[name] = kwargs.pop(name, default)
         self.default_gen_kwargs.update(kwargs)
 
+        # The shared client of the async entries; a synchronous call uses a
+        # client of its own (call_client).
+        self.client = self._new_client()
+        self._client_binding = LoopBoundClient(self._new_client)
+
         if self.verbose:
             logger.info("Initializing load balancer adapter for model: %s", self.model)
             logger.info("Manager: %s", self.base_url)
@@ -372,6 +493,28 @@ class LoadBalancerAdapter(AbstractChatModel):
 
         if preload_model:
             self._preload_model()
+
+    @property
+    def timeout(self) -> Optional[float]:
+        """The whole call's budget in seconds, or None for no client deadline.
+
+        It is the resilience guard's deadline, so a value set after
+        construction is the deadline of every later call.
+        """
+        return self._resilience.timeout
+
+    @timeout.setter
+    def timeout(self, value: Optional[float]) -> None:
+        self._resilience.timeout = Resilience.normalize_timeout(value)
+
+    def _new_client(self) -> Any:
+        """A new async httpx client for chat calls: no connection cap."""
+        return httpx.AsyncClient(timeout=self.timeout, limits=_uncapped_limits())
+
+    def _live_client(self) -> Any:
+        """Return self.client, replaced when the running event loop changed."""
+        self.client = self._client_binding.for_running_loop(self.client)
+        return self.client
 
     def describe_config(self) -> ModelDescription:
         """Export the active backend model and connection endpoint for audit.
@@ -395,6 +538,28 @@ class LoadBalancerAdapter(AbstractChatModel):
             },
         )
 
+    def _manager_get(self, path: str, what: str) -> Dict[str, Any]:
+        """GET one of the manager's read endpoints and return its JSON object.
+
+        These reads run outside any call (at construction and for health),
+        often from inside async code, so they use a synchronous client
+        bounded per request rather than the event loop.
+
+        Raises:
+            DegradedResponse: If the manager cannot be reached, answers an
+                error status, or answers with a body that is not a JSON
+                object.
+        """
+        try:
+            with httpx.Client(
+                timeout=_MANAGER_READ_SECONDS, limits=_uncapped_limits()
+            ) as client:
+                response = client.get(f"{self.base_url}{path}")
+                response.raise_for_status()
+        except httpx.HTTPError as e:
+            raise _transport_failure(e) from e
+        return _json_dict(response, what)
+
     def _validate_model(self) -> None:
         """
         Check that the requested model is in the manager's supported list.
@@ -403,25 +568,18 @@ class LoadBalancerAdapter(AbstractChatModel):
             AdapterError: If the model is not supported.
             DegradedResponse: If the load manager cannot be reached.
         """
-        try:
-            response = requests.get(f"{self.base_url}/supported_models", timeout=30)
-            response.raise_for_status()
+        supported_models = _model_list(
+            self._manager_get("/supported_models", "supported models")
+        )
+        if self.model not in supported_models:
+            raise AdapterError(
+                f"Model '{self.model}' is not in the supported models list. "
+                f"Available models: {supported_models}",
+                provider="load_balancer",
+            )
 
-            data = _json_dict(response, "supported models")
-            supported_models = _model_list(data)
-
-            if self.model not in supported_models:
-                raise AdapterError(
-                    f"Model '{self.model}' is not in the supported models list. "
-                    f"Available models: {supported_models}",
-                    provider="load_balancer",
-                )
-
-            if self.verbose:
-                logger.info("Model '%s' is supported", self.model)
-
-        except requests.exceptions.RequestException as e:
-            raise DegradedResponse.classify(e, provider="load_balancer") from e
+        if self.verbose:
+            logger.info("Model '%s' is supported", self.model)
 
     def _preload_model(self) -> None:
         """Send a one-token request so a node loads the model ahead of real traffic."""
@@ -432,12 +590,18 @@ class LoadBalancerAdapter(AbstractChatModel):
         probe_kwargs: Dict[str, Any] = (
             {"max_tokens": 1} if "max_tokens" in self.generation_options else {}
         )
+        gen_kwargs = self._merged_option_layers(self.default_gen_kwargs, probe_kwargs)
+
+        async def _warm_up() -> None:
+            async with call_client(self.client, self._new_client) as client:
+                send = self._post_chat(client, dummy_messages, **gen_kwargs)
+                if self.timeout is None:
+                    await send
+                else:
+                    await asyncio.wait_for(send, self.timeout)
 
         try:
-            self._send_chat_request(
-                dummy_messages,
-                **self._merged_option_layers(self.default_gen_kwargs, probe_kwargs),
-            )
+            run_sync(_warm_up)
             if self.verbose:
                 logger.info("Model '%s' is loaded and ready", self.model)
         except Exception as e:
@@ -445,13 +609,24 @@ class LoadBalancerAdapter(AbstractChatModel):
                 logger.warning("Pre-load request failed: %s", exception_text(e))
                 logger.warning("The model will be loaded on the first actual request.")
 
-    def _send_chat_request(
-        self, messages: List[Dict[str, Any]], retry: bool = True, **kwargs
+    async def _post_chat(
+        self,
+        client: Any,
+        messages: List[Dict[str, Any]],
+        retry: bool = True,
+        **kwargs,
     ) -> Dict[str, Any]:
         """
-        Send a chat request to the load manager, retrying once on transient failure.
+        Post a chat request to the load manager, retrying once on transient failure.
+
+        The whole exchange - every attempt and back-off - stays within the
+        adapter's timeout: each attempt's transport timeout is what remains
+        of it, and a back-off that would end past it is not waited; the
+        call ends with the failure it would have retried, carrying
+        retry_after.
 
         Args:
+            client: The async httpx client (or an installed test double).
             messages: Message dicts in OpenAI format.
             retry: Whether to retry on transient failures.
             **kwargs: The request's generation parameters, the construction
@@ -471,97 +646,85 @@ class LoadBalancerAdapter(AbstractChatModel):
         gen_kwargs.pop("messages", None)
 
         payload = {"model": self.model, "messages": messages, **gen_kwargs}
+        url = f"{self.base_url}/chat"
+        loop = asyncio.get_running_loop()
+        timeout = self.timeout
+        deadline = None if timeout is None else loop.time() + timeout
+        attempts = 2 if retry else 1
 
-        for attempt in range(2 if retry else 1):
-            try:
-                response = requests.post(
-                    f"{self.base_url}/chat", json=payload, timeout=self.timeout
+        for attempt in range(attempts):
+            final = attempt == attempts - 1
+            remaining = None if deadline is None else deadline - loop.time()
+            if remaining is not None and remaining <= 0:
+                raise DegradedResponse.for_kind(
+                    DegradedResponse.Kind.TIMEOUT,
+                    f"Request timed out after {timeout}s",
+                    provider="load_balancer",
                 )
-
-                # 503 means the queue is full or no node is online.
-                if response.status_code == 503:
-                    # The manager sends a JSON body, but a reverse proxy may
-                    # answer with HTML, an empty body, or a bare JSON scalar;
-                    # none of those change the classification.
-                    try:
-                        error_body = response.json().get(
-                            "error", "No online nodes available"
-                        )
-                    except (ValueError, AttributeError):
-                        error_body = response.text or "No online nodes available"
-                    # The body is the manager's (or a proxy's) and may be any
-                    # JSON value of any size: it is rendered exactly and cut.
-                    error_msg = bounded(error_body, RAW_OUTPUT_CHARS)
-                    # One capped parse feeds both sleep and DegradedResponse.retry_after.
-                    reported = _capped_retry_after(response, self.timeout)
-                    delay = 5.0 if reported is None else reported
-                    if attempt == 0 and retry:
-                        logger.warning(
-                            "Queue full or no nodes available: %s", error_msg
-                        )
-                        logger.warning("Retrying in %s seconds...", delay)
-                        time.sleep(delay)
-                        continue
-                    raise DegradedResponse.for_kind(
-                        DegradedResponse.Kind.SERVER_ERROR,
-                        f"Service unavailable after retry: {error_msg}",
-                        provider="load_balancer",
-                        raw_output=error_msg,
-                        retry_after=reported,
-                        status_code=503,
-                    )
-
-                response.raise_for_status()
-                return _json_dict(response, "chat")
-
-            except requests.exceptions.Timeout as e:
-                if attempt == 0 and retry:
-                    logger.warning("Request timed out after %ss", self.timeout)
+            try:
+                response = await client.post(url, json=payload, timeout=remaining)
+            except httpx.TimeoutException as e:
+                if not final:
+                    logger.warning("Request timed out after %ss", timeout)
                     logger.warning("Retrying once...")
                     continue
                 raise DegradedResponse.for_kind(
                     DegradedResponse.Kind.TIMEOUT,
-                    f"Request timed out after {self.timeout}s (after retry)",
+                    f"Request timed out after {timeout}s (after retry)",
                     provider="load_balancer",
                     raw_output=exception_text(e),
                 ) from e
-
-            except requests.exceptions.RequestException as e:
-                response = e.response
-                status = getattr(response, "status_code", None)
-                if response is not None:
-                    try:
-                        error_data = response.json()
-                        # The body is the provider's; render whatever it put
-                        # under "error" as an exact str.
-                        error_msg = exact_str(
-                            error_data.get("error", exception_text(e))
-                        )
-                    except Exception:
-                        error_msg = exception_text(e)
-                else:
-                    error_msg = exception_text(e)
-                error_msg = bounded(error_msg, RAW_OUTPUT_CHARS)
-
-                status_code = int(status) if exact_isinstance(status, int) else None
-                transient = (
-                    status_code is None
-                    or status_code == 429
-                    or (status_code is not None and status_code >= 500)
-                )
-                if attempt == 0 and retry and transient:
-                    delay = _retry_delay(response, 2.0, self.timeout)
-                    logger.warning("Request failed: %s", error_msg)
+            except httpx.HTTPError as e:
+                failure = _transport_failure(e, after_retry=attempt > 0)
+                delay = 2.0
+                if not final and _fits(delay, deadline, loop):
+                    logger.warning("Request failed: %s", failure.raw_output)
                     logger.warning("Retrying in %s seconds...", delay)
-                    time.sleep(delay)
+                    await back_off(delay)
                     continue
+                raise failure from e
+
+            status = response.status_code
+            # 503 means the queue is full or no node is online.
+            if status == 503:
+                error_msg = _busy_text(response)
+                # One capped parse feeds both the back-off and
+                # DegradedResponse.retry_after.
+                reported = _capped_retry_after(response, timeout)
+                delay = 5.0 if reported is None else reported
+                if not final:
+                    if _fits(delay, deadline, loop):
+                        logger.warning(
+                            "Queue full or no nodes available: %s", error_msg
+                        )
+                        logger.warning("Retrying in %s seconds...", delay)
+                        await back_off(delay)
+                        continue
+                    reported = delay
                 suffix = " after retry" if attempt else ""
-                exc = RuntimeError(
-                    bounded(f"Request failed{suffix}: {error_msg}", RAW_OUTPUT_CHARS)
+                raise DegradedResponse.for_kind(
+                    DegradedResponse.Kind.SERVER_ERROR,
+                    f"Service unavailable{suffix}: {error_msg}",
+                    provider="load_balancer",
+                    raw_output=error_msg,
+                    retry_after=reported,
+                    status_code=503,
                 )
-                raise DegradedResponse.classify(
-                    exc, provider="load_balancer", status_code=status
-                ) from exc
+
+            if status >= 400:
+                error_msg = _error_text(response, status)
+                transient = status == 429 or status >= 500
+                if transient and not final:
+                    delay = _retry_delay(response, 2.0, timeout)
+                    if _fits(delay, deadline, loop):
+                        logger.warning("Request failed: %s", error_msg)
+                        logger.warning("Retrying in %s seconds...", delay)
+                        await back_off(delay)
+                        continue
+                    raise _status_failure(status, error_msg, False, delay)
+                raise _status_failure(status, error_msg, attempt > 0)
+
+            return _json_dict(response, "chat")
 
         raise DegradedResponse.for_kind(
             DegradedResponse.Kind.UNKNOWN,
@@ -596,48 +759,46 @@ class LoadBalancerAdapter(AbstractChatModel):
             api_messages.append(api_msg)
         return api_messages
 
-    def invoke(self, messages: List[Message], **kwargs) -> Message:
-        """
-        Send a chat request synchronously and return the assistant reply.
-
-        Args:
-            messages: Conversation history.
-            **kwargs: Generation parameters overriding the defaults.
-
-        Returns:
-            The assistant's response as a Message.
-
-        Raises:
-            DegradedResponse: on transport failure or retry exhaustion; any
-                request exception is chained. MALFORMED_RESPONSE, carrying
-                the reply's usage, when the reply is the model's refusal,
-                has no choices, or carries a choice or message that is not
-                an object.
-        """
+    def _prepared_call(
+        self, messages: List[Message], kwargs: Dict[str, Any]
+    ) -> _PreparedCall:
+        """Check a call and build its request; refused before any event or request."""
         self._enforce_model_capability()
         kwargs = self._checked_call_options(kwargs)
         schema = self._call_response_schema(kwargs)
         # The construction defaults under the call's options, a call's stop
-        # sequences added to the construction ones; refused before any event.
+        # sequences added to the construction ones.
         gen_kwargs = self._merged_option_layers(self.default_gen_kwargs, kwargs)
         prepared = None
         if schema is not None:
             prepared = prepared_schema(schema, OPENAI_STRICT)
             gen_kwargs["response_format"] = strict_response_format(prepared)
         api_messages = self._messages_to_api_format(messages)
+        return _PreparedCall(api_messages, gen_kwargs, schema, prepared)
 
-        # The per-attempt requests timeout is the wall-clock bound, so one
-        # call can take up to 2x timeout plus back-off. _send_chat_request
-        # raises DegradedResponse for every failure mode.
-        with self._invocation(messages) as call:
+    async def _ainvoke_impl(
+        self,
+        messages: List[Message],
+        call: _PreparedCall,
+        client: Any,
+        operation: str,
+    ) -> Message:
+        """Run one chat call on the given client under the resilience guard."""
+        async with self._invocation(messages) as invocation:
             # Each name is passed as read; _emit_request refuses one outside
             # the Role vocabulary at run time.
             self._emit_request(
                 messages,
-                [cast(Role, str(entry["role"])) for entry in api_messages],
-                response_schema=schema,
+                [cast(Role, str(entry["role"])) for entry in call.api_messages],
+                response_schema=call.schema,
             )
-            response = self._send_chat_request(api_messages, **gen_kwargs)
+
+            async def _send() -> Dict[str, Any]:
+                return await self._post_chat(
+                    client, call.api_messages, **call.gen_kwargs
+                )
+
+            response = await self._resilience.invoke_async(_send, operation=operation)
 
             # The usage is read once: a reply the server counted is charged
             # whether it is answered, refused, or carries no choice.
@@ -652,11 +813,11 @@ class LoadBalancerAdapter(AbstractChatModel):
             # Content that is not text is read as the empty text.
             content = reply_without_added_nulls(
                 exact_str(raw_content) if exact_isinstance(raw_content, str) else "",
-                prepared,
+                call.prepared,
                 "load_balancer",
                 self._emit_event,
             )
-            return call.completed(
+            return invocation.completed(
                 Message(
                     role="assistant",
                     content=content,
@@ -664,9 +825,43 @@ class LoadBalancerAdapter(AbstractChatModel):
                 )
             )
 
+    def invoke(self, messages: List[Message], **kwargs) -> Message:
+        """
+        Send a chat request and return the assistant reply.
+
+        The call runs the async path through run_sync, so it also works
+        from a thread with a running event loop (a notebook cell), on a
+        client of its own for the length of the call.
+
+        Args:
+            messages: Conversation history.
+            **kwargs: Generation parameters overriding the defaults.
+
+        Returns:
+            The assistant's response as a Message.
+
+        Raises:
+            DegradedResponse: on transport failure, retry exhaustion, or
+                the timeout; any transport exception is chained.
+                MALFORMED_RESPONSE, carrying the reply's usage, when the
+                reply is the model's refusal, has no choices, or carries a
+                choice or message that is not an object.
+        """
+        call = self._prepared_call(messages, kwargs)
+
+        async def _bridged() -> Message:
+            async with call_client(self.client, self._new_client) as client:
+                return await self._ainvoke_impl(messages, call, client, "invoke")
+
+        return run_sync(_bridged)
+
     async def ainvoke(self, messages: List[Message], **kwargs) -> Message:
-        """Run invoke in a background thread; the one request emits one event there."""
-        return await asyncio.to_thread(self.invoke, messages, **kwargs)
+        """Send a chat request on the running loop; see invoke.
+
+        A cancelled call closes its request and is not charged.
+        """
+        call = self._prepared_call(messages, kwargs)
+        return await self._ainvoke_impl(messages, call, self._live_client(), "ainvoke")
 
     def stream(self, messages: List[Message], **kwargs) -> Iterator[Message]:
         """Yield the complete response as one Message carrying its usage; the manager does not stream."""
@@ -693,7 +888,7 @@ class LoadBalancerAdapter(AbstractChatModel):
         """Return the record built at construction.
 
         guaranteed_concurrent_calls is None: the load manager admits and
-        queues requests, and the adapter declares no client-side bound.
+        queues requests, and the adapter's clients carry no connection cap.
         """
         return self._capabilities
 
@@ -704,12 +899,7 @@ class LoadBalancerAdapter(AbstractChatModel):
         Raises:
             DegradedResponse: If the load manager cannot be reached.
         """
-        try:
-            response = requests.get(f"{self.base_url}/health", timeout=30)
-            response.raise_for_status()
-            return _json_dict(response, "health")
-        except requests.exceptions.RequestException as e:
-            raise DegradedResponse.classify(e, provider="load_balancer") from e
+        return self._manager_get("/health", "health")
 
     def get_supported_models(self) -> List[str]:
         """
@@ -718,10 +908,4 @@ class LoadBalancerAdapter(AbstractChatModel):
         Raises:
             DegradedResponse: If the load manager cannot be reached.
         """
-        try:
-            response = requests.get(f"{self.base_url}/supported_models", timeout=30)
-            response.raise_for_status()
-            data = _json_dict(response, "supported models")
-            return _model_list(data)
-        except requests.exceptions.RequestException as e:
-            raise DegradedResponse.classify(e, provider="load_balancer") from e
+        return _model_list(self._manager_get("/supported_models", "supported models"))

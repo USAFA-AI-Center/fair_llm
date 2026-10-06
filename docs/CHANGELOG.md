@@ -24,6 +24,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ChatModelConformanceCase.concurrency_gate` it also checks that the declared floor is met by the adapter's own code
   (locks, semaphores, executors). Migration: run `check_chat_model_conformance`; an adapter that keeps per-call
   state on the instance moves it into the call.
+- **Breaking:** `LoadBalancerAdapter` serves `invoke`, `ainvoke`, `stream` and `astream` through one async path over
+  httpx under the MAL resilience guard:
+  - concurrent calls are not limited by a thread pool or a connection pool;
+  - a cancelled `ainvoke` or `astream` closes its request and is not charged;
+  - `breaker.enabled` applies to every call entry;
+  - `timeout` is the whole call's budget - every attempt, back-off and wait included. A back-off that would end past
+    it is not slept, and the call ends with the failure it would have retried (carrying `retry_after`).
+  - Construction and `get_health_status` keep their 30 s per-request bound.
+  - `invoke` and `stream` also work when called from a running event loop (a notebook cell).
+  Migration: size `timeout` (through ModelManager, `llm.timeout`, default 120) as the whole call's budget. Tests that
+  patched `fairlib.modules.mal.load_balancer_adapter.requests` patch the module's `httpx` for construction, and for
+  calls either keep that patch active or install a test double that is not an `httpx.AsyncClient` (an object with
+  an async `post`) on the adapter's `client` attribute; or they run a loopback manager.
 - **Breaking:** session ids and work-queue job ids are 1 to 128 characters of `A-Z a-z 0-9 _ . -` and do not start
   with a dot. Any other id is refused with `ConfigurationError` before a file is touched, and `JsonSessionStore`
   never maps two ids to one file name (on a case-insensitive filesystem, ids that differ only in case share a
@@ -1639,7 +1652,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `CostBudget.reserved_usd` is exactly 0 once every reservation has been settled or released, whatever order the
   reservations come back in.
-- `OllamaAdapter`'s HTTP clients carry no connection cap.
+- `OllamaAdapter`'s HTTP clients carry no connection cap, and its `invoke` works when called from a running event
+  loop instead of raising `RuntimeError`.
 - The dispatch scans every tool input with `validate_input` on the effective security manager, the executor's own
   or an enclosing scope's, whatever the manager's truth value: a manager that reads as False (one defining
   `__len__` or `__bool__`) has each input scanned before the tool runs.

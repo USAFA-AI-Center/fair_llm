@@ -9,9 +9,9 @@ concatenates to the complete ainvoke content.
 
 import asyncio
 import contextlib
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
-import requests as _real_requests
+import httpx
 
 from fairlib.conformance import (
     ChatModelConformanceCase,
@@ -19,6 +19,7 @@ from fairlib.conformance import (
     acheck_chat_model_conformance,
 )
 from fairlib.core.message import Message, Usage
+from tests.modules.mal.lb_transport import patched_transport
 
 _MODULE = "fairlib.modules.mal.load_balancer_adapter"
 _REPLY = "ready."
@@ -33,18 +34,39 @@ def _json_response(payload) -> MagicMock:
 
 
 def test_load_balancer_adapter_conforms():
-    with patch(f"{_MODULE}.requests") as mock_requests:
-        mock_requests.exceptions = _real_requests.exceptions
-        mock_requests.get.return_value = _json_response(
+    with patched_transport() as transport:
+        transport.get.return_value = _json_response(
             {"supported_models": ["conformance-model"]}
         )
-        mock_requests.post.return_value = _json_response(
+        reply = _json_response(
             {
                 "model": "conformance-model",
                 "choices": [{"message": {"content": _REPLY}, "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": 9, "completion_tokens": 1},
             }
         )
+        held: dict = {"gate": None}
+
+        @contextlib.contextmanager
+        def install_gate(gate):
+            # Every reply the transport serves waits in the gate while it is
+            # installed.
+            held["gate"] = gate
+            try:
+                yield
+            finally:
+                held["gate"] = None
+
+        async def post(url: str, **kwargs: object) -> MagicMock:
+            gate = held["gate"]
+            if gate is None:
+                return reply
+            # Every call entry posts here; a synchronous call runs this on a
+            # loop of its own.
+            async with gate.ahold():
+                return reply
+
+        transport.post = AsyncMock(side_effect=post)
 
         from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
@@ -57,25 +79,23 @@ def test_load_balancer_adapter_conforms():
         )
 
         def recorded_request() -> object:
-            call = mock_requests.post.call_args
+            call = transport.post.call_args
             return call.kwargs.get("json") if call else None
 
         @contextlib.contextmanager
         def failure_mode():
-            healthy = mock_requests.post
-            mock_requests.post = MagicMock(
-                side_effect=_real_requests.exceptions.ConnectionError("transport down")
-            )
+            healthy = transport.post
+            transport.post = MagicMock(side_effect=httpx.ConnectError("transport down"))
             try:
                 yield
             finally:
-                mock_requests.post = healthy
+                transport.post = healthy
 
         @contextlib.contextmanager
         def billed_failure_mode():
             # A strict-mode refusal: the server counted the call.
-            healthy = mock_requests.post
-            mock_requests.post = MagicMock(
+            healthy = transport.post
+            transport.post = MagicMock(
                 return_value=_json_response(
                     {
                         "model": "conformance-model",
@@ -87,12 +107,12 @@ def test_load_balancer_adapter_conforms():
             try:
                 yield Usage(prompt_tokens=1000, completion_tokens=50)
             finally:
-                mock_requests.post = healthy
+                transport.post = healthy
 
         def construction_stop_case(stop: str) -> ChatModelConformanceCase:
             # The default declaration carries no stop, so the adapter built
             # with a construction stop declares it beside the defaults; it
-            # posts through the same mocked requests the hook reads.
+            # posts through the same scripted transport the hook reads.
             built = LoadBalancerAdapter(
                 manager_ip="10.0.0.1",
                 model="conformance-model",
@@ -118,10 +138,11 @@ def test_load_balancer_adapter_conforms():
             ),
             timeout_seconds=10,
             construction_stop_case=construction_stop_case,
+            concurrency_gate=install_gate,
         )
         # The failure mode's connection error is retried once; the back-off
-        # sleep is patched so the run spends no real time waiting.
-        with patch(f"{_MODULE}.time.sleep"):
+        # is patched so the run spends no real time waiting.
+        with patch(f"{_MODULE}.back_off", new_callable=AsyncMock):
             report = asyncio.run(
                 asyncio.wait_for(acheck_chat_model_conformance(case), 60)
             )
@@ -136,3 +157,6 @@ def test_load_balancer_adapter_conforms():
             f for f in report.findings if f.check == "billed_failure_accounting"
         )
         assert billed.status is CheckStatus.PASSED, report.render()
+        concurrent = next(f for f in report.findings if f.check == "concurrent_calls")
+        assert concurrent.status is CheckStatus.PASSED, report.render()
+        assert "64 in flight together" in concurrent.detail, report.render()

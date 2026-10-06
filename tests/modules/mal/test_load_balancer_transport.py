@@ -1,0 +1,345 @@
+"""LoadBalancerAdapter's transport: one async path, bounded by the timeout, on every call entry.
+
+The rows run against the loopback manager stub of the concurrency tests,
+with a few outcomes of their own: a reply that trickles in, a request held
+until the caller closes it, and a busy answer with a long Retry-After.
+"""
+
+import asyncio
+import json
+import select
+import socket
+import threading
+import time
+from typing import Any, List, Optional
+from unittest.mock import AsyncMock
+
+import pytest
+
+from fairlib.core.budget import CostBudget, CostRates
+from fairlib.core.errors import DegradedResponse
+from fairlib.core.message import Message
+from fairlib.modules.mal import load_balancer_adapter as lb_module
+from fairlib.modules.mal.circuit_breaker import CircuitBreakerRegistry
+from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+from fairlib.modules.mal.resilience import Resilience
+from tests.modules.mal.lb_transport import json_response, patched_transport
+from tests.modules.mal.test_load_balancer_concurrency import (
+    MODEL,
+    _call_all,
+    _kind,
+    _request,
+    _Stub,
+    _usage_of,
+)
+from tests.wall_clock import within
+
+MODES = ["sync", "async", "stream"]
+# Room for scheduling on a loaded host; a call that retried or waited a
+# second attempt takes at least twice its timeout.
+_SLACK = 0.35
+
+
+class _Manager(_Stub):
+    """The stub, with outcomes for the transport rows.
+
+    trickle sends a reply one slice every 0.1 s (2 s in all); hold keeps
+    the request open until the caller closes the connection (or 3 s pass)
+    and records the close; busy_slow and busy_long answer 503 with a
+    Retry-After of 0.3 s and 5 s.
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self.arrived = threading.Event()
+        self.closed_by_caller = threading.Event()
+        super().__init__(*args, **kwargs)
+
+    def _answer(self, handler: Any, call_id: int, outcome: str) -> None:
+        if outcome == "trickle":
+            self._trickle(handler, call_id)
+        elif outcome == "hold":
+            self._hold(handler, call_id)
+        elif outcome in ("busy_slow", "busy_long"):
+            delay = "0.3" if outcome == "busy_slow" else "5"
+            self._reply(handler, 503, {"error": "busy"}, {"Retry-After": delay})
+        else:
+            super()._answer(handler, call_id, outcome)
+
+    def _trickle(self, handler: Any, call_id: int) -> None:
+        body = json.dumps(
+            {
+                "model": MODEL,
+                "choices": [{"message": {"content": f"reply {call_id}"}}],
+                "usage": _usage_of(call_id),
+            }
+        ).encode()
+        try:
+            handler.send_response(200)
+            handler.send_header("Content-Length", str(len(body)))
+            handler.end_headers()
+            handler.wfile.flush()
+            step = max(1, len(body) // 20)
+            for start in range(0, len(body), step):
+                handler.wfile.write(body[start : start + step])
+                handler.wfile.flush()
+                time.sleep(0.1)
+        except OSError:
+            pass
+
+    def _hold(self, handler: Any, call_id: int) -> None:
+        self.arrived.set()
+        connection = handler.connection
+        until = time.monotonic() + 3.0
+        while time.monotonic() < until:
+            readable, _, _ = select.select([connection], [], [], 0.02)
+            if readable:
+                try:
+                    if connection.recv(1, socket.MSG_PEEK) == b"":
+                        self.closed_by_caller.set()
+                        return
+                except OSError:
+                    self.closed_by_caller.set()
+                    return
+        super()._answer(handler, call_id, "ok")
+
+
+@pytest.fixture
+def managers():
+    """Builds managers for a test and stops every one of them after it."""
+    built: List[_Manager] = []
+
+    def build(**kwargs: Any) -> _Manager:
+        manager = _Manager(**kwargs)
+        built.append(manager)
+        return manager
+
+    yield build
+    for manager in built:
+        manager.stop()
+
+
+def _adapter(manager: _Stub, timeout: Optional[float] = 10.0) -> LoadBalancerAdapter:
+    return LoadBalancerAdapter(
+        manager_ip="127.0.0.1",
+        port=manager.port,
+        model=MODEL,
+        timeout=timeout,
+        preload_model=False,
+        verbose=False,
+    )
+
+
+def _one(adapter: LoadBalancerAdapter, mode: str, call_id: int) -> object:
+    return _call_all(adapter, mode, [call_id])[0]
+
+
+@pytest.mark.parametrize("mode", ["async", "stream"])
+def test_calls_far_above_a_connection_pool_reach_the_manager_together(mode, managers):
+    manager = managers(together=120)
+    adapter = _adapter(manager)
+    call_ids = list(range(120))
+    outcomes = within(15, lambda: _call_all(adapter, mode, call_ids))
+    assert [_kind(o) for o in outcomes] == [f"reply {i}" for i in call_ids]
+    assert manager.peak == 120
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_the_timeout_bounds_the_whole_call(mode, managers):
+    manager = managers(script=lambda call_id: "stall")
+    adapter = _adapter(manager, timeout=0.5)
+    began = time.monotonic()
+    outcome = within(10, lambda: _one(adapter, mode, 0))
+    elapsed = time.monotonic() - began
+    assert _kind(outcome) == "timeout"
+    assert elapsed < 0.5 + _SLACK
+
+
+def test_a_reply_that_trickles_in_ends_at_the_deadline(managers):
+    manager = managers(script=lambda call_id: "trickle")
+    adapter = _adapter(manager, timeout=0.5)
+    began = time.monotonic()
+    outcome = within(10, lambda: _one(adapter, "sync", 0))
+    elapsed = time.monotonic() - began
+    assert _kind(outcome) == "timeout"
+    assert elapsed < 0.5 + _SLACK
+
+
+@pytest.mark.parametrize("entry", ["ainvoke", "astream"])
+def test_a_cancelled_call_closes_its_request_and_is_not_charged(entry, managers):
+    manager = managers(script=lambda call_id: "hold")
+    adapter = _adapter(manager)
+    budget = CostBudget(
+        rates=CostRates(usd_per_prompt_token=1e-6, usd_per_completion_token=1e-6)
+    )
+    adapter.bind_cost_budget(budget)
+
+    async def call() -> None:
+        if entry == "ainvoke":
+            await adapter.ainvoke(_request(0))
+        else:
+            async for _ in adapter.astream(_request(0)):
+                pass
+
+    async def main() -> None:
+        task = asyncio.ensure_future(call())
+        arrived = await asyncio.to_thread(manager.arrived.wait, 5.0)
+        assert arrived
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    within(10, lambda: asyncio.run(main()))
+    assert manager.closed_by_caller.wait(1.0)
+    # Nothing is charged afterwards either: the request did not complete.
+    time.sleep(0.2)
+    assert budget.session_spent_usd == 0.0
+    assert budget.reserved_usd == 0.0
+
+
+def test_the_breaker_refuses_every_call_entry_once_open(managers, monkeypatch):
+    monkeypatch.setattr(lb_module, "back_off", AsyncMock())
+    manager = managers()
+    adapter = _adapter(manager)
+    manager.stop()
+    adapter._resilience = Resilience(
+        provider="load_balancer",
+        timeout=10.0,
+        breaker=CircuitBreakerRegistry(enabled=True, failure_threshold=1),
+        emit=adapter._emit_event,
+    )
+    first = within(10, lambda: _one(adapter, "sync", 0))
+    assert _kind(first) == "connection"
+
+    async def astreamed() -> object:
+        try:
+            async for chunk in adapter.astream(_request(1)):
+                return chunk
+        except DegradedResponse as exc:
+            return exc
+        return None
+
+    def caught(call: Any) -> object:
+        try:
+            return call()
+        except DegradedResponse as exc:
+            return exc
+
+    outcomes = [
+        caught(lambda: adapter.invoke(_request(1))),
+        caught(lambda: asyncio.run(adapter.ainvoke(_request(1)))),
+        caught(lambda: list(adapter.stream(_request(1)))),
+        asyncio.run(astreamed()),
+    ]
+    assert [_kind(o) for o in outcomes] == ["circuit_open"] * 4
+
+
+def test_a_back_off_holds_no_worker(managers):
+    # The manager answers every first try busy, with a Retry-After of 0.3 s,
+    # and holds each wave until all 64 calls are inside it.
+    holder: dict = {}
+
+    def script(call_id: int) -> str:
+        return "busy_slow" if holder["manager"].hits[call_id] == 1 else "ok"
+
+    manager = managers(script=script, together=64)
+    holder["manager"] = manager
+    adapter = _adapter(manager)
+    call_ids = list(range(64))
+
+    async def main() -> tuple:
+        ticks = 0
+        done = False
+
+        async def tick() -> None:
+            nonlocal ticks
+            while not done:
+                ticks += 1
+                await asyncio.sleep(0.01)
+
+        ticker = asyncio.ensure_future(tick())
+        outcomes = await asyncio.gather(
+            *(adapter.ainvoke(_request(i)) for i in call_ids), return_exceptions=True
+        )
+        done = True
+        await ticker
+        return outcomes, ticks
+
+    outcomes, ticks = within(15, lambda: asyncio.run(main()))
+    assert [_kind(o) for o in outcomes] == [f"reply {i}" for i in call_ids]
+    assert all(manager.hits[i] == 2 for i in call_ids)
+    assert manager.peak == 64
+    assert ticks >= 10
+
+
+def test_a_back_off_that_would_end_past_the_deadline_is_not_slept(managers):
+    manager = managers(script=lambda call_id: "busy_long")
+    adapter = _adapter(manager, timeout=0.5)
+    began = time.monotonic()
+    outcome = within(10, lambda: _one(adapter, "async", 0))
+    elapsed = time.monotonic() - began
+    assert type(outcome) is DegradedResponse
+    assert outcome.kind is DegradedResponse.Kind.SERVER_ERROR
+    assert outcome.status_code == 503
+    # The header's 5 s is bounded by the timeout, and that back-off would
+    # end past the deadline, so the call ends with the busy answer at once.
+    assert outcome.retry_after == 0.5
+    assert manager.hits[0] == 1
+    assert elapsed < 0.3
+
+
+def test_the_synchronous_client_is_built_with_no_connection_cap():
+    with patched_transport() as transport:
+        transport.get.return_value = json_response({"supported_models": [MODEL]})
+        adapter = LoadBalancerAdapter(
+            manager_ip="10.0.0.1", model=MODEL, preload_model=False, verbose=False
+        )
+        adapter.get_health_status()
+    assert len(transport.sync_clients) == 2
+    for built in transport.sync_clients:
+        assert built["limits"].max_connections is None
+        assert built["limits"].max_keepalive_connections is None
+        assert built["timeout"] == 30.0
+
+
+def test_the_asynchronous_client_is_built_with_no_connection_cap():
+    with patched_transport() as transport:
+        transport.get.return_value = json_response({"supported_models": [MODEL]})
+        LoadBalancerAdapter(
+            manager_ip="10.0.0.1",
+            model=MODEL,
+            timeout=12.0,
+            preload_model=False,
+            verbose=False,
+        )
+    assert len(transport.async_clients) == 1
+    built = transport.async_clients[0]
+    assert built["limits"].max_connections is None
+    assert built["limits"].max_keepalive_connections is None
+    assert built["timeout"] == 12.0
+
+
+@pytest.mark.parametrize("entry", ["invoke", "stream"])
+def test_a_sync_entry_works_from_a_running_event_loop(entry, managers):
+    manager = managers(script=lambda call_id: "ok" if call_id == 3 else "stall")
+    adapter = _adapter(manager, timeout=0.5)
+
+    def call(call_id: int) -> object:
+        try:
+            if entry == "invoke":
+                return adapter.invoke(_request(call_id))
+            return list(adapter.stream(_request(call_id)))[0]
+        except DegradedResponse as exc:
+            return exc
+
+    async def main() -> tuple:
+        replied = call(3)
+        began = time.monotonic()
+        stalled = call(4)
+        return replied, stalled, time.monotonic() - began
+
+    replied, stalled, elapsed = within(10, lambda: asyncio.run(main()))
+    assert isinstance(replied, Message)
+    assert replied.content == "reply 3"
+    # A stalled call from the loop still ends at its deadline.
+    assert _kind(stalled) == "timeout"
+    assert elapsed < 0.5 + _SLACK

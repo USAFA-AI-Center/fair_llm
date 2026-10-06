@@ -33,6 +33,7 @@ from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import exact_str, exception_text, exception_type_name
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Role, Usage
+from fairlib.modules.mal._sync_bridge import LoopBoundClient, call_client, run_sync
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.schema_dialects import (
     GRAMMAR,
@@ -389,8 +390,8 @@ class OllamaAdapter(AbstractChatModel):
         )
         self.timeout = self._resilience.timeout
         # httpx interprets timeout=None as unbounded, matching the default.
-        self.client = httpx.AsyncClient(timeout=self.timeout, limits=_uncapped_limits())
-        self._client_loop: Optional[asyncio.AbstractEventLoop] = None
+        self.client = self._new_client()
+        self._client_binding = LoopBoundClient(self._new_client)
         logger.info(
             "OllamaAdapter initialized for model '%s' at '%s'",
             self.model_name,
@@ -400,29 +401,19 @@ class OllamaAdapter(AbstractChatModel):
     def _live_client(self) -> Any:
         """Return self.client, replaced when the running event loop changed.
 
-        httpx.AsyncClient binds its connection pool to the first loop that
-        uses it, and touching that pool from another loop raises a raw
-        RuntimeError. A direct async caller that hops loops (one
-        asyncio.run per call, say) would otherwise hit that; a real
-        client that has crossed is dropped and rebuilt on the running
-        loop (the abandoned client holds only sockets to the local
-        server, and its loop may already be closed, so it is not closed
-        here). A test double installed on self.client is never replaced -
-        only a genuine httpx.AsyncClient is loop-bound. The sync bridges
-        do not use this path: each call there runs on a per-call
-        ephemeral client, so the bridges never mutate this state.
+        A direct async caller that hops loops (one asyncio.run per call,
+        say) would otherwise touch a real client's pool from a loop it is
+        not bound to; LoopBoundClient replaces such a client on the running
+        loop and passes a test double through. The synchronous entries do
+        not use this path: each of their calls runs on a per-call client
+        (call_client), so they never change this state.
         """
-        loop = asyncio.get_running_loop()
-        if (
-            self._client_loop is not None
-            and self._client_loop is not loop
-            and isinstance(self.client, httpx.AsyncClient)
-        ):
-            self.client = httpx.AsyncClient(
-                timeout=self.timeout, limits=_uncapped_limits()
-            )
-        self._client_loop = loop
+        self.client = self._client_binding.for_running_loop(self.client)
         return self.client
+
+    def _new_client(self) -> Any:
+        """A new httpx client for this adapter: its timeout, no connection cap."""
+        return httpx.AsyncClient(timeout=self.timeout, limits=_uncapped_limits())
 
     def describe_config(self) -> ModelDescription:
         adapter_kwargs: Dict[str, Any] = {
@@ -733,38 +724,25 @@ class OllamaAdapter(AbstractChatModel):
         return await self._ainvoke_impl(messages, self._live_client(), **kwargs)
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        """Synchronous wrapper around the async call, on a private loop.
+        """Run the async call to its end for a synchronous caller.
 
-        The call runs on a per-call ephemeral client closed on the same
-        loop before that loop is torn down, so the bridge never mutates
-        or closes adapter client state and one adapter instance is safe
-        for concurrent sync calls across threads. A test double installed
-        on the client attribute is passed through instead, and never
-        closed; a genuine httpx client installed there belongs to the
-        async path and is not consulted here.
+        The call runs through run_sync, so it also works from a thread with
+        a running event loop (a notebook cell). It runs on a per-call
+        client closed on its own loop before that loop ends, so the bridge
+        never changes or closes adapter client state and one adapter
+        instance is safe for concurrent sync calls across threads. A test
+        double installed on the client attribute is passed through instead,
+        and never closed; a genuine httpx client installed there belongs to
+        the async path and is not consulted here.
         """
         self._enforce_model_capability()
         kwargs = self._checked_call_options(kwargs)
 
         async def _bridged() -> Message:
-            if not isinstance(self.client, httpx.AsyncClient):
-                return await self._ainvoke_impl(messages, self.client, **kwargs)
-            client = httpx.AsyncClient(timeout=self.timeout, limits=_uncapped_limits())
-            try:
+            async with call_client(self.client, self._new_client) as client:
                 return await self._ainvoke_impl(messages, client, **kwargs)
-            finally:
-                # A close failure is logged, never raised: teardown must
-                # not mask the call's outcome.
-                try:
-                    await client.aclose()
-                except Exception as exc:
-                    logger.warning(
-                        "closing the per-call client failed: %s: %s",
-                        exception_type_name(exc),
-                        exception_text(exc),
-                    )
 
-        return asyncio.run(_bridged())
+        return run_sync(_bridged)
 
     async def _astream_impl(
         self, messages: List[Message], client: Any, **kwargs: Any

@@ -2117,3 +2117,17 @@ def test_concurrent_calls_past_httpx_default_pool_reach_the_server_together():
     failures = [reply for reply in replies if not isinstance(reply, Message)]
     assert failures == []
     assert [reply.content for reply in replies] == ["hi"] * calls
+
+
+def test_invoke_works_from_a_running_event_loop():
+    # A notebook cell runs inside an event loop; the synchronous entry still
+    # returns the reply there instead of failing on the running loop.
+    adapter = _adapter_with_response(
+        {"message": {"role": "assistant", "content": "from the loop"}}
+    )
+
+    async def main() -> Message:
+        return adapter.invoke([Message(role="user", content="hi")])
+
+    reply = asyncio.run(main())
+    assert reply.content == "from the loop"

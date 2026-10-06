@@ -62,14 +62,12 @@ def _ollama():
 
 
 def _load_balancer():
-    import requests as real_requests
+    from tests.modules.mal.lb_transport import patched_transport
 
-    module = "fairlib.modules.mal.load_balancer_adapter"
-    with patch(f"{module}.requests") as mock_requests:
-        mock_requests.exceptions = real_requests.exceptions
+    with patched_transport() as transport:
         validate = MagicMock()
         validate.json.return_value = {"supported_models": ["m"]}
-        mock_requests.get.return_value = validate
+        transport.get.return_value = validate
         from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
         adapter = LoadBalancerAdapter(
@@ -80,7 +78,7 @@ def _load_balancer():
             verbose=False,
             generation_options={"max_tokens", "stop"},
         )
-    return adapter, lambda: bool(mock_requests.post.called)
+    return adapter, lambda: bool(transport.post.called)
 
 
 _ADAPTERS = {
@@ -269,18 +267,16 @@ def _sent_ollama(construction, call):
 
 
 def _sent_load_balancer(construction, call):
-    import requests as real_requests
+    from tests.modules.mal.lb_transport import patched_transport
 
-    module = "fairlib.modules.mal.load_balancer_adapter"
-    with patch(f"{module}.requests") as mock_requests:
-        mock_requests.exceptions = real_requests.exceptions
+    with patched_transport() as transport:
         validate = MagicMock()
         validate.json.return_value = {"supported_models": ["m"]}
-        mock_requests.get.return_value = validate
+        transport.get.return_value = validate
         reply = MagicMock()
         reply.status_code = 200
         reply.json.return_value = {"choices": [{"message": {"content": "ok"}}]}
-        mock_requests.post.return_value = reply
+        transport.post.return_value = reply
         from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
         adapter = LoadBalancerAdapter(
@@ -293,7 +289,7 @@ def _sent_load_balancer(construction, call):
             options={"stop": construction},
         )
         adapter.invoke([Message(role="user", content="hi")], **call)
-        return mock_requests.post.call_args.kwargs["json"].get("stop")
+        return transport.post.call_args.kwargs["json"].get("stop")
 
 
 _SENT = {
@@ -428,14 +424,12 @@ def test_a_malformed_huggingface_stop_keyword_is_refused_at_construction(stop):
 
 @pytest.mark.parametrize("stop", ["", 5, ["a", 3]])
 def test_a_malformed_load_balancer_stop_keyword_is_refused_at_construction(stop):
-    import requests as real_requests
+    from tests.modules.mal.lb_transport import patched_transport
 
-    module = "fairlib.modules.mal.load_balancer_adapter"
-    with patch(f"{module}.requests") as mock_requests:
-        mock_requests.exceptions = real_requests.exceptions
+    with patched_transport() as transport:
         validate = MagicMock()
         validate.json.return_value = {"supported_models": ["m"]}
-        mock_requests.get.return_value = validate
+        transport.get.return_value = validate
         from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
         with pytest.raises(ConfigurationError, match="refuses the stop option"):

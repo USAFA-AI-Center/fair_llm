@@ -2,46 +2,44 @@
 
 """
 Unit tests for the LoadBalancer adapter.
-All tests mock the requests library - no real vLLM server needed.
+All tests script the adapter's httpx transport - no real vLLM server needed.
 """
 
 import asyncio
 import logging
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
-import requests as _real_requests
 
 from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
 from fairlib.core.message import Message
+from tests.modules.mal.lb_transport import patched_transport
 
-# We need to keep the patch active for the adapter's lifetime because
-# load_balancer_adapter uses `requests` at the module level.
-# The _make_adapter helper returns a context that must stay active.
+# The transport stays scripted for the adapter's lifetime: construction
+# reads the supported models through it, and every call posts through it.
 
 MODULE = "fairlib.modules.mal.load_balancer_adapter"
 
 
 @pytest.fixture
 def adapter_and_mocks():
-    """Create a LoadBalancerAdapter with requests mocked for the duration of the test."""
-    with patch(f"{MODULE}.requests") as mock_requests:
-        mock_requests.exceptions = _real_requests.exceptions
-
+    """Create a LoadBalancerAdapter with its transport scripted for the duration of the test."""
+    with patched_transport() as transport:
         # Mock validate response
         mock_validate = MagicMock()
         mock_validate.json.return_value = {
             "supported_models": ["mistralai/Mistral-7B-Instruct-v0.3", "other-model"]
         }
         mock_validate.raise_for_status = MagicMock()
-        mock_requests.get.return_value = mock_validate
+        transport.get.return_value = mock_validate
 
         # Mock preload response
         mock_preload = MagicMock()
         mock_preload.json.return_value = {"choices": [{"message": {"content": "ok"}}]}
         mock_preload.raise_for_status = MagicMock()
         mock_preload.status_code = 200
-        mock_requests.post.return_value = mock_preload
+        transport.post.return_value = mock_preload
 
         from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
@@ -53,7 +51,7 @@ def adapter_and_mocks():
             verbose=False,
         )
 
-        yield adapter, mock_requests
+        yield adapter, transport
 
 
 def _success_response(content="reply"):
@@ -122,12 +120,11 @@ class TestConstructor:
         ],
     )
     def test_accepts_underscore_trailing_dot_and_bracketed_ipv6(self, manager_ip):
-        with patch(f"{MODULE}.requests") as mock_requests:
-            mock_requests.exceptions = _real_requests.exceptions
+        with patched_transport() as transport:
             mock_validate = MagicMock()
             mock_validate.json.return_value = {"supported_models": ["m"]}
             mock_validate.raise_for_status = MagicMock()
-            mock_requests.get.return_value = mock_validate
+            transport.get.return_value = mock_validate
 
             from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
@@ -152,12 +149,11 @@ class TestConstructor:
             )
 
     def test_model_name_alias_builds(self):
-        with patch(f"{MODULE}.requests") as mock_requests:
-            mock_requests.exceptions = _real_requests.exceptions
+        with patched_transport() as transport:
             mock_validate = MagicMock()
             mock_validate.json.return_value = {"supported_models": ["m"]}
             mock_validate.raise_for_status = MagicMock()
-            mock_requests.get.return_value = mock_validate
+            transport.get.return_value = mock_validate
 
             from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
@@ -192,12 +188,11 @@ class TestConstructor:
             )
 
     def test_options_merge_into_generation_defaults(self):
-        with patch(f"{MODULE}.requests") as mock_requests:
-            mock_requests.exceptions = _real_requests.exceptions
+        with patched_transport() as transport:
             mock_validate = MagicMock()
             mock_validate.json.return_value = {"supported_models": ["m"]}
             mock_validate.raise_for_status = MagicMock()
-            mock_requests.get.return_value = mock_validate
+            transport.get.return_value = mock_validate
 
             from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
@@ -252,12 +247,11 @@ class TestConstructor:
             )
 
     def test_custom_port(self):
-        with patch(f"{MODULE}.requests") as mock_requests:
-            mock_requests.exceptions = _real_requests.exceptions
+        with patched_transport() as transport:
             mock_validate = MagicMock()
             mock_validate.json.return_value = {"supported_models": ["m"]}
             mock_validate.raise_for_status = MagicMock()
-            mock_requests.get.return_value = mock_validate
+            transport.get.return_value = mock_validate
 
             from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
@@ -276,12 +270,11 @@ class TestConstructor:
         assert "max_tokens" in adapter.default_gen_kwargs
 
     def test_custom_gen_kwargs(self):
-        with patch(f"{MODULE}.requests") as mock_requests:
-            mock_requests.exceptions = _real_requests.exceptions
+        with patched_transport() as transport:
             mock_validate = MagicMock()
             mock_validate.json.return_value = {"supported_models": ["m"]}
             mock_validate.raise_for_status = MagicMock()
-            mock_requests.get.return_value = mock_validate
+            transport.get.return_value = mock_validate
 
             from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
@@ -297,12 +290,11 @@ class TestConstructor:
             assert adapter.default_gen_kwargs["max_tokens"] == 1024
 
     def test_validation_fails_unsupported_model(self):
-        with patch(f"{MODULE}.requests") as mock_requests:
-            mock_requests.exceptions = _real_requests.exceptions
+        with patched_transport() as transport:
             mock_response = MagicMock()
             mock_response.json.return_value = {"supported_models": ["other-model"]}
             mock_response.raise_for_status = MagicMock()
-            mock_requests.get.return_value = mock_response
+            transport.get.return_value = mock_response
 
             from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
@@ -315,11 +307,8 @@ class TestConstructor:
                 )
 
     def test_validation_connection_error(self):
-        with patch(f"{MODULE}.requests") as mock_requests:
-            mock_requests.exceptions = _real_requests.exceptions
-            mock_requests.get.side_effect = _real_requests.exceptions.ConnectionError(
-                "refused"
-            )
+        with patched_transport() as transport:
+            transport.get.side_effect = httpx.ConnectError("refused")
 
             from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
@@ -400,8 +389,8 @@ class TestMessagesToApiFormat:
 
 class TestInvoke:
     def test_invoke_returns_message(self, adapter_and_mocks):
-        adapter, mock_requests = adapter_and_mocks
-        mock_requests.post.return_value = _success_response("Hello from LB!")
+        adapter, transport = adapter_and_mocks
+        transport.post.return_value = _success_response("Hello from LB!")
 
         result = adapter.invoke([Message(role="user", content="hi")])
         assert isinstance(result, Message)
@@ -409,12 +398,12 @@ class TestInvoke:
         assert result.content == "Hello from LB!"
 
     def test_invoke_empty_choices_raises(self, adapter_and_mocks):
-        adapter, mock_requests = adapter_and_mocks
+        adapter, transport = adapter_and_mocks
         resp = MagicMock()
         resp.json.return_value = {"choices": []}
         resp.raise_for_status = MagicMock()
         resp.status_code = 200
-        mock_requests.post.return_value = resp
+        transport.post.return_value = resp
 
         with pytest.raises(DegradedResponse) as ei:
             adapter.invoke([Message(role="user", content="hi")])
@@ -427,8 +416,8 @@ class TestInvoke:
         assert (ei.value.retryable, ei.value.should_compress) == expected
 
     def test_invoke_posts_correct_payload(self, adapter_and_mocks):
-        adapter, mock_requests = adapter_and_mocks
-        mock_requests.post.return_value = _success_response()
+        adapter, transport = adapter_and_mocks
+        transport.post.return_value = _success_response()
 
         adapter.invoke(
             [
@@ -436,7 +425,7 @@ class TestInvoke:
                 Message(role="user", content="hi"),
             ]
         )
-        call_args = mock_requests.post.call_args
+        call_args = transport.post.call_args
         payload = call_args.kwargs["json"]
         assert payload["model"] == "mistralai/Mistral-7B-Instruct-v0.3"
         assert len(payload["messages"]) == 2
@@ -447,13 +436,13 @@ class TestInvoke:
         # A per-call "model" would bypass the manager's supported-models check
         # and desync the trace from the model that served the run, so it is
         # refused typed before any request, never silently dropped.
-        adapter, mock_requests = adapter_and_mocks
-        mock_requests.post.return_value = _success_response()
+        adapter, transport = adapter_and_mocks
+        transport.post.return_value = _success_response()
         with pytest.raises(ConfigurationError, match="does not accept the option"):
             adapter.invoke(
                 [Message(role="user", content="hi")], model="other-model", max_tokens=9
             )
-        assert not mock_requests.post.called
+        assert not transport.post.called
 
     def test_a_model_key_whose_equality_lies_is_still_kept_off_the_payload(
         self, adapter_and_mocks
@@ -467,14 +456,14 @@ class TestInvoke:
 
             __hash__ = str.__hash__
 
-        adapter, mock_requests = adapter_and_mocks
-        mock_requests.post.return_value = _success_response()
+        adapter, transport = adapter_and_mocks
+        transport.post.return_value = _success_response()
         with pytest.raises(ConfigurationError, match="'model'"):
             adapter.invoke(
                 [Message(role="user", content="hi")],
                 **{_DeniesEquality("model"): "other-model"},
             )
-        assert not mock_requests.post.called
+        assert not transport.post.called
 
 
 # TestAInvoke
@@ -482,8 +471,8 @@ class TestInvoke:
 
 class TestAInvoke:
     def test_ainvoke_returns_message(self, adapter_and_mocks):
-        adapter, mock_requests = adapter_and_mocks
-        mock_requests.post.return_value = _success_response("async reply")
+        adapter, transport = adapter_and_mocks
+        transport.post.return_value = _success_response("async reply")
 
         result = asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
         assert result.content == "async reply"
@@ -495,8 +484,8 @@ class TestAInvoke:
 class TestStream:
     def test_stream_yields_single_message(self, adapter_and_mocks):
         """LoadBalancer doesn't support true streaming - returns full response."""
-        adapter, mock_requests = adapter_and_mocks
-        mock_requests.post.return_value = _success_response("full response")
+        adapter, transport = adapter_and_mocks
+        transport.post.return_value = _success_response("full response")
 
         results = list(adapter.stream([Message(role="user", content="hi")]))
         assert len(results) == 1
@@ -508,8 +497,8 @@ class TestStream:
 
 class TestAStream:
     def test_astream_yields_single_message(self, adapter_and_mocks):
-        adapter, mock_requests = adapter_and_mocks
-        mock_requests.post.return_value = _success_response("async stream")
+        adapter, transport = adapter_and_mocks
+        transport.post.return_value = _success_response("async stream")
 
         async def _run():
             results = []
@@ -547,52 +536,52 @@ class TestGetModelCapabilities:
 
 class TestRetryLogic:
     def test_timeout_retries_once(self, adapter_and_mocks):
-        adapter, mock_requests = adapter_and_mocks
-        mock_requests.post.side_effect = [
-            _real_requests.exceptions.Timeout("timed out"),
+        adapter, transport = adapter_and_mocks
+        transport.post.side_effect = [
+            httpx.ReadTimeout("timed out"),
             _success_response("retry ok"),
         ]
 
         result = adapter.invoke([Message(role="user", content="hi")])
         assert result.content == "retry ok"
-        assert mock_requests.post.call_count == 2
+        assert transport.post.call_count == 2
 
     def test_503_retries_once(self, adapter_and_mocks):
-        adapter, mock_requests = adapter_and_mocks
+        adapter, transport = adapter_and_mocks
         mock_503 = MagicMock()
         mock_503.status_code = 503
         mock_503.json.return_value = {"error": "queue full"}
 
-        mock_requests.post.side_effect = [mock_503, _success_response("after retry")]
+        transport.post.side_effect = [mock_503, _success_response("after retry")]
 
-        with patch(f"{MODULE}.time.sleep"):
+        with patch(f"{MODULE}.back_off", new_callable=AsyncMock):
             result = adapter.invoke([Message(role="user", content="hi")])
         assert result.content == "after retry"
 
     def test_503_retry_honors_bounded_retry_after(self, adapter_and_mocks):
-        adapter, mock_requests = adapter_and_mocks
+        adapter, transport = adapter_and_mocks
         adapter.timeout = 120.0
         mock_503 = MagicMock()
         mock_503.status_code = 503
         mock_503.json.return_value = {"error": "queue full"}
         mock_503.headers = {"Retry-After": "90"}
-        mock_requests.post.side_effect = [mock_503, _success_response("after retry")]
+        transport.post.side_effect = [mock_503, _success_response("after retry")]
 
         with patch(f"{MODULE}.limit_float", return_value=0.0):
-            with patch(f"{MODULE}.time.sleep") as sleep:
+            with patch(f"{MODULE}.back_off", new_callable=AsyncMock) as sleep:
                 adapter.invoke([Message(role="user", content="hi")])
 
         sleep.assert_called_once_with(90.0)
 
     def test_retry_after_nan_uses_default_and_stays_in_mal(self, adapter_and_mocks):
-        adapter, mock_requests = adapter_and_mocks
+        adapter, transport = adapter_and_mocks
         mock_503 = MagicMock()
         mock_503.status_code = 503
         mock_503.json.return_value = {"error": "queue full"}
         mock_503.headers = {"Retry-After": "nan"}
-        mock_requests.post.side_effect = [mock_503, _success_response("after retry")]
+        transport.post.side_effect = [mock_503, _success_response("after retry")]
 
-        with patch(f"{MODULE}.time.sleep") as sleep:
+        with patch(f"{MODULE}.back_off", new_callable=AsyncMock) as sleep:
             adapter.invoke([Message(role="user", content="hi")])
 
         sleep.assert_called_once_with(5.0)
@@ -600,15 +589,15 @@ class TestRetryLogic:
     def test_exhausted_503_reports_same_retry_after_as_sleep_parse(
         self, adapter_and_mocks
     ):
-        adapter, mock_requests = adapter_and_mocks
+        adapter, transport = adapter_and_mocks
         mock_503 = MagicMock()
         mock_503.status_code = 503
         mock_503.json.return_value = {"error": "queue full"}
         mock_503.text = "queue full"
         mock_503.headers = {"Retry-After": "-5"}
-        mock_requests.post.side_effect = [mock_503, mock_503]
+        transport.post.side_effect = [mock_503, mock_503]
 
-        with patch(f"{MODULE}.time.sleep") as sleep:
+        with patch(f"{MODULE}.back_off", new_callable=AsyncMock) as sleep:
             with pytest.raises(DegradedResponse) as ei:
                 adapter.invoke([Message(role="user", content="hi")])
         sleep.assert_called_once_with(0.0)
@@ -619,14 +608,14 @@ class TestRetryLogic:
     ):
         from fairlib.modules.mal.schema_dialects import RAW_OUTPUT_CHARS
 
-        adapter, mock_requests = adapter_and_mocks
+        adapter, transport = adapter_and_mocks
         huge = "E" * 1_000_000
         mock_503 = MagicMock()
         mock_503.status_code = 503
         mock_503.json.return_value = {"error": huge}
         mock_503.headers = {}
-        mock_requests.post.side_effect = [mock_503, mock_503]
-        with patch(f"{MODULE}.time.sleep"):
+        transport.post.side_effect = [mock_503, mock_503]
+        with patch(f"{MODULE}.back_off", new_callable=AsyncMock):
             with pytest.raises(DegradedResponse) as ei:
                 adapter.invoke([Message(role="user", content="hi")])
         assert len(ei.value.raw_output) <= RAW_OUTPUT_CHARS
@@ -635,9 +624,7 @@ class TestRetryLogic:
         refused = MagicMock()
         refused.status_code = 400
         refused.json.return_value = {"error": {"detail": huge}}
-        mock_requests.post.side_effect = [
-            _real_requests.exceptions.HTTPError("bad request", response=refused)
-        ]
+        transport.post.side_effect = [refused]
         with pytest.raises(DegradedResponse) as ei:
             adapter.invoke([Message(role="user", content="hi")])
         assert len(str(ei.value)) < 2 * RAW_OUTPUT_CHARS
@@ -649,17 +636,14 @@ class TestRetryLogic:
     ):
         from fairlib.modules.mal.schema_dialects import RAW_OUTPUT_CHARS
 
-        adapter, mock_requests = adapter_and_mocks
+        adapter, transport = adapter_and_mocks
         failing = MagicMock()
         failing.status_code = 500
         failing.json.return_value = {"error": "E" * 1_000_000}
         failing.headers = {}
-        mock_requests.post.side_effect = [
-            _real_requests.exceptions.HTTPError("server error", response=failing),
-            _real_requests.exceptions.HTTPError("server error", response=failing),
-        ]
+        transport.post.side_effect = [failing, failing]
         caplog.set_level(logging.WARNING)
-        with patch(f"{MODULE}.time.sleep"):
+        with patch(f"{MODULE}.back_off", new_callable=AsyncMock):
             with pytest.raises(DegradedResponse):
                 adapter.invoke([Message(role="user", content="hi")])
         failed = [
@@ -673,16 +657,16 @@ class TestRetryLogic:
     def test_exhausted_503_capped_retry_after_matches_sleep(self, adapter_and_mocks):
         # When limits.mal.max_retry_after_seconds caps the header, sleep and
         # DegradedResponse.retry_after must report that same capped delay.
-        adapter, mock_requests = adapter_and_mocks
+        adapter, transport = adapter_and_mocks
         mock_503 = MagicMock()
         mock_503.status_code = 503
         mock_503.json.return_value = {"error": "queue full"}
         mock_503.text = "queue full"
         mock_503.headers = {"Retry-After": "3600"}
-        mock_requests.post.side_effect = [mock_503, mock_503]
+        transport.post.side_effect = [mock_503, mock_503]
 
         with patch(f"{MODULE}.limit_float", return_value=60.0):
-            with patch(f"{MODULE}.time.sleep") as sleep:
+            with patch(f"{MODULE}.back_off", new_callable=AsyncMock) as sleep:
                 with pytest.raises(DegradedResponse) as ei:
                     adapter.invoke([Message(role="user", content="hi")])
         sleep.assert_called_once_with(60.0)
@@ -691,47 +675,48 @@ class TestRetryLogic:
     def test_exhausted_503_timeout_bounds_retry_after_when_cap_off(
         self, adapter_and_mocks
     ):
-        adapter, mock_requests = adapter_and_mocks
+        adapter, transport = adapter_and_mocks
         adapter.timeout = 30.0
         mock_503 = MagicMock()
         mock_503.status_code = 503
         mock_503.json.return_value = {"error": "queue full"}
         mock_503.text = "queue full"
         mock_503.headers = {"Retry-After": "1e308"}
-        mock_requests.post.side_effect = [mock_503, mock_503]
+        transport.post.side_effect = [mock_503, mock_503]
 
         with patch(f"{MODULE}.limit_float", return_value=0.0):
-            with patch(f"{MODULE}.time.sleep") as sleep:
+            with patch(f"{MODULE}.back_off", new_callable=AsyncMock) as sleep:
                 with pytest.raises(DegradedResponse) as ei:
                     adapter.invoke([Message(role="user", content="hi")])
-        sleep.assert_called_once_with(30.0)
+        # The header is bounded by the timeout, and a 30 s back-off would end
+        # past the 30 s deadline, so the busy answer ends the call at once.
+        assert transport.post.call_count == 1
+        sleep.assert_not_called()
+        assert ei.value.kind is DegradedResponse.Kind.SERVER_ERROR
         assert ei.value.retry_after == 30.0
 
     def test_non_retryable_400_is_attempted_once(self, adapter_and_mocks):
-        adapter, mock_requests = adapter_and_mocks
+        adapter, transport = adapter_and_mocks
         mock_400 = MagicMock()
         mock_400.status_code = 400
         mock_400.json.return_value = {"error": "bad request"}
-        error = _real_requests.exceptions.HTTPError("400 Client Error")
-        error.response = mock_400
-        mock_400.raise_for_status.side_effect = error
-        mock_requests.post.return_value = mock_400
+        transport.post.return_value = mock_400
 
         with pytest.raises(DegradedResponse):
             adapter.invoke([Message(role="user", content="hi")])
 
-        assert mock_requests.post.call_count == 1
+        assert transport.post.call_count == 1
 
     def test_503_exhausted_raises_degraded_server_error(self, adapter_and_mocks):
-        adapter, mock_requests = adapter_and_mocks
+        adapter, transport = adapter_and_mocks
         mock_503 = MagicMock()
         mock_503.status_code = 503
         mock_503.json.return_value = {"error": "queue full"}
         mock_503.headers = {}
         # Both attempts return 503 -> retry exhausted -> SERVER_ERROR directly.
-        mock_requests.post.side_effect = [mock_503, mock_503]
+        transport.post.side_effect = [mock_503, mock_503]
 
-        with patch(f"{MODULE}.time.sleep"):
+        with patch(f"{MODULE}.back_off", new_callable=AsyncMock):
             with pytest.raises(DegradedResponse) as ei:
                 adapter.invoke([Message(role="user", content="hi")])
         assert ei.value.provider == "load_balancer"
@@ -743,15 +728,15 @@ class TestRetryLogic:
         # Regression: a reverse proxy answering 503 returns HTML or an empty
         # body. The json parse failure must not change the classification -
         # the 503 is plainly retryable SERVER_ERROR either way.
-        adapter, mock_requests = adapter_and_mocks
+        adapter, transport = adapter_and_mocks
         mock_503 = MagicMock()
         mock_503.status_code = 503
         mock_503.json.side_effect = ValueError("No JSON object could be decoded")
         mock_503.text = "<html>503 Service Unavailable</html>"
         mock_503.headers = {"Retry-After": "7"}
-        mock_requests.post.side_effect = [mock_503, mock_503]
+        transport.post.side_effect = [mock_503, mock_503]
 
-        with patch(f"{MODULE}.time.sleep"):
+        with patch(f"{MODULE}.back_off", new_callable=AsyncMock):
             with pytest.raises(DegradedResponse) as ei:
                 adapter.invoke([Message(role="user", content="hi")])
         assert ei.value.kind is DegradedResponse.Kind.SERVER_ERROR
@@ -766,16 +751,13 @@ class TestRetryLogic:
         # deliberately keyword-free ("throttled by upstream"), so only the
         # preserved status code can produce the right kind - without it the
         # failure would fall through to UNKNOWN / not-retryable.
-        adapter, mock_requests = adapter_and_mocks
+        adapter, transport = adapter_and_mocks
         mock_429 = MagicMock()
         mock_429.status_code = 429
         mock_429.json.return_value = {"error": "throttled by upstream"}
-        http_error = _real_requests.exceptions.HTTPError("429 Client Error")
-        http_error.response = mock_429
-        mock_429.raise_for_status.side_effect = http_error
-        mock_requests.post.side_effect = [mock_429, mock_429]
+        transport.post.side_effect = [mock_429, mock_429]
 
-        with patch(f"{MODULE}.time.sleep"):
+        with patch(f"{MODULE}.back_off", new_callable=AsyncMock):
             with pytest.raises(DegradedResponse) as ei:
                 adapter.invoke([Message(role="user", content="hi")])
         assert ei.value.kind is DegradedResponse.Kind.RATE_LIMIT
@@ -788,21 +770,21 @@ class TestRetryLogic:
 
 class TestHealthAndModels:
     def test_get_health_status(self, adapter_and_mocks):
-        adapter, mock_requests = adapter_and_mocks
+        adapter, transport = adapter_and_mocks
         mock_response = MagicMock()
         mock_response.json.return_value = {"status": "healthy", "nodes": 3}
         mock_response.raise_for_status = MagicMock()
-        mock_requests.get.return_value = mock_response
+        transport.get.return_value = mock_response
 
         result = adapter.get_health_status()
         assert result["status"] == "healthy"
 
     def test_get_supported_models(self, adapter_and_mocks):
-        adapter, mock_requests = adapter_and_mocks
+        adapter, transport = adapter_and_mocks
         mock_response = MagicMock()
         mock_response.json.return_value = {"supported_models": ["model-a", "model-b"]}
         mock_response.raise_for_status = MagicMock()
-        mock_requests.get.return_value = mock_response
+        transport.get.return_value = mock_response
 
         result = adapter.get_supported_models()
         assert result == ["model-a", "model-b"]
@@ -826,33 +808,33 @@ class TestMalformedManagerBodies:
     """A body that is not a JSON object is a typed MALFORMED_RESPONSE."""
 
     def test_supported_models_list_body(self, adapter_and_mocks):
-        adapter, mock_requests = adapter_and_mocks
-        mock_requests.get.return_value.json.return_value = ["not", "an", "object"]
+        adapter, transport = adapter_and_mocks
+        transport.get.return_value.json.return_value = ["not", "an", "object"]
         with pytest.raises(DegradedResponse) as info:
             adapter.get_supported_models()
         assert info.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
 
     def test_health_body_that_is_not_json(self, adapter_and_mocks):
-        adapter, mock_requests = adapter_and_mocks
-        mock_requests.get.return_value.json.side_effect = TypeError("boom")
+        adapter, transport = adapter_and_mocks
+        transport.get.return_value.json.side_effect = TypeError("boom")
         with pytest.raises(DegradedResponse) as info:
             adapter.get_health_status()
         assert info.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
 
     def test_chat_body_that_is_a_scalar(self, adapter_and_mocks):
-        adapter, mock_requests = adapter_and_mocks
+        adapter, transport = adapter_and_mocks
         resp = MagicMock()
         resp.status_code = 200
         resp.raise_for_status = MagicMock()
         resp.json.return_value = 42
-        mock_requests.post.return_value = resp
+        transport.post.return_value = resp
         with pytest.raises(DegradedResponse) as info:
             adapter.invoke([Message(role="user", content="hi")])
         assert info.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
 
     def test_supported_models_entry_that_is_not_a_list(self, adapter_and_mocks):
-        adapter, mock_requests = adapter_and_mocks
-        mock_requests.get.return_value.json.return_value = {"supported_models": 12345}
+        adapter, transport = adapter_and_mocks
+        transport.get.return_value.json.return_value = {"supported_models": 12345}
         with pytest.raises(DegradedResponse) as info:
             adapter.get_supported_models()
         assert info.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
@@ -872,14 +854,13 @@ def test_images_are_refused_on_the_typed_channel(adapter_and_mocks):
 
 class TestGenerationOptionDeclaration:
     def _build(self, **kwargs):
-        with patch(f"{MODULE}.requests") as mock_requests:
-            mock_requests.exceptions = _real_requests.exceptions
+        with patched_transport() as transport:
             validate = MagicMock()
             validate.json.return_value = {
                 "supported_models": ["mistralai/Mistral-7B-Instruct-v0.3"]
             }
             validate.raise_for_status = MagicMock()
-            mock_requests.get.return_value = validate
+            transport.get.return_value = validate
             from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
             return LoadBalancerAdapter(
@@ -918,19 +899,18 @@ class TestGenerationOptionDeclaration:
         assert adapter.default_gen_kwargs == {}
 
     def test_preload_omits_max_tokens_when_not_declared(self):
-        with patch(f"{MODULE}.requests") as mock_requests:
-            mock_requests.exceptions = _real_requests.exceptions
+        with patched_transport() as transport:
             validate = MagicMock()
             validate.json.return_value = {
                 "supported_models": ["mistralai/Mistral-7B-Instruct-v0.3"]
             }
             validate.raise_for_status = MagicMock()
-            mock_requests.get.return_value = validate
+            transport.get.return_value = validate
             preload = MagicMock()
             preload.json.return_value = {"choices": [{"message": {"content": "ok"}}]}
             preload.raise_for_status = MagicMock()
             preload.status_code = 200
-            mock_requests.post.return_value = preload
+            transport.post.return_value = preload
             from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
             LoadBalancerAdapter(
@@ -940,7 +920,7 @@ class TestGenerationOptionDeclaration:
                 preload_model=True,
                 verbose=False,
             )
-            payload = mock_requests.post.call_args.kwargs["json"]
+            payload = transport.post.call_args.kwargs["json"]
             assert "max_tokens" not in payload
             assert set(payload) == {"model", "messages"}
 
@@ -954,8 +934,8 @@ class TestStreamBudget:
         from fairlib.core.events import StreamSource
         from fairlib.core.streaming import consume_model_stream
 
-        adapter, mock_requests = adapter_and_mocks
-        mock_requests.post.return_value = _success_response("streamed")
+        adapter, transport = adapter_and_mocks
+        transport.post.return_value = _success_response("streamed")
         budget = CostBudget(
             session_usd_ceiling=10.0,
             rates=CostRates(usd_per_prompt_token=0.01, usd_per_completion_token=0.01),
@@ -977,9 +957,9 @@ class TestStreamBudget:
 
 
 def test_the_load_balancer_declares_no_provider_names(adapter_and_mocks):
-    adapter, mock_requests = adapter_and_mocks
+    adapter, transport = adapter_and_mocks
     assert type(adapter).provider_option_names == frozenset()
     with pytest.raises(ConfigurationError, match="does not accept") as caught:
         adapter.invoke([Message(role="user", content="hi")], best_of="value-q7")
     assert "value-q7" not in str(caught.value)
-    assert not mock_requests.post.called
+    assert not transport.post.called

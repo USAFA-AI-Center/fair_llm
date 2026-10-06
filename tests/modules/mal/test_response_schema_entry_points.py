@@ -115,9 +115,7 @@ def _load_balancer() -> Tuple[
 
     adapter, _, _ = built()
     seen: List[Dict[str, Any]] = []
-    from fairlib.modules.mal import load_balancer_adapter
-
-    load_balancer_adapter.requests.post.side_effect = _recording(seen)
+    adapter._transport.post.side_effect = _recording(seen)
     return adapter, seen, lambda kwargs: kwargs["json"]["response_format"]
 
 
@@ -375,7 +373,6 @@ def test_an_openai_refusal_is_a_typed_failure_carrying_its_text(entry):
 
 
 def test_a_load_balancer_refusal_is_a_typed_failure_carrying_its_text():
-    from fairlib.modules.mal import load_balancer_adapter
     from tests.modules.mal.test_response_schema_per_adapter import (
         _load_balancer as built,
     )
@@ -386,7 +383,7 @@ def test_a_load_balancer_refusal_is_a_typed_failure_carrying_its_text():
         reply.json.return_value = {
             "choices": [{"message": {"content": None, "refusal": "No."}}]
         }
-        load_balancer_adapter.requests.post.return_value = reply
+        adapter._transport.post.return_value = reply
         with pytest.raises(DegradedResponse) as caught:
             adapter.invoke(_MESSAGES, response_schema=_SCHEMA)
         assert caught.value.raw_output == "No."
@@ -576,7 +573,6 @@ def test_an_openai_refusal_is_charged_to_the_cost_budget_once(entry):
 
 @pytest.mark.parametrize("entry", ["invoke", "astream"])
 def test_a_load_balancer_refusal_is_charged_to_the_cost_budget_once(entry):
-    from fairlib.modules.mal import load_balancer_adapter
     from tests.modules.mal.test_response_schema_per_adapter import (
         _load_balancer as built,
     )
@@ -588,7 +584,7 @@ def test_a_load_balancer_refusal_is_charged_to_the_cost_budget_once(entry):
             "choices": [{"message": {"content": None, "refusal": "No."}}],
             "usage": {"prompt_tokens": 1000, "completion_tokens": 50},
         }
-        load_balancer_adapter.requests.post.return_value = reply
+        adapter._transport.post.return_value = reply
         budget = _billing_budget()
         adapter.bind_cost_budget(budget)
         with pytest.raises(DegradedResponse) as caught:
@@ -753,7 +749,6 @@ def test_an_ollama_line_that_reports_no_counts_fails_uncharged():
 
 
 def test_a_load_balancer_response_with_no_choices_is_charged_to_the_cost_budget():
-    from fairlib.modules.mal import load_balancer_adapter
     from tests.modules.mal.test_response_schema_per_adapter import (
         _load_balancer as built,
     )
@@ -765,8 +760,8 @@ def test_a_load_balancer_response_with_no_choices_is_charged_to_the_cost_budget(
             "choices": [],
             "usage": {"prompt_tokens": 1000, "completion_tokens": 50},
         }
-        load_balancer_adapter.requests.post.return_value = reply
-        load_balancer_adapter.requests.post.side_effect = None
+        adapter._transport.post.return_value = reply
+        adapter._transport.post.side_effect = None
         _assert_billed_once(*_raised_and_charged(adapter, _one_shot("invoke")))
     finally:
         adapter._patcher.stop()
@@ -802,7 +797,6 @@ _LB_UNREADABLE = {
 
 def _load_balancer_answering(body: Any) -> Any:
     """A load balancer adapter whose manager answers every chat request with body."""
-    from fairlib.modules.mal import load_balancer_adapter
     from tests.modules.mal.test_response_schema_per_adapter import (
         _load_balancer as built,
     )
@@ -810,8 +804,8 @@ def _load_balancer_answering(body: Any) -> Any:
     adapter, _, _ = built()
     reply = MagicMock(status_code=200)
     reply.json.return_value = body
-    load_balancer_adapter.requests.post.return_value = reply
-    load_balancer_adapter.requests.post.side_effect = None
+    adapter._transport.post.return_value = reply
+    adapter._transport.post.side_effect = None
     return adapter
 
 
