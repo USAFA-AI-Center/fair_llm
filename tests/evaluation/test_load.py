@@ -660,3 +660,36 @@ def test_the_report_prints_the_fingerprint_every_cell_shares(tmp_path):
     text = files.render(cells, objective_s=10.0)
     (line,) = [row for row in text.splitlines() if row.startswith("Fingerprint:")]
     assert line == "Fingerprint: host=h1"
+
+
+def test_the_load_cli_does_not_log_a_line_per_http_request(
+    fake_route, tmp_path, caplog
+):
+    class _Chatty(_Fake):
+        async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+            logging.getLogger("httpx").info("HTTP Request: POST http://manager/chat")
+            logging.getLogger("httpcore").info("connection opened")
+            return await super().ainvoke(messages, **kwargs)
+
+    httpx_logger = logging.getLogger("httpx")
+    before = httpx_logger.level
+    routes = fake_route(_Chatty())
+    caplog.set_level(logging.INFO)
+    code = main(
+        [
+            "load",
+            "run",
+            "--routes-file",
+            str(routes),
+            "--route",
+            "fake-route",
+            "--cell",
+            "2:ainvoke",
+            "--out",
+            str(tmp_path / "out"),
+        ]
+    )
+    assert code == 0
+    assert not [r for r in caplog.records if r.name in ("httpx", "httpcore")]
+    assert any(r.name == "fairlib.evaluation" for r in caplog.records)
+    assert httpx_logger.level == before

@@ -263,7 +263,24 @@ def _load_compare(args: argparse.Namespace) -> int:
     return _report_verdict(*files.verdict(reports, baseline, gated))
 
 
+# The transport loggers that write one INFO line per request; a load run
+# sends thousands, so the command quiets them for its own length.
+_TRANSPORT_LOGGERS = ("httpx", "httpcore")
+
+
 def _load(args: argparse.Namespace) -> int:
+    quieted = [logging.getLogger(name) for name in _TRANSPORT_LOGGERS]
+    levels = [quiet.level for quiet in quieted]
+    for quiet in quieted:
+        quiet.setLevel(logging.WARNING)
+    try:
+        return _load_command(args)
+    finally:
+        for quiet, level in zip(quieted, levels):
+            quiet.setLevel(level)
+
+
+def _load_command(args: argparse.Namespace) -> int:
     try:
         if args.load_command == "merge":
             return _load_merge(args)
