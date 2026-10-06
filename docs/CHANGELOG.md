@@ -1637,6 +1637,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `CostBudget.reserved_usd` is exactly 0 once every reservation has been settled or released, whatever order the
+  reservations come back in.
 - `OllamaAdapter`'s HTTP clients carry no connection cap.
 - The dispatch scans every tool input with `validate_input` on the effective security manager, the executor's own
   or an enclosing scope's, whatever the manager's truth value: a manager that reads as False (one defining

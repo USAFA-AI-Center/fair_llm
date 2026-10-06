@@ -842,3 +842,14 @@ def test_a_negative_day_value_fails_closed(tmp_path: Path):
     with pytest.raises(ConfigurationError, match="negative"):
         _ledger_budget(ledger)
     assert budget.reserved_usd == 0.0
+
+
+def test_reserved_is_exactly_zero_once_every_reservation_is_handed_back():
+    """Reservations settled in another order than they were made leave no residue."""
+    budget = CostBudget()
+    for estimate in (0.1, 0.2, 0.3):
+        budget.reserve_before_call(estimate)
+    budget.release_reservation(0.3)
+    budget.consume_reservation(0.1, None)
+    budget.release_reservation(0.2)
+    assert budget.reserved_usd == 0.0
