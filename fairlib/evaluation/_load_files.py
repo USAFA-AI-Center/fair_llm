@@ -229,8 +229,10 @@ def capacity_lines(reports: Sequence[LoadReport], objective_s: float) -> List[st
     Sustained is the highest level whose p95 is within objective_s with no
     typed error; when every level is, saturation is not reached at the
     highest. The knee is the lowest level whose throughput is within 10% of
-    the highest. Each level past the knee is described by its p95 and its
-    outcomes, and a level above the declared floor is named.
+    the highest. Each level past the knee says what happens there: typed
+    refusal, naming the kinds, when a call failed typed, otherwise calls
+    queue, with the p95 against the knee's; and a level above the declared
+    floor is named.
     """
     lines: List[str] = []
     groups: Dict[Tuple[str, str], List[LoadReport]] = {}
@@ -271,9 +273,18 @@ def capacity_lines(reports: Sequence[LoadReport], objective_s: float) -> List[st
                 if not report.invariant_breaches
                 else "invariants broken: " + "; ".join(report.invariant_breaches)
             )
+            if report.typed_errors:
+                refusals = {k: n for k, n in report.outcomes.items() if k != "reply"}
+                past = f"typed refusal ({outcome_text(refusals)})"
+            else:
+                past = (
+                    f"calls queue (p95 {seconds(report.latency_p95_s)} s against "
+                    f"{seconds(knee.latency_p95_s)} s at the knee)"
+                )
             lines.append(
-                f"  - level {report.level}: p95 {seconds(report.latency_p95_s)} s, "
-                f"outcomes {outcome_text(report.outcomes)}; {held}."
+                f"  - level {report.level}: {past}, p95 "
+                f"{seconds(report.latency_p95_s)} s, outcomes "
+                f"{outcome_text(report.outcomes)}; {held}."
             )
         for report in group:
             if (
@@ -298,8 +309,12 @@ def render(reports: Sequence[LoadReport], objective_s: float) -> str:
         "in seconds; TTFT is the time to the first content of a stream.",
         "",
     ]
-    marks = sorted({(k, v) for r in reports for k, v in r.fingerprint.items()})
-    lines.append("Fingerprint: " + ", ".join(f"{k}={v}" for k, v in marks))
+    # The pairs every cell shares; a pair that differs per cell (calls) is
+    # in the table.
+    shared = set(reports[0].fingerprint.items()) if reports else set()
+    for report in reports[1:]:
+        shared &= set(report.fingerprint.items())
+    lines.append("Fingerprint: " + ", ".join(f"{k}={v}" for k, v in sorted(shared)))
     floors = sorted({str(r.declared_floor) for r in reports})
     lines.append(f"Declared guaranteed_concurrent_calls: {', '.join(floors)}")
     lines += [

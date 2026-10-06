@@ -639,3 +639,24 @@ def test_the_load_balancer_on_a_loopback_manager_holds_every_invariant(level, tm
         assert data["ttft_simulated"] is (entry == "astream")
         assert data["peak_in_flight"] == level
     assert sum(stub.hits.values()) == 3 * calls
+
+
+def test_past_the_knee_the_report_says_whether_calls_queue_or_are_refused():
+    knee = _report(level=16, throughput=10.0, p95=0.2)
+    queued = _report(level=60, throughput=10.0, p95=0.8)
+    refused = _report(
+        level=120, throughput=10.0, p95=1.5, outcomes={"reply": 400, "server_error": 80}
+    )
+    text = "\n".join(files.capacity_lines([knee, queued, refused], objective_s=10.0))
+    assert "level 60: calls queue (p95 0.800 s against 0.200 s at the knee)" in text
+    assert "level 120: typed refusal (server_error 80)" in text
+
+
+def test_the_report_prints_the_fingerprint_every_cell_shares(tmp_path):
+    cells = [
+        _report(level=level, fingerprint={"host": "h1", "calls": str(4 * level)})
+        for level in (30, 60)
+    ]
+    text = files.render(cells, objective_s=10.0)
+    (line,) = [row for row in text.splitlines() if row.startswith("Fingerprint:")]
+    assert line == "Fingerprint: host=h1"
