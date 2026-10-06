@@ -552,6 +552,8 @@ class _Driver:
         self.options = dict(options)
         self.requests = requests
         self.recorder = recorder
+        # The first error that is not an Exception a client thread raised.
+        self._escaped: Optional[BaseException] = None
 
     async def run(self) -> None:
         if self.profile.entry == "invoke":
@@ -610,13 +612,15 @@ class _Driver:
         finished = asyncio.Event()
         lock = threading.Lock()
         remaining = [self.profile.concurrency]
-        escaped: List[BaseException] = []
+        self._escaped = None
 
         def run(client: int) -> None:
             try:
                 self._thread_client(client)
             except BaseException as exc:  # noqa: BLE001 - re-raised on the run's task
-                escaped.append(exc)
+                with lock:
+                    if self._escaped is None:
+                        self._escaped = exc
             finally:
                 with lock:
                     remaining[0] -= 1
@@ -633,8 +637,8 @@ class _Driver:
         await finished.wait()
         for thread in threads:
             thread.join()
-        if escaped:
-            raise escaped[0]
+        if self._escaped is not None:
+            raise self._escaped
 
     def _thread_client(self, client: int) -> None:
         while (index := self.recorder.take()) is not None:
