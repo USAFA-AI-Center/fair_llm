@@ -1445,3 +1445,114 @@ def test_every_manager_method_read_by_name_in_fairlib_goes_through_the_strict_re
         and f"{relative}:{function}" not in _NOT_A_MANAGER_READ
     ]
     assert readers == []
+
+
+class _ProxyManager:
+    """A manager outside the interface that forwards to a held manager, as a remote proxy does.
+
+    Reading the failing name raises what failure raises; every other name is
+    the held manager's. Nothing on the proxy or its type defines a manager
+    method, so the strict reader sees each one only dynamically.
+    """
+
+    def __init__(self, held: BasicSecurityManager, failing: str, failure: Any) -> None:
+        self._held = held
+        self._failing = failing
+        self._failure = failure
+
+    def __getattr__(self, name: str) -> Any:
+        if name == self._failing:
+            raise self._failure(f"{name} backend down")
+        return getattr(self._held, name)
+
+
+def _raising_read_manager(method: str, shape: str, bag: CapabilityBag) -> Any:
+    """A manager whose read of method fails the named way."""
+    if shape.startswith("property"):
+        failure = {
+            "property-runtime": RuntimeError,
+            "property-attribute": AttributeError,
+            "property-memory": MemoryError,
+        }[shape]
+
+        def read(_: Any) -> Any:
+            raise failure(f"{method} backend down")
+
+        manager_type = type(
+            "_RaisingRead", (BasicSecurityManager,), {method: property(read)}
+        )
+        return manager_type(capability_bag=bag)
+    failure = {"getattr-runtime": RuntimeError, "getattr-attribute": AttributeError}[
+        shape
+    ]
+    return _ProxyManager(BasicSecurityManager(capability_bag=bag), method, failure)
+
+
+_RAISING_READ_CAUSE = {
+    "property-runtime": RuntimeError,
+    "property-attribute": AttributeError,
+    "getattr-runtime": RuntimeError,
+}
+
+
+@pytest.mark.parametrize("method", ["get_capability_bag", "check_tool_capability"])
+@pytest.mark.parametrize("shape", sorted(_RAISING_READ_CAUSE))
+def test_a_manager_method_whose_read_raises_ends_the_run_typed_and_the_tool_never_runs(
+    method: str, shape: str
+) -> None:
+    """A read that raises is refused, marked and chained, never read as an absent method."""
+    from fairlib.core.security_context import _is_security_refusal
+
+    bag = CapabilityBag.from_grants(tools=["echo"], models=[MODEL])
+    manager = _raising_read_manager(method, shape, bag)
+    echo = _Recorded("echo")
+    llm = _RecordingModel(_turn(("echo", {"input": "x"})), _final("done"))
+    agent = _agent(llm, echo, manager=manager)
+    # The enclosing bag makes the run's binding read the bag, so a bag read
+    # that reads as absent is a wider binding, not a pass.
+    with security_manager_scope(BasicSecurityManager(capability_bag=bag)):
+        with pytest.raises(ConfigurationError, match=method) as info:
+            asyncio.run(agent.arun("hi"))
+    assert type(info.value) is ConfigurationError
+    assert _is_security_refusal(info.value)
+    assert type(info.value.__cause__) is _RAISING_READ_CAUSE[shape]
+    assert "backend down" in str(info.value)
+    assert echo.runs == []
+    assert not any("backend down" in text for text in llm.inputs)
+
+
+@pytest.mark.parametrize("method", ["get_capability_bag", "check_tool_capability"])
+def test_a_memory_error_from_a_manager_method_read_passes_as_raised(
+    method: str,
+) -> None:
+    """A MemoryError from the read is never wrapped as a refusal."""
+    from fairlib.core.security_context import _manager_method
+
+    bag = CapabilityBag.from_grants(tools=["echo"], models=[MODEL])
+    manager = _raising_read_manager(method, "property-memory", bag)
+    with pytest.raises(MemoryError):
+        _manager_method(manager, method)
+    if method == "get_capability_bag":
+        agent = _agent(
+            _RecordingModel(_final("done")), _Recorded("echo"), manager=manager
+        )
+        with security_manager_scope(BasicSecurityManager(capability_bag=bag)):
+            with pytest.raises(MemoryError):
+                asyncio.run(agent.arun("hi"))
+
+
+@pytest.mark.parametrize("method", ["get_capability_bag", "check_tool_capability"])
+def test_a_dynamic_read_that_raises_attribute_error_reads_as_absent(
+    method: str,
+) -> None:
+    """A proxy that answers AttributeError for a name it does not hold does not offer it."""
+    from fairlib.core.security_context import _manager_method
+
+    bag = CapabilityBag.from_grants(tools=["echo"], models=[MODEL])
+    manager = _raising_read_manager(method, "getattr-attribute", bag)
+    assert _manager_method(manager, method) is None
+    echo = _Recorded("echo")
+    llm = _RecordingModel(_turn(("echo", {"input": "x"})), _final("done"))
+    agent = _agent(llm, echo, manager=manager)
+    assert asyncio.run(agent.arun("hi")) == "done"
+    assert echo.runs == ["x"]
