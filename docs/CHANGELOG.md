@@ -37,6 +37,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   patched `fairlib.modules.mal.load_balancer_adapter.requests` patch the module's `httpx` for construction, and for
   calls either keep that patch active or install a test double that is not an `httpx.AsyncClient` (an object with
   an async `post`) on the adapter's `client` attribute; or they run a loopback manager.
+- **Breaking:** `LoadBalancerAdapter` retries a request once only when it was never sent (a connection failure or
+  connect timeout) or when the manager answered that it did not process it (503, 429). A read timeout, a write
+  failure, a connection dropped after the request was sent, and a 500, 502 or 504 are final. Retry log lines are
+  WARNING when `verbose` is set and DEBUG otherwise. Migration: a caller that wants another attempt retries on
+  `DegradedResponse.retryable` itself.
 - **Breaking:** session ids and work-queue job ids are 1 to 128 characters of `A-Z a-z 0-9 _ . -` and do not start
   with a dot. Any other id is refused with `ConfigurationError` before a file is touched, and `JsonSessionStore`
   never maps two ids to one file name (on a case-insensitive filesystem, ids that differ only in case share a

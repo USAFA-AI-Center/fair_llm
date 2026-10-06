@@ -2,9 +2,10 @@
 
 Each request carries the full chat history in OpenAI-compatible format.
 The adapter validates the model against the manager's supported list,
-optionally sends a warm-up request, and retries once on transient failure.
-Every call entry runs one async path over httpx under the MAL resilience
-guard, bounded as a whole by the adapter's timeout.
+optionally sends a warm-up request, and sends a request once more only when
+the manager did not process it. Every call entry runs one async path over
+httpx under the MAL resilience guard, bounded as a whole by the adapter's
+timeout.
 """
 
 import asyncio
@@ -352,9 +353,10 @@ class LoadBalancerAdapter(AbstractChatModel):
     """Adapter for a vLLM load manager service.
 
     Forwards chat requests in OpenAI-compatible format, with model
-    validation, optional pre-loading, and a single retry on transient
-    failures. invoke, ainvoke, stream and astream all run one async call
-    path over httpx under the MAL resilience guard, so the timeout bounds
+    validation, optional pre-loading, and one retry of a request the
+    manager did not process (never sent, or answered 503 or 429). invoke,
+    ainvoke, stream and astream all run one async call path over httpx
+    under the MAL resilience guard, so the timeout bounds
     the whole call on every entry, a cancelled async call closes its
     request, the circuit breaker sees every call, and concurrent calls are
     not limited by a thread pool or a connection pool. When the deployer
@@ -609,6 +611,12 @@ class LoadBalancerAdapter(AbstractChatModel):
                 logger.warning("Pre-load request failed: %s", exception_text(e))
                 logger.warning("The model will be loaded on the first actual request.")
 
+    def _log_retry(self, error_msg: Optional[str], delay: float) -> None:
+        """Log one retry: a warning when verbose, debug otherwise."""
+        log = logger.warning if self.verbose else logger.debug
+        log("Request failed: %s", error_msg)
+        log("Retrying in %s seconds...", delay)
+
     async def _post_chat(
         self,
         client: Any,
@@ -617,9 +625,15 @@ class LoadBalancerAdapter(AbstractChatModel):
         **kwargs,
     ) -> Dict[str, Any]:
         """
-        Post a chat request to the load manager, retrying once on transient failure.
+        Post a chat request to the load manager, retrying it once when it was not processed.
 
-        The whole exchange - every attempt and back-off - stays within the
+        A request is sent again only when it never reached the manager (a
+        refused connection after a fixed 2 s, a connect timeout at once) or
+        the manager answered that it did not take it (503 after its
+        Retry-After or 5 s, 429 after its Retry-After or 2 s). Every other
+        failure is final, because the work may have run: a read timeout, a
+        write failure, a connection dropped after the request was sent, and
+        any other error status. The whole exchange - every attempt and back-off - stays within the
         adapter's timeout: each attempt's transport timeout is what remains
         of it, and a back-off that would end past it is not waited; the
         call ends with the failure it would have retried, carrying
@@ -628,7 +642,7 @@ class LoadBalancerAdapter(AbstractChatModel):
         Args:
             client: The async httpx client (or an installed test double).
             messages: Message dicts in OpenAI format.
-            retry: Whether to retry on transient failures.
+            retry: Whether to retry a request the manager did not process.
             **kwargs: The request's generation parameters, the construction
                 defaults already merged in (_merged_option_layers).
 
@@ -663,29 +677,25 @@ class LoadBalancerAdapter(AbstractChatModel):
                 )
             try:
                 response = await client.post(url, json=payload, timeout=remaining)
-            except httpx.TimeoutException as e:
-                if not final:
-                    logger.warning("Request timed out after %ss", timeout)
-                    logger.warning("Retrying once...")
-                    continue
-                raise DegradedResponse.for_kind(
-                    DegradedResponse.Kind.TIMEOUT,
-                    f"Request timed out after {timeout}s (after retry)",
-                    provider="load_balancer",
-                    raw_output=exception_text(e),
-                ) from e
-            except httpx.HTTPError as e:
+            except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+                # The request never reached the manager, so sending it again
+                # cannot run the work twice. A refused connection carries no
+                # Retry-After, so it waits a fixed delay.
                 failure = _transport_failure(e, after_retry=attempt > 0)
-                delay = 2.0
+                delay = 2.0 if exact_isinstance(e, httpx.ConnectError) else 0.0
                 if not final and _fits(delay, deadline, loop):
-                    logger.warning("Request failed: %s", failure.raw_output)
-                    logger.warning("Retrying in %s seconds...", delay)
+                    self._log_retry(failure.raw_output, delay)
                     await back_off(delay)
                     continue
                 raise failure from e
+            except httpx.HTTPError as e:
+                # Sent, or failed in a way that may have been: the manager may
+                # have run the work, so the failure is final.
+                raise _transport_failure(e, after_retry=attempt > 0) from e
 
             status = response.status_code
-            # 503 means the queue is full or no node is online.
+            # 503 means the queue is full or no node is online: the manager
+            # did not take the request, so it is sent once more.
             if status == 503:
                 error_msg = _busy_text(response)
                 # One capped parse feeds both the back-off and
@@ -694,10 +704,7 @@ class LoadBalancerAdapter(AbstractChatModel):
                 delay = 5.0 if reported is None else reported
                 if not final:
                     if _fits(delay, deadline, loop):
-                        logger.warning(
-                            "Queue full or no nodes available: %s", error_msg
-                        )
-                        logger.warning("Retrying in %s seconds...", delay)
+                        self._log_retry(error_msg, delay)
                         await back_off(delay)
                         continue
                     reported = delay
@@ -713,12 +720,12 @@ class LoadBalancerAdapter(AbstractChatModel):
 
             if status >= 400:
                 error_msg = _error_text(response, status)
-                transient = status == 429 or status >= 500
-                if transient and not final:
+                # 429 is the manager refusing the request; every other error
+                # status (500, 502, 504 included) may follow work that ran.
+                if status == 429 and not final:
                     delay = _retry_delay(response, 2.0, timeout)
                     if _fits(delay, deadline, loop):
-                        logger.warning("Request failed: %s", error_msg)
-                        logger.warning("Retrying in %s seconds...", delay)
+                        self._log_retry(error_msg, delay)
                         await back_off(delay)
                         continue
                     raise _status_failure(status, error_msg, False, delay)

@@ -7,6 +7,7 @@ until the caller closes it, and a busy answer with a long Retry-After.
 
 import asyncio
 import json
+import logging
 import select
 import socket
 import threading
@@ -14,6 +15,7 @@ import time
 from typing import Any, List, Optional
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
 from fairlib.core.budget import CostBudget, CostRates
@@ -52,10 +54,18 @@ class _Manager(_Stub):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self.arrived = threading.Event()
         self.closed_by_caller = threading.Event()
+        # When set, replies speak HTTP/1.1 without "Connection: close", so the
+        # caller pools the connection, and the manager then closes it.
+        self.close_after_reply = False
         super().__init__(*args, **kwargs)
 
     def _answer(self, handler: Any, call_id: int, outcome: str) -> None:
-        if outcome == "trickle":
+        if self.close_after_reply:
+            handler.protocol_version = "HTTP/1.1"
+            super()._answer(handler, call_id, outcome)
+            handler.wfile.flush()
+            handler.close_connection = True
+        elif outcome == "trickle":
             self._trickle(handler, call_id)
         elif outcome == "hold":
             self._hold(handler, call_id)
@@ -131,6 +141,14 @@ def _adapter(manager: _Stub, timeout: Optional[float] = 10.0) -> LoadBalancerAda
 
 def _one(adapter: LoadBalancerAdapter, mode: str, call_id: int) -> object:
     return _call_all(adapter, mode, [call_id])[0]
+
+
+def _caught(call: Any) -> object:
+    """call's result, or the DegradedResponse it raised."""
+    try:
+        return call()
+    except DegradedResponse as exc:
+        return exc
 
 
 @pytest.mark.parametrize("mode", ["async", "stream"])
@@ -343,3 +361,139 @@ def test_a_sync_entry_works_from_a_running_event_loop(entry, managers):
     # A stalled call from the loop still ends at its deadline.
     assert _kind(stalled) == "timeout"
     assert elapsed < 0.5 + _SLACK
+
+
+# The retry policy: a request is retried once only when it was never sent,
+# or when the manager answered that it did not process it (503, 429).
+
+
+def _scripted_adapter(transport: Any, *, verbose: bool = False) -> LoadBalancerAdapter:
+    transport.get.return_value = json_response({"supported_models": [MODEL]})
+    return LoadBalancerAdapter(
+        manager_ip="10.0.0.1",
+        model=MODEL,
+        timeout=10.0,
+        preload_model=False,
+        verbose=verbose,
+    )
+
+
+def _reply() -> Any:
+    return json_response({"choices": [{"message": {"content": "retried"}}]})
+
+
+def test_a_read_timeout_on_the_async_entry_is_final(monkeypatch):
+    back_off = AsyncMock()
+    monkeypatch.setattr(lb_module, "back_off", back_off)
+    with patched_transport() as transport:
+        adapter = _scripted_adapter(transport)
+        transport.post.side_effect = [httpx.ReadTimeout("read timed out"), _reply()]
+        with pytest.raises(DegradedResponse) as caught:
+            asyncio.run(adapter.ainvoke(_request(0)))
+    assert caught.value.kind is DegradedResponse.Kind.TIMEOUT
+    assert transport.post.call_count == 1
+    back_off.assert_not_called()
+
+
+def test_a_connect_timeout_is_retried_once(monkeypatch):
+    monkeypatch.setattr(lb_module, "back_off", AsyncMock())
+    with patched_transport() as transport:
+        adapter = _scripted_adapter(transport)
+        transport.post.side_effect = [
+            httpx.ConnectTimeout("connect timed out"),
+            _reply(),
+        ]
+        reply = adapter.invoke(_request(0))
+    assert reply.content == "retried"
+    assert transport.post.call_count == 2
+
+
+def test_a_connection_failure_is_retried_once_after_two_seconds(monkeypatch):
+    back_off = AsyncMock()
+    monkeypatch.setattr(lb_module, "back_off", back_off)
+    with patched_transport() as transport:
+        adapter = _scripted_adapter(transport)
+        transport.post.side_effect = [httpx.ConnectError("refused"), _reply()]
+        reply = adapter.invoke(_request(0))
+    assert reply.content == "retried"
+    assert transport.post.call_count == 2
+    back_off.assert_called_once_with(2.0)
+
+
+@pytest.mark.parametrize(
+    ("raised", "kind"),
+    [
+        (httpx.ReadError("connection reset"), "connection"),
+        (httpx.RemoteProtocolError("server disconnected"), "connection"),
+        (httpx.WriteError("broken pipe"), "connection"),
+        (httpx.WriteTimeout("write timed out"), "timeout"),
+    ],
+    ids=["read-error", "remote-protocol-error", "write-error", "write-timeout"],
+)
+def test_a_failure_after_the_request_was_sent_is_final(raised, kind, monkeypatch):
+    back_off = AsyncMock()
+    monkeypatch.setattr(lb_module, "back_off", back_off)
+    with patched_transport() as transport:
+        adapter = _scripted_adapter(transport)
+        transport.post.side_effect = [raised, _reply()]
+        outcome = _caught(lambda: adapter.invoke(_request(0)))
+    assert _kind(outcome) == kind
+    assert transport.post.call_count == 1
+    back_off.assert_not_called()
+
+
+@pytest.mark.parametrize("status", [500, 502, 504])
+def test_a_server_error_the_work_may_have_run_behind_is_final(status, monkeypatch):
+    back_off = AsyncMock()
+    monkeypatch.setattr(lb_module, "back_off", back_off)
+    with patched_transport() as transport:
+        adapter = _scripted_adapter(transport)
+        transport.post.side_effect = [
+            json_response({"error": "forward failed"}, status_code=status),
+            _reply(),
+        ]
+        outcome = _caught(lambda: adapter.invoke(_request(0)))
+    assert _kind(outcome) == "server_error"
+    assert outcome.status_code == status  # type: ignore[union-attr]
+    assert transport.post.call_count == 1
+    back_off.assert_not_called()
+
+
+def test_a_pooled_connection_the_manager_closed_is_not_reused(managers):
+    # The manager closes every connection after its reply; the next call
+    # opens a new one instead of failing on the closed socket.
+    manager = managers()
+    manager.close_after_reply = True
+    adapter = _adapter(manager)
+
+    async def main() -> list:
+        first = await adapter.ainvoke(_request(0))
+        await asyncio.sleep(0.1)
+        second = await adapter.ainvoke(_request(1))
+        return [first, second]
+
+    outcomes = within(10, lambda: asyncio.run(main()))
+    assert [_kind(o) for o in outcomes] == ["reply 0", "reply 1"]
+    assert manager.hits == {0: 1, 1: 1}
+
+
+def test_retry_lines_are_warnings_only_when_verbose(monkeypatch, caplog):
+    monkeypatch.setattr(lb_module, "back_off", AsyncMock())
+    busy = json_response({"error": "queue full"}, status_code=503)
+    caplog.set_level(logging.DEBUG, logger=lb_module.__name__)
+    with patched_transport() as transport:
+        quiet = _scripted_adapter(transport, verbose=False)
+        transport.post.side_effect = [busy, _reply()]
+        quiet.invoke(_request(0))
+        quiet_levels = {
+            r.levelno for r in caplog.records if "Retrying" in r.getMessage()
+        }
+        caplog.clear()
+        loud = _scripted_adapter(transport, verbose=True)
+        transport.post.side_effect = [busy, _reply()]
+        loud.invoke(_request(0))
+        loud_levels = {
+            r.levelno for r in caplog.records if "Retrying" in r.getMessage()
+        }
+    assert quiet_levels == {logging.DEBUG}
+    assert loud_levels == {logging.WARNING}

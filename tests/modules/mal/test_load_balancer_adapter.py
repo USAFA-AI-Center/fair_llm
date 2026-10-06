@@ -535,16 +535,19 @@ class TestGetModelCapabilities:
 
 
 class TestRetryLogic:
-    def test_timeout_retries_once(self, adapter_and_mocks):
+    def test_a_read_timeout_is_final(self, adapter_and_mocks):
+        # The request was sent, so the manager may have run it: a second
+        # request could run the work twice.
         adapter, transport = adapter_and_mocks
         transport.post.side_effect = [
             httpx.ReadTimeout("timed out"),
             _success_response("retry ok"),
         ]
 
-        result = adapter.invoke([Message(role="user", content="hi")])
-        assert result.content == "retry ok"
-        assert transport.post.call_count == 2
+        with pytest.raises(DegradedResponse) as ei:
+            adapter.invoke([Message(role="user", content="hi")])
+        assert ei.value.kind is DegradedResponse.Kind.TIMEOUT
+        assert transport.post.call_count == 1
 
     def test_503_retries_once(self, adapter_and_mocks):
         adapter, transport = adapter_and_mocks
@@ -637,8 +640,9 @@ class TestRetryLogic:
         from fairlib.modules.mal.schema_dialects import RAW_OUTPUT_CHARS
 
         adapter, transport = adapter_and_mocks
+        adapter.verbose = True
         failing = MagicMock()
-        failing.status_code = 500
+        failing.status_code = 503
         failing.json.return_value = {"error": "E" * 1_000_000}
         failing.headers = {}
         transport.post.side_effect = [failing, failing]
