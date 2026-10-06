@@ -540,3 +540,78 @@ def test_a_non_finite_number_is_refused_by_the_request_walk(number: float) -> No
     with pytest.raises(ConfigurationError, match="finite"):
         plain_tool_call_data({"a": _Huge(number)}, "call 0", str)
     assert plain_tool_call_data({"a": [1.0, 2]}, "call 0", str) == {"a": (1.0, 2)}
+
+
+def _flat_starts(declared: frozenset[str], value: str) -> List[int]:
+    """Where one alternation of every declared text finds a text starting."""
+    import re
+
+    flat = re.compile("(?=(?:" + "|".join(map(re.escape, declared)) + "))")
+    return [match.start() for match in flat.finditer(value)]
+
+
+def test_the_pattern_finds_every_start_one_alternation_of_the_texts_finds() -> None:
+    """The prefix-tree pattern matches exactly where a flat alternation of the texts does."""
+    import random
+
+    alphabet = "<|>ab[]/" + "\u00e9"
+    for seed in range(3000):
+        chance = random.Random(seed)
+        declared = frozenset(
+            "".join(chance.choice(alphabet) for _ in range(chance.randint(2, 6)))
+            for _ in range(chance.randint(1, 12))
+        )
+        model = _Declared()
+        model.declared = declared
+        pattern = model._control_text_pattern()
+        assert pattern is not None
+        pieces = sorted(declared) + list(alphabet) + [" "]
+        value = "".join(chance.choice(pieces) for _ in range(chance.randint(0, 60)))
+        found = [match.start() for match in pattern.finditer(value)]
+        assert found == _flat_starts(declared, value), (seed, sorted(declared), value)
+
+
+def _many_texts_one_prefix() -> frozenset[str]:
+    """A thousand texts that share one first character, as a large vocabulary declares."""
+    return frozenset(
+        {f"<SPECIAL_{number}>" for number in range(1000)}
+        | {"<s>", "</s>", "<unk>", "<pad>", "[INST]", "[/INST]"}
+    )
+
+
+def test_a_large_vocabulary_neutralizes_a_megabyte_in_bounded_time() -> None:
+    """The cost at a position follows the texts sharing its prefix, not the vocabulary size."""
+    import time
+
+    model = _Declared()
+    model.declared = _many_texts_one_prefix()
+    for value in ("<" * 1_000_000, "a plain sentence < of prose [x]. " * 30_000):
+        started = time.perf_counter()
+        neutral = _neutral_text(model, value)
+        elapsed = time.perf_counter() - started
+        assert elapsed < 3.0, (value[:20], elapsed)
+        assert neutral == value
+    planted = "<" * 1000 + "<SPECIAL_999>" + "<" * 1000
+    assert _neutral_text(model, planted) == "<" * 1001 + " SPECIAL_999>" + "<" * 1000
+
+
+def test_a_declaration_branching_deeper_than_the_tree_bound_finds_the_same_starts() -> (
+    None
+):
+    """A tree too deep to nest is matched by one alternation, which finds the same starts."""
+    from fairlib.core.interfaces import llm
+
+    deep = llm._PREFIX_TREE_DEPTH + 6
+    declared = frozenset(
+        {"<" + "a" * depth + "b" for depth in range(deep)}
+        | {"<" + "a" * depth + "c" for depth in range(deep)}
+    )
+    model = _Declared()
+    model.declared = declared
+    pattern = model._control_text_pattern()
+    assert pattern is not None
+    value = "x<" + "a" * (deep // 2) + "c<" + "a" * (deep - 1) + "b<<aab"
+    found = [match.start() for match in pattern.finditer(value)]
+    assert found == _flat_starts(declared, value)
+    assert len(found) == 3
+    assert pattern.pattern.startswith("(?=(?:<" + "a" * (deep - 1))

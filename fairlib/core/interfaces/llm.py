@@ -692,6 +692,68 @@ class AbstractLanguageModel(abc.ABC):
         ...
 
 
+# A prefix-tree node: each next character maps to the node after it, or to
+# _TEXT_END where a declared text ends.
+_TEXT_END: Dict[str, Any] = {}
+# The deepest nesting of branches the prefix-tree pattern is built with; a
+# declaration that would nest deeper is matched by one flat alternation,
+# which finds the same starts.
+_PREFIX_TREE_DEPTH = 64
+
+
+def _text_start_pattern(declared: frozenset[str]) -> Pattern[str]:
+    """A lookahead that matches at every position where a declared text starts.
+
+    The texts are laid out as a prefix tree, so the alternatives tried at a
+    position are the next characters of the texts that share the prefix
+    read so far: the cost at a position follows how many texts share a
+    prefix there, not how many are declared. A text that a shorter declared
+    text begins with is left out, because the lookahead asks only whether
+    some text starts at a position and the shorter one already answers it.
+    The positions it matches are those of one alternation of every
+    declared text, which is used as it is for a declaration whose tree
+    would nest deeper than _PREFIX_TREE_DEPTH branches.
+    """
+    tree: Dict[str, Any] = {}
+    for text in sorted(declared, key=len):
+        node = tree
+        for index, character in enumerate(text):
+            child = node.get(character)
+            if child is _TEXT_END:
+                break
+            if index == len(text) - 1:
+                node[character] = _TEXT_END
+            else:
+                if child is None:
+                    child = node[character] = {}
+                node = child
+
+    def branches(node: Dict[str, Any], depth: int) -> Optional[str]:
+        if depth > _PREFIX_TREE_DEPTH:
+            return None
+        alternatives = []
+        for character in sorted(node):
+            written = re.escape(character)
+            child = node[character]
+            while child is not _TEXT_END and len(child) == 1:
+                ((character, child),) = child.items()
+                written += re.escape(character)
+            if child is not _TEXT_END:
+                below = branches(child, depth + 1)
+                if below is None:
+                    return None
+                written += below
+            alternatives.append(written)
+        if len(alternatives) == 1:
+            return alternatives[0]
+        return "(?:" + "|".join(alternatives) + ")"
+
+    body = branches(tree, 1)
+    if body is None:
+        body = "(?:" + "|".join(map(re.escape, sorted(declared))) + ")"
+    return re.compile("(?=" + body + ")")
+
+
 def _space_after_first_characters(value: str, pattern: Pattern[str]) -> str:
     """Return value with an ASCII space after the first character of every text pattern finds.
 
@@ -1019,7 +1081,9 @@ class AbstractChatModel(abc.ABC):
         frozenset of exact str, each holding at least two characters and no
         whitespace character (str.isspace). The pattern is a lookahead that
         matches at every position where a declared text starts, nested and
-        overlapping ones included. It is cached per instance and built again
+        overlapping ones included (_text_start_pattern, a prefix tree whose
+        cost at a position does not grow with the number of declared texts).
+        It is cached per instance and built again
         only when the declaration changes value, so an adapter that returns
         a fresh equal frozenset on every call compiles once.
 
@@ -1048,11 +1112,7 @@ class AbstractChatModel(abc.ABC):
                     f"{bounded(repr(text), _SCHEMA_REASON_CHARS)}; each control-token "
                     "text is a str of at least two characters holding no whitespace."
                 )
-        found = (
-            re.compile("(?=(?:" + "|".join(map(re.escape, declared)) + "))")
-            if declared
-            else None
-        )
+        found = _text_start_pattern(declared) if declared else None
         self._control_text_cache = (declared, found)
         return found
 

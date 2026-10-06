@@ -1886,7 +1886,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ConfigurationError` naming the adapter: under that rule one pass leaves no declared text, and a text that still
   holds one after it is refused with `ConfigurationError` rather than sent. The HuggingFace transcript of a
   tokenizer with no chat template is built from the same neutralized messages. The declared texts are compiled once
-  per declared value, so an adapter that returns a fresh equal set on every call costs no recompilation.
+  per declared value, so an adapter that returns a fresh equal set on every call costs no recompilation, and they
+  are compiled as a prefix tree, so the cost at each position of a text follows how many declared texts share the
+  prefix found there, not how many are declared (a megabyte under a thousand-text vocabulary is neutralized in
+  hundredths of a second, prose and text dense in `<` alike).
 - `CostBudget.mark_ledger_unusable` returns without waiting on a ledger step.
 - The sandbox liveness pids file is written atomically: a caller polling it reads the earlier file or the whole
   list, never part of one.
