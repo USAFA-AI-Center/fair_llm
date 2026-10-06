@@ -119,7 +119,12 @@ def test_load_balancer_adapter_conforms():
             timeout_seconds=10,
             construction_stop_case=construction_stop_case,
         )
-        report = asyncio.run(asyncio.wait_for(acheck_chat_model_conformance(case), 60))
+        # The failure mode's connection error is retried once; the back-off
+        # sleep is patched so the run spends no real time waiting.
+        with patch(f"{_MODULE}.time.sleep"):
+            report = asyncio.run(
+                asyncio.wait_for(acheck_chat_model_conformance(case), 60)
+            )
         assert report.ok, report.render()
         off_loop = next(
             f for f in report.findings if f.check == "ainvoke_budget_steps_off_loop"

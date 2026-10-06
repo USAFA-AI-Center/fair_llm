@@ -565,7 +565,8 @@ class TestRetryLogic:
 
         mock_requests.post.side_effect = [mock_503, _success_response("after retry")]
 
-        result = adapter.invoke([Message(role="user", content="hi")])
+        with patch(f"{MODULE}.time.sleep"):
+            result = adapter.invoke([Message(role="user", content="hi")])
         assert result.content == "after retry"
 
     def test_503_retry_honors_bounded_retry_after(self, adapter_and_mocks):
@@ -730,8 +731,9 @@ class TestRetryLogic:
         # Both attempts return 503 -> retry exhausted -> SERVER_ERROR directly.
         mock_requests.post.side_effect = [mock_503, mock_503]
 
-        with pytest.raises(DegradedResponse) as ei:
-            adapter.invoke([Message(role="user", content="hi")])
+        with patch(f"{MODULE}.time.sleep"):
+            with pytest.raises(DegradedResponse) as ei:
+                adapter.invoke([Message(role="user", content="hi")])
         assert ei.value.provider == "load_balancer"
         assert ei.value.kind is DegradedResponse.Kind.SERVER_ERROR
         assert ei.value.retryable is True
@@ -749,8 +751,9 @@ class TestRetryLogic:
         mock_503.headers = {"Retry-After": "7"}
         mock_requests.post.side_effect = [mock_503, mock_503]
 
-        with pytest.raises(DegradedResponse) as ei:
-            adapter.invoke([Message(role="user", content="hi")])
+        with patch(f"{MODULE}.time.sleep"):
+            with pytest.raises(DegradedResponse) as ei:
+                adapter.invoke([Message(role="user", content="hi")])
         assert ei.value.kind is DegradedResponse.Kind.SERVER_ERROR
         assert ei.value.retryable is True
         assert ei.value.status_code == 503
@@ -772,8 +775,9 @@ class TestRetryLogic:
         mock_429.raise_for_status.side_effect = http_error
         mock_requests.post.side_effect = [mock_429, mock_429]
 
-        with pytest.raises(DegradedResponse) as ei:
-            adapter.invoke([Message(role="user", content="hi")])
+        with patch(f"{MODULE}.time.sleep"):
+            with pytest.raises(DegradedResponse) as ei:
+                adapter.invoke([Message(role="user", content="hi")])
         assert ei.value.kind is DegradedResponse.Kind.RATE_LIMIT
         assert ei.value.retryable is True
         assert ei.value.status_code == 429
