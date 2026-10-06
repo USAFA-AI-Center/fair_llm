@@ -21,6 +21,7 @@ from typing import (
     get_args,
 )
 
+from fairlib.core._tool_call_data import plain_tool_call_data
 from fairlib.core.errors import ConfigurationError, FairlibError, PlannerParseError
 from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import (
@@ -298,7 +299,11 @@ class Message:
     Each entry is the mapping {"id": str, "type": "function", "function":
     {"name": str, "arguments": mapping}}; arguments is a mapping, and an
     adapter whose provider wants a JSON string converts it at its own wire.
-    Entries are copied when the message is built and stored read-only.
+    Entries are copied when the message is built and stored read-only, and
+    are plain JSON data or the message is refused with ConfigurationError
+    when it is built: a value that is not JSON data, a float that is not
+    finite, a key that is not a str, a container that contains itself, or
+    arguments nested deeper than MAX_JSON_DEPTH containers.
     tool_turn_violation states the shape and the pairing rule.
     """
 
@@ -361,13 +366,26 @@ class Message:
                     f"Message tool_calls is {type_name(self.tool_calls)}; "
                     "expected a list."
                 )
-            # Each entry is copied through plain_data and stored read-only, so
-            # no holder of the message can change the calls memory stores.
+            # Each entry is copied through plain_data, read as JSON data by
+            # the walk a request to a model that declares control-token texts
+            # reads it with (so a turn no request could carry is refused
+            # here, once, not on each later request),
+            # and stored read-only, so no holder of the message can change
+            # the calls memory stores. Whether two keys read alike once a
+            # model's control-token texts are made inert depends on the
+            # model, so that is decided when a request is built for it.
             entries = _materialized(tuple, self.tool_calls, "tool_calls")
             object.__setattr__(
                 self,
                 "tool_calls",
-                tuple(_read_only(plain_data(entry)) for entry in entries),
+                tuple(
+                    _read_only(
+                        plain_tool_call_data(
+                            plain_data(entry), f"Message tool_calls[{number}]", str
+                        )
+                    )
+                    for number, entry in enumerate(entries)
+                ),
             )
         if exact_isinstance(self.images, (list, tuple)):
             object.__setattr__(

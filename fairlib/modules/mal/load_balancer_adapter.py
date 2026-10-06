@@ -440,7 +440,7 @@ class LoadBalancerAdapter(AbstractChatModel):
                 logger.info("Model '%s' is loaded and ready", self.model)
         except Exception as e:
             if self.verbose:
-                logger.warning("Pre-load request failed: %s", e)
+                logger.warning("Pre-load request failed: %s", exception_text(e))
                 logger.warning("The model will be loaded on the first actual request.")
 
     def _send_chat_request(
@@ -525,10 +525,11 @@ class LoadBalancerAdapter(AbstractChatModel):
                 ) from e
 
             except requests.exceptions.RequestException as e:
-                status = getattr(getattr(e, "response", None), "status_code", None)
-                if hasattr(e, "response") and e.response is not None:
+                response = e.response
+                status = getattr(response, "status_code", None)
+                if response is not None:
                     try:
-                        error_data = e.response.json()
+                        error_data = response.json()
                         # The body is the provider's; render whatever it put
                         # under "error" as an exact str.
                         error_msg = exact_str(
@@ -547,9 +548,7 @@ class LoadBalancerAdapter(AbstractChatModel):
                     or (status_code is not None and status_code >= 500)
                 )
                 if attempt == 0 and retry and transient:
-                    delay = _retry_delay(
-                        getattr(e, "response", None), 2.0, self.timeout
-                    )
+                    delay = _retry_delay(response, 2.0, self.timeout)
                     logger.warning("Request failed: %s", error_msg)
                     logger.warning("Retrying in %s seconds...", delay)
                     time.sleep(delay)
@@ -677,6 +676,16 @@ class LoadBalancerAdapter(AbstractChatModel):
         """Yield the complete response as one Message carrying its usage; the manager does not stream."""
         result = await self.ainvoke(messages, **kwargs)
         yield result
+
+    def control_token_texts(self) -> frozenset[str]:
+        """An empty set: the balancer cannot know its nodes' vocabulary.
+
+        It posts OpenAI-format messages to a remote manager whose nodes
+        apply their chat template on the server side, so control-token text
+        in a message is not neutralized on this route; that server-side
+        template is the residual the threat model names.
+        """
+        return frozenset()
 
     def get_model_capabilities(self) -> ModelCapabilities:
         """Return the record built at construction."""

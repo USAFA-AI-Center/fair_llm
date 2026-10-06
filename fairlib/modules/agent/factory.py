@@ -49,6 +49,7 @@ from fairlib.core.log import get_logger
 from fairlib.core.persistence import write_text_atomic
 from fairlib.core.prompts import PromptBuilder
 from fairlib.core.prompts.models import PromptCapture, PromptContent, PromptsSection
+from fairlib.core.security_context import _bag_of
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
     SafeCalculatorTool,
@@ -258,15 +259,15 @@ class AgentFactory:
             raise
         except UnicodeDecodeError as exc:
             raise ConfigurationError(
-                f"Config file {filepath} is not valid UTF-8: {exc}"
+                f"Config file {filepath} is not valid UTF-8: {exception_text(exc)}"
             ) from exc
         except OSError as exc:
             raise ConfigurationError(
-                f"Cannot read config file {filepath}: {exc}"
+                f"Cannot read config file {filepath}: {exception_text(exc)}"
             ) from exc
         except ValueError as exc:
             raise ConfigurationError(
-                f"Cannot read config file {filepath}: {exc}"
+                f"Cannot read config file {filepath}: {exception_text(exc)}"
             ) from exc
         suffix = filepath.suffix.lower()
         source = str(filepath)
@@ -393,7 +394,14 @@ class AgentFactory:
         return self._build_from_document(doc)
 
     def from_multi_document(self, doc: MultiAgentConfigDocument) -> SimpleAgent:
-        """Build a fan-out manager from a validated multi-agent document."""
+        """Build a fan-out manager from a validated multi-agent document.
+
+        Raises:
+            ConfigurationError: When the document asks for what a manager
+                cannot honor, the team cannot be wired under its grants, or
+                the security manager's bag answer is refused while the team
+                is built.
+        """
         manager_spec = doc.manager.agent
         if (
             "stateless" in manager_spec.model_fields_set
@@ -438,6 +446,10 @@ class AgentFactory:
                 doc.max_delegation_steps, "max_delegation_steps"
             ),
             security_manager=worker_security,
+            # The settings bag, when security.grants sets one, is the bag the
+            # workers attenuate under; the manager's executor checks each
+            # worker's tool name against it on every delegation.
+            capability_bag=_bag_of(worker_security),
             budget=worker_budget,
         )
         _apply_planner_switches(manager.planner, doc.manager.prompts.content)
@@ -594,7 +606,7 @@ class AgentFactory:
             worker = self._build_from_document(
                 worker_doc,
                 budget=budget,
-                security=security.with_capability_bag(security.get_capability_bag()),
+                security=security.with_capability_bag(_bag_of(security)),
             )
             tool_registry.register_tool(
                 self._wrap_worker_tool(worker_name, worker, worker_doc)
@@ -758,7 +770,7 @@ class AgentFactory:
             filepath.parent.mkdir(parents=True, exist_ok=True)
         except (OSError, ValueError) as exc:
             raise ConfigurationError(
-                f"Cannot create config directory for {filepath}: {exc}"
+                f"Cannot create config directory for {filepath}: {exception_text(exc)}"
             ) from exc
         resolved = output_format or self._infer_format(filepath)
         if resolved not in _ALLOWED_OUTPUT_FORMATS:
@@ -779,11 +791,11 @@ class AgentFactory:
             raise ConfigurationError(CONFIG_RECURSION_MSG) from exc
         except (TypeError, ValueError) as exc:
             raise ConfigurationError(
-                f"Cannot serialize agent config for {filepath}: {exc}"
+                f"Cannot serialize agent config for {filepath}: {exception_text(exc)}"
             ) from exc
         except OSError as exc:
             raise ConfigurationError(
-                f"Cannot write config file {filepath}: {exc}"
+                f"Cannot write config file {filepath}: {exception_text(exc)}"
             ) from exc
         logger.info("Saved agent configuration to %s", filepath)
 

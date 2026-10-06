@@ -83,3 +83,20 @@ def test_LongTermMemory(mock_components):
     )
 
     assert len(memory.retrieve_relevant_chunks("test", top_k=2)) == 2
+
+
+@pytest.mark.parametrize("max_size", [0, 1, -1, True, 2.0, "2", None])
+def test_working_memory_refuses_a_max_size_below_two_or_not_an_int(max_size):
+    """A turn and its request are kept together, so the smallest history is two."""
+    from fairlib.core.errors import ConfigurationError
+
+    with pytest.raises(ConfigurationError, match="WorkingMemory max_size"):
+        WorkingMemory(max_size=max_size)
+
+
+def test_working_memory_accepts_a_max_size_of_two():
+    memory = WorkingMemory(max_size=2)
+    for index in range(3):
+        memory.add_message(Message(role="user", content=f"m{index}"))
+    assert memory.max_size == 2
+    assert len(memory.get_history()) <= 2

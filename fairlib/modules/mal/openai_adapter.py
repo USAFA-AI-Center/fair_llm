@@ -428,6 +428,14 @@ class OpenAIAdapter(AbstractChatModel):
         async for msg in self._resilience.stream_async(_call):
             yield msg
 
+    def control_token_texts(self) -> frozenset[str]:
+        """An empty set: the wire carries each role as structure, never as text.
+
+        OpenAI's chat API sends each role as a structured field, so no message text
+        can spell a turn marker.
+        """
+        return frozenset()
+
     def get_model_capabilities(self) -> ModelCapabilities:
         """Describe the model's known capabilities."""
         return ModelCapabilities(

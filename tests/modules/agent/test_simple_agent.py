@@ -221,3 +221,123 @@ def test_the_new_error_and_event_are_exported_from_fairlib():
         errors.PromptConfigurationUnsupportedError, errors.ConfigurationError
     )
     assert fairlib.AddedNullsRemovedEvent is events.AddedNullsRemovedEvent
+
+
+def test_the_agent_binds_its_bus_on_any_abstract_security_manager():
+    """The agent hands its bus to the executor's manager through the interface."""
+    from typing import Any, List, Optional
+
+    from fairlib.core.interfaces.event_bus import AbstractEventBus
+    from fairlib.core.interfaces.security import AbstractSecurityManager
+    from fairlib.modules.action.executor import ToolExecutor
+    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.modules.memory.base import WorkingMemory
+    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+    from tests.modules.planning.scripted_model import ReplyModel
+
+    bound: List[Optional[AbstractEventBus]] = []
+
+    class _BusRecording(AbstractSecurityManager):
+        def validate_input(
+            self, input_data: Any, schema: Optional[dict] = None
+        ) -> bool:
+            return True
+
+        def bind_event_bus(self, events: Optional[AbstractEventBus]) -> None:
+            bound.append(events)
+
+    llm = ReplyModel("Thought: t\nAction:\ntool_name: final_answer\ntool_input: done")
+    registry = ToolRegistry()
+    agent = SimpleAgent(
+        llm=llm,
+        planner=SimpleReActPlanner(llm, registry),
+        tool_executor=ToolExecutor(registry, _BusRecording()),
+        memory=WorkingMemory(),
+    )
+    assert bound == [agent.events]
+
+
+def _gated_agent(llm, *tools, manager=None):
+    from fairlib.modules.action.executor import ToolExecutor
+    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.modules.memory.base import WorkingMemory
+    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+
+    registry = ToolRegistry()
+    for tool in tools:
+        registry.register_tool(tool)
+    return SimpleAgent(
+        llm=llm,
+        planner=SimpleReActPlanner(llm, registry),
+        tool_executor=ToolExecutor(registry, manager),
+        memory=WorkingMemory(),
+        max_steps=3,
+    )
+
+
+def _denials_of(agent):
+    from fairlib.core.events import CapabilityDeniedEvent
+
+    seen = []
+    agent.events.subscribe(CapabilityDeniedEvent, seen.append)
+    return seen
+
+
+def test_a_model_denial_through_the_agent_publishes_exactly_one_event():
+    """The agent's own model call refused by the bag is reported once."""
+    from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.core.errors import CapabilityDeniedError
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+    from tests.modules.planning.scripted_model import GatedScriptModel
+
+    llm = GatedScriptModel("never", model_name="denied-model")
+    manager = BasicSecurityManager(
+        capability_bag=CapabilityBag.from_grants(tools=["x"])
+    )
+    agent = _gated_agent(llm, manager=manager)
+    denials = _denials_of(agent)
+    with pytest.raises(CapabilityDeniedError):
+        asyncio.run(agent.arun("hi"))
+    assert [(d.grant_kind, d.resource, d.tool_name) for d in denials] == [
+        ("model", "denied-model", "")
+    ]
+
+
+def test_a_tool_calling_the_agents_bound_model_publishes_one_denial():
+    """A tool whose call to the agent's own model is denied is reported once, by the model."""
+    from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.core.interfaces.tools import (
+        AbstractTool,
+        SideEffect,
+        StringInput,
+        TextResult,
+    )
+    from fairlib.core.message import Message
+    from fairlib.core.security_context import security_manager_scope
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+    from tests.modules.planning.scripted_model import GatedScriptModel
+
+    llm = GatedScriptModel(
+        'Thought: t\nAction:\ntool_name: ask_model\ntool_input: {"input": "q"}',
+        'Thought: t\nAction:\ntool_name: final_answer\ntool_input: {"text": "done"}',
+        model_name="agent-model",
+    )
+
+    class _AskModel(AbstractTool):
+        name = "ask_model"
+        description = "Asks the model."
+        input_schema = StringInput
+        output_schema = TextResult
+        side_effect = SideEffect.READ_ONLY
+
+        async def acall(self, tool_input):
+            with security_manager_scope(
+                BasicSecurityManager(capability_bag=CapabilityBag())
+            ):
+                await llm.ainvoke([Message(role="user", content="q")])
+            return TextResult(result="unreachable")
+
+    agent = _gated_agent(llm, _AskModel())
+    denials = _denials_of(agent)
+    assert asyncio.run(agent.arun("hi")) == "done"
+    assert [(d.grant_kind, d.resource) for d in denials] == [("model", "agent-model")]

@@ -6,6 +6,7 @@ ToolInvocationError on failure.
 """
 
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -222,8 +223,14 @@ async def test_glob_limit_truncates(tree):
 
 @pytest.mark.asyncio
 async def test_glob_absolute_pattern_rejected(tree):
+    # The input schema refuses an absolute glob; the tool refuses one that
+    # reaches it without validation too.
+    with pytest.raises(ValueError, match="relative to the tool's root"):
+        GlobInput(pattern="/etc/*")
     with pytest.raises(ToolInvocationError):
-        await GlobTool(tree).acall(GlobInput(pattern="/etc/*"))
+        await GlobTool(tree).acall(
+            GlobInput.model_construct(pattern="/etc/*", limit=100)
+        )
 
 
 @pytest.mark.asyncio
@@ -397,3 +404,264 @@ def test_a_shell_tool_is_rebuilt_in_the_child_from_its_root_and_programs(tree):
     }
     rebuilt = ShellTool(**construction)  # type: ignore[arg-type]
     assert rebuilt.bounded_construction() == construction
+
+
+# Path and pattern validation.
+
+
+def _rooted_tools(tree: Path) -> dict:
+    from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileTool
+    from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileTool
+
+    return {
+        "read_file": (ReadFileTool(tree), {"path": "a\0b"}),
+        "list_dir": (ListDirTool(tree), {"path": "a\0b"}),
+        "glob": (GlobTool(tree), {"pattern": "a\0*"}),
+        "grep": (GrepTool(tree), {"pattern": "x", "path": "a\0b"}),
+        "write_file": (WriteFileTool(tree), {"path": "a\0b", "content": "x"}),
+        "edit_file": (
+            EditFileTool(tree),
+            {"path": "a\0b", "old_string": "x", "new_string": "y"},
+        ),
+    }
+
+
+def _executor_for(tool):
+    from fairlib.modules.action.executor import ToolExecutor
+    from fairlib.modules.action.tools.registry import ToolRegistry
+
+    registry = ToolRegistry()
+    registry.register_tool(tool)
+    return ToolExecutor(registry)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name", ["read_file", "list_dir", "glob", "grep", "write_file", "edit_file"]
+)
+async def test_a_nul_byte_in_a_path_is_refused_typed_by_every_rooted_tool(
+    tree, name, monkeypatch
+):
+    from fairlib.core.errors import ToolInputValidationError
+
+    tool, tool_input = _rooted_tools(tree)[name]
+
+    async def never(*args, **kwargs):
+        raise AssertionError("the tool ran on a path holding a NUL byte")
+
+    monkeypatch.setattr(tool, "acall", never)
+    with pytest.raises(ToolInputValidationError) as caught:
+        await _executor_for(tool).aexecute(name, tool_input)
+    assert "NUL" in str(caught.value)
+    assert caught.value.schema_hint
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pattern", ["../*", "/etc/*", "sub/../../*"])
+@pytest.mark.parametrize("name", ["glob", "grep"])
+async def test_a_parent_or_absolute_pattern_is_refused_before_any_filesystem_read(
+    tree, name, pattern, monkeypatch
+):
+    from fairlib.core.errors import ToolInputValidationError
+
+    walked = []
+    for method in ("glob", "rglob", "iterdir", "exists", "resolve"):
+        original = getattr(Path, method)
+
+        def recording(self, *args, _original=original, _method=method, **kwargs):
+            walked.append(_method)
+            return _original(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, method, recording)
+    tool = GlobTool(tree) if name == "glob" else GrepTool(tree)
+    tool_input = (
+        {"pattern": pattern} if name == "glob" else {"pattern": "x", "glob": pattern}
+    )
+    executor = _executor_for(tool)
+    walked.clear()
+    with pytest.raises(ToolInputValidationError) as caught:
+        await executor.aexecute(name, tool_input)
+    assert "relative to the tool's root" in str(caught.value)
+    assert walked == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name, tool_input",
+    [
+        ("read_file", {"path": "ROOT/in.txt"}),
+        ("list_dir", {"path": "ROOT/sub"}),
+        ("grep", {"pattern": "x", "path": "ROOT/sub"}),
+        ("edit_file", {"path": "ROOT/in.txt", "old_string": "x", "new_string": "y"}),
+    ],
+)
+async def test_a_missing_path_names_where_it_was_looked_for(tmp_path, name, tool_input):
+    from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileTool
+
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "in.txt").write_text("x\n")
+    (root / "sub").mkdir()
+    tools = {
+        "read_file": ReadFileTool,
+        "list_dir": ListDirTool,
+        "grep": GrepTool,
+        "edit_file": EditFileTool,
+    }
+    tool = tools[name](root)
+    given = {
+        key: value.replace("ROOT", "proj") if isinstance(value, str) else value
+        for key, value in tool_input.items()
+    }
+    with pytest.raises(ToolInvocationError) as caught:
+        await _executor_for(tool).aexecute(name, given)
+    message = str(caught.value)
+    assert "does not exist" in message
+    assert "relative to the tool's root directory 'proj'" in message
+    assert str(tmp_path) not in message
+
+
+class _HostileText(OSError):
+    """An OSError whose message is far longer than any bound."""
+
+    def __str__(self) -> str:
+        return "x" * 100_000
+
+
+class _HostileRegexError(re.error):
+    def __str__(self) -> str:
+        return "x" * 100_000
+
+
+class _HostileArithmetic(ZeroDivisionError):
+    def __str__(self) -> str:
+        return "x" * 100_000
+
+
+def _raise(error):
+    def raiser(*args, **kwargs):
+        raise error
+
+    return raiser
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "site",
+    [
+        "read_file",
+        "edit_file_read",
+        "edit_file_write",
+        "write_file",
+        "grep",
+        "safe_calculator",
+    ],
+)
+async def test_raw_output_is_bounded_exception_text(tree, site, monkeypatch):
+    from types import SimpleNamespace
+
+    from fairlib.core.limits import exception_text
+    from fairlib.modules.action.tools.builtin_tools import grep_tool
+    from fairlib.modules.action.tools.builtin_tools.edit_file import (
+        EditFileInput,
+        EditFileTool,
+    )
+    from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
+        CalculatorInput,
+        SafeCalculatorTool,
+    )
+    from fairlib.modules.action.tools.builtin_tools.write_file import (
+        WriteFileInput,
+        WriteFileTool,
+    )
+
+    error = _HostileText()
+    if site == "read_file":
+        monkeypatch.setattr(Path, "open", _raise(error))
+        call = ReadFileTool(tree).acall(ReadFileInput(path="readme.md"))
+    elif site == "edit_file_read":
+        monkeypatch.setattr(Path, "read_text", _raise(error))
+        call = EditFileTool(tree).acall(
+            EditFileInput(path="readme.md", old_string="Title", new_string="T")
+        )
+    elif site == "edit_file_write":
+        monkeypatch.setattr(Path, "write_bytes", _raise(error))
+        call = EditFileTool(tree).acall(
+            EditFileInput(path="readme.md", old_string="Title", new_string="T")
+        )
+    elif site == "write_file":
+        monkeypatch.setattr(Path, "open", _raise(error))
+        call = WriteFileTool(tree).acall(WriteFileInput(path="new.txt", content="x"))
+    elif site == "grep":
+        error = _HostileRegexError("bad")
+        monkeypatch.setattr(
+            grep_tool,
+            "re",
+            SimpleNamespace(
+                IGNORECASE=re.IGNORECASE, error=re.error, compile=_raise(error)
+            ),
+        )
+        call = GrepTool(tree).acall(GrepInput(pattern="x"))
+    else:
+        error = _HostileArithmetic()
+        tool = SafeCalculatorTool()
+        monkeypatch.setattr(tool, "_eval", _raise(error))
+        call = tool.acall(CalculatorInput(expression="1/0"))
+    with pytest.raises(ToolInvocationError) as caught:
+        await call
+    assert caught.value.raw_output == exception_text(error)
+    assert len(caught.value.raw_output or "") == 16 * 1024
+    assert len(str(caught.value)) < 16 * 1024 + 200
+
+
+@pytest.mark.asyncio
+async def test_an_os_error_reaches_the_model_without_the_host_path(tree, monkeypatch):
+    error = PermissionError(13, "Permission denied", "/secret/host/path/readme.md")
+    monkeypatch.setattr(Path, "open", _raise(error))
+    with pytest.raises(ToolInvocationError) as caught:
+        await ReadFileTool(tree).acall(ReadFileInput(path="readme.md"))
+    assert caught.value.raw_output == "Permission denied"
+    assert "/secret/host/path" not in str(caught.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
+async def test_grep_reads_no_file_a_link_in_a_granted_prefix_points_outside_it(
+    tmp_path,
+):
+    from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.core.security_context import security_manager_scope
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+    (tmp_path / "public").mkdir()
+    (tmp_path / "secret").mkdir()
+    (tmp_path / "secret" / "x.txt").write_text("TOPSECRET\n")
+    (tmp_path / "public" / "plain.txt").write_text("TOPSECRET is not here\n")
+    try:
+        os.symlink(tmp_path / "secret" / "x.txt", tmp_path / "public" / "link.txt")
+    except OSError:
+        pytest.skip("symlinks not permitted in this environment")
+    bag = CapabilityBag.from_grants(
+        tools=["grep"], path_prefixes=[str(tmp_path / "public")]
+    )
+    with security_manager_scope(BasicSecurityManager(capability_bag=bag)):
+        out = await GrepTool(tmp_path).acall(
+            GrepInput(pattern="TOPSECRET", path="public")
+        )
+    assert [m.path for m in out.matches] == ["public/plain.txt"]
+
+
+@pytest.mark.asyncio
+async def test_glob_equal_mtimes_come_back_in_path_order(tree):
+    for name in ("c.txt", "a.txt", "b.txt"):
+        path = tree / "same" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(name)
+        os.utime(path, (3_000_000, 3_000_000))
+    for _ in range(3):
+        out = await GlobTool(tree).acall(GlobInput(pattern="same/*.txt"))
+        assert [m.path for m in out.matches] == [
+            "same/a.txt",
+            "same/b.txt",
+            "same/c.txt",
+        ]

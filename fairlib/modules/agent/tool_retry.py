@@ -59,10 +59,15 @@ async def retry_retryable_tool_failures(
 
     Each retry emits ToolCallRetryEvent per call, sleeps for the longest
     clamped retry_after among them, and re-enters aexecute_batch so the
-    executor's own pre and post events stay observable.
+    executor's own pre and post events stay observable. Once any result of
+    the turn carries a security refusal, no further attempt is dispatched.
     """
     updated = list(results)
     for retry_attempt in range(1, max_tool_retries + 1):
+        # A refused call ends the retrying for the whole turn: the agent
+        # raises the refusal, so no further attempt is dispatched.
+        if any(result.security_refusal is not None for result in updated):
+            break
         pending: List[Tuple[int, Action]] = []
         for pos, (action, result) in enumerate(zip(dispatch_actions, updated)):
             if (

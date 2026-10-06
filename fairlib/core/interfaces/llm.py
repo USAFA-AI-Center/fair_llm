@@ -7,8 +7,10 @@ messages and is the primary interface for agentic workflows.
 """
 
 import abc
+import dataclasses
 import json
 import math
+import re
 import threading
 import unicodedata
 from dataclasses import dataclass
@@ -22,6 +24,7 @@ from typing import (
     List,
     Mapping,
     Optional,
+    Pattern,
     Sequence,
     Set,
     Tuple,
@@ -29,9 +32,14 @@ from typing import (
     cast,
 )
 
+from fairlib.core._tool_call_data import plain_tool_call_data
 from fairlib.core.budget import CostBudget, require_cost_budget
-from fairlib.core.errors import ConfigurationError, FairlibError
-from fairlib.core.events import FairlibEvent, ModelRequestEvent
+from fairlib.core.errors import (
+    CapabilityDeniedError,
+    ConfigurationError,
+    FairlibError,
+)
+from fairlib.core.events import CapabilityDeniedEvent, FairlibEvent, ModelRequestEvent
 from fairlib.core.generation_options import (
     CALL_ONLY_OPTION_NAMES,
     GENERATION_OPTION_NAMES,
@@ -39,6 +47,7 @@ from fairlib.core.generation_options import (
     current_generation_options,
     option_name_labels,
 )
+from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import (
     bounded,
     exact_isinstance,
@@ -683,6 +692,82 @@ class AbstractLanguageModel(abc.ABC):
         ...
 
 
+# A prefix-tree node: each next character maps to the node after it, or to
+# _TEXT_END where a declared text ends.
+_TEXT_END: Dict[str, Any] = {}
+# The deepest nesting of branches the prefix-tree pattern is built with; a
+# declaration that would nest deeper is matched by one flat alternation,
+# which finds the same starts.
+_PREFIX_TREE_DEPTH = 64
+
+
+def _text_start_pattern(declared: frozenset[str]) -> Pattern[str]:
+    """A lookahead that matches at every position where a declared text starts.
+
+    The texts are laid out as a prefix tree, so the alternatives tried at a
+    position are the next characters of the texts that share the prefix
+    read so far: the cost at a position follows how many texts share a
+    prefix there, not how many are declared. A text that a shorter declared
+    text begins with is left out, because the lookahead asks only whether
+    some text starts at a position and the shorter one already answers it.
+    The positions it matches are those of one alternation of every
+    declared text, which is used as it is for a declaration whose tree
+    would nest deeper than _PREFIX_TREE_DEPTH branches.
+    """
+    tree: Dict[str, Any] = {}
+    for text in sorted(declared, key=len):
+        node = tree
+        for index, character in enumerate(text):
+            child = node.get(character)
+            if child is _TEXT_END:
+                break
+            if index == len(text) - 1:
+                node[character] = _TEXT_END
+            else:
+                if child is None:
+                    child = node[character] = {}
+                node = child
+
+    def branches(node: Dict[str, Any], depth: int) -> Optional[str]:
+        if depth > _PREFIX_TREE_DEPTH:
+            return None
+        alternatives = []
+        for character in sorted(node):
+            written = re.escape(character)
+            child = node[character]
+            while child is not _TEXT_END and len(child) == 1:
+                ((character, child),) = child.items()
+                written += re.escape(character)
+            if child is not _TEXT_END:
+                below = branches(child, depth + 1)
+                if below is None:
+                    return None
+                written += below
+            alternatives.append(written)
+        if len(alternatives) == 1:
+            return alternatives[0]
+        return "(?:" + "|".join(alternatives) + ")"
+
+    body = branches(tree, 1)
+    if body is None:
+        body = "(?:" + "|".join(map(re.escape, sorted(declared))) + ")"
+    return re.compile("(?=" + body + ")")
+
+
+def _space_after_first_characters(value: str, pattern: Pattern[str]) -> str:
+    """Return value with an ASCII space after the first character of every text pattern finds.
+
+    pattern matches, by a lookahead, at every position where a declared
+    control-token text starts, nested and overlapping ones included.
+    """
+    cuts = sorted({match.start() + 1 for match in pattern.finditer(value)})
+    if not cuts:
+        return value
+    return " ".join(
+        value[start:end] for start, end in zip([0, *cuts], [*cuts, len(value)])
+    )
+
+
 class AbstractChatModel(abc.ABC):
     """
     An abstract interface for a chat-based language model.
@@ -727,6 +812,27 @@ class AbstractChatModel(abc.ABC):
     message carries tool_calls: tool_calls on any other role is refused the
     same way, whatever the model declares (tool_calls_role_refusal). Every
     entry checks this through _checked_messages before any transport call.
+
+    Control tokens: message text is text. A span of a message's content,
+    name or tool_call_id, or of a tool call's id, function name or any
+    string of its arguments, that spells one of the model's control-token
+    texts never reaches the model as that token. control_token_texts
+    declares those texts: the model's control tokens and the added tokens
+    its prompt formatter frames turns, tool calls or tool results with, or
+    frozenset() when the provider's wire carries roles as structure and
+    never as text. The default refuses, so an adapter that has not declared
+    is never read as having none (control_token_texts_declared). An adapter
+    that formats a templated prompt passes the messages through
+    _neutral_messages, which writes an ASCII space after the first
+    character of every declared text it finds, in one pass that leaves
+    none; the suite forges every declared
+    text into those fields and fails a request that carries one verbatim
+    (control_token_text_inert). An adapter that never calls the
+    helper is caught by that check only when it declares a non-empty
+    vocabulary or its case states the model's real one
+    (ChatModelConformanceCase.expected_control_texts); an empty declaration
+    for a templated model with no expected set is the adapter author's
+    word and goes unchecked.
 
     Tool turns: a model whose capabilities declare tool_results True carries
     a role "tool" message only when its tool_call_id equals the id of a
@@ -775,7 +881,9 @@ class AbstractChatModel(abc.ABC):
     _enforce_model_capability (model_capability_gating), the options of
     _checked_call_options, the images of _refuse_images_without_vision) runs
     on each of invoke, ainvoke, stream and astream, and a refused request
-    reaches no transport and publishes no ModelRequestEvent.
+    reaches no transport and publishes no ModelRequestEvent. A request the
+    capability gate refuses publishes one CapabilityDeniedEvent on every
+    bound bus instead.
 
     Usage: every one-shot reply carries the provider's Usage
     (usage_reporting), and the last chunk of a stream carries it, with a
@@ -940,6 +1048,140 @@ class AbstractChatModel(abc.ABC):
     wire name. The empty default declares no synonym.
     """
 
+    def control_token_texts(self) -> frozenset[str]:
+        """The texts of the model's control tokens, which message text never reaches it as.
+
+        An adapter returns its model's control-token texts (the turn,
+        tool-call and tool-result markers its prompt formatter writes, and
+        the special tokens of its vocabulary), or frozenset() when the
+        provider's wire carries roles as structure and never as text, as
+        the hosted chat APIs do. Each text holds at least two characters
+        and no whitespace character: _neutral_messages writes an ASCII
+        space after its first character, which breaks no shorter text, and
+        a text holding whitespace could be completed by a space it writes.
+        An adapter that reads its vocabulary from its server may raise
+        ConfigurationError until that read has happened; the conformance
+        check sends one request and asks again.
+
+        Raises:
+            ConfigurationError: By default, naming the adapter: an adapter
+                that has not declared is never read as having no control
+                tokens.
+        """
+        raise ConfigurationError(
+            f"{type_name(self)} declares no control-token texts: return the "
+            "model's control-token texts, or frozenset() when the provider's wire "
+            "carries roles as structure and never as text."
+        )
+
+    def _control_text_pattern(self) -> Optional[Pattern[str]]:
+        """The pattern for the declared control-token texts; None for none.
+
+        The declaration is read on every call and checked: an exact
+        frozenset of exact str, each holding at least two characters and no
+        whitespace character (str.isspace). The pattern is a lookahead that
+        matches at every position where a declared text starts, nested and
+        overlapping ones included (_text_start_pattern, a prefix tree whose
+        cost at a position does not grow with the number of declared texts,
+        except a declaration nesting deeper than _PREFIX_TREE_DEPTH branches,
+        which uses one flat alternation whose cost does).
+        It is cached per instance and built again
+        only when the declaration changes value, so an adapter that returns
+        a fresh equal frozenset on every call compiles once.
+
+        Raises:
+            ConfigurationError: When the declaration refuses or breaks that
+                shape, naming the adapter.
+        """
+        declared = self.control_token_texts()
+        cached = self._control_text_cache
+        if cached is not None and type(declared) is frozenset and declared == cached[0]:
+            return cached[1]
+        adapter = type_name(self)
+        if type(declared) is not frozenset:
+            raise ConfigurationError(
+                f"{adapter}.control_token_texts returned a {type_name(declared)}; "
+                "the control-token declaration is a frozenset of str."
+            )
+        for text in declared:
+            if (
+                type(text) is not str
+                or len(text) < 2
+                or any(character.isspace() for character in text)
+            ):
+                raise ConfigurationError(
+                    f"{adapter}.control_token_texts holds "
+                    f"{bounded(repr(text), _SCHEMA_REASON_CHARS)}; each control-token "
+                    "text is a str of at least two characters holding no whitespace."
+                )
+        found = _text_start_pattern(declared) if declared else None
+        self._control_text_cache = (declared, found)
+        return found
+
+    def _neutral_messages(self, messages: Sequence[Message]) -> List[Message]:
+        """Return messages with every declared control-token text made inert.
+
+        Every occurrence of every declared text, nested and overlapping
+        ones included, in a message's content, name and tool_call_id, and
+        in a tool call's id, function name and every string of its
+        arguments, keys included, gets an ASCII space after its first
+        character (<|im_end|> becomes < |im_end|>), in one pass. A tool
+        call is read as plain JSON data (plain_tool_call_data): a str
+        subclass is read as its text, any mapping as a dict and any list or
+        tuple as a tuple, and a value of any other type is refused rather
+        than passed to the template.
+
+        One pass leaves no declared text. A declared text found in the
+        result holds no whitespace, so no written space: it lies within one
+        stretch of the input between two neighbouring cuts (an end of the
+        input counting as a cut) and starts there
+        at some position s. The input holds it at s as well, so the pass
+        cut at s + 1, which lies inside that stretch because the text holds
+        at least two characters; but no cut lies inside a stretch between
+        neighbouring cuts, so no such text exists. The result is scanned
+        once more all the same, and a text that still holds a declared
+        text is refused rather than sent. Text holding no declared text is
+        returned byte for byte, and with no declared text the messages
+        come back unchanged. An adapter calls this where it builds a
+        templated prompt, after _checked_messages.
+
+        Raises:
+            ConfigurationError: When the declaration refuses or is malformed
+                (see _control_text_pattern), when a tool call holds data that
+                is not JSON data or two keys that read alike once
+                neutralized, naming the message and the field, or when a text
+                still holds a declared text after its pass.
+        """
+        pattern = self._control_text_pattern()
+        if pattern is None:
+            return list(messages)
+
+        def text(value: str) -> str:
+            neutral = _space_after_first_characters(value, pattern)
+            if pattern.search(neutral) is not None:
+                raise ConfigurationError(
+                    f"{type_name(self)}: a text still holds a declared control-token "
+                    "text after its pass; it is refused rather than sent."
+                )
+            return neutral
+
+        neutral: List[Message] = []
+        for index, message in enumerate(messages):
+            changes: Dict[str, Any] = {"content": text(message.content)}
+            if message.name is not None:
+                changes["name"] = text(message.name)
+            if message.tool_call_id is not None:
+                changes["tool_call_id"] = text(message.tool_call_id)
+            if message.tool_calls:
+                changes["tool_calls"] = tuple(
+                    plain_tool_call_data(
+                        plain_data(call), f"message {index} tool_calls[{number}]", text
+                    )
+                    for number, call in enumerate(message.tool_calls)
+                )
+            neutral.append(dataclasses.replace(message, **changes))
+        return neutral
+
     def estimate_token_count(self, text: str) -> int:
         """
         Estimates the number of tokens in a text string.
@@ -954,9 +1196,27 @@ class AbstractChatModel(abc.ABC):
 
         Concrete adapters call this at the start of invoke / ainvoke / stream /
         astream so every LLM entry point (planner, agent rewrite, summarizer,
-        grading tools, direct acall) shares one seam.
+        grading tools, direct acall) shares one seam. A denial is published
+        as one CapabilityDeniedEvent (tool_name "") on every bus bound to
+        this model, inside an agent run or outside one, and then raised; the
+        error records those buses, so a dispatcher that catches it publishes
+        only on a bus the model did not.
         """
-        enforce_model_capability_for_llm(self)
+        try:
+            enforce_model_capability_for_llm(self)
+        except CapabilityDeniedError as exc:
+            buses = [bus for bus, _count in list((self._bound_buses or {}).values())]
+            if buses:
+                self._emit_event(
+                    CapabilityDeniedEvent(
+                        grant_kind=exact_str(exc.grant_kind),
+                        resource=exact_str(exc.resource),
+                        tool_name="",
+                        reason=exception_text(exc),
+                    )
+                )
+                exc._record_published(buses)
+            raise
 
     def _refuse_images_without_vision(self, messages: List[Message]) -> None:
         """Raise when a message carries images this model cannot deliver.
@@ -1428,6 +1688,8 @@ class AbstractChatModel(abc.ABC):
     _bound_buses: Optional[Dict[int, Tuple["AbstractEventBus", int]]] = None
     _invocation_identity: Optional[ModelIdentity] = None
     _cost_budget: Optional["CostBudget"] = None
+    # The last control-token declaration read, and the pattern built from it.
+    _control_text_cache: Optional[Tuple[frozenset, Optional[Pattern[str]]]] = None
 
     capture_rendered_prompt: bool = False
     """Whether ModelRequestEvent.rendered carries the text the model reads.

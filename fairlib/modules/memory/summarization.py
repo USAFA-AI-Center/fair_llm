@@ -34,7 +34,13 @@ from fairlib.core.generation_options import checked_generation_options
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractArtifactReGrounder, AbstractMemory
-from fairlib.core.limits import exact_isinstance, exact_str, type_name
+from fairlib.core.limits import (
+    exact_int,
+    exact_isinstance,
+    exact_str,
+    exception_text,
+    type_name,
+)
 from fairlib.core.log import get_logger
 from fairlib.core.message import (
     CORRECTION_MARKER_KEY,
@@ -295,16 +301,19 @@ class SummarizingMemory(AbstractMemory):
         from fairlib.core.config import resolve_setting
 
         # 0 means never snip / no cap; defaults come from limits.memory.
-        self.observation_snip_chars = int(
-            resolve_setting(
-                observation_snip_chars, "limits", "memory", "observation_snip_chars"
-            )
-            or 0
+        snip = resolve_setting(
+            observation_snip_chars, "limits", "memory", "observation_snip_chars"
+        )
+        self.observation_snip_chars = exact_int(
+            0 if snip is None else snip, "SummarizingMemory observation_snip_chars"
         )
         self.artifact_re_grounder = artifact_re_grounder
-        self.max_summary_chars = int(
-            resolve_setting(max_summary_chars, "limits", "memory", "max_summary_chars")
-            or 0
+        summary_cap = resolve_setting(
+            max_summary_chars, "limits", "memory", "max_summary_chars"
+        )
+        self.max_summary_chars = exact_int(
+            0 if summary_cap is None else summary_cap,
+            "SummarizingMemory max_summary_chars",
         )
 
         # Incremental pin counter. Updated on
@@ -393,7 +402,7 @@ class SummarizingMemory(AbstractMemory):
             except Exception as exc:
                 _logger.warning(
                     "estimate_token_count failed (%s); using len//4 fallback.",
-                    exc,
+                    exception_text(exc),
                 )
                 self._plugin_degraded_pending.add("estimate_token_count")
                 return len(text) // 4
@@ -637,7 +646,7 @@ class SummarizingMemory(AbstractMemory):
         except Exception as exc:
             _logger.warning(
                 "Artifact re-grounder failed after compaction: %s. Continuing without refresh.",
-                exc,
+                exception_text(exc),
             )
             self._emit_plugin_degraded_event("artifact_re_grounder")
             self._refresh_cache = []

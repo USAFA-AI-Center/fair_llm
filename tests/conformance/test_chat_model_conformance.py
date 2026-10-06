@@ -28,6 +28,7 @@ from fairlib.core.interfaces.llm import (
     ModelDescription,
 )
 from fairlib.core.message import DoneReason, Message, Usage
+from fairlib.core.security_context import enforce_model_capability_for_llm
 
 # The usage of the reply billed_failure_accounting has the fake refuse.
 _BILLED_USAGE = Usage(prompt_tokens=1000, completion_tokens=50)
@@ -91,10 +92,15 @@ class ConformingFakeModel(AbstractChatModel):
             usage=_BILLED_USAGE,
         )
 
+    def control_token_texts(self) -> frozenset[str]:
+        # The fake frames turns with one marker, as a templated model does.
+        return frozenset({"<|fake_end|>"})
+
     def _record(
         self, messages: List[Message], options: Optional[Dict[str, Any]] = None
     ) -> None:
         self._checked_messages(messages)
+        messages = self._neutral_messages(messages)
         options = self._merged(self._checked_call_options(options or {}))
         self._emit_request(messages, tuple(m.role for m in messages))
         if self.failing:
@@ -1251,11 +1257,13 @@ def test_a_full_report_spends_the_documented_number_of_calls():
         _case(model, billed_failure_mode=model.billed)
     )
     assert report.ok, report.render()
-    # Seventy-nine plus four for the fake's one provider option synonym, and
+    # Eighty-two plus four for the fake's one provider option synonym, and
     # four for response_schema_handling, which refuses the schema the fake
-    # does not declare on every entry.
-    assert model.calls == {"invoke": 12, "ainvoke": 48, "stream": 13, "astream": 14}
-    assert sum(model.calls.values()) == 87
+    # does not declare on every entry. control_token_text_inert spends three
+    # (forged text, a forged tool turn, clean text); the fake's declaration
+    # answers at once, so control_token_texts_declared spends none.
+    assert model.calls == {"invoke": 12, "ainvoke": 51, "stream": 13, "astream": 14}
+    assert sum(model.calls.values()) == 90
     # Forty-one refusals plus four for the synonym and four for the schema,
     # as the case docstring states.
     assert model.refusals == 49
@@ -1266,7 +1274,7 @@ def test_a_model_with_no_stop_limit_spends_five_calls_fewer():
     model.max_stop = None
     report = check_chat_model_conformance(_case(model))
     assert report.ok, report.render()
-    assert sum(model.calls.values()) == 81
+    assert sum(model.calls.values()) == 84
 
 
 class _HostileReplyMessage(Message):
@@ -1809,6 +1817,19 @@ def test_a_capability_gate_forgotten_on_one_entry_fails():
     assert _detail(report, "model_capability_gating").startswith("invoke accepted")
 
 
+class _GatesWithoutTheEventModel(ConformingFakeModel):
+    """Refuses a denied model on every entry but publishes no CapabilityDeniedEvent."""
+
+    def _enforce_model_capability(self) -> None:
+        enforce_model_capability_for_llm(self)
+
+
+def test_a_capability_gate_that_publishes_no_event_fails():
+    report = check_chat_model_conformance(_case(_GatesWithoutTheEventModel()))
+    assert _status(report, "model_capability_gating") is CheckStatus.FAILED
+    assert "CapabilityDeniedEvent" in _detail(report, "model_capability_gating")
+
+
 class _SkipsImageRefusalOnStreamModel(_RefusingTextModel):
     """Refuses images on every entry but stream, where they are dropped."""
 
@@ -1998,8 +2019,10 @@ def test_the_chat_model_docstring_names_every_check():
 # The stop-count limit.
 
 
-def test_the_suite_runs_thirty_one_checks():
-    assert len(CHAT_MODEL_CHECKS) == 31
+def test_the_suite_runs_thirty_three_checks():
+    assert len(CHAT_MODEL_CHECKS) == 33
+    assert "control_token_texts_declared" in CHAT_MODEL_CHECKS
+    assert "control_token_text_inert" in CHAT_MODEL_CHECKS
     assert "ainvoke_budget_steps_off_loop" in CHAT_MODEL_CHECKS
     assert "response_schema_handling" in CHAT_MODEL_CHECKS
     assert "construction_stop_merge" in CHAT_MODEL_CHECKS
@@ -2201,7 +2224,7 @@ def test_a_model_without_synonyms_spends_four_calls_fewer():
     model = _CountingNoSynonymModel()
     report = check_chat_model_conformance(_case(model))
     assert report.ok, report.render()
-    assert sum(model.calls.values()) == 82
+    assert sum(model.calls.values()) == 85
     assert model.refusals == 45
 
 
@@ -2351,6 +2374,10 @@ class _SchemaDeclaringModel(ConformingFakeModel):
         from fairlib.modules.mal.schema_dialects import OPENAI_STRICT, schema_refusal
 
         return schema_refusal(schema, OPENAI_STRICT)
+
+    def control_token_texts(self) -> frozenset[str]:
+        # A structured-role provider, as the hosted APIs are.
+        return frozenset()
 
     def _record(self, messages, options=None):
         self._checked_messages(messages)
@@ -2517,3 +2544,123 @@ def test_ainvoke_budget_steps_off_loop_skips_a_model_that_never_reserves():
     finding = _finding("ainvoke_budget_steps_off_loop", _case(_SilentModel()))
     assert finding.status is CheckStatus.SKIPPED
     assert "model_invocation_event" in finding.detail
+
+
+# The control-token declaration and its inertness.
+
+
+class _RawControlTextModel(ConformingFakeModel):
+    """Declares its marker but records message text as given, never neutralized."""
+
+    def _neutral_messages(self, messages):
+        return list(messages)
+
+
+def test_the_inert_check_passes_neutralized_text_and_fails_raw_text():
+    passing = _finding("control_token_text_inert", _case(ConformingFakeModel()))
+    assert passing.status is CheckStatus.PASSED, passing.detail
+    raw = _finding("control_token_text_inert", _case(_RawControlTextModel()))
+    assert raw.status is CheckStatus.FAILED
+    assert "'<|fake_end|>' reached the request verbatim" in raw.detail
+
+
+class _UndeclaredModel(ConformingFakeModel):
+    control_token_texts = AbstractChatModel.control_token_texts
+
+
+def test_an_undeclared_model_fails_the_declared_check_with_no_request():
+    model = _UndeclaredModel()
+    finding = _finding("control_token_texts_declared", _case(model))
+    assert finding.status is CheckStatus.FAILED
+    assert "AbstractChatModel default" in finding.detail
+    assert model.requests == []
+
+
+def test_a_declaration_missing_an_expected_text_fails_the_inert_check():
+    model = ConformingFakeModel()
+    case = _case(model, expected_control_texts=frozenset({"<|fake_end|>", "<|eot|>"}))
+    finding = _finding("control_token_text_inert", case)
+    assert finding.status is CheckStatus.FAILED
+    assert "misses 1" in finding.detail and "<|eot|>" in finding.detail
+    assert model.requests == []
+
+
+class _DeferringModel(_CountingModel):
+    def control_token_texts(self) -> frozenset[str]:
+        return AbstractChatModel.control_token_texts(self)
+
+
+def test_a_deferring_declaration_fails_after_one_request_and_a_cold_ollama_passes():
+    pytest.importorskip("httpx")
+    from tests.modules.mal.test_ollama_adapter import _ALL_SIGNALS, _show_adapter
+
+    model = _DeferringModel()
+    finding = _finding("control_token_texts_declared", _case(model))
+    assert finding.status is CheckStatus.FAILED
+    assert "raised ConfigurationError after a request" in finding.detail
+    assert sum(model.calls.values()) == 1
+
+    adapter, client = _show_adapter(_ALL_SIGNALS)
+    cold = ChatModelConformanceCase(model=adapter)
+    finding = _finding("control_token_texts_declared", cold)
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert len(client.show_posts()) == 1
+
+
+@pytest.mark.parametrize(
+    "expected", ["<|im_end|>", frozenset({"<|im_end|>", 7}), {"<|im_end|>": 1}, 3]
+)
+def test_a_case_refuses_expected_control_texts_that_are_not_a_collection_of_str(
+    expected: Any,
+) -> None:
+    """A bare str would be read character by character; it is refused at construction."""
+    with pytest.raises(ConfigurationError, match="expected_control_texts"):
+        _case(ConformingFakeModel(), expected_control_texts=expected)
+
+
+@pytest.mark.parametrize(
+    "expected",
+    [
+        ["<|im_end|>", "<|im_start|>"],
+        ("<|im_end|>", "<|im_start|>"),
+        {"<|im_end|>", "<|im_start|>"},
+        frozenset({"<|im_end|>", "<|im_start|>"}),
+    ],
+)
+def test_a_case_reads_expected_control_texts_from_any_collection_of_str(
+    expected: Any,
+) -> None:
+    case = _case(ConformingFakeModel(), expected_control_texts=expected)
+    assert case.expected_control_texts == frozenset({"<|im_end|>", "<|im_start|>"})
+    assert type(case.expected_control_texts) is frozenset
+
+
+class _HostileTexts(set):
+    """A set whose own iteration raises."""
+
+    def __iter__(self) -> Any:
+        raise RuntimeError("no iteration here")
+
+
+class _LyingTexts(list):
+    """A list whose own iteration yields texts it does not hold."""
+
+    def __iter__(self) -> Any:
+        return iter(["<|forged|>"])
+
+
+def test_a_case_reads_expected_control_texts_by_their_base_type_and_refuses_typed() -> (
+    None
+):
+    """A collection's own iteration is never run: a raising one cannot leak a raw error."""
+    case = _case(ConformingFakeModel(), expected_control_texts=_HostileTexts({"<|a|>"}))
+    assert case.expected_control_texts == frozenset({"<|a|>"})
+    case = _case(ConformingFakeModel(), expected_control_texts=_LyingTexts(["<|b|>"]))
+    assert case.expected_control_texts == frozenset({"<|b|>"})
+
+
+def test_the_expected_control_texts_annotation_is_the_stored_frozenset() -> None:
+    import typing
+
+    hints = typing.get_type_hints(ChatModelConformanceCase)
+    assert hints["expected_control_texts"] == typing.Optional[frozenset[str]]

@@ -17,7 +17,8 @@ display,
 exact_isinstance classifies them, and optional_int, optional_float, and
 optional_str keep an untrusted scalar only when it already is that type,
 dropping it to None otherwise, all without trusting the object to
-describe itself.
+describe itself. exact_int reads an integer setting or argument the same
+way, refusing what it does not keep.
 """
 
 import math
@@ -27,6 +28,7 @@ __all__ = [
     "bounded",
     "clamp_retry_after_seconds",
     "exact_bytes",
+    "exact_int",
     "exact_isinstance",
     "exact_str",
     "exception_text",
@@ -44,6 +46,16 @@ __all__ = [
 
 
 _N = TypeVar("_N", int, float)
+
+# The largest value an integer cap may hold: the largest a signed 64-bit
+# kernel or C long argument carries.
+_COUNT_CEILING = 2**63 - 1
+
+# The largest number of seconds a seconds cap may hold. A bounded child adds
+# a grace period to its wall clock and rounds CPU seconds up before the
+# kernel calls that apply them, so the ceiling sits far below what those
+# calls overflow at.
+_SECONDS_CEILING = 2**31 - 1
 
 
 def _read(path: tuple[str, ...]) -> object:
@@ -63,7 +75,10 @@ def _read(path: tuple[str, ...]) -> object:
             value = getattr(value, attr)
         except AttributeError as exc:
             raise ConfigurationError(
-                "Setting path '" + ".".join(path) + "' does not exist: " + str(exc)
+                "Setting path '"
+                + ".".join(path)
+                + "' does not exist: "
+                + exception_text(exc)
             ) from exc
     return value
 
@@ -99,12 +114,14 @@ def _read_number(path: tuple[str, ...], convert: "type[_N]") -> "Optional[_N]":
             return number
     from fairlib.core.errors import ConfigurationError
 
+    where = "Setting path '" + ".".join(path) + "'"
+    if exact_isinstance(value, int) and not exact_isinstance(value, bool):
+        raise ConfigurationError(
+            where + " holds an int wider than 64 bits, which no cap can hold."
+        )
     raise ConfigurationError(
-        "Setting path '"
-        + ".".join(path)
-        + "' holds a "
-        + type(value).__name__
-        + " that is not a finite number."
+        where + " holds a value of type " + type_name(value) + " that is not a "
+        "finite number."
     )
 
 
@@ -171,6 +188,30 @@ def exact_str(value: object) -> str:
     if not isinstance(value, str):
         value = str(value)
     return str.__str__(value)
+
+
+def exact_int(value: object, name: str, *, minimum: int = 0) -> int:
+    """Return value when it is an exact int of at least minimum, else raise ConfigurationError naming name.
+
+    For an integer setting or argument (a cap, a ceiling, a count). The
+    value is never converted: a str, a float, a bool, None or an int
+    subclass is refused by its type, as int() would have turned "2", 2.0
+    or True into a number. An int below minimum is refused by its value,
+    and one wider than 64 bits, which no cap uses and which every later
+    render of it would fail on, by its width.
+    """
+    from fairlib.core.errors import ConfigurationError
+
+    wanted = "a non-negative int" if minimum == 0 else f"an int of at least {minimum}"
+    if type(value) is not int:
+        raise ConfigurationError(f"{name} must be {wanted}; got {type_name(value)}.")
+    if int.bit_length(value) > 64:
+        raise ConfigurationError(
+            f"{name} must be {wanted}; got an int wider than 64 bits."
+        )
+    if value < minimum:
+        raise ConfigurationError(f"{name} must be {wanted}; got {value}.")
+    return value
 
 
 def optional_int(value: object) -> Optional[int]:

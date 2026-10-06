@@ -692,3 +692,192 @@ def test_the_agent_section_refuses_counts_that_are_not_exact_ints(
     assert loaded.agent.max_parse_attempts == 3
     assert loaded.agent.loop_guard.stop_on_trip is True
     assert loaded.agent.loop_guard.repeat_signature_threshold == 3
+
+
+def test_an_invalid_settings_message_holds_no_raw_exception_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pydantic import ValidationError
+
+    class _Unrenderable(ValidationError):
+        def __str__(self) -> str:
+            raise RuntimeError("a message that cannot be rendered")
+
+    def _refuse(**kwargs: object) -> None:
+        raise _Unrenderable.from_exception_data("AppSettings", [])
+
+    settings_file = tmp_path / "settings.yml"
+    settings_file.write_text("logging: {}\n", encoding="utf-8")
+    monkeypatch.setattr(config_mod, "AppSettings", _refuse)
+    with pytest.raises(ConfigurationError) as caught:
+        load_settings(path=settings_file)
+    assert "<unrenderable" in str(caught.value)
+
+
+def _settings_with(tmp_path: Path, security: str) -> Path:
+    settings_file = tmp_path / "grants.yml"
+    settings_file.write_text(_MINIMAL_SETTINGS + security, encoding="utf-8")
+    return settings_file
+
+
+def test_a_grants_block_builds_the_bag(tmp_path: Path) -> None:
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    loaded = load_settings(
+        path=_settings_with(
+            tmp_path,
+            "security:\n  grants:\n"
+            "    tools: [read_file]\n"
+            f"    path_prefixes: ['{workspace}']\n"
+            "    hosts: ['api.example.com:443']\n"
+            "    models: ['Qwen/Qwen2.5-7B-Instruct']\n",
+        )
+    )
+    bag = BasicSecurityManager.from_settings(loaded).get_capability_bag()
+    assert bag is not None
+    assert bag.tools == frozenset({"read_file"})
+    assert bag.allows_path(str(workspace / "a.txt"))
+    assert bag.allows_host("api.example.com", 443)
+    assert bag.allows_model("Qwen/Qwen2.5-7B-Instruct")
+    assert load_settings(path=_settings_with(tmp_path, "")).security.grants is None
+
+
+def test_a_home_relative_grant_is_expanded_to_an_absolute_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    loaded = load_settings(
+        path=_settings_with(
+            tmp_path, "security:\n  grants:\n    path_prefixes: ['~/ws']\n"
+        )
+    )
+    assert loaded.security.grants is not None
+    assert loaded.security.grants.path_prefixes == [
+        os.path.realpath(str(tmp_path / "ws"))
+    ]
+
+
+@pytest.mark.parametrize(
+    ("grants", "reason"),
+    [
+        ("    path_prefixes: ['ws']\n", "relative"),
+        ('    path_prefixes: ["/srv/a\\0b"]\n', "NUL"),
+        ("    paths: ['/srv']\n", "paths"),
+        ("    tools: ['']\n", "non-empty"),
+        ("    hosts: ['[::1']\n", "host grant"),
+    ],
+    ids=["relative_prefix", "nul_prefix", "unknown_key", "empty_grant", "bad_host"],
+)
+def test_a_malformed_grant_is_refused_at_load(
+    tmp_path: Path, grants: str, reason: str
+) -> None:
+    with pytest.raises(ConfigurationError) as caught:
+        load_settings(path=_settings_with(tmp_path, "security:\n  grants:\n" + grants))
+    assert "grants" in str(caught.value)
+    assert reason in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("section", "past", "at"),
+    [
+        ("limits:\n  compute:\n    memory_bytes: {}\n", 2**63, 2**63 - 1),
+        (
+            "limits:\n  compute:\n    tools:\n      t:\n        memory_bytes: {}\n",
+            2**63,
+            2**63 - 1,
+        ),
+        ("limits:\n  compute:\n    cpu_seconds: {}\n", 2**31, 2**31 - 1),
+        ("limits:\n  compute:\n    wall_seconds: {}\n", "1.0e10", 2**31 - 1),
+        ("limits:\n  files:\n    max_read_bytes: {}\n", 2**63, 2**63 - 1),
+        ("rag_system:\n  retrieval:\n    default_top_k: {}\n", 2**63, 2**63 - 1),
+        ("agent:\n  max_parse_attempts: {}\n", 2**63, 2**63 - 1),
+        ("security:\n  allowed_egress: [['example.org', {}]]\n", 65536, 65535),
+    ],
+    ids=[
+        "compute_memory",
+        "compute_tool_memory",
+        "compute_cpu",
+        "compute_wall",
+        "files",
+        "retrieval",
+        "agent_parse_attempts",
+        "egress_port",
+    ],
+)
+def test_a_cap_past_its_ceiling_is_refused_at_load(
+    tmp_path: Path, section: str, past: object, at: int
+) -> None:
+    settings_file = tmp_path / "ceiling.yml"
+    settings_file.write_text(_MINIMAL_SETTINGS + section.format(past), encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="less than or equal"):
+        load_settings(settings_file)
+    settings_file.write_text(_MINIMAL_SETTINGS + section.format(at), encoding="utf-8")
+    load_settings(settings_file)
+
+
+def test_an_egress_port_below_zero_is_refused_at_load(tmp_path: Path) -> None:
+    section = "security:\n  allowed_egress: [['example.org', {}]]\n"
+    settings_file = tmp_path / "floor.yml"
+    settings_file.write_text(_MINIMAL_SETTINGS + section.format(-1), encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="greater than or equal"):
+        load_settings(settings_file)
+    settings_file.write_text(_MINIMAL_SETTINGS + section.format(0), encoding="utf-8")
+    assert load_settings(settings_file).security.allowed_egress == [("example.org", 0)]
+
+
+def _integer_slots(annotation: object, metadata: list, path: str) -> Iterator[tuple]:
+    """Every integer the settings schema can hold under annotation, with the constraints on it.
+
+    A model is walked field by field; an Optional passes its constraints to
+    its inner type; a list, tuple or dict element carries the constraints
+    written on the element type itself.
+    """
+    import types
+    import typing
+
+    from pydantic import BaseModel
+    from pydantic.fields import FieldInfo
+
+    origin = typing.get_origin(annotation)
+    if origin is typing.Annotated:
+        base, *extra = typing.get_args(annotation)
+        found = list(metadata)
+        for item in extra:
+            found.extend(item.metadata if isinstance(item, FieldInfo) else [item])
+        yield from _integer_slots(base, found, path)
+    elif annotation is bool:
+        return
+    elif annotation is int:
+        yield path, metadata
+    elif isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        for name, info in annotation.model_fields.items():
+            yield from _integer_slots(info.annotation, info.metadata, f"{path}.{name}")
+    elif origin in (typing.Union, types.UnionType):
+        for arg in typing.get_args(annotation):
+            yield from _integer_slots(arg, metadata, path)
+    elif origin is not None:
+        for index, arg in enumerate(typing.get_args(annotation)):
+            if arg is not Ellipsis:
+                yield from _integer_slots(arg, [], f"{path}[{index}]")
+
+
+def test_every_integer_setting_has_a_ceiling() -> None:
+    from fairlib.core.config_schemas import AppSettings
+    from fairlib.core.limits import _COUNT_CEILING
+
+    slots = list(_integer_slots(AppSettings, [], "settings"))
+    assert len(slots) > 50
+    unbounded = [
+        path
+        for path, metadata in slots
+        if not any(
+            getattr(item, "le", None) is not None
+            and getattr(item, "le") <= _COUNT_CEILING
+            for item in metadata
+        )
+    ]
+    assert unbounded == []

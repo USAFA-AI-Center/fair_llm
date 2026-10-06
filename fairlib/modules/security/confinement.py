@@ -1480,6 +1480,34 @@ def directory_grant_refusal(
     return _refusal(resolved, kind, exact, config)
 
 
+def reached_grant_refusal(
+    path: str,
+    layout: InterpreterLayout,
+    *,
+    directory: bool,
+    writes: bool,
+    fairlib_root: str = FAIRLIB_ROOT,
+) -> Optional[str]:
+    """Why the rule build_rule_set makes of a granted path would be refused, or None.
+
+    path is the path a checked walk already reached and is taken as it is,
+    never resolved again. A directory is a write root when the dispatch
+    writes, else a read root (a list root when it holds the fairlib package
+    and is not it); a file is a written file or a file. The check is the
+    one build_rule_set applies to that rule, so the parent refuses such a
+    grant before any child starts.
+    """
+    exact, config = _never_granted(layout, fairlib_root)
+    if not directory:
+        return _refusal(path, "written file" if writes else "file", exact, config)
+    if writes:
+        return _refusal(path, "write root", exact, config)
+    package = _real(fairlib_root)
+    holds_package = _within(package, path) and path != package
+    kind = "list root" if path not in exact and holds_package else "read root"
+    return _refusal(path, kind, exact, config)
+
+
 def _derived_rule_paths(
     layout: InterpreterLayout,
     fairlib_root: str,
@@ -1784,6 +1812,20 @@ def seccomp_filter_available(table: SyscallTable) -> bool:
     return True
 
 
+def _unasked(machine: str, kind: str) -> ConfinementSupport:
+    """The support of a kernel the C library could not ask, naming the kind of failure.
+
+    The except clause names the kind, so the caught exception itself is
+    never read.
+    """
+    return ConfinementSupport(
+        machine,
+        0,
+        False,
+        f"The kernel could not be asked through the C library: {kind}.",
+    )
+
+
 def probe_support() -> ConfinementSupport:
     """Ask this kernel what the isolated level needs. Changes nothing."""
     machine = os.uname().machine
@@ -1793,14 +1835,10 @@ def probe_support() -> ConfinementSupport:
     try:
         abi, code = _landlock_abi_and_errno(table)
         seccomp = seccomp_filter_available(table)
-    except (OSError, AttributeError) as exc:
-        return ConfinementSupport(
-            machine,
-            0,
-            False,
-            f"The kernel could not be asked through the C library: "
-            f"{type(exc).__name__}.",
-        )
+    except OSError:
+        return _unasked(machine, "OSError")
+    except AttributeError:
+        return _unasked(machine, "AttributeError")
     if abi == 0 and code and code not in _LANDLOCK_ABSENT_ERRNOS:
         return ConfinementSupport(
             machine, 0, seccomp, _failure("Reading the Landlock ABI", code)

@@ -4,6 +4,7 @@ the way back."""
 
 import asyncio
 import inspect
+import os
 from typing import Any, Optional
 
 import pytest
@@ -1606,3 +1607,332 @@ class TestDistinctKeysJsonWritesAlike:
         model = _AnyKeyedInput.model_validate({"m": {1: "a", "2": "b", None: "c"}})
         request = bounded_tool_request(_AnyKeyed(), model)
         assert list(request["tool_input"]["m"]) == ["1", "2", "null"]
+
+
+class TestTheChildRendersExceptionsByTheirRealType:
+    """The stdlib-only child keeps its own exact-type renderers."""
+
+    def test_describe_exception_bounds_a_huge_message(self) -> None:
+        name, text = protocol.describe_exception(ValueError("x" * 10_000), 100)
+        assert name == "ValueError"
+        assert len(text) == 100
+
+    def test_describe_exception_reads_a_raising_message_as_a_fixed_word(self) -> None:
+        class _Raising(Exception):
+            def __str__(self) -> str:
+                raise RuntimeError("no message")
+
+        assert protocol.describe_exception(_Raising(), 100) == (
+            "_Raising",
+            "<unrenderable _Raising>",
+        )
+
+    def test_describe_exception_reads_a_hostile_type_name_as_a_fixed_word(
+        self,
+    ) -> None:
+        class _Meta(type):
+            @property
+            def __name__(cls) -> str:  # type: ignore[override]
+                raise RuntimeError("no name")
+
+        class _Hostile(Exception, metaclass=_Meta):
+            pass
+
+        name, text = protocol.describe_exception(_Hostile("boom"), 100)
+        assert name == "exception"
+        assert text == "boom"
+
+    def test_describe_exception_flattens_a_str_subclass(self) -> None:
+        class _Loud(str):
+            def __str__(self) -> str:
+                return "changed"
+
+        class _Error(Exception):
+            def __str__(self) -> str:
+                return _Loud("plain")
+
+        _, text = protocol.describe_exception(_Error(), 100)
+        assert type(text) is str
+        assert text == "plain"
+
+    def test_a_memory_error_subclass_is_not_the_memory_status(
+        self, monkeypatch
+    ) -> None:
+        class _PosingMemory(MemoryError):
+            pass
+
+        worker = protocol._Worker()
+
+        def failing(*args: Any, **kwargs: Any) -> object:
+            raise _PosingMemory("posing")
+
+        monkeypatch.setattr(protocol, "resolve_entry_point", lambda *a: failing)
+        monkeypatch.setattr(worker, "_limit_cpu", lambda seconds: None)
+        request = protocol.WorkerRequest(**{**_request_fields(), "memory_bytes": 1})
+        reply = worker._serve(request)
+        assert reply.status == protocol.STATUS_RAISED
+        assert reply.type_name == "_PosingMemory"
+
+    def test_sandbox_worker_imports_the_standard_library_only(self) -> None:
+        # Importing the module (what the child does before it confines
+        # itself) loads the standard library alone; fairlib is imported only
+        # inside the functions that run after confinement.
+        import ast
+        import sys
+
+        tree = ast.parse(inspect.getsource(protocol))
+        imported = set()
+        for node in tree.body:
+            if isinstance(node, ast.Import):
+                imported |= {alias.name.split(".")[0] for alias in node.names}
+            elif isinstance(node, ast.ImportFrom):
+                assert node.level == 0, "the child imports nothing relative"
+                imported.add((node.module or "").split(".")[0])
+        assert imported
+        assert imported <= set(sys.stdlib_module_names) | {"__future__"}
+
+
+@pytest.mark.parametrize("entry", ["run_bounded", "arun_bounded"])
+def test_a_bounded_run_inside_a_bounded_child_is_refused(entry) -> None:
+    """A bounded child does not start a bounded child, from either entry, on any host."""
+    import contextvars
+
+    from fairlib.core.security_context import _bind_isolation
+
+    manager = BasicSecurityManager()
+
+    def in_child() -> None:
+        _bind_isolation(IsolationLevel.BOUNDED)
+        if entry == "run_bounded":
+            manager.run_bounded("fairlib.modules.security.sandbox_selftest:echo", {})
+        else:
+            asyncio.run(
+                manager.arun_bounded(
+                    "fairlib.modules.security.sandbox_selftest:echo", {}
+                )
+            )
+
+    with pytest.raises(SandboxUnavailableError) as caught:
+        contextvars.copy_context().run(in_child)
+    assert "limits.compute.tools" in str(caught.value)
+    assert "inside a bounded child" in str(caught.value)
+
+
+def _declaring(paths: Any) -> SelftestTool:
+    """The selftest tool, isolated, declaring paths as its path grants."""
+    from fairlib.core.sandbox import PathGrants
+
+    tool = SelftestTool()
+    tool.isolation = IsolationLevel.ISOLATED
+    tool.path_grants = paths if type(paths) is PathGrants else PathGrants(**paths)
+    return tool
+
+
+class TestThePathGrantsInTheRequest:
+    def test_the_request_carries_the_declaration_and_none_when_empty(
+        self, tmp_path
+    ) -> None:
+        from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
+        from fairlib.modules.action.tools.builtin_tools.write_file import (
+            WriteFileTool,
+        )
+
+        root = str(tmp_path.resolve())
+        reader = bounded_tool_request(ReadFileTool(root), StringInput(input="x"))
+        assert reader["path_grants"] == {"read": [root], "write": []}
+        writer = bounded_tool_request(WriteFileTool(root), StringInput(input="x"))
+        assert writer["path_grants"] == {"read": [], "write": [root]}
+        assert "path_grants" not in bounded_tool_request(
+            _Echo(), StringInput(input="x")
+        )
+
+
+class TestTheRuleSetOfADeclaration:
+    """The runner's rules for a declared tool: the declaration, cut to the bag."""
+
+    @staticmethod
+    def _rules(tmp_path, declared: dict, prefixes: Optional[list] = None) -> dict:
+        from fairlib.core.capability_bag import bag_to_wire
+        from fairlib.modules.security import bounded_runner
+
+        arguments: dict[str, Any] = {"tool": "x.y:Z"}
+        if prefixes is not None:
+            arguments["capability_bag"] = bag_to_wire(_bag(path_prefixes=prefixes))
+        return bounded_runner._path_grants(
+            arguments,
+            {"read": [], "write": [], **declared},
+            "the tool",
+            bounded_runner._carried_prefixes(arguments, "the tool"),
+        )
+
+    @linux_only
+    def test_an_isolated_dispatch_rebuilds_the_carried_bag_once(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        from fairlib.core.capability_bag import bag_to_wire
+        from fairlib.core.sandbox import BOUNDED_TOOL_ENTRY_POINT
+        from fairlib.modules.security import bounded_runner
+
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        rebuilt: list = []
+        real = bounded_runner.bag_from_wire
+
+        def counting(wire: Any) -> CapabilityBag:
+            rebuilt.append(wire)
+            return real(wire)
+
+        monkeypatch.setattr(bounded_runner, "bag_from_wire", counting)
+        arguments = {
+            "tool": "fairlib.modules.security.sandbox_selftest:SelftestTool",
+            "capability_bag": bag_to_wire(_bag(path_prefixes=[str(ws)])),
+        }
+        _, grants, _ = bounded_runner.BoundedRunner()._isolated_rules(
+            BOUNDED_TOOL_ENTRY_POINT,
+            bounded_runner._module_of(BOUNDED_TOOL_ENTRY_POINT),
+            arguments,
+            bounded_runner._Declared(None, False, {"read": [str(ws)], "write": []}),
+            "the tool",
+            None,
+        )
+        assert grants[protocol.FIELD_READ_DIRS] == (os.path.realpath(ws),)
+        assert len(rebuilt) == 1
+
+    def test_a_declaration_is_attenuated_under_the_bag(self, tmp_path) -> None:
+        inside = tmp_path / "ws" / "a"
+        outside = tmp_path / "elsewhere"
+        inside.mkdir(parents=True)
+        outside.mkdir()
+        ws = str(tmp_path / "ws")
+        rules = self._rules(
+            tmp_path, {"read": [str(inside), str(outside)]}, prefixes=[ws]
+        )
+        assert rules[protocol.FIELD_READ_DIRS] == (str(inside),)
+        assert rules[protocol.FIELD_WRITE_DIRS] == ()
+        nothing = self._rules(tmp_path, {"write": [str(outside)]}, prefixes=[ws])
+        assert all(paths == () for paths in nothing.values())
+
+    def test_a_declaration_wider_than_a_bag_prefix_is_cut_to_it(self, tmp_path) -> None:
+        ws = tmp_path / "srv" / "ws"
+        ws.mkdir(parents=True)
+        rules = self._rules(
+            tmp_path, {"write": [str(tmp_path / "srv")]}, prefixes=[str(ws)]
+        )
+        assert rules[protocol.FIELD_WRITE_DIRS] == (str(ws),)
+        assert rules[protocol.FIELD_READ_DIRS] == ()
+
+
+@linux_only
+@supported_host_only
+class TestTheDeclaredPathsInTheIsolatedChild:
+    def test_an_isolated_rooted_tool_with_no_bag_reads_under_its_root(
+        self, work_root, granted_tree
+    ) -> None:
+        from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
+
+        reader = ReadFileTool(root=granted_tree)
+        reader.isolation = IsolationLevel.ISOLATED
+        manager = BasicSecurityManager()
+        text = _through_executor(reader, manager, {"path": "public/notes.txt"})
+        assert "public notes" in text
+        text = _through_executor(reader, manager, {"path": "secret/key.txt"})
+        assert "secret key" in text
+
+    def test_an_isolated_tool_with_no_bag_reads_nothing_outside_its_declaration(
+        self, work_root, granted_tree
+    ) -> None:
+        tool = _declaring({"read": (str(granted_tree / "public"),)})
+        manager = BasicSecurityManager()
+        public = granted_tree / "public" / "notes.txt"
+        secret = granted_tree / "secret" / "key.txt"
+        assert _through_executor(tool, manager, f"read_raw:{public}") == "ok"
+        assert _through_executor(tool, manager, f"read_raw:{secret}") == "EACCES"
+        assert _through_executor(tool, manager, f"write_raw:{public}") == "EACCES"
+
+    def test_a_tool_writes_only_where_it_declared_under_a_wider_bag(
+        self, work_root, granted_tree
+    ) -> None:
+        public = granted_tree / "public"
+        secret = granted_tree / "secret"
+        manager = BasicSecurityManager(
+            capability_bag=_bag(
+                tools=["sandbox_selftest_tool"],
+                path_prefixes=[str(public), str(secret)],
+            )
+        )
+        tool = _declaring({"write": (str(public),)})
+        written = public / "notes.txt"
+        assert _through_executor(tool, manager, f"write_raw:{written}") == "ok"
+        assert _through_executor(tool, manager, f"write_raw:{secret}/key.txt") == (
+            "EACCES"
+        )
+        assert _through_executor(tool, manager, f"read_raw:{secret}/key.txt") == (
+            "EACCES"
+        )
+
+
+@linux_only
+class TestADeclarationRefusedBeforeAnySpawn:
+    def test_a_declared_path_an_isolated_child_is_never_granted(
+        self, work_root, spawned
+    ) -> None:
+        import fairlib
+
+        package = os.path.dirname(os.path.realpath(fairlib.__file__))
+        tool = _declaring({"read": (package,)})
+        with pytest.raises(ToolInvocationError) as info:
+            _through_executor(tool, BasicSecurityManager(), "echo:x")
+        cause = info.value.__cause__
+        assert type(cause) is ConfigurationError
+        assert "declares the path grant" in str(cause)
+        assert spawned == []
+
+    def test_a_declared_path_now_reached_through_a_link_is_refused(
+        self, work_root, granted_tree, spawned
+    ) -> None:
+        declared = granted_tree / "public"
+        tool = _declaring({"read": (str(declared),)})
+        moved = granted_tree / "moved"
+        declared.rename(moved)
+        declared.symlink_to(granted_tree / "secret")
+        with pytest.raises(ToolInvocationError) as info:
+            _through_executor(tool, BasicSecurityManager(), "echo:x")
+        cause = info.value.__cause__
+        assert type(cause) is ConfigurationError
+        assert "through a link" in str(cause)
+        assert spawned == []
+
+
+class TestTheBagCommandReadsTheCeilingStrictly:
+    def test_a_ceiling_held_as_a_value_fails_the_bag_command_typed(self) -> None:
+        """The diagnostic ceiling read is the strict reader's: a value held there fails the command."""
+        from fairlib.core.security_context import (
+            _is_security_refusal,
+            security_manager_scope,
+        )
+        from fairlib.modules.security.sandbox_selftest import _bound_bag_view
+
+        manager = BasicSecurityManager()
+        manager.get_external_tool_ceiling = 3  # type: ignore[method-assign,assignment]
+        with security_manager_scope(manager):
+            with pytest.raises(
+                ConfigurationError, match="get_external_tool_ceiling"
+            ) as info:
+                _bound_bag_view()
+            with pytest.raises(ConfigurationError, match="get_external_tool_ceiling"):
+                asyncio.run(SelftestTool().acall(StringInput(input="bag")))
+        assert _is_security_refusal(info.value)
+
+    def test_a_manager_without_the_ceiling_reports_none(self) -> None:
+        """A manager that offers no get_external_tool_ceiling reports no ceiling."""
+        from fairlib.core.security_context import security_manager_scope
+        from fairlib.modules.security.sandbox_selftest import _bound_bag_view
+
+        class _NoCeiling(AbstractSecurityManager):
+            def validate_input(self, input_data: Any, schema: Any = None) -> bool:
+                return True
+
+        with security_manager_scope(_NoCeiling()):
+            view = _bound_bag_view()
+        assert view["manager"] == "_NoCeiling"
+        assert view["external_ceiling"] is None

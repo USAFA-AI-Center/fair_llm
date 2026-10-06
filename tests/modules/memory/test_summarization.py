@@ -1191,3 +1191,34 @@ async def test_a_summary_without_usage_is_judged_by_its_content():
     assert all(
         e.reason is SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED for e in events
     )
+
+
+@pytest.mark.asyncio
+async def test_a_summarizer_denial_publishes_the_event():
+    """A summarizer model the bag denies is reported on the model's bus; history stays verbatim."""
+    from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.core.events import CapabilityDeniedEvent
+    from fairlib.core.security_context import security_manager_scope
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+    from tests.modules.planning.scripted_model import GatedScriptModel
+
+    llm = GatedScriptModel("never", model_name="summarizer-model")
+    bus = AgentEventBus()
+    denials = []
+    summarized = []
+    bus.subscribe(CapabilityDeniedEvent, denials.append)
+    bus.subscribe(MemorySummarizedEvent, summarized.append)
+    llm.bind_event_bus(bus)
+    mem = summ_mod.SummarizingMemory(
+        llm, max_history_length=6, messages_to_keep_at_end=2, events=bus
+    )
+    for message in _mk_msgs(n_user_assistant_pairs=4):
+        mem.add_message(message)
+    with security_manager_scope(BasicSecurityManager(capability_bag=CapabilityBag())):
+        await mem.aget_history()
+
+    assert [(d.grant_kind, d.resource) for d in denials] == [
+        ("model", "summarizer-model")
+    ]
+    assert [e.reason for e in summarized] == [SummarizationReason.CAPABILITY_DENIED]
+    assert llm.calls == 0

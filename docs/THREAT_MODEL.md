@@ -74,6 +74,16 @@ empty bag when the intent is to deny everything.
 | Granted rooted tool requests an ungranted path | Resolved path checked before file access | Same wrapper caused by `CapabilityDeniedError(PATH)` |
 | Granted tool declares an ungranted host, or a cooperating tool checks a runtime target | Security manager checks host and port | `CapabilityDeniedError(HOST)`; dispatch preserves it as the cause of a typed tool error |
 | Planner or another cooperating caller invokes an ungranted model | Adapter checks the ambient bag before the provider call | `CapabilityDeniedError(MODEL)` |
+| A tool runs a sub-agent, or a caller runs an agent, whose executor holds a manager with no bag or a wider bag inside a bagged `security_manager_scope` | The run's effective manager is held to the enclosing bag before any model call or dispatch (an executor with no manager of its own runs under the enclosing one) | `CapabilityAttenuationError`; inside a batch the call settles failed carrying it as `ToolCallResult.security_refusal`, and the agent raises it before the model or memory sees it |
+| A tool binds a security manager of its own (a delegation tool running a worker under `security_manager_scope`) with no bag or a wider bag than the one already bound | `set_security_manager` and `security_manager_scope` hold every binding to the bound bag before the block runs | `CapabilityAttenuationError` naming both managers; inside a batch it settles and ends the agent's run as above |
+
+The enclosing bag is the ceiling; the other policies are the executor
+manager's: input validation, isolation levels, the egress allowlist, the
+bounded-run policy and the EXTERNAL call ceiling are never intersected with
+the enclosing manager's, and a run resets the EXTERNAL count of its
+executor's own manager only, never of an enclosing manager it inherits. A
+tool that catches the refusal and returns normally, or an executor that
+settles it without chaining it as the cause, turns it into an observation.
 
 The [integration tests](../tests/modules/security/test_secure_configuration.py)
 build agents from this configuration and exercise all four refusals. They
@@ -109,18 +119,63 @@ of the system instruction; it does not make that output trustworthy. The
 mitigation for instructions inside tool output is the input validation on
 tool results and narrow capability grants, not the role.
 
-The contract holds at the message level. It does not hold at the token level
-on the local routes: on `HuggingFaceAdapter` and `OllamaAdapter`, text inside
-a message that spells the chat template's own control strings (for example
-`<|im_end|>` followed by `<|im_start|>system` on a Qwen template, or
-`<|eot_id|><|start_header_id|>system<|end_header_id|>` on a Llama template)
-is tokenized as real control tokens, so a tool output, a user input, a
-resumed session record or a worker reply can open a real system turn inside
-the rendered prompt. Joining an observation with the continuation prompt
-gives such text no extra reach. Until content is encoded with special tokens
-disabled on those routes, treat tool output on local models as able to forge
-turn boundaries, and keep capability grants narrow for agents that read
-untrusted text there.
+The contract holds at the token level too, for the tokens a model declares.
+Every chat model declares its control-token texts (`control_token_texts`; the
+default refuses, so an undeclared adapter is never read as having none), and
+`HuggingFaceAdapter` and `OllamaAdapter` pass every message through
+`_neutral_messages`, which writes an ASCII space after the first character of
+each declared text in a message's content, name and tool_call_id and in a tool
+call's id, function name and arguments (`<|im_end|>` becomes `< |im_end|>`).
+A tool output, a user input, a resumed session record or a worker reply that
+spells `<|im_end|>` followed by `<|im_start|>system` therefore reaches the
+model as text and opens no turn. The vocabulary is the model's own: its
+control tokens always, the added tokens the chat template the adapter formats
+with names (Qwen's `<tool_call>` and `</tool_call>`), and every added token
+when the formatter is not a template whose text the adapter can read (an
+Ollama model the server formats with a built-in `RENDERER`, or whose template
+names no control token, such as qwen3-vl's tool-response and think tags).
+The hosted adapters (OpenAI, Anthropic, Gemini) declare none: their wire
+carries roles as structure. `LoadBalancerAdapter` declares none either: it
+posts OpenAI-format messages to a remote manager whose nodes apply their chat
+template on the server side, and it cannot know their vocabulary, so control
+text in its messages is not neutralized and that server-side template is the
+residual named below.
+
+What stays open:
+
+- On HuggingFace, a non-special added token the chat template does not name
+  stays one token when text spells it (Qwen's `<|fim_prefix|>`,
+  `<|fim_middle|>`, `<|fim_suffix|>`, `<|fim_pad|>`, `<|repo_name|>`,
+  `<|file_sep|>`; Qwen3-Coder's `<think>` and `</think>`; gemma's HTML-like
+  tags and `<unusedN>`). None opens or
+  closes a turn in the template the adapter formats with, but a model may
+  react to it. On Ollama the same Qwen texts are control tokens and covered.
+- A server-side formatter whose framing strings are not tokens at all
+  (plain text such as `### Instruction:`) has no token-level forgery; the
+  residual there is semantic. A Go template that builds a token's text
+  indirectly, so the literal never occurs in it, would leave that added
+  token out of the vocabulary.
+- Ollama reads the vocabulary from its verbose `/api/show` reply on the first
+  request that carries a tool turn or whose message content, read as its exact
+  text, holds `<` or `[`. A request sent before that first read whose content
+  holds neither character
+  goes out un-neutralized; every measured vocabulary text holds one of them,
+  and a vocabulary that does not makes every adapter's first request in the
+  process read. A server whose `/api/show` reply carries no tokenizer arrays
+  fails every request that needs the read with `DegradedResponse`
+  (refuse, not degrade), so it cannot run tool turns or agent runs on that
+  model.
+- An adapter that never calls `_neutral_messages` is caught by the
+  conformance check `control_token_text_inert` only when it declares a
+  non-empty vocabulary or its case states the model's real one
+  (`expected_control_texts`); an empty declaration for a templated model with
+  no expected set is the adapter author's word. OpenAI-compatible servers
+  and the load balancer's nodes, which apply a template on their side, are
+  the same residual: fairlib sends them structured messages and neutralizes
+  nothing.
+- Semantic injection remains: a model told in plain text to ignore its
+  instructions may comply. Narrow capability grants stay the defense for
+  agents that read untrusted text.
 
 ## Limits and deployment responsibilities
 
@@ -200,8 +255,11 @@ untrusted text there.
   rule either. The rules for the child's own code (the tool module's
   origin rules) do not count there, since no dispatch writes them: a
   package linked into site-packages keeps its rule. The refusal sees only the write grants of the dispatch being
-  resolved: a path that another manager's bag grants is outside it, and a
-  program planted there shadows a declared one as a package's script does.
+  resolved: a path that another manager's bag grants is outside it, and so is
+  the declared write root of another tool run with no bag; a program planted
+  there shadows a declared one as a package's script does. A declared path
+  grant is held to more: any link on its way is refused, since the
+  declaration resolved it when it was built.
   A declared program whose loader the interpreter's
   own library directories do not hold (an interpreter built apart from the
   system's, as uv, pyenv, conda and setup-python install, or a host whose
@@ -234,13 +292,13 @@ untrusted text there.
   `wall_seconds` and `limits.compute.wall_seconds` both 0, the default, a
   grade that hangs never returns: the agent's run waits on it until a cancel
   or the end of the process. Set `wall_seconds` per assignment.
-- A custom `AbstractSecurityManager` must override `check_tool_capability`,
-  `check_path_capability`, `check_model_capability`, and
-  `validate_network_egress`; the interface defaults permit even when an
-  attached bag is present. fairlib gates hosts only through
-  `validate_network_egress`, so `check_host_capability` takes effect only if
-  the manager's own `validate_network_egress` delegates to it, as
-  `BasicSecurityManager`'s does.
+- A custom `AbstractSecurityManager` that holds capability bags implements
+  `get_capability_bag`, `set_capability_bag` and `with_capability_bag`; the
+  inherited `check_*` methods enforce the bag it returns and the inherited
+  `validate_network_egress` asks `check_host_capability`. A manager that
+  overrides `validate_network_egress` (to add an allowlist) or a `check_*`
+  method keeps the bag rule itself; the security-manager conformance suite
+  (`check_security_manager_conformance`) fails one that does not.
 - A custom manager whose `arun_bounded` runs tool children without
   fairlib's bounded worker does not bind the level `current_isolation()`
   reads in the child: it stays `None` there, so `ShellTool` refuses under
@@ -267,8 +325,9 @@ untrusted text there.
 - A manager that holds a capability bag carries it into a bounded or isolated
   child, where a manager built from that bag alone checks the grants a tool
   checks in `acall`; that check is as cooperative as it is in-process. At
-  `ISOLATED` the granted path prefixes are also Landlock rules, each bound to
-  the object at the prefix's real path when the child starts, so code in the
+  `ISOLATED` the granted paths (the tool's declared `path_grants`, cut to the
+  bag's prefixes) are also Landlock rules, each bound to the object at the
+  path's real path when the child starts, so code in the
   child reaches no host path beyond its own code, its working directory and
   those grants, even past the tool's own checks (the next item says what the
   child's code covers); at
@@ -276,10 +335,25 @@ untrusted text there.
   child reports is audited only when the parent's own bag denies that
   resource. A bounded child is a resource bound, not isolation: it runs as the
   same user and is for fairlib's own compute, never model-written code.
+- A bounded child does not start a bounded child: the inherited bounded-run
+  methods of `AbstractSecurityManager` refuse a run requested inside one with
+  `SandboxUnavailableError`, reading `current_isolation()`. That level is a
+  context variable: the thread the entry point runs on and the
+  `asyncio.to_thread` and `copy_context().run` calls fairlib makes carry it,
+  but a plain `threading.Thread`, a `ThreadPoolExecutor.submit` or a
+  `loop.run_in_executor` that the entry point's own code starts does not, so
+  a run requested from such a thread is not refused. Only the code an adopter
+  writes for the child starts those threads; model-written code runs at
+  `ISOLATED`, under the seccomp and Landlock rules a further child inherits.
 - An isolated child reaches a host path beyond its code and working directory
-  only through the bag's path grants. With no bag it holds no path rule at
-  all, so an isolated rooted file tool reaches nothing under its root; the
-  root is a constructor argument, not a grant. The whole package directory of
+  only through its tool's declared `path_grants`, cut to the bag's path
+  prefixes when a bag is carried (the intersection, never wider than either),
+  or, for a tool that declares none, through the bag's path prefixes. With no
+  bag the declaration alone applies: an isolated rooted file tool reads its
+  root, and an isolated `ShellTool` or rooted write tool writes its root, and
+  only its root. A declared path is resolved when the declaration is built,
+  so a dispatch whose declared path has come to pass a link is refused before
+  any child starts. The whole package directory of
   an isolated tool's module is readable by the child, so keep secrets out of
   that package.
 - The isolated child's seccomp filter lets a call that names a process by pid

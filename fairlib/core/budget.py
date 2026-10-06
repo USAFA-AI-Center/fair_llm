@@ -18,10 +18,14 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import errno
 import json
+import logging
 import math
 import os
+import re
 import threading
+import uuid
 import weakref
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -40,6 +44,7 @@ from typing import (
     List,
     Optional,
     Sequence,
+    Set,
     Tuple,
     TypeVar,
 )
@@ -51,6 +56,7 @@ from fairlib.core.errors import (
 )
 from fairlib.core.events import BudgetExceededEvent
 from fairlib.core.limits import (
+    exact_int,
     exact_isinstance,
     exact_str,
     exception_text,
@@ -62,8 +68,8 @@ from fairlib.core.limits import (
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Usage
 from fairlib.core.persistence import (
-    fsync_directory,
-    read_json_document,
+    _fsync_directory_confirmed,
+    _read_json_document_no_follow,
     write_text_atomic,
 )
 from fairlib.core.posix_file_lock import PosixFileLock
@@ -135,6 +141,12 @@ def estimate_messages_tokens(
     return max(0, total)
 
 
+def _setting_int(group: object, name: str) -> int:
+    """An integer setting under limits.budget as an exact int; unset reads as 0."""
+    value = getattr(group, name, 0)
+    return exact_int(0 if value is None else value, f"limits.budget.{name}")
+
+
 class CostBudget:
     """Session and calendar-day USD ceilings with a pre-call gate.
 
@@ -158,12 +170,22 @@ class CostBudget:
     reserve among them is refused at once. A step that arrives after the
     wait ran out waits in full again, so a peer that stays stuck costs each
     later arrival a whole wait.
-    The settle and release a busy or failing write cannot land are kept in
-    process, logged, and written by the next transaction. Reads that only
+    The settle and release a busy or failing write cannot land are written,
+    one file per deferral, to <ledger>.deferred/, and the next ledger
+    transaction of any budget in any process folds each such file into the
+    ledger exactly once, on the day it was deferred for (see
+    _fold_side_files); a deferral whose file cannot be written is kept in
+    process, logged, and written by this budget's next transaction. The
+    ledger records the files it folded under the key "folded" until they
+    are removed, and counts its writes under the key "seq". Reads that only
     advise (the constructor, a day roll, gate_before_call) take no lock:
-    every write is an atomic rename, so a read sees a whole file. Durable
-    writes make one ledger a serial resource of roughly one write per two
-    fsyncs.
+    every write is an atomic rename, so a read sees a whole file, and a
+    read whose two reads of the ledger see different counts was crossed by
+    a transaction and is read again (see _read_day_spent_unlocked). The
+    ledger, its side files and its lock file are opened without following
+    a symbolic link: a ledger path that is a link is refused, and so is a
+    ledger holding a negative day value. Durable writes make one ledger a
+    serial resource of roughly one write per two fsyncs.
 
     The figures (session_spent_usd, reserved_usd, day_spent_usd) and attach
     never wait on a ledger step: they use a short lock that is never held
@@ -223,7 +245,9 @@ class CostBudget:
         self._session_ceiling = session_ceiling
         self._day_ceiling = day_ceiling
         self._rates = rates
-        self._estimated_completion_tokens = max(0, int(estimated_completion_tokens))
+        self._estimated_completion_tokens = exact_int(
+            estimated_completion_tokens, "CostBudget estimated_completion_tokens"
+        )
         self._day_ledger_path = (
             Path(day_ledger_path) if day_ledger_path is not None else None
         )
@@ -282,8 +306,8 @@ class CostBudget:
                     getattr(budget, "usd_per_completion_token", 0.0) or 0.0
                 ),
             ),
-            estimated_completion_tokens=int(
-                getattr(budget, "estimated_completion_tokens", 0) or 0
+            estimated_completion_tokens=_setting_int(
+                budget, "estimated_completion_tokens"
             ),
             day_ledger_path=Path(ledger_raw) if ledger_raw else None,
             events=events,
@@ -328,9 +352,12 @@ class CostBudget:
             self._attachments.add(events)
 
     def cost_usd(self, prompt_tokens: int, completion_tokens: int = 0) -> float:
-        """USD for the given token counts at configured rates."""
-        prompt = max(0, int(prompt_tokens))
-        completion = max(0, int(completion_tokens))
+        """USD for the given token counts at configured rates.
+
+        Each count is an exact non-negative int, or ConfigurationError.
+        """
+        prompt = exact_int(prompt_tokens, "CostBudget prompt_tokens")
+        completion = exact_int(completion_tokens, "CostBudget completion_tokens")
         return (
             prompt * self._rates.usd_per_prompt_token
             + completion * self._rates.usd_per_completion_token
@@ -350,8 +377,12 @@ class CostBudget:
         return self.cost_usd(prompt_tokens, completion_tokens)
 
     def mark_ledger_unusable(self, reason: object = None) -> None:
-        """Fail closed after settle/release ledger I/O failed (paid reply kept)."""
-        with self._lock:
+        """Fail closed after settle/release ledger I/O failed (paid reply kept).
+
+        The flag is set under the short figures lock, so this returns at
+        once even while a step holds the budget across a ledger wait.
+        """
+        with self._state_lock:
             self._ledger_unusable = True
 
     @contextmanager
@@ -380,10 +411,12 @@ class CostBudget:
                 exception_type_name(exc),
                 exception_text(exc),
             )
-            self.mark_ledger_unusable(exc)
+            self.mark_ledger_unusable()
 
     def _raise_if_ledger_unusable_locked(self) -> None:
-        if not self._ledger_unusable:
+        with self._state_lock:
+            unusable = self._ledger_unusable
+        if not unusable:
             return
         if self._try_clear_ledger_unusable_locked():
             return
@@ -401,7 +434,8 @@ class CostBudget:
         # A busy lock intentionally propagates as DayLedgerBusyError.
         except (ConfigurationError, OSError):
             return False
-        self._ledger_unusable = False
+        with self._state_lock:
+            self._ledger_unusable = False
         return True
 
     def gate_before_call(self, estimated_usd: float) -> None:
@@ -584,7 +618,7 @@ class CostBudget:
         completion_n = completion or 0
         if prompt_n <= 0 and completion_n <= 0:
             return floor
-        return self.cost_usd(prompt_n, completion_n)
+        return self.cost_usd(max(0, prompt_n), max(0, completion_n))
 
     def settle_usd(self, usd: float) -> None:
         """Add a positive USD amount to the ledgers; mark hard-stop if crossed.
@@ -802,14 +836,13 @@ class CostBudget:
     def _load_day_spent(self, day_key: str) -> float:
         """Read one day's spend without a lock, deferred deltas included.
 
-        Every ledger write is an atomic rename, so the read sees a whole
-        file; the deferred deltas are written by the next transaction.
+        The ledger and the side files not yet folded into it are read as
+        _read_day_spent_unlocked reads them; the deltas this budget keeps in
+        process are added.
         """
         if self._day_ledger_path is None:
             return 0.0
-        path = self._day_ledger_path
-        data = self._read_ledger_object_unlocked(path)
-        return self._require_day_usd(data, day_key, path) + (
+        return _read_day_spent_unlocked(self._day_ledger_path, day_key) + (
             self._pending_day_deltas.get(day_key, 0.0)
         )
 
@@ -859,10 +892,14 @@ class CostBudget:
         The caller holds self._lock; the lock order is that lock, the
         ledger's in-process gate, then the cross-process flock (see
         _ledger_locks for how a wait that runs out or is abandoned ends).
-        Deferred deltas are folded into the document before change sees it,
-        and are cleared only once the write lands. The document is written
-        once, when it changed, and the directory is fsynced after both locks
-        are released. Nothing is written when change raises.
+        The side files of every deferral (_fold_side_files) and the deltas
+        this budget keeps in process are folded into the document before
+        change sees it; the in-process ones are cleared only once the write
+        lands. The document is written once, when it changed, with its
+        write count "seq" one higher. After both locks are released the
+        ledger's directory is fsynced, and only when that sync is confirmed
+        are the folded side files removed, then their directory fsynced.
+        Nothing is written when change raises.
         """
         path = self._day_ledger_path
         if path is None:
@@ -873,19 +910,21 @@ class CostBudget:
         with _ledger_locks(lane, path):
             data = self._read_ledger_object_unlocked(path)
             before = dict(data)
+            folded_files = _fold_side_files(data, path)
             for day_key, delta in self._pending_day_deltas.items():
                 data[day_key] = max(
                     0.0, self._require_day_usd(data, day_key, path) + delta
                 )
             result = change(data)
             if data != before:
+                data[_SEQ_KEY] = _ledger_seq(before, path) + 1
                 write_text_atomic(
                     path, json.dumps(data, sort_keys=True), sync_directory=False
                 )
                 written = True
             self._pending_day_deltas.clear()
-        if written:
-            fsync_directory(path.parent)
+        if written or folded_files:
+            _remove_folded_side_files(path, folded_files)
         return result
 
     def _apply_day_deltas_locked(
@@ -927,22 +966,50 @@ class CostBudget:
                 exception_text(exc),
             )
             before = self._day_spent
+            deferred: Dict[str, float] = {}
             for day_key, delta in undo.items():
-                self._defer_day_delta_locked(day_key, delta)
+                deferred[day_key] = deferred.get(day_key, 0.0) + delta
                 if day_key == today:
                     before = max(0.0, before + delta)
             after = before
             if charge > 0.0:
-                self._defer_day_delta_locked(today, charge)
+                deferred[today] = deferred.get(today, 0.0) + charge
                 after = before + charge
+            self._defer_day_deltas_locked(deferred)
             return before, after
         return before, after
 
-    def _defer_day_delta_locked(self, day_key: str, delta: float) -> None:
-        """Keep a delta in process until the next ledger transaction writes it."""
-        self._pending_day_deltas[day_key] = (
-            self._pending_day_deltas.get(day_key, 0.0) + delta
-        )
+    def _defer_day_deltas_locked(self, deltas: Dict[str, float]) -> None:
+        """Write one call's deferred deltas to a side file of their own.
+
+        Any ledger transaction of any process folds the file exactly once.
+        When the file cannot be written the deltas are kept in process and
+        logged, for this budget's next transaction to write; a side-file
+        directory that is a symbolic link is refused with ConfigurationError
+        after the deltas are kept.
+        """
+        if not deltas:
+            return
+        path = self._day_ledger_path
+        if path is None:
+            raise ConfigurationError("this CostBudget has no day ledger.")
+        try:
+            _write_side_file(path, deltas)
+        except (OSError, ConfigurationError) as exc:
+            for day_key, delta in deltas.items():
+                self._pending_day_deltas[day_key] = (
+                    self._pending_day_deltas.get(day_key, 0.0) + delta
+                )
+            logger.warning(
+                "CostBudget could not write the deferred day ledger deltas for "
+                "%s to a side file; they are kept in process for this budget's "
+                "next write: %s: %s",
+                path,
+                exception_type_name(exc),
+                exception_text(exc),
+            )
+            if exact_isinstance(exc, ConfigurationError):
+                raise
 
     @staticmethod
     def _require_day_usd(data: dict, day_key: str, path: Path) -> float:
@@ -953,21 +1020,26 @@ class CostBudget:
             raise ConfigurationError(
                 f"day ledger at {path} has a non-numeric USD value for {day_key}."
             )
+        if parsed < 0.0:
+            raise ConfigurationError(
+                f"day ledger at {path} is corrupt: a negative USD value for {day_key}."
+            )
         return float(parsed)
 
     @staticmethod
     def _read_ledger_object_unlocked(path: Path) -> dict:
         """Read the day ledger with the strict persisted-file reader.
 
-        A missing ledger is an empty day. One that is not valid UTF-8 or one
-        JSON value, repeats a day, holds a number too long to read, nests
-        too deep, cannot be read or is not an object is a ConfigurationError,
-        so the budget fails closed on it.
+        A missing ledger is an empty day. One that is a symbolic link (the
+        open does not follow it), is not valid UTF-8 or one JSON value,
+        repeats a day, holds a number too long to read, nests too deep,
+        cannot be read or is not an object is a ConfigurationError, so the
+        budget fails closed on it.
         """
-        if not path.is_file():
-            return {}
         try:
-            data = read_json_document(path, what="Day ledger")
+            data = _read_json_document_no_follow(path, what="Day ledger")
+        except FileNotFoundError:
+            return {}
         except ConfigurationError as exc:
             raise ConfigurationError(
                 f"day ledger at {path} is corrupt: {exception_text(exc)}"
@@ -1060,6 +1132,300 @@ def _undo_deltas(removed: Sequence[Tuple[str, float]]) -> Dict[str, float]:
     for day_key, part in removed:
         deltas[day_key] = deltas.get(day_key, 0.0) - part
     return deltas
+
+
+# The reserved keys of the ledger document: the ids of the side files folded
+# and not yet known to be removed, and the count of writes made by this code.
+_FOLDED_KEY = "folded"
+_SEQ_KEY = "seq"
+_RESERVED_KEYS = frozenset({_FOLDED_KEY, _SEQ_KEY})
+_SIDE_FILE_NAME = re.compile(r"[0-9a-f]{32}\.json")
+_SIDE_ID = re.compile(r"[0-9a-f]{32}")
+# The record is pruned of removed files once it holds more ids than this.
+_FOLDED_PRUNE_ABOVE = 64
+# Reads of the ledger an unlocked read of the day's spend makes before it
+# settles for its fail-closed bound.
+_UNLOCKED_READ_ATTEMPTS = 3
+# The ledger paths whose unlocked read has settled for that bound since its
+# last exact read in this process: the fallback warns once per run of
+# fallbacks on a path, and logs at debug for the rest of that run.
+_UPPER_BOUND_WARNED: Set[str] = set()
+_UPPER_BOUND_WARNED_LOCK = threading.Lock()
+_O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_O_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
+
+
+def _side_directory(ledger_path: Path) -> Path:
+    """The directory of the ledger's deferred side files, <ledger>.deferred."""
+    return ledger_path.with_name(ledger_path.name + ".deferred")
+
+
+def _open_side_directory(directory: Path, *, create: bool) -> Optional[int]:
+    """Open the side-file directory without following a link; None when it is absent.
+
+    With create, a missing directory is made with mode 0700 first.
+
+    Raises:
+        ConfigurationError: When the path is a symbolic link or not a
+            directory.
+        OSError: When the directory cannot be made or opened otherwise.
+    """
+    if create:
+        try:
+            os.mkdir(directory, 0o700)
+        except FileExistsError:
+            pass
+    try:
+        return os.open(directory, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW | _O_CLOEXEC)
+    except FileNotFoundError:
+        if create:
+            raise
+        return None
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise ConfigurationError(
+                f"day ledger side-file directory {directory} is a symbolic link "
+                "or not a directory; it is never followed."
+            ) from exc
+        raise
+
+
+def _write_side_file(ledger_path: Path, deltas: Dict[str, float]) -> None:
+    """Write one deferral's deltas, day key to USD, to a new side file.
+
+    The file is named by a fresh uuid4 and written whole (write_text_atomic);
+    its writer never rewrites or removes it, and takes no ledger lock.
+    """
+    directory = _side_directory(ledger_path)
+    fd = _open_side_directory(directory, create=True)
+    if fd is not None:
+        os.close(fd)
+    write_text_atomic(
+        directory / f"{uuid.uuid4().hex}.json", json.dumps(deltas, sort_keys=True)
+    )
+
+
+def _ledger_seq(data: dict, path: Path) -> int:
+    """The ledger's write count; 0 when a writer that keeps none wrote it."""
+    seq = data.get(_SEQ_KEY, 0)
+    if type(seq) is not int or seq < 0:
+        raise ConfigurationError(
+            f"day ledger at {path} is corrupt: its {_SEQ_KEY} is not a whole "
+            "number 0 or more."
+        )
+    return seq
+
+
+def _folded_ids(data: dict, path: Path) -> List[str]:
+    """The ids the ledger records as folded and not yet known to be removed."""
+    folded = data.get(_FOLDED_KEY, [])
+    if type(folded) is not list or not all(
+        type(item) is str and _SIDE_ID.fullmatch(item) for item in folded
+    ):
+        raise ConfigurationError(
+            f"day ledger at {path} is corrupt: its {_FOLDED_KEY} is not a list "
+            "of side-file ids."
+        )
+    return list(folded)
+
+
+def _side_file_deltas(data: object, where: str) -> Dict[str, float]:
+    """A side file's deltas, day key to USD; anything else is ConfigurationError."""
+    if not exact_isinstance(data, dict):
+        raise ConfigurationError(f"{where} is corrupt: not a JSON object.")
+    deltas: Dict[str, float] = {}
+    for day_key, value in data.items():
+        delta = optional_float(value)
+        if type(day_key) is not str or day_key in _RESERVED_KEYS or delta is None:
+            raise ConfigurationError(
+                f"{where} is corrupt: it holds something other than day keys and "
+                "finite USD values."
+            )
+        deltas[day_key] = delta
+    return deltas
+
+
+def _read_side_file(name: str, directory: Path, dir_fd: int) -> Dict[str, float]:
+    where = f"day ledger side file {directory / name}"
+    data = _read_json_document_no_follow(
+        name, what="Day ledger side file", dir_fd=dir_fd
+    )
+    return _side_file_deltas(data, where)
+
+
+def _fold_side_files(data: dict, path: Path) -> List[str]:
+    """Fold every deferred side file into the ledger document; return the names to remove.
+
+    Runs inside every ledger transaction, under the ledger's locks, before
+    the transaction's change sees data. A listed file whose id the record
+    holds was folded by an earlier transaction and is only removed, never
+    folded again; every other file is read (a corrupt one is
+    ConfigurationError, so the transaction fails closed) and each of its
+    deltas is added to its own day key, never below 0, and its id joins the
+    record. When the record holds more than 64 ids, the side directory is
+    fsynced and, only when that sync is confirmed, the ids whose files are
+    no longer listed leave it.
+
+    Invariant: every delta written to a side file is applied to the ledger
+    exactly once, on the day key it was deferred for, once any ledger
+    transaction runs after the file's rename. A folded file is removed only
+    after the ledger directory's fsync is confirmed (_remove_folded_side_files),
+    and an id leaves the record only after a confirmed side-directory fsync
+    shows its file absent; ids are never reused, so a removed id never comes
+    back as a file to fold.
+    """
+    directory = _side_directory(path)
+    folded = _folded_ids(data, path)
+    fd = _open_side_directory(directory, create=False)
+    if fd is None:
+        return []
+    try:
+        names = sorted(
+            name for name in os.listdir(fd) if _SIDE_FILE_NAME.fullmatch(name)
+        )
+        recorded = set(folded)
+        remove = [name for name in names if name[:-5] in recorded]
+        for name in names:
+            side_id = name[:-5]
+            if side_id in recorded:
+                continue
+            for day_key, delta in _read_side_file(name, directory, fd).items():
+                data[day_key] = max(
+                    0.0, CostBudget._require_day_usd(data, day_key, path) + delta
+                )
+            folded.append(side_id)
+            remove.append(name)
+    finally:
+        os.close(fd)
+    if len(folded) > _FOLDED_PRUNE_ABOVE and _fsync_directory_confirmed(directory):
+        listed = {name[:-5] for name in names}
+        folded = [side_id for side_id in folded if side_id in listed]
+    if folded:
+        data[_FOLDED_KEY] = folded
+    else:
+        data.pop(_FOLDED_KEY, None)
+    return remove
+
+
+def _remove_folded_side_files(path: Path, names: Sequence[str]) -> None:
+    """After a transaction released its locks: make its ledger write durable, then remove.
+
+    The ledger's directory is fsynced first; only when that sync is
+    confirmed are the folded side files removed (a file another
+    transaction already removed is skipped), then their directory is
+    fsynced. Unconfirmed, nothing is removed: the files stay, their ids stay
+    recorded, and a later transaction removes them without folding them
+    again.
+    """
+    if not _fsync_directory_confirmed(path.parent) or not names:
+        return
+    directory = _side_directory(path)
+    try:
+        fd = _open_side_directory(directory, create=False)
+    except (OSError, ConfigurationError) as exc:
+        logger.warning(
+            "Could not open the day ledger side-file directory %s to remove "
+            "folded files; a later transaction removes them: %s: %s",
+            log_safe(str(directory)),
+            exception_type_name(exc),
+            exception_text(exc),
+        )
+        return
+    if fd is None:
+        return
+    try:
+        for name in names:
+            try:
+                os.unlink(name, dir_fd=fd)
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                logger.warning(
+                    "Could not remove the folded day ledger side file %s; a later "
+                    "transaction removes it: %s",
+                    log_safe(str(directory / name)),
+                    exception_text(exc),
+                )
+    finally:
+        os.close(fd)
+    _fsync_directory_confirmed(directory)
+
+
+def _read_side_files(path: Path) -> Dict[str, Dict[str, float]]:
+    """Every listed side file's deltas by id, read without a lock.
+
+    A listed file that is gone by the time it is opened was removed by a
+    transaction after it folded the file, so it is skipped; a corrupt one is
+    ConfigurationError.
+    """
+    directory = _side_directory(path)
+    fd = _open_side_directory(directory, create=False)
+    if fd is None:
+        return {}
+    try:
+        deferred: Dict[str, Dict[str, float]] = {}
+        for name in sorted(os.listdir(fd)):
+            if not _SIDE_FILE_NAME.fullmatch(name):
+                continue
+            try:
+                deferred[name[:-5]] = _read_side_file(name, directory, fd)
+            except FileNotFoundError:
+                continue
+        return deferred
+    finally:
+        os.close(fd)
+
+
+def _read_day_spent_unlocked(path: Path, day_key: str) -> float:
+    """One day's spend from the ledger and its unfolded side files, without a lock.
+
+    The ledger is read, then the side files, then the ledger again. When the
+    two ledger reads carry the same write count no transaction committed in
+    between, so the first read's day value plus the deltas of the files its
+    record does not hold is exact. Otherwise the read is made again, at most
+    three times in all; when every attempt was crossed by a transaction, the
+    result is the last ledger read's day value plus only the positive deltas
+    of the files its record does not hold, a bound never below the spend of
+    the deferrals the read saw, so a gate deciding on it refuses early
+    rather than late; that fallback is logged as a warning the first time
+    it happens for a ledger path in the process, and at debug after that
+    until a read of that path is exact again, so a writer storm that keeps
+    crossing the reads warns once, and a later storm warns again.
+    """
+    last: dict = {}
+    deferred: Dict[str, Dict[str, float]] = {}
+    for _ in range(_UNLOCKED_READ_ATTEMPTS):
+        first = CostBudget._read_ledger_object_unlocked(path)
+        deferred = _read_side_files(path)
+        last = CostBudget._read_ledger_object_unlocked(path)
+        if _ledger_seq(first, path) == _ledger_seq(last, path):
+            if str(path) in _UPPER_BOUND_WARNED:
+                with _UPPER_BOUND_WARNED_LOCK:
+                    _UPPER_BOUND_WARNED.discard(str(path))
+            recorded = set(_folded_ids(first, path))
+            spent = CostBudget._require_day_usd(first, day_key, path) + sum(
+                deltas.get(day_key, 0.0)
+                for side_id, deltas in deferred.items()
+                if side_id not in recorded
+            )
+            return max(0.0, spent)
+    recorded = set(_folded_ids(last, path))
+    with _UPPER_BOUND_WARNED_LOCK:
+        first = str(path) not in _UPPER_BOUND_WARNED
+        _UPPER_BOUND_WARNED.add(str(path))
+    logger.log(
+        logging.WARNING if first else logging.DEBUG,
+        "CostBudget day ledger %s changed during each of %d reads; the day's "
+        "spend is read as an upper bound (positive deferred deltas only).",
+        path,
+        _UNLOCKED_READ_ATTEMPTS,
+    )
+    return CostBudget._require_day_usd(last, day_key, path) + sum(
+        max(0.0, deltas.get(day_key, 0.0))
+        for side_id, deltas in deferred.items()
+        if side_id not in recorded
+    )
 
 
 class _LedgerLane:

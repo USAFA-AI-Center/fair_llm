@@ -22,11 +22,13 @@ worker's internal transcript cannot pollute the parent's context.
 
 import asyncio
 import uuid
+from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import (
     Any,
     FrozenSet,
     Iterable,
+    Iterator,
     Mapping,
     Optional,
     Sequence,
@@ -41,11 +43,13 @@ from pydantic import BaseModel, Field
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.capability_bag import CapabilityBag, attenuate
 from fairlib.core.errors import (
+    CapabilityAttenuationError,
     ConfigurationError,
     ToolInputValidationError,
     ToolInvocationError,
 )
 from fairlib.core.interfaces.communicator import AbstractCommunicator
+from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import (
     AbstractTool,
@@ -58,7 +62,8 @@ from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.core.security_context import (
     current_security_manager,
-    security_manager_scope,
+    reset_security_manager,
+    set_security_manager,
 )
 
 logger = get_logger(__name__)
@@ -146,9 +151,16 @@ class WorkerAgentTool(AbstractTool):
     acall deliberately does not catch worker failures: the executor
     boundary converts any raise, typed or not, into a failed
     ToolCallResult, so a failing worker becomes a failure observation for
-    the manager and never aborts sibling delegations. The two raises acall
-    adds are its own contract checks: a delegation cycle, and a worker
-    whose arun violates the str return contract.
+    the manager and never aborts sibling delegations. A security refusal
+    is the exception (ToolCallResult.security_refusal): a nested worker's
+    CapabilityAttenuationError or refused bag read, and the refusal of the
+    delegation's own binding when its child bag grants outside the bag of
+    the run delegating to it, settle the call and end the manager's run
+    instead of reaching its model. The raises acall adds are a delegation
+    cycle, a worker whose arun violates the str return contract, a
+    worker_bag with no parent_bag, and the delegation-bag refusals: a
+    worker_bag that widens parent_bag, and a child bag outside the
+    delegating run's bag.
     """
 
     output_schema = WorkerSummaryResult
@@ -319,11 +331,13 @@ class WorkerAgentTool(AbstractTool):
                 return name
         return None
 
-    def _requested_bag(self) -> Optional[CapabilityBag]:
-        """Child grants requested for this spawn."""
+    def _requested_bag_under(
+        self, parent_bag: Optional[CapabilityBag]
+    ) -> Optional[CapabilityBag]:
+        """Child grants a spawn requests when parent_bag is the tool's parent bag."""
         if self.worker_bag is not None:
             return self.worker_bag
-        if self.parent_bag is None:
+        if parent_bag is None:
             return None
         # Default request: parent tools intersect the worker's registered
         # tools, each granted by name and by its required_capability tag
@@ -350,7 +364,7 @@ class WorkerAgentTool(AbstractTool):
             tools, models=[model_id] if model_id else None
         )
         return CapabilityBag(
-            tools=requested.tools & self.parent_bag.tools,
+            tools=requested.tools & parent_bag.tools,
             path_prefixes=frozenset(),
             hosts=frozenset(),
             models=requested.models,
@@ -362,13 +376,26 @@ class WorkerAgentTool(AbstractTool):
         Used when wiring nested WorkerAgentTools so grandchildren attenuate
         under this tool's actual ceiling, not the raw parent grants.
         """
-        parent = self.parent_bag
-        if parent is None:
+        return self._child_bag_under(self.parent_bag)
+
+    def _child_bag_under(
+        self, parent_bag: Optional[CapabilityBag]
+    ) -> Optional[CapabilityBag]:
+        """The bag a spawn installs when parent_bag is the tool's parent bag.
+
+        Pure: reads the tool and its worker, changes neither. Raises
+        CapabilityAttenuationError when the request widens parent_bag.
+        """
+        if parent_bag is None:
             return self.worker_bag
-        requested = self._requested_bag()
+        return self._attenuated_under(parent_bag)
+
+    def _attenuated_under(self, parent_bag: CapabilityBag) -> CapabilityBag:
+        """The requested grants attenuated under parent_bag, refusing a widening."""
+        requested = self._requested_bag_under(parent_bag)
         if requested is None:
             requested = CapabilityBag()
-        return attenuate(parent, requested)
+        return attenuate(parent_bag, requested)
 
     def _derive_child_manager(
         self, child: CapabilityBag
@@ -395,7 +422,14 @@ class WorkerAgentTool(AbstractTool):
             if ambient is not None:
                 child_manager = ambient.with_capability_bag(child)
             else:
-                child_manager = BasicSecurityManager(capability_bag=child)
+                # No manager to copy a bus from: the fresh one publishes on
+                # the worker's executor bus, the bus the worker agent binds
+                # on a manager its executor holds when it is built.
+                bus = getattr(executor, "event_bus", None)
+                child_manager = BasicSecurityManager(
+                    capability_bag=child,
+                    events=bus if isinstance(bus, AbstractEventBus) else None,
+                )
             executor.security_manager = child_manager
             return previous, child_manager
         child_manager = previous.with_capability_bag(child)
@@ -411,16 +445,69 @@ class WorkerAgentTool(AbstractTool):
         is None when parent_bag is unset. Replaces the whole manager on the
         executor when present rather than mutating a shared parent bag, so
         concurrent fan-out cannot race on grants. Ambient scope in acall
-        binds the child for every worker shape, including bare BaseAgent.
+        binds the child for every worker shape, including bare BaseAgent,
+        and that binding holds the child bag inside the bag of the run
+        delegating to it (_child_scope).
+
+        Raises:
+            CapabilityAttenuationError: When the requested grants widen
+                parent_bag.
+            ConfigurationError: When the tool carries a worker_bag and no
+                parent_bag.
         """
         parent = self.parent_bag
         if parent is None:
+            if self.worker_bag is not None:
+                raise ConfigurationError(
+                    f"Worker tool '{self.name}' carries a worker_bag but no "
+                    "parent_bag to attenuate it under, so its worker would run "
+                    "with no bag at all. Build the team with build_worker_manager "
+                    "and a capability_bag, or set parent_bag on the tool."
+                )
             return _NO_BAG_RESTORE, None
-        requested = self._requested_bag()
-        if requested is None:
-            requested = CapabilityBag()
-        child = attenuate(parent, requested)
+        child = self._attenuated_under(parent)
         return self._derive_child_manager(child)
+
+    @contextmanager
+    def _child_scope(
+        self, child_manager: Optional[AbstractSecurityManager]
+    ) -> Iterator[None]:
+        """Bind child_manager around the delegation, naming this tool when the seam refuses it.
+
+        The binding is the seam's (set_security_manager), which holds the
+        child bag inside the bag of the run delegating to it, so a tool
+        wired or changed after build_worker_manager with a wider parent_bag
+        never runs its worker wider than its delegator. Nothing is bound
+        when child_manager is None.
+
+        Raises:
+            CapabilityAttenuationError: When the child bag grants outside
+                the delegating run's bag, naming the tool and carrying the
+                seam's refusal, with its excess, as the cause.
+            ConfigurationError: When a bag read the binding makes is
+                refused, unchanged.
+        """
+        if child_manager is None:
+            yield
+            return
+        try:
+            token = set_security_manager(child_manager)
+        except CapabilityAttenuationError as exc:
+            if type(exc) is not CapabilityAttenuationError:
+                raise
+            raise CapabilityAttenuationError(
+                f"Worker tool '{self.name}' would run its worker under a bag "
+                "wider than the bag of the run delegating to it. "
+                f"{exception_text(exc)} A worker tool's parent_bag lies inside "
+                "the bag its delegator runs under; build the team with "
+                "build_worker_manager under that bag.",
+                parent=exc.parent,
+                requested=exc.requested,
+            ) from exc
+        try:
+            yield
+        finally:
+            reset_security_manager(token)
 
     def _restore_bag(self, previous: _BagRestoreToken) -> None:
         """Restore the worker executor's prior security manager after a run."""
@@ -465,6 +552,10 @@ class WorkerAgentTool(AbstractTool):
         answer violates the BaseAgent str return contract and raises
         ToolInvocationError so the delegation surfaces as a named failure
         rather than a blank observation the manager would reason against.
+        A child bag outside the bag of the run delegating to it raises
+        CapabilityAttenuationError before the worker runs, and a worker's
+        own security refusal propagates unchanged; either ends the
+        manager's run (ToolCallResult.security_refusal).
         """
         chain = _DELEGATION_CHAIN.get()
         if id(self) in chain:
@@ -480,22 +571,23 @@ class WorkerAgentTool(AbstractTool):
         try:
             async with self._delegation_lock:
                 previous_sm, child_manager = self._install_child_bag()
-                self._clear_worker_memory()
-                subtask = self._compose_task(tool_input)
-                # The full subtask travels on the audited event channel
-                # (ToolCallPreEvent); the log line is a trace.
-                logger.info(
-                    "Delegating to worker tool '%s': %s",
-                    self.name,
-                    subtask,
-                )
                 # Ambient contextvar is the single source of truth for the
                 # delegation: model/path/host guards read it even when the
-                # worker has no tool_executor to install onto.
-                if child_manager is not None:
-                    with security_manager_scope(child_manager):
-                        answer = await self.worker.arun(subtask)
-                else:
+                # worker has no tool_executor to install onto. It is bound
+                # before the subtask is composed, so on a refused binding the
+                # worker never runs (no model call, no tool, no subtask
+                # composed or logged); the finally restores the worker
+                # executor's manager and clears the worker's memory.
+                with self._child_scope(child_manager):
+                    self._clear_worker_memory()
+                    subtask = self._compose_task(tool_input)
+                    # The full subtask travels on the audited event channel
+                    # (ToolCallPreEvent); the log line is a trace.
+                    logger.info(
+                        "Delegating to worker tool '%s': %s",
+                        self.name,
+                        subtask,
+                    )
                     answer = await self.worker.arun(subtask)
                 if not isinstance(answer, str):
                     raise ToolInvocationError(

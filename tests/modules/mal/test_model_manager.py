@@ -866,3 +866,22 @@ def test_the_adapter_kwargs_always_carry_the_timeout_slot():
     kwargs = manager._adapter_kwargs(manager.settings.models["m"])
     assert "timeout" in kwargs
     assert kwargs["timeout"] is None
+
+
+def test_an_unbindable_configuration_message_holds_no_raw_exception_text(monkeypatch):
+    class _Unrenderable(TypeError):
+        def __str__(self) -> str:
+            raise RuntimeError("a message that cannot be rendered")
+
+    class _Signature:
+        def bind(self, **kwargs):
+            raise _Unrenderable()
+
+    monkeypatch.setitem(manager_module._PROVIDERS, "ollama", _recording_factory([]))
+    monkeypatch.setattr(manager_module, "signature", lambda factory: _Signature())
+    manager = ModelManager(
+        _settings({"local": ModelSettings(provider="ollama", model_name="qwen:7b")})
+    )
+    with pytest.raises(ConfigurationError) as caught:
+        manager.get_model("local")
+    assert "<unrenderable" in str(caught.value)

@@ -93,7 +93,9 @@ def _budget(ledger: Path) -> CostBudget:
 
 
 def _day_total(ledger: Path) -> float:
-    return sum(json.loads(ledger.read_text(encoding="utf-8")).values())
+    """The ledger's day values summed; its reserved keys folded and seq are not days."""
+    document = json.loads(ledger.read_text(encoding="utf-8"))
+    return sum(v for k, v in document.items() if k not in ("folded", "seq"))
 
 
 @pytest.fixture

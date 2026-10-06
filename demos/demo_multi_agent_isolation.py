@@ -10,6 +10,7 @@ worker under a parent CapabilityBag. Shows:
   - Opt-in communicator handoff of the summary only
   - Child bag attenuates tools; ungranted tools are denied
   - Model axis: parent must grant the worker model id for spawn to succeed
+  - A manager that carries a bag must be told the bag its workers run under
 
 Requirements: a local HuggingFace model (transformers; GPU recommended).
 The first run downloads the weights. Set FAIR_LLM_DEMO_MODEL to override.
@@ -36,7 +37,11 @@ from fairlib import (
     WorkingMemory,
     build_worker_manager,
 )
-from fairlib.core.errors import CapabilityAttenuationError, ToolInvocationError
+from fairlib.core.errors import (
+    CapabilityAttenuationError,
+    ConfigurationError,
+    ToolInvocationError,
+)
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import (
     AbstractTool,
@@ -131,14 +136,23 @@ async def main() -> int:
         side_effect=SideEffect.READ_ONLY,
     )
 
+    print("\n--- A bagged manager names the bag its workers run under ---")
+    bagged = BasicSecurityManager(capability_bag=parent_bag)
+    try:
+        build_worker_manager(llm, [researcher], security_manager=bagged)
+    except ConfigurationError as exc:
+        print(f"refused: ConfigurationError: {exc}")
     communicator = InMemoryCommunicator()
     manager = build_worker_manager(
         llm,
         [researcher],
+        security_manager=bagged,
         capability_bag=parent_bag,
         communicator=communicator,
         max_steps=6,
     )
+    print("workers' bag:", researcher.parent_bag)
+    print("equal to the bag passed:", researcher.parent_bag == parent_bag)
 
     print("\n--- Delegation under capability bag ---")
     answer = await manager.arun(

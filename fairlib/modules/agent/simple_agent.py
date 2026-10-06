@@ -25,6 +25,7 @@ from typing import (
     NamedTuple,
     NoReturn,
     Optional,
+    Sequence,
     Tuple,
     Union,
 )
@@ -33,7 +34,6 @@ from fairlib.core.base_agent import BaseAgent
 from fairlib.core.budget import CostBudget, require_cost_budget
 from fairlib.core.capabilities import AgentCapability
 from fairlib.core.errors import (
-    CapabilityDeniedError,
     ConfigurationError,
     DegradedResponse,
     FairlibError,
@@ -49,7 +49,6 @@ from fairlib.core.errors import (
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     AgentStepEvent,
-    CapabilityDeniedEvent,
     DegradedResponseEvent,
     GuardType,
     LifecycleHookPoint,
@@ -79,9 +78,11 @@ from fairlib.core.interfaces.lifecycle_hooks import (
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import ToolRunContext
 from fairlib.core.limits import (
     bounded,
+    exact_int,
     exact_isinstance,
     exact_str,
     exception_text,
@@ -106,6 +107,8 @@ from fairlib.core.message import (
 )
 from fairlib.core.model_invocation import reply_usage
 from fairlib.core.security_context import (
+    _manager_method,
+    current_security_manager,
     reset_security_manager,
     set_security_manager,
 )
@@ -178,14 +181,7 @@ def _checked_count(value: object, name: str, minimum: int) -> int:
     The value is never converted: a str, a bool, a float or an int subclass
     is refused by type, an int below minimum by value.
     """
-    wanted = "a non-negative int" if minimum == 0 else f"an int of at least {minimum}"
-    if type(value) is not int:
-        raise ConfigurationError(
-            f"SimpleAgent {name} must be {wanted}; got {type_name(value)}."
-        )
-    if value < minimum:
-        raise ConfigurationError(f"SimpleAgent {name} must be {wanted}; got {value}.")
-    return value
+    return exact_int(value, f"SimpleAgent {name}", minimum=minimum)
 
 
 def _checked_max_tool_retries(value: object) -> int:
@@ -444,10 +440,8 @@ class SimpleAgent(BaseAgent):
         if exec_bus is not self.events:
             executor.bind_event_bus(self.events)
         security = getattr(executor, "security_manager", None)
-        if security is not None:
-            bind_sm = getattr(security, "bind_event_bus", None)
-            if callable(bind_sm):
-                bind_sm(self.events)
+        if isinstance(security, AbstractSecurityManager):
+            security.bind_event_bus(self.events)
         self._tool_executor = executor
 
     @BaseAgent.role_description.setter
@@ -592,14 +586,30 @@ class SimpleAgent(BaseAgent):
                 raises something other than a FairlibError at the start of
                 the run, before the first step (a FairlibError it raises
                 propagates as it is).
+            CapabilityAttenuationError: when the executor's security
+                manager carries no bag, or a bag wider than the enclosing
+                security_manager_scope's (raised before any model call), or
+                when a call of a turn was refused so (a nested agent's
+                refusal, a worker bag wider than its parent, a delegation's
+                child manager bound wider than the run's bag): the batch
+                settles, no retry is dispatched, and the refusal is raised
+                before any observation of it reaches the model or memory.
             ConfigurationError: when generation_options carries a name
                 outside the provider-neutral vocabulary, raised at the
-                run's entry before any model call; or when the wired tool
-                executor breaks the batch contract - it returned a result
-                list not aligned 1:1 with the turn's actions, or raised
-                from aexecute_batch (a tool's own failure never raises
-                here; it becomes a failure observation on the typed
-                result).
+                run's entry before any model call; when a security
+                manager's bag answer is refused (the read raises, answers
+                something other than a CapabilityBag or None, or the
+                manager holds get_capability_bag or a method the dispatch
+                reads as something not callable), at the run's start or at
+                any dispatch or tool read of the run, raised as a refusal
+                of a call is; when the executor's own manager holds
+                begin_run as something not callable, or reading it raises,
+                raised before any model call; or when the wired tool
+                executor breaks the
+                batch contract - it returned a result list not aligned 1:1
+                with the turn's actions, or raised from aexecute_batch (a
+                tool's own failure never raises here; it becomes a failure
+                observation on the typed result).
             ValidatorRejectedError: when every attempt under validator=
                 was rejected. Carries last_response, last_feedback,
                 attempt_count.
@@ -631,7 +641,13 @@ class SimpleAgent(BaseAgent):
         # nothing from another agent's run on a shared model.
         self.llm.bind_event_bus(self.events)
         try:
-            _sec_token = set_security_manager(self.tool_executor.security_manager)
+            # The run's security manager: the executor's own, which the seam
+            # holds under the enclosing scope's bag, or the enclosing one when
+            # it has none.
+            _own_manager = self.tool_executor.security_manager
+            _sec_token = set_security_manager(
+                current_security_manager() if _own_manager is None else _own_manager
+            )
             try:
                 return await self._arun_with_security_bound(
                     user_input,
@@ -663,13 +679,18 @@ class SimpleAgent(BaseAgent):
         # The run's generation options are a provider-neutral contract of the
         # agent channel; a name outside it is refused here, before any call.
         generation_options = checked_generation_options(generation_options)
-        # For stateless worker agents, clear memory at the start of each task.
+        # The executor's own manager begins the run (its per-run EXTERNAL
+        # counter), read by the strict reader: a begin_run held as a value,
+        # or one whose read raises, ends the run typed before any model call.
         security_manager = getattr(self.tool_executor, "security_manager", None)
         begin = (
-            getattr(security_manager, "begin_run", None) if security_manager else None
+            None
+            if security_manager is None
+            else _manager_method(security_manager, "begin_run")
         )
-        if callable(begin):
+        if begin is not None:
             begin()
+        # For stateless worker agents, clear memory at the start of each task.
         if self.stateless and not resume:
             self.memory.clear()
 
@@ -888,9 +909,6 @@ class SimpleAgent(BaseAgent):
                     )
                 )
                 _consecutive_parse_failures = 0
-            except CapabilityDeniedError as exc:
-                self._emit_capability_denied(exc)
-                raise
             except DegradedResponse as exc:
                 self._emit_degraded_response(exc)
                 raise
@@ -1085,6 +1103,7 @@ class SimpleAgent(BaseAgent):
                     "Tool executor raised an untyped error during batch "
                     f"dispatch: {exception_text(dispatch_failure)}"
                 ) from dispatch_failure
+            self._raise_security_refusal(results)
             if self.max_tool_retries > 0 and dispatch_actions:
                 results = await retry_retryable_tool_failures(
                     tool_executor=self.tool_executor,
@@ -1096,6 +1115,7 @@ class SimpleAgent(BaseAgent):
                     step=step,
                     original_batch_size=len(actions),
                 )
+                self._raise_security_refusal(results)
             # One ToolCallScreeningOutcome per call in turn order: a vetoed
             # call is a synthetic failure that never dispatched, and a missing
             # observation is a synthesized failure.
@@ -1655,9 +1675,6 @@ class SimpleAgent(BaseAgent):
             response_msg = await self.llm.ainvoke(
                 rewrite_messages, **dict(generation_options or {})
             )
-        except CapabilityDeniedError as exc:
-            self._emit_capability_denied(exc)
-            raise
         except DegradedResponse as exc:
             self._emit_degraded_response(exc)
             raise
@@ -1715,21 +1732,22 @@ class SimpleAgent(BaseAgent):
             "turn, or a keyed role 'tool' turn on a model that declares tool_results."
         )
 
-    # Event emission helpers
+    @staticmethod
+    def _raise_security_refusal(results: Sequence[ToolCallResult]) -> None:
+        """Raise the first security refusal a settled batch carries.
 
-    def _emit_capability_denied(self, exc: CapabilityDeniedError) -> None:
-        """Emit a CapabilityDeniedEvent for a model-axis denial outside dispatch.
-
-        Observability only, not control flow: the caller re-raises right after.
+        A call refused for security (ToolCallResult.security_refusal: a
+        CapabilityAttenuationError, or the ConfigurationError of a refused
+        bag answer) settles in the batch like any failure; the run ends here
+        with the refusal, typed, before any observation, hook, verifier or
+        memory append sees it, so the model never reads it.
         """
-        self.events.emit(
-            CapabilityDeniedEvent(
-                grant_kind=exc.grant_kind,
-                resource=exc.resource,
-                tool_name="",
-                reason=str(exc),
-            )
-        )
+        for result in results:
+            refusal = result.security_refusal
+            if refusal is not None:
+                raise refusal
+
+    # Event emission helpers
 
     def _emit_degraded_response(self, exc: DegradedResponse) -> None:
         """Emit a DegradedResponseEvent for a degraded LLM call.

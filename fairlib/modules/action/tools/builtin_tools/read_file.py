@@ -9,23 +9,28 @@ truncated flag, so the agent knows whether there is more to fetch. A binary
 file is refused.
 """
 
-from typing import Mapping, Optional
+from typing import Annotated, Mapping, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import ToolOutput
+from fairlib.core.limits import exact_int
 from fairlib.core.sandbox import JsonValue
 from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
     RootedFileTool,
+    checked_relative_path,
     looks_binary,
+    os_failure_text,
 )
 
 
 class ReadFileInput(BaseModel):
     """A path within the tool's root and an optional line window."""
 
-    path: str = Field(description="File path relative to the tool's root directory.")
+    path: Annotated[str, AfterValidator(checked_relative_path)] = Field(
+        description="File path relative to the tool's root directory."
+    )
     offset: int = Field(
         default=0,
         ge=0,
@@ -87,9 +92,8 @@ class ReadFileTool(RootedFileTool):
         from fairlib.core.config import resolve_setting
 
         super().__init__(root)
-        self._max_bytes = int(
-            resolve_setting(max_bytes, "limits", "files", "max_read_bytes") or 0
-        )
+        cap = resolve_setting(max_bytes, "limits", "files", "max_read_bytes")
+        self._max_bytes = exact_int(0 if cap is None else cap, "ReadFileTool max_bytes")
 
     def bounded_construction(self) -> Mapping[str, JsonValue]:
         """Return the root and the byte cap this tool resolved at construction."""
@@ -98,9 +102,7 @@ class ReadFileTool(RootedFileTool):
     async def acall(self, tool_input: ReadFileInput) -> ToolOutput:
         target = self._resolve(tool_input.path)
         if not target.exists():
-            raise ToolInvocationError(
-                f"File '{tool_input.path}' does not exist.", tool_name=self.name
-            )
+            raise self._missing("File", tool_input.path)
         if not target.is_file():
             raise ToolInvocationError(
                 f"Path '{tool_input.path}' is not a file.", tool_name=self.name
@@ -111,10 +113,11 @@ class ReadFileTool(RootedFileTool):
             with target.open("rb") as handle:
                 raw = handle.read(self._max_bytes or -1)
         except OSError as exc:
+            reason = os_failure_text(exc)
             raise ToolInvocationError(
-                f"Could not read '{tool_input.path}': {exc}",
+                f"Could not read '{tool_input.path}': {reason}",
                 tool_name=self.name,
-                raw_output=str(exc),
+                raw_output=reason,
             ) from exc
 
         if looks_binary(raw):

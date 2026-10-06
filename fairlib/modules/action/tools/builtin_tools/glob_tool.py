@@ -8,19 +8,22 @@ in a working tree. Each match carries its size and modification time so the
 agent can judge what to open without a second call.
 """
 
-from typing import List
+from typing import Annotated, List
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import ToolOutput
-from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import RootedFileTool
+from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
+    RootedFileTool,
+    checked_relative_pattern,
+)
 
 
 class GlobInput(BaseModel):
     """A glob pattern, matched against paths relative to the tool's root."""
 
-    pattern: str = Field(
+    pattern: Annotated[str, AfterValidator(checked_relative_pattern)] = Field(
         description="Glob pattern relative to the root, e.g. '**/*.py' or 'src/*.md'.",
     )
     limit: int = Field(
@@ -101,7 +104,9 @@ class GlobTool(RootedFileTool):
                 continue
             scored.append((stat.st_mtime, path, stat))
 
-        scored.sort(key=lambda item: item[0], reverse=True)
+        # Newest first; equal times in path order, so a coarse clock gives
+        # the same order on every run.
+        scored.sort(key=lambda item: (-item[0], str(item[1])))
         truncated = len(scored) > tool_input.limit
         scored = scored[: tool_input.limit]
 

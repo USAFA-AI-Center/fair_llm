@@ -10,21 +10,26 @@ is refused.
 
 import asyncio
 from pathlib import Path
+from typing import Annotated
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import ToolOutput
 from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
     RootedWriteTool,
+    checked_relative_path,
     is_binary_file,
+    os_failure_text,
 )
 
 
 class EditFileInput(BaseModel):
     """A path within the root and the exact substring swap to apply."""
 
-    path: str = Field(description="File path relative to the tool's root directory.")
+    path: Annotated[str, AfterValidator(checked_relative_path)] = Field(
+        description="File path relative to the tool's root directory."
+    )
     old_string: str = Field(
         description="The exact text to replace; must occur exactly once."
     )
@@ -56,9 +61,7 @@ class EditFileTool(RootedWriteTool):
     async def acall(self, tool_input: EditFileInput) -> ToolOutput:
         target = self._resolve(tool_input.path)
         if not target.exists() or not target.is_file():
-            raise ToolInvocationError(
-                f"File '{tool_input.path}' does not exist.", tool_name=self.name
-            )
+            raise self._missing("File", tool_input.path)
         if not tool_input.old_string:
             raise ToolInvocationError(
                 "old_string must not be empty.", tool_name=self.name
@@ -75,10 +78,11 @@ class EditFileTool(RootedWriteTool):
         try:
             text = target.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
+            reason = os_failure_text(exc)
             raise ToolInvocationError(
-                f"Could not read '{tool_input.path}': {exc}",
+                f"Could not read '{tool_input.path}': {reason}",
                 tool_name=self.name,
-                raw_output=str(exc),
+                raw_output=reason,
             ) from exc
 
         occurrences = text.count(tool_input.old_string)
@@ -99,9 +103,10 @@ class EditFileTool(RootedWriteTool):
         try:
             target.write_bytes(data)
         except OSError as exc:
+            reason = os_failure_text(exc)
             raise ToolInvocationError(
-                f"Could not write '{tool_input.path}': {exc}",
+                f"Could not write '{tool_input.path}': {reason}",
                 tool_name=self.name,
-                raw_output=str(exc),
+                raw_output=reason,
             ) from exc
         return EditResult(path=self._relative(target), bytes_written=len(data))

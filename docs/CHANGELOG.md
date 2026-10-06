@@ -407,23 +407,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   decides at load by rendering a paired tool turn through the tokenizer's chat
   template (True for the cached Qwen2.5, Qwen3-Coder and Ministral-8B
   templates, False for gemma-3-12b-it, False before load); `OllamaAdapter`
-  reads it once from the server's `/api/show` reply on the first request that
-  carries a tool turn, under that call's deadline and circuit breaker, and
-  declares True only when the capabilities list contains "tools" and the
+  reads it once from the server's `/api/show` reply (verbose: the same reply
+  gives the model's control-token vocabulary) on the first request that
+  carries a tool turn (a tool message or an assistant's tool calls) or whose
+  message content, read as its exact text (a `str` subclass cannot answer for
+  itself), holds `<` or `[`, under that call's deadline and circuit breaker,
+  and declares True only when the capabilities list contains "tools" and the
   template renders both a tool-role turn and the assistant's tool calls (False
-  before that request; a request with no tool turn never reads it and never
-  fails because of it; a failed read raises `DegradedResponse` on that request
-  only and is read again by the next request that carries a tool turn); on
+  before that request; a request with neither never reads it and never fails
+  because of it; a failed read, or a reply without the tokenizer arrays,
+  raises `DegradedResponse` on that request only and is read again by the next
+  request that needs it, so a server whose reply has no tokenizer arrays
+  cannot run tool turns or agent runs on that model); on
   True it sends the assistant's calls with object arguments and the tool turn
   in position. The shared checks are `AbstractChatModel._checked_messages` and
   `tool_turn_violation`; conformance checks `message_order_delivery`,
   `non_leading_system_refusal`, `tool_result_handling` and
   `tool_calls_role_refusal`, and every input-side refusal (role, tool turn,
   capability gate, image) is checked on `invoke`, `ainvoke`, `stream` and
-  `astream`. The contract holds at the message level: on the HuggingFace and
-  Ollama routes a template's control strings inside message content are
-  tokenized as control tokens, so content can still open a turn at the token
-  level (docs/THREAT_MODEL.md). Migration: a third-party adapter adds
+  `astream`. Control-token text inside a message reaches the HuggingFace and
+  Ollama models as text (see the `control_token_texts` bullets; the residual
+  is in docs/THREAT_MODEL.md). Migration: a third-party adapter adds
   `tool_results=` to its record and calls `self._checked_messages(messages)`
   where it builds provider messages; a caller that sends system text
   mid-conversation sends it as a user turn; a caller that sends a role "tool"
@@ -1254,10 +1258,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   child (`passed` false, `exit_code` -1, the `MemoryError` and, for one
   raised while pytest ran, the tail of pytest's report, where its summary is, in `stderr`). Do not name the tool under
   `limits.compute.tools`: it already runs its work in a child of its own.
-  Named there, it runs inside a bounded child whose manager holds only the
-  capability bag: with no bag no manager is bound there and every call is
-  refused as having none; with a bag its run starts a further child from
-  inside that one, whose `BoundedRunEvent` reaches no bus. The module function `code_execution_tool.sandbox_code_execution(code,
+  Named there, it runs inside a bounded child, and a bounded child does not
+  start a bounded child: every call's run is refused with
+  `SandboxUnavailableError` naming the setting. The module function `code_execution_tool.sandbox_code_execution(code,
   tests)` is removed. The grade is not tamper-proof: the student code shares
   the driver's interpreter. Anything that uses multiprocessing fails in the
   child.
@@ -1463,9 +1466,165 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `SafeCalculatorTool` evaluates numbers through its `ast.Constant` branch
   only (Python 3.11 and later parse every number literal as
   `ast.Constant`).
+- **Breaking:** an Enum member in a tool call is validated as its value (an `int` field refuses a member whose value
+  is `"abc"`, and a field typed `Any` receives the member's value, not the member; a field of the Enum type still
+  receives the member). A tool is refused at registration with `ConfigurationError` naming the field and the fix when
+  its input schema holds an undiscriminated union of models on a recursive definition (`Field(discriminator=...)` on
+  each such union), a strict field of any `Enum` type (`Field(strict=True)` or a strict model config; drop `strict` on
+  that field), or a `Literal` or union tag whose value is a member of a plain `Enum` or `Flag` (write `Literal["abc"]`
+  or use the Enum type). A `Literal` of a `str`/`int` Enum member and every non-strict Enum field register.
+  MCP tools are not affected: their input model holds JSON scalar or `Any` fields only.
+- **Breaking:** `AbstractSecurityManager` enforces the capability bag a manager stores. The default
+  `check_tool_capability`, `check_path_capability`, `check_host_capability` and `check_model_capability` read
+  `get_capability_bag()`: with no bag every check permits; with a bag, a resource the bag does not grant is refused
+  with `CapabilityDeniedError` carrying the grant kind and the resource. The default `set_capability_bag` accepts
+  `None` and refuses a bag with `ConfigurationError` naming `get_capability_bag`, `set_capability_bag` and
+  `with_capability_bag`, the three methods a manager implements to hold one. The default `validate_network_egress`
+  calls `check_host_capability`. A bounded run requested inside a bounded child is refused with
+  `SandboxUnavailableError` by the inherited bounded-run methods; a manager that overrides them does not inherit
+  that refusal and must keep the rule itself, and the security-manager suite's `nested_bounded_run_refused` check
+  fails a manager that does not. Migration: a custom manager that is handed a bag implements the three bag methods;
+  a manager whose `get_capability_bag` returns a bag and whose `check_*` methods are inherited enforces that bag; a
+  manager that overrides `run_bounded`, `arun_bounded`, `sandbox_code_execution` or `asandbox_code_execution`
+  refuses a run requested inside a bounded child.
+- **Breaking:** `build_worker_manager` refuses a security manager that carries a bag when no `capability_bag` is
+  given (`ConfigurationError`; pass the bag the workers run under, or `capability_bag=CapabilityBag()`, which denies
+  the workers everything: a delegation under it ends the manager's run with `CapabilityAttenuationError`, since the
+  worker's own model is not granted), and refuses a `capability_bag` that grants anything the manager's own bag does not
+  (`CapabilityAttenuationError` naming the excess). A `WorkerAgentTool` that carries a `worker_bag` and would get no
+  `parent_bag` from wiring is refused with `ConfigurationError` naming the tool, and so is one `WorkerAgentTool`
+  instance reached under two different ceilings (on the roster and under another worker, or under two workers;
+  the error names both delegators), or one already carrying a `parent_bag` other than the ceiling the build gives
+  it, set by hand or stamped by an earlier build under another bag (a tool reused in a team under an equal bag
+  builds). With no `capability_bag` a roster tool's own `parent_bag` stands; a tool nested under a delegating worker
+  that carries a bag (a `parent_bag` or a `worker_bag`) is held to its delegator's child bag, and one with a
+  hand-set `parent_bag` other than that is refused naming "its delegator's child bag". A security manager that is not an `AbstractSecurityManager` is refused with
+  `ConfigurationError` naming its type. Every refusal of the build is raised before any tool, communicator or clone
+  is changed, and a tool used outside the helper is refused when it delegates. A delegation whose child bag grants
+  outside the bag of the run delegating to it (a `WorkerAgentTool` wired or changed after the build with a wider
+  `parent_bag`) is refused by the binding of its child manager with `CapabilityAttenuationError` naming the tool,
+  chained from the binding's refusal, before its worker runs, and ends that run.
+- **Breaking:** `set_security_manager` and `security_manager_scope` hold the manager they bind to the bag of the
+  manager already bound. Under a manager that carries a bag, binding a manager with no bag, `None`, or a manager
+  whose bag grants outside it (`CapabilityBag.is_subset_of`) is refused with `CapabilityAttenuationError` naming both
+  managers and the excess (`parent` is the bound bag, `requested` the other's or `None`), and nothing is bound;
+  binding the manager already bound, binding with nothing bound, or binding under a manager with no bag is allowed.
+  A refused read of either bag is the bag read's `ConfigurationError`. Every binding is held so, a delegation tool
+  an adopter writes included: its worker never runs wider than the run delegating to it, and the agent loop ends
+  that run with the refusal. Migration: bind a manager whose bag lies inside the bound one.
+  A team built by the agent factory under `security.grants` runs its workers under that bag: the manager's executor
+  checks each worker's tool name against `security.grants.tools`, so the worker names are listed there, and a nested
+  worker document runs under the same settings bag, never wider.
+- **Breaking:** `SimpleAgent.arun` and `ToolExecutor` run under the executor's security manager when it has one and
+  under the manager of the enclosing `security_manager_scope` when it has none. When the enclosing manager carries
+  a bag, the executor's manager must carry a bag inside it (`CapabilityBag.is_subset_of`, which compares tool
+  grants by name or tag literally); an executor manager with no bag or a wider bag is refused with
+  `CapabilityAttenuationError` naming both before any tool runs; a manager whose `get_capability_bag` answers
+  anything but `None` or a `CapabilityBag`, or raises anything but a `ConfigurationError`, is refused with
+  `ConfigurationError` naming it (the raised exception chained), never read as carrying no bag. Every read of a
+  manager's bag in fairlib reads it so: the run, the dispatch, `build_worker_manager`, the agent factory, the model
+  check and the checks `AbstractSecurityManager` implements; a `ConfigurationError` the read raises passes unchanged,
+  and a `MemoryError` propagates as raised. The enclosing bag is the ceiling; input validation, isolation levels,
+  `allowed_egress`, bounded-run policy and the EXTERNAL ceiling stay the executor manager's. A call refused for
+  security settles in `aexecute_batch` as a failed `ToolCallResult` whose `security_refusal` is the refusal, so every
+  other call of the batch still settles; `aexecute` raises it typed; `SimpleAgent.arun` raises it before any
+  observation of that batch reaches the model or memory, and dispatches no further tool retry once any result of the
+  turn carries it. A security refusal is a `CapabilityAttenuationError` (the executor's bag, a nested agent's
+  refusal, or a worker bag wider than its parent) or the refusal of a bag read, wherever the dispatch or the tool
+  read the bag (the run's start, the dispatch, the tool check, the egress check, a bounded run, a path or model check
+  inside the tool), so a bag read that fails at any point of a run ends it typed; a `ConfigurationError` a tool
+  raises for itself is an observation. `ToolCallResult.security_refusal` is typed
+  `Optional[ConfigurationError]`. Each call of a batch refused by the dispatch's security decision carries its own
+  refusal: an exact `CapabilityAttenuationError` or `ConfigurationError` is built again from its message, fields and
+  cause, a subclass of `CapabilityAttenuationError` a manager raised is built as an exact
+  `CapabilityAttenuationError` chained from it (so a caller routing on that type sees it whichever bag read failed),
+  and any other refusal (a subclass a manager raised, whatever its constructor takes) is carried as a
+  `ConfigurationError` naming its type, chained from it. A refused bag read inside the egress check is passed on as
+  that refusal: no `NetworkEgressDeniedEvent` and no malformed-host warning is reported for it. A run resets the
+  EXTERNAL counters of its executor's own manager only, never of an enclosing manager it inherits.
+- **Breaking:** a security manager that holds `get_capability_bag`, or a method the dispatch reads by name
+  (`check_tool_capability`, `check_external_tool_budget`, `record_external_tool_call`, `compute_bounds_for`,
+  `validate_network_egress`, `available_levels`), as something that is not callable (a property or an instance
+  attribute holding a value), or whose read of it raises, is refused with `ConfigurationError` naming the manager,
+  the method and what it holds, and the refusal ends the agent's run as a refused bag read does; the check is never
+  skipped and the bag never read as absent. `begin_run`, which a `SimpleAgent` run calls on its executor's own
+  manager before its first model call, is read the same way: held as something not callable, or raising when read,
+  it ends the run with that `ConfigurationError` before any model call, and it is called on any manager the
+  executor holds, whatever the manager's truth value. The selftest tool's `bag` command reads
+  `get_external_tool_ceiling` the same way and fails with that refusal. A manager that does not hold the method is
+  read as not offering it. Migration: define the method as a method.
+- **Breaking:** `SimpleAgent` binds its event bus on its executor's security manager only when that manager is an
+  `AbstractSecurityManager`; a manager outside the interface receives no bus, so it publishes no `BoundedRunEvent` or
+  `BudgetExceededEvent` where the agent listens. Migration: subclass `AbstractSecurityManager`.
+- **Breaking:** a bounded child does not start a bounded child. A tool that runs its own bounded run (such as
+  `CodeExecutionTool`) and is named under `limits.compute.tools` has its inner run refused with
+  `SandboxUnavailableError` naming the setting.
+- **Breaking:** a capability-bag path prefix or a declared path grant that would give an isolated child the
+  filesystem root, the interpreter or the fairlib package, for reading or for writing, is refused with
+  `ConfigurationError` before any process starts.
+- **Breaking:** a scoped bounded run that exits 1 before its handshake is reported as `SandboxUnavailableError`
+  naming the launcher, with its stderr quoted (bounded), whatever that stderr says.
+- **Breaking:** an isolated tool runs with its declared `path_grants`. With no bag, a rooted file tool reads its
+  root, and a rooted write tool or `ShellTool` also writes it (and only it). Under a bag, a tool gets the
+  intersection of its declaration and the bag's path prefixes (a declared path wider than a prefix is cut to that
+  prefix), and a mutating tool with a declaration writes only that intersection of its write paths; a tool that
+  declares no path grants keeps the bag's prefixes as its rules. A declared path is resolved when the declaration
+  is built, and a dispatch whose declared path has come to pass a link is refused with `ConfigurationError` before
+  any process starts. Migration: a bag keeps the path prefixes it grants; they are the ceiling each tool's root is
+  cut to.
+- **Breaking:** the day ledger refuses a ledger path that is a symbolic link (an `O_NOFOLLOW` open, at construction
+  and in every transaction) and a ledger file holding a negative day value (`ConfigurationError`); the ledger,
+  side-file and work-queue lock files are opened without following a symbolic link. A charge or release deferred past
+  the ledger wait is written to its own file in `<ledger>.deferred/` and folded into the ledger exactly once, on the
+  day it was deferred for, by the next ledger transaction of any process; a folded file is removed only after the
+  ledger's directory is synced. The ledger records the folded files under the key `folded` until they are removed and
+  counts its writes under the key `seq`; a read of the day's spend outside the ledger lock retries when a transaction
+  lands during it, and otherwise refuses on an upper bound, never a lower one, with a warning naming the ledger the
+  first time it happens for that ledger path in the process and again after a read of that path is exact (the
+  fallbacks between log at debug). A deferral whose file cannot be written is kept in process, logged, and written by
+  that budget's next transaction; a side-file directory that is a symbolic link is refused with `ConfigurationError`.
+- **Breaking:** a `Message`'s tool calls are plain JSON data, or the message is refused when it is built. A tool
+  call is read by its real type: a `str` subclass as its text, any mapping as a dict, a list or tuple (a subclass
+  included) as a tuple, an `int` or `float` subclass as its exact base; a set, bytes, a deque or any other object, a
+  `float` that is NaN or an infinity (no JSON request carries one), a key that is not a `str`, a container that
+  contains itself, and arguments nesting more than `MAX_JSON_DEPTH` containers (the strict reader's bound for a
+  model's tool input) are refused with `ConfigurationError` naming the tool call and the path, so a turn no request
+  could carry is refused once, when it is built, rather than on every later request. A request to a HuggingFace or
+  Ollama model that declares control-token texts reads each tool call by the same walk and also refuses two keys
+  that read alike once their control-token texts are made inert; that depends on the model's texts, so it is decided
+  when the request is built. Migration: build tool-call arguments from str, int, finite float, bool, None, mappings
+  and lists.
+- **Breaking:** `sandbox_worker.collect_artifacts` returns a `CollectedArtifacts` in place of a dict of files or a str
+  reason. It holds exactly one outcome, built by `CollectedArtifacts.found(files)`, `.refused(reason)` or
+  `.ran_out_of_memory()`, so no collection carries files beside a refusal or beside running out of memory; `files`
+  (the files by name in base64, empty unless found), `refusal` (None unless refused) and `out_of_memory` read it.
+  Migration: read `.files` and `.refusal`.
+- **Breaking:** `check_chat_model_conformance` fails an adapter that does not override `control_token_texts`
+  (check `control_token_texts_declared`; an override that still refuses after one request fails too), and checks
+  that each declared text in message content, names, tool-call ids and tool-call arguments never reaches the
+  request verbatim (check `control_token_text_inert`; skipped for an empty declaration with no expected set).
+  Migration: an adapter returns its model's control-token texts, or `frozenset()` when its wire carries roles as
+  structure.
+- **Breaking:** integer settings have upper bounds: every integer field of the settings schema (the agent's
+  `max_parse_attempts`, its loop-guard thresholds and `tool_dispatch.max_tool_retries` included) is at most `2**63 -
+  1`, each `security.allowed_egress` port is in 0..65535, and the seconds of `limits.compute` (`cpu_seconds`,
+  `wall_seconds`, `kill_grace_seconds`, and `cpu_seconds` / `wall_seconds` under `limits.compute.tools`) and of
+  `limits.shell` (`default_timeout_seconds`, `max_timeout_seconds`) at most `2**31 - 1`. The ceilings are checked at
+  load and when a `ComputeBounds` is built in code; a value past its ceiling is `ConfigurationError`. A cap read from
+  settings that holds an int wider than 64 bits is refused naming its width.
+- **Breaking:** integer settings and arguments read by the file tools, the security manager, the executor, the
+  summarizer and the cost budget are exact integers or `ConfigurationError`:
+  `BasicSecurityManager(external_call_ceiling=...)`, `set_external_tool_ceiling`, `limits.budget.max_external_calls`,
+  the `read_file` and write-tool byte caps, `ToolExecutor(max_observation_chars=...)`, `SummarizingMemory`'s
+  `observation_snip_chars` and `max_summary_chars`, `CostBudget(estimated_completion_tokens=...)` and
+  `CostBudget.cost_usd` refuse a string, a float or a bool (such as `"2"`, `2.0`, `True`) they converted with
+  `int()` before, a negative value they clamped to 0, and an int wider than 64 bits.
 
 ### Fixed
 
+- The dispatch scans every tool input with `validate_input` on the effective security manager, the executor's own
+  or an enclosing scope's, whatever the manager's truth value: a manager that reads as False (one defining
+  `__len__` or `__bool__`) has each input scanned before the tool runs.
 - A work-queue job file whose `restart_backoff_seconds` is an int too large for a float is quarantined like any
   other malformed job file, so `claim`, `list_jobs` and `get` go on past it.
 - `write_text_atomic` sets a replaced file's mode on the temporary file before any data is written, so the text is
@@ -1650,11 +1809,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Multi-agent teams loaded with `AgentFactory.load_multi` /
   `from_multi_document` (and any `build_worker_manager` call given a
-  security manager but no capability bag) run every worker's own model
-  call. A worker executor carries the fail-closed empty bag between
-  delegations only when a bag governs it (the manager carries one or the
-  worker tool has a `parent_bag`); with no bag configured anywhere, the
-  propagated manager enforces none. Bagged teams are unchanged: default deny
+  security manager that carries no bag and no capability bag) run every
+  worker's own model call. A worker executor carries the fail-closed empty
+  bag between delegations only when a bag governs it (`capability_bag` is
+  given or the worker tool has a `parent_bag`); with no bag configured
+  anywhere, the propagated manager enforces none. Bagged teams are unchanged: default deny
   between delegations, the attenuated child bag during one.
 - `AdvancedCalculusTool`'s description names its one field, `expression`,
   and shows whole commands only, so no placeholder name (`expr`, `a`, `b`)
@@ -1706,6 +1865,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   score only from a grade the grading tool returned: after a grading error
   the manager calls the tool once more, and if it fails again it answers
   that no grade was produced.
+
+- Rooted file tools refuse a path holding a NUL byte with `ToolInputValidationError`, a capability grant holding one
+  with `ConfigurationError`; `GlobTool` and `GrepTool` refuse a `..` or absolute pattern before reading the
+  filesystem; `GrepTool` reads no file a symbolic link inside a granted prefix points outside it.
+- A missing path names the tool's root and the root-relative rule; an isolated shell command that is not runnable
+  (exit 126) names the runnable programs, taken from the tool's declaration.
+- Exception text that fairlib renders from a caught exception (tool `raw_output`, error messages, log records) is
+  bounded and rendered from the exception's real type; a file tool's failed read or write reports the system's
+  message for the error number, never the host path the exception holds.
+- The tool conformance check `catalog_from_schema` passes tools with formatted or constrained string fields.
+- Glob results with equal modification times come back in path order.
+- The shell tool and the sandbox worker signal their process group by its id.
+- A bound too large for the kernel call that applies it (`setrlimit` for the CPU, memory and file-size bounds,
+  `setitimer` for the wall clock) is reported by the sandbox worker as the `confinement_failed` status naming that
+  bound, never as an internal failure.
+- A malformed work-queue claim marker (not valid UTF-8, not one JSON object, nested too deep, a number too long
+  to read, a `worker_id` or `lease_token` that is not text) or one that is a symbolic link refuses that job's
+  release, completion or renewal with `ConfigurationError` naming the marker; other jobs are unaffected, and once
+  the lease runs out the job is reclaimed and its marker rewritten. A missing marker still reads as no marker.
+- Control-token text in message content, names, tool-call ids and tool-call arguments (every string at any depth,
+  keys included, a `str` subclass read as its text, inside any mapping, list or tuple) reaches HuggingFace and
+  Ollama models as text, never as a turn, tool-call or tool-result token: the model's control tokens, the added
+  tokens its chat template uses, and every added token of a model the server formats with a built-in renderer. An
+  ASCII space is written after the first character of every occurrence of every such text, nested and overlapping
+  ones included, in one pass, so no declared text reaches the model verbatim; text holding none is sent byte for
+  byte. A declared text of fewer than two characters, or holding a whitespace character, is refused with
+  `ConfigurationError` naming the adapter: under that rule one pass leaves no declared text, and a text that still
+  holds one after it is refused with `ConfigurationError` rather than sent. The HuggingFace transcript of a
+  tokenizer with no chat template is built from the same neutralized messages. The declared texts are compiled once
+  per declared value, so an adapter that returns a fresh equal set on every call costs no recompilation, and they
+  are compiled as a prefix tree, so the cost at each position of a text follows how many declared texts share the
+  prefix found there, not how many are declared (a megabyte under a thousand-text vocabulary is neutralized in
+  hundredths of a second, prose and text dense in `<` alike), except a declaration whose tree would nest deeper than
+  64 branches, which is compiled as one flat alternation whose cost grows with the number of declared texts.
+- `CostBudget.mark_ledger_unusable` returns without waiting on a ledger step.
+- The sandbox liveness pids file is written atomically: a caller polling it reads the earlier file or the whole
+  list, never part of one.
+- Memory exhaustion while collecting artifacts is reported as memory: under a memory bound, a child that runs out
+  of memory opening or reading its working directory or a file in it answers the memory status, and a file it could
+  not read for lack of memory is never an OK result without it (the file is still named on its
+  standard error). `sandbox_worker.collect_artifacts(..., memory_bound=True)` reports such a collection with
+  `out_of_memory` True.
+- A cross-process lock file (the day ledger's, the work queue's) is closed when its wait ends by any exception, an
+  interrupt included, so no descriptor is left open.
+- Worker security-manager clones publish `BoundedRunEvent` and `BudgetExceededEvent` on the manager's bus.
+- A model-capability denial publishes one `CapabilityDeniedEvent` on every bus bound to the model, inside or outside
+  an agent run; a registry lookup that raises `CapabilityDeniedError` publishes one too. The chat-model check
+  `model_capability_gating` requires the event.
 
 ### Added
 
@@ -2371,10 +2578,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   child never reads it again from its own settings. Tool grants, the budget,
   the input scan and egress stay in the parent. The whole package directory
   of an isolated tool's module is readable by the child; keep secrets out of
-  that package. The bag's path grants are the only host paths an isolated
-  tool reaches beyond its code and working directory: a rooted file tool's
-  root is a constructor argument, not a grant, so a rooted file tool declared
-  `ISOLATED` under a manager with no bag reaches nothing under its root.
+  that package. Beyond its code and working directory an isolated tool
+  reaches its declared `path_grants`, under a bag only their intersection
+  with the bag's path prefixes: a rooted file tool declares its root, so with
+  no bag it reads its root (a rooted write tool also writes it) and nothing
+  else.
 
 - `ComputeBounds.file_bytes` and `limits.compute.file_bytes` (also a field of
   a `limits.compute.tools` entry) bound the size each file a bounded or
@@ -2452,6 +2660,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   verbatim; `SummarizingMemory` and `WorkingMemory` use it.
 - `JobRecord.result` and `JobCompletedEvent.result`: the answer a succeeded
   orchestration job returned, `None` otherwise.
+- `make qa-standalone`: the security tests under a managed CPython 3.13 built from `uv.lock`, run from a copy of
+  the working tree; the CI job `standalone-security` runs it.
+- `fairlib.conformance.check_security_manager_conformance`, `SecurityManagerConformanceCase(name, make_manager)`
+  and `SECURITY_MANAGER_CHECKS`: the security-manager conformance suite. Its `egress_reaches_host_check` is skipped
+  for a manager whose allowlist refuses the probe address `conformance.invalid:443` before its host check; the
+  finding names the address, and a case whose manager allows it is checked. A case whose `make_manager` is not
+  callable is refused with `ConfigurationError` when it is built.
+- `security.grants` in settings (null by default: no bag); `BasicSecurityManager.from_settings` attaches the bag it
+  lists. Path prefixes are absolute after `~` expansion; `models` holds model ids as the adapter reports them
+  (`describe_config().model_name`), not aliases.
+- `fairlib.core.limits.exact_int(value, name, minimum=0)`: an integer setting or argument read without conversion.
+- `SelftestTool` command `tick:seconds`: burns CPU for that long and writes `tick N` to its standard output each
+  second, so a bound that stops it shows the partial output the tripped bound carries.
+- `AbstractTool.path_grants` and `PathGrants(read=, write=)`: the host paths a tool's isolated child is granted,
+  absolute and resolved when built; the tool conformance check `path_grants_well_formed`.
+- `SandboxWorkerError.Kind` (keyword `kind=`, `UNKNOWN` by default): which part of a bounded run failed (`REQUEST`,
+  `ENTRY_POINT`, `START`, `INTERNAL`, `CANCELLED`, `DIED`, `BAD_REPLY`, `CHILD_STATUS`); every `SandboxWorkerError`
+  fairlib raises names one, and a tool failure caused by one of kind `DIED` or `START` is retryable.
+- `ResourceBoundExceededError.stdout` and `.stderr` (keywords `stdout=`, `stderr=` and `output_bytes=`): the
+  partial output of a run a bound stopped (wall, output, CPU, file size, memory), each stream cut to as many
+  characters as `limits.compute.output_bytes` when it is set (the `output_bytes=` argument; text of multi-byte
+  characters can hold up to four times that many bytes), else to the 16384-character error-text ceiling, and never
+  part of the message; `ResourceExhaustedError.stdout` and `.stderr` (keywords `stdout=` and `stderr=`) carry them
+  through `classify` and `with_tool_name`, its observation shows them to the model, and `CodeExecutionTool`'s
+  wall-clock report returns them.
+- `AbstractChatModel.control_token_texts()` (the default refuses with `ConfigurationError` until an adapter
+  declares; the shipped hosted adapters and `LoadBalancerAdapter` declare `frozenset()`, `HuggingFaceAdapter` its
+  tokenizer's texts, `OllamaAdapter` the texts of its server's verbose `/api/show` reply, refusing before that read);
+  the chat-model checks `control_token_texts_declared` and `control_token_text_inert`;
+  `ChatModelConformanceCase.expected_control_texts` (an `Optional[frozenset[str]]`; a set, list or tuple of str is
+  accepted and read as a frozenset through its base type's iteration, so a subclass's own iteration never runs;
+  anything else, a bare str included, is refused with `ConfigurationError` when the case is built).
+- `limits.persistence.max_document_bytes` (0, off by default): the bytes a persisted JSON file (a session,
+  checkpoint, day ledger, work-queue job or claim marker, FAISS mapping) may hold when `read_json_document` reads
+  it back; a longer file is refused with `ConfigurationError` naming the file and the cap, after at most one byte
+  past the cap is read.
+- `ToolCallResult.security_refusal`: the `CapabilityAttenuationError` a call was refused with, else None; an agent
+  loop that dispatches through `aexecute_batch` raises it before rendering that batch's observations.
+- `AbstractSecurityManager.bind_event_bus` (no-op default): the bus a manager publishes on, replaced by a later
+  bind; `SimpleAgent` and `build_worker_manager` bind theirs through it. The security-manager suite checks it
+  (`bind_event_bus_accepts`).
 
 ## [0.6.4] - 2026-09-23
 

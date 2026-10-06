@@ -8,17 +8,25 @@ changing an existing file is the edit tool's job. Missing parent directories
 within the root are created.
 """
 
-from pydantic import BaseModel, Field
+from typing import Annotated
+
+from pydantic import AfterValidator, BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import ToolOutput
-from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import RootedWriteTool
+from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
+    RootedWriteTool,
+    checked_relative_path,
+    os_failure_text,
+)
 
 
 class WriteFileInput(BaseModel):
     """A path within the tool's root and the text to write there."""
 
-    path: str = Field(description="File path relative to the tool's root directory.")
+    path: Annotated[str, AfterValidator(checked_relative_path)] = Field(
+        description="File path relative to the tool's root directory."
+    )
     content: str = Field(description="The full text content to write to the new file.")
 
 
@@ -65,9 +73,10 @@ class WriteFileTool(RootedWriteTool):
                 tool_name=self.name,
             ) from exc
         except OSError as exc:
+            reason = os_failure_text(exc)
             raise ToolInvocationError(
-                f"Could not write '{tool_input.path}': {exc}",
+                f"Could not write '{tool_input.path}': {reason}",
                 tool_name=self.name,
-                raw_output=str(exc),
+                raw_output=reason,
             ) from exc
         return WriteResult(path=self._relative(target), bytes_written=len(data))

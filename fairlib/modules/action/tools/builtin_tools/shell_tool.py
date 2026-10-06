@@ -96,6 +96,10 @@ ShellTool(root, executables=(*DEFAULT_SHELL_EXECUTABLES, "git")).
 # and the interpreter.
 _ALWAYS_DECLARED: Tuple[str, ...] = ("sh", "python3")
 
+# The shell's status for a command it found but could not execute; in the
+# isolated child, a program the tool does not declare.
+_NOT_RUNNABLE = 126
+
 # Bytes kept of each of stdout and stderr; the rest is read and dropped. Far
 # below the ceiling on a child's reply, so a noisy command still returns.
 _OUTPUT_CAP_BYTES = 1024 * 1024
@@ -319,8 +323,9 @@ def _check_root_reachable(root: Path, tool_name: str) -> None:
     except PermissionError as exc:
         raise ToolInvocationError(
             f"The shell's root {root} is not readable in its isolated child: "
-            "it is not granted, or not readable by this user. If it is not "
-            "granted, grant the root in a CapabilityBag path prefix: "
+            "the capability bag's path prefixes do not cover it, or it is not "
+            "readable by this user. If the bag does not cover it, grant the root "
+            "in a CapabilityBag path prefix: "
             "CapabilityBag.from_grants(tools=['shell.exec'], "
             f"path_prefixes=['{root}'], models=[<the agent's model>]) on the "
             "executor's security manager (an agent's run also needs its model "
@@ -420,7 +425,7 @@ async def _end_own_group(
         ) from exc
     try:
         try:
-            kill_group(0, signal.SIGTERM)
+            kill_group(os.getpgrp(), signal.SIGTERM)
         except OSError as exc:
             # The command keeps running only until the call returns: the
             # parent kills the child's whole group as the child exits.
@@ -547,9 +552,11 @@ class ShellTool(_RootedTool):
         """Run commands from root with the named host programs.
 
         Args:
-            root: the directory a command runs in (its working directory). The
-                executor's security manager must grant it in its capability
-                bag, or every call is refused naming the fix.
+            root: the directory a command runs in (its working directory),
+                and the tool's path grant: the isolated child writes it and
+                nothing else of the host. When the executor's security manager
+                carries a capability bag, the bag's path prefixes must cover
+                the root, or every call is refused naming the fix.
             executables: the host programs the child may run, each a bare
                 program name; sh and python3 are always added. It replaces
                 DEFAULT_SHELL_EXECUTABLES.
@@ -588,6 +595,18 @@ class ShellTool(_RootedTool):
                 "so no command can run.",
                 tool_name=self.name,
             )
-        return await _run_command(
+        result = await _run_command(
             shell, tool_input.command, self._root, timeout, tool_name=self.name
+        )
+        if result.exit_code != _NOT_RUNNABLE:
+            return result
+        # The note is built from the declaration, never read from the
+        # command's own output, so the model learns which programs it has.
+        note = (
+            f"[exit {_NOT_RUNNABLE}: a program the command ran is not runnable "
+            f"here; runnable programs: {', '.join(self.executables)}]"
+        )
+        stderr = result.stderr.rstrip("\n")
+        return result.model_copy(
+            update={"stderr": f"{stderr}\n{note}" if stderr else note}
         )

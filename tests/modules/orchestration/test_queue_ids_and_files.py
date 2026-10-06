@@ -339,8 +339,11 @@ def test_unmovable_files_past_the_bound_are_counted_in_one_warning_and_never_ren
         _place(tmp_path, "pending", f"bad{index:05d}", _job("x", lineage=5))
     real_replace = Path.replace
 
+    replaced: list[str] = []
+
     def refusing_replace(self: Path, target: Any) -> Path:
         if Path(target).parent.name == "corrupt":
+            replaced.append(str(self))
             raise PermissionError(13, "Permission denied", str(target))
         return real_replace(self, target)
 
@@ -356,12 +359,14 @@ def test_unmovable_files_past_the_bound_are_counted_in_one_warning_and_never_ren
     caplog.set_level(logging.WARNING)
     named: list[str] = []
     summaries: list[list[str]] = []
-    seconds: list[float] = []
+    attempts: list[int] = []
+    remembered: list[int] = []
     for _ in range(3):
         caplog.clear()
-        started = time.monotonic()
+        replaced.clear()
         queue.list_jobs()
-        seconds.append(time.monotonic() - started)
+        attempts.append(len(replaced))
+        remembered.append(len(queue._unmovable_warned))
         messages = [
             r.getMessage() for r in caplog.records if r.levelno == logging.WARNING
         ]
@@ -376,10 +381,12 @@ def test_unmovable_files_past_the_bound_are_counted_in_one_warning_and_never_ren
         f"; {queue_module._UNMOVABLE_WARNED_MAX} such files are named already"
         in summaries[0][0]
     )
-    # The bookkeeping costs nothing per file past the bound: the scans that
-    # name no file are no slower than the one that names 1024.
+    # The bookkeeping costs nothing per file past the bound: every scan
+    # tries each file's move once, checks no path for existence, and
+    # remembers no more than the bound.
+    assert attempts == [total, total, total]
     assert lexists_calls == []
-    assert max(seconds[1:]) < 2 * seconds[0] + 0.1
+    assert remembered == [queue_module._UNMOVABLE_WARNED_MAX] * 3
 
 
 def test_a_remembered_unmovable_file_that_leaves_its_folder_is_forgotten_at_the_next_scan(
@@ -459,3 +466,72 @@ def test_a_steady_flood_of_unmovable_files_past_the_bound_is_counted_in_one_warn
     assert len(summaries()) == 1
     assert " 4 more job file" in summaries()[0]
     assert "; 4 such files are named already" in summaries()[0]
+
+
+def _claimed_job(queue: FileWorkQueue, job_id: str, worker: str) -> tuple[Path, str]:
+    queue.enqueue({"goal": job_id}, job_id=job_id)
+    record = queue.claim(worker_id=worker)
+    assert record is not None and record.job_id == job_id
+    assert record.lease_token is not None
+    return queue._claimed / f"{job_id}.claim", record.lease_token
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [b'{"worker_id": "w\xff"}', b"[" * 100_000, b"9" * 5000],
+    ids=["bad_utf8", "deep_nesting", "long_number"],
+)
+def test_a_malformed_claim_marker_refuses_that_jobs_calls_typed(
+    tmp_path: Path, marker: bytes
+) -> None:
+    queue, _ = _queue(tmp_path)
+    path, token = _claimed_job(queue, "j1", "w")
+    path.write_bytes(marker)
+    for call in (
+        lambda: queue.renew("j1", worker_id="w", lease_token=token),
+        lambda: queue.release("j1", worker_id="w", lease_token=token),
+        lambda: queue.complete("j1", succeeded=True, worker_id="w", lease_token=token),
+    ):
+        with pytest.raises(ConfigurationError, match="corrupt claim marker"):
+            call()
+
+
+def test_a_malformed_claim_marker_leaves_every_other_job_working(
+    tmp_path: Path,
+) -> None:
+    queue, _ = _queue(tmp_path)
+    bad, _ = _claimed_job(queue, "j1", "w1")
+    _, token = _claimed_job(queue, "j2", "w2")
+    bad.write_bytes(b"not json at all")
+    queue.renew("j2", worker_id="w2", lease_token=token)
+    finished = queue.complete("j2", succeeded=True, worker_id="w2", lease_token=token)
+    assert finished.status.value == "succeeded"
+    assert {record.job_id for record in queue.list_jobs()} == {"j1", "j2"}
+
+
+def test_an_expired_malformed_claim_marker_is_reclaimed_and_rewritten(
+    tmp_path: Path,
+) -> None:
+    queue, _ = _queue(tmp_path)
+    marker, _ = _claimed_job(queue, "j1", "w1")
+    marker.write_bytes(b"[" * 100_000)
+    past = time.time() - 10_000
+    os.utime(marker, (past, past))
+    again = queue.claim(worker_id="w2")
+    assert again is not None and again.job_id == "j1"
+    written = json.loads(marker.read_text(encoding="utf-8"))
+    assert written["worker_id"] == "w2"
+    assert written["lease_token"] == again.lease_token
+    assert again.lease_token is not None
+    queue.complete("j1", succeeded=True, worker_id="w2", lease_token=again.lease_token)
+
+
+def test_a_claim_marker_that_is_a_symbolic_link_is_refused(tmp_path: Path) -> None:
+    queue, _ = _queue(tmp_path)
+    marker, token = _claimed_job(queue, "j1", "w")
+    planted = tmp_path / "planted.claim"
+    planted.write_text(marker.read_text(encoding="utf-8"), encoding="utf-8")
+    marker.unlink()
+    marker.symlink_to(planted)
+    with pytest.raises(ConfigurationError, match="corrupt claim marker"):
+        queue.renew("j1", worker_id="w", lease_token=token)

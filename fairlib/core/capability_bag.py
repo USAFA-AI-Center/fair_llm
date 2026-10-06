@@ -25,8 +25,13 @@ def normalize_path_grant(path: str) -> str:
     """Resolve a path grant to an absolute, symlink-resolved prefix.
 
     Relative grants are resolved against the process cwd. Empty or
-    whitespace-only paths are rejected by the bag constructor, not here.
+    whitespace-only paths are rejected by the bag constructor, not here. A
+    path holding a NUL byte names no file and is a ConfigurationError.
     """
+    if "\0" in path:
+        raise ConfigurationError(
+            f"Path grant {path!r} holds a NUL byte, which no path can contain."
+        )
     return os.path.realpath(os.path.abspath(os.path.expanduser(path)))
 
 

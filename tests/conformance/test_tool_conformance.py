@@ -6,6 +6,7 @@ import enum
 import os
 import sys
 import time
+import uuid
 from typing import Annotated, Mapping, Optional
 
 import pytest
@@ -1026,9 +1027,9 @@ class _SpeedTool(EchoTool):
             _WhenInput(when=datetime.datetime(2026, 10, 2, 12), text="fail"),
             "echo: 2026-10-02T12:00:00",
             # The catalog's example call writes a bracket placeholder where
-            # a datetime goes, which validation refuses; the sample's own
-            # checks are what this row holds.
-            {"catalog_from_schema"},
+            # a datetime goes; a refusal located only at a placeholder is
+            # the value the model fills in, not a catalog defect.
+            set(),
         ),
         (
             _SpeedTool(),
@@ -1764,7 +1765,7 @@ def test_child_construction_fails_a_class_the_child_cannot_import():
 
 
 def test_the_route_follows_the_executor_answer_of_no_manager(monkeypatch):
-    def refusing(self, tool, tool_name):
+    def refusing(self, tool, tool_name, manager):
         raise SandboxUnavailableError(
             "fairlib-route-probe: the executor refuses this dispatch here",
             required=IsolationLevel.ISOLATED,
@@ -1783,7 +1784,7 @@ def test_a_manager_that_refuses_the_dispatch_fails_the_behavioural_checks(
 ):
     """With a manager bound, its refusal is the dispatch's to report, never a skip."""
 
-    def refusing(self, tool, tool_name):
+    def refusing(self, tool, tool_name, manager):
         raise SandboxUnavailableError(
             "fairlib-route-probe: the manager refuses this dispatch here",
             required=IsolationLevel.ISOLATED,
@@ -1855,7 +1856,7 @@ def test_child_construction_fails_when_the_route_was_never_asked(monkeypatch, st
 
 
 def test_the_route_follows_the_executor_answer_of_a_child(monkeypatch):
-    def to_a_child(self, tool, tool_name):
+    def to_a_child(self, tool, tool_name, manager):
         return BoundedDispatch(bounds=ComputeBounds(), required=IsolationLevel.ISOLATED)
 
     monkeypatch.setattr(executor_module.ToolExecutor, "_dispatch_for", to_a_child)
@@ -2168,3 +2169,68 @@ def test_the_suite_starts_a_run_before_each_behavioural_call_and_checks_on_run_s
     report = check_tool_conformance(_case(_AsyncRunStart()))
     assert _status(report, "on_run_start") is CheckStatus.FAILED
     assert "None" in _detail(report, "on_run_start")
+
+
+class _DayInput(BaseModel):
+    day: datetime.date
+
+
+class _IdInput(BaseModel):
+    ident: uuid.UUID
+
+
+class _CodeInput(BaseModel):
+    code: str = Field(pattern="^[A-Z]{3}$")
+
+
+class _LongInput(BaseModel):
+    text: str = Field(min_length=40)
+
+
+class _AlwaysRefusedInput(BaseModel):
+    text: str
+
+    @model_validator(mode="after")
+    def _refuse(self):
+        raise ValueError("this tool refuses every input")
+
+
+@pytest.mark.parametrize(
+    ("schema", "status"),
+    [
+        (_DayInput, CheckStatus.PASSED),
+        (_IdInput, CheckStatus.PASSED),
+        (_CodeInput, CheckStatus.PASSED),
+        (_LongInput, CheckStatus.PASSED),
+        (_AlwaysRefusedInput, CheckStatus.FAILED),
+    ],
+    ids=["date", "uuid", "pattern", "min_length", "refused_off_placeholder"],
+)
+def test_a_catalog_example_refused_only_at_a_placeholder_passes(schema, status):
+    tool_class = type("_TypedLeafTool", (EchoTool,), {"input_schema": schema})
+    report = check_tool_conformance(_case(tool_class()))
+    assert _status(report, "catalog_from_schema") is status, report.render()
+
+
+def test_a_malformed_path_grants_declaration_fails_the_check(tmp_path):
+    from fairlib.core.sandbox import PathGrants
+
+    assert _status(
+        check_tool_conformance(_case(EchoTool())), "path_grants_well_formed"
+    ) is (CheckStatus.PASSED)
+    readable = PathGrants(read=(str(tmp_path),))
+    declared = _IsolatedEchoTool()
+    declared.path_grants = readable
+    report = check_tool_conformance(_case(declared))
+    assert _status(report, "path_grants_well_formed") is CheckStatus.PASSED
+
+    def failure(value: object) -> str:
+        tool = _IsolatedEchoTool()
+        tool.path_grants = value
+        report = check_tool_conformance(_case(tool))
+        assert _status(report, "path_grants_well_formed") is CheckStatus.FAILED
+        return _detail(report, "path_grants_well_formed")
+
+    assert "PathGrants" in failure({"read": [str(tmp_path)]})
+    assert "does not exist" in failure(PathGrants(read=(str(tmp_path / "gone"),)))
+    assert "MUTATING" in failure(PathGrants(write=(str(tmp_path),)))

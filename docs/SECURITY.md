@@ -90,12 +90,15 @@ The executor checks tool grants and declared network targets; rooted file tools
 check resolved paths; cooperating runtime network tools check their actual
 targets; model adapters check model grants before provider calls.
 
-A custom `AbstractSecurityManager` must override `check_tool_capability`,
-`check_path_capability`, `check_model_capability`, and
-`validate_network_egress`; the interface defaults permit even when an attached
-bag is present. fairlib gates hosts only through `validate_network_egress`, so
-`check_host_capability` takes effect only if the manager's own
-`validate_network_egress` delegates to it, as `BasicSecurityManager`'s does.
+A custom `AbstractSecurityManager` that holds capability bags implements
+`get_capability_bag`, `set_capability_bag` and `with_capability_bag`; the
+inherited `check_tool_capability`, `check_path_capability`,
+`check_host_capability` and `check_model_capability` enforce the bag
+`get_capability_bag` returns, and the inherited `validate_network_egress` asks
+`check_host_capability`, so an override that adds an allowlist keeps that
+call. The base class refuses a bag it cannot store with `ConfigurationError`.
+`fairlib.conformance.check_security_manager_conformance` checks a manager
+against this contract.
 
 The security manager raises the typed `CapabilityDeniedError` with `grant_kind`
 (`"tool"`, `"path"`, `"host"`, or `"model"`) and `resource`.
@@ -107,39 +110,75 @@ records that failure as an observation and can continue planning; inspect
 `ToolCallPostEvent.error` for the typed error rather than expecting every
 tool denial to escape `arun`. A runtime network tool can instead wrap a host
 denial in `NetworkEgressDeniedError`, preserving the capability error as its
-cause. `CapabilityDeniedEvent` reports all four axes.
+cause. `CapabilityDeniedEvent` reports all four axes: a model denial is
+published by the model itself, once, on every bus bound to it (an agent binds
+its bus for the run), so a direct call outside an agent is reported to the
+buses its caller bound; a tool, path or host denial is published by the
+executor, and a registry that refuses a lookup with `CapabilityDeniedError` is
+reported the same way.
 
 The separate `allowed_egress` allowlist is also opt-in. When both a bag and an
 allowlist are supplied, both must permit the checked host. Bag denials occur
 first; allowlist denials raise `EgressPolicyDeniedError`.
-`BasicSecurityManager.from_settings(settings)` configures the allowlist and
-external-call ceiling, but does not attach a capability bag. In 1.0, capability
-enforcement is enabled in code by passing a bag to the security manager; it is
-not configurable through `settings.yml` or the agent factory. Attach a bag
-explicitly or use the construction above.
+`BasicSecurityManager.from_settings(settings)` configures the allowlist, the
+external-call ceiling and, when `security.grants` is set, the capability bag:
+
+```yaml
+security:
+  grants:
+    tools: [read_file, grep]
+    path_prefixes: ["~/workspace"]   # absolute after ~ expansion; relative refused
+    hosts: ["api.example.com:443"]
+    models: ["Qwen/Qwen2.5-7B-Instruct"]   # model ids, not models: aliases
+```
+
+`grants: null`, the default, attaches no bag, so no grants are enforced; an
+empty block (`grants: {}`) attaches an empty bag that denies everything. The
+agent factory builds its manager through `from_settings`, so its agents run
+under the same bag. Code may also attach a bag explicitly with the construction
+above; `with_capability_bag` replaces the bag a manager holds.
+
+A team built by the factory under `security.grants` runs its workers under that
+bag: the manager's executor checks each worker's tool name against
+`security.grants.tools` on every delegation, so the worker names are listed
+there beside the workers' own tools, and `models` lists each model id the
+manager and the workers run. Each worker runs under the attenuation of the bag
+(its own registered tools and its model), and a nested worker document runs
+under the same settings bag, never wider. In code, `build_worker_manager` refuses
+a security manager that carries a bag unless `capability_bag=` names the bag the
+workers run under, and that bag must lie inside the manager's own.
 
 A manager that holds a capability bag runs bounded and isolated tools with
 the bag's grants intact. The bag travels to the child, and a manager built
 from that bag alone (it reads no settings and holds no key, bounds, allowlist,
 or bus) is bound around the tool's `acall`, so a rooted file tool checks every
 path against the grants it meets in-process. At `IsolationLevel.ISOLATED`
-each granted path prefix is also a kernel rule in the child: read-only for a
-tool that does not declare `SideEffect.MUTATING`, read-write for one that
-does. A granted path must exist before an isolated dispatch; a missing one is
+the tool's declared `path_grants` are kernel rules in the child: with no bag
+the declaration alone, under a bag the intersection of the declaration and the
+bag's path prefixes (a declared path wider than a prefix is cut to that
+prefix, one no prefix meets is dropped). A rooted file tool declares its root,
+read for a read-only tool and written by a mutating one, so a bag's wider read
+prefixes never widen what `ShellTool` writes. A tool that declares no path
+grants gets each bag prefix as a rule, read-only for a tool that does not
+declare `SideEffect.MUTATING` and read-write for one that does. A granted path
+must exist before an isolated dispatch; a missing one is
 refused with `ConfigurationError` before any child starts, and nothing is
-created for it. Those prefixes are the only host paths an isolated tool
-reaches beyond the code it runs and its own working directory. A rooted file
-tool's `root` is a constructor argument, not a grant, so `ReadFileTool(root=...)`
-declared `IsolationLevel.ISOLATED` under a manager with no bag reaches nothing
-under its root: every read fails with a permission error. Grant the root in
-the bag. A denial in the child is a `CapabilityDeniedError` and a
+created for it. So is a granted path the child is never given: the filesystem
+root, the interpreter's prefix, the fairlib package or its configuration, for
+reading or for writing, and a declared path that has come to pass a link since
+the declaration was built. Those rules are the only host paths an isolated tool
+reaches beyond the code it runs and its own working directory. A denial in the
+child is a `CapabilityDeniedError` and a
 `CapabilityDeniedEvent` only when the manager's own bag denies that resource,
 so a child cannot forge an audited denial. Tool grants, the budget, input
 screening, and egress are decided in the parent before dispatch. A tool that
 reaches the network runs in-process: declaring `IsolationLevel.ISOLATED` on
 it is refused with `ConfigurationError`, and so is declaring
 `IsolationLevel.BOUNDED` on it or naming it under `limits.compute.tools`
-while a compute bound is configured.
+while a compute bound is configured. A bounded child does not start another:
+a bounded run requested inside one is refused with `SandboxUnavailableError`,
+so a tool that runs its own bounded run, such as `CodeExecutionTool`, is not
+named under `limits.compute.tools`.
 The whole package directory of an ISOLATED tool's module is readable by the
 child. Keep secrets (keys, `.env` files, credentials) out of that package; a
 plain top-level module exposes only its own file.
@@ -210,7 +249,9 @@ From an installed source checkout with `fair-llm[local]`, the
 [secure-configuration demo](../demos/demo_secure_configuration.py) loads a
 local HuggingFace model (`FAIR_LLM_DEMO_MODEL`, default
 `Qwen/Qwen2.5-7B-Instruct`) and shows an empty-bag model refusal, a granted
-path read, and an ungranted path `CAPABILITY_DENIED`, then the same reads with
+path read, an ungranted path `CAPABILITY_DENIED`, and the same grants written
+as `security.grants` and built by `BasicSecurityManager.from_settings`, then
+the same reads with
 `ReadFileTool` declared `IsolationLevel.ISOLATED`, where the child reaches only
 the granted paths:
 

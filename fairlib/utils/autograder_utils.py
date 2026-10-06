@@ -111,7 +111,9 @@ def setup_knowledge_base(materials_path: str) -> Optional[LongTermMemory]:
         return long_term_memory
 
     except Exception as e:
-        logger.error(f"Failed to set up knowledge base: {e}", exc_info=True)
+        logger.error(
+            f"Failed to set up knowledge base: {exception_text(e)}", exc_info=True
+        )
         return None
 
 
@@ -237,12 +239,12 @@ def format_report(grade_json_str: str, filename: str) -> str:
             "Could not validate the final JSON evaluation against schema for "
             "%s. Error: %s. Raw output: %s",
             safe_name,
-            str(e),
+            exception_text(e),
             grade_json_str,
         )
         return (
             f"GRADE REPORT FOR: {safe_name}\n\n[ERROR]\n"
-            f"Could not validate the final AI evaluation against the expected format. Details: {e}\n\n"
+            f"Could not validate the final AI evaluation against the expected format. Details: {exception_text(e)}\n\n"
             f"Raw Output:\n{safe_raw}"
         )
     except (json.JSONDecodeError, PlannerParseError, TypeError) as e:
@@ -255,12 +257,12 @@ def format_report(grade_json_str: str, filename: str) -> str:
             "Could not parse the final JSON evaluation for %s. Error: %s. "
             "Raw output: %s",
             safe_name,
-            str(e),
+            exception_text(e),
             grade_json_str,
         )
         return (
             f"GRADE REPORT FOR: {safe_name}\n\n[ERROR]\n"
-            f"Could not parse the final AI evaluation. Details: {e}\n\n"
+            f"Could not parse the final AI evaluation. Details: {exception_text(e)}\n\n"
             f"Raw Output:\n{safe_raw}"
         )
     except Exception as e:
@@ -274,8 +276,8 @@ def format_report(grade_json_str: str, filename: str) -> str:
         logger.error(
             "Unexpected error rendering the grade report for %s: %s: %s",
             safe_name,
-            type(e).__name__,
-            str(e),
+            exception_type_name(e),
+            exception_text(e),
         )
         return (
             f"GRADE REPORT FOR: {safe_name}\n\n[ERROR]\n"
@@ -632,11 +634,9 @@ def aggregate_and_format_report(
         logger.error(
             "Failed to aggregate grades for %s: %s",
             safe_name,
-            str(e),
+            exception_text(e),
         )
-        return (
-            f"GRADE REPORT FOR: {safe_name}\n\n[ERROR]\nFailed to aggregate grades: {e}"
-        )
+        return f"GRADE REPORT FOR: {safe_name}\n\n[ERROR]\nFailed to aggregate grades: {exception_text(e)}"
 
 
 def set_global_seed(seed: Optional[int] = None):

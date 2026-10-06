@@ -53,6 +53,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import json
 import os
 import sys
 import time
@@ -71,9 +72,11 @@ from typing import (
     Tuple,
     Type,
     TypeVar,
+    get_args,
 )
 
 from pydantic import BaseModel, ValidationError
+from pydantic_core.core_schema import ErrorType
 
 from fairlib.conformance._bounded import CallDeadlineError, bounded_await, off_loop
 from fairlib.core.errors import (
@@ -110,7 +113,7 @@ from fairlib.core.prompts.schema_render import (
     render_schema_example,
     render_schema_fields,
 )
-from fairlib.core.sandbox import IsolationLevel, is_json_value
+from fairlib.core.sandbox import IsolationLevel, PathGrants, is_json_value
 from fairlib.core.security_context import (
     current_security_manager,
     security_manager_scope,
@@ -293,7 +296,10 @@ class ToolConformanceCase:
         """Run the reset hook, then the tool's acall on tool_input within the timeout.
 
         The case's security manager, when it has one, is bound around the
-        call, as the executor binds its own around a dispatch.
+        call, as the executor binds its own around a dispatch; the binding
+        is held to the manager already bound where the suite runs, so a
+        case manager wider than it is refused with
+        CapabilityAttenuationError.
         """
         self.prepare()
         if self.security_manager is None:
@@ -415,7 +421,7 @@ def _route(case: ToolConformanceCase) -> _Route:
             ),
         )
     try:
-        decided = executor._dispatch_for(tool, registered)
+        decided = executor._dispatch_for(tool, registered, manager)
     except SandboxUnavailableError as exc:
         if manager is not None:
             return _Route(
@@ -817,6 +823,55 @@ def _check_executables(case: ToolConformanceCase) -> ConformanceFinding:
     return _passed(check, f"{len(declared)} program(s) resolve on this host")
 
 
+def _check_path_grants(case: ToolConformanceCase) -> ConformanceFinding:
+    """The host paths a tool declares are a PathGrants an isolated child may be given.
+
+    Each declared path exists here, is not one an isolated child is never
+    granted (the filesystem root, the interpreter, the fairlib package),
+    and only a MUTATING tool declares a write path. The declaration is
+    honored at the isolated level only; a tool that runs in-process by
+    default may still declare its paths for an instance raised to it.
+    """
+    check = "path_grants_well_formed"
+    declared = getattr(case.tool, "path_grants", PathGrants())
+    if type(declared) is not PathGrants:
+        return _failed(
+            check, f"path_grants must be a PathGrants, not a {type_name(declared)}"
+        )
+    paths = (*declared.read, *declared.write)
+    if not paths:
+        return _passed(check, "none declared")
+    if declared.write and getattr(case.tool, "side_effect", None) is not (
+        SideEffect.MUTATING
+    ):
+        return _failed(
+            check,
+            "a tool that declares a write path is SideEffect.MUTATING; declare "
+            "the path read, or the tool MUTATING",
+        )
+    for path in paths:
+        if not os.path.exists(path):
+            return _failed(check, f"the declared path {path} does not exist")
+    if sys.platform.startswith("linux"):
+        from fairlib.modules.security import confinement
+
+        layout = confinement.InterpreterLayout.current()
+        for path in paths:
+            refusal = confinement.reached_grant_refusal(
+                path,
+                layout,
+                directory=os.path.isdir(path),
+                writes=path in declared.write,
+            )
+            if refusal is not None:
+                return _failed(
+                    check,
+                    f"the declared path {path} is one an isolated child is never "
+                    f"granted: {refusal}",
+                )
+    return _passed(check, f"{len(paths)} path(s) declared, honored when isolated")
+
+
 def _check_child_construction(case: ToolConformanceCase) -> ConformanceFinding:
     """A tool that runs in a child can be rebuilt there before any child starts.
 
@@ -889,19 +944,75 @@ def _check_catalog_from_schema(case: ToolConformanceCase) -> ConformanceFinding:
             check, "the schema's field lines are absent from the catalog entry"
         )
     # The entry's example call is what a model copies: sent as text, it
-    # must convert and validate with no refusal.
+    # must convert and validate with no refusal, except at a placeholder,
+    # the bracketed slot the model fills in, which a typed or constrained
+    # leaf (a date, a UUID, a pattern, a length) refuses as written. A
+    # refusal by the tool's own validator is a real one.
     keys = list(input_schema_keys(case.tool.input_schema))
     if keys:
         example = render_schema_example(case.tool.input_schema)
         try:
             ToolExecutor(registry)._normalize_input(case.tool, example)
         except ToolInvocationError as exc:
-            return _failed(
-                check,
-                f"the catalog's example call {example} is refused: "
-                f"{_failure_text(exc)}",
-            )
+            if _placeholder_refusals(case.tool.input_schema, example) is None:
+                return _failed(
+                    check,
+                    f"the catalog's example call {example} is refused: "
+                    f"{_failure_text(exc)}",
+                )
     return _passed(check, f"{len(keys)} field(s) rendered from the schema: {keys}")
+
+
+# The error types pydantic's own type and constraint checks raise; a
+# validator's own refusal is value_error, assertion_error or a custom type.
+_LEAF_CHECK_ERRORS = frozenset(get_args(ErrorType)) - {"value_error", "assertion_error"}
+
+
+def _is_placeholder(value: object) -> bool:
+    """Whether value is the bracketed slot text an example call writes for a value to fill in."""
+    if not exact_isinstance(value, str):
+        return False
+    text = exact_str(value)
+    return len(text) > 2 and text.startswith("[") and text.endswith("]")
+
+
+def _placeholder_refusals(schema: type[BaseModel], example: str) -> Optional[list[str]]:
+    """The paths of an example call's refused placeholders, or None when anything else is refused.
+
+    Each validation error is followed from the example's top level along
+    its location; it is a placeholder refusal when pydantic's own type or
+    constraint check raised it and the value it reaches is the bracketed
+    slot text. An error a validator raised (value_error, assertion_error or
+    a custom error type), any other error, or an example that validates
+    here, is a real refusal.
+    """
+    data = json.loads(example)
+    try:
+        schema.model_validate(data)
+    except ValidationError as exc:
+        errors = exc.errors(include_input=False, include_url=False)
+    else:
+        return None
+    found: list[str] = []
+    for error in errors:
+        if error.get("type") not in _LEAF_CHECK_ERRORS:
+            return None
+        value: object = data
+        path: list[str] = []
+        for step in error.get("loc", ()):
+            if exact_isinstance(value, dict) and step in value:
+                value = value[step]
+            elif exact_isinstance(value, list) and exact_isinstance(step, int):
+                if not 0 <= step < len(value):
+                    return None
+                value = value[step]
+            else:
+                break
+            path.append(str(step))
+        if not _is_placeholder(value):
+            return None
+        found.append(".".join(path))
+    return found or None
 
 
 # The tool on its sample input.
@@ -1331,6 +1442,7 @@ _CHECKS: Tuple[Tuple[str, _Check], ...] = (
     ("network_declaration", _bounded_static(_check_network_declaration)),
     ("isolation_declaration", _bounded_static(_check_isolation_declaration)),
     ("executables", _bounded_static(_check_executables)),
+    ("path_grants_well_formed", _bounded_static(_check_path_grants)),
     ("child_construction", _bounded_static(_check_child_construction)),
     ("catalog_from_schema", _bounded_static(_check_catalog_from_schema)),
     ("on_run_start", _bounded_static(_check_on_run_start)),

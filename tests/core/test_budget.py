@@ -340,7 +340,8 @@ def test_settle_oserror_keeps_session_spend_and_does_not_undercount(
     monkeypatch.setattr(Path, "replace", real_replace)
     budget.settle_usd(0.01)
     on_disk = json.loads(ledger.read_text(encoding="utf-8"))
-    assert sum(float(v) for v in on_disk.values()) == pytest.approx(0.04)
+    days = {k: v for k, v in on_disk.items() if k not in ("folded", "seq")}
+    assert sum(float(v) for v in days.values()) == pytest.approx(0.04)
 
 
 def test_settle_flush_oserror_keeps_session_spend_and_reconciles(
@@ -402,7 +403,8 @@ def test_settle_flush_oserror_keeps_session_spend_and_reconciles(
     budget.release_reservation(0.01)
     budget.settle_usd(0.01)
     on_disk = json.loads(ledger.read_text(encoding="utf-8"))
-    assert sum(float(v) for v in on_disk.values()) == pytest.approx(0.04)
+    days = {k: v for k, v in on_disk.items() if k not in ("folded", "seq")}
+    assert sum(float(v) for v in days.values()) == pytest.approx(0.04)
 
 
 def test_cost_budget_attachments_release_when_buses_collected():
@@ -749,7 +751,8 @@ def test_settle_under_a_stuck_peer_defers_and_the_next_write_carries_it(
     budget.reserve_before_call(0.25)
 
     assert len(writes) == 1
-    assert sum(json.loads(ledger.read_text(encoding="utf-8")).values()) == (
+    on_disk = json.loads(ledger.read_text(encoding="utf-8"))
+    assert sum(v for k, v in on_disk.items() if k not in ("folded", "seq")) == (
         pytest.approx(0.75)
     )
     assert budget._pending_day_deltas == {}
@@ -790,3 +793,52 @@ def test_release_hands_the_hold_back_on_a_budget_without_a_ledger():
     assert budget.session_spent_usd == 0.0
     # The headroom is free again: a reserve of the whole ceiling is granted.
     assert budget.reserve_before_call(1.0) == pytest.approx(1.0)
+
+
+def _ledger_budget(ledger: Path) -> CostBudget:
+    return CostBudget(
+        day_usd_ceiling=100.0,
+        rates=CostRates(usd_per_prompt_token=0.001),
+        day_ledger_path=ledger,
+    )
+
+
+def test_a_ledger_path_that_is_a_symbolic_link_is_refused_at_construction(
+    tmp_path: Path,
+):
+    target = tmp_path / "real.json"
+    target.write_text('{"2026-01-01": 1.0}', encoding="utf-8")
+    ledger = tmp_path / "day.json"
+    ledger.symlink_to(target)
+    with pytest.raises(ConfigurationError, match="symbolic link"):
+        _ledger_budget(ledger)
+    assert target.read_text(encoding="utf-8") == '{"2026-01-01": 1.0}'
+
+
+def test_a_ledger_link_swapped_in_between_transactions_is_refused(tmp_path: Path):
+    ledger = tmp_path / "day.json"
+    budget = _ledger_budget(ledger)
+    budget.settle_usd(1.0)
+    target = tmp_path / "victim.json"
+    target.write_text("{}", encoding="utf-8")
+    ledger.unlink()
+    ledger.symlink_to(target)
+    with pytest.raises(ConfigurationError, match="symbolic link"):
+        budget.reserve_before_call(0.1)
+    assert ledger.is_symlink()
+    assert target.read_text(encoding="utf-8") == "{}"
+
+
+def test_a_negative_day_value_fails_closed(tmp_path: Path):
+    import json
+
+    from fairlib.core.budget import _utc_day_key
+
+    ledger = tmp_path / "day.json"
+    budget = _ledger_budget(ledger)
+    ledger.write_text(json.dumps({_utc_day_key(): -100.0}), encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="negative"):
+        budget.reserve_before_call(0.1)
+    with pytest.raises(ConfigurationError, match="negative"):
+        _ledger_budget(ledger)
+    assert budget.reserved_usd == 0.0

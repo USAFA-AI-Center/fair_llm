@@ -302,6 +302,11 @@ class BaseAgent(ABC):
         run, resumed runs included, before the first model call (for example
         self.tool_executor.start_run(ToolRunContext(run_id=uuid4().hex))), so
         every registered tool starts its run-scoped state; SimpleAgent does.
+        An implementation whose loop dispatches through aexecute_batch raises
+        the first result's security_refusal (ToolCallResult) before it
+        renders any observation of that batch, dispatching no retry after
+        it, so a refused call never reaches the model or memory; SimpleAgent
+        does.
 
         Args:
             user_input: A plain string, or a pre-built Message with role="user"

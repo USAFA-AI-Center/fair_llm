@@ -164,6 +164,7 @@ __all__ = [
     "PINNED_THREAD_VARIABLES",
     "PROTOCOL_VERSION",
     "STATUSES",
+    "CollectedArtifacts",
     "FrameDecoder",
     "Reply",
     "WorkerRequest",
@@ -941,6 +942,19 @@ def cpu_limit(
     return soft, hard
 
 
+def _too_large(field: str, value: "int | float") -> "Reply":
+    """The confinement_failed reply for a bound the kernel call cannot hold.
+
+    A value past what the call converts to a C integer raises OverflowError
+    there; the reply names the bound and its value rather than reporting
+    the conversion as an internal failure.
+    """
+    return Reply(
+        STATUS_CONFINEMENT_FAILED,
+        f"The {field} bound {value!r} is larger than this platform can apply.",
+    )
+
+
 _THREAD_START_FAILURE = "can't start new thread"
 
 
@@ -1016,21 +1030,73 @@ def describe_denial(exc: BaseException, cap: int) -> Optional[tuple[str, str]]:
     return bounded_text(grant_kind, cap), bounded_text(resource, cap)
 
 
+@dataclass(frozen=True)
+class CollectedArtifacts:
+    """What collect_artifacts found: exactly one outcome of three, read by name.
+
+    The worker protocol's own result, not a fairlib adopter surface. It
+    holds one outcome, so no collection carries files beside a refusal or
+    beside running out of memory: found(files) holds the files by name in
+    base64, refused(reason) says why the files were refused, and
+    ran_out_of_memory() says a memory-bounded collection ran out of memory.
+    files (empty unless found), refusal (None unless refused) and
+    out_of_memory read it.
+    """
+
+    outcome: Union[Mapping[str, str], str, None]
+
+    @classmethod
+    def found(cls, files: Mapping[str, str]) -> "CollectedArtifacts":
+        """The files collected, by name, in base64."""
+        return cls(MappingProxyType(dict(files)))
+
+    @classmethod
+    def refused(cls, reason: str) -> "CollectedArtifacts":
+        """The files were refused, and why."""
+        return cls(reason)
+
+    @classmethod
+    def ran_out_of_memory(cls) -> "CollectedArtifacts":
+        """A memory-bounded collection ran out of memory."""
+        return cls(None)
+
+    @property
+    def files(self) -> dict[str, str]:
+        """The files found, by name in base64; empty for the other outcomes."""
+        outcome = self.outcome
+        return dict(outcome) if isinstance(outcome, Mapping) else {}
+
+    @property
+    def refusal(self) -> Optional[str]:
+        """Why the files were refused, else None."""
+        return self.outcome if isinstance(self.outcome, str) else None
+
+    @property
+    def out_of_memory(self) -> bool:
+        """True when a memory-bounded collection ran out of memory."""
+        return self.outcome is None
+
+
 def collect_artifacts(
     directory: str,
     ceiling: int = ARTIFACT_BYTES_CEILING,
     skipped: Optional[list[str]] = None,
-) -> Union[dict[str, str], str]:
-    """Read the regular files at the top level of directory; return why not.
+    *,
+    memory_bound: bool = False,
+) -> CollectedArtifacts:
+    """Read the regular files at the top level of directory; return them, or why not.
 
-    The answer maps each file's name to its bytes in base64. Every name is
+    The files map each file's name to its bytes in base64. Every name is
     opened beneath directory without following a link and without waiting
     on a pipe, and kept only when the open descriptor is a regular file.
     A directory is passed over; every other name that is not kept - a
     symbolic link, a device, a pipe, a file that cannot be opened or read,
     a name that is not text - is appended to skipped as the name and the
     reason. Files that hold more than ceiling bytes in all are refused with
-    the reason rather than cut.
+    the reason rather than cut. Under a memory bound, running out of memory
+    (ENOMEM) at the directory or at any file ends the collection as out of
+    memory, after the file's name and reason are appended to skipped: the
+    bound was reached, which is not a file to leave out.
     """
     notes: list[str] = [] if skipped is None else skipped
     found: dict[str, str] = {}
@@ -1038,7 +1104,9 @@ def collect_artifacts(
     try:
         directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     except OSError as exc:
-        return (
+        if _out_of_memory(exc, memory_bound):
+            return CollectedArtifacts.ran_out_of_memory()
+        return CollectedArtifacts.refused(
             f"The working directory could not be opened: {os.strerror(exc.errno or 0)}."
         )
     try:
@@ -1059,6 +1127,8 @@ def collect_artifacts(
                 continue
             except OSError as exc:
                 notes.append(f"{name}: {_errno_name(exc)}")
+                if _out_of_memory(exc, memory_bound):
+                    return CollectedArtifacts.ran_out_of_memory()
                 continue
             try:
                 mode = os.fstat(fd).st_mode
@@ -1074,24 +1144,33 @@ def collect_artifacts(
                         break
                     total += len(chunk)
                     if total > ceiling:
-                        return (
+                        return CollectedArtifacts.refused(
                             "The files the entry point left in its working "
                             f"directory hold more than {ceiling} bytes."
                         )
                     chunks.append(chunk)
             except OSError as exc:
                 notes.append(f"{name}: {_errno_name(exc)}")
+                if _out_of_memory(exc, memory_bound):
+                    return CollectedArtifacts.ran_out_of_memory()
                 continue
             finally:
                 os.close(fd)
             found[name] = base64.b64encode(b"".join(chunks)).decode("ascii")
     except OSError as exc:
-        return (
+        if _out_of_memory(exc, memory_bound):
+            return CollectedArtifacts.ran_out_of_memory()
+        return CollectedArtifacts.refused(
             f"The working directory could not be read: {os.strerror(exc.errno or 0)}."
         )
     finally:
         os.close(directory_fd)
-    return found
+    return CollectedArtifacts.found(found)
+
+
+def _out_of_memory(exc: OSError, memory_bound: bool) -> bool:
+    """Whether a failed call of a memory-bounded collection ran out of memory."""
+    return memory_bound and exc.errno == errno.ENOMEM
 
 
 def _errno_name(exc: OSError) -> str:
@@ -1506,14 +1585,17 @@ class _Worker:
                 # A child started under an isolated child's filter inherits
                 # the limit and may not set it again, even to the same value.
                 resource.setrlimit(resource.RLIMIT_CORE, (no_core, no_core))
-            for number, wanted in (
-                (resource.RLIMIT_AS, memory_bytes),
-                (resource.RLIMIT_FSIZE, file_bytes),
+            for field, number, wanted in (
+                (FIELD_MEMORY_BYTES, resource.RLIMIT_AS, memory_bytes),
+                (FIELD_FILE_BYTES, resource.RLIMIT_FSIZE, file_bytes),
             ):
                 if wanted != 0:
                     hard = resource.getrlimit(number)[1]
                     granted = wanted if hard == infinity else min(wanted, hard)
-                    resource.setrlimit(number, (granted, granted))
+                    try:
+                        resource.setrlimit(number, (granted, granted))
+                    except OverflowError:
+                        return _too_large(field, wanted)
             address_space = resource.getrlimit(resource.RLIMIT_AS)[0]
             core = resource.getrlimit(resource.RLIMIT_CORE)[0]
             file_size = resource.getrlimit(resource.RLIMIT_FSIZE)[0]
@@ -1572,7 +1654,10 @@ class _Worker:
             backstop = request.wall_seconds + request.kill_grace_seconds
             signal.signal(signal.SIGALRM, signal.SIG_DFL)
             signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
-            signal.setitimer(signal.ITIMER_REAL, backstop)
+            try:
+                signal.setitimer(signal.ITIMER_REAL, backstop)
+            except OverflowError:
+                return _too_large(FIELD_WALL_SECONDS, request.wall_seconds)
         except (OSError, ValueError, AttributeError, RuntimeError) as exc:
             name, text = describe_exception(exc, 200)
             return Reply(
@@ -1600,7 +1685,7 @@ class _Worker:
             except OSError:
                 break
         if self._owns_group:
-            os.killpg(0, signal.SIGKILL)
+            os.killpg(os.getpgrp(), signal.SIGKILL)
         os.kill(os.getpid(), signal.SIGKILL)
 
     def _limit_cpu(self, cpu_seconds: float) -> Optional[Reply]:
@@ -1613,10 +1698,13 @@ class _Worker:
             ceiling = None if hard == resource.RLIM_INFINITY else hard
             signal.signal(signal.SIGXCPU, signal.SIG_DFL)
             signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGXCPU})
-            resource.setrlimit(
-                resource.RLIMIT_CPU,
-                cpu_limit(time.process_time(), cpu_seconds, ceiling),
-            )
+            try:
+                resource.setrlimit(
+                    resource.RLIMIT_CPU,
+                    cpu_limit(time.process_time(), cpu_seconds, ceiling),
+                )
+            except OverflowError:
+                return _too_large(FIELD_CPU_SECONDS, cpu_seconds)
         except (ImportError, OSError, ValueError, AttributeError) as exc:
             name, text = describe_exception(exc, 200)
             return Reply(
@@ -1722,11 +1810,11 @@ class _Worker:
             raised = Reply(
                 STATUS_RAISED, text, type_name=name, kind=kind, denied=denied
             )
-            return self._with_artifacts(raised) if collect else raised
+            return self._with_artifacts(raised, memory_bound) if collect else raised
         returned = Reply(STATUS_OK, value=value)
-        return self._with_artifacts(returned) if collect else returned
+        return self._with_artifacts(returned, memory_bound) if collect else returned
 
-    def _with_artifacts(self, reply: Reply) -> Reply:
+    def _with_artifacts(self, reply: Reply, memory_bound: bool = False) -> Reply:
         """The reply with the files the entry point left, or without them and why.
 
         The working directory is the one the child started in; a worker that
@@ -1734,26 +1822,40 @@ class _Worker:
         over the ceiling refuse a value with the not_serializable status; a
         raise keeps its type, text, kind and denial, carries no files, and
         says in its text that they were not returned. A file left out is
-        named on descriptor 2, the entry point's standard error.
+        named on descriptor 2, the entry point's standard error. Under a
+        memory bound, a collection that ran out of memory is the memory
+        status, whatever the entry point returned or raised.
         """
         if not self._work_dir:
             return reply
         skipped: list[str] = []
-        found = collect_artifacts(self._work_dir, ARTIFACT_BYTES_CEILING, skipped)
+        try:
+            found = collect_artifacts(
+                self._work_dir,
+                ARTIFACT_BYTES_CEILING,
+                skipped,
+                memory_bound=memory_bound,
+            )
+        except MemoryError:
+            if not memory_bound:
+                raise
+            found = CollectedArtifacts.ran_out_of_memory()
         for note in skipped:
             line = f"fairlib: file not returned: {note}"
             _write_all(2, bounded_text(line, 400).encode("ascii", "replace") + b"\n")
-        if isinstance(found, str):
+        if found.out_of_memory:
+            return Reply(STATUS_MEMORY, _MEMORY_TEXT)
+        if found.refusal is not None:
             if reply.status != STATUS_RAISED:
-                return Reply(STATUS_NOT_SERIALIZABLE, found)
+                return Reply(STATUS_NOT_SERIALIZABLE, found.refusal)
             return Reply(
                 reply.status,
-                f"{reply.text} (Its files were not returned: {found})",
+                f"{reply.text} (Its files were not returned: {found.refusal})",
                 type_name=reply.type_name,
                 kind=reply.kind,
                 denied=reply.denied,
             )
-        if not found:
+        if not found.files:
             return reply
         return Reply(
             reply.status,
@@ -1762,7 +1864,7 @@ class _Worker:
             type_name=reply.type_name,
             kind=reply.kind,
             denied=reply.denied,
-            artifacts=found,
+            artifacts=found.files,
         )
 
     def _write(self, message: Mapping[str, object]) -> bool:

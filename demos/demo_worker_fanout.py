@@ -20,6 +20,8 @@ What it shows:
     the conservative default is EXTERNAL, a sequential barrier).
   - build_worker_manager is pure wiring: MultiActionReActPlanner plus
     ToolExecutor over a registry of worker tools, one shared event bus.
+    A security manager that carries a capability bag needs capability_bag=,
+    the bag the workers run under; without it the build is refused.
   - Workers are ordinary stateless SimpleAgents with their own planners
     and tools - the same agents you would build standalone.
   - All instrumentation rides the shared event bus: the scheduler's
@@ -55,6 +57,8 @@ from fairlib import (
     OBSERVATION_MARKER_KEY,
     AbstractChatModel,
     AgentEventBus,
+    BasicSecurityManager,
+    CapabilityBag,
     HuggingFaceAdapter,
     ReActPlanner,
     SafeCalculatorTool,
@@ -66,6 +70,7 @@ from fairlib import (
     build_worker_manager,
     has_marker,
 )
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.events import (
     ToolBatchScheduledEvent,
     ToolCallPostEvent,
@@ -199,10 +204,31 @@ async def main() -> None:
     bus.subscribe(ToolCallPreEvent, _on_pre)
     bus.subscribe(ToolCallPostEvent, _on_post)
 
+    # The team runs under one capability bag: the worker names the manager
+    # delegates to, the workers' own tools, and the model they all run. A
+    # manager that carries a bag is told the bag its workers run under; the
+    # build without it is refused before anything is wired.
+    team_bag = CapabilityBag.from_grants(
+        tools=["researcher", "analyst", "country_facts", "safe_calculator"],
+        models=[llm.describe_config().model_name],
+    )
+    security = BasicSecurityManager(capability_bag=team_bag)
+    try:
+        build_worker_manager(llm, worker_tools, events=bus, security_manager=security)
+    except ConfigurationError as exc:
+        print(f"refused: ConfigurationError: {exc}")
+
     # The manager is a plain SimpleAgent over the worker tools; the model
     # sees the workers through the rendered tool catalog and decides for
     # itself when to fan out.
-    manager = build_worker_manager(llm, worker_tools, events=bus)
+    manager = build_worker_manager(
+        llm,
+        worker_tools,
+        events=bus,
+        security_manager=security,
+        capability_bag=team_bag,
+    )
+    print("workers run under capability_bag=", team_bag)
 
     question = (
         "What is the capital of France, and separately, what is 125 * 8? "

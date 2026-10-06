@@ -25,12 +25,14 @@ from typing import (
 
 if TYPE_CHECKING:
     from google import genai
+    from google.genai import errors as genai_errors
     from google.genai import types as genai_types
 
     GENAI_INSTALLED = True
 else:
     try:
         from google import genai
+        from google.genai import errors as genai_errors
         from google.genai import types as genai_types
 
         GENAI_INSTALLED = True
@@ -148,12 +150,17 @@ def image_mime_type(data: object) -> Optional[str]:
     return None
 
 
-def _status_code_of(exc: object) -> Optional[int]:
-    """The HTTP status a google-genai APIError carries on its code attribute."""
-    try:
-        return optional_int(getattr(exc, "code", None))
-    except Exception:  # noqa: BLE001 - the exception is provider data
+def _status_code_of(exc: BaseException) -> Optional[int]:
+    """The HTTP status a google-genai APIError carries on its code attribute.
+
+    Any other exception carries none. The class is read by its real type, so
+    an object that only claims to be an APIError is not asked for a code.
+    """
+    if not GENAI_INSTALLED:
         return None
+    if exact_isinstance(exc, genai_errors.APIError):
+        return optional_int(exc.code)
+    return None
 
 
 def _text_of(response: object) -> Optional[str]:
@@ -604,6 +611,14 @@ class GeminiAdapter(AbstractChatModel):
 
         async for msg in self._resilience.stream_async(_call):
             yield msg
+
+    def control_token_texts(self) -> frozenset[str]:
+        """An empty set: the wire carries each role as structure, never as text.
+
+        Gemini's API sends each role as a structured field, so no message text
+        can spell a turn marker.
+        """
+        return frozenset()
 
     def get_model_capabilities(self) -> ModelCapabilities:
         """Describe the model's known capabilities.

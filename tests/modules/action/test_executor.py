@@ -823,3 +823,108 @@ def test_a_result_claiming_a_tool_output_class_is_refused_by_its_real_type() -> 
         asyncio.run(ex.aexecute("claiming", {"input": "x"}))
     assert "_ClaimsToBeTextResult" in str(ei.value)
     assert ei.value.tool_name == "claiming"
+
+
+def _denying_lookup_registry() -> ToolRegistry:
+    from fairlib.core.errors import CapabilityDeniedError, GrantKind
+
+    registry = _LookupFailsRegistry(
+        CapabilityDeniedError(
+            "Tool 'secret' is not granted by the capability bag.",
+            grant_kind=GrantKind.TOOL,
+            resource="secret",
+        )
+    )
+    registry.register_tool(_EchoTool())
+    return registry
+
+
+def _denials_on(executor: ToolExecutor) -> list:
+    from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.events import CapabilityDeniedEvent
+
+    bus = AgentEventBus()
+    seen: list = []
+    bus.subscribe(CapabilityDeniedEvent, seen.append)
+    executor.bind_event_bus(bus)
+    return seen
+
+
+def test_a_registry_lookup_denial_publishes_capability_denied() -> None:
+    """A lookup the registry refuses with CapabilityDeniedError is reported once per call."""
+    from fairlib.core.message import Action
+
+    executor = ToolExecutor(_denying_lookup_registry())
+    denials = _denials_on(executor)
+    denied, ran = asyncio.run(
+        executor.aexecute_batch(
+            [
+                Action(tool_name="secret", tool_input={"input": "x"}),
+                Action(tool_name="echo", tool_input={"input": "hi"}),
+            ]
+        )
+    )
+    assert not denied.succeeded and ran.succeeded
+    assert [(d.grant_kind, d.resource, d.tool_name) for d in denials] == [
+        ("tool", "secret", "secret")
+    ]
+    with pytest.raises(ToolInvocationError):
+        asyncio.run(executor.aexecute("secret", "x"))
+    assert len(denials) == 2
+
+
+def test_a_lookup_denial_event_carries_the_bounded_name() -> None:
+    """The denied name the model wrote is quoted bounded in the event."""
+    from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
+
+    executor = ToolExecutor(_denying_lookup_registry())
+    denials = _denials_on(executor)
+    with pytest.raises(ToolInvocationError):
+        asyncio.run(executor.aexecute("s" * 5000, "x"))
+    assert len(denials) == 1
+    assert len(denials[0].tool_name) <= MAX_QUOTED_KEY_CHARS
+
+
+def test_a_lookup_denial_is_a_capability_denied_refusal() -> None:
+    """The lookup refusal carries the capability-denied kind and is not retryable."""
+    from fairlib.core.errors import CapabilityDeniedError
+
+    executor = ToolExecutor(_denying_lookup_registry())
+    with pytest.raises(ToolInvocationError) as info:
+        asyncio.run(executor.aexecute("secret", "x"))
+    assert info.value.kind is ToolInvocationError.Kind.CAPABILITY_DENIED
+    assert info.value.retryable is False
+    assert isinstance(info.value.__cause__, CapabilityDeniedError)
+
+
+def test_a_tool_whose_private_model_has_no_bus_publishes_one_denial() -> None:
+    """A denied call to a model nobody bound is reported once, by the executor."""
+    from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.core.message import Message
+    from fairlib.core.security_context import security_manager_scope
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+    from tests.modules.planning.scripted_model import GatedScriptModel
+
+    private = GatedScriptModel("never", model_name="private-model")
+
+    class _PrivateModelTool(AbstractTool):
+        name = "private_model"
+        description = "Asks its own model."
+        input_schema = StringInput
+        output_schema = TextResult
+        side_effect = SideEffect.READ_ONLY
+
+        async def acall(self, tool_input: StringInput) -> ToolOutput:
+            with security_manager_scope(
+                BasicSecurityManager(capability_bag=CapabilityBag())
+            ):
+                await private.ainvoke([Message(role="user", content="q")])
+            return TextResult(result="unreachable")
+
+    executor = _executor(_PrivateModelTool())
+    denials = _denials_on(executor)
+    with pytest.raises(ToolInvocationError):
+        asyncio.run(executor.aexecute("private_model", {"input": "q"}))
+    assert [(d.grant_kind, d.resource, d.tool_name) for d in denials] == [
+        ("model", "private-model", "private_model")
+    ]

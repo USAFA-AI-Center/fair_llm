@@ -47,8 +47,10 @@ from typing import TYPE_CHECKING, Any, Iterable, List, Mapping, Optional, Union
 from pydantic import ValidationError
 
 from fairlib.core.limits import (
+    _EXCEPTION_TEXT_CHARS,
     bounded,
     exact_isinstance,
+    exact_str,
     exception_text,
     exception_type_name,
     limit,
@@ -529,6 +531,20 @@ class ToolInvocationError(FairlibError):
                 bound=exc.bound,
                 limit=exc.limit,
                 tool_name=tool_name,
+                stdout=exc.stdout,
+                stderr=exc.stderr,
+            )
+
+        if exact_isinstance(exc, SandboxWorkerError):
+            # A bounded child that died or could not start may run when the
+            # call is sent again; every other worker failure would fail alike.
+            text = exception_text(exc)
+            return cls(
+                f"Tool '{tool_name}' raised: {text}",
+                tool_name=tool_name,
+                raw_output=text,
+                kind=cls.Kind.UNKNOWN,
+                retryable=exc.kind in _RETRYABLE_SANDBOX_KINDS,
             )
 
         if exact_isinstance(exc, DegradedResponse):
@@ -671,12 +687,60 @@ class ResourceBoundExceededError(FairlibError):
         limit: The configured value of that bound: seconds for the CPU and
             wall-clock bounds, bytes for the memory, output and file size
             bounds.
+        stdout: What the run wrote to its standard output before the bound
+            stopped it, or None when it was not captured.
+        stderr: The same for its standard error.
+
+    The partial output is never part of the message. Each stream is cut
+    to as many characters as output_bytes when that is set (the run's
+    limits.compute.output_bytes; the cap counts characters of the decoded
+    text, so multi-byte characters can hold more bytes than it), and
+    otherwise to the 16384-character ceiling exception_text uses, so an
+    error never carries an unbounded copy of a child's output; the cut is
+    marked with an ellipsis.
+
+    Args:
+        message: The error text.
+        bound: The Bound member that stopped the run.
+        limit: The configured value of that bound.
+        stdout: The partial standard output, or None when not captured.
+        stderr: The partial standard error, or None when not captured.
+        output_bytes: The run's limits.compute.output_bytes, applied as a
+            count of characters; 0 (the default) cuts each stream at the
+            16384-character ceiling.
     """
 
-    def __init__(self, message: str, *, bound: "Bound", limit: float) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        bound: "Bound",
+        limit: float,
+        stdout: Optional[str] = None,
+        stderr: Optional[str] = None,
+        output_bytes: int = 0,
+    ) -> None:
         super().__init__(message)
         self.bound = _checked_bound(bound)
         self.limit = limit
+        cap = output_bytes if exact_isinstance(output_bytes, int) else 0
+        self.stdout: Optional[str] = _partial_output(
+            stdout, cap or _EXCEPTION_TEXT_CHARS
+        )
+        self.stderr: Optional[str] = _partial_output(
+            stderr, cap or _EXCEPTION_TEXT_CHARS
+        )
+
+
+def _partial_output(value: object, cap: Optional[int]) -> Optional[str]:
+    """A stream's partial output as an exact str cut to cap, None when not captured."""
+    if value is None:
+        return None
+    try:
+        text = exact_str(value)
+    except Exception:  # a hostile __str__ must not break the error being built
+        text = f"<unrenderable {type_name(value)}>"
+    return bounded(text, cap)
 
 
 def _checked_bound(bound: object) -> "Bound":
@@ -698,8 +762,59 @@ class SandboxWorkerError(FairlibError):
 
     The child could not be spawned, its entry point could not be imported
     or is not registered, its reply is missing, malformed or oversized, or
-    it died without replying.
+    it died without replying. kind says which, so a caller routes recovery
+    by the member rather than by the text.
+
+    Attributes:
+        kind: What failed (a SandboxWorkerError.Kind member; UNKNOWN when
+            the raiser named none). A failure of kind DIED or START may
+            succeed when the same call is sent again, so
+            ToolInvocationError.classify marks it retryable; REQUEST,
+            ENTRY_POINT, BAD_REPLY, CHILD_STATUS, INTERNAL, CANCELLED and
+            UNKNOWN are not.
     """
+
+    class Kind(Enum):
+        """Which part of a bounded run failed.
+
+        REQUEST: the request cannot be sent (arguments that are not plain
+        JSON data or over the request cap, a malformed tool or bag) or the
+        child reported it bad. ENTRY_POINT: the entry point is malformed,
+        cannot be found or imported, or is not registered. START: the child
+        could not be started or reached (a pipe, its work directory or
+        files, the spawn, the I/O with it). INTERNAL: fairlib's runner or
+        the child's worker failed in itself. CANCELLED: the caller
+        cancelled the run. DIED: the child died, or was stopped, without a
+        usable result. BAD_REPLY: the child's reply broke the protocol and
+        was refused. CHILD_STATUS: the child reported a failure status of
+        its own. UNKNOWN: no kind was named.
+        """
+
+        REQUEST = "request"
+        ENTRY_POINT = "entry_point"
+        START = "start"
+        INTERNAL = "internal"
+        CANCELLED = "cancelled"
+        DIED = "died"
+        BAD_REPLY = "bad_reply"
+        CHILD_STATUS = "child_status"
+        UNKNOWN = "unknown"
+
+    def __init__(
+        self, message: str, *, kind: "SandboxWorkerError.Kind" = Kind.UNKNOWN
+    ) -> None:
+        super().__init__(message)
+        if type(kind) is not SandboxWorkerError.Kind:
+            raise ConfigurationError(
+                "kind must be a SandboxWorkerError.Kind member, not a "
+                f"{type_name(kind)}."
+            )
+        self.kind = kind
+
+
+_RETRYABLE_SANDBOX_KINDS = frozenset(
+    {SandboxWorkerError.Kind.DIED, SandboxWorkerError.Kind.START}
+)
 
 
 class GrantKind(Enum):
@@ -769,7 +884,10 @@ class CapabilityDeniedError(FairlibError):
     """Raised when a capability bag denies a tool, path, host, or model.
 
     The executor wraps this into ToolInvocationError(kind=CAPABILITY_DENIED)
-    once the dispatching tool name is known.
+    once the dispatching tool name is known. A model's capability guard
+    publishes its denial as a CapabilityDeniedEvent on every bus bound to
+    the model before it raises, and records those buses on the error, so a
+    dispatcher that catches it publishes only on a bus the model did not.
     """
 
     def __init__(
@@ -784,6 +902,23 @@ class CapabilityDeniedError(FairlibError):
             grant_kind.value if isinstance(grant_kind, GrantKind) else grant_kind
         )
         self.resource = resource
+        # Identities of the buses this denial was already published on;
+        # never part of the message.
+        self._published_bus_ids: frozenset[int] = frozenset()
+
+    def _record_published(self, buses: Iterable[object]) -> None:
+        """Record buses this denial was published on."""
+        self._published_bus_ids = self.__dict__.get(
+            "_published_bus_ids", frozenset()
+        ) | frozenset(id(bus) for bus in buses)
+
+    def _published_on(self, bus: object) -> bool:
+        """Whether this denial was already published on bus.
+
+        A subclass that never ran this class's __init__ has published
+        nowhere.
+        """
+        return id(bus) in self.__dict__.get("_published_bus_ids", frozenset())
 
 
 class NetworkEgressDeniedError(ToolInvocationError):
@@ -842,6 +977,20 @@ class ResourceExhaustedError(ToolInvocationError):
 
     Attributes:
         bound: Which bound stopped the run (a Bound member).
+        stdout: What the run wrote to its standard output before the bound
+            stopped it, carried from the ResourceBoundExceededError the
+            boundary classified (already bounded there), or None when it
+            was not captured. Never part of the message.
+        stderr: The same for its standard error.
+
+    Args:
+        message: The error text.
+        bound: The Bound member that stopped the run.
+        limit: The configured value of that bound.
+        tool_name: The tool whose run was stopped.
+        stdout: The partial standard output, already bounded by the
+            manager-side error, or None when not captured.
+        stderr: The same for the standard error.
     """
 
     def __init__(
@@ -851,6 +1000,8 @@ class ResourceExhaustedError(ToolInvocationError):
         bound: "Bound",
         limit: float = 0.0,
         tool_name: str = "",
+        stdout: Optional[str] = None,
+        stderr: Optional[str] = None,
     ) -> None:
         super().__init__(
             message,
@@ -860,6 +1011,8 @@ class ResourceExhaustedError(ToolInvocationError):
         )
         self.bound = _checked_bound(bound)
         self.limit = limit
+        self.stdout: Optional[str] = _partial_output(stdout, None)
+        self.stderr: Optional[str] = _partial_output(stderr, None)
 
     def with_tool_name(self, tool_name: str) -> "ResourceExhaustedError":
         if self.tool_name == tool_name:
@@ -869,15 +1022,22 @@ class ResourceExhaustedError(ToolInvocationError):
             bound=self.bound,
             limit=self.limit,
             tool_name=tool_name,
+            stdout=self.stdout,
+            stderr=self.stderr,
         )
 
     def render_observation(self) -> str:
-        """The base failure text plus the bound that stopped the run.
+        """The base failure text, the partial output, and the bound that stopped the run.
 
-        The model reads which bound it was and that resending the same
-        call reaches it again, so its next step can be a different one.
+        The model reads what the run wrote before it stopped, which bound it
+        was, and that resending the same call reaches it again, so its next
+        step can be a different one.
         """
         text = super().render_observation()
+        for name, output in (("stdout", self.stdout), ("stderr", self.stderr)):
+            if output:
+                shown = collapse_untrusted_text(output, None)
+                text += f"\nPartial {name} before the bound:\n{shown}"
         text += (
             f"\nThe run was stopped at its '{self.bound.value}' resource bound. "
             "The same call will reach that bound again; change the input or "
@@ -1140,7 +1300,17 @@ class DayLedgerBusyError(FairlibError):
 
 
 class CapabilityAttenuationError(ConfigurationError):
-    """Raised when a child capability bag would widen the parent's grants."""
+    """Raised when a capability bag would widen the bag it must lie inside.
+
+    A child bag that widens its parent's grants (a worker delegation, a team
+    built under a manager's bag), and a security manager bound
+    (set_security_manager, security_manager_scope, or a run or dispatch
+    under its executor's manager) that carries no bag, or a wider one, under
+    a bound manager that carries a bag. parent is the bag that is the
+    ceiling, requested the bag that exceeds it (None for no bag). A call
+    refused so settles in a batch as a failed result read through
+    ToolCallResult.security_refusal.
+    """
 
     def __init__(
         self,

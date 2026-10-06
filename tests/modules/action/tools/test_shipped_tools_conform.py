@@ -222,7 +222,7 @@ CASES: Dict[str, Callable] = {
         GlobTool(_file_root(tmp)),
         GlobInput(pattern="*.txt"),
         "a.txt",
-        failing_input=GlobInput(pattern="/etc/*"),
+        failing_input=GlobInput(pattern="**/*.md,**/*.txt"),
         watched_root=tmp / "root",
     ),
     "list_dir": lambda tmp: ToolConformanceCase(

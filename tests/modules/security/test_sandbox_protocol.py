@@ -720,8 +720,9 @@ class TestArtifacts:
         (tmp_path / "notes.txt").write_text("hi")
         (tmp_path / "sub").mkdir()
         (tmp_path / "sub" / "inner.txt").write_text("deep")
-        found = protocol.collect_artifacts(str(tmp_path))
-        assert isinstance(found, dict)
+        collected = protocol.collect_artifacts(str(tmp_path))
+        assert collected.refusal is None and collected.out_of_memory is False
+        found = collected.files
         assert sorted(found) == ["notes.txt", "plot.png"]
         assert protocol.decode_artifact(found["notes.txt"]) == b"hi"
         assert protocol.decode_artifact(found["plot.png"]) == b"\x89PNG\r\n\x1a\nbody"
@@ -732,18 +733,19 @@ class TestArtifacts:
         work = tmp_path / "work"
         work.mkdir()
         (work / "plot.png").symlink_to(secret)
-        assert protocol.collect_artifacts(str(work)) == {}
+        assert protocol.collect_artifacts(str(work)).files == {}
 
     def test_files_over_the_ceiling_are_refused_not_cut(self, tmp_path) -> None:
         (tmp_path / "a.bin").write_bytes(b"x" * 10)
         (tmp_path / "b.bin").write_bytes(b"y" * 10)
         refused = protocol.collect_artifacts(str(tmp_path), ceiling=15)
-        assert isinstance(refused, str)
-        assert "15 bytes" in refused
-        assert protocol.collect_artifacts(str(tmp_path), ceiling=20) != refused
+        assert refused.files == {} and refused.out_of_memory is False
+        assert refused.refusal is not None and "15 bytes" in refused.refusal
+        kept = protocol.collect_artifacts(str(tmp_path), ceiling=20)
+        assert kept.refusal is None and sorted(kept.files) == ["a.bin", "b.bin"]
 
     def test_a_missing_directory_is_a_reason(self, tmp_path) -> None:
-        assert isinstance(protocol.collect_artifacts(str(tmp_path / "gone")), str)
+        assert protocol.collect_artifacts(str(tmp_path / "gone")).refusal is not None
 
     @pytest.mark.parametrize("text", ["not base64!", 3, None, chr(0xE9)])
     def test_text_that_is_not_base64_decodes_to_none(self, text: object) -> None:
@@ -835,7 +837,7 @@ class TestArtifactsThatAreSkipped:
         outcome: list[object] = []
         reader = threading.Thread(
             target=lambda: outcome.append(
-                protocol.collect_artifacts(str(tmp_path), skipped=skipped)
+                protocol.collect_artifacts(str(tmp_path), skipped=skipped).files
             ),
             daemon=True,
         )
@@ -857,7 +859,9 @@ class TestArtifactsThatAreSkipped:
         locked.chmod(0)
         skipped: list[str] = []
         try:
-            assert protocol.collect_artifacts(str(tmp_path), skipped=skipped) == {}
+            assert (
+                protocol.collect_artifacts(str(tmp_path), skipped=skipped).files == {}
+            )
         finally:
             locked.chmod(0o600)
         assert skipped == ["locked.txt: EACCES"]
@@ -865,7 +869,7 @@ class TestArtifactsThatAreSkipped:
     def test_a_directory_is_not_reported_as_skipped(self, tmp_path) -> None:
         (tmp_path / "sub").mkdir()
         skipped: list[str] = []
-        assert protocol.collect_artifacts(str(tmp_path), skipped=skipped) == {}
+        assert protocol.collect_artifacts(str(tmp_path), skipped=skipped).files == {}
         assert skipped == []
 
 

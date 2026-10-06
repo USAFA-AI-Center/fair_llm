@@ -12,6 +12,7 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
+from fairlib.core.limits import exception_text
 
 
 class CalculatorInput(BaseModel):
@@ -56,10 +57,11 @@ class SafeCalculatorTool(AbstractTool):
         except ToolInvocationError:
             raise
         except (SyntaxError, ArithmeticError) as e:
+            reason = exception_text(e)
             raise ToolInvocationError(
-                f"Could not evaluate expression '{expression}': {e}",
+                f"Could not evaluate expression '{expression}': {reason}",
                 tool_name=self.name,
-                raw_output=str(e),
+                raw_output=reason,
             ) from e
         return TextResult(result=f"The result of '{expression}' is {result}")
 

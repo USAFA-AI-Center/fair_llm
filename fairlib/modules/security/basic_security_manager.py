@@ -4,6 +4,7 @@ This module provides a basic implementation of the AbstractSecurityManager.
 """
 
 import asyncio
+import contextvars
 import copy
 import os
 import re
@@ -28,10 +29,8 @@ from fairlib.core.budget import BudgetScope
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
     BudgetExceededError,
-    CapabilityDeniedError,
     ConfigurationError,
     EgressPolicyDeniedError,
-    GrantKind,
     ResourceBoundExceededError,
     SandboxUnavailableError,
     SandboxWorkerError,
@@ -39,7 +38,7 @@ from fairlib.core.errors import (
 from fairlib.core.events import BoundedRunEvent, BudgetExceededEvent
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.security import AbstractSecurityManager, dispatch_bounds
-from fairlib.core.limits import bounded, type_name
+from fairlib.core.limits import bounded, exact_int, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.sandbox import (
     CODE_RUN_ENTRY_POINT,
@@ -236,7 +235,9 @@ class BasicSecurityManager(AbstractSecurityManager):
         self._allowed_egress = _normalize_allowed_egress(allowed_egress)
         self._capability_bag = capability_bag
         self._external_run = _ExternalRunBudget(
-            ceiling=max(0, int(external_call_ceiling))
+            ceiling=exact_int(
+                external_call_ceiling, "BasicSecurityManager external_call_ceiling"
+            )
         )
         # Clones from with_capability_bag share _external_run but must not
         # reset it when a worker agent begins its own arun().
@@ -250,19 +251,45 @@ class BasicSecurityManager(AbstractSecurityManager):
 
     @classmethod
     def from_settings(cls, settings: object) -> "BasicSecurityManager":
-        """Construct a manager from AppSettings.security, including its allowlist."""
+        """Construct a manager from AppSettings: the egress allowlist, the grants and the EXTERNAL ceiling.
+
+        security.grants, when set, becomes the manager's capability bag
+        (CapabilityBag.from_grants); null attaches none, so no grants are
+        enforced. limits.budget.max_external_calls is read as an exact int.
+        """
         security = getattr(settings, "security", None)
         allowed = (
             getattr(security, "allowed_egress", None) if security is not None else None
         )
+        grants = getattr(security, "grants", None) if security is not None else None
+        bag = (
+            None
+            if grants is None
+            else CapabilityBag.from_grants(
+                tools=grants.tools,
+                path_prefixes=grants.path_prefixes,
+                hosts=grants.hosts,
+                models=grants.models,
+            )
+        )
         budget = getattr(getattr(settings, "limits", None), "budget", None)
-        ceiling = int(getattr(budget, "max_external_calls", 0) or 0) if budget else 0
-        return cls(allowed_egress=allowed, external_call_ceiling=ceiling)
+        ceiling = getattr(budget, "max_external_calls", 0) if budget else 0
+        return cls(
+            allowed_egress=allowed,
+            external_call_ceiling=exact_int(
+                0 if ceiling is None else ceiling, "limits.budget.max_external_calls"
+            ),
+            capability_bag=bag,
+        )
 
     def set_external_tool_ceiling(self, ceiling: int) -> None:
-        """Set the per-run EXTERNAL tool-call ceiling; 0 means unlimited."""
+        """Set the per-run EXTERNAL tool-call ceiling; 0 means unlimited.
+
+        ceiling is an exact non-negative int, or ConfigurationError.
+        """
+        checked = exact_int(ceiling, "BasicSecurityManager external tool ceiling")
         with self._external_run.lock:
-            self._external_run.ceiling = max(0, int(ceiling))
+            self._external_run.ceiling = checked
             self._external_run.count = 0
             self._external_run.crossed = False
 
@@ -277,16 +304,18 @@ class BasicSecurityManager(AbstractSecurityManager):
         return self._external_run.ceiling
 
     def bind_event_bus(self, events: Optional[AbstractEventBus]) -> None:
-        """Attach the bus this manager emits on.
+        """Attach the bus this manager emits on, replacing any bus bound before.
 
         It carries BudgetExceededEvent when the EXTERNAL call ceiling is
         crossed and one BoundedRunEvent for each bounded or isolated run,
         including the runs of sandbox_code_execution. from_settings binds no
-        bus, a copy from with_capability_bag shares this one, and a manager
-        without a bus emits nothing. A SimpleAgent whose executor holds this
-        manager binds it to the agent's own bus when the agent is built,
-        replacing any bus bound before, so the runs of that agent's tools are
-        seen by subscribing on the agent's events.
+        bus, and a manager without a bus emits nothing. A copy from
+        with_capability_bag starts with the bus this manager holds when the
+        copy is made; a later bind on either one does not reach the other.
+        A SimpleAgent whose executor holds this manager binds it to the
+        agent's own bus when the agent is built, so the runs of that agent's
+        tools are seen by subscribing on the agent's events; a manager
+        shared by two agents emits on the bus of the agent built last.
         """
         self._events = events
 
@@ -375,60 +404,6 @@ class BasicSecurityManager(AbstractSecurityManager):
         derived.set_capability_bag(bag)
         return derived
 
-    def check_tool_capability(
-        self, tool_name: str, required_capability: Optional[str] = None
-    ) -> None:
-        """Deny tools not granted by the attached bag."""
-        bag = self._capability_bag
-        if bag is None:
-            return
-        if bag.allows_tool(tool_name, required_capability):
-            return
-        raise CapabilityDeniedError(
-            f"Tool '{tool_name}' is not granted by the capability bag.",
-            grant_kind=GrantKind.TOOL,
-            resource=tool_name,
-        )
-
-    def check_path_capability(self, path: str) -> None:
-        """Deny paths not under a granted (normalized) prefix."""
-        bag = self._capability_bag
-        if bag is None:
-            return
-        if bag.allows_path(path):
-            return
-        raise CapabilityDeniedError(
-            f"Path '{path}' is not granted by the capability bag.",
-            grant_kind=GrantKind.PATH,
-            resource=path,
-        )
-
-    def check_host_capability(self, host: str, port: int) -> None:
-        """Deny hosts not granted by the attached bag."""
-        bag = self._capability_bag
-        if bag is None:
-            return
-        if bag.allows_host(host, port):
-            return
-        raise CapabilityDeniedError(
-            f"Host '{host}:{port}' is not granted by the capability bag.",
-            grant_kind=GrantKind.HOST,
-            resource=f"{host}:{port}",
-        )
-
-    def check_model_capability(self, model: str) -> None:
-        """Deny models not granted by the attached bag."""
-        bag = self._capability_bag
-        if bag is None:
-            return
-        if bag.allows_model(model):
-            return
-        raise CapabilityDeniedError(
-            f"Model '{model}' is not granted by the capability bag.",
-            grant_kind=GrantKind.MODEL,
-            resource=model,
-        )
-
     def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
         """
         Validate the input text against the configured patterns.
@@ -459,6 +434,8 @@ class BasicSecurityManager(AbstractSecurityManager):
         Capability bag denials raise CapabilityDeniedError (grant_kind=host).
         Allowlist denials raise EgressPolicyDeniedError. Callers that only
         catch EgressPolicyDeniedError should also catch CapabilityDeniedError.
+        A refused read of the bag raises its ConfigurationError, a security
+        refusal that ends the agent run (ToolCallResult.security_refusal).
         """
         self.check_host_capability(host, port)
         if self._allowed_egress is None:
@@ -592,7 +569,10 @@ class BasicSecurityManager(AbstractSecurityManager):
         effective = self._accept_bounded_request(bounds, required, tool_name)
         cancel = threading.Event()
         loop = asyncio.get_running_loop()
+        # The run reads the caller's context (the level a bounded child is
+        # confined at), so the pool thread runs it in a copy of that context.
         pending = _bounded_pool().submit(
+            contextvars.copy_context().run,
             self._bounded_report,
             entry_point,
             arguments,

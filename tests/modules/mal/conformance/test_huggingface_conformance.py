@@ -70,6 +70,10 @@ def test_huggingface_adapter_conforms(do_sample):
         mock_torch.float16 = "float16"
         tokenizer = MagicMock()
         tokenizer.apply_chat_template.return_value = "<formatted_prompt>"
+        # The tokenizer's own vocabulary, as a Qwen-style tokenizer states it.
+        tokenizer.all_special_tokens = ["<|im_start|>", "<|im_end|>"]
+        tokenizer.added_tokens_decoder = {}
+        tokenizer.chat_template = "{{ '<|im_start|>' }}{{ content }}{{ '<|im_end|>' }}"
         tokenizer.encode.side_effect = lambda text, **kwargs: list(text.split())
         mock_inputs = MagicMock()
         mock_inputs.to.return_value = {"input_ids": MagicMock()}
@@ -170,6 +174,7 @@ def test_huggingface_adapter_conforms(do_sample):
             ),
             timeout_seconds=10,
             construction_stop_case=construction_stop_case,
+            expected_control_texts=frozenset({"<|im_start|>", "<|im_end|>"}),
         )
         report = asyncio.run(asyncio.wait_for(acheck_chat_model_conformance(case), 60))
         assert report.ok, report.render()
@@ -184,3 +189,7 @@ def test_huggingface_adapter_conforms(do_sample):
         assert off_loop.status is CheckStatus.PASSED, report.render()
         merge = next(f for f in report.findings if f.check == "construction_stop_merge")
         assert merge.status is CheckStatus.PASSED, report.render()
+        inert = next(
+            f for f in report.findings if f.check == "control_token_text_inert"
+        )
+        assert inert.status is CheckStatus.PASSED, report.render()

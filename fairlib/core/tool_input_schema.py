@@ -32,7 +32,12 @@ schema that declares extra="allow" at any level is validated with its
 declared configuration, so it declares extra (forbid or allow) at every
 model, TypedDict and dataclass level, or the level that declares none is
 refused by name. A leaf value (text, a number, a date, a path, an enum) is
-accepted with any validators but a plain one.
+accepted with any validators but a plain one. Three shapes no model input
+satisfies are refused too: an undiscriminated union of models on a
+recursive definition (its validation time grows exponentially with
+nesting), and, since an Enum member is read as its value, an Enum field
+validated strictly and a Literal or union tag holding a member of a plain
+Enum or Flag.
 
 The published schema is standard JSON Schema: every object level states
 additionalProperties (false unless it declares extra="allow"), and an
@@ -239,6 +244,32 @@ _REFUSED_KINDS = {
         "DefaultDict, Counter); declare a List or a Dict"
     ),
 }
+
+
+# The refusals of shapes no model input satisfies in bounded time or at all.
+_RECURSIVE_UNION = (
+    "is a union of models with no discriminator on a recursive definition, "
+    "whose validation time grows exponentially with its nesting; tag each "
+    "such union with Field(discriminator=...)"
+)
+_STRICT_ENUM = (
+    "is a strict Enum field, which no model JSON satisfies: JSON carries "
+    "the member's value, which strict validation refuses; drop strict on "
+    "the field"
+)
+_MEMBER_LITERAL = (
+    "is a Literal or union tag holding a member of a plain Enum or Flag, "
+    "which no model JSON satisfies: JSON carries the member's value, not "
+    "the member; write the value itself, such as Literal['abc'], or use "
+    "the Enum type"
+)
+
+
+def _unscalar_member(value: object) -> bool:
+    """Whether value is an Enum member that is neither a str nor an int."""
+    return exact_isinstance(value, enum.Enum) and not (
+        exact_isinstance(value, str) or exact_isinstance(value, int)
+    )
 
 
 def input_json_schema(schema: object) -> dict[str, Any]:
@@ -503,10 +534,10 @@ def input_wire_dump(instance: object) -> Any:
     model or a dataclass (stdlib or pydantic) is written as its fields, each
     under its wire key (its alias, or its name), a model with its extra keys
     and a RootModel as its root; its stored fields are read without calling
-    its own methods. An enum member is a leaf, unless its Enum mixes in a
-    container, a model, a dataclass or iteration of its own, when it is read
-    like any value of its real type; a plain member whose value is not a
-    JSON scalar is written as that value. IPv4Network and IPv6Network
+    its own methods. An enum member is written as its value, as model JSON
+    carries it, unless its Enum mixes in a container, a model, a dataclass
+    or iteration of its own, when it is read like any value of its real
+    type. IPv4Network and IPv6Network
     (ITERABLE_SCALARS) are written as their text. Any other value that
     defines iteration (__iter__ or __getitem__) is refused by its type
     without calling it, and any other value is a leaf for validation to
@@ -748,6 +779,7 @@ class _GrammarCheck:
 
     def run(self) -> None:
         self._collect()
+        self._check_enum_shapes()
         self._walk()
 
     def _refuse(self, where: str, what: str) -> ConfigurationError:
@@ -974,8 +1006,14 @@ class _GrammarCheck:
             if mode not in (None, "smart", "left_to_right"):
                 raise self._refuse(where, f"is a union in mode {_quoted_text(mode)}")
             self.kinds.add(kind)
-            for choice in node.get("choices") or ():
-                then(choice[0] if exact_isinstance(choice, (list, tuple)) else choice)
+            choices = [
+                choice[0] if exact_isinstance(choice, (list, tuple)) else choice
+                for choice in node.get("choices") or ()
+            ]
+            if self._recursive_untagged(node, choices):
+                raise self._refuse(where, _RECURSIVE_UNION)
+            for choice in choices:
+                then(choice)
         elif kind == "tagged-union":
             self._check_discriminator(node.get("discriminator"), where)
             self.kinds.add(kind)
@@ -997,6 +1035,79 @@ class _GrammarCheck:
                 ),
             )
         return after
+
+    def _recursive_untagged(
+        self, node: Mapping[str, Any], choices: Sequence[object]
+    ) -> bool:
+        """Whether an untagged union holds two members with keys and lies on a definition cycle.
+
+        Validation tries each member in turn at every level, so such a union
+        takes time exponential in its nesting. A union with None is a
+        nullable node, not a union, and is never refused.
+        """
+        bearing = 0
+        for choice in choices:
+            target = self._resolve(choice)
+            if exact_isinstance(target, dict) and self._holds_keys(target):
+                bearing += 1
+        if bearing < 2:
+            return False
+        stack: list[object] = list(_core_children(node))
+        seen: set[int] = set()
+        while stack:
+            item = stack.pop()
+            if item is node:
+                return True
+            if id(item) in seen or not exact_isinstance(item, dict):
+                continue
+            seen.add(id(item))
+            if _core_kind(item) == "definition-ref":
+                stack.append(self._resolve(item))
+            else:
+                stack.extend(_core_children(item))
+        return False
+
+    def _check_enum_shapes(self) -> None:
+        """Refuse an Enum field or a Literal no model JSON satisfies, at any position.
+
+        Model JSON carries an Enum member as its value, and validation is
+        handed that value: a strict Enum field refuses it, and so does a
+        Literal or union tag whose expected value is a member that is
+        neither a str nor an int (a plain Enum or a Flag member). A strict
+        field is strict on its own node or by the config of the model,
+        TypedDict or dataclass that holds it; a strict container does not
+        make its items strict.
+        """
+        stack: list[tuple[object, str, bool]] = [(self._core, self._name, False)]
+        seen: set[tuple[int, bool]] = set()
+        while stack:
+            node, where, strict = stack.pop()
+            if not exact_isinstance(node, dict) or (id(node), strict) in seen:
+                continue
+            seen.add((id(node), strict))
+            kind = _core_kind(node)
+            if kind in ("model", "typed-dict", "dataclass"):
+                where = _class_name(node.get("cls"))
+                strict = (
+                    _class_config(node.get("cls")).get("strict") is True
+                    or _core_config(node).get("strict") is True
+                )
+            if kind == "enum" and (strict or node.get("strict") is True):
+                raise self._refuse(where, _STRICT_ENUM)
+            if kind == "literal":
+                for value in node.get("expected") or ():
+                    if _unscalar_member(value):
+                        raise self._refuse(where, _MEMBER_LITERAL)
+            if kind == "tagged-union":
+                tags = node.get("choices")
+                for tag in tags if exact_isinstance(tags, dict) else ():
+                    if _unscalar_member(tag):
+                        raise self._refuse(where, _MEMBER_LITERAL)
+            if kind == "definition-ref":
+                stack.append((self._resolve(node), where, strict))
+                continue
+            for child, child_where in self._children_at(node, kind, where):
+                stack.append((child, child_where, strict))
 
     def _through_after(self, node: object, target: str, where: str) -> dict[str, Any]:
         """The node of kind target under node, reached through after-validators only."""
@@ -1500,9 +1611,10 @@ class _WireDump:
         if issubclass(kind, (bytes, bytearray)):
             return value
         if issubclass(kind, enum.Enum) and not _enum_carries_items(kind):
+            # A member is written as its value, as model JSON carries it, so
+            # validation checks the value against the field: an int field
+            # refuses a member whose value is text.
             held = object.__getattribute__(value, "_value_")
-            if type(held) in _JSON_SCALARS:
-                return value
             return self.dump(held, core, defs, depth, validated)
         if issubclass(kind, ITERABLE_SCALARS):
             network: Any = (
@@ -1782,8 +1894,10 @@ def validate_tool_input(
     extra="forbid", so an undeclared key is refused at any depth; a schema
     that declares extra="allow" at a level validates with its declared
     configuration instead (the grammar makes every level of it declare
-    extra). The tool receives the validated instance, never the caller's
-    object, except a non-container value inside an Any field.
+    extra). An Enum member is read as its value, as model JSON carries it,
+    so an Any field receives the value, not the member. The tool receives
+    the validated instance, never the caller's object, except a
+    non-container value inside an Any field.
 
     Every refusal is a ToolInputValidationError carrying the tool name and
     the schema hint. Pydantic's errors are written by input_errors_message,

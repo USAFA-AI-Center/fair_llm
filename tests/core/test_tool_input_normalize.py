@@ -1621,3 +1621,41 @@ def test_a_root_model_that_holds_itself_is_refused():
 def test_the_wire_dump_of_a_validated_input_is_its_wire_keys():
     model = _validated(_ValidationAlias, {"q": "v"})
     assert input_wire_dump(model) == {"q": "v"}
+
+
+class _PlainText(enum.Enum):
+    A = "abc"
+
+
+class _PlainNumber(enum.Enum):
+    FIVE = 5
+
+
+class _IntInput(BaseModel):
+    n: int
+
+
+class _StrInput(BaseModel):
+    s: str
+
+
+class _EnumInput(BaseModel):
+    e: _PlainText
+
+
+@pytest.mark.parametrize(
+    ("schema", "value", "accepted"),
+    [
+        (_IntInput, {"n": _PlainText.A}, None),
+        (_StrInput, {"s": _PlainNumber.FIVE}, None),
+        (_EnumInput, {"e": _PlainText.A}, _PlainText.A),
+    ],
+    ids=["text_member_into_int", "number_member_into_str", "member_into_its_enum"],
+)
+def test_a_plain_enum_member_is_validated_as_its_value(schema, value, accepted):
+    if accepted is None:
+        with pytest.raises(ToolInputValidationError):
+            validate_tool_input(schema, value, tool_name="probe")
+    else:
+        model = validate_tool_input(schema, value, tool_name="probe")
+        assert next(iter(model.model_dump().values())) is accepted

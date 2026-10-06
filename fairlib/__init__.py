@@ -291,6 +291,7 @@ _LAZY_LOAD_MAP = {
     "ComputeBounds": "fairlib.core.sandbox",
     "BoundedDispatch": "fairlib.core.sandbox",
     "DeniedGrant": "fairlib.core.sandbox",
+    "PathGrants": "fairlib.core.sandbox",
     "RaisedInChild": "fairlib.core.sandbox",
     "BoundedResult": "fairlib.core.sandbox",
     "bounded_entry_point": "fairlib.core.sandbox",
@@ -345,6 +346,9 @@ _LAZY_LOAD_MAP = {
     "VectorStoreConformanceCase": "fairlib.conformance",
     "VECTOR_STORE_CHECKS": "fairlib.conformance",
     "check_vector_store_conformance": "fairlib.conformance",
+    "SecurityManagerConformanceCase": "fairlib.conformance",
+    "SECURITY_MANAGER_CHECKS": "fairlib.conformance",
+    "check_security_manager_conformance": "fairlib.conformance",
 }
 
 # A literal list rather than one computed from _LAZY_LOAD_MAP, because static
@@ -618,6 +622,7 @@ __all__ = [
     "ComputeBounds",
     "BoundedDispatch",
     "DeniedGrant",
+    "PathGrants",
     "RaisedInChild",
     "BoundedResult",
     "bounded_entry_point",
@@ -672,6 +677,9 @@ __all__ = [
     "VectorStoreConformanceCase",
     "VECTOR_STORE_CHECKS",
     "check_vector_store_conformance",
+    "SecurityManagerConformanceCase",
+    "SECURITY_MANAGER_CHECKS",
+    "check_security_manager_conformance",
 ]
 
 
@@ -738,6 +746,7 @@ if TYPE_CHECKING:
         DeniedGrant,
         IsolationLevel,
         JsonValue,
+        PathGrants,
         RaisedInChild,
         bounded_entry_point,
         isolation_satisfies,
@@ -946,6 +955,9 @@ if TYPE_CHECKING:
         VectorStoreConformanceCase,
         VECTOR_STORE_CHECKS,
         check_vector_store_conformance,
+        SecurityManagerConformanceCase,
+        SECURITY_MANAGER_CHECKS,
+        check_security_manager_conformance,
     )
 
     # isort: on

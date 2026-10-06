@@ -710,10 +710,12 @@ def test_saving_over_a_file_that_cannot_be_read_propagates_and_keeps_it(
     store.save("s1", [Message(role="user", content="kept")])
     before = (tmp_path / "s1.json").read_bytes()
 
-    def unreadable(self: Path) -> bytes:
-        raise PermissionError(13, "Permission denied", str(self))
+    def unreadable(fd: int, where: str) -> bytes:
+        raise PermissionError(13, "Permission denied", where)
 
-    monkeypatch.setattr(Path, "read_bytes", unreadable)
+    import fairlib.core.persistence as persistence_module
+
+    monkeypatch.setattr(persistence_module, "_read_capped", unreadable)
     with pytest.raises(PermissionError):
         store.save("s1", [Message(role="user", content="fresh")])
     monkeypatch.undo()

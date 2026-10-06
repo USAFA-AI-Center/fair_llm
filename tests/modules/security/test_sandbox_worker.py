@@ -1783,3 +1783,177 @@ class TestTheLibraryRefusalInTheHandshake:
             "which is refused in this test" in handshake[protocol.FIELD_LIBRARY_REFUSAL]
         )
         assert result["status"] == protocol.STATUS_NOT_IMPORTABLE
+
+
+def _no_memory(*args: Any, **kwargs: Any) -> Any:
+    raise OSError(errno.ENOMEM, "Cannot allocate memory")
+
+
+class TestMemoryExhaustionWhileCollectingArtifacts:
+    """A collection that ran out of memory under the memory bound is the memory bound."""
+
+    def _collect(self, tmp_path: Path, memory_bound: bool) -> Any:
+        worker = protocol._Worker()
+        worker._work_dir = str(tmp_path)
+        return worker._with_artifacts(
+            protocol.Reply(protocol.STATUS_OK, value=1), memory_bound=memory_bound
+        )
+
+    def test_enomem_at_the_directory_under_a_memory_bound_is_the_memory_status(
+        self, tmp_path, monkeypatch
+    ):
+        (tmp_path / "left.txt").write_text("left")
+        with monkeypatch.context() as patch:
+            patch.setattr(protocol.os, "open", _no_memory)
+            reply = self._collect(tmp_path, memory_bound=True)
+        assert reply.status == protocol.STATUS_MEMORY
+        with monkeypatch.context() as patch:
+            patch.setattr(protocol.os, "listdir", _no_memory)
+            reply = self._collect(tmp_path, memory_bound=True)
+        assert reply.status == protocol.STATUS_MEMORY
+
+    def test_other_failures_while_collecting_stay_not_serializable(
+        self, tmp_path, monkeypatch
+    ):
+        def denied(*args: Any, **kwargs: Any) -> Any:
+            raise OSError(errno.EACCES, "Permission denied")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(protocol.os, "open", denied)
+            reply = self._collect(tmp_path, memory_bound=True)
+        assert reply.status == protocol.STATUS_NOT_SERIALIZABLE
+        with monkeypatch.context() as patch:
+            patch.setattr(protocol.os, "open", _no_memory)
+            reply = self._collect(tmp_path, memory_bound=False)
+        assert reply.status == protocol.STATUS_NOT_SERIALIZABLE
+
+    def test_a_file_that_runs_out_of_memory_ends_collection_as_memory(
+        self, tmp_path, monkeypatch, capfd
+    ):
+        (tmp_path / "a.txt").write_text("first")
+        (tmp_path / "b.txt").write_text("second")
+        real_read = os.read
+
+        def read(fd: int, size: int) -> bytes:
+            if os.path.basename(os.readlink(f"/proc/self/fd/{fd}")) == "a.txt":
+                raise OSError(errno.ENOMEM, "Cannot allocate memory")
+            return real_read(fd, size)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(protocol.os, "read", read)
+            reply = self._collect(tmp_path, memory_bound=True)
+        assert reply.status == protocol.STATUS_MEMORY
+        assert not reply.artifacts
+        assert "file not returned: a.txt: ENOMEM" in capfd.readouterr().err
+
+    def test_an_exhausted_collection_says_so_by_name(self, tmp_path, monkeypatch):
+        import typing
+
+        with monkeypatch.context() as patch:
+            patch.setattr(protocol.os, "open", _no_memory)
+            collected = protocol.collect_artifacts(str(tmp_path), memory_bound=True)
+        assert collected == protocol.CollectedArtifacts.ran_out_of_memory()
+        assert collected.refusal is None
+        hints = typing.get_type_hints(protocol.collect_artifacts)
+        assert hints["return"] is protocol.CollectedArtifacts
+
+
+def test_a_collection_holds_exactly_one_of_its_three_outcomes():
+    """No collection carries files beside a refusal or beside running out of memory."""
+    found = protocol.CollectedArtifacts.found({"a.txt": "YQ=="})
+    refused = protocol.CollectedArtifacts.refused("too large")
+    exhausted = protocol.CollectedArtifacts.ran_out_of_memory()
+    outcomes = [
+        (c.files, c.refusal, c.out_of_memory) for c in (found, refused, exhausted)
+    ]
+    assert outcomes == [
+        ({"a.txt": "YQ=="}, None, False),
+        ({}, "too large", False),
+        ({}, None, True),
+    ]
+    assert protocol.CollectedArtifacts.found({}).files == {}
+
+
+def test_the_liveness_watch_kills_its_group_by_the_group_id(monkeypatch):
+    """The group signal names the worker's own group id, never pid 0."""
+    read_end, write_end = os.pipe()
+    os.close(write_end)
+    sent: list[tuple[str, int, int]] = []
+    monkeypatch.setattr(
+        protocol.os, "killpg", lambda pgid, signum: sent.append(("group", pgid, signum))
+    )
+    monkeypatch.setattr(
+        protocol.os, "kill", lambda pid, signum: sent.append(("process", pid, signum))
+    )
+    worker = protocol._Worker()
+    worker._owns_group = True
+    try:
+        worker._watch(read_end)
+    finally:
+        os.close(read_end)
+    assert sent[0] == ("group", os.getpgrp(), signal.SIGKILL)
+    assert 0 not in [pgid for kind, pgid, _ in sent if kind == "group"]
+
+
+def test_the_pids_file_is_written_whole(tmp_path, monkeypatch):
+    """A pids write that fails part way leaves the earlier file whole and nothing else."""
+    pid_file = tmp_path / "pids.json"
+    pid_file.write_text("[7]", encoding="ascii")
+
+    def torn(self, value, _one_shot=False):
+        yield "[1, "
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(json.JSONEncoder, "iterencode", torn)
+        with pytest.raises(OSError):
+            sandbox_selftest._write_pids(str(pid_file), [1, 2])
+    assert pid_file.read_text(encoding="ascii") == "[7]"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["pids.json"]
+
+    sandbox_selftest._write_pids(str(pid_file), [1, 2])
+    assert json.loads(pid_file.read_text(encoding="ascii")) == [1, 2]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["pids.json"]
+
+
+@linux_only
+class TestAnOverflowingBound:
+    """A bound too large for the kernel call that applies it is refused naming that bound."""
+
+    def test_an_overflow_at_setrlimit_is_a_typed_refusal_naming_the_bound(
+        self, spawn, monkeypatch
+    ):
+        child, code = _run(spawn, _request("echo", {"value": 1}, cpu_seconds=1e20))
+        assert code == protocol.EXIT_CODES[protocol.STATUS_CONFINEMENT_FAILED], (
+            child.stderr
+        )
+        failure = child.frames[-1]
+        assert failure["status"] == protocol.STATUS_CONFINEMENT_FAILED
+        assert "cpu_seconds" in failure["text"]
+        assert "OverflowError" not in failure["text"]
+
+        import resource
+
+        before = resource.getrlimit(resource.RLIMIT_AS)
+
+        def overflow(which: int, limits: tuple[int, int]) -> None:
+            if which != resource.RLIMIT_AS:
+                return
+            raise OverflowError("Python int too large to convert to C long")
+
+        monkeypatch.setattr(resource, "setrlimit", overflow)
+        reply = protocol._Worker()._apply_limits(1 << 30, 0)
+        assert isinstance(reply, protocol.Reply)
+        assert reply.status == protocol.STATUS_CONFINEMENT_FAILED
+        assert "memory_bytes" in reply.text
+        assert resource.getrlimit(resource.RLIMIT_AS) == before
+
+    def test_an_overflow_at_setitimer_is_a_typed_refusal_naming_the_bound(self, spawn):
+        child, code = _run(spawn, _request("echo", {"value": 1}, wall_seconds=1e10))
+        assert code == protocol.EXIT_CODES[protocol.STATUS_CONFINEMENT_FAILED], (
+            child.stderr
+        )
+        failure = child.frames[-1]
+        assert failure["status"] == protocol.STATUS_CONFINEMENT_FAILED
+        assert "wall_seconds" in failure["text"]
+        assert "OverflowError" not in failure["text"]

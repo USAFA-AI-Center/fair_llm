@@ -44,15 +44,18 @@ from fairlib.core.sandbox import (
     DeniedGrant,
     IsolationLevel,
     JsonValue,
+    PathGrants,
     is_json_value,
     is_plain_name,
     isolation_satisfies,
     names_missing_module,
 )
+from fairlib.core.security_context import _bag_of
 from fairlib.core.tool_input_schema import input_wire_dump
 
 if TYPE_CHECKING:
     from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.core.interfaces.event_bus import AbstractEventBus
 
 
 _DECLARED_TEXT_CHARS = 200
@@ -90,11 +93,17 @@ class AbstractSecurityManager(abc.ABC):
     Alongside both, input validation inspects data from external sources (users,
     tools) so it is safe and conforms to the expected format.
 
-    Capability enforcement is opt-in by design for 1.0. The default hooks
-    permit access and expose no bag. A manager that supports capability bags
-    treats None as no grant enforcement and any supplied bag as default-deny;
-    an empty bag denies every tool, path, host, and model. Changing the
-    enforcement default requires a major-version release.
+    Capability enforcement is opt-in by design for 1.0: a manager with no
+    capability bag enforces no grants. The inherited check_tool_capability,
+    check_path_capability, check_host_capability and check_model_capability
+    enforce whatever get_capability_bag returns: None permits, and any bag
+    is default-deny, so an empty bag denies every tool, path, host, and
+    model. The base class stores no bag: its set_capability_bag refuses one,
+    so a manager that holds bags implements get_capability_bag,
+    set_capability_bag and with_capability_bag, and inherits the checks.
+    The default validate_network_egress asks check_host_capability, so a bag
+    governs declared egress too. Changing the enforcement default requires a
+    major-version release.
     """
 
     def check_external_tool_budget(self, *, tool_name: str = "") -> None:
@@ -109,6 +118,21 @@ class AbstractSecurityManager(abc.ABC):
         """Record one authorized EXTERNAL / EXTERNAL_READ dispatch.
 
         Default no-op. Concrete managers that meter EXTERNAL calls override this.
+        """
+        return
+
+    def bind_event_bus(self, events: Optional["AbstractEventBus"]) -> None:
+        """Attach the bus this manager publishes its events on; None detaches it.
+
+        A manager publishes on the one bus bound last: a later bind
+        replaces the earlier one, and with_capability_bag hands the derived
+        manager the bus this manager holds at that moment. SimpleAgent binds
+        its own bus on the manager its executor holds when the agent is
+        built, and build_worker_manager binds the team's bus before it
+        derives the workers' managers, so every derived manager publishes
+        where the team's subscribers listen. The default publishes nothing
+        and keeps nothing; a manager that emits events (BudgetExceededEvent,
+        BoundedRunEvent) overrides it.
         """
         return
 
@@ -129,7 +153,8 @@ class AbstractSecurityManager(abc.ABC):
         its own process is under Landlock and seccomp confinement, and
         refuses otherwise. A manager that reaches the isolated level by
         another mechanism, such as a container or a microVM, overrides this
-        method and asandbox_code_execution.
+        method and asandbox_code_execution, and keeps the nested-run rule
+        run_bounded states.
 
         The code runs as a module body whose globals are the bindings. The
         result's value is the JSON value the code leaves in a global named
@@ -179,7 +204,8 @@ class AbstractSecurityManager(abc.ABC):
         """Run model-written code in an isolated child without blocking the loop.
 
         The asynchronous form of sandbox_code_execution, built on
-        arun_bounded, with the same parameters, return value and errors.
+        arun_bounded, with the same parameters, return value and errors,
+        the nested-run rule run_bounded states included.
         """
         arguments = code_run_arguments(code, language=language, bindings=bindings)
         result = await self.arun_bounded(
@@ -226,9 +252,13 @@ class AbstractSecurityManager(abc.ABC):
         Returns None when the egress is allowed. Denial is signaled by raising
         EgressPolicyDeniedError for an allowlist denial or CapabilityDeniedError
         for a bag denial, not by a return value. The executor wraps denials
-        with the dispatching tool's name and preserves the cause.
+        with the dispatching tool's name and preserves the cause. The default
+        asks check_host_capability, so a manager's bag governs egress; an
+        override that adds an allowlist keeps that call. A refused read of
+        the bag raises its ConfigurationError, a security refusal the
+        executor passes on unchanged, so the agent run ends with it.
         """
-        return
+        self.check_host_capability(host, port)
 
     def requires_declared_egress(self) -> bool:
         """True when EXTERNAL tools must declare network_egress before dispatch."""
@@ -310,6 +340,19 @@ class AbstractSecurityManager(abc.ABC):
         exception the entry point raised inside the child. A refusal and a
         tripped bound raise instead of returning.
 
+        A bounded child does not start another: a run requested where
+        current_isolation() is not None (inside a bounded child) is refused
+        with SandboxUnavailableError. The inherited implementations of this
+        method, arun_bounded and the two sandbox_code_execution methods
+        refuse it through fairlib's runner; a manager that overrides any of
+        them keeps that rule itself (security-manager conformance check
+        nested_bounded_run_refused). The level is a context variable: the
+        entry point's own thread and the asyncio.to_thread and
+        copy_context().run calls fairlib makes carry it, but a plain thread,
+        a ThreadPoolExecutor.submit or a loop.run_in_executor that the entry
+        point's own code starts does not, so a run requested from one of
+        those is not refused.
+
         Args:
             entry_point: A caller constant of the form package.module:function
                 naming a function registered with bounded_entry_point in an
@@ -366,7 +409,8 @@ class AbstractSecurityManager(abc.ABC):
         return value and errors. The synchronous core runs on a worker
         thread, and a cancelled await stops the child. The default
         implementation always raises SandboxUnavailableError; it never
-        degrades to an in-process call.
+        degrades to an in-process call. The nested-run rule run_bounded
+        states applies here too.
 
         Two things a tool run in the child reads come from fairlib's own
         bounded worker, not from this method's contract. The level
@@ -374,11 +418,13 @@ class AbstractSecurityManager(abc.ABC):
         worker, once the child's confinement at that level took, so a
         manager whose arun_bounded runs its own child without it leaves the
         level None there, and a tool that requires a level (ShellTool
-        requires IsolationLevel.ISOLATED) refuses. The executables field of
-        an isolated tool request (see bounded_tool_request) is resolved and
-        granted by fairlib's runner before the child starts; a manager
-        that runs the request itself resolves and grants those programs, or
-        refuses the run with ConfigurationError before any child starts.
+        requires IsolationLevel.ISOLATED) refuses. The executables and
+        path_grants fields of an isolated tool request (see
+        bounded_tool_request) are resolved and granted by fairlib's runner
+        before the child starts; a manager that runs the request itself
+        grants those programs and paths, under the same intersection with
+        its capability bag, or refuses the run with ConfigurationError before
+        any child starts.
         """
         raise SandboxUnavailableError(
             f"{type(self).__name__} does not implement arun_bounded; use a "
@@ -417,28 +463,32 @@ class AbstractSecurityManager(abc.ABC):
         this manager's own bag denies that resource; any other report is a
         plain tool failure, so a child cannot forge an audited denial.
 
-        Refused with ConfigurationError before any child starts: a
-        dispatch that is not a BoundedDispatch; a tool
-        whose class is defined in __main__, nested inside another
-        definition, in a module no clean interpreter can import (the
-        child runs with -I, so the class must live in an installed
-        package), or whose class path does not resolve back to the very
-        class the registered tool is; a constructor parameter that
-        bounded_construction() does not supply, or a construction key the
-        constructor does not take; a construction value that is not JSON; an
-        executables declaration that is not a tuple of bare program names;
-        and, for an isolated dispatch, a declared program name that does not
-        resolve to a program the child may be granted (the runner resolves
-        and grants each declared program before the child starts), or a
-        write grant that holds, or lies inside, anything the child starts
+        Refused with ConfigurationError before any child starts: a dispatch
+        that is not a BoundedDispatch; a tool whose class is defined in
+        __main__, nested inside another definition, in a module no clean
+        interpreter can import (the child runs with -I, so the class must
+        live in an installed package), or whose class path does not resolve
+        back to the very class the registered tool is; a constructor
+        parameter that bounded_construction() does not supply, a
+        construction key the constructor does not take, or a construction
+        value that is not JSON; an executables declaration that is not a
+        tuple of bare program names; and a path_grants declaration that is
+        not a PathGrants.
+
+        An isolated dispatch is also refused before any child starts when a
+        declared path does not exist, now passes a link, or is one an
+        isolated child is never granted; when a declared program name does
+        not resolve to a program the child may be granted (the runner
+        resolves and grants each declared program before the child starts);
+        when a write grant holds, or lies inside, anything the child starts
         from or a declared program's lookup reads (the interpreter and its
         environment file, its library directories, fairlib's package, the
         worker, the task scope launcher, each declared program and every
-        link on the way), a granted path reached through a link that a
-        path of its bag or a write grant holds, a write grant that is, or
-        holds, the temp directory the child's work directory is made in,
-        or an interpreter name (python3, python) that needs a script while
-        the work directory's mount executes nothing.
+        link on the way); when a granted path is reached through a link that
+        a path of its bag or a write grant holds; when a write grant is, or
+        holds, the temp directory the child's work directory is made in; or
+        when an interpreter name (python3, python) needs a script while the
+        work directory's mount executes nothing.
 
         In the child, current_isolation() reads the dispatch's level only
         under fairlib's bounded worker, which binds it once the child's own
@@ -458,8 +508,10 @@ class AbstractSecurityManager(abc.ABC):
                 reach the dispatch's required level, a task bound has no
                 user systemd session to hold it, or the result reports a
                 level that does not satisfy the required one.
-            ConfigurationError: The tool cannot be rebuilt in a child, its
-                executables declaration is malformed, or an isolated
+            ConfigurationError: This manager's bag answer is refused (a read
+                that raises, or an answer that is not a CapabilityBag), the
+                tool cannot be rebuilt in a child, its executables or
+                path_grants declaration is malformed, or an isolated
                 dispatch carries a bag that grants a path that does not
                 exist, declares a program that does not resolve to one the
                 child may be granted, may write what a child starts from
@@ -480,7 +532,7 @@ class AbstractSecurityManager(abc.ABC):
                 f"answered, not a {type_name(dispatch)}."
             )
         name = _tool_name_of(tool, tool_name)
-        bag = self.get_capability_bag()
+        bag = _bag_of(self)
         request = bounded_tool_request(
             tool, tool_input, tool_name=name, capability_bag=bag
         )
@@ -495,30 +547,110 @@ class AbstractSecurityManager(abc.ABC):
         return bounded_tool_output(tool, result, tool_name=name, capability_bag=bag)
 
     def get_capability_bag(self) -> Optional["CapabilityBag"]:
-        """Return the attached capability bag, or None when grants are not enforced."""
+        """Return the attached capability bag, or None when grants are not enforced.
+
+        The default holds no bag. A manager that stores one returns it here,
+        and the inherited check_* methods enforce it.
+        """
         return None
 
     def set_capability_bag(self, bag: Optional["CapabilityBag"]) -> None:
-        """Attach or clear the capability bag. Default: ignore (no bag support)."""
-        return
+        """Attach or clear the capability bag.
+
+        The default stores nothing: clearing (None) is accepted, and a bag is
+        refused with ConfigurationError rather than silently ignored, so a
+        manager that is handed a bag implements get_capability_bag,
+        set_capability_bag and with_capability_bag.
+        """
+        if bag is None:
+            return
+        raise ConfigurationError(
+            f"{type_name(self)} stores no capability bag; a manager that holds "
+            "one implements get_capability_bag, set_capability_bag and "
+            "with_capability_bag."
+        )
 
     def check_tool_capability(
         self, tool_name: str, required_capability: Optional[str] = None
     ) -> None:
-        """Raise CapabilityDeniedError when the tool is not granted. Default: permit."""
-        return
+        """Raise CapabilityDeniedError when the bag grants neither the tool's name nor its tag.
+
+        With no bag (get_capability_bag returns None) every tool is permitted.
+
+        Raises:
+            CapabilityDeniedError: When the bag does not grant the tool.
+            ConfigurationError: When this manager's bag answer is refused:
+                its get_capability_bag raises, or answers something other
+                than a CapabilityBag or None.
+        """
+        bag = _bag_of(self)
+        if bag is None or bag.allows_tool(tool_name, required_capability):
+            return
+        raise CapabilityDeniedError(
+            f"Tool '{tool_name}' is not granted by the capability bag.",
+            grant_kind=GrantKind.TOOL,
+            resource=tool_name,
+        )
 
     def check_path_capability(self, path: str) -> None:
-        """Raise CapabilityDeniedError when the path is not granted. Default: permit."""
-        return
+        """Raise CapabilityDeniedError when the path is not under a granted, normalized prefix.
+
+        With no bag every path is permitted.
+
+        Raises:
+            CapabilityDeniedError: When the bag does not grant the path.
+            ConfigurationError: When this manager's bag answer is refused:
+                its get_capability_bag raises, or answers something other
+                than a CapabilityBag or None.
+        """
+        bag = _bag_of(self)
+        if bag is None or bag.allows_path(path):
+            return
+        raise CapabilityDeniedError(
+            f"Path '{path}' is not granted by the capability bag.",
+            grant_kind=GrantKind.PATH,
+            resource=path,
+        )
 
     def check_host_capability(self, host: str, port: int) -> None:
-        """Raise CapabilityDeniedError when the host is not granted. Default: permit."""
-        return
+        """Raise CapabilityDeniedError when neither host nor host:port is granted.
+
+        With no bag every host is permitted.
+
+        Raises:
+            CapabilityDeniedError: When the bag does not grant the host.
+            ConfigurationError: When this manager's bag answer is refused:
+                its get_capability_bag raises, or answers something other
+                than a CapabilityBag or None.
+        """
+        bag = _bag_of(self)
+        if bag is None or bag.allows_host(host, port):
+            return
+        raise CapabilityDeniedError(
+            f"Host '{host}:{port}' is not granted by the capability bag.",
+            grant_kind=GrantKind.HOST,
+            resource=f"{host}:{port}",
+        )
 
     def check_model_capability(self, model: str) -> None:
-        """Raise CapabilityDeniedError when the model is not granted. Default: permit."""
-        return
+        """Raise CapabilityDeniedError when the model identifier is not granted.
+
+        With no bag every model is permitted.
+
+        Raises:
+            CapabilityDeniedError: When the bag does not grant the model.
+            ConfigurationError: When this manager's bag answer is refused:
+                its get_capability_bag raises, or answers something other
+                than a CapabilityBag or None.
+        """
+        bag = _bag_of(self)
+        if bag is None or bag.allows_model(model):
+            return
+        raise CapabilityDeniedError(
+            f"Model '{model}' is not granted by the capability bag.",
+            grant_kind=GrantKind.MODEL,
+            resource=model,
+        )
 
     def with_capability_bag(
         self, bag: Optional["CapabilityBag"]
@@ -661,17 +793,17 @@ def dispatch_bounds(
     with the request, and the child binds a manager built from that bag
     alone around acall, so a path grant a tool checks there (the rooted
     file tools check every path) is checked against the same bag. At
-    IsolationLevel.ISOLATED each granted path prefix is also a kernel rule
-    in the child: read-only for a tool that does not declare
-    SideEffect.MUTATING, read-write for one that does, and a prefix that
-    does not exist is refused with ConfigurationError before any child
-    starts, because a rule needs an existing path. Those prefixes are the
-    only paths an isolated tool reaches beyond the code it runs and its own
-    working directory: with no bag
-    the child holds no path rule at all, so a rooted file tool declared
-    IsolationLevel.ISOLATED reaches nothing under its root until a bag
-    grants that root. Tool grants, the budget, the input scan and egress
-    are decided in the parent before dispatch.
+    IsolationLevel.ISOLATED the tool's path_grants are kernel rules in the
+    child: with no bag the declaration alone, under a bag the intersection
+    of the declaration and the bag's path prefixes. A tool that declares
+    none gets each bag prefix as a rule, read-only for a tool that does not
+    declare SideEffect.MUTATING and read-write for one that does, and with
+    no bag no path rule at all. A granted path that does not exist is
+    refused with ConfigurationError before any child starts, because a rule
+    needs an existing path. Those rules are the only paths an isolated tool
+    reaches beyond the code it runs and its own working directory. Tool
+    grants, the budget, the input scan and egress are decided in the parent
+    before dispatch.
 
     tool_name is the name the registry dispatches the tool under, which the
     executor passes so the settings entry for a registered name is the one
@@ -713,9 +845,12 @@ def bounded_tool_request(
     When the tool declares host programs, the request also carries an
     executables entry: the list of the bare program names it declares,
     absent when it declares none. A declaration that is not a tuple of
-    bare program names is refused here. The entry point takes no such
-    argument: the backend resolves and grants the names for an isolated
-    dispatch and removes the entry before the entry point runs, as
+    bare program names is refused here. When the tool declares path_grants,
+    the request carries a path_grants entry, a mapping of read and write to
+    the lists of its paths, absent when it declares none; a declaration
+    that is not a PathGrants is refused here. The entry point takes
+    neither argument: the backend resolves and grants them for an isolated
+    dispatch and removes both entries before the entry point runs, as
     fairlib's runner does for every dispatch.
 
     The request's tool_input is the validated input's wire form: its wire
@@ -823,6 +958,7 @@ def bounded_tool_request(
                     "which its constructor does not take."
                 )
     programs = _declared_executables(tool, tool_name)
+    paths = _declared_path_grants(tool, tool_name)
     request: dict[str, JsonValue] = {
         "tool": f"{module}:{qualname}",
         "construction": arguments,
@@ -832,6 +968,8 @@ def bounded_tool_request(
         request["capability_bag"] = bag_to_wire(capability_bag)
     if programs:
         request["executables"] = programs
+    if paths.read or paths.write:
+        request["path_grants"] = {"read": list(paths.read), "write": list(paths.write)}
     return request
 
 
@@ -996,6 +1134,27 @@ def _declared_executables(tool: "AbstractTool", tool_name: str) -> list[JsonValu
     if refusal is not None:
         raise ConfigurationError(f"Tool {tool_name!r}: executables {refusal}")
     return list(declared)
+
+
+def _declared_path_grants(tool: "AbstractTool", tool_name: str) -> PathGrants:
+    """The host paths the tool declares, read once for the request.
+
+    The backend turns them into rules, and only for an isolated dispatch;
+    here the declaration is held to its type, a PathGrants.
+    """
+    try:
+        declared = getattr(tool, "path_grants", PathGrants())
+    except Exception as exc:  # an attribute that raises is the tool author's defect
+        raise ConfigurationError(
+            f"Tool {tool_name!r}: reading its path_grants raised "
+            f"{exception_type_name(exc)}: {exception_text(exc)}"
+        ) from exc
+    if type(declared) is not PathGrants:
+        raise ConfigurationError(
+            f"Tool {tool_name!r}: path_grants must be a PathGrants, not a "
+            f"{type_name(declared)}."
+        )
+    return declared
 
 
 def _bag_denies(bag: "CapabilityBag", denied: DeniedGrant) -> bool:

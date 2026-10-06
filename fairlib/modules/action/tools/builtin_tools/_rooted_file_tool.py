@@ -9,8 +9,11 @@ caller-supplied path against that root and reject any path that escapes it,
 including by way of a symlink.
 """
 
+import os
 from pathlib import Path
 from typing import List, Mapping
+
+from pydantic_core import PydanticCustomError
 
 from fairlib.core.errors import (
     CapabilityDeniedError,
@@ -18,14 +21,75 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.interfaces.tools import AbstractTool, SideEffect
-from fairlib.core.limits import exception_text
-from fairlib.core.sandbox import JsonValue
+from fairlib.core.limits import exact_int, exact_isinstance, exception_text, type_name
+from fairlib.core.sandbox import JsonValue, PathGrants
 from fairlib.core.security_context import current_security_manager
 
 # Bytes sampled from the head of a file to decide whether it is binary. A NUL in
 # the sample is the conventional binary signal; a binary file is refused rather
 # than decoded into garbage that pollutes the observation.
 _BINARY_SNIFF_BYTES = 8192
+
+# The largest errno os.strerror is asked to name; an OSError can carry any
+# int, and one past a C int makes os.strerror raise.
+_MAX_ERRNO = 2**31 - 1
+
+
+def _checked_path(value: str, *, pattern: bool) -> str:
+    """Refuse a path or glob no rooted tool can use, before any filesystem read.
+
+    A NUL byte names no file. A glob is also refused when it is absolute or
+    holds a '..' component, since pathlib would walk outside the root to
+    match it.
+    """
+    if "\0" in value:
+        raise PydanticCustomError(
+            "path_holds_nul",
+            "A path cannot hold a NUL byte; write the path without it.",
+        )
+    if pattern:
+        text = value.strip()
+        if text.startswith(("/", "~")) or ".." in text.split("/"):
+            raise PydanticCustomError(
+                "glob_not_relative",
+                "A glob is relative to the tool's root: it cannot start with "
+                "'/' or '~' or hold a '..' component.",
+            )
+    return value
+
+
+# The validators of the rooted tools' input fields, a path and a glob matched
+# under the root. Each tool writes its field as
+# Annotated[str, AfterValidator(checked_relative_path)] in its own module, so
+# the field's type is complete where the input model is declared; the refusal
+# reaches the model as a ToolInputValidationError carrying the schema hint.
+def checked_relative_path(value: str) -> str:
+    """A rooted tool's path field, checked to hold no NUL byte.
+
+    It is not checked to be relative or free of '..' here: the tool
+    resolves it with resolve_within_root, which confines the resolved path
+    to the root (an absolute path inside the root is accepted).
+    """
+    return _checked_path(value, pattern=False)
+
+
+def checked_relative_pattern(value: str) -> str:
+    """A rooted tool's glob field, checked to hold no NUL byte, be relative and hold no '..'."""
+    return _checked_path(value, pattern=True)
+
+
+def os_failure_text(exc: BaseException) -> str:
+    """The text a file tool reports for a failed read or write.
+
+    For an OSError carrying an errno it is the system's message for that
+    number, so the host path the exception may also hold never reaches the
+    model; otherwise it is exception_text, bounded.
+    """
+    if exact_isinstance(exc, OSError):
+        number = exc.errno
+        if exact_isinstance(number, int) and 0 < number <= _MAX_ERRNO:
+            return os.strerror(number)
+    return exception_text(exc)
 
 
 def normalize_root(root: "str | Path | None") -> Path:
@@ -66,11 +130,14 @@ def normalize_root(root: "str | Path | None") -> Path:
 def resolve_within_root(root: Path, candidate: str, tool_name: str) -> Path:
     """Resolve a caller path against the root and confirm it stays inside it.
 
-    An absolute candidate, a parent traversal above the root, and a symlink
-    pointing outside the root are each rejected as a ToolInvocationError. The
-    returned path is the absolute, symlink-resolved location. When a capability
-    bag is active on the dispatching security manager, the resolved path must
-    also be granted.
+    The candidate is joined to the root, so an absolute candidate stands for
+    itself and is accepted only when it lies inside the root. A parent
+    traversal above the root and a symlink pointing outside it are each
+    rejected as a ToolInvocationError. The returned path is the absolute,
+    symlink-resolved location. When a capability bag is active on the
+    dispatching security manager, the resolved path must also be granted;
+    a refused read of that bag raises its ConfigurationError unchanged, a
+    security refusal that ends the agent run rather than an observation.
     """
     target = (root / (candidate or "")).resolve()
     if target != root and not target.is_relative_to(root):
@@ -119,6 +186,16 @@ class _RootedTool(AbstractTool):
                 names a home directory that cannot be determined.
         """
         self._root = normalize_root(root)
+        # The root is the tool's path grant: read for a read-only tool and
+        # written by a mutating one. An isolated child reaches it through
+        # this declaration, with no capability bag the root itself and under
+        # a bag the part of it the bag's path prefixes grant.
+        granted = (str(self._root),)
+        self.path_grants = (
+            PathGrants(write=granted)
+            if self.side_effect is SideEffect.MUTATING
+            else PathGrants(read=granted)
+        )
 
     @property
     def root(self) -> Path:
@@ -130,15 +207,29 @@ class _RootedTool(AbstractTool):
 
         A subclass with further constructor parameters adds them, resolved
         here in the parent, so the child never reads them again from its
-        own settings. The root is a construction argument, not a grant: an
-        isolated child reaches the root only when the manager's capability
-        bag grants it, and with no bag it reaches nothing under the root.
+        own settings. The root is a construction argument; what an isolated
+        child may reach of it is path_grants.
         """
         return {"root": str(self._root)}
 
     def _resolve(self, candidate: str) -> Path:
         """Resolve a caller path within the root, or raise ToolInvocationError."""
         return resolve_within_root(self._root, candidate, self.name)
+
+    def _missing(self, what: str, candidate: str) -> ToolInvocationError:
+        """The error for a path that does not exist under the root.
+
+        It names the root by its directory name only, never its host path,
+        and states the rule a model most often slips on: a path is relative
+        to the root, so it does not start with the root's own name.
+        """
+        name = self._root.name
+        return ToolInvocationError(
+            f"{what} '{candidate}' does not exist. Paths are relative to the "
+            f"tool's root directory '{name}': a file directly inside it is "
+            f"'notes.txt', not '{name}/notes.txt'.",
+            tool_name=self.name,
+        )
 
     def _glob(self, base: Path, pattern: str, *, recursive: bool) -> List[Path]:
         """The paths under base matching pattern, or a ToolInvocationError.
@@ -197,8 +288,9 @@ class RootedWriteTool(_RootedTool):
         from fairlib.core.config import resolve_setting
 
         super().__init__(root)
-        self._max_bytes = int(
-            resolve_setting(max_bytes, "limits", "files", "max_write_bytes") or 0
+        cap = resolve_setting(max_bytes, "limits", "files", "max_write_bytes")
+        self._max_bytes = exact_int(
+            0 if cap is None else cap, f"{type_name(self)} max_bytes"
         )
 
     def bounded_construction(self) -> Mapping[str, JsonValue]:

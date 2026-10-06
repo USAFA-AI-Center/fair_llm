@@ -53,7 +53,24 @@ def _budget(ledger: Path) -> CostBudget:
 
 
 def _day_total(ledger: Path) -> float:
-    return sum(json.loads(ledger.read_text(encoding="utf-8")).values())
+    """The ledger's day values summed; its reserved keys folded and seq are not days."""
+    document = json.loads(ledger.read_text(encoding="utf-8"))
+    return sum(v for k, v in document.items() if k not in ("folded", "seq"))
+
+
+def _deferred(ledger: Path, day_key: str) -> float:
+    """What the ledger's side files not yet folded hold for day_key."""
+    side = ledger.with_name(ledger.name + ".deferred")
+    if not side.is_dir():
+        return 0.0
+    recorded: set[str] = set()
+    if ledger.exists():
+        recorded = set(json.loads(ledger.read_text(encoding="utf-8")).get("folded", []))
+    return sum(
+        json.loads(path.read_text(encoding="utf-8")).get(day_key, 0.0)
+        for path in side.glob("*.json")
+        if path.stem not in recorded
+    )
 
 
 def _lock_path(ledger: Path) -> Path:
@@ -242,15 +259,15 @@ def test_the_directory_fsync_runs_after_the_ledger_lock_is_released(
     ledger = tmp_path / "day.json"
     budget = _budget(ledger)
     lock_free_at_sync: list[bool] = []
-    real_sync = persistence_module.fsync_directory
+    real_sync = persistence_module._fsync_directory_confirmed
 
-    def probing_sync(directory: Path) -> None:
+    def probing_sync(directory: Path) -> bool:
         if Path(directory) == tmp_path:
             lock_free_at_sync.append(_lock_is_free(ledger))
-        real_sync(directory)
+        return real_sync(directory)
 
-    monkeypatch.setattr(persistence_module, "fsync_directory", probing_sync)
-    monkeypatch.setattr(budget_module, "fsync_directory", probing_sync, raising=False)
+    monkeypatch.setattr(persistence_module, "_fsync_directory_confirmed", probing_sync)
+    monkeypatch.setattr(budget_module, "_fsync_directory_confirmed", probing_sync)
 
     budget.reserve_before_call(0.2)
     budget.settle_usd(0.1)
@@ -490,7 +507,8 @@ def test_steps_queued_behind_a_stuck_peer_cost_one_wait_not_one_each(
     assert elapsed < 1.2
     assert budget.reserved_usd == 0.0
     assert not ledger.exists()
-    assert budget._pending_day_deltas == {budget._day_key: pytest.approx(0.02)}
+    assert budget._pending_day_deltas == {}
+    assert _deferred(ledger, budget._day_key) == pytest.approx(0.02)
     # The peer is gone: the next write acquires the lock and lands the deferred spend.
     budget.settle_usd(0.01)
     assert _day_total(ledger) == pytest.approx(0.03)
@@ -588,7 +606,8 @@ def test_a_cancelled_caller_stops_waiting_for_a_stuck_peer_and_changes_nothing(
     assert settle_s < 1.0
     assert budget.reserved_usd == 0.0
     assert _day_total(ledger) == pytest.approx(0.1)
-    assert budget._pending_day_deltas == {budget._day_key: pytest.approx(0.01)}
+    assert budget._pending_day_deltas == {}
+    assert _deferred(ledger, budget._day_key) == pytest.approx(0.01)
     abandoned = [
         r.getMessage()
         for r in caplog.records
@@ -784,7 +803,8 @@ def test_a_deferred_consume_measures_its_charge_against_the_day_without_its_hold
     finally:
         peer.release()
 
-    assert budget._pending_day_deltas == {budget._day_key: pytest.approx(0.6)}
+    assert budget._pending_day_deltas == {}
+    assert _deferred(ledger, budget._day_key) == pytest.approx(0.6)
     assert budget.day_spent_usd == pytest.approx(1.1)
     assert budget.reserved_usd == 0.0
     assert len(crossings) == 1
@@ -1072,3 +1092,495 @@ def test_a_step_queued_after_a_wait_ran_out_waits_in_full_behind_a_step_that_tri
     # Queued after the wait ran out: it waits, and takes the lock at 1.0 s.
     assert outcomes["third"] == pytest.approx(0.01)
     assert _day_total(ledger) == pytest.approx(0.11)
+
+
+def _side(ledger: Path) -> Path:
+    return ledger.with_name(ledger.name + ".deferred")
+
+
+def _side_names(ledger: Path) -> list[str]:
+    side = _side(ledger)
+    return sorted(p.name for p in side.glob("*.json")) if side.is_dir() else []
+
+
+def _document(ledger: Path) -> dict[str, Any]:
+    return json.loads(ledger.read_text(encoding="utf-8"))
+
+
+def _transact(budget: CostBudget) -> None:
+    """One ledger transaction by budget that changes nothing of its own."""
+    with budget._lock:
+        budget._ledger_transaction(lambda data: None)
+
+
+def _today() -> str:
+    return budget_module._utc_day_key()
+
+
+def test_a_side_file_that_cannot_be_written_keeps_the_delta_in_process_and_logs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(budget_module._DayLedgerFileLock, "_LOCK_TIMEOUT_S", 0.05)
+    ledger = tmp_path / "day.json"
+    budget = _budget(ledger)
+    budget.settle_usd(1.0)
+
+    def no_space(path: Path, deltas: dict[str, float]) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(budget_module, "_write_side_file", no_space)
+    peer = _PeerHoldsTheLock(ledger)
+    try:
+        with caplog.at_level(logging.WARNING, logger="fairlib.core.budget"):
+            budget.settle_usd(0.25)
+    finally:
+        peer.release()
+    assert budget._pending_day_deltas == {budget._day_key: pytest.approx(0.25)}
+    assert any(
+        r.levelno == logging.WARNING
+        and "to a side file" in r.getMessage()
+        and "kept in process" in r.getMessage()
+        for r in caplog.records
+    )
+    assert _side_names(ledger) == []
+    _transact(budget)
+    assert _day_total(ledger) == pytest.approx(1.25)
+    assert budget._pending_day_deltas == {}
+
+
+def test_a_crash_between_the_folding_write_and_the_removal_never_folds_an_undo_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger = tmp_path / "day.json"
+    first = _budget(ledger)
+    recovery = _budget(ledger)
+    first.settle_usd(6.0)
+    budget_module._write_side_file(ledger, {_today(): -4.0})
+    with monkeypatch.context() as patch:
+        # The process stops after its folding write lands, before any removal.
+        patch.setattr(budget_module, "_remove_folded_side_files", lambda *a: None)
+        _transact(first)
+    assert _document(ledger)[_today()] == pytest.approx(2.0)
+    assert len(_side_names(ledger)) == 1
+    _transact(recovery)
+    assert _document(ledger)[_today()] == pytest.approx(2.0)
+    assert _side_names(ledger) == []
+
+
+def test_a_deferral_written_during_a_fold_survives_and_is_folded_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger = tmp_path / "day.json"
+    budget = _budget(ledger)
+    budget.settle_usd(1.0)
+    budget_module._write_side_file(ledger, {_today(): 2.0})
+    real_read = budget_module._read_side_file
+    written: list[bool] = []
+
+    def read_then_defer(name: str, directory: Path, dir_fd: int) -> dict[str, float]:
+        deltas = real_read(name, directory, dir_fd)
+        if not written:
+            written.append(True)
+            budget_module._write_side_file(ledger, {_today(): 3.0})
+        return deltas
+
+    with monkeypatch.context() as patch:
+        patch.setattr(budget_module, "_read_side_file", read_then_defer)
+        _transact(budget)
+    assert _document(ledger)[_today()] == pytest.approx(3.0)
+    assert len(_side_names(ledger)) == 1
+    _transact(budget)
+    _transact(budget)
+    assert _document(ledger)[_today()] == pytest.approx(6.0)
+    assert _side_names(ledger) == []
+
+
+def test_a_delta_deferred_on_one_day_lands_on_that_day_when_folded_on_the_next(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    day = ["2026-03-01"]
+    monkeypatch.setattr(budget_module, "_utc_day_key", lambda: day[0])
+    ledger = tmp_path / "day.json"
+    budget = _budget(ledger)
+    budget.settle_usd(1.0)
+    budget_module._write_side_file(ledger, {"2026-03-01": 0.5})
+    day[0] = "2026-03-02"
+    budget.settle_usd(2.0)
+    document = _document(ledger)
+    assert document["2026-03-01"] == pytest.approx(1.5)
+    assert document["2026-03-02"] == pytest.approx(2.0)
+
+
+def test_an_unlocked_read_during_a_fold_counts_each_delta_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger = tmp_path / "day.json"
+    budget = _budget(ledger)
+    other = _budget(ledger)
+    budget.settle_usd(1.0)
+    budget_module._write_side_file(ledger, {_today(): 3.0})
+    real_files = budget_module._read_side_files
+    folded: list[bool] = []
+
+    def fold_first(path: Path) -> dict[str, dict[str, float]]:
+        if not folded:
+            folded.append(True)
+            _transact(other)
+        return real_files(path)
+
+    monkeypatch.setattr(budget_module, "_read_side_files", fold_first)
+    assert budget_module._read_day_spent_unlocked(ledger, _today()) == pytest.approx(
+        4.0
+    )
+
+
+def test_the_record_is_pruned_only_after_an_in_lock_side_directory_fsync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger = tmp_path / "day.json"
+    budget = _budget(ledger)
+    for _ in range(65):
+        budget_module._write_side_file(ledger, {_today(): 0.01})
+    real_sync = budget_module._fsync_directory_confirmed
+    in_lock: list[bool] = []
+
+    def probing_sync(directory: Path) -> bool:
+        if Path(directory) == _side(ledger):
+            in_lock.append(not _lock_is_free(ledger))
+        return real_sync(directory)
+
+    monkeypatch.setattr(budget_module, "_fsync_directory_confirmed", probing_sync)
+    _transact(budget)
+    assert len(_document(ledger)["folded"]) == 65
+    assert _side_names(ledger) == []
+    _transact(budget)
+    assert "folded" not in _document(ledger)
+    assert _day_total(ledger) == pytest.approx(0.65)
+    assert True in in_lock
+
+
+def test_a_side_directory_that_is_a_symbolic_link_is_refused(tmp_path: Path) -> None:
+    ledger = tmp_path / "day.json"
+    budget = _budget(ledger)
+    budget.settle_usd(1.0)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / ("a" * 32 + ".json")).write_text('{"%s": 5.0}' % _today())
+    _side(ledger).symlink_to(elsewhere)
+    with pytest.raises(ConfigurationError, match="symbolic link"):
+        budget.settle_usd(0.1)
+    with pytest.raises(ConfigurationError, match="symbolic link"):
+        budget_module._read_day_spent_unlocked(ledger, _today())
+    assert _document(ledger)[_today()] == pytest.approx(1.0)
+    assert len(list(elsewhere.iterdir())) == 1
+
+
+def test_a_read_straddling_a_fold_and_a_prune_retries_and_is_exact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read sees an undo file, which is then folded, removed and pruned."""
+    ledger = tmp_path / "day.json"
+    other = _budget(ledger)
+    side = _side(ledger)
+    side.mkdir()
+    fakes = [f"{n:032x}" for n in range(64)]
+    for fake in fakes:
+        (side / f"{fake}.json").write_text("{}", encoding="utf-8")
+    ledger.write_text(
+        json.dumps({_today(): 10.0, "folded": fakes, "seq": 1}), encoding="utf-8"
+    )
+    budget_module._write_side_file(ledger, {_today(): -4.0})
+    real_files = budget_module._read_side_files
+    calls: list[bool] = []
+
+    def fold_and_prune_after_the_first_listing(path: Path) -> dict[str, Any]:
+        seen = real_files(path)
+        if not calls:
+            calls.append(True)
+            _transact(other)
+            _transact(other)
+        return seen
+
+    monkeypatch.setattr(
+        budget_module, "_read_side_files", fold_and_prune_after_the_first_listing
+    )
+    spent = budget_module._read_day_spent_unlocked(ledger, _today())
+    assert "folded" not in _document(ledger)
+    assert spent == pytest.approx(6.0)
+
+
+def test_a_read_every_attempt_of_which_is_crossed_returns_the_fail_closed_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    ledger = tmp_path / "day.json"
+    ledger.write_text(json.dumps({_today(): 5.0, "seq": 1}), encoding="utf-8")
+    budget_module._write_side_file(ledger, {_today(): 1.0})
+    budget_module._write_side_file(ledger, {_today(): -2.0})
+    real_files = budget_module._read_side_files
+
+    def a_commit_lands_each_time(path: Path) -> dict[str, Any]:
+        seen = real_files(path)
+        document = _document(ledger)
+        document["seq"] += 1
+        ledger.write_text(json.dumps(document), encoding="utf-8")
+        return seen
+
+    monkeypatch.setattr(budget_module, "_read_side_files", a_commit_lands_each_time)
+    with caplog.at_level(logging.WARNING, logger="fairlib.core.budget"):
+        spent = budget_module._read_day_spent_unlocked(ledger, _today())
+    # The true spend is 4.0; the bound counts the positive delta only.
+    assert spent == pytest.approx(6.0)
+    assert _document(ledger)["seq"] == 1 + 3
+    (warned,) = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert str(ledger) in warned.getMessage()
+    assert "upper bound" in warned.getMessage()
+
+
+def test_after_release_the_ledger_directory_syncs_then_files_go_then_their_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger = tmp_path / "day.json"
+    budget = _budget(ledger)
+    budget.settle_usd(1.0)
+    budget_module._write_side_file(ledger, {_today(): 0.5})
+    (name,) = _side_names(ledger)
+    calls: list[tuple[str, str, bool]] = []
+    real_sync = budget_module._fsync_directory_confirmed
+    real_unlink = os.unlink
+
+    def recording_sync(directory: Path) -> bool:
+        calls.append(("fsync", Path(directory).name, _lock_is_free(ledger)))
+        return real_sync(directory)
+
+    def recording_unlink(path: Any, *, dir_fd: Any = None) -> None:
+        calls.append(("unlink", str(path), _lock_is_free(ledger)))
+        real_unlink(path, dir_fd=dir_fd)
+
+    monkeypatch.setattr(budget_module, "_fsync_directory_confirmed", recording_sync)
+    monkeypatch.setattr(budget_module.os, "unlink", recording_unlink)
+    _transact(budget)
+    assert calls == [
+        ("fsync", tmp_path.name, True),
+        ("unlink", name, True),
+        ("fsync", _side(ledger).name, True),
+    ]
+
+
+def test_an_unconfirmed_ledger_directory_sync_removes_nothing_and_nothing_folds_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger = tmp_path / "day.json"
+    budget = _budget(ledger)
+    budget.settle_usd(1.0)
+    budget_module._write_side_file(ledger, {_today(): 0.5})
+    real_sync = budget_module._fsync_directory_confirmed
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            budget_module,
+            "_fsync_directory_confirmed",
+            lambda directory: (
+                False if Path(directory) == tmp_path else real_sync(directory)
+            ),
+        )
+        _transact(budget)
+    assert len(_side_names(ledger)) == 1
+    assert _document(ledger)[_today()] == pytest.approx(1.5)
+    _transact(budget)
+    assert _side_names(ledger) == []
+    assert _document(ledger)[_today()] == pytest.approx(1.5)
+
+
+def test_an_unconfirmed_in_lock_side_directory_sync_skips_the_prune(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger = tmp_path / "day.json"
+    budget = _budget(ledger)
+    _side(ledger).mkdir()
+    gone = [f"{n:032x}" for n in range(70)]
+    ledger.write_text(
+        json.dumps({_today(): 1.0, "folded": gone, "seq": 1}), encoding="utf-8"
+    )
+    budget_module._write_side_file(ledger, {_today(): 0.5})
+    real_sync = budget_module._fsync_directory_confirmed
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            budget_module,
+            "_fsync_directory_confirmed",
+            lambda d: False if Path(d) == _side(ledger) else real_sync(d),
+        )
+        _transact(budget)
+    assert set(gone) <= set(_document(ledger)["folded"])
+    _transact(budget)
+    assert "folded" not in _document(ledger)
+    assert _document(ledger)[_today()] == pytest.approx(1.5)
+
+
+def test_a_listed_side_file_removed_before_the_unlocked_reader_opens_it_is_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger = tmp_path / "day.json"
+    other = _budget(ledger)
+    other.settle_usd(1.0)
+    budget_module._write_side_file(ledger, {_today(): 2.0})
+    real_read = budget_module._read_side_file
+    folded: list[bool] = []
+
+    def fold_and_remove_first(name: str, directory: Path, dir_fd: int) -> Any:
+        if not folded:
+            folded.append(True)
+            _transact(other)
+        return real_read(name, directory, dir_fd)
+
+    monkeypatch.setattr(budget_module, "_read_side_file", fold_and_remove_first)
+    assert budget_module._read_day_spent_unlocked(ledger, _today()) == pytest.approx(
+        3.0
+    )
+
+
+def test_a_recorded_side_file_another_transaction_removed_is_skipped_at_removal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger = tmp_path / "day.json"
+    budget = _budget(ledger)
+    budget.settle_usd(1.0)
+    budget_module._write_side_file(ledger, {_today(): 0.5})
+    with monkeypatch.context() as patch:
+        patch.setattr(budget_module, "_remove_folded_side_files", lambda *a: None)
+        _transact(budget)
+    (name,) = _side_names(ledger)
+    real_fold = budget_module._fold_side_files
+
+    def another_transaction_removes_it(data: dict, path: Path) -> list[str]:
+        names = real_fold(data, path)
+        (_side(ledger) / name).unlink()
+        return names
+
+    monkeypatch.setattr(
+        budget_module, "_fold_side_files", another_transaction_removes_it
+    )
+    _transact(budget)
+    assert _side_names(ledger) == []
+    assert _document(ledger)[_today()] == pytest.approx(1.5)
+
+
+def test_mark_ledger_unusable_never_waits_on_a_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(budget_module._DayLedgerFileLock, "_LOCK_TIMEOUT_S", 5.0)
+    ledger = tmp_path / "day.json"
+    budget = _budget(ledger)
+    peer = _PeerHoldsTheLock(ledger)
+    step = threading.Thread(target=lambda: budget.settle_usd(0.1))
+    try:
+        step.start()
+        deadline = time.monotonic() + 5.0
+        while not budget._lock.locked():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        started = time.monotonic()
+        budget.mark_ledger_unusable()
+        elapsed = time.monotonic() - started
+    finally:
+        peer.release()
+        step.join(10)
+    assert elapsed < 1.0
+    assert not step.is_alive()
+    assert budget._ledger_unusable
+
+
+def test_the_upper_bound_fallback_warns_once_per_ledger_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Under a writer storm every crossed read falls back; only the first one per ledger warns."""
+    ledgers = [tmp_path / "a.json", tmp_path / "b.json"]
+    for ledger in ledgers:
+        ledger.write_text(json.dumps({_today(): 5.0, "seq": 1}), encoding="utf-8")
+    real_files = budget_module._read_side_files
+
+    def a_commit_lands_each_time(path: Path) -> dict[str, Any]:
+        seen = real_files(path)
+        document = _document(path)
+        document["seq"] += 1
+        path.write_text(json.dumps(document), encoding="utf-8")
+        return seen
+
+    monkeypatch.setattr(budget_module, "_read_side_files", a_commit_lands_each_time)
+    with caplog.at_level(logging.DEBUG, logger="fairlib.core.budget"):
+        for ledger in (*ledgers, *ledgers, *ledgers):
+            assert budget_module._read_day_spent_unlocked(
+                ledger, _today()
+            ) == pytest.approx(5.0)
+    fallbacks = [r for r in caplog.records if "upper bound" in r.getMessage()]
+    assert len(fallbacks) == 6
+    warned = [r for r in fallbacks if r.levelno == logging.WARNING]
+    assert sorted(r.getMessage().split()[3] for r in warned) == sorted(
+        str(ledger) for ledger in ledgers
+    )
+    assert all(r.levelno == logging.DEBUG for r in fallbacks if r not in warned)
+
+
+def test_the_upper_bound_fallback_warns_again_after_an_exact_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A storm warns once; an exact read ends it, so the next storm warns again."""
+    ledger = tmp_path / "day.json"
+    ledger.write_text(json.dumps({_today(): 5.0, "seq": 1}), encoding="utf-8")
+    real_files = budget_module._read_side_files
+
+    def a_commit_lands_each_time(path: Path) -> dict[str, Any]:
+        seen = real_files(path)
+        document = _document(path)
+        document["seq"] += 1
+        path.write_text(json.dumps(document), encoding="utf-8")
+        return seen
+
+    def storm() -> None:
+        with monkeypatch.context() as patch:
+            patch.setattr(budget_module, "_read_side_files", a_commit_lands_each_time)
+            for _ in range(3):
+                budget_module._read_day_spent_unlocked(ledger, _today())
+
+    with caplog.at_level(logging.DEBUG, logger="fairlib.core.budget"):
+        storm()
+        storm()
+        assert budget_module._read_day_spent_unlocked(ledger, _today()) == 5.0
+        storm()
+    fallbacks = [r for r in caplog.records if "upper bound" in r.getMessage()]
+    assert len(fallbacks) == 9
+    assert [r.levelno for r in fallbacks].count(logging.WARNING) == 2
+    assert fallbacks[0].levelno == logging.WARNING
+    assert fallbacks[6].levelno == logging.WARNING
+
+
+def test_an_exact_read_ends_the_storm_of_its_own_ledger_path_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An exact read of one ledger leaves another ledger's storm warned once."""
+    ledgers = [tmp_path / "a.json", tmp_path / "b.json"]
+    for ledger in ledgers:
+        ledger.write_text(json.dumps({_today(): 5.0, "seq": 1}), encoding="utf-8")
+    real_files = budget_module._read_side_files
+
+    def a_commit_lands_each_time(path: Path) -> dict[str, Any]:
+        seen = real_files(path)
+        document = _document(path)
+        document["seq"] += 1
+        path.write_text(json.dumps(document), encoding="utf-8")
+        return seen
+
+    def storm() -> None:
+        with monkeypatch.context() as patch:
+            patch.setattr(budget_module, "_read_side_files", a_commit_lands_each_time)
+            for ledger in ledgers:
+                budget_module._read_day_spent_unlocked(ledger, _today())
+
+    with caplog.at_level(logging.DEBUG, logger="fairlib.core.budget"):
+        storm()
+        assert budget_module._read_day_spent_unlocked(ledgers[0], _today()) == 5.0
+        storm()
+    warned = [
+        r.getMessage().split()[3]
+        for r in caplog.records
+        if "upper bound" in r.getMessage() and r.levelno == logging.WARNING
+    ]
+    assert warned == [str(ledgers[0]), str(ledgers[1]), str(ledgers[0])]

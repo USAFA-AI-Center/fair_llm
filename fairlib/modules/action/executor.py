@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from dataclasses import dataclass
 from dataclasses import fields as dataclass_fields
 from typing import (
     Callable,
@@ -10,12 +11,14 @@ from typing import (
     Optional,
     Sequence,
     Tuple,
+    cast,
 )
 
 from pydantic import BaseModel, ValidationError
 
 from fairlib.core.errors import (
     BudgetExceededError,
+    CapabilityAttenuationError,
     CapabilityDeniedError,
     ConfigurationError,
     EgressPolicyDeniedError,
@@ -51,6 +54,7 @@ from fairlib.core.interfaces.tools import (
 from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS, read_json_strict
 from fairlib.core.limits import (
     bounded,
+    exact_int,
     exact_isinstance,
     exact_str,
     exception_text,
@@ -62,6 +66,10 @@ from fairlib.core.message import Action
 from fairlib.core.prompts.schema_render import render_schema_hint
 from fairlib.core.sandbox import BoundedDispatch, IsolationLevel, isolation_satisfies
 from fairlib.core.security_context import (
+    _effective_security_manager,
+    _is_security_refusal,
+    _manager_method,
+    _mark_security_refusal,
     reset_security_manager,
     set_security_manager,
 )
@@ -73,6 +81,68 @@ from fairlib.core.tool_input_schema import (
 from fairlib.core.tool_observations import synthetic_tool_observation
 
 logger = get_logger(__name__)
+
+
+@dataclass(frozen=True)
+class _SecuritySnapshot:
+    """The effective security manager of a dispatch, or the refusal deciding it raised.
+
+    The refusal is a CapabilityAttenuationError, or the ConfigurationError
+    of a manager whose bag answer was refused (see _bag_of). Each call
+    raises its own refusal (fresh_refusal), so no instance is shared between
+    the calls of a batch.
+    """
+
+    manager: Optional[AbstractSecurityManager]
+    refusal: Optional[ConfigurationError]
+
+    def fresh_refusal(self) -> ConfigurationError:
+        """A new security refusal for one call, built without the refusal's own constructor.
+
+        An exact CapabilityAttenuationError or ConfigurationError is built
+        again from its message, fields and cause. A subclass of
+        CapabilityAttenuationError an adopter's manager raised is built as
+        an exact CapabilityAttenuationError from its message and fields,
+        chained from it, so a caller routing on that type sees it whichever
+        read of the bag failed. Any other refusal (a subclass whose
+        constructor fairlib does not know) is carried as a
+        ConfigurationError naming its type, chained from it, so its type
+        stays visible as the cause.
+        """
+        refusal = cast(ConfigurationError, self.refusal)
+        if exact_isinstance(refusal, CapabilityAttenuationError):
+            fresh: ConfigurationError = CapabilityAttenuationError(
+                exception_text(refusal),
+                parent=_field_of(refusal, "parent"),
+                requested=_field_of(refusal, "requested"),
+            )
+            fresh.__cause__ = (
+                refusal.__cause__
+                if type(refusal) is CapabilityAttenuationError
+                else refusal
+            )
+        elif type(refusal) is ConfigurationError:
+            fresh = ConfigurationError(exception_text(refusal))
+            fresh.__cause__ = refusal.__cause__
+        else:
+            fresh = ConfigurationError(
+                "The security manager refused the dispatch with "
+                f"{exception_type_name(refusal)}: {exception_text(refusal)}"
+            )
+            fresh.__cause__ = refusal
+        _mark_security_refusal(fresh)
+        return fresh
+
+
+def _field_of(refusal: BaseException, name: str) -> object:
+    """A field of an adopter's refusal, or None when reading it fails."""
+    try:
+        return getattr(refusal, name, None)
+    except MemoryError:
+        raise
+    except Exception:
+        return None
+
 
 # Appended to an observation cut at max_observation_chars; the cap counts it.
 OBSERVATION_TRUNCATION_MARKER = "\n... [observation truncated]"
@@ -153,9 +223,13 @@ def _hold_to_class(
 
 
 def _levels_of(manager: AbstractSecurityManager) -> frozenset[IsolationLevel]:
-    """Return what manager says it reaches, refusing an answer that is not levels."""
-    ask = getattr(manager, "available_levels", None)
-    if not callable(ask):
+    """Return what manager says it reaches, refusing an answer that is not levels.
+
+    A manager that holds no available_levels reaches none; one that holds
+    it and it is not callable is refused (_manager_method).
+    """
+    ask = _manager_method(manager, "available_levels")
+    if ask is None:
         return frozenset()
     answer = ask()
     if type(answer) is not frozenset or any(
@@ -242,11 +316,12 @@ class ToolExecutor(AbstractToolExecutor):
         )
         self._parallel_read_only = bool(parallel_read_only)
         self._max_parallel_tools = max(1, int(max_parallel_tools))
-        self._max_observation_chars = int(
-            resolve_setting(
-                max_observation_chars, "limits", "observation", "max_result_chars"
-            )
-            or 0
+        observation_cap = resolve_setting(
+            max_observation_chars, "limits", "observation", "max_result_chars"
+        )
+        self._max_observation_chars = exact_int(
+            0 if observation_cap is None else observation_cap,
+            "ToolExecutor max_observation_chars",
         )
 
     def _cap_observation(self, text: str) -> str:
@@ -310,26 +385,41 @@ class ToolExecutor(AbstractToolExecutor):
         Raises:
             ToolInvocationError: on a missing tool, rejected input, a
                 normalization failure, or a failure inside the tool.
+            BudgetExceededError: when the EXTERNAL call ceiling refuses the
+                call.
+            CapabilityAttenuationError: when the call was refused because
+                the executor's security manager is wider than the enclosing
+                scope's, or a nested agent or delegation was refused so.
+            ConfigurationError: when the call was refused because a
+                security manager's bag answer is not a CapabilityBag, or
+                reading it raised, wherever the dispatch or the tool read
+                it (ToolCallResult.security_refusal).
         """
         action = Action(tool_name=tool_name, tool_input=tool_input)
+        security = self._security_snapshot()
         side_effect = self._scheduling_side_effect(action)
         self._emit_tool_pre(action, 0, None)
         # One path to a typed result for both dispatch shapes: _arun_one
         # captures every failure, the tool's own or a plugin's, as a
         # ToolInvocationError, which the single-call contract raises.
-        result = await self._arun_one(action, side_effect)
+        result = await self._arun_one(action, side_effect, security)
         self._emit_tool_post(action, 0, result, None)
         if result.error is not None:
-            # Single-call aexecute still surfaces BudgetExceededError so agents
-            # and demos can catch the typed budget refusal; batch keeps it as
-            # a failed ToolCallResult via _arun_one.
+            # Single-call aexecute still surfaces BudgetExceededError and a
+            # security refusal typed, after the call has settled; batch keeps
+            # each as a failed ToolCallResult.
+            refusal = result.security_refusal
+            if refusal is not None:
+                raise refusal
             cause = result.error.__cause__
             if exact_isinstance(cause, BudgetExceededError):
                 raise cause
             raise result.error
         return result.observation
 
-    async def _run_to_observation(self, action: Action) -> str:
+    async def _run_to_observation(
+        self, action: Action, manager: Optional[AbstractSecurityManager]
+    ) -> str:
         """The single-call path: find, normalize, validate, run, render.
 
         Raises ToolInvocationError on any failure. The batch path runs this
@@ -358,9 +448,9 @@ class ToolExecutor(AbstractToolExecutor):
 
         # Default-deny capability bag: deny tools not granted before any
         # input scan or network check runs.
-        if self.security_manager is not None:
-            check_cap = getattr(self.security_manager, "check_tool_capability", None)
-            if callable(check_cap):
+        if manager is not None:
+            check_cap = _manager_method(manager, "check_tool_capability")
+            if check_cap is not None:
                 try:
                     check_cap(
                         tool_name,
@@ -383,22 +473,21 @@ class ToolExecutor(AbstractToolExecutor):
         # Per-run EXTERNAL / EXTERNAL_READ side-effect budget.
         # Checked before input scan so a spent ceiling never runs the tool;
         # recorded only after pre-dispatch checks pass so a failed scan does
-        # not burn the counter. Duck-typed managers omit the hooks safely.
+        # not burn the counter. Duck-typed managers omit the hooks safely; a
+        # hook a manager holds that is not callable is refused, never skipped.
         side_effect = scheduling_side_effect(tool)
         external_budgeted = side_effect in (
             SideEffect.EXTERNAL,
             SideEffect.EXTERNAL_READ,
         )
-        if external_budgeted and self.security_manager is not None:
-            check_budget = getattr(
-                self.security_manager, "check_external_tool_budget", None
-            )
-            if callable(check_budget):
+        if external_budgeted and manager is not None:
+            check_budget = _manager_method(manager, "check_external_tool_budget")
+            if check_budget is not None:
                 check_budget(tool_name=tool_name)
 
         # The security scanner inspects strings, so scan the normalized model's
         # serialized form, which carries every field's text.
-        if self.security_manager:
+        if manager is not None:
             try:
                 serialized = model.model_dump_json()
             except Exception as exc:
@@ -412,25 +501,22 @@ class ToolExecutor(AbstractToolExecutor):
                     tool_name=tool_name,
                     schema_hint=render_schema_hint(tool.input_schema),
                 ) from exc
-            if not self.security_manager.validate_input(serialized):
+            if not manager.validate_input(serialized):
                 raise ToolInvocationError(
                     f"Input validation failed for tool '{tool_name}'.",
                     tool_name=tool_name,
                 )
 
-        self._check_network_egress(tool)
+        self._check_network_egress(tool, manager)
 
-        if external_budgeted and self.security_manager is not None:
-            record_call = getattr(
-                self.security_manager, "record_external_tool_call", None
-            )
-            if callable(record_call):
+        if external_budgeted and manager is not None:
+            record_call = _manager_method(manager, "record_external_tool_call")
+            if record_call is not None:
                 record_call()
 
-        security_token = set_security_manager(self.security_manager)
+        security_token = set_security_manager(manager)
         try:
-            dispatch = self._dispatch_for(tool, tool_name)
-            manager = self.security_manager
+            dispatch = self._dispatch_for(tool, tool_name, manager)
             if dispatch is None:
                 result = await tool.acall(model)
             elif manager is None:
@@ -451,13 +537,16 @@ class ToolExecutor(AbstractToolExecutor):
                     tool, model, dispatch, tool_name=tool_name
                 )
         except CapabilityDeniedError as exc:
-            # Path (and other in-tool) capability denials bubble as typed denials.
-            self._emit_capability_denied(
-                tool_name=tool_name,
-                grant_kind=exc.grant_kind,
-                resource=exc.resource,
-                reason=str(exc),
-            )
+            # Path (and other in-tool) capability denials bubble as typed
+            # denials. A model's guard has already published its denial on
+            # the buses bound to the model; this bus hears it once.
+            if not self._already_published(exc):
+                self._emit_capability_denied(
+                    tool_name=tool_name,
+                    grant_kind=exc.grant_kind,
+                    resource=exc.resource,
+                    reason=str(exc),
+                )
             raise ToolInvocationError(
                 str(exc),
                 tool_name=tool_name,
@@ -472,15 +561,18 @@ class ToolExecutor(AbstractToolExecutor):
                 if exact_isinstance(cause, CapabilityDeniedError):
                     grant_kind = cause.grant_kind
                     resource = cause.resource
+                    published = self._already_published(cause)
                 else:
                     grant_kind = "path"
                     resource = str(exc)
-                self._emit_capability_denied(
-                    tool_name=tool_name,
-                    grant_kind=grant_kind,
-                    resource=resource,
-                    reason=str(exc),
-                )
+                    published = False
+                if not published:
+                    self._emit_capability_denied(
+                        tool_name=tool_name,
+                        grant_kind=grant_kind,
+                        resource=resource,
+                        reason=str(exc),
+                    )
             elif exact_isinstance(exc, NetworkEgressDeniedError):
                 # Runtime host denial from a tool that checks each host it
                 # reaches: emit CapabilityDeniedEvent when the cause is a bag
@@ -551,7 +643,10 @@ class ToolExecutor(AbstractToolExecutor):
         A ToolNotFoundError is a TOOL_NOT_FOUND refusal listing the registered
         names the model can call, or saying none are registered; a registry
         that cannot list them breaks its contract, is logged once as a defect,
-        and the refusal says the tools could not be listed. Any other failure
+        and the refusal says the tools could not be listed. A
+        CapabilityDeniedError is a CAPABILITY_DENIED refusal, not retryable,
+        published as one CapabilityDeniedEvent naming the bounded name, as
+        the executor's own grant check is. Any other failure
         breaks the lookup contract too: it is wrapped with the bounded name,
         so a ToolInvocationError keeps its kind and any other exception is
         classified (a ConfigurationError or RuntimeError is UNKNOWN), and an
@@ -581,6 +676,21 @@ class ToolExecutor(AbstractToolExecutor):
                 tool_name=quoted,
                 kind=ToolInvocationError.Kind.TOOL_NOT_FOUND,
             ) from exc
+        if exact_isinstance(exc, CapabilityDeniedError):
+            # The registry refused the lookup under a capability bag: the
+            # same typed refusal and event as the executor's own grant check.
+            self._emit_capability_denied(
+                tool_name=quoted,
+                grant_kind=exc.grant_kind,
+                resource=bounded(exc.resource, MAX_QUOTED_KEY_CHARS),
+                reason=exception_text(exc),
+            )
+            raise ToolInvocationError(
+                exception_text(exc),
+                tool_name=quoted,
+                kind=ToolInvocationError.Kind.CAPABILITY_DENIED,
+                retryable=False,
+            ) from exc
         if not exact_isinstance(exc, FairlibError):
             logger.error(
                 "Tool registry %s raised an untyped %s looking up a tool; the "
@@ -595,7 +705,10 @@ class ToolExecutor(AbstractToolExecutor):
         raise wrapped from exc
 
     def _dispatch_for(
-        self, tool: AbstractTool, tool_name: str
+        self,
+        tool: AbstractTool,
+        tool_name: str,
+        manager: Optional[AbstractSecurityManager],
     ) -> Optional[BoundedDispatch]:
         """Return how this dispatch runs in a child, or None for in-process.
 
@@ -616,14 +729,15 @@ class ToolExecutor(AbstractToolExecutor):
 
         Before either, an instance whose isolation does not satisfy its
         class declaration is refused with SandboxUnavailableError, with a
-        manager bound or none.
+        manager bound or none. manager is the call's effective security
+        manager.
         """
-        manager = self.security_manager
         _hold_to_class(tool, tool_name, manager)
-        if manager is not None and callable(
-            getattr(manager, "compute_bounds_for", None)
-        ):
-            decided = manager.compute_bounds_for(tool, tool_name=tool_name)
+        compute = (
+            None if manager is None else _manager_method(manager, "compute_bounds_for")
+        )
+        if manager is not None and compute is not None:
+            decided = compute(tool, tool_name=tool_name)
             if decided is not None and type(decided) is not BoundedDispatch:
                 raise ConfigurationError(
                     f"{type(manager).__name__}.compute_bounds_for must return a "
@@ -696,6 +810,9 @@ class ToolExecutor(AbstractToolExecutor):
             original_batch_size=original_batch_size,
         )
 
+        # The effective security manager is decided once for the batch; a
+        # refusal settles every call of it as a failed result.
+        security = self._security_snapshot()
         results: List[Optional[ToolCallResult]] = [None] * len(calls)
         semaphore = asyncio.Semaphore(self._max_parallel_tools)
         for parallel, indices in groups:
@@ -708,6 +825,7 @@ class ToolExecutor(AbstractToolExecutor):
                             event_indices[i],
                             semaphore,
                             step,
+                            security,
                         )
                         for i in indices
                     )
@@ -722,6 +840,7 @@ class ToolExecutor(AbstractToolExecutor):
                         event_indices[i],
                         None,
                         step,
+                        security,
                     )
         # Every index is assigned exactly once above; the filter is a type guard.
         return [result for result in results if result is not None]
@@ -733,6 +852,7 @@ class ToolExecutor(AbstractToolExecutor):
         call_index: int,
         semaphore: Optional[asyncio.Semaphore],
         step: Optional[int],
+        security: "_SecuritySnapshot",
     ) -> ToolCallResult:
         """Run one batch member with its events, gated by the group semaphore.
 
@@ -745,24 +865,28 @@ class ToolExecutor(AbstractToolExecutor):
         if semaphore is not None:
             async with semaphore:
                 self._emit_tool_pre(action, call_index, step)
-                result = await self._arun_one(action, side_effect)
+                result = await self._arun_one(action, side_effect, security)
         else:
             self._emit_tool_pre(action, call_index, step)
-            result = await self._arun_one(action, side_effect)
+            result = await self._arun_one(action, side_effect, security)
         self._emit_tool_post(action, call_index, result, step)
         return result
 
     async def _arun_one(
-        self, action: Action, side_effect: SideEffect
+        self, action: Action, side_effect: SideEffect, security: "_SecuritySnapshot"
     ) -> ToolCallResult:
         """Run one call to a typed result, never raising across the batch boundary.
 
         A ToolInvocationError is captured verbatim so its subclass, tool_name,
         and schema_hint survive; any other exception is wrapped, so a sibling
-        in the same gather is never cancelled by another call's failure.
+        in the same gather is never cancelled by another call's failure. A
+        refused security snapshot settles the call failed with the refusal as
+        its error's cause, and no tool runs.
         """
         try:
-            observation = await self._run_to_observation(action)
+            if security.refusal is not None:
+                raise security.fresh_refusal()
+            observation = await self._run_to_observation(action, security.manager)
             return ToolCallResult(
                 tool_name=action.tool_name,
                 observation=observation,
@@ -819,6 +943,23 @@ class ToolExecutor(AbstractToolExecutor):
                 call_id=action.call_id,
             )
 
+    def _security_snapshot(self) -> "_SecuritySnapshot":
+        """The effective security manager for one call or one batch, or its refusal.
+
+        Decided once, so every read of the manager during the dispatch sees
+        the same answer even when a delegation swaps a shared executor's
+        manager meanwhile. A CapabilityAttenuationError, and the
+        ConfigurationError of a refused bag answer, become the refusal every
+        call of the dispatch settles with.
+        """
+        try:
+            return _SecuritySnapshot(
+                manager=_effective_security_manager(self.security_manager),
+                refusal=None,
+            )
+        except ConfigurationError as exc:
+            return _SecuritySnapshot(manager=None, refusal=exc)
+
     def _scheduling_side_effect(self, action: Action) -> SideEffect:
         """The side-effect class used to schedule a call.
 
@@ -860,6 +1001,10 @@ class ToolExecutor(AbstractToolExecutor):
             )
         )
 
+    def _already_published(self, denial: CapabilityDeniedError) -> bool:
+        """Whether a model's guard already published this denial on this executor's bus."""
+        return self._events is not None and denial._published_on(self._events)
+
     def _emit_capability_denied(
         self,
         *,
@@ -879,23 +1024,28 @@ class ToolExecutor(AbstractToolExecutor):
             )
         )
 
-    def _check_network_egress(self, tool: AbstractTool) -> None:
+    def _check_network_egress(
+        self, tool: AbstractTool, manager: Optional[AbstractSecurityManager]
+    ) -> None:
         """Validate static network_egress declarations against the security manager.
 
         This checks the tool's declared (host, port) tuples, not runtime
         destinations derived from tool_input. Tools that connect to hosts named
         in their input must call security_manager.validate_network_egress with
-        the actual target inside acall.
+        the actual target inside acall. manager is the call's effective
+        security manager. A security refusal the manager's host check raises
+        (a CapabilityAttenuationError, or a refused read of its bag) is
+        passed on unchanged, never logged or reported as an egress denial.
         """
-        if self.security_manager is None:
+        if manager is None:
             return
-        duck_manager = not isinstance(self.security_manager, AbstractSecurityManager)
+        duck_manager = not isinstance(manager, AbstractSecurityManager)
         if duck_manager:
             logger.warning(
                 "security_manager %s does not inherit AbstractSecurityManager; "
                 "undeclared-egress policy checks are skipped; declared targets "
                 "are still validated.",
-                type(self.security_manager).__name__,
+                type(manager).__name__,
             )
         reaches_network = getattr(tool, "reaches_network", False)
         egress = getattr(tool, "network_egress", None)
@@ -907,7 +1057,7 @@ class ToolExecutor(AbstractToolExecutor):
             return
         if egress is None:
             if not duck_manager:
-                requires_declared = self.security_manager.requires_declared_egress()
+                requires_declared = manager.requires_declared_egress()
                 if requires_declared and reaches_network:
                     logger.warning(
                         "Network egress denied: tool '%s' reaches the network but "
@@ -941,14 +1091,12 @@ class ToolExecutor(AbstractToolExecutor):
                 tool_name=tool.name,
                 kind=ToolInvocationError.Kind.EGRESS_DENIED,
             ) from exc
-        validate_egress = getattr(
-            self.security_manager, "validate_network_egress", None
-        )
-        if not callable(validate_egress):
+        validate_egress = _manager_method(manager, "validate_network_egress")
+        if validate_egress is None:
             logger.warning(
                 "security_manager %s does not implement validate_network_egress; "
                 "cannot validate declared egress for tool '%s'.",
-                type(self.security_manager).__name__,
+                type(manager).__name__,
                 tool.name,
             )
             self._emit_egress_denied(
@@ -956,7 +1104,7 @@ class ToolExecutor(AbstractToolExecutor):
                 reason="security_manager missing validate_network_egress",
             )
             raise ToolInvocationError(
-                f"security_manager {type(self.security_manager).__name__} does not "
+                f"security_manager {type(manager).__name__} does not "
                 f"implement validate_network_egress but tool '{tool.name}' declares "
                 "network_egress targets.",
                 tool_name=tool.name,
@@ -984,6 +1132,13 @@ class ToolExecutor(AbstractToolExecutor):
                     retryable=False,
                 ) from exc
             except ConfigurationError as exc:
+                if exact_isinstance(
+                    exc, CapabilityAttenuationError
+                ) or _is_security_refusal(exc):
+                    # The manager's own refusal (a refused bag read inside
+                    # the host check) decided no host: it is passed on
+                    # unchanged, never reported as an egress denial.
+                    raise
                 # Malformed declared host (e.g. unclosed brackets) must not
                 # escape as kind=UNKNOWN; match the declaration-shape wrap.
                 logger.warning(

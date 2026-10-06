@@ -4,7 +4,7 @@ from typing import Any, Dict, List, Optional, Sequence, Union
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.memory import AbstractMemory, AbstractVectorStore
-from fairlib.core.limits import exact_isinstance, type_name
+from fairlib.core.limits import exact_int, exact_isinstance, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.core.types import Document
@@ -26,19 +26,8 @@ class WorkingMemory(AbstractMemory):
                 the smallest window that holds the request of the turn in
                 progress and the newest message after it.
         """
-        if type(max_size) is not int:
-            raise ConfigurationError(
-                f"WorkingMemory max_size must be an int, got a "
-                f"{type(max_size).__name__}."
-            )
-        if max_size < 2:
-            raise ConfigurationError(
-                f"WorkingMemory max_size must be at least 2, got {max_size}: "
-                "the window keeps the request of the turn in progress and the "
-                "newest message after it."
-            )
         self.history: List[Message] = []
-        self.max_size = max_size
+        self.max_size: int = exact_int(max_size, "WorkingMemory max_size", minimum=2)
 
     def add_message(self, message: Message):
         """Adds a message to the history and trims if it exceeds max_size.

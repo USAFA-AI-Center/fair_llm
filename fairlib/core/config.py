@@ -83,7 +83,9 @@ def load_settings(path: Optional[Union[str, Path]] = None) -> AppSettings:
     try:
         return AppSettings(**config_data)
     except ValidationError as exc:
-        raise ConfigurationError(f"Invalid settings in {config_path}: {exc}") from exc
+        raise ConfigurationError(
+            f"Invalid settings in {config_path}: {exception_text(exc)}"
+        ) from exc
 
 
 def configure_settings(path: Optional[Union[str, Path]] = None) -> AppSettings:
@@ -226,7 +228,10 @@ def resolve_setting(
         except AttributeError as exc:
             # A bad path segment crosses the config boundary as a typed error.
             raise ConfigurationError(
-                "Setting path '" + ".".join(path) + "' does not exist: " + str(exc)
+                "Setting path '"
+                + ".".join(path)
+                + "' does not exist: "
+                + exception_text(exc)
             ) from exc
     if value is None and required:
         raise ConfigurationError(

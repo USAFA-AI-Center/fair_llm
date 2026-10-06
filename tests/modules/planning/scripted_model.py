@@ -111,3 +111,32 @@ def plan_text(
     if bus is not None:
         planner.bind_event_bus(bus)
     return asyncio.run(planner.aplan([], "go"))
+
+
+class GatedScriptModel(ReplyModel):
+    """Returns its completions in order through the capability gate, like an adapter.
+
+    Every entry consults the bound capability bag first, so a denied call
+    raises CapabilityDeniedError before any reply; texts are returned in
+    order, the last one repeating. The model id is model_name.
+    """
+
+    def __init__(self, *texts: str, model_name: str = "gated-model") -> None:
+        super().__init__("")
+        self._texts = list(texts)
+        self.model_name = model_name
+        self.calls = 0
+
+    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        self._enforce_model_capability()
+        text = self._texts[min(self.calls, len(self._texts) - 1)] if self._texts else ""
+        self.calls += 1
+        return Message(role="assistant", content=text)
+
+    def describe_config(self) -> ModelDescription:
+        return ModelDescription(
+            adapter="gated",
+            model_name=self.model_name,
+            provider="fake",
+            adapter_kwargs={},
+        )

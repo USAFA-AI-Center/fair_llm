@@ -32,6 +32,7 @@ from fairlib.core.errors import (
 )
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import SideEffect
+from fairlib.core.message import Action
 from fairlib.core.sandbox import (
     Bound,
     BoundedResult,
@@ -425,10 +426,14 @@ def test_a_raise_in_the_child_is_not_passed_and_carries_its_text():
 
 
 def test_a_wall_trip_is_timed_out():
-    error = ResourceBoundExceededError("wall", bound=Bound.WALL, limit=3.0)
+    error = ResourceBoundExceededError(
+        "wall", bound=Bound.WALL, limit=3.0, stdout="collected 2 items", stderr="warn"
+    )
     report = _call(_FakeManager(error=error), _submission("while True: pass\n"))
     assert (report.exit_code, report.passed, report.timed_out) == (-1, False, True)
     assert "3.0 seconds" in report.stderr
+    assert report.stdout == "collected 2 items"
+    assert report.stderr.startswith("warn\n")
     assert "(timed out)" in report.render()
 
 
@@ -1152,3 +1157,34 @@ class TestAMemoryErrorInTheTests:
         report = cet._grade(result)
         assert (report.exit_code, report.passed, report.timed_out) == (-1, False, False)
         assert "FAILED test_submission.py::test_add - MemoryError" in report.stderr
+
+
+def test_a_nested_run_inside_a_bounded_child_is_the_tools_failure():
+    """Run inside a bounded child, the tool's own run is refused and reported as its failure."""
+    import contextvars
+
+    from fairlib.core.security_context import _bind_isolation
+
+    registry = ToolRegistry()
+    registry.register_tool(CodeExecutionTool())
+    executor = ToolExecutor(registry, BasicSecurityManager())
+
+    def in_child():
+        _bind_isolation(IsolationLevel.BOUNDED)
+        return asyncio.run(
+            executor.aexecute_batch(
+                [
+                    Action(
+                        tool_name="run_code_with_tests",
+                        tool_input={"student_code": GOOD_ADD, "test_code": TESTS_ADD},
+                    )
+                ]
+            )
+        )
+
+    (result,) = contextvars.copy_context().run(in_child)
+    assert not result.succeeded
+    assert result.error is not None
+    cause = result.error.__cause__
+    assert isinstance(cause, SandboxUnavailableError)
+    assert "limits.compute.tools" in str(cause)

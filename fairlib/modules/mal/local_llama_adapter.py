@@ -17,6 +17,7 @@ from typing import (
     List,
     Mapping,
     Optional,
+    Tuple,
     cast,
 )
 from urllib.parse import urlsplit, urlunsplit
@@ -29,7 +30,7 @@ from fairlib.core.interfaces.llm import (
     ModelDescription,
 )
 from fairlib.core.json_utils import plain_data
-from fairlib.core.limits import exception_text, exception_type_name
+from fairlib.core.limits import exact_str, exception_text, exception_type_name
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Role, Usage
 from fairlib.modules.mal.resilience import Resilience
@@ -191,6 +192,110 @@ def _declares_tool_results(show: Dict[str, Any]) -> bool:
     return all(signal in template for signal in _TOOL_TURN_TEMPLATE_SIGNALS)
 
 
+# The characters every control-token text measured on Ollama models holds:
+# a request whose neutralized text holds neither can spell none of them.
+_TRIGGER_CHARACTERS = ("<", "[")
+
+# Set when a vocabulary read in this process holds a text with neither
+# trigger character; from then on the trigger is unsound here, and every
+# adapter's first request reads the vocabulary. Read and set by the adapter
+# only.
+_VOCABULARY_TRIGGER_UNSOUND = False
+
+# The token types of a GGUF vocabulary: a control token, and a token the
+# model's author added.
+_CONTROL_TOKEN_TYPE = 3
+_ADDED_TOKEN_TYPE = 4
+
+
+def _could_spell_a_control_token(messages: List[Message]) -> bool:
+    """Whether any message's content holds a character every vocabulary text holds.
+
+    Content is the only text of a request without a tool turn that the
+    payload carries (it carries no name or tool_call_id, and images are
+    bytes). A request that carries a tool call is a tool turn, which reads
+    the vocabulary whatever its text (_carries_tool_turn), and the
+    neutralizer then reads every string of its tool calls
+    (_neutral_messages), so the scan never decides for a tool call.
+    Content is read as its exact text (exact_str), so a str subclass that
+    answers containment for itself cannot keep the scan quiet.
+    """
+    for message in messages:
+        content = exact_str(message.content)
+        if any(character in content for character in _TRIGGER_CHARACTERS):
+            return True
+    return False
+
+
+def _show_vocabulary(show: Dict[str, Any]) -> Optional[frozenset[str]]:
+    """The control-token texts a verbose /api/show reply names; None without token arrays.
+
+    The model's control tokens (token type 3), always; its added tokens
+    (type 4, whitespace-only ones aside) that the reply's template names;
+    and every added token when the server formats the model with a built-in
+    renderer: the modelfile names a RENDERER, or the template names no
+    control token, so it cannot be the formatter (a pass-through such as
+    {{ .Prompt }}).
+    """
+    info = show.get("model_info")
+    if type(info) is not dict:
+        return None
+    tokens = info.get("tokenizer.ggml.tokens")
+    types = info.get("tokenizer.ggml.token_type")
+    if type(tokens) is not list or type(types) is not list or len(tokens) != len(types):
+        return None
+    template = show.get("template")
+    template = template if type(template) is str else ""
+    modelfile = show.get("modelfile")
+    modelfile = modelfile if type(modelfile) is str else ""
+    control: set[str] = set()
+    added: set[str] = set()
+    for text, kind in zip(tokens, types):
+        if type(text) is not str or not text.strip() or type(kind) is not int:
+            continue
+        if kind == _CONTROL_TOKEN_TYPE:
+            control.add(text)
+        elif kind == _ADDED_TOKEN_TYPE:
+            added.add(text)
+    renderer = any(line.startswith("RENDERER ") for line in modelfile.splitlines())
+    if renderer or not any(text in template for text in control):
+        return frozenset(control | added)
+    return frozenset(control | {text for text in added if text in template})
+
+
+def _settled_show(response: Any) -> Tuple[frozenset[str], bool]:
+    """Parse a verbose /api/show reply: the vocabulary and the tool-turn record.
+
+    Run off the event loop: the reply is megabytes of JSON.
+
+    Raises:
+        DegradedResponse: MALFORMED_RESPONSE when the body is not a JSON
+            object or carries no tokenizer arrays (or arrays of unequal
+            length).
+    """
+    try:
+        data = response.json()
+    except ValueError:
+        data = None
+    if type(data) is not dict:
+        raise DegradedResponse.for_kind(
+            DegradedResponse.Kind.MALFORMED_RESPONSE,
+            "the Ollama server answered /api/show with a body that is "
+            "not a JSON object",
+            provider="ollama",
+        )
+    vocabulary = _show_vocabulary(data)
+    if vocabulary is None:
+        raise DegradedResponse.for_kind(
+            DegradedResponse.Kind.MALFORMED_RESPONSE,
+            "the Ollama server answered /api/show without the model's tokenizer "
+            "arrays (tokenizer.ggml.tokens and tokenizer.ggml.token_type), so the "
+            "control-token text in a request cannot be made inert",
+            provider="ollama",
+        )
+    return vocabulary, _declares_tool_results(data)
+
+
 def _carries_tool_turn(messages: List[Message]) -> bool:
     """Whether a request carries a role "tool" message or an assistant's tool_calls."""
     return any(
@@ -258,10 +363,11 @@ class OllamaAdapter(AbstractChatModel):
         self._init_capture_rendered_prompt(capture_rendered_prompt)
         # Cleared when the server answers a render request without the text.
         self._server_renders = True
-        # None until the first request carrying a tool turn reads the server's
-        # /api/show reply; then whether the served template renders a paired
-        # tool turn.
+        # None until the first request that needs the server's verbose
+        # /api/show reply reads it; then whether the served template renders
+        # a paired tool turn, and the model's control-token texts.
         self._tool_results: Optional[bool] = None
+        self._vocabulary: Optional[frozenset[str]] = None
         self.model_name = model_name
         self.vision = bool(vision)
         self.options = self._checked_persisted_options(options or {})
@@ -345,64 +451,96 @@ class OllamaAdapter(AbstractChatModel):
             ) from exc
         return options
 
-    async def _settle_record(self, messages: List[Message], client: Any) -> None:
-        """Settle the record a request is checked against, reading /api/show only when needed.
+    def control_token_texts(self) -> frozenset[str]:
+        """The served model's control-token texts, as its verbose /api/show reply names them.
 
-        Only the tool-turn rule depends on the read, so only a request that
-        carries a tool turn reads it (_read_tool_results). A request without
-        one never reads it and never fails because of it; it is checked in
-        full by _payload_body before any transport call.
+        See _show_vocabulary for the rule.
 
         Raises:
-            DegradedResponse: When a request carrying a tool turn needs the
-                read and the read fails.
+            ConfigurationError: Before the vocabulary is read: it is read
+                from the server's /api/show on the first request that needs
+                it, never guessed.
         """
-        if _carries_tool_turn(messages):
-            await self._read_tool_results(client)
+        if self._vocabulary is None:
+            raise ConfigurationError(
+                "OllamaAdapter has not read its control-token vocabulary yet: it is "
+                "read from the server's /api/show on the first request that needs it."
+            )
+        return self._vocabulary
 
-    async def _read_tool_results(self, client: Any) -> None:
-        """Read once whether the served model renders a paired tool turn.
+    async def _settle_record(self, messages: List[Message], client: Any) -> None:
+        """Settle what a request is checked and neutralized against, reading /api/show when needed.
 
-        The answer comes from the server's /api/show reply for this model
-        (see _declares_tool_results) and is cached for the adapter's life.
-        The read runs inside the call it precedes, under the adapter's
-        deadline and circuit breaker, so an open breaker sends nothing. A
-        failed read is not cached: the next request carrying a tool turn
-        reads again.
+        The verbose /api/show reply settles both the tool-turn record and the
+        control-token vocabulary, and is read once per adapter. A request
+        that carries a tool turn, or whose message content holds < or [
+        (text that could spell a vocabulary entry), reads it before its
+        payload is built; once read, every request is neutralized. A request
+        with neither never reads it and never fails because of it, unless a
+        vocabulary read in this process held a text with neither character,
+        which makes every adapter's first request read.
+
+        Raises:
+            DegradedResponse: When a request needs the read and the read
+                fails.
+        """
+        if self._vocabulary is not None:
+            return
+        if (
+            _carries_tool_turn(messages)
+            or _VOCABULARY_TRIGGER_UNSOUND
+            or _could_spell_a_control_token(messages)
+        ):
+            await self._read_show(client)
+
+    async def _read_show(self, client: Any) -> None:
+        """Read the server's verbose /api/show reply for this model once.
+
+        The reply settles whether the served model renders a paired tool
+        turn (see _declares_tool_results) and its control-token vocabulary
+        (see _show_vocabulary); both are cached for the adapter's life. The
+        read runs inside the call it precedes, under the adapter's deadline
+        and circuit breaker, so an open breaker sends nothing, and the reply
+        is parsed off the event loop. A failed read is not cached: the next
+        request that needs it reads again.
 
         Raises:
             DegradedResponse: When the transport fails (the server cannot
                 be reached, times out, or breaks the exchange), the server
                 answers with a non-2xx status, or it answers with a body that
-                is not a JSON object (MALFORMED_RESPONSE).
+                is not a JSON object or carries no tokenizer arrays
+                (MALFORMED_RESPONSE).
         """
-        if self._tool_results is not None:
+        global _VOCABULARY_TRIGGER_UNSOUND
+        if self._vocabulary is not None:
             return
 
-        async def _show() -> bool:
+        async def _show() -> Tuple[frozenset[str], bool]:
             try:
                 response = await client.post(
-                    self.show_url, json={"model": self.model_name}
+                    self.show_url, json={"model": self.model_name, "verbose": True}
                 )
                 response.raise_for_status()
             except httpx.HTTPError as e:
                 raise DegradedResponse.classify(e, provider="ollama") from e
-            try:
-                data = response.json()
-            except ValueError:
-                data = None
-            if type(data) is not dict:
-                raise DegradedResponse.for_kind(
-                    DegradedResponse.Kind.MALFORMED_RESPONSE,
-                    "the Ollama server answered /api/show with a body that is "
-                    "not a JSON object",
-                    provider="ollama",
-                )
-            return _declares_tool_results(data)
+            return await asyncio.to_thread(_settled_show, response)
 
-        self._tool_results = await self._resilience.invoke_async(
+        vocabulary, tool_results = await self._resilience.invoke_async(
             _show, operation="show"
         )
+        self._vocabulary, self._tool_results = vocabulary, tool_results
+        unsound = any(
+            not any(character in text for character in _TRIGGER_CHARACTERS)
+            for text in vocabulary
+        )
+        if unsound and not _VOCABULARY_TRIGGER_UNSOUND:
+            _VOCABULARY_TRIGGER_UNSOUND = True
+            logger.warning(
+                "the vocabulary of Ollama model %s holds a control-token text with "
+                "neither < nor [; every Ollama adapter in this process now reads "
+                "its vocabulary on its first request",
+                self.model_name,
+            )
 
     def response_schema_refusal(self, schema: Mapping[str, Any]) -> Optional[str]:
         """Why the server cannot constrain a reply to schema, in the grammar dialect."""
@@ -418,7 +556,9 @@ class OllamaAdapter(AbstractChatModel):
         """Build the JSON payload from the options _payload_options returned.
 
         The messages are sent as given, in order, after the role contract is
-        checked against the record the /api/show read settled. When the
+        checked against the record the /api/show read settled, with every
+        control-token text in their content and tool calls made inert once
+        the vocabulary is read (_neutral_messages). When the
         served template renders a paired tool turn, an assistant message's
         tool_calls go to the server as [{"function": {"name", "arguments"}}]
         with the arguments as a JSON object, and a tool message is sent as
@@ -427,6 +567,8 @@ class OllamaAdapter(AbstractChatModel):
         """
         self._checked_messages(messages)
         self._refuse_images_without_vision(messages)
+        if self._vocabulary is not None:
+            messages = self._neutral_messages(messages)
         dict_messages: List[Dict[str, Any]] = []
         for msg in messages:
             entry: Dict[str, Any] = {"role": msg.role, "content": msg.content}
@@ -535,9 +677,9 @@ class OllamaAdapter(AbstractChatModel):
     ) -> Message:
         """Run one chat call on the given client, resilience included."""
         async with self._invocation(messages) as call:
-            # A refused option sends nothing; a request carrying a tool turn
-            # reads /api/show before the payload is built, so the record the
-            # payload is checked against is settled.
+            # A refused option sends nothing; a request that needs /api/show
+            # reads it before the payload is built, so the record the payload
+            # is checked and neutralized against is settled.
             schema = self._call_response_schema(kwargs)
             options = self._payload_options(kwargs)
             await self._settle_record(messages, client)
@@ -732,9 +874,9 @@ class OllamaAdapter(AbstractChatModel):
     def get_model_capabilities(self) -> ModelCapabilities:
         """Describe the model's capabilities.
 
-        tool_results is False until the first request carrying a tool turn
-        reads the server's /api/show reply, and the value read from it after
-        that; the record makes no request of its own.
+        tool_results is False until the first request that needs the
+        server's /api/show reply reads it (see _settle_record), and the value
+        read from it after that; the record makes no request of its own.
         """
         # The adapter sends no OpenAI-style tool definitions, and the
         # served model's context length is not read from the server.

@@ -29,7 +29,12 @@ from fairlib.conformance.tools import (
 )
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.memory import AbstractEmbedder, AbstractVectorStore
-from fairlib.core.limits import exact_isinstance, exception_text, type_name
+from fairlib.core.limits import (
+    exact_isinstance,
+    exception_text,
+    exception_type_name,
+    type_name,
+)
 from fairlib.core.types import Document
 
 
@@ -276,7 +281,7 @@ def _run(
     except Exception as exc:
         if exact_isinstance(exc, ConfigurationError):
             return None, f"refused: {exception_text(exc)}"
-        return None, f"raised {type_name(exc)}: {exception_text(exc)}"
+        return None, f"raised {exception_type_name(exc)}: {exception_text(exc)}"
     names = []
     for hit in hits:
         if not exact_isinstance(hit, Document):
@@ -328,7 +333,7 @@ def check_vector_store_conformance(
             ]
         )
     except Exception as exc:
-        detail = f"building the store raised {type_name(exc)}: {exception_text(exc)}"
+        detail = f"building the store raised {exception_type_name(exc)}: {exception_text(exc)}"
         return ConformanceReport(
             case.name,
             tuple(

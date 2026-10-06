@@ -411,13 +411,13 @@ def test_declared_https_egress_passes_a_matching_allowlist_only() -> None:
             allowed_egress=[("api.example.com", 443)]
         ),
     )
-    allowed._check_network_egress(tool)  # does not raise
+    allowed._check_network_egress(tool, allowed.security_manager)  # does not raise
     other_port = ToolExecutor(
         registry,
         security_manager=BasicSecurityManager(allowed_egress=[("api.example.com", 80)]),
     )
     with pytest.raises(NetworkEgressDeniedError):
-        other_port._check_network_egress(tool)
+        other_port._check_network_egress(tool, other_port.security_manager)
 
 
 def test_empty_network_egress_rejected_at_registration() -> None:
@@ -593,7 +593,7 @@ def test_grading_tool_unrecognized_remote_adapter_denied_under_allowlist() -> No
     mgr = BasicSecurityManager(allowed_egress=[("api.openai.com", 443)])
     ex = ToolExecutor(registry, security_manager=mgr)
     with pytest.raises(ToolInvocationError) as ei:
-        ex._check_network_egress(tool)
+        ex._check_network_egress(tool, mgr)
     assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
 
 
@@ -609,7 +609,7 @@ def test_grading_tool_huggingface_adapter_allowed_under_allowlist() -> None:
     registry.register_tool(tool)
     mgr = BasicSecurityManager(allowed_egress=[("api.openai.com", 443)])
     ex = ToolExecutor(registry, security_manager=mgr)
-    ex._check_network_egress(tool)
+    ex._check_network_egress(tool, mgr)
 
 
 class _UrlInput(BaseModel):

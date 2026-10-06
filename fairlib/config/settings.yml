@@ -78,6 +78,18 @@ default_model: "openai_gpt4"
 security:
   enable_input_validation: true
   max_input_length: 10000
+  # The capability bag BasicSecurityManager.from_settings attaches (and the
+  # agent factory's manager with it). null (the default) enforces no grants.
+  # A block is default-deny: only what it lists is granted, and an empty
+  # block (grants: {}) denies every tool, path, host and model.
+  #   tools:         tool names or required_capability tags
+  #   path_prefixes: absolute paths; a leading ~ is expanded, a relative path
+  #                  is refused
+  #   hosts:         name, name:port or [ipv6]:port
+  #   models:        model ids as the adapter reports them (for example
+  #                  "Qwen/Qwen2.5-7B-Instruct"); a models: alias such as
+  #                  qwen25-7b grants nothing
+  grants: null
 
 # --- RAG System Configuration ---
 rag_system:
@@ -237,6 +249,8 @@ limits:
     # bounded run, a tool that declares an isolation level, and the code
     # sandbox_code_execution runs).
     # A per-call ComputeBounds can tighten these values and never widen them.
+    # Each count is at most 2**63 - 1 and each seconds value at most
+    # 2**31 - 1; a larger value is refused at load.
     #
     # memory_bytes bounds ADDRESS SPACE (RLIMIT_AS), not resident memory, and
     # a numeric library maps far more than it touches. Measured floors on a
@@ -276,10 +290,10 @@ limits:
     # reaches the network is refused; a manager's capability bag travels
     # to the child and is enforced there. Do not name run_code_with_tests
     # (CodeExecutionTool) here: it already runs its work in a child of its
-    # own through the dispatch's manager. Named here, it runs inside a bounded child whose manager holds only
-    # the capability bag: with no bag no manager is bound there and every
-    # call is refused as having none; with a bag its run starts a further
-    # child from inside that one, whose BoundedRunEvent reaches no bus.
+    # own through the dispatch's manager. Named here, it runs inside a
+    # bounded child, and a bounded child does not start another: its own run
+    # is refused there with SandboxUnavailableError naming this setting,
+    # reported as the tool's failure.
     # Example:
     #   tools:
     #     advanced_calculus_tool: {cpu_seconds: 8, wall_seconds: 10}
@@ -302,6 +316,11 @@ limits:
     max_attempts: 0
     base_backoff_seconds: 0.5
     max_backoff_seconds: 30.0
+  persistence:
+    # Bytes a persisted JSON file (session, checkpoint, day ledger and its
+    # deferred side files, work-queue job, claim marker, FAISS mapping) may
+    # hold when read back; a longer file is refused. 0 = unlimited.
+    max_document_bytes: 0
 
 # --- Logging ---
 # When safe_logs is true every fairlib log record, including any exception

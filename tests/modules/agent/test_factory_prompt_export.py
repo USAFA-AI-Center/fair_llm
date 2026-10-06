@@ -2852,3 +2852,75 @@ def test_the_factory_refuses_a_model_bound_budget_that_is_not_a_cost_budget():
     llm.cost_budget = MagicMock()
     with pytest.raises(ConfigurationError, match="CostBudget"):
         AgentFactory(llm).from_document(document)
+
+
+class _UnrenderableOSError(OSError):
+    def __str__(self) -> str:
+        raise RuntimeError("a message that cannot be rendered")
+
+
+class _UnrenderableValueError(ValueError):
+    def __str__(self) -> str:
+        raise RuntimeError("a message that cannot be rendered")
+
+
+@pytest.mark.parametrize("site", ["read", "mkdir", "serialize", "write"])
+def test_a_serialization_failure_message_holds_no_raw_exception_text(
+    tmp_path, monkeypatch, site
+):
+    from functools import partial
+    from pathlib import Path
+
+    import fairlib.modules.agent.factory as factory_module
+
+    def _raise(error):
+        def raiser(*args, **kwargs):
+            raise error
+
+        return raiser
+
+    if site == "read":
+        path = tmp_path / "agent.json"
+        path.write_text("{}", encoding="utf-8")
+        monkeypatch.setattr(Path, "read_text", _raise(_UnrenderableOSError()))
+        call = partial(AgentFactory.read_document, str(path))
+    else:
+        factory = AgentFactory()
+        doc = factory.export(_build_agent())
+        if site == "mkdir":
+            monkeypatch.setattr(Path, "mkdir", _raise(_UnrenderableOSError()))
+        elif site == "serialize":
+            monkeypatch.setattr(
+                type(doc), "model_dump", _raise(_UnrenderableValueError())
+            )
+        else:
+            monkeypatch.setattr(
+                factory_module, "write_text_atomic", _raise(_UnrenderableOSError())
+            )
+        call = partial(factory._write_document, doc, str(tmp_path / "out.json"))
+    with pytest.raises(ConfigurationError) as caught:
+        call()
+    assert "<unrenderable" in str(caught.value)
+
+
+@pytest.mark.parametrize("raised", ["parse", "yaml"])
+def test_a_config_parse_failure_message_holds_no_raw_exception_text(
+    monkeypatch, raised
+):
+    import yaml
+
+    from fairlib.core import agent_config
+
+    class _UnrenderableYAMLError(yaml.YAMLError):
+        def __str__(self) -> str:
+            raise RuntimeError("a message that cannot be rendered")
+
+    error = _UnrenderableValueError() if raised == "parse" else _UnrenderableYAMLError()
+
+    def _load(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(agent_config.yaml, "load", _load)
+    with pytest.raises(ConfigurationError) as caught:
+        agent_config.parse_config_file_text("a: 1", source="x.yaml", suffix=".yaml")
+    assert "<unrenderable" in str(caught.value)

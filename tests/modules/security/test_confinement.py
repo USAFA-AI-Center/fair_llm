@@ -1589,6 +1589,27 @@ class TestTheProbeNamesItsCause:
         assert support.verified is False
         assert "C library" in support.reason and "OSError" in support.reason
 
+    @pytest.mark.parametrize(
+        "raised, named",
+        [
+            (FileNotFoundError("no libc"), "OSError"),
+            (AttributeError("no syscall symbol"), "AttributeError"),
+        ],
+    )
+    def test_each_c_library_failure_is_named_by_its_kind(
+        self, monkeypatch: pytest.MonkeyPatch, raised: Exception, named: str
+    ) -> None:
+        monkeypatch.setattr(os, "uname", lambda: _Uname("x86_64"))
+        monkeypatch.setattr(sys, "platform", "linux")
+
+        def unreachable(number: int, *arguments: object) -> tuple[int, int]:
+            raise raised
+
+        monkeypatch.setattr(confinement, "_syscall", unreachable)
+        assert probe_support().reason == (
+            f"The kernel could not be asked through the C library: {named}."
+        )
+
 
 class _Uname:
     def __init__(self, machine: str) -> None:

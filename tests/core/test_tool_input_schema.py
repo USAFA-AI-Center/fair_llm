@@ -952,3 +952,180 @@ def test_a_level_that_reads_object_attributes_is_refused_at_registration():
     assert "_ReadsAttributes reads object attributes (from_attributes=True)" in (
         _refusal(holder)
     )
+
+
+# Shapes no model JSON can satisfy in bounded time or at all.
+
+
+class _RecA(BaseModel):
+    kind: Literal["a"] = "a"
+    children: List[Union[_RecA, _RecB]] = []
+
+
+class _RecB(BaseModel):
+    kind: Literal["b"] = "b"
+    children: List[Union[_RecA, _RecB]] = []
+
+
+class _UntaggedTree(BaseModel):
+    tree: Union[_RecA, _RecB]
+
+
+class _TagA(BaseModel):
+    kind: Literal["a"] = "a"
+    children: List[Annotated[Union[_TagA, _TagB], Field(discriminator="kind")]] = []
+
+
+class _TagB(BaseModel):
+    kind: Literal["b"] = "b"
+    children: List[Annotated[Union[_TagA, _TagB], Field(discriminator="kind")]] = []
+
+
+class _TaggedTree(BaseModel):
+    tree: Annotated[Union[_TagA, _TagB], Field(discriminator="kind")]
+
+
+class _TopTaggedTree(BaseModel):
+    tree: Annotated[Union[_RecA, _RecB], Field(discriminator="kind")]
+
+
+class _LinkedNode(BaseModel):
+    value: int
+    next: Optional[_LinkedNode] = None
+
+
+class _LinkedInput(BaseModel):
+    head: _LinkedNode
+
+
+for _model in (_RecA, _RecB, _TagA, _TagB, _LinkedNode):
+    _model.model_rebuild()
+
+
+@pytest.mark.parametrize(
+    "schema", [_UntaggedTree, _TopTaggedTree], ids=["untagged", "tagged_top_only"]
+)
+def test_an_undiscriminated_recursive_union_is_refused(schema):
+    refusal = _refusal(schema)
+    assert "Field(discriminator=" in refusal
+    assert "children" in refusal
+
+
+def test_a_linear_or_tagged_recursion_registers():
+    assert input_json_schema(_LinkedInput)
+    assert input_json_schema(_TaggedTree)
+
+
+def test_a_deep_tagged_recursive_input_validates_in_bounded_time():
+    import time
+
+    tree: dict = {"kind": "a", "children": []}
+    for depth in range(63):
+        tree = {"kind": "b" if depth % 2 else "a", "children": [tree]}
+    started = time.perf_counter()
+    validate_tool_input(_TaggedTree, {"tree": tree}, tool_name="deep")
+    assert time.perf_counter() - started < 0.1
+
+
+class _PlainStr(enum.Enum):
+    A = "abc"
+
+
+class _PlainInt(enum.Enum):
+    A = 5
+
+
+class _MixStr(str, enum.Enum):
+    A = "abc"
+
+
+class _MixInt(int, enum.Enum):
+    A = 5
+
+
+class _Str(enum.StrEnum):
+    A = "abc"
+
+
+class _Int(enum.IntEnum):
+    A = 5
+
+
+class _Flags(enum.Flag):
+    A = 1
+
+
+class _IntFlags(enum.IntFlag):
+    A = 1
+
+
+_ENUM_KINDS = {
+    "plain_str": _PlainStr,
+    "plain_int": _PlainInt,
+    "str_mixin": _MixStr,
+    "int_mixin": _MixInt,
+    "str_enum": _Str,
+    "int_enum": _Int,
+    "flag": _Flags,
+    "int_flag": _IntFlags,
+}
+
+
+@pytest.mark.parametrize("kind", sorted(_ENUM_KINDS))
+def test_a_strict_enum_field_is_refused_at_registration(kind):
+    member_type = _ENUM_KINDS[kind]
+    schema = type(
+        f"_Strict_{kind}",
+        (BaseModel,),
+        {
+            "__annotations__": {"v": member_type},
+            "v": Field(strict=True),
+        },
+    )
+    refusal = _refusal(schema)
+    assert ".v " in refusal
+    assert "strict" in refusal
+
+
+def test_a_strict_model_config_with_an_enum_field_is_refused():
+    class _StrictConfig(BaseModel):
+        model_config = ConfigDict(strict=True)
+        v: _MixStr
+
+    refusal = _refusal(_StrictConfig)
+    assert "_StrictConfig.v" in refusal
+    assert "strict" in refusal
+
+
+@pytest.mark.parametrize("member", [_PlainStr.A, _Flags.A], ids=["plain", "flag"])
+def test_a_literal_or_tag_of_a_non_scalar_member_is_refused(member):
+    schema = type(
+        "_LiteralOfMember",
+        (BaseModel,),
+        {"__annotations__": {"v": Literal[member]}},
+    )
+    refusal = _refusal(schema)
+    assert "_LiteralOfMember.v" in refusal
+    assert "Literal" in refusal
+
+
+@pytest.mark.parametrize(
+    ("member", "text"),
+    [
+        (_MixStr.A, '"abc"'),
+        (_MixInt.A, "5"),
+        (_Str.A, '"abc"'),
+        (_Int.A, "5"),
+        (_IntFlags.A, "1"),
+    ],
+    ids=["str_mixin", "int_mixin", "str_enum", "int_enum", "int_flag"],
+)
+def test_a_literal_of_a_mixin_member_registers_and_validates_json(member, text):
+    schema = type(
+        "_LiteralOfMixin",
+        (BaseModel,),
+        {"__annotations__": {"v": Literal[member]}},
+    )
+    assert input_json_schema(schema)
+    model = validate_tool_input(schema, '{"v": ' + text + "}", tool_name="mixin")
+    assert model.v == member  # type: ignore[attr-defined]

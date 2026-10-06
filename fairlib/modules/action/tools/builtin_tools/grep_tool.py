@@ -11,14 +11,17 @@ glob filter on a follow-up call. Binary files are skipped.
 
 import re
 from pathlib import Path
-from typing import List, Optional
+from typing import Annotated, List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import ToolOutput
+from fairlib.core.limits import exception_text
 from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
     RootedFileTool,
+    checked_relative_path,
+    checked_relative_pattern,
     is_binary_file,
 )
 
@@ -29,11 +32,11 @@ class GrepInput(BaseModel):
     pattern: str = Field(
         description="Regular expression to search for in file contents."
     )
-    path: str = Field(
+    path: Annotated[str, AfterValidator(checked_relative_path)] = Field(
         default="",
         description="File or directory within the root to search; empty searches the whole root.",
     )
-    glob: Optional[str] = Field(
+    glob: Optional[Annotated[str, AfterValidator(checked_relative_pattern)]] = Field(
         default=None,
         description="Optional glob to restrict which files are searched, e.g. '*.py'.",
     )
@@ -101,17 +104,16 @@ class GrepTool(RootedFileTool):
         try:
             regex = re.compile(tool_input.pattern, flags)
         except re.error as exc:
+            reason = exception_text(exc)
             raise ToolInvocationError(
-                f"Invalid regular expression '{tool_input.pattern}': {exc}",
+                f"Invalid regular expression '{tool_input.pattern}': {reason}",
                 tool_name=self.name,
-                raw_output=str(exc),
+                raw_output=reason,
             ) from exc
 
         scope = self._resolve(tool_input.path)
         if not scope.exists():
-            raise ToolInvocationError(
-                f"Search path '{tool_input.path}' does not exist.", tool_name=self.name
-            )
+            raise self._missing("Search path", tool_input.path)
 
         files = self._candidate_files(scope, tool_input.glob)
 
@@ -142,7 +144,12 @@ class GrepTool(RootedFileTool):
         )
 
     def _candidate_files(self, scope: Path, glob: Optional[str]) -> List[Path]:
-        """The confined, glob-filtered set of files to search, in sorted order."""
+        """The confined, glob-filtered set of files to search, in sorted order.
+
+        Each file is checked where it resolves to, as read_file checks it: a
+        symlink inside the root or a granted prefix that points outside it is
+        left out, so its target is never read.
+        """
         if scope.is_file():
             found = [scope]
         else:
@@ -152,8 +159,13 @@ class GrepTool(RootedFileTool):
         confined = []
         for path in found:
             resolved = path.resolve()
-            if resolved == self._root or resolved.is_relative_to(self._root):
-                confined.append(path)
+            if resolved != self._root and not resolved.is_relative_to(self._root):
+                continue
+            try:
+                self._resolve(self._relative(resolved))
+            except ToolInvocationError:
+                continue
+            confined.append(path)
         confined.sort()
         return confined
 

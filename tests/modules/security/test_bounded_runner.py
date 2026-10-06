@@ -2269,12 +2269,33 @@ class TestAScopeThatDidNotStart:
         assert caught.value.required is IsolationLevel.BOUNDED
         assert caught.value.available == frozenset()
 
-    def test_a_child_that_exits_1_with_its_own_text_is_a_failed_child(
+    def test_a_no_frame_exit_1_with_any_stderr_is_the_launcher_refusal_quoting_stderr(
         self, monkeypatch, tmp_path
     ):
-        _fake_launcher(monkeypatch, tmp_path, "Traceback (most recent call last):", 1)
-        with pytest.raises(SandboxWorkerError, match="wrote no reply"):
+        """Exit 1 before the handshake is never a controlled child result."""
+        _fake_launcher(
+            monkeypatch,
+            tmp_path,
+            "Traceback (most recent call last):\nImportError: no module named x",
+            1,
+        )
+        with pytest.raises(SandboxUnavailableError, match="systemd-run") as caught:
             _run("echo", {"value": 1}, ComputeBounds(max_tasks=8))
+        assert "Traceback (most recent call last):" in str(caught.value)
+        assert "ImportError: no module named x" in str(caught.value)
+        assert caught.value.required is IsolationLevel.BOUNDED
+
+    def test_a_launcher_refusal_quotes_a_long_stderr_bounded(
+        self, monkeypatch, tmp_path
+    ):
+        stderr = "Failed to start: " + "x" * 5000 + " the last words"
+        _fake_launcher(monkeypatch, tmp_path, stderr, 1)
+        with pytest.raises(SandboxUnavailableError) as caught:
+            _run("echo", {"value": 1}, ComputeBounds(max_tasks=8))
+        message = str(caught.value)
+        assert "the last words" in message
+        assert "x" * 1000 not in message
+        assert len(message) < 2000
 
     def test_the_launchers_text_with_another_status_is_a_failed_child(
         self, monkeypatch, tmp_path
@@ -3944,8 +3965,29 @@ class TestAWriteGrantOnWhatAChildStartsFrom:
         )
         _refused_before_the_spawn(spawned, _INTERPRETER_DIR, entry)
 
-    def test_the_directory_holding_the_interpreter_s_prefix(self, spawned):
+    def test_the_directory_holding_the_interpreter_s_prefix(
+        self, tmp_path, spawned, monkeypatch
+    ):
+        """A prefix other than the base prefix (a virtual environment's) is a start dependency."""
+        # The base prefix is never granted, and that refusal comes first, so
+        # the prefix is held apart from it here on every host: a hosted
+        # interpreter outside a virtual environment has the two equal.
+        monkeypatch.setattr(sys, "base_prefix", str(tmp_path / "base"))
         _refused_before_the_spawn(spawned, sys.prefix, os.path.realpath(sys.prefix))
+
+    def test_the_base_prefix_is_refused_as_never_granted_before_the_write_check(
+        self, spawned
+    ):
+        """Both rules refuse a write grant on the base prefix; the never-granted one answers, on every host."""
+        with pytest.raises(ConfigurationError) as info:
+            _writing_dispatch(
+                BoundedRunner(isolation_probe=_supported), sys.base_prefix
+            )
+        text = str(info.value)
+        assert os.path.realpath(sys.base_prefix) in text
+        assert "would grant the whole of it" in text
+        assert "scratch copy" not in text
+        assert spawned == []
 
     def test_the_interpreter_s_site_packages(self, spawned):
         purelib = os.path.realpath(confinement.InterpreterLayout.current().purelib)
@@ -4945,3 +4987,230 @@ class TestTheLoaderRefusalReachesTheCaller:
         body = f"send(fd, handshake() + result('raised', raised={raised}))\n"
         result = _run_fake(tmp_path, body)
         assert result.raised == RaisedInChild("ImportError", "no libz")
+
+
+def _refused_before_any_spawn(tool: str, prefix: str) -> ConfigurationError:
+    runner = BoundedRunner(isolation_probe=_supported)
+    with pytest.raises(ConfigurationError) as info:
+        runner.run(
+            BOUNDED_TOOL_ENTRY_POINT,
+            _carrying(tool, prefix),
+            ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+            required=IsolationLevel.ISOLATED,
+        )
+    assert not isinstance(info.value, SandboxUnavailableError)
+    return info.value
+
+
+@linux_only
+class TestAnOverWideGrantIsRefusedBeforeAnySpawn:
+    def test_a_bag_granting_root_is_refused_before_any_process_starts(
+        self, spawned, work_root
+    ):
+        refusal = _refused_before_any_spawn(_READER, "/")
+        assert "would grant the whole of it" in str(refusal)
+        assert spawned == []
+        assert list(work_root.path.iterdir()) == []
+
+    def test_a_bag_granting_the_fairlib_package_is_refused(self, spawned, work_root):
+        package = os.path.realpath(os.path.dirname(bounded_runner.__file__) + "/../..")
+        refusal = _refused_before_any_spawn(_READER, package)
+        assert "never granted" in str(refusal)
+        assert spawned == []
+
+    @pytest.mark.usefixtures("writer_imported")
+    def test_a_write_grant_holding_the_fairlib_configuration_is_refused(
+        self, spawned, work_root
+    ):
+        config = os.path.realpath(
+            os.path.join(os.path.dirname(bounded_runner.__file__), "../../config")
+        )
+        refusal = _refused_before_any_spawn(_WRITER, config)
+        assert "never granted" in str(refusal)
+        assert spawned == []
+
+
+def _kind_of(call: Any) -> SandboxWorkerError.Kind:
+    with pytest.raises(SandboxWorkerError) as caught:
+        call()
+    assert type(caught.value) is SandboxWorkerError
+    return caught.value.kind
+
+
+def _start_fails(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise OSError(errno.EAGAIN, "Resource temporarily unavailable")
+
+    monkeypatch.setattr(bounded_runner.subprocess, "Popen", refuse)
+    _run("echo", {"value": 1})
+
+
+def _cancelled(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    cancel = threading.Event()
+    cancel.set()
+    BoundedRunner().run(_entry("echo"), {}, ComputeBounds(), cancel=cancel)
+
+
+_KIND_SITES = {
+    "entry_point": lambda mp, tp: BoundedRunner().run(
+        "fairlib_no_such_package.module:function", {}, ComputeBounds()
+    ),
+    "request": lambda mp, tp: _run("echo", {"value": float("nan")}),
+    "start": _start_fails,
+    "internal": lambda mp, tp: BoundedRunner(worker_path=str(tp / "gone.py")).run(
+        _entry("echo"), {}, ComputeBounds()
+    ),
+    "cancelled": _cancelled,
+    "died": lambda mp, tp: _run_fake(tp, "os._exit(3)\n"),
+    "bad_reply": lambda mp, tp: _run_fake(
+        tp, "send(fd, result() + result())\nos._exit(0)\n"
+    ),
+    "child_status": lambda mp, tp: _run_fake(
+        tp,
+        "send(fd, handshake() + result('not_serializable', text='x'))\nos._exit(67)\n",
+    ),
+}
+
+
+@linux_only
+class TestTheKindOfAWorkerError:
+    @pytest.mark.parametrize("kind", sorted(_KIND_SITES))
+    def test_each_raise_site_group_carries_its_kind(self, kind, monkeypatch, tmp_path):
+        site = _KIND_SITES[kind]
+        assert _kind_of(lambda: site(monkeypatch, tmp_path)) is (
+            SandboxWorkerError.Kind(kind)
+        )
+
+    def test_the_child_status_maps_to_its_kind(self):
+        from fairlib.modules.security.bounded_io import ReplyReader
+
+        Kind = SandboxWorkerError.Kind
+        expected = {
+            protocol.STATUS_BAD_REQUEST: Kind.REQUEST,
+            protocol.STATUS_NOT_IMPORTABLE: Kind.ENTRY_POINT,
+            protocol.STATUS_NOT_REGISTERED: Kind.ENTRY_POINT,
+            protocol.STATUS_INTERNAL: Kind.INTERNAL,
+            protocol.STATUS_NOT_SERIALIZABLE: Kind.CHILD_STATUS,
+            protocol.STATUS_CONFINEMENT_FAILED: Kind.CHILD_STATUS,
+            protocol.STATUS_ISOLATION_FAILED: Kind.CHILD_STATUS,
+            protocol.STATUS_MEMORY: Kind.CHILD_STATUS,
+        }
+        assert set(expected) == protocol.STATUSES - {
+            protocol.STATUS_OK,
+            protocol.STATUS_RAISED,
+        }
+        reader = ReplyReader(
+            "the entry point", ComputeBounds(), IsolationLevel.BOUNDED, 1000, 1
+        )
+        for status, kind in expected.items():
+            failure = reader.failure(status, {"text": "x"})
+            assert type(failure) is SandboxWorkerError
+            assert failure.kind is kind, status
+
+    def test_no_shipped_raise_site_leaves_the_kind_unknown(self):
+        """Every SandboxWorkerError fairlib builds names a kind other than UNKNOWN."""
+        import ast
+
+        import fairlib
+
+        package = Path(fairlib.__file__).parent
+        unnamed: list[str] = []
+        for source in sorted(package.rglob("*.py")):
+            tree = ast.parse(source.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if not (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id == "SandboxWorkerError"
+                ):
+                    continue
+                kinds = [k.value for k in node.keywords if k.arg == "kind"]
+                if not kinds or (
+                    isinstance(kinds[0], ast.Attribute) and kinds[0].attr == "UNKNOWN"
+                ):
+                    unnamed.append(f"{source.relative_to(package)}:{node.lineno}")
+        assert unnamed == []
+
+
+@linux_only
+class TestTheTripCarriesThePartialOutput:
+    """A bound trip carries what the child wrote before it, bounded."""
+
+    @staticmethod
+    def _wall_trip(tmp_path: Path, body: str) -> ResourceBoundExceededError:
+        with pytest.raises(ResourceBoundExceededError) as caught:
+            _run_fake(
+                tmp_path,
+                body + "time.sleep(60)\n",
+                ComputeBounds(wall_seconds=1.0),
+            )
+        assert caught.value.bound is Bound.WALL
+        return caught.value
+
+    def test_a_wall_trip_carries_the_partial_stdout(self, tmp_path):
+        tripped = self._wall_trip(tmp_path, "os.write(1, b'partial-out')\n")
+        assert tripped.stdout == "partial-out"
+        assert tripped.stderr == ""
+        assert "partial-out" not in str(tripped)
+
+    def test_a_wall_trip_carries_the_partial_stderr(self, tmp_path):
+        tripped = self._wall_trip(tmp_path, "os.write(2, b'partial-err')\n")
+        assert tripped.stderr == "partial-err"
+        assert tripped.stdout == ""
+
+    @pytest.mark.parametrize(
+        ("body", "bounds", "bound"),
+        [
+            (
+                "os.kill(os.getpid(), signal.SIGXCPU)\ntime.sleep(60)\n",
+                ComputeBounds(cpu_seconds=30.0, wall_seconds=PATIENCE_SECONDS),
+                Bound.CPU,
+            ),
+            (
+                "signal.signal(signal.SIGXFSZ, signal.SIG_DFL)\n"
+                "os.kill(os.getpid(), signal.SIGXFSZ)\ntime.sleep(60)\n",
+                ComputeBounds(file_bytes=1 << 16, wall_seconds=PATIENCE_SECONDS),
+                Bound.FILE_SIZE,
+            ),
+            (
+                "send(fd, handshake(address_space_bytes=1 << 28)"
+                " + result('memory', text='out of memory'))\n"
+                "os._exit(68)\n",
+                ComputeBounds(memory_bytes=1 << 28, wall_seconds=PATIENCE_SECONDS),
+                Bound.MEMORY,
+            ),
+        ],
+        ids=["cpu", "file_size", "memory"],
+    )
+    def test_a_cpu_file_size_or_memory_trip_carries_the_partial_output(
+        self, tmp_path, body, bounds, bound
+    ):
+        with pytest.raises(ResourceBoundExceededError) as caught:
+            _run_fake(
+                tmp_path,
+                "os.write(1, b'partial-out')\nos.write(2, b'partial-err')\n" + body,
+                bounds,
+            )
+        assert caught.value.bound is bound
+        assert caught.value.stdout == "partial-out"
+        assert caught.value.stderr == "partial-err"
+        assert "partial-out" not in str(caught.value)
+
+    def test_the_partial_output_is_bounded_by_output_bytes(self):
+        with pytest.raises(ResourceBoundExceededError) as caught:
+            _run(
+                "flood",
+                {"megabytes": 8, "stream": "stdout", "seconds": PATIENCE_SECONDS},
+                ComputeBounds(output_bytes=4096, wall_seconds=PATIENCE_SECONDS),
+            )
+        assert caught.value.bound is Bound.OUTPUT
+        assert caught.value.stdout is not None
+        assert 0 < len(caught.value.stdout) <= 4096
+
+    def test_the_partial_output_is_bounded_by_the_text_ceiling_without_output_bytes(
+        self, tmp_path
+    ):
+        tripped = self._wall_trip(tmp_path, "os.write(1, b'x' * 40000)\n")
+        assert tripped.stdout is not None
+        assert len(tripped.stdout) == 16 * 1024
+        assert tripped.stdout.endswith("...")

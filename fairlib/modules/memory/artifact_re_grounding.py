@@ -24,6 +24,7 @@ from typing import Iterable, List, Optional, Sequence, Union
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.memory import AbstractArtifactReGrounder
+from fairlib.core.limits import exception_text
 from fairlib.core.log import get_logger
 from fairlib.core.message import RE_GROUND_MARKER_KEY, Message
 from fairlib.modules.memory._compaction_text import (
@@ -87,7 +88,9 @@ class PathArtifactReGrounder(AbstractArtifactReGrounder):
                 resolved = path.resolve()
         except OSError as exc:
             _logger.warning(
-                "Artifact re-ground skipped for %s (resolve): %s", path, exc
+                "Artifact re-ground skipped for %s (resolve): %s",
+                path,
+                exception_text(exc),
             )
             return None
         if self._root is not None:
@@ -115,7 +118,7 @@ class PathArtifactReGrounder(AbstractArtifactReGrounder):
                 _logger.warning(
                     "Artifact re-ground skipped for %s: %s",
                     path.name,
-                    exc,
+                    exception_text(exc),
                 )
                 continue
             truncated_on_read = (
@@ -139,7 +142,7 @@ class PathArtifactReGrounder(AbstractArtifactReGrounder):
                     _logger.warning(
                         "Artifact re-ground skipped for %s (decode): %s",
                         path.name,
-                        exc,
+                        exception_text(exc),
                     )
                     continue
             if truncated_on_read or (self._max_chars and len(body) > self._max_chars):

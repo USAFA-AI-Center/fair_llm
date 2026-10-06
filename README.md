@@ -79,7 +79,10 @@ each release.
 
 **Capability enforcement is opt-in by design:** `BasicSecurityManager()` leaves
 grants unenforced. Pass `capability_bag=CapabilityBag()` to deny every tool,
-path, host, and model, then grant only the resources your application needs.
+path, host, and model, then grant only the resources your application needs,
+or list the grants under `security.grants` in `settings.yml` and build the
+manager with `BasicSecurityManager.from_settings(settings)` (`grants: {}` is
+the deny-all bag; `grants: null`, the shipped value, enforces none).
 This is the deliberate 1.0 default; changing it requires a major version.
 See the [copyable secure agent configuration](docs/SECURITY.md),
 [threat model](docs/THREAT_MODEL.md), and
@@ -273,13 +276,15 @@ answer = result.value if result.completed else result.raised.text
   and seccomp. Everywhere else, and on aarch64 until it is verified, a run that
   requires it raises `SandboxUnavailableError`; it never runs at a weaker
   level or in-process. `BOUNDED` runs on Linux only.
-- A manager that holds a `CapabilityBag` carries it into the child. At
-  `ISOLATED` each granted path prefix is also a kernel rule, and those grants
-  are the only host paths the tool reaches: a rooted file tool such as
-  `ReadFileTool(root=...)` declared `ISOLATED` under a manager with no bag
-  reaches nothing under its root, because its root is a constructor argument,
-  not a grant. Grant the root in the bag. A granted path must exist; a missing
-  one is refused with `ConfigurationError` before any child starts.
+- At `ISOLATED` a tool reaches the host paths its `path_grants` declares,
+  each a kernel rule: a rooted file tool such as `ReadFileTool(root=...)`
+  declares its root (read, and written by a mutating tool such as `ShellTool`
+  or `WriteFileTool`). Without a bag the declaration alone applies. A manager
+  that holds a `CapabilityBag` carries it into the child, and its path
+  prefixes are the ceiling each tool's declaration is cut to: the tool gets
+  the intersection of the two, never more than either. A granted path must
+  exist; a missing one is refused with `ConfigurationError` before any child
+  starts.
 - The whole package directory of an isolated tool's module is readable by the
   child; keep secrets out of that package.
 - `limits.compute.max_tasks` bounds the processes AND threads of the child's
@@ -347,9 +352,9 @@ The `demos/` directory contains executable scripts that are the best way to lear
 
   * `demo_single_agent_calculator.py`: The best place to start. Learn the fundamentals of building and running a single agent with a simple tool.
   * `demo_advanced_calculator_calculus.py`: Shows how to equip an agent with multiple, more complex tools.
-  * `demo_bounded_tool_evaluation.py`: A security manager with `ComputeBounds` is handed to the executor and `AdvancedCalculusTool`, which declares `IsolationLevel.BOUNDED`, runs in a bounded child; the child that overruns is killed, the typed `RESOURCE_EXHAUSTED` observation reaches the model, and the model reacts (`FAIR_LLM_DEMO_MODEL`).
-  * `demo_secure_configuration.py`: Default-deny capability grants on a local model: an empty `CapabilityBag` refuses the model, a narrow bag lets the agent read a granted file and refuses an ungranted one as `CAPABILITY_DENIED`, then the same `ReadFileTool` declared `IsolationLevel.ISOLATED` on its instance runs every read in a confined child that reaches only the granted paths, reported through `BoundedRunEvent` and `CapabilityDeniedEvent`; a host without the isolated level (`available_levels()`) refuses the tool with a typed `SandboxUnavailableError` (`FAIR_LLM_DEMO_MODEL`).
-  * `demo_sandboxed_edit_run.py`: An agent with the rooted read and edit tools and `ShellTool` fixes a failing check script under one granted project root: every shell command runs in an isolated child that writes only that root and its scratch directory, under a per-call timeout, reported through `BoundedRunEvent` (Qwen2.5-14B-Instruct through the `HuggingFaceAdapter`).
+  * `demo_bounded_tool_evaluation.py`: A security manager with `ComputeBounds` is handed to the executor and `AdvancedCalculusTool`, which declares `IsolationLevel.BOUNDED`, runs in a bounded child; the child that overruns is killed, the typed `RESOURCE_EXHAUSTED` observation reaches the model, and the model reacts; the shipped `SelftestTool` run with `tick:30` shows the partial output a tripped bound carries in that observation (`FAIR_LLM_DEMO_MODEL`).
+  * `demo_secure_configuration.py`: Default-deny capability grants on a local model: an empty `CapabilityBag` refuses the model, a narrow bag lets the agent read a granted file and refuses an ungranted one as `CAPABILITY_DENIED`, the same grants written as `security.grants` build the manager through `BasicSecurityManager.from_settings`, then the same `ReadFileTool` declared `IsolationLevel.ISOLATED` on its instance runs every read in a confined child that reaches only the granted paths, reported through `BoundedRunEvent` and `CapabilityDeniedEvent`; a host without the isolated level (`available_levels()`) refuses the tool with a typed `SandboxUnavailableError` (`FAIR_LLM_DEMO_MODEL`).
+  * `demo_sandboxed_edit_run.py`: An agent with the rooted read and edit tools and `ShellTool` fixes a failing check script under one granted project root: every shell command runs in an isolated child that writes only that root and its scratch directory, under a per-call timeout, reported through `BoundedRunEvent`; with no bag an isolated `read_file` reads its declared root and refuses a path outside it (Qwen2.5-14B-Instruct through the `HuggingFaceAdapter`).
   * `demo_rag_from_documents.py`: A deep dive into Retrieval-Augmented Generation using ChromaDB.
   * `demo_two_sided_grounding.py`: Cite-only source injection plus post-generation citation verification with a local HuggingFace model (`FAIR_LLM_DEMO_MODEL`).
   * `demo_agent_usage_telemetry.py`: A `SimpleAgent` reports token usage and a forced `LENGTH` truncation through `ModelInvocationEvent` on its own bus, under Ollama and HuggingFace with no provider-specific code (`FAIR_LLM_DEMO_MODEL`, `FAIR_LLM_DEMO_HF_MODEL`).
