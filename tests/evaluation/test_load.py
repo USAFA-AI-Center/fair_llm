@@ -693,3 +693,15 @@ def test_the_load_cli_does_not_log_a_line_per_http_request(
     assert not [r for r in caplog.records if r.name in ("httpx", "httpcore")]
     assert any(r.name == "fairlib.evaluation" for r in caplog.records)
     assert httpx_logger.level == before
+
+
+def test_a_level_past_the_knee_states_its_p95_once():
+    knee = _report(level=16, throughput=10.0, p95=0.2)
+    queued = _report(level=60, throughput=10.0, p95=0.8)
+    refused = _report(
+        level=120, throughput=10.0, p95=1.5, outcomes={"reply": 400, "server_error": 80}
+    )
+    lines = files.capacity_lines([knee, queued, refused], objective_s=10.0)
+    for level in ("level 60:", "level 120:"):
+        (line,) = [text for text in lines if level in text]
+        assert line.count("p95") == 1, line

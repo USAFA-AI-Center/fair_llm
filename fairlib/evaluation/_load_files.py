@@ -275,15 +275,17 @@ def capacity_lines(reports: Sequence[LoadReport], objective_s: float) -> List[st
             )
             if report.typed_errors:
                 refusals = {k: n for k, n in report.outcomes.items() if k != "reply"}
-                past = f"typed refusal ({outcome_text(refusals)})"
+                past = (
+                    f"typed refusal ({outcome_text(refusals)}), p95 "
+                    f"{seconds(report.latency_p95_s)} s"
+                )
             else:
                 past = (
                     f"calls queue (p95 {seconds(report.latency_p95_s)} s against "
                     f"{seconds(knee.latency_p95_s)} s at the knee)"
                 )
             lines.append(
-                f"  - level {report.level}: {past}, p95 "
-                f"{seconds(report.latency_p95_s)} s, outcomes "
+                f"  - level {report.level}: {past}, outcomes "
                 f"{outcome_text(report.outcomes)}; {held}."
             )
         for report in group:
