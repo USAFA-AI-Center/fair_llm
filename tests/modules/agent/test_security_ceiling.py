@@ -925,3 +925,117 @@ def test_the_bag_reader_passes_a_configuration_error_and_a_memory_error_unchange
     with pytest.raises(BaseException) as caught:
         _bag_of(_Raising())
     assert caught.value is raised
+
+
+def _bagged(*tools: str) -> BasicSecurityManager:
+    return BasicSecurityManager(
+        capability_bag=CapabilityBag.from_grants(tools=list(tools), models=[MODEL])
+    )
+
+
+def _bind_with_scope(manager: Any) -> None:
+    with security_manager_scope(manager):
+        pass
+
+
+def _bind_with_set(manager: Any) -> None:
+    from fairlib.core.security_context import (
+        reset_security_manager,
+        set_security_manager,
+    )
+
+    reset_security_manager(set_security_manager(manager))
+
+
+_BINDERS = {"scope": _bind_with_scope, "set": _bind_with_set}
+
+
+@pytest.mark.parametrize("binder", sorted(_BINDERS))
+def test_the_seam_refuses_a_manager_wider_than_the_bound_bag(binder: str) -> None:
+    """Binding a manager whose bag grants outside the bound one is refused, the binding unchanged."""
+    from fairlib.core.security_context import current_security_manager
+
+    enclosing = _bagged("echo")
+    wider = _bagged("echo", "secret")
+    with security_manager_scope(enclosing):
+        with pytest.raises(CapabilityAttenuationError) as info:
+            _BINDERS[binder](wider)
+        assert current_security_manager() is enclosing
+    assert type(info.value) is CapabilityAttenuationError
+    assert info.value.parent == enclosing.get_capability_bag()
+    assert info.value.requested == wider.get_capability_bag()
+    text = str(info.value)
+    assert "secret" in text
+    assert "same name or tag" in text
+
+
+@pytest.mark.parametrize("binder", sorted(_BINDERS))
+@pytest.mark.parametrize(
+    "unbagged", [BasicSecurityManager(), None], ids=["no-bag", "no-manager"]
+)
+def test_the_seam_refuses_an_unbagged_binding_under_a_bagged_one(
+    binder: str, unbagged: Any
+) -> None:
+    """A manager with no bag, or no manager, would grant everything under a bag."""
+    from fairlib.core.security_context import current_security_manager
+
+    enclosing = _bagged("echo")
+    with security_manager_scope(enclosing):
+        with pytest.raises(CapabilityAttenuationError, match="no bag") as info:
+            _BINDERS[binder](unbagged)
+        assert current_security_manager() is enclosing
+    assert info.value.requested is None
+
+
+@pytest.mark.parametrize("binder", sorted(_BINDERS))
+def test_the_seam_binds_a_narrower_manager_the_same_one_and_any_without_a_bagged_one(
+    binder: str,
+) -> None:
+    """Narrower, the same manager, nothing bound, or a bound manager with no bag: each binds."""
+    from fairlib.core.security_context import current_security_manager
+
+    seen: List[Any] = []
+
+    def bind(manager: Any) -> None:
+        with security_manager_scope(manager):
+            seen.append(current_security_manager())
+
+    enclosing = _bagged("echo", "secret")
+    narrower = _bagged("echo")
+    with security_manager_scope(enclosing):
+        _BINDERS[binder](narrower)
+        _BINDERS[binder](enclosing)
+        bind(narrower)
+    for manager in (_bagged("anything"), BasicSecurityManager(), None):
+        _BINDERS[binder](manager)
+        with security_manager_scope(BasicSecurityManager()):
+            _BINDERS[binder](manager)
+    assert seen == [narrower]
+    assert current_security_manager() is None
+
+
+def test_the_seam_holds_the_same_manager_without_reading_its_bag() -> None:
+    """Rebinding the manager already bound reads no bag."""
+    reads: List[int] = []
+
+    class _Counting(BasicSecurityManager):
+        def get_capability_bag(self) -> Any:
+            reads.append(1)
+            return super().get_capability_bag()
+
+    held = _Counting(capability_bag=CapabilityBag.from_grants(tools=["echo"]))
+    with security_manager_scope(held):
+        before = len(reads)
+        _bind_with_scope(held)
+        _bind_with_set(held)
+    assert len(reads) == before
+
+
+def test_a_refused_bag_read_at_the_seam_is_a_security_refusal() -> None:
+    """A bag read the seam's hold makes is the typed reader's, so the refusal it raises is marked."""
+    from fairlib.core.security_context import _is_security_refusal
+
+    with security_manager_scope(_RaisingBagManager()):
+        with pytest.raises(ConfigurationError, match="_RaisingBagManager") as info:
+            _bind_with_scope(_bagged("echo"))
+    assert _is_security_refusal(info.value)

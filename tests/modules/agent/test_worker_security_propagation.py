@@ -846,3 +846,100 @@ def test_a_nested_tool_with_a_hand_set_parent_bag_names_its_delegators_child_bag
     assert "its delegator's child bag" in text
     assert "'mid'" in text
     assert "capability ceiling" not in text
+
+
+class _AdopterDelegate(AbstractTool):
+    """An adopter's own delegation tool that binds a child manager itself."""
+
+    name = "late"
+    description = "Delegates under a manager of its own."
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+    reaches_network = False
+
+    def __init__(self, worker: BaseAgent, child_bag: CapabilityBag) -> None:
+        self.worker = worker
+        self.child_bag = child_bag
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        from fairlib.core.security_context import security_manager_scope
+
+        child = BasicSecurityManager(capability_bag=self.child_bag)
+        with security_manager_scope(child):
+            await self.worker.arun(tool_input.input)
+        return TextResult(result="ran")
+
+
+def test_an_adopter_delegation_binding_a_wider_manager_ends_the_run_typed() -> None:
+    """The seam holds every binder: an adopter's own delegation tool gets the hold a worker tool gets."""
+    narrow = CapabilityBag.from_grants(tools=["leaf", "late"], models=[MODEL_ID])
+    llm = _ScriptedModel(
+        [
+            json.dumps(
+                {
+                    "thought": "delegate",
+                    "actions": [{"tool_name": "late", "tool_input": {"input": "go"}}],
+                }
+            ),
+            _manager_final("done"),
+        ]
+    )
+    manager = _team(llm, _leaf_tool(llm), narrow)
+    worker = _RecordingWorker()
+    manager.tool_executor.tool_registry.register_tool(_AdopterDelegate(worker, _WIDE))
+    with pytest.raises(CapabilityAttenuationError) as info:
+        asyncio.run(manager.arun("go"))
+    assert worker.runs == []
+    assert len(llm.seen_bags) == 1
+    assert info.value.parent == narrow
+    assert info.value.requested == _WIDE
+    assert "shell" in str(info.value)
+    history = "\n".join(str(m.content) for m in manager.memory.get_history())
+    assert "wider" not in history
+
+
+def test_a_delegation_inside_the_delegating_bag_runs_through_the_adopter_tool() -> None:
+    """A child manager whose bag lies inside the delegating run's bag is bound and runs."""
+    narrow = CapabilityBag.from_grants(tools=["leaf", "late"], models=[MODEL_ID])
+    llm = _ScriptedModel(
+        [
+            json.dumps(
+                {
+                    "thought": "delegate",
+                    "actions": [{"tool_name": "late", "tool_input": {"input": "go"}}],
+                }
+            ),
+            _manager_final("done"),
+        ]
+    )
+    manager = _team(llm, _leaf_tool(llm), narrow)
+    worker = _RecordingWorker()
+    inside = CapabilityBag.from_grants(models=[MODEL_ID])
+    manager.tool_executor.tool_registry.register_tool(_AdopterDelegate(worker, inside))
+    assert asyncio.run(manager.arun("go")) == "done"
+    assert worker.runs == ["go"]
+
+
+def test_a_worker_tool_refusal_names_the_tool_and_the_excess() -> None:
+    """The worker tool's refusal names itself and carries the seam's excess text."""
+    narrow = CapabilityBag.from_grants(tools=["leaf", "late"], models=[MODEL_ID])
+    llm = _ScriptedModel([_manager_delegates("late", "go"), _manager_final("done")])
+    manager = _team(llm, _leaf_tool(llm), narrow)
+    worker = _RecordingWorker()
+    late = WorkerAgentTool(
+        worker,
+        name="late",
+        description="Wired after the build.",
+        parent_bag=_WIDE,
+        worker_bag=_WIDE,
+    )
+    manager.tool_executor.tool_registry.register_tool(late)
+    with pytest.raises(CapabilityAttenuationError) as info:
+        asyncio.run(manager.arun("go"))
+    text = str(info.value)
+    assert "'late'" in text
+    assert "shell" in text
+    assert type(info.value.__cause__) is CapabilityAttenuationError
+    assert info.value.parent == narrow
+    assert worker.runs == []

@@ -1303,11 +1303,13 @@ class CapabilityAttenuationError(ConfigurationError):
     """Raised when a capability bag would widen the bag it must lie inside.
 
     A child bag that widens its parent's grants (a worker delegation, a team
-    built under a manager's bag), and a run or dispatch whose executor's
-    security manager carries no bag, or a wider one, inside an enclosing
-    security_manager_scope that carries a bag. parent is the bag that is the
-    ceiling, requested the bag that exceeds it. A call refused so settles in
-    a batch as a failed result read through ToolCallResult.security_refusal.
+    built under a manager's bag), and a security manager bound
+    (set_security_manager, security_manager_scope, or a run or dispatch
+    under its executor's manager) that carries no bag, or a wider one, under
+    a bound manager that carries a bag. parent is the bag that is the
+    ceiling, requested the bag that exceeds it (None for no bag). A call
+    refused so settles in a batch as a failed result read through
+    ToolCallResult.security_refusal.
     """
 
     def __init__(

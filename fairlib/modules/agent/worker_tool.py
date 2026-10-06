@@ -22,11 +22,13 @@ worker's internal transcript cannot pollute the parent's context.
 
 import asyncio
 import uuid
+from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import (
     Any,
     FrozenSet,
     Iterable,
+    Iterator,
     Mapping,
     Optional,
     Sequence,
@@ -59,9 +61,9 @@ from fairlib.core.limits import bounded, exception_text, limit, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.core.security_context import (
-    _bag_of,
     current_security_manager,
-    security_manager_scope,
+    reset_security_manager,
+    set_security_manager,
 )
 
 logger = get_logger(__name__)
@@ -436,17 +438,15 @@ class WorkerAgentTool(AbstractTool):
         is None when parent_bag is unset. Replaces the whole manager on the
         executor when present rather than mutating a shared parent bag, so
         concurrent fan-out cannot race on grants. Ambient scope in acall
-        binds the child for every worker shape, including bare BaseAgent.
-        The child bag must lie inside the bag of the security manager the
-        delegating dispatch runs under (the ambient one), so a tool wired
-        or changed after build_worker_manager with a wider parent_bag never
-        runs its worker wider than its delegator.
+        binds the child for every worker shape, including bare BaseAgent,
+        and that binding holds the child bag inside the bag of the run
+        delegating to it (_child_scope).
 
         Raises:
-            CapabilityAttenuationError: When the child bag grants outside
-                the ambient manager's bag, naming the tool and the excess.
+            CapabilityAttenuationError: When the requested grants widen
+                parent_bag.
             ConfigurationError: When the tool carries a worker_bag and no
-                parent_bag, or the ambient manager's bag answer is refused.
+                parent_bag.
         """
         parent = self.parent_bag
         if parent is None:
@@ -459,30 +459,48 @@ class WorkerAgentTool(AbstractTool):
                 )
             return _NO_BAG_RESTORE, None
         child = self._attenuated_under(parent)
-        self._hold_to_ambient(child)
         return self._derive_child_manager(child)
 
-    def _hold_to_ambient(self, child: CapabilityBag) -> None:
-        """Refuse a child bag that grants outside the delegating dispatch's bag."""
-        ambient = current_security_manager()
-        if ambient is None:
-            return
-        ceiling = _bag_of(ambient)
-        if ceiling is None or child.is_subset_of(ceiling):
+    @contextmanager
+    def _child_scope(
+        self, child_manager: Optional[AbstractSecurityManager]
+    ) -> Iterator[None]:
+        """Bind child_manager around the delegation, naming this tool when the seam refuses it.
+
+        The binding is the seam's (set_security_manager), which holds the
+        child bag inside the bag of the run delegating to it, so a tool
+        wired or changed after build_worker_manager with a wider parent_bag
+        never runs its worker wider than its delegator. Nothing is bound
+        when child_manager is None.
+
+        Raises:
+            CapabilityAttenuationError: When the child bag grants outside
+                the delegating run's bag, naming the tool and carrying the
+                seam's refusal, with its excess, as the cause.
+            ConfigurationError: When a bag read the binding makes is
+                refused, unchanged.
+        """
+        if child_manager is None:
+            yield
             return
         try:
-            attenuate(ceiling, child)
-            excess = "it grants outside that bag"
+            token = set_security_manager(child_manager)
         except CapabilityAttenuationError as exc:
-            excess = exception_text(exc)
-        raise CapabilityAttenuationError(
-            f"Worker tool '{self.name}' would run its worker under a bag wider "
-            f"than the bag of the run delegating to it: {excess}. A worker "
-            "tool's parent_bag lies inside the bag its delegator runs under; "
-            "build the team with build_worker_manager under that bag.",
-            parent=ceiling,
-            requested=child,
-        )
+            if type(exc) is not CapabilityAttenuationError:
+                raise
+            raise CapabilityAttenuationError(
+                f"Worker tool '{self.name}' would run its worker under a bag "
+                "wider than the bag of the run delegating to it. "
+                f"{exception_text(exc)} A worker tool's parent_bag lies inside "
+                "the bag its delegator runs under; build the team with "
+                "build_worker_manager under that bag.",
+                parent=exc.parent,
+                requested=exc.requested,
+            ) from exc
+        try:
+            yield
+        finally:
+            reset_security_manager(token)
 
     def _restore_bag(self, previous: _BagRestoreToken) -> None:
         """Restore the worker executor's prior security manager after a run."""
@@ -542,22 +560,21 @@ class WorkerAgentTool(AbstractTool):
         try:
             async with self._delegation_lock:
                 previous_sm, child_manager = self._install_child_bag()
-                self._clear_worker_memory()
-                subtask = self._compose_task(tool_input)
-                # The full subtask travels on the audited event channel
-                # (ToolCallPreEvent); the log line is a trace.
-                logger.info(
-                    "Delegating to worker tool '%s': %s",
-                    self.name,
-                    subtask,
-                )
                 # Ambient contextvar is the single source of truth for the
                 # delegation: model/path/host guards read it even when the
-                # worker has no tool_executor to install onto.
-                if child_manager is not None:
-                    with security_manager_scope(child_manager):
-                        answer = await self.worker.arun(subtask)
-                else:
+                # worker has no tool_executor to install onto. It is bound
+                # before anything of the delegation runs, so a refused
+                # binding leaves the worker untouched.
+                with self._child_scope(child_manager):
+                    self._clear_worker_memory()
+                    subtask = self._compose_task(tool_input)
+                    # The full subtask travels on the audited event channel
+                    # (ToolCallPreEvent); the log line is a trace.
+                    logger.info(
+                        "Delegating to worker tool '%s': %s",
+                        self.name,
+                        subtask,
+                    )
                     answer = await self.worker.arun(subtask)
                 if not isinstance(answer, str):
                     raise ToolInvocationError(

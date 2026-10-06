@@ -107,7 +107,7 @@ from fairlib.core.message import (
 )
 from fairlib.core.model_invocation import reply_usage
 from fairlib.core.security_context import (
-    _effective_security_manager,
+    current_security_manager,
     reset_security_manager,
     set_security_manager,
 )
@@ -631,10 +631,12 @@ class SimpleAgent(BaseAgent):
         # nothing from another agent's run on a shared model.
         self.llm.bind_event_bus(self.events)
         try:
-            # The run's security manager: the executor's own, held under the
-            # enclosing scope's bag, or the enclosing one when it has none.
+            # The run's security manager: the executor's own, which the seam
+            # holds under the enclosing scope's bag, or the enclosing one when
+            # it has none.
+            _own_manager = self.tool_executor.security_manager
             _sec_token = set_security_manager(
-                _effective_security_manager(self.tool_executor.security_manager)
+                current_security_manager() if _own_manager is None else _own_manager
             )
             try:
                 return await self._arun_with_security_bound(

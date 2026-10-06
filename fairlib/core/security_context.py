@@ -66,7 +66,30 @@ def current_security_manager() -> Optional["AbstractSecurityManager"]:
 def set_security_manager(
     manager: Optional["AbstractSecurityManager"],
 ) -> Token:
-    """Bind manager for this context; return a token for reset_security_manager."""
+    """Bind manager for this context, held to the bag already bound; return a token.
+
+    The bag of the manager already bound is the ceiling of every binding
+    under it: manager must carry a bag inside it (CapabilityBag.is_subset_of,
+    which compares tool grants by name or tag literally). Binding the
+    manager already bound, binding with nothing bound, or binding under a
+    manager that carries no bag is allowed as it is. A manager with no bag,
+    or None, under a bagged manager would grant everything and is refused
+    the same way. Only the bag is held: input validation, isolation levels,
+    the egress allowlist, the bounded-run policy and the EXTERNAL call
+    ceiling stay manager's. The token restores the previous binding through
+    reset_security_manager.
+
+    Raises:
+        CapabilityAttenuationError: When manager carries no bag, or a bag
+            wider than the bound manager's, naming both managers and the
+            excess; parent is the bound bag, requested manager's. Nothing
+            is bound.
+        ConfigurationError: When reading either manager's bag is refused
+            (see the typed bag reader); a security refusal like the one
+            above, so a dispatch whose binding is refused ends its agent's
+            run.
+    """
+    _hold_to_bound(manager, current_security_manager())
     return _CURRENT_SECURITY.set(manager)
 
 
@@ -79,7 +102,19 @@ def reset_security_manager(token: Token) -> None:
 def security_manager_scope(
     manager: Optional["AbstractSecurityManager"],
 ) -> Iterator[None]:
-    """Bind manager for the duration of the with-block."""
+    """Bind manager for the duration of the with-block, held to the bag already bound.
+
+    The binding is set_security_manager's, so the bag of the manager
+    already bound is the ceiling of manager's bag, and a delegation that
+    runs its worker under a manager of its own never runs it wider than the
+    run delegating to it.
+
+    Raises:
+        CapabilityAttenuationError: When manager carries no bag, or a bag
+            wider than the bound manager's, on entry, before the block runs.
+        ConfigurationError: When reading either manager's bag is refused,
+            on entry.
+    """
     token = set_security_manager(manager)
     try:
         yield
@@ -94,27 +129,36 @@ def _effective_security_manager(
 
     own is the manager the agent's executor holds. With no manager of its
     own, the run uses the manager of the enclosing security_manager_scope.
-    With no enclosing manager, the same one, or an enclosing manager that
-    carries no bag, it uses its own. Otherwise the enclosing bag is the
-    ceiling: own must carry a bag inside it (CapabilityBag.is_subset_of,
-    which compares tool grants by name or tag literally), else
-    CapabilityAttenuationError names both managers and the excess; a manager
-    with no bag under a bagged scope is refused the same way. Only the bag
-    is held to the ceiling: input validation, isolation levels, the egress
-    allowlist, the bounded-run policy and the EXTERNAL call ceiling stay
-    own's.
+    Otherwise own is held to the enclosing scope's bag by the one hold every
+    binding gets (set_security_manager).
     """
     ambient = current_security_manager()
     if own is None:
         return ambient
-    if ambient is None or ambient is own:
-        return own
-    ceiling = _bag_of(ambient)
+    _hold_to_bound(own, ambient)
+    return own
+
+
+def _hold_to_bound(
+    manager: Optional["AbstractSecurityManager"],
+    bound: Optional["AbstractSecurityManager"],
+) -> None:
+    """Refuse manager when its bag reaches outside the bag of bound.
+
+    With nothing bound, the same manager, or a bound manager that carries
+    no bag, manager stands. Otherwise bound's bag is the ceiling: manager
+    must carry a bag inside it, else CapabilityAttenuationError names both
+    managers and the excess; a manager with no bag, or None, is refused the
+    same way.
+    """
+    if bound is None or manager is bound:
+        return
+    ceiling = _bag_of(bound)
     if ceiling is None:
-        return own
-    held = _bag_of(own)
+        return
+    held = None if manager is None else _bag_of(manager)
     if held is not None and held.is_subset_of(ceiling):
-        return own
+        return
     from fairlib.core.capability_bag import attenuate
     from fairlib.core.errors import CapabilityAttenuationError
     from fairlib.core.limits import exception_text, type_name
@@ -127,12 +171,14 @@ def _effective_security_manager(
             excess = "it grants outside the enclosing bag"
         except CapabilityAttenuationError as exc:
             excess = exception_text(exc)
+    shown = "no security manager" if manager is None else type_name(manager)
     raise CapabilityAttenuationError(
-        f"The executor's security manager ({type_name(own)}) is wider than the "
-        f"enclosing scope's security manager ({type_name(ambient)}): {excess}. "
-        "The enclosing bag is the ceiling: give the executor's manager a bag "
-        "inside it, or no manager of its own. Tool grants compare literally, "
-        "so grant the same name or tag in both bags.",
+        f"The security manager being bound ({shown}) is wider than the "
+        f"enclosing scope's security manager ({type_name(bound)}): {excess}. "
+        "The enclosing bag is the ceiling: bind a manager whose bag lies "
+        "inside it (an executor with no manager of its own runs under the "
+        "enclosing one). Tool grants compare literally, so grant the same "
+        "name or tag in both bags.",
         parent=ceiling,
         requested=held,
     )

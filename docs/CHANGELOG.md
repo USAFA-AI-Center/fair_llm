@@ -1501,8 +1501,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ConfigurationError` naming its type. Every refusal of the build is raised before any tool, communicator or clone
   is changed, and a tool used outside the helper is refused when it delegates. A delegation whose child bag grants
   outside the bag of the run delegating to it (a `WorkerAgentTool` wired or changed after the build with a wider
-  `parent_bag`) is refused with `CapabilityAttenuationError` naming the tool before its worker runs, and ends that
-  run.
+  `parent_bag`) is refused by the binding of its child manager with `CapabilityAttenuationError` naming the tool,
+  chained from the binding's refusal, before its worker runs, and ends that run.
+- **Breaking:** `set_security_manager` and `security_manager_scope` hold the manager they bind to the bag of the
+  manager already bound. Under a manager that carries a bag, binding a manager with no bag, `None`, or a manager
+  whose bag grants outside it (`CapabilityBag.is_subset_of`) is refused with `CapabilityAttenuationError` naming both
+  managers and the excess (`parent` is the bound bag, `requested` the other's or `None`), and nothing is bound;
+  binding the manager already bound, binding with nothing bound, or binding under a manager with no bag is allowed.
+  A refused read of either bag is the bag read's `ConfigurationError`. Every binding is held so, a delegation tool
+  an adopter writes included: its worker never runs wider than the run delegating to it, and the agent loop ends
+  that run with the refusal. Migration: bind a manager whose bag lies inside the bound one.
   A team built by the agent factory under `security.grants` runs its workers under that bag: the manager's executor
   checks each worker's tool name against `security.grants.tools`, so the worker names are listed there, and a nested
   worker document runs under the same settings bag, never wider.
