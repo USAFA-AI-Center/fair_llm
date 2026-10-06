@@ -733,3 +733,87 @@ def test_a_declared_provider_name_reaches_the_config():
         [Message(role="user", content="u")], {"candidate_count": 1}
     )
     assert request["config"].candidate_count == 1
+
+
+# A stream that fails after the provider reported usage: the adapter yields
+# that usage on a content-less chunk, and consume_model_stream charges it.
+
+
+def _partial_then_failure():
+    """A mid-stream chunk with counts and no finish reason, then a provider error."""
+    yield _response(text="rea", finish=None, prompt_tokens=9, candidate_tokens=1)
+    raise _api_error(503)
+
+
+def _stream_budget():
+    from fairlib.core.budget import CostBudget, CostRates
+
+    return CostBudget(
+        rates=CostRates(usd_per_prompt_token=0.001, usd_per_completion_token=0.002)
+    )
+
+
+def _consumed(adapter):
+    """Consume astream with a budget and a bus; the budget, end events and failure."""
+    from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.events import ModelStreamEndEvent, StreamSource
+    from fairlib.core.streaming import consume_model_stream
+
+    budget = _stream_budget()
+    adapter.bind_cost_budget(budget)
+    bus = AgentEventBus()
+    ends = []
+    bus.subscribe(ModelStreamEndEvent, ends.append)
+    with pytest.raises(DegradedResponse) as caught:
+        asyncio.run(
+            consume_model_stream(
+                adapter,
+                [Message(role="user", content="hi")],
+                events=bus,
+                source=StreamSource.PLANNER,
+            )
+        )
+    return budget, ends, caught.value
+
+
+def test_a_sync_stream_yields_the_usage_it_read_before_failing():
+    adapter, client, _ = _make_adapter()
+    client.models.generate_content_stream.return_value = _partial_then_failure()
+    chunks = []
+    with pytest.raises(DegradedResponse):
+        for chunk in adapter.stream([Message(role="user", content="hi")]):
+            chunks.append(chunk)
+    assert [c.content for c in chunks] == ["rea", ""]
+    partial = chunks[-1].usage
+    assert (partial.prompt_tokens, partial.completion_tokens) == (9, 1)
+    assert partial.done_reason is None
+
+
+def test_an_async_stream_that_fails_after_its_usage_is_charged_it_once():
+    adapter, client, _ = _make_adapter()
+
+    async def agen():
+        for chunk in _partial_then_failure():
+            yield chunk
+
+    client.aio.models.generate_content_stream = AsyncMock(return_value=agen())
+    budget, ends, _ = _consumed(adapter)
+    assert budget.session_spent_usd == pytest.approx(0.011)
+    assert budget.reserved_usd == 0.0
+    assert [(e.usage.prompt_tokens, e.usage.completion_tokens) for e in ends] == [
+        (9, 1)
+    ]
+
+
+def test_an_async_stream_stalled_past_the_chunk_deadline_is_charged_its_usage():
+    adapter, client, _ = _make_adapter(timeout=0.2)
+
+    async def agen():
+        yield _response(text="rea", finish=None, prompt_tokens=9, candidate_tokens=1)
+        await asyncio.sleep(10)
+
+    client.aio.models.generate_content_stream = AsyncMock(return_value=agen())
+    budget, ends, failure = _consumed(adapter)
+    assert failure.kind is DegradedResponse.Kind.TIMEOUT
+    assert budget.session_spent_usd == pytest.approx(0.011)
+    assert budget.reserved_usd == 0.0

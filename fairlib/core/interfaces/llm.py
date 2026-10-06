@@ -947,7 +947,19 @@ class AbstractChatModel(abc.ABC):
 
     Usage: every one-shot reply carries the provider's Usage
     (usage_reporting), and the last chunk of a stream carries it, with a
-    done_reason, and no earlier chunk does (streaming_usage).
+    done_reason. A stream that receives usage before its end yields it as
+    it arrives, on a chunk whose content is empty and whose Usage names no
+    done_reason, and only when a token count changed; the terminal provider
+    chunk's usage is the final one, never a partial. Partials are
+    cumulative: each carries at least one token count, a count that was an
+    int stays an int and never decreases (None may come before an int), and
+    the final Usage is no smaller on every count present in both. No chunk
+    with content carries a Usage before the last (streaming_usage).
+    consume_model_stream charges the last usage seen when the stream ends
+    in a DegradedResponse that carries none, so a stream that fails after
+    the provider reported usage is charged it once; a cancelled stream is
+    charged nothing (billed_failure_accounting, through
+    billed_stream_failure_mode).
 
     Events: every call an implementation sends is observable on every bound
     bus: one ModelRequestEvent (published through _emit_request, after the

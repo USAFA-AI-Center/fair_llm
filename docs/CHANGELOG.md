@@ -42,6 +42,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   failure, a connection dropped after the request was sent, and a 500, 502 or 504 are final. Retry log lines are
   WARNING when `verbose` is set and DEBUG otherwise. Migration: a caller that wants another attempt retries on
   `DegradedResponse.retryable` itself.
+- **Breaking:** A stream that receives usage before its end yields it on a chunk with empty content and a cumulative
+  `Usage` without `done_reason`, only when a token count changed; the last chunk carries the final `Usage` with its
+  `done_reason`. `consume_model_stream` charges the last usage seen when the stream ends in a `DegradedResponse` that
+  carries none, and its `ModelStreamEndEvent` carries the charge; the stream's start event can precede its first
+  content. The `streaming_usage` conformance check accepts such chunks and checks they are cumulative. Migration:
+  code that reads `chunk.usage` from a stream takes the last one, as `consume_model_stream` does.
 - **Breaking:** session ids and work-queue job ids are 1 to 128 characters of `A-Z a-z 0-9 _ . -` and do not start
   with a dot. Any other id is refused with `ConfigurationError` before a file is touched, and `JsonSessionStore`
   never maps two ids to one file name (on a case-insensitive filesystem, ids that differ only in case share a
@@ -1659,6 +1665,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reservations come back in.
 - `OllamaAdapter`'s HTTP clients carry no connection cap, and its `invoke` works when called from a running event
   loop instead of raising `RuntimeError`.
+- A Gemini or Anthropic stream that fails, or stalls past the per-chunk deadline, after the provider reported usage
+  is charged that usage once.
 - The dispatch scans every tool input with `validate_input` on the effective security manager, the executor's own
   or an enclosing scope's, whatever the manager's truth value: a manager that reads as False (one defining
   `__len__` or `__bool__`) has each input scanned before the tool runs.
@@ -1953,7 +1961,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `ConcurrencyGate` (in `fairlib.conformance` and at the top level) and `ChatModelConformanceCase.concurrency_gate`.
+- `ConcurrencyGate` (in `fairlib.conformance` and at the top level); `ChatModelConformanceCase.concurrency_gate` and
+  `ChatModelConformanceCase.billed_stream_failure_mode` (a stream arm of `billed_failure_accounting`).
 - `BaseAgent.replace_checkpoints(checkpoints)`: replaces the agent's recorded checkpoints, refusing an entry that is
   not an `AbstractCheckpoint` with `ConfigurationError`; `JsonSessionStore.restore_agent` restores through it, and
   so does a session store of any backend.

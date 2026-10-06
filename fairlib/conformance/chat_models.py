@@ -91,6 +91,7 @@ from fairlib.core.events import (
     ModelInvocationEvent,
     ModelInvocationOutcome,
     ModelRequestEvent,
+    StreamSource,
 )
 from fairlib.core.generation_options import (
     CALL_ONLY_OPTION_NAMES,
@@ -121,6 +122,7 @@ from fairlib.core.model_invocation import (
     response_schema_digest,
 )
 from fairlib.core.security_context import security_manager_scope
+from fairlib.core.streaming import consume_model_stream
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 # Wall-clock budget past which a call that never yields to the event loop is
@@ -326,7 +328,7 @@ class ChatModelConformanceCase:
     control_token_text_inert up to three when the model declares texts and
     none for an empty declaration with no expected set. concurrent_calls
     spends 16 calls (8 ainvoke, 8 invoke), or 128 under a concurrency_gate.
-    The sample must be
+    A billed_stream_failure_mode adds one astream. The sample must be
     safe to repeat; a case pointed at a paid live endpoint spends real money per
     report. The suite's own tests pin the count.
 
@@ -390,6 +392,13 @@ class ChatModelConformanceCase:
             declared guaranteed_concurrent_calls (64 when it declares None),
             so a bound in the adapter's own code below its declared floor is
             a finding. None sends 8 calls per entry and checks no floor.
+        billed_stream_failure_mode: A context manager under which the
+            transport of astream reports usage for the call and then fails
+            (the stream yields that usage on a content-less chunk and raises
+            a DegradedResponse); entering it yields that Usage. The stream
+            arm of billed_failure_accounting requires a CostBudget it binds
+            to be charged that usage once through consume_model_stream. None
+            leaves the arm unchecked and says so in the finding's detail.
     """
 
     model: AbstractChatModel
@@ -404,6 +413,7 @@ class ChatModelConformanceCase:
     billed_failure_mode: Optional[Callable[[], ContextManager[Usage]]] = None
     expected_control_texts: Optional[frozenset[str]] = None
     concurrency_gate: Optional[Callable[[ConcurrencyGate], ContextManager[None]]] = None
+    billed_stream_failure_mode: Optional[Callable[[], ContextManager[Usage]]] = None
 
     def __post_init__(self) -> None:
         expected: object = self.expected_control_texts
@@ -2129,10 +2139,17 @@ async def _check_billed_failure(case: ChatModelConformanceCase) -> ConformanceFi
     must be charged for them once with nothing left reserved. An adapter
     that drops the usage of a reply it refuses leaves the call uncharged,
     which this check reports.
+
+    The stream arm runs under billed_stream_failure_mode: the stream
+    reports usage and then fails, and a CostBudget the check binds must be
+    charged that usage once when the stream is consumed through
+    consume_model_stream. Without that hook the detail says the arm was not
+    checked.
     """
     check = "billed_failure_accounting"
     hook = case.billed_failure_mode
-    if hook is None:
+    stream_hook = case.billed_stream_failure_mode
+    if hook is None and stream_hook is None:
         return _skipped(
             check, "no billed_failure_mode hook to answer with a billed reply"
         )
@@ -2142,11 +2159,36 @@ async def _check_billed_failure(case: ChatModelConformanceCase) -> ConformanceFi
         return _failed(check, f"cost_budget raised {_failure_text(exc)}")
     if bound is not None:
         return _skipped(check, "the case bound a CostBudget; the check binds its own")
+    if hook is None:
+        one_shot: Tuple[str, str] = (
+            "passed",
+            "one-shot arm not checked: no billed_failure_mode",
+        )
+    else:
+        one_shot = await _billed_one_shot_arm(case, hook)
+    if one_shot[0] == "failed":
+        return _failed(check, one_shot[1])
+    if stream_hook is None:
+        if one_shot[0] == "skipped":
+            return _skipped(check, one_shot[1])
+        return _passed(
+            check,
+            f"{one_shot[1]}; stream arm not checked: no billed_stream_failure_mode",
+        )
+    passed, stream_detail = await _billed_stream_arm(case, stream_hook)
+    detail = f"{one_shot[1]}; {stream_detail}"
+    return _passed(check, detail) if passed else _failed(check, stream_detail)
+
+
+async def _billed_one_shot_arm(
+    case: ChatModelConformanceCase, hook: Callable[[], ContextManager[Usage]]
+) -> Tuple[str, str]:
+    """The one-shot arm: "passed", "failed" or "skipped", and the detail."""
     budget = CostBudget(rates=_BILLED_RATES)
     try:
         await _off_loop(case, lambda: case.model.bind_cost_budget(budget))
     except Exception as exc:
-        return _failed(check, f"bind_cost_budget raised {_failure_text(exc)}")
+        return "failed", f"bind_cost_budget raised {_failure_text(exc)}"
     try:
         # The hook is wired to the transport under test, so each stage of
         # its context-manager protocol is a touch and runs off the loop.
@@ -2170,16 +2212,78 @@ async def _check_billed_failure(case: ChatModelConformanceCase) -> ConformanceFi
         if caught is not None and not exact_isinstance(caught, Exception):
             raise caught
         if not exact_isinstance(expected, Usage):
-            return _failed(
-                check, "the billed_failure_mode hook yielded no Usage to compare"
-            )
+            return "failed", "the billed_failure_mode hook yielded no Usage to compare"
         billed = _token_counts(expected)
         if not (billed[0] or billed[1]):
-            return _skipped(check, "the billed reply reports no tokens to charge")
+            return "skipped", "the billed reply reports no tokens to charge"
         passed, detail = await _off_loop(
             case, lambda: _billed_failure_verdict(caught, handled, billed, budget)
         )
-        return _passed(check, detail) if passed else _failed(check, detail)
+        return ("passed" if passed else "failed"), detail
+    finally:
+        await _off_loop(case, lambda: case.model.bind_cost_budget(None))
+
+
+async def _billed_stream_arm(
+    case: ChatModelConformanceCase, hook: Callable[[], ContextManager[Usage]]
+) -> Tuple[bool, str]:
+    """The stream arm: a stream that fails after reporting usage is charged it once."""
+    if not await _off_loop(case, _declares(case, "streaming")):
+        return True, "stream arm not checked: the model declares no streaming"
+    budget = CostBudget(rates=_BILLED_RATES)
+    try:
+        await _off_loop(case, lambda: case.model.bind_cost_budget(budget))
+    except Exception as exc:
+        return False, f"bind_cost_budget raised {_failure_text(exc)}"
+    try:
+        cm = await _off_loop(case, hook)
+        expected = await _off_loop(case, lambda: cm.__enter__())
+        caught: Optional[BaseException] = None
+        try:
+            await case.call(
+                consume_model_stream(
+                    case.model,
+                    case.messages,
+                    events=None,
+                    source=StreamSource.PLANNER,
+                )
+            )
+        except BaseException as exc:
+            caught = exc
+        handled = await _off_loop(
+            case,
+            lambda: bool(
+                cm.__exit__(
+                    type(caught) if caught is not None else None,
+                    caught,
+                    caught.__traceback__ if caught is not None else None,
+                )
+            ),
+        )
+        if caught is not None and not exact_isinstance(caught, Exception):
+            raise caught
+        if not exact_isinstance(expected, Usage):
+            return False, (
+                "the billed_stream_failure_mode hook yielded no Usage to compare"
+            )
+        if caught is None or handled:
+            return False, "the stream under billed_stream_failure_mode did not fail"
+        if not exact_isinstance(caught, DegradedResponse):
+            return False, (
+                f"the stream under billed_stream_failure_mode raised "
+                f"{_failure_text(caught)}; the contract is a DegradedResponse"
+            )
+        counts = _token_counts(expected)
+        owed = budget.cost_usd(counts[0] or 0, counts[1] or 0)
+        spent = budget.session_spent_usd
+        if abs(spent - owed) > 1e-9:
+            return False, (
+                f"the stream that failed after its usage was charged {spent!r} "
+                f"USD; the usage it reported costs {owed!r} USD, charged once"
+            )
+        if budget.reserved_usd != 0.0:
+            return False, "the bound CostBudget holds a reservation after the stream"
+        return True, "a stream that failed after its usage is charged it once"
     finally:
         await _off_loop(case, lambda: case.model.bind_cost_budget(None))
 
@@ -3070,12 +3174,44 @@ async def _check_bus_fan_out(case: ChatModelConformanceCase) -> ConformanceFindi
                 await _off_loop(case, lambda b=bus: case.model.unbind_event_bus(b))
 
 
+# The token counts a partial stream Usage carries, in _token_counts order.
+_USAGE_COUNTS = ("prompt_tokens", "completion_tokens")
+
+
+def _partial_usage_problem(
+    name: str,
+    usage: Usage,
+    previous: Optional[Tuple[Optional[int], Optional[int]]],
+) -> str:
+    """What is wrong with one partial stream Usage, or the empty str."""
+    if usage.done_reason is not None:
+        return (
+            f"{name} yielded a partial Usage that names a done_reason; only "
+            "the last chunk's Usage does"
+        )
+    counts = _token_counts(usage)
+    if counts == (None, None):
+        return f"{name} yielded a partial Usage with no token count"
+    if previous is not None:
+        for field, now, before in zip(_USAGE_COUNTS, counts, previous):
+            if before is not None and (now is None or now < before):
+                return (
+                    f"{name} yielded a partial Usage whose {field} went from "
+                    f"{before} to {now}; partial usage is cumulative"
+                )
+    return ""
+
+
 async def _check_streaming_usage(case: ChatModelConformanceCase) -> ConformanceFinding:
     """Pin the stream usage contract: the last chunk carries the Usage.
 
     A model that declares streaming reports its usage record, with a
-    done_reason, on the last chunk of stream and of astream, and on no
-    earlier chunk, so a consumer reads cost and truncation off one place.
+    done_reason, on the last chunk of stream and of astream, so a consumer
+    reads cost and truncation off one place. An earlier chunk carries a
+    Usage only as a partial: empty content, no done_reason, at least one
+    token count, and cumulative - a count that was an int stays an int and
+    never decreases, and the final Usage is no smaller on every count the
+    two share.
     """
     check = "streaming_usage"
     if not await _off_loop(case, _declares(case, "streaming")):
@@ -3097,13 +3233,30 @@ async def _check_streaming_usage(case: ChatModelConformanceCase) -> ConformanceF
         for chunk in chunks:
             if not exact_isinstance(chunk, Message):
                 return f"{name} yielded {type_name(chunk)}, not a Message"
-        if any(chunk.usage is not None for chunk in chunks[:-1]):
-            return f"{name} carried a Usage before its last chunk"
+        previous: Optional[Tuple[Optional[int], Optional[int]]] = None
+        for chunk in chunks[:-1]:
+            if chunk.usage is None:
+                continue
+            if chunk.content != "" or not exact_isinstance(chunk.usage, Usage):
+                return f"{name} carried a Usage before its last chunk"
+            problem = _partial_usage_problem(name, chunk.usage, previous)
+            if problem:
+                return problem
+            previous = _token_counts(chunk.usage)
         usage = chunks[-1].usage
         if not exact_isinstance(usage, Usage):
             return f"the last chunk of {name} carries no Usage"
         if usage.done_reason is None:
             return f"the Usage on the last chunk of {name} names no done_reason"
+        if previous is not None:
+            for field, final, partial in zip(
+                _USAGE_COUNTS, _token_counts(usage), previous
+            ):
+                if final is not None and partial is not None and final < partial:
+                    return (
+                        f"the last chunk of {name} reports {field} {final}, "
+                        f"below the {partial} a partial reported"
+                    )
         return ""
 
     try:

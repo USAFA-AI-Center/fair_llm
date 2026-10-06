@@ -2869,3 +2869,143 @@ def test_a_forged_concurrency_floor_is_a_finding():
     finding = _concurrent(_ForgedFloorModel())
     assert finding.status is CheckStatus.FAILED
     assert finding.detail == "guaranteed_concurrent_calls is not a positive int or None"
+
+
+class _PartialStreamUsageModel(ConformingFakeModel):
+    """Streams the usage read so far on content-less chunks between its text chunks."""
+
+    def _partials(self) -> List[Usage]:
+        return [Usage(prompt_tokens=6), Usage(prompt_tokens=6, completion_tokens=1)]
+
+    def _chunks(self) -> List[Message]:
+        head, tail = super()._chunks()
+        partials = [
+            Message(role="assistant", content="", usage=usage)
+            for usage in self._partials()
+        ]
+        return [head, *partials, tail]
+
+
+class _DoneReasonPartialModel(_PartialStreamUsageModel):
+    def _partials(self) -> List[Usage]:
+        return [Usage(prompt_tokens=6, done_reason=DoneReason.STOP)]
+
+
+class _DecreasingPartialModel(_PartialStreamUsageModel):
+    def _partials(self) -> List[Usage]:
+        return [
+            Usage(prompt_tokens=6, completion_tokens=1),
+            Usage(prompt_tokens=5, completion_tokens=1),
+        ]
+
+
+class _VanishingCountModel(_PartialStreamUsageModel):
+    def _partials(self) -> List[Usage]:
+        return [Usage(prompt_tokens=6, completion_tokens=1), Usage(prompt_tokens=6)]
+
+
+class _PartialAboveFinalModel(_PartialStreamUsageModel):
+    def _partials(self) -> List[Usage]:
+        return [Usage(prompt_tokens=6, completion_tokens=9)]
+
+
+def test_streaming_usage_accepts_cumulative_partials_on_content_less_chunks():
+    finding = _finding("streaming_usage", _case(_PartialStreamUsageModel()))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+
+
+@pytest.mark.parametrize(
+    ("model_class", "fragment"),
+    [
+        (_DoneReasonPartialModel, "stream yielded a partial Usage that names a"),
+        (_DecreasingPartialModel, "prompt_tokens went from 6 to 5"),
+        (_VanishingCountModel, "completion_tokens went from 1 to None"),
+        (_PartialAboveFinalModel, "completion_tokens 1, below the 9"),
+    ],
+    ids=["done-reason", "decreasing", "int-then-none", "above-the-final"],
+)
+def test_streaming_usage_fails_a_partial_that_breaks_the_cumulative_rules(
+    model_class, fragment
+):
+    finding = _finding("streaming_usage", _case(model_class()))
+    assert finding.status is CheckStatus.FAILED
+    assert fragment in finding.detail
+
+
+class _BilledStreamModel(ConformingFakeModel):
+    """Under billed_stream, astream yields text and the usage so far, then fails typed."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.stream_failing = False
+
+    @contextlib.contextmanager
+    def billed_stream(self):
+        self.stream_failing = True
+        try:
+            yield _BILLED_USAGE
+        finally:
+            self.stream_failing = False
+
+    def _stream_usage(self) -> Optional[Usage]:
+        return _BILLED_USAGE
+
+    async def astream(
+        self, messages: List[Message], **kwargs: Any
+    ) -> AsyncIterator[Message]:
+        if not self.stream_failing:
+            async for chunk in super().astream(messages, **kwargs):
+                yield chunk
+            return
+        self._enforce_model_capability()
+        self._record(messages, kwargs)
+        await asyncio.sleep(0)
+        yield Message(role="assistant", content="par")
+        usage = self._stream_usage()
+        if usage is not None:
+            yield Message(role="assistant", content="", usage=usage)
+        raise DegradedResponse.for_kind(
+            DegradedResponse.Kind.CONNECTION, "the stream broke", provider="fake"
+        )
+
+
+class _DropsStreamUsageModel(_BilledStreamModel):
+    """Fails the stream without yielding the usage the provider reported."""
+
+    def _stream_usage(self) -> Optional[Usage]:
+        return None
+
+
+def _billed_stream_case(model: _BilledStreamModel) -> ChatModelConformanceCase:
+    return _case(
+        model,
+        billed_failure_mode=model.billed,
+        billed_stream_failure_mode=model.billed_stream,
+    )
+
+
+def test_the_billed_stream_arm_passes_a_stream_charged_the_usage_it_reported():
+    finding = _finding(
+        "billed_failure_accounting", _billed_stream_case(_BilledStreamModel())
+    )
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert "a stream that failed after its usage is charged it once" in finding.detail
+
+
+def test_the_billed_stream_arm_fails_a_stream_that_drops_its_usage():
+    finding = _finding(
+        "billed_failure_accounting", _billed_stream_case(_DropsStreamUsageModel())
+    )
+    assert finding.status is CheckStatus.FAILED
+    assert "the stream that failed after its usage was charged 0.0 USD" in (
+        finding.detail
+    )
+
+
+def test_the_billed_stream_arm_is_named_in_the_detail_without_its_hook():
+    model = ConformingFakeModel()
+    finding = _finding(
+        "billed_failure_accounting", _case(model, billed_failure_mode=model.billed)
+    )
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert "stream arm not checked: no billed_stream_failure_mode" in finding.detail

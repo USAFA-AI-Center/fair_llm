@@ -18,6 +18,7 @@ from typing import (
     Mapping,
     NamedTuple,
     Optional,
+    Tuple,
 )
 
 from fairlib.core.budget import CostBudget, budget_step_off_loop, require_cost_budget
@@ -117,6 +118,26 @@ def _stream_budget_settle(
             budget.settle_usage(usage)
 
 
+def _failed_stream_charge(
+    billed: Optional[Usage], seen: Optional[Usage]
+) -> Tuple[bool, Optional[Usage]]:
+    """Whether a stream that failed typed is charged, and the usage it is charged.
+
+    billed is the usage the failure carries (a reply the provider billed and
+    the adapter refused); it is charged when present. Otherwise the last
+    usage the stream yielded is the provider's count so far: charged as it
+    is when it holds a token count, and as no usage (the reserve floor) when
+    it holds none. A stream that yielded no usage is released uncharged.
+    """
+    if billed is not None:
+        return True, billed
+    if seen is None:
+        return False, None
+    if seen.prompt_tokens is None and seen.completion_tokens is None:
+        return True, None
+    return True, seen
+
+
 async def consume_model_stream(
     llm: AbstractChatModel,
     messages: List[Message],
@@ -149,8 +170,16 @@ async def consume_model_stream(
     partial text, and propagates. A DegradedResponse carrying the usage of
     a reply the provider billed (a refusal) is charged to the budget as a
     completed stream is, before or after the start event, and an end event
-    that follows carries that usage. Cancellation emits end(CANCELLED) and
-    re-raises; any other exception emits end(ERROR) and propagates unwrapped.
+    that follows carries that usage. One that carries none, raised after
+    the stream yielded usage (a content-less partial chunk, the per-chunk
+    deadline passing after one included), is charged the last usage the
+    stream yielded, or the reserve floor when that usage holds no token
+    count. The DEGRADED end event carries what the stream was charged and
+    is the record of a failed stream's charge; DegradedResponse.usage stays
+    the adapter's record of a billed reply it refused. The start event
+    fires on the first chunk, which can be a usage chunk with no content.
+    Cancellation emits end(CANCELLED), charges nothing, and re-raises; any
+    other exception emits end(ERROR) and propagates unwrapped.
 
     A CostBudget bound on the model reserves before provider I/O. Native
     streams settle usage here; simulated streams release the stream reserve
@@ -355,8 +384,9 @@ async def _consume_model_stream_body(
                         "silently truncating the response.",
                         raw_output=repr(chunk),
                     ) from exc
-                # The usage record rides on the final chunk of a stream
-                # that reports one; the last chunk carrying it wins.
+                # Usage rides on content-less partial chunks and on the
+                # final chunk; each is cumulative, so the last one seen is
+                # the stream's count so far and the final one its record.
                 chunk_usage = reply_usage(chunk)
                 if chunk_usage is not None:
                     usage = chunk_usage
@@ -401,11 +431,14 @@ async def _consume_model_stream_body(
         raise
     except DegradedResponse as exc:
         # A failure carrying a billed reply's usage (a refusal the adapter
-        # raised) is charged as a completed stream is; any other releases.
-        billed = failure_usage(exc)
-        if budget is not None and billed is not None:
+        # raised) is charged as a completed stream is. A failure after the
+        # provider reported usage (a partial, or the per-chunk deadline
+        # passing after one) is charged the last usage seen; one with no
+        # token count charges the reserve floor. Any other failure releases.
+        settle, charge = _failed_stream_charge(failure_usage(exc), usage)
+        if budget is not None and settle:
             await budget_step_off_loop(
-                budget, lambda: _stream_budget_settle(budget, hold, billed)
+                budget, lambda: _stream_budget_settle(budget, hold, charge)
             )
         emit(
             end_event(
@@ -415,7 +448,7 @@ async def _consume_model_stream_body(
                 chunk_count=chunk_count,
                 total_chars=0,
                 step=step,
-                usage=billed,
+                usage=charge,
             )
         )
         raise

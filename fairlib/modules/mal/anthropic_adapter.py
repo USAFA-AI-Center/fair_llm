@@ -41,7 +41,7 @@ from fairlib.core.limits import (
     exact_isinstance,
 )
 from fairlib.core.log import get_logger
-from fairlib.core.message import Message, Role
+from fairlib.core.message import Message, Role, Usage
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.schema_dialects import (
     ANTHROPIC,
@@ -49,9 +49,26 @@ from fairlib.modules.mal.schema_dialects import (
     prepared_schema,
     schema_refusal,
 )
-from fairlib.modules.mal.usage_mapping import usage_from_anthropic_response
+from fairlib.modules.mal.usage_mapping import (
+    stream_partial_usage,
+    usage_from_anthropic_response,
+)
 
 logger = get_logger(__name__)
+
+
+def _snapshot_usage(stream: Any) -> Optional[Usage]:
+    """The usage of a stream's message snapshot, or None when it cannot be read.
+
+    It is read only after a text delta, so message_start has been seen and
+    the SDK's snapshot exists; anything the read raises reads as no usage.
+    """
+    try:
+        snapshot = stream.current_message_snapshot
+    except Exception:  # noqa: BLE001 - a partial is best-effort accounting
+        return None
+    return usage_from_anthropic_response(snapshot)
+
 
 # anthropic SDK >=1.x dropped temperature/top_p/top_k as typed kwargs on
 # messages.create/stream; the Messages API still accepts them in the JSON
@@ -361,7 +378,10 @@ class AnthropicAdapter(AbstractChatModel):
     ) -> AsyncIterator[Message]:
         """
         Stream the response asynchronously. The last chunk carries the
-        usage record and stop reason of the stream's final message.
+        usage record and stop reason of the stream's final message; after
+        a text delta, the usage counted so far rides on a content-less
+        chunk when it changed, so a stream that fails before its end is
+        charged what the provider counted.
 
         Raises:
             DegradedResponse: when the Anthropic client raises an APIError,
@@ -388,8 +408,13 @@ class AnthropicAdapter(AbstractChatModel):
                     max_tokens=max_tokens,
                     **sdk_kwargs,
                 ) as stream:
+                    partial: Optional[Usage] = None
                     async for text in stream.text_stream:
                         yield Message(role="assistant", content=text)
+                        counted = stream_partial_usage(_snapshot_usage(stream), partial)
+                        if counted is not None:
+                            partial = counted
+                            yield Message(role="assistant", content="", usage=counted)
                     final = await stream.get_final_message()
             except anthropic.APIError as e:
                 raise DegradedResponse.classify(e, provider="anthropic") from e
@@ -406,7 +431,8 @@ class AnthropicAdapter(AbstractChatModel):
         """Stream the response with the sync client.
 
         The SDK-native timeout bounds each read. As in astream, the last
-        chunk carries the usage record and stop reason of the final message.
+        chunk carries the usage record and stop reason of the final message,
+        and the usage counted so far rides on content-less chunks before it.
 
         Raises:
             DegradedResponse: when the Anthropic client raises an APIError,
@@ -430,8 +456,13 @@ class AnthropicAdapter(AbstractChatModel):
                 max_tokens=max_tokens,
                 **sdk_kwargs,
             ) as stream:
+                partial: Optional[Usage] = None
                 for text in stream.text_stream:
                     yield Message(role="assistant", content=text)
+                    counted = stream_partial_usage(_snapshot_usage(stream), partial)
+                    if counted is not None:
+                        partial = counted
+                        yield Message(role="assistant", content="", usage=counted)
                 final = stream.get_final_message()
         except anthropic.APIError as e:
             raise DegradedResponse.classify(e, provider="anthropic") from e

@@ -67,7 +67,10 @@ from fairlib.modules.mal.schema_dialects import (
     prepared_schema,
     schema_refusal,
 )
-from fairlib.modules.mal.usage_mapping import usage_from_gemini_response
+from fairlib.modules.mal.usage_mapping import (
+    stream_partial_usage,
+    usage_from_gemini_response,
+)
 
 logger = get_logger(__name__)
 
@@ -549,7 +552,10 @@ class GeminiAdapter(AbstractChatModel):
 
         The counts on a chunk are cumulative and the terminal chunk carries
         the finish reason, so the last usage record read is the stream's;
-        the stream yields it once, on its last chunk.
+        the stream yields it on its last chunk. A mid-stream chunk whose
+        counts changed is also yielded as a partial on a content-less
+        chunk (stream_partial_usage), so a stream that fails before its end
+        is charged what the provider counted.
         """
         return _text_of(response) or "", usage_from_gemini_response(response)
 
@@ -568,12 +574,17 @@ class GeminiAdapter(AbstractChatModel):
         request = self._request(messages, kwargs, schema)
         self._emit_request(messages, _payload_roles(request), response_schema=schema)
         usage: Optional[Usage] = None
+        partial: Optional[Usage] = None
         try:
             for chunk in self.client.models.generate_content_stream(**request):
                 text, reported = self._chunk(chunk)
                 usage = reported if reported is not None else usage
                 if text:
                     yield Message(role="assistant", content=text)
+                counted = stream_partial_usage(reported, partial)
+                if counted is not None:
+                    partial = counted
+                    yield Message(role="assistant", content="", usage=counted)
         except Exception as e:
             raise self._degraded(e) from e
         if usage is not None:
@@ -597,6 +608,7 @@ class GeminiAdapter(AbstractChatModel):
 
         async def _call() -> AsyncIterator[Message]:
             usage: Optional[Usage] = None
+            partial: Optional[Usage] = None
             try:
                 stream = await self.client.aio.models.generate_content_stream(**request)
                 async for chunk in stream:
@@ -604,6 +616,10 @@ class GeminiAdapter(AbstractChatModel):
                     usage = reported if reported is not None else usage
                     if text:
                         yield Message(role="assistant", content=text)
+                    counted = stream_partial_usage(reported, partial)
+                    if counted is not None:
+                        partial = counted
+                        yield Message(role="assistant", content="", usage=counted)
             except Exception as e:
                 raise self._degraded(e) from e
             if usage is not None:

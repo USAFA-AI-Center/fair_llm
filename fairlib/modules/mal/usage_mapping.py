@@ -31,6 +31,7 @@ __all__ = [
     "OLLAMA_DONE_REASONS",
     "OPENAI_FINISH_REASONS",
     "build_usage",
+    "stream_partial_usage",
     "usage_from_anthropic_response",
     "usage_from_gemini_response",
     "usage_from_local_counts",
@@ -348,3 +349,34 @@ def usage_from_local_counts(
         raw_done_reason=raw_done,
         vocabulary=LOCAL_DONE_REASONS,
     )
+
+
+def stream_partial_usage(
+    reported: Optional[Usage], previous: Optional[Usage]
+) -> Optional[Usage]:
+    """The partial usage a stream yields for a mid-stream provider chunk, or None.
+
+    A streaming adapter yields the usage it has read so far, on a chunk
+    with empty content, so a stream that fails before its end is charged
+    what the provider counted. reported is the usage one provider chunk
+    carries and previous the last partial already yielded. reported is a
+    partial when it names no stop reason (the terminal chunk's usage is
+    the final record, never a partial), holds at least one token count, and
+    changed a count since previous without breaking the cumulative rule: a
+    count that was an int stays an int and never decreases.
+    """
+    if reported is None:
+        return None
+    if reported.done_reason is not None or reported.raw_done_reason is not None:
+        return None
+    counts = (reported.prompt_tokens, reported.completion_tokens)
+    if counts == (None, None):
+        return None
+    if previous is not None:
+        before = (previous.prompt_tokens, previous.completion_tokens)
+        if counts == before:
+            return None
+        for now, then in zip(counts, before):
+            if then is not None and (now is None or now < then):
+                return None
+    return reported
