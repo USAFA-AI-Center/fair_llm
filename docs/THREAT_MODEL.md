@@ -156,8 +156,9 @@ What stays open:
   indirectly, so the literal never occurs in it, would leave that added
   token out of the vocabulary.
 - Ollama reads the vocabulary from its verbose `/api/show` reply on the first
-  request that carries a tool turn or whose neutralized text holds `<` or `[`.
-  A request sent before that first read whose text holds neither character
+  request that carries a tool turn or whose message content, read as its exact
+  text, holds `<` or `[`. A request sent before that first read whose content
+  holds neither character
   goes out un-neutralized; every measured vocabulary text holds one of them,
   and a vocabulary that does not makes every adapter's first request in the
   process read. A server whose `/api/show` reply carries no tokenizer arrays

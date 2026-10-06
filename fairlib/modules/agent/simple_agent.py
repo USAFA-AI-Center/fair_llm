@@ -589,17 +589,23 @@ class SimpleAgent(BaseAgent):
                 manager carries no bag, or a bag wider than the enclosing
                 security_manager_scope's (raised before any model call), or
                 when a call of a turn was refused so (a nested agent's
-                refusal, a worker bag wider than its parent): the batch
+                refusal, a worker bag wider than its parent, a delegation's
+                child manager bound wider than the run's bag): the batch
                 settles, no retry is dispatched, and the refusal is raised
                 before any observation of it reaches the model or memory.
             ConfigurationError: when generation_options carries a name
                 outside the provider-neutral vocabulary, raised at the
-                run's entry before any model call; or when the wired tool
-                executor breaks the batch contract - it returned a result
-                list not aligned 1:1 with the turn's actions, or raised
-                from aexecute_batch (a tool's own failure never raises
-                here; it becomes a failure observation on the typed
-                result).
+                run's entry before any model call; when a security
+                manager's bag answer is refused (the read raises, answers
+                something other than a CapabilityBag or None, or the
+                manager holds get_capability_bag or a method the dispatch
+                reads as something not callable), at the run's start or at
+                any dispatch or tool read of the run, raised as a refusal
+                of a call is; or when the wired tool executor breaks the
+                batch contract - it returned a result list not aligned 1:1
+                with the turn's actions, or raised from aexecute_batch (a
+                tool's own failure never raises here; it becomes a failure
+                observation on the typed result).
             ValidatorRejectedError: when every attempt under validator=
                 was rejected. Carries last_response, last_feedback,
                 attempt_count.

@@ -296,7 +296,10 @@ class ToolConformanceCase:
         """Run the reset hook, then the tool's acall on tool_input within the timeout.
 
         The case's security manager, when it has one, is bound around the
-        call, as the executor binds its own around a dispatch.
+        call, as the executor binds its own around a dispatch; the binding
+        is held to the manager already bound where the suite runs, so a
+        case manager wider than it is refused with
+        CapabilityAttenuationError.
         """
         self.prepare()
         if self.security_manager is None:

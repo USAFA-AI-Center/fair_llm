@@ -434,6 +434,8 @@ class BasicSecurityManager(AbstractSecurityManager):
         Capability bag denials raise CapabilityDeniedError (grant_kind=host).
         Allowlist denials raise EgressPolicyDeniedError. Callers that only
         catch EgressPolicyDeniedError should also catch CapabilityDeniedError.
+        A refused read of the bag raises its ConfigurationError, a security
+        refusal that ends the agent run (ToolCallResult.security_refusal).
         """
         self.check_host_capability(host, port)
         if self._allowed_egress is None:

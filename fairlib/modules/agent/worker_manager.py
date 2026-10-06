@@ -173,9 +173,9 @@ def _worker_ceilings(
     parent bag on it, and a tool that already carries a parent bag (set by
     hand, or stamped by an earlier build) must carry the ceiling this build
     gives it. With no capability_bag a roster tool has no ceiling and its own
-    parent bag stands; a tool nested under a delegating worker still has
-    one, its delegator's child bag, so a hand-set parent bag other than that
-    is refused. nested is True for the tools below the roster.
+    parent bag stands; a tool nested under a delegating worker that carries
+    a bag (a parent bag or a worker_bag) has one, its delegator's child bag,
+    so a hand-set parent bag other than that is refused. nested is True for the tools below the roster.
 
     Raises:
         CapabilityAttenuationError: When a delegating tool's worker_bag

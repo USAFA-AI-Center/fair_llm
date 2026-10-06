@@ -340,6 +340,13 @@ def enforce_model_capability_for_llm(llm: "AbstractChatModel") -> None:
 
     No-op when no security manager is bound. When a bag is attached but the
     model id cannot be resolved, raises CapabilityDeniedError (fail-closed).
+
+    Raises:
+        CapabilityDeniedError: When the bag does not grant the model id, or
+            the id cannot be resolved.
+        ConfigurationError: When the bound manager's bag answer is refused
+            (see _bag_of); a security refusal, so the agent run making the
+            call ends with it.
     """
     manager = current_security_manager()
     if manager is None:

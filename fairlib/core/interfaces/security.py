@@ -254,7 +254,9 @@ class AbstractSecurityManager(abc.ABC):
         for a bag denial, not by a return value. The executor wraps denials
         with the dispatching tool's name and preserves the cause. The default
         asks check_host_capability, so a manager's bag governs egress; an
-        override that adds an allowlist keeps that call.
+        override that adds an allowlist keeps that call. A refused read of
+        the bag raises its ConfigurationError, a security refusal the
+        executor passes on unchanged, so the agent run ends with it.
         """
         self.check_host_capability(host, port)
 

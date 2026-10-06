@@ -1472,7 +1472,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its input schema holds an undiscriminated union of models on a recursive definition (`Field(discriminator=...)` on
   each such union), a strict field of any `Enum` type (`Field(strict=True)` or a strict model config; drop `strict` on
   that field), or a `Literal` or union tag whose value is a member of a plain `Enum` or `Flag` (write `Literal["abc"]`
-  or use the Enum type). A `Literal` of a `str`/`int` Enum member and every non-strict Enum field register as before.
+  or use the Enum type). A `Literal` of a `str`/`int` Enum member and every non-strict Enum field register.
   MCP tools are not affected: their input model holds JSON scalar or `Any` fields only.
 - **Breaking:** `AbstractSecurityManager` enforces the capability bag a manager stores. The default
   `check_tool_capability`, `check_path_capability`, `check_host_capability` and `check_model_capability` read
@@ -1497,8 +1497,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the error names both delegators), or one already carrying a `parent_bag` other than the ceiling the build gives
   it, set by hand or stamped by an earlier build under another bag (a tool reused in a team under an equal bag
   builds). With no `capability_bag` a roster tool's own `parent_bag` stands; a tool nested under a delegating worker
-  is held to its delegator's child bag, and one with a hand-set `parent_bag` other than that is refused naming
-  "its delegator's child bag". A security manager that is not an `AbstractSecurityManager` is refused with
+  that carries a bag (a `parent_bag` or a `worker_bag`) is held to its delegator's child bag, and one with a
+  hand-set `parent_bag` other than that is refused naming "its delegator's child bag". A security manager that is not an `AbstractSecurityManager` is refused with
   `ConfigurationError` naming its type. Every refusal of the build is raised before any tool, communicator or clone
   is changed, and a tool used outside the helper is refused when it delegates. A delegation whose child bag grants
   outside the bag of the run delegating to it (a `WorkerAgentTool` wired or changed after the build with a wider
@@ -1533,7 +1533,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refusal, or a worker bag wider than its parent) or the refusal of a bag read, wherever the dispatch or the tool
   read the bag (the run's start, the dispatch, the tool check, the egress check, a bounded run, a path or model check
   inside the tool), so a bag read that fails at any point of a run ends it typed; a `ConfigurationError` a tool
-  raises for itself is an observation as before. `ToolCallResult.security_refusal` is typed
+  raises for itself is an observation. `ToolCallResult.security_refusal` is typed
   `Optional[ConfigurationError]`. Each call of a batch refused by the dispatch's security decision carries its own
   refusal: an exact `CapabilityAttenuationError` or `ConfigurationError` is built again from its message, fields and
   cause, a subclass of `CapabilityAttenuationError` a manager raised is built as an exact

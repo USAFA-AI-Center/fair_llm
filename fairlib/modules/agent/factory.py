@@ -394,7 +394,14 @@ class AgentFactory:
         return self._build_from_document(doc)
 
     def from_multi_document(self, doc: MultiAgentConfigDocument) -> SimpleAgent:
-        """Build a fan-out manager from a validated multi-agent document."""
+        """Build a fan-out manager from a validated multi-agent document.
+
+        Raises:
+            ConfigurationError: When the document asks for what a manager
+                cannot honor, the team cannot be wired under its grants, or
+                the security manager's bag answer is refused while the team
+                is built.
+        """
         manager_spec = doc.manager.agent
         if (
             "stateless" in manager_spec.model_fields_set

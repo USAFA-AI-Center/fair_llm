@@ -151,9 +151,16 @@ class WorkerAgentTool(AbstractTool):
     acall deliberately does not catch worker failures: the executor
     boundary converts any raise, typed or not, into a failed
     ToolCallResult, so a failing worker becomes a failure observation for
-    the manager and never aborts sibling delegations. The two raises acall
-    adds are its own contract checks: a delegation cycle, and a worker
-    whose arun violates the str return contract.
+    the manager and never aborts sibling delegations. A security refusal
+    is the exception (ToolCallResult.security_refusal): a nested worker's
+    CapabilityAttenuationError or refused bag read, and the refusal of the
+    delegation's own binding when its child bag grants outside the bag of
+    the run delegating to it, settle the call and end the manager's run
+    instead of reaching its model. The raises acall adds are a delegation
+    cycle, a worker whose arun violates the str return contract, a
+    worker_bag with no parent_bag, and the delegation-bag refusals: a
+    worker_bag that widens parent_bag, and a child bag outside the
+    delegating run's bag.
     """
 
     output_schema = WorkerSummaryResult
@@ -545,6 +552,10 @@ class WorkerAgentTool(AbstractTool):
         answer violates the BaseAgent str return contract and raises
         ToolInvocationError so the delegation surfaces as a named failure
         rather than a blank observation the manager would reason against.
+        A child bag outside the bag of the run delegating to it raises
+        CapabilityAttenuationError before the worker runs, and a worker's
+        own security refusal propagates unchanged; either ends the
+        manager's run (ToolCallResult.security_refusal).
         """
         chain = _DELEGATION_CHAIN.get()
         if id(self) in chain:

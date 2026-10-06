@@ -299,7 +299,11 @@ class Message:
     Each entry is the mapping {"id": str, "type": "function", "function":
     {"name": str, "arguments": mapping}}; arguments is a mapping, and an
     adapter whose provider wants a JSON string converts it at its own wire.
-    Entries are copied when the message is built and stored read-only.
+    Entries are copied when the message is built and stored read-only, and
+    are plain JSON data or the message is refused with ConfigurationError
+    when it is built: a value that is not JSON data, a float that is not
+    finite, a key that is not a str, a container that contains itself, or
+    arguments nested deeper than MAX_JSON_DEPTH containers.
     tool_turn_violation states the shape and the pairing rule.
     """
 
@@ -363,8 +367,9 @@ class Message:
                     "expected a list."
                 )
             # Each entry is copied through plain_data, read as JSON data by
-            # the walk every request reads it with (so a turn no request
-            # could carry is refused here, once, not on each later request),
+            # the walk a request to a model that declares control-token texts
+            # reads it with (so a turn no request could carry is refused
+            # here, once, not on each later request),
             # and stored read-only, so no holder of the message can change
             # the calls memory stores. Whether two keys read alike once a
             # model's control-token texts are made inert depends on the

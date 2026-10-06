@@ -64,12 +64,17 @@ def _checked_path(value: str, *, pattern: bool) -> str:
 # the field's type is complete where the input model is declared; the refusal
 # reaches the model as a ToolInputValidationError carrying the schema hint.
 def checked_relative_path(value: str) -> str:
-    """A rooted tool's path field, checked: relative, NUL-free, no parent step."""
+    """A rooted tool's path field, checked to hold no NUL byte.
+
+    It is not checked to be relative or free of '..' here: the tool
+    resolves it with resolve_within_root, which confines the resolved path
+    to the root (an absolute path inside the root is accepted).
+    """
     return _checked_path(value, pattern=False)
 
 
 def checked_relative_pattern(value: str) -> str:
-    """A rooted tool's glob field, checked like a path."""
+    """A rooted tool's glob field, checked to hold no NUL byte, be relative and hold no '..'."""
     return _checked_path(value, pattern=True)
 
 
@@ -130,7 +135,9 @@ def resolve_within_root(root: Path, candidate: str, tool_name: str) -> Path:
     traversal above the root and a symlink pointing outside it are each
     rejected as a ToolInvocationError. The returned path is the absolute,
     symlink-resolved location. When a capability bag is active on the
-    dispatching security manager, the resolved path must also be granted.
+    dispatching security manager, the resolved path must also be granted;
+    a refused read of that bag raises its ConfigurationError unchanged, a
+    security refusal that ends the agent run rather than an observation.
     """
     target = (root / (candidate or "")).resolve()
     if target != root and not target.is_relative_to(root):

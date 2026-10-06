@@ -424,6 +424,12 @@ class AbstractTool(ABC):
                 the typed error rather than returning a formatted error
                 string, so the failure travels on the typed channel the agent
                 loop reads.
+            CapabilityAttenuationError, ConfigurationError: a security
+                refusal raised inside acall (a nested agent's, a refused
+                read of the bound manager's bag through its check methods,
+                a manager bound wider than the bag already bound) is let
+                through unchanged; it ends the agent's run instead of
+                reaching the model as an observation.
 
         The executor wraps untyped exceptions into ToolInvocationError on the
         agent path and applies input validation, security scans, and egress

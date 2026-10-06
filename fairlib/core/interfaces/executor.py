@@ -60,11 +60,12 @@ class ToolCallResult:
 
     A call refused for security settles like any failed call, with the
     refusal as its error's __cause__; security_refusal reads it. That is a
-    CapabilityAttenuationError (an executor manager wider than the enclosing
-    scope's, a nested agent's refusal, a worker bag wider than its parent),
+    CapabilityAttenuationError (a manager bound wider than the bag already
+    bound, a nested agent's refusal, a worker bag wider than its parent),
     or the ConfigurationError a security manager's bag answer was refused
     with (a read that raised or answered something other than a
-    CapabilityBag), wherever the dispatch or the tool read it.
+    CapabilityBag, or a method the manager holds that is not callable),
+    wherever the dispatch or the tool read it.
     """
 
     tool_name: str
@@ -256,6 +257,10 @@ class AbstractToolExecutor(ABC):
                 scope's (or a nested agent or worker delegation was refused
                 the same way); the call settles first, then this is raised
                 typed, never as a ToolInvocationError.
+            ConfigurationError: the call was refused because a security
+                manager's bag answer was refused (see ToolCallResult),
+                wherever the dispatch or the tool read it; raised the same
+                way.
         """
         ...
 
@@ -280,7 +285,12 @@ class AbstractToolExecutor(ABC):
         bag answer; see ToolCallResult) settles the same way, as a failed
         result whose error's __cause__ is the refusal (read as
         ToolCallResult.security_refusal); the executor never raises it across
-        the batch boundary, and the agent loop raises it. Each result
+        the batch boundary, and the agent loop raises it. An implementer
+        settles a refused bag answer by passing on, as that cause and
+        unchanged, the exception the manager's check_* method or the bag
+        read raised: a copy of it, or the result of reading the bag
+        directly, is not recognized as a security refusal and would reach
+        the model as an observation. Each result
         copies its call's call_id. An implementer reads each tool's member
         through scheduling_side_effect and treats a call whose tool it cannot
         find as MUTATING. Adjacent calls run at the same time only when every
