@@ -1396,9 +1396,104 @@ _MANAGER_READ_EXTRA = frozenset({"begin_run", "get_external_tool_ceiling"})
 # each with the reason it is not; empty while there is none.
 _NOT_A_MANAGER_READ: dict = {}
 
+# String constants naming a manager method that are not a read of one, keyed
+# by file, enclosing function and the string, each with the reason.
+_NOT_A_MANAGER_NAME_READ = {
+    f"conformance/security_managers.py:_check_nested_bounded_run_refused:{entry}": (
+        "the label the nested-run check reports for an entry it calls directly"
+    )
+    for entry in (
+        "run_bounded",
+        "arun_bounded",
+        "sandbox_code_execution",
+        "asandbox_code_execution",
+    )
+}
+
+# Names ending in _manager tested for truth that do not hold a security
+# manager, keyed by file and name, each with the reason.
+_NOT_A_SECURITY_MANAGER = {
+    "modules/action/executor.py:duck_manager": (
+        "a bool: whether the manager sits outside AbstractSecurityManager"
+    ),
+    "modules/agent/factory.py:for_multi_agent_manager": (
+        "a bool: whether the export is for a multi-agent manager agent"
+    ),
+}
+
+
+def _fairlib_sources() -> List[tuple]:
+    """Each Python file under fairlib: (path relative to the package, source)."""
+    from pathlib import Path
+
+    import fairlib
+
+    root = Path(fairlib.__file__).parent
+    return [
+        (path.relative_to(root).as_posix(), path.read_text(encoding="utf-8"))
+        for path in sorted(root.rglob("*.py"))
+    ]
+
+
+def _subclass_public_names(sources: List[tuple]) -> frozenset:
+    """The public names defined by each class in sources that subclasses AbstractSecurityManager.
+
+    A subclass is found by its base's name, through any chain of subclasses
+    and any import alias of a base, so a new manager class anywhere in
+    sources adds its public names without editing the test.
+    """
+    import ast
+
+    trees = [ast.parse(source) for _, source in sources]
+    bases = {"AbstractSecurityManager"}
+    managers: List[Any] = []
+    grew = True
+    while grew:
+        grew = False
+        for tree in trees:
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom):
+                    for alias in node.names:
+                        if alias.name in bases and alias.asname not in (None, *bases):
+                            bases.add(alias.asname)
+                            grew = True
+                if not isinstance(node, ast.ClassDef) or node.name in bases:
+                    continue
+                named = {
+                    base.id if isinstance(base, ast.Name) else base.attr
+                    for base in node.bases
+                    if isinstance(base, (ast.Name, ast.Attribute))
+                }
+                if named & bases:
+                    bases.add(node.name)
+                    managers.append(node)
+                    grew = True
+    names = set()
+    for node in managers:
+        for statement in node.body:
+            if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                names.add(statement.name)
+            elif isinstance(statement, ast.Assign):
+                names.update(
+                    target.id
+                    for target in statement.targets
+                    if isinstance(target, ast.Name)
+                )
+            elif isinstance(statement, ast.AnnAssign) and isinstance(
+                statement.target, ast.Name
+            ):
+                names.add(statement.target.id)
+    return frozenset(name for name in names if not name.startswith("_"))
+
 
 def _manager_method_names() -> frozenset:
-    """Every public name AbstractSecurityManager defines, plus the extra hooks."""
+    """Every public name a security manager answers that fairlib could read by name.
+
+    The names AbstractSecurityManager defines over its whole MRO, the extra
+    hooks, and the public names of fairlib's own subclasses of it. No name
+    is excluded: a name that is also an ordinary string elsewhere in fairlib
+    is reported, then allow-listed with its reason, never dropped from the set.
+    """
     from fairlib.core.interfaces.security import AbstractSecurityManager
 
     names = {
@@ -1408,7 +1503,32 @@ def _manager_method_names() -> frozenset:
         for name in vars(cls)
         if not name.startswith("_")
     }
-    return frozenset(names | _MANAGER_READ_EXTRA)
+    subclassed = _subclass_public_names(_fairlib_sources())
+    return frozenset(names | _MANAGER_READ_EXTRA | subclassed)
+
+
+def _enclosing_functions(tree: Any) -> dict:
+    """Each node's outermost enclosing function name, keyed by the node's id."""
+    import ast
+
+    scopes: dict = {}
+    for scope in ast.walk(tree):
+        if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for inner in ast.walk(scope):
+                scopes.setdefault(id(inner), scope.name)
+    return scopes
+
+
+def _called_name(node: Any) -> Any:
+    """The name a call's function is spelled with, or None for any other spelling."""
+    import ast
+
+    func = node.func
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return None
 
 
 def _reads_by_name(source: str, names: frozenset) -> List[tuple]:
@@ -1417,27 +1537,87 @@ def _reads_by_name(source: str, names: frozenset) -> List[tuple]:
 
     found = []
     tree = ast.parse(source)
-    scopes = {}
-    for scope in ast.walk(tree):
-        if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            for inner in ast.walk(scope):
-                scopes.setdefault(id(inner), scope.name)
+    scopes = _enclosing_functions(tree)
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call) or len(node.args) < 2:
             continue
-        func = node.func
-        called = (
-            func.id
-            if isinstance(func, ast.Name)
-            else func.attr
-            if isinstance(func, ast.Attribute)
-            else None
-        )
-        if called not in ("getattr", "hasattr", "getattr_static"):
+        if _called_name(node) not in ("getattr", "hasattr", "getattr_static"):
             continue
         name = node.args[1]
         if isinstance(name, ast.Constant) and name.value in names:
             found.append((node.lineno, scopes.get(id(node), "<module>")))
+    return found
+
+
+def _strings_naming(source: str, names: frozenset) -> List[tuple]:
+    """Each string constant equal to a name in names: (line, function, string).
+
+    A docstring is not a read, and the name argument of a _manager_method
+    call is the strict reader's own read; neither is reported.
+    """
+    import ast
+
+    tree = ast.parse(source)
+    scopes = _enclosing_functions(tree)
+    skipped = set()
+    for node in ast.walk(tree):
+        documented = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+        if isinstance(node, documented) and node.body:
+            first = node.body[0]
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+                skipped.add(id(first.value))
+        if (
+            isinstance(node, ast.Call)
+            and _called_name(node) == "_manager_method"
+            and len(node.args) >= 2
+        ):
+            skipped.add(id(node.args[1]))
+    return [
+        (node.lineno, scopes.get(id(node), "<module>"), node.value)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and node.value in names
+        and id(node) not in skipped
+    ]
+
+
+def _is_manager_name(name: Any) -> bool:
+    """Whether name is spelled the way fairlib names a security manager."""
+    return isinstance(name, str) and (
+        name in ("manager", "security_manager") or name.endswith("_manager")
+    )
+
+
+def _manager_truth_tests(source: str) -> List[tuple]:
+    """Each manager-named Name or Attribute tested for truth: (line, name).
+
+    The tests seen are an if, a while, a conditional expression, an assert
+    or a comprehension condition, an operand of and / or, and the operand
+    of not.
+    """
+    import ast
+
+    tested = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, (ast.If, ast.While, ast.IfExp, ast.Assert)):
+            tested.append(node.test)
+        elif isinstance(node, ast.BoolOp):
+            tested.extend(node.values)
+        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            tested.append(node.operand)
+        elif isinstance(node, ast.comprehension):
+            tested.extend(node.ifs)
+    found = []
+    for operand in tested:
+        if isinstance(operand, ast.Name):
+            name = operand.id
+        elif isinstance(operand, ast.Attribute):
+            name = operand.attr
+        else:
+            continue
+        if _is_manager_name(name):
+            found.append((operand.lineno, name))
     return found
 
 
@@ -1460,27 +1640,131 @@ def test_the_manager_read_guard_sees_getattr_hasattr_and_getattr_static() -> Non
     )
 
 
+def test_the_manager_read_guard_sees_a_manager_method_name_held_as_a_string() -> None:
+    """A manager method name held as any string but the strict reader's argument is seen."""
+    names = frozenset({"begin_run"})
+    seen = [
+        '_NAME = "begin_run"; getattr(m, _NAME, None)',
+        'import operator; read = operator.attrgetter("begin_run")',
+        'read = vars(m).get("begin_run")',
+        'read = type(m).__dict__.get("begin_run")',
+        'read = object.__getattribute__(m, "begin_run")',
+        'read = m.__dict__["begin_run"]',
+    ]
+    for source in seen:
+        assert _strings_naming(source, names) == [(1, "<module>", "begin_run")], source
+    assert (
+        _strings_naming('def f(m):\n    return _manager_method(m, "begin_run")', names)
+        == []
+    )
+    assert (
+        _strings_naming(
+            'def f(m):\n    """begin_run"""\n    return getattr(m, "other")', names
+        )
+        == []
+    )
+    assert _strings_naming('def f(m):\n    return "begin_runs"', names) == []
+    assert _strings_naming('def f(m):\n    return "begin_run"', names) == [
+        (2, "f", "begin_run")
+    ]
+
+
+def test_the_manager_read_guard_derives_the_names_of_fairlibs_own_managers() -> None:
+    """A public name of a fairlib subclass of the interface, at any depth or alias, is a name."""
+    sources = [
+        (
+            "a.py",
+            "from x import AbstractSecurityManager as Base\n"
+            "class First(Base):\n"
+            "    limit = 1\n"
+            "    def first_hook(self): ...\n"
+            "    def _private(self): ...\n",
+        ),
+        (
+            "b.py",
+            "import a\nclass Second(a.First):\n    async def second_hook(self): ...\n",
+        ),
+        ("c.py", "class Unrelated:\n    def other_hook(self): ...\n"),
+    ]
+    assert _subclass_public_names(sources) == {"limit", "first_hook", "second_hook"}
+    assert {"get_external_tool_count", "set_external_tool_ceiling"} <= (
+        _manager_method_names()
+    )
+
+
+def test_the_manager_read_guard_sees_a_manager_tested_for_truth() -> None:
+    """A manager-named value tested for truth is seen in every boolean position."""
+    seen = [
+        "if manager:\n    pass",
+        "while self.security_manager:\n    pass",
+        "x = 1 if ambient_manager else 2",
+        "ok = check and manager",
+        "ok = manager or other",
+        "missing = not self.manager",
+        "assert security_manager",
+        "kept = [m for m in items if manager]",
+    ]
+    for source in seen:
+        assert len(_manager_truth_tests(source)) == 1, source
+    unseen = [
+        "if manager is not None:\n    pass",
+        "if manager is None:\n    pass",
+        "if managed:\n    pass",
+        "if manager_count:\n    pass",
+        "if manager.validate_input(text):\n    pass",
+        "if bool(manager):\n    pass",
+    ]
+    for source in unseen:
+        assert _manager_truth_tests(source) == [], source
+    assert _manager_truth_tests("x = 1\nif self.worker_manager:\n    pass") == [
+        (2, "worker_manager")
+    ]
+
+
 def test_every_manager_method_read_by_name_in_fairlib_goes_through_the_strict_reader() -> (
     None
 ):
-    """No module reads a security manager's method by name except _manager_method."""
-    from pathlib import Path
+    """Three shapes of a by-name or by-truth manager read are absent from fairlib.
 
-    import fairlib
-
-    root = Path(fairlib.__file__).parent
+    The scan checks exactly these, against every public name a security
+    manager answers (see _manager_method_names):
+    getattr, hasattr or getattr_static called with a constant manager method
+    name, outside _manager_method itself; any string constant equal to a
+    manager method name that is not a docstring or the name argument of a
+    _manager_method call; and an if, while, conditional, assert or
+    comprehension test, an and / or operand, or a not operand that is a Name
+    or Attribute named manager, security_manager or ending in _manager.
+    A direct attribute read of a manager, and a name built at run time, are
+    outside the scan.
+    """
+    sources = _fairlib_sources()
     names = _manager_method_names()
-    readers = [
+    getattr_reads = [
         f"{relative}:{line} ({function})"
-        for path in sorted(root.rglob("*.py"))
-        for relative in [path.relative_to(root).as_posix()]
-        for line, function in _reads_by_name(path.read_text(encoding="utf-8"), names)
+        for relative, source in sources
+        for line, function in _reads_by_name(source, names)
         if not (
             relative == "core/security_context.py" and function == "_manager_method"
         )
         and f"{relative}:{function}" not in _NOT_A_MANAGER_READ
     ]
-    assert readers == []
+    string_reads = [
+        f"{relative}:{line} ({function}) {value!r}"
+        for relative, source in sources
+        for line, function, value in _strings_naming(source, names)
+        if f"{relative}:{function}:{value}" not in _NOT_A_MANAGER_NAME_READ
+    ]
+    truth_tests = [
+        f"{relative}:{line} {name}"
+        for relative, source in sources
+        for line, name in _manager_truth_tests(source)
+        if f"{relative}:{name}" not in _NOT_A_SECURITY_MANAGER
+    ]
+    assert {
+        "getattr": getattr_reads,
+        "string": string_reads,
+        "truth": truth_tests,
+    } == {"getattr": [], "string": [], "truth": []}
 
 
 class _ProxyManager:
