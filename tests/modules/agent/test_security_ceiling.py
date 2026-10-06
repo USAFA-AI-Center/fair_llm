@@ -1589,12 +1589,27 @@ def _is_manager_name(name: Any) -> bool:
     )
 
 
+def _is_truth_call(func: Any) -> bool:
+    """Whether func spells the builtin bool, operator.truth or operator.not_."""
+    import ast
+
+    if isinstance(func, ast.Name):
+        return func.id == "bool"
+    return (
+        isinstance(func, ast.Attribute)
+        and isinstance(func.value, ast.Name)
+        and func.value.id == "operator"
+        and func.attr in ("truth", "not_")
+    )
+
+
 def _manager_truth_tests(source: str) -> List[tuple]:
     """Each manager-named Name or Attribute tested for truth: (line, name).
 
     The tests seen are an if, a while, a conditional expression, an assert
-    or a comprehension condition, an operand of and / or, and the operand
-    of not.
+    or a comprehension condition, an operand of and / or, the operand of
+    not, and the first argument of a call to bool, operator.truth or
+    operator.not_.
     """
     import ast
 
@@ -1608,6 +1623,8 @@ def _manager_truth_tests(source: str) -> List[tuple]:
             tested.append(node.operand)
         elif isinstance(node, ast.comprehension):
             tested.extend(node.ifs)
+        elif isinstance(node, ast.Call) and node.args and _is_truth_call(node.func):
+            tested.append(node.args[0])
     found = []
     for operand in tested:
         if isinstance(operand, ast.Name):
@@ -1703,6 +1720,10 @@ def test_the_manager_read_guard_sees_a_manager_tested_for_truth() -> None:
         "missing = not self.manager",
         "assert security_manager",
         "kept = [m for m in items if manager]",
+        "ok = bool(manager)",
+        "ok = bool(self.security_manager)",
+        "import operator\nok = operator.truth(manager)",
+        "import operator\nok = operator.not_(ambient_manager)",
     ]
     for source in seen:
         assert len(_manager_truth_tests(source)) == 1, source
@@ -1712,7 +1733,11 @@ def test_the_manager_read_guard_sees_a_manager_tested_for_truth() -> None:
         "if managed:\n    pass",
         "if manager_count:\n    pass",
         "if manager.validate_input(text):\n    pass",
-        "if bool(manager):\n    pass",
+        "if bool(managed):\n    pass",
+        "count = len(manager)",
+        "import operator\nok = operator.truth(other)",
+        "ok = self.bool(manager)",
+        "ok = operator.attrgetter(manager)",
     ]
     for source in unseen:
         assert _manager_truth_tests(source) == [], source
@@ -1732,8 +1757,9 @@ def test_every_manager_method_read_by_name_in_fairlib_goes_through_the_strict_re
     name, outside _manager_method itself; any string constant equal to a
     manager method name that is not a docstring or the name argument of a
     _manager_method call; and an if, while, conditional, assert or
-    comprehension test, an and / or operand, or a not operand that is a Name
-    or Attribute named manager, security_manager or ending in _manager.
+    comprehension test, an and / or operand, a not operand, or the first
+    argument of a call to bool, operator.truth or operator.not_, that is a
+    Name or Attribute named manager, security_manager or ending in _manager.
     A direct attribute read of a manager, and a name built at run time, are
     outside the scan.
     """
