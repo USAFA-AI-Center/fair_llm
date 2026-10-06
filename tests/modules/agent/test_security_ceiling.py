@@ -1556,3 +1556,14 @@ def test_a_dynamic_read_that_raises_attribute_error_reads_as_absent(
     agent = _agent(llm, echo, manager=manager)
     assert asyncio.run(agent.arun("hi")) == "done"
     assert echo.runs == ["x"]
+
+
+@pytest.mark.parametrize("binder", sorted(_BINDERS))
+def test_the_seam_refusal_of_no_manager_names_no_security_manager(binder: str) -> None:
+    """Binding None under a bag is refused naming no security manager, not a type."""
+    with security_manager_scope(_bagged("echo")):
+        with pytest.raises(CapabilityAttenuationError) as info:
+            _BINDERS[binder](None)
+    text = str(info.value)
+    assert "(no security manager)" in text
+    assert "NoneType" not in text

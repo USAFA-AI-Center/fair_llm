@@ -943,3 +943,63 @@ def test_a_worker_tool_refusal_names_the_tool_and_the_excess() -> None:
     assert type(info.value.__cause__) is CapabilityAttenuationError
     assert info.value.parent == narrow
     assert worker.runs == []
+
+
+def test_a_worker_tool_refusal_carries_the_seams_requested_bag() -> None:
+    """The tool's refusal carries the child bag the seam refused as requested."""
+    narrow = CapabilityBag.from_grants(tools=["leaf", "late"], models=[MODEL_ID])
+    llm = _ScriptedModel([_manager_delegates("late", "go"), _manager_final("done")])
+    manager = _team(llm, _leaf_tool(llm), narrow)
+    worker = _RecordingWorker()
+    late = WorkerAgentTool(
+        worker,
+        name="late",
+        description="Wired after the build.",
+        parent_bag=_WIDE,
+        worker_bag=_WIDE,
+    )
+    manager.tool_executor.tool_registry.register_tool(late)
+    with pytest.raises(CapabilityAttenuationError) as info:
+        asyncio.run(manager.arun("go"))
+    seam = info.value.__cause__
+    assert type(seam) is CapabilityAttenuationError
+    assert seam.requested is not None
+    assert info.value.requested == seam.requested
+    assert info.value.requested == _WIDE
+    assert worker.runs == []
+
+
+class _FailingWorker(BaseAgent):
+    """A bare worker whose run fails, recording the manager bound while it runs."""
+
+    def __init__(self) -> None:
+        self.bound: List[object] = []
+
+    async def arun(self, user_input: object, **kwargs: object) -> str:  # type: ignore[override]
+        self.bound.append(current_security_manager())
+        raise RuntimeError("worker failed")
+
+
+def test_a_worker_that_raises_leaves_the_binding_it_found_on_a_direct_call() -> None:
+    """The child binding is reset however the delegation ends, outside the executor too."""
+    from fairlib.core.security_context import security_manager_scope
+
+    bag = CapabilityBag.from_grants(tools=["late"], models=[MODEL_ID])
+    outer = BasicSecurityManager(capability_bag=bag)
+    worker = _FailingWorker()
+    tool = WorkerAgentTool(
+        worker, name="late", description="Fails.", parent_bag=bag, worker_bag=bag
+    )
+
+    async def delegate() -> tuple:
+        with security_manager_scope(outer):
+            with pytest.raises(RuntimeError, match="worker failed"):
+                await tool.acall(tool.input_schema(subtask="go"))
+            inside = current_security_manager()
+        return inside, current_security_manager()
+
+    inside, after = asyncio.run(delegate())
+    assert len(worker.bound) == 1
+    assert worker.bound[0] is not outer
+    assert inside is outer
+    assert after is None
