@@ -18,6 +18,7 @@ from fairlib.conformance._bounded import CallDeadlineError
 from fairlib.conformance.chat_models import (
     CHAT_MODEL_CHECKS,
     ChatModelConformanceCase,
+    ConcurrencyGate,
     acheck_chat_model_conformance,
     check_chat_model_conformance,
     default_sample_messages,
@@ -51,6 +52,7 @@ __all__ = [
     "CallDeadlineError",
     "ChatModelConformanceCase",
     "CheckStatus",
+    "ConcurrencyGate",
     "ConformanceFinding",
     "ConformanceReport",
     "ResetHookError",

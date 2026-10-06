@@ -39,6 +39,7 @@ class FakeChatModel(AbstractChatModel):
             generation_options=frozenset(GENERATION_OPTION_NAMES),
             tool_results=False,
             max_stop_sequences=None,
+            guaranteed_concurrent_calls=None,
         )
 
     def describe_config(self) -> ModelDescription:

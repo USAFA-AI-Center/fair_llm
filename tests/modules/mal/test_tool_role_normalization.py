@@ -32,6 +32,7 @@ class _GuardOnlySelf:
             generation_options=frozenset(GENERATION_OPTION_NAMES),
             tool_results=self.tool_results,
             max_stop_sequences=None,
+            guaranteed_concurrent_calls=None,
         )
 
     def control_token_texts(self) -> frozenset[str]:

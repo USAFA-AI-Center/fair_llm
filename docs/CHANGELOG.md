@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** `ModelCapabilities` requires `guaranteed_concurrent_calls`, a floor: `invoke` and `ainvoke` each serve at
+  least that many calls in flight at once (the largest count so guaranteed) before any call can wait on a bound of
+  the adapter's client side; more may run, and None declares no such bound. The shipped adapters declare
+  `HuggingFaceAdapter` 1 (one generation at a time), `OpenAIAdapter` and `AnthropicAdapter` 1000 (their SDK
+  connection pools), `GeminiAdapter` 100 (the connection pool of its synchronous calls), and `OllamaAdapter` and
+  `LoadBalancerAdapter` None. Migration: a third-party adapter adds `guaranteed_concurrent_calls=` to its record
+  (None when nothing on its client side bounds concurrent calls).
+- **Breaking:** The `AbstractChatModel` contract states how one instance serves concurrent calls: each call its own
+  request and outcome, one `ModelInvocationEvent` per `invoke` / `ainvoke` and one stream start/end pair per consumed
+  stream, nothing lost or duplicated, one budget step each; a call waiting on a client-side bound ends in a typed
+  outcome within its timeout. The chat-model conformance suite checks it on `invoke` and `ainvoke`
+  (`concurrent_calls`: the count, the events and the budget of concurrent calls); with
+  `ChatModelConformanceCase.concurrency_gate` it also checks that the declared floor is met by the adapter's own code
+  (locks, semaphores, executors). Migration: run `check_chat_model_conformance`; an adapter that keeps per-call
+  state on the instance moves it into the call.
 - **Breaking:** session ids and work-queue job ids are 1 to 128 characters of `A-Z a-z 0-9 _ . -` and do not start
   with a dot. Any other id is refused with `ConfigurationError` before a file is touched, and `JsonSessionStore`
   never maps two ids to one file name (on a case-insensitive filesystem, ids that differ only in case share a
@@ -1622,6 +1637,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `OllamaAdapter`'s HTTP clients carry no connection cap.
 - The dispatch scans every tool input with `validate_input` on the effective security manager, the executor's own
   or an enclosing scope's, whatever the manager's truth value: a manager that reads as False (one defining
   `__len__` or `__bool__`) has each input scanned before the tool runs.
@@ -1916,6 +1932,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ConcurrencyGate` (in `fairlib.conformance` and at the top level) and `ChatModelConformanceCase.concurrency_gate`.
 - `BaseAgent.replace_checkpoints(checkpoints)`: replaces the agent's recorded checkpoints, refusing an entry that is
   not an `AbstractCheckpoint` with `ConfigurationError`; `JsonSessionStore.restore_agent` restores through it, and
   so does a session store of any backend.

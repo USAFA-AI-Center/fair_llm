@@ -624,7 +624,8 @@ class GeminiAdapter(AbstractChatModel):
         """Describe the model's known capabilities.
 
         Gemini models are natively multimodal, so vision is declared and
-        the payload path carries images.
+        the payload path carries images. guaranteed_concurrent_calls is 100,
+        the connection pool google-genai's client gives the synchronous calls.
         """
         return ModelCapabilities(
             streaming=True,
@@ -648,4 +649,7 @@ class GeminiAdapter(AbstractChatModel):
             tool_results=False,
             # The Gemini API refuses more than 5 stop sequences.
             max_stop_sequences=5,
+            # The synchronous calls share google-genai's httpx client on httpx's
+            # default pool of 100 connections; the asynchronous calls are uncapped.
+            guaranteed_concurrent_calls=100,
         )

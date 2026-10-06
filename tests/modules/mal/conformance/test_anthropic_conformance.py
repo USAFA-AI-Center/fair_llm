@@ -89,7 +89,18 @@ def _conforming_case(options=None) -> ChatModelConformanceCase:
     sent: list = []
     failing = {"on": False, "billed": False}
 
-    def _send(**kwargs):
+    held: dict = {"gate": None}
+
+    @contextlib.contextmanager
+    def install_gate(gate):
+        # Every reply the fake serves waits in the gate while it is installed.
+        held["gate"] = gate
+        try:
+            yield
+        finally:
+            held["gate"] = None
+
+    def _reply(**kwargs):
         sent.append(kwargs)
         if failing["on"]:
             raise anthropic.APIConnectionError(
@@ -97,8 +108,19 @@ def _conforming_case(options=None) -> ChatModelConformanceCase:
             )
         return textless if failing["billed"] else response
 
+    def _send(**kwargs):
+        gate = held["gate"]
+        if gate is None:
+            return _reply(**kwargs)
+        with gate.hold():
+            return _reply(**kwargs)
+
     async def _asend(**kwargs):
-        return _send(**kwargs)
+        gate = held["gate"]
+        if gate is None:
+            return _reply(**kwargs)
+        async with gate.ahold():
+            return _reply(**kwargs)
 
     class _SyncStream(_FakeMessageStream):
         @property
@@ -152,6 +174,7 @@ def _conforming_case(options=None) -> ChatModelConformanceCase:
         construction_stop_case=(
             None if options else lambda stop: _conforming_case({"stop": [stop]})
         ),
+        concurrency_gate=install_gate,
     )
 
 
@@ -170,6 +193,9 @@ def test_anthropic_adapter_conforms():
     assert merge.status is CheckStatus.PASSED, report.render()
     billed = next(f for f in report.findings if f.check == "billed_failure_accounting")
     assert billed.status is CheckStatus.PASSED, report.render()
+    concurrent = next(f for f in report.findings if f.check == "concurrent_calls")
+    assert concurrent.status is CheckStatus.PASSED, report.render()
+    assert "64 in flight together" in concurrent.detail, report.render()
 
 
 def test_anthropic_system_message_reaches_the_payload():

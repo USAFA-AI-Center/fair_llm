@@ -1827,6 +1827,8 @@ class HuggingFaceAdapter(AbstractChatModel):
     def get_model_capabilities(self) -> ModelCapabilities:
         """Describe the loaded model's capabilities.
 
+        guaranteed_concurrent_calls is 1: one generation runs at a time per
+        instance, and a call that waits past its timeout is a TIMEOUT.
         The context window is the smaller of the tokenizer's advertised
         length and the model config's positional limit, or None when
         neither is a sane value. Before load, only the generation_options
@@ -1856,6 +1858,8 @@ class HuggingFaceAdapter(AbstractChatModel):
                 tool_results=False,
                 # The stop criterion is fairlib's own and takes any number.
                 max_stop_sequences=None,
+                # One generation runs at a time per instance (_generation_lock).
+                guaranteed_concurrent_calls=1,
             )
 
         # Some tokenizers advertise a scaled context (such as YaRN) that is
@@ -1883,6 +1887,8 @@ class HuggingFaceAdapter(AbstractChatModel):
             tool_results=self._tool_results,
             # The stop criterion is fairlib's own and takes any number.
             max_stop_sequences=None,
+            # One generation runs at a time per instance (_generation_lock).
+            guaranteed_concurrent_calls=1,
         )
 
 

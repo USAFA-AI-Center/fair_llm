@@ -60,6 +60,7 @@ from typing import (
     Callable,
     ContextManager,
     Dict,
+    Iterator,
     List,
     Optional,
     Set,
@@ -100,6 +101,7 @@ from fairlib.core.interfaces.llm import (
     AbstractChatModel,
     ModelCapabilities,
     ModelDescription,
+    _concurrency_floor,
     _provider_option_aliases,
     _provider_option_names,
     declares_response_schema,
@@ -113,7 +115,11 @@ from fairlib.core.limits import (
     type_name,
 )
 from fairlib.core.message import ROLE_VOCABULARY, Message, Usage
-from fairlib.core.model_invocation import failure_usage, response_schema_digest
+from fairlib.core.model_invocation import (
+    failure_usage,
+    request_digest,
+    response_schema_digest,
+)
 from fairlib.core.security_context import security_manager_scope
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
@@ -134,12 +140,169 @@ def default_sample_messages() -> List[Message]:
     ]
 
 
+def _resolve(future: "asyncio.Future[None]") -> None:
+    """Wake one waiting holder, on its own loop; a future already done is left."""
+    if not future.done():
+        future.set_result(None)
+
+
+class ConcurrencyGate:
+    """Holds the calls a case's fake transport serves until enough are in flight together.
+
+    The concurrent_calls check builds one gate per batch of calls and hands
+    it to the case's concurrency_gate hook, which installs it in the fake
+    transport: a reply served on a thread is wrapped in hold(), a reply
+    served by a task in ahold(). The gate opens when the number of holders
+    inside it at once reaches target, never on arrivals alone, so a holder
+    that left and came back cannot open it. Until then each holder waits,
+    bounded by wait_seconds; the first wait that runs out expires the gate
+    and releases every holder, so a bound below target ends the batch
+    rather than hanging it. One lock guards the count, so holders on
+    several threads and several event loops share one gate, and a waiting
+    task is woken on its own loop. A release never raises.
+
+    The gate sees a bound in the code between the call and the fake (a
+    lock, a semaphore, an executor), not a pool inside the transport the
+    fake replaces.
+
+    Attributes:
+        target: The number of holders inside at once that opens the gate.
+        opened: Whether that many were inside at once.
+        expired: Whether a wait ran out before the gate opened.
+        peak: The most holders that were inside at once.
+    """
+
+    def __init__(self, target: int, wait_seconds: float = 10.0) -> None:
+        """
+        Args:
+            target: A positive int, the holders inside at once that open it.
+            wait_seconds: How long a holder waits for the gate to open; a
+                positive finite number.
+
+        Raises:
+            ConfigurationError: When target is not a positive int or
+                wait_seconds is not a positive finite number.
+        """
+        if type(target) is not int or target <= 0:
+            raise ConfigurationError("ConcurrencyGate target must be a positive int.")
+        if (
+            type(wait_seconds) not in (int, float)
+            or not wait_seconds > 0
+            or wait_seconds == float("inf")
+        ):
+            raise ConfigurationError(
+                "ConcurrencyGate wait_seconds must be a positive finite number."
+            )
+        self._target = target
+        self._wait_seconds = float(wait_seconds)
+        self._condition = threading.Condition()
+        self._inside = 0
+        self._peak = 0
+        self._opened = False
+        self._expired = False
+        self._waiters: List[Tuple[asyncio.AbstractEventLoop, asyncio.Future[None]]] = []
+
+    @property
+    def target(self) -> int:
+        return self._target
+
+    @property
+    def opened(self) -> bool:
+        with self._condition:
+            return self._opened
+
+    @property
+    def expired(self) -> bool:
+        with self._condition:
+            return self._expired
+
+    @property
+    def peak(self) -> int:
+        with self._condition:
+            return self._peak
+
+    def _released(self) -> bool:
+        return self._opened or self._expired
+
+    def _wake_locked(self) -> None:
+        """Wake every waiting thread and task; called with the lock held."""
+        self._condition.notify_all()
+        waiters, self._waiters = self._waiters, []
+        for loop, future in waiters:
+            try:
+                loop.call_soon_threadsafe(_resolve, future)
+            except RuntimeError:
+                # A closed loop has no task left waiting on it.
+                pass
+
+    def _enter_locked(self) -> None:
+        self._inside += 1
+        self._peak = max(self._peak, self._inside)
+        if not self._opened and self._inside >= self._target:
+            self._opened = True
+            self._wake_locked()
+
+    def _expire_locked(self) -> None:
+        if not self._released():
+            self._expired = True
+            self._wake_locked()
+
+    @contextlib.contextmanager
+    def hold(self) -> Iterator[None]:
+        """Wait, on the calling thread, until the gate opens or expires; then run the body."""
+        with self._condition:
+            self._enter_locked()
+            deadline = time.monotonic() + self._wait_seconds
+            try:
+                while not self._released():
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        self._expire_locked()
+                        break
+                    self._condition.wait(left)
+            except BaseException:
+                self._inside -= 1
+                raise
+        try:
+            yield
+        finally:
+            with self._condition:
+                self._inside -= 1
+
+    @contextlib.asynccontextmanager
+    async def ahold(self) -> AsyncIterator[None]:
+        """Wait, on the running loop, until the gate opens or expires; then run the body."""
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[None] = loop.create_future()
+        entry = (loop, future)
+        with self._condition:
+            self._enter_locked()
+            if self._released():
+                future.set_result(None)
+            else:
+                self._waiters.append(entry)
+        try:
+            try:
+                await asyncio.wait_for(future, self._wait_seconds)
+            except asyncio.TimeoutError:
+                with self._condition:
+                    self._expire_locked()
+            yield
+        finally:
+            # On this loop, before it can close, so no release reaches a
+            # holder that has gone.
+            with self._condition:
+                if entry in self._waiters:
+                    self._waiters.remove(entry)
+                self._inside -= 1
+
+
 @dataclass(frozen=True)
 class ChatModelConformanceCase:
     """What the suite needs to know about one chat model.
 
-    The behavioral checks call the model up to eighty-nine times per
-    report (invoke 10, ainvoke 56, stream 11 and astream 12 when the case
+    The behavioral checks call the model up to one hundred and five times
+    per report (invoke 18, ainvoke 64, stream 11 and astream 12 when the case
     supplies a recorded request, a failure mode, a billed failure mode and
     a vision sample, and
     the model declares streaming, tool_results, a stop-sequence limit and
@@ -148,7 +311,7 @@ class ChatModelConformanceCase:
     one plain schema and five probe schemas, each carried or refused by the
     model's own verdict), plus four per provider option synonym the model
     declares and six more per synonym of response_schema. Forty-one of the
-    eighty-three calls outside response_schema_handling are refusals that
+    ninety-nine calls outside response_schema_handling are refusals that
     never reach the wire: the four deny calls of model_capability_gating,
     the role and tool-turn refusals of non_leading_system_refusal,
     tool_result_handling and tool_calls_role_refusal, the transport and
@@ -161,7 +324,9 @@ class ChatModelConformanceCase:
     spends one ainvoke only when the declaration answers after a request
     (an adapter that reads its vocabulary from its server), and
     control_token_text_inert up to three when the model declares texts and
-    none for an empty declaration with no expected set. The sample must be
+    none for an empty declaration with no expected set. concurrent_calls
+    spends 16 calls (8 ainvoke, 8 invoke), or 128 under a concurrency_gate.
+    The sample must be
     safe to repeat; a case pointed at a paid live endpoint spends real money per
     report. The suite's own tests pin the count.
 
@@ -217,6 +382,14 @@ class ChatModelConformanceCase:
             else (a bare str included, which would be read character by
             character) is refused with ConfigurationError when the case is
             built.
+        concurrency_gate: Given a ConcurrencyGate, returns a context
+            manager under which the case's fake transport holds every reply
+            in the gate: hold() around a reply served on a thread, ahold()
+            around one served by a task. concurrent_calls then sends 64
+            calls per entry and requires the gate to open at the model's
+            declared guaranteed_concurrent_calls (64 when it declares None),
+            so a bound in the adapter's own code below its declared floor is
+            a finding. None sends 8 calls per entry and checks no floor.
     """
 
     model: AbstractChatModel
@@ -230,6 +403,7 @@ class ChatModelConformanceCase:
     construction_stop_case: Optional[Callable[[str], "ChatModelConformanceCase"]] = None
     billed_failure_mode: Optional[Callable[[], ContextManager[Usage]]] = None
     expected_control_texts: Optional[frozenset[str]] = None
+    concurrency_gate: Optional[Callable[[ConcurrencyGate], ContextManager[None]]] = None
 
     def __post_init__(self) -> None:
         expected: object = self.expected_control_texts
@@ -2944,6 +3118,199 @@ async def _check_streaming_usage(case: ChatModelConformanceCase) -> ConformanceF
     return _passed(check, "the last chunk of each stream carries its Usage")
 
 
+# The calls per entry concurrent_calls sends, without and with a gate. 64 is
+# above the default executor's worker count (at most 32), so a hidden
+# executor shows whatever the host.
+_CONCURRENT_CALLS = 8
+_GATED_CONCURRENT_CALLS = 64
+# How long a gate holds a batch's calls before it expires.
+_GATE_WAIT_SECONDS = 10.0
+
+
+def _concurrent_requests(
+    case: ChatModelConformanceCase, count: int
+) -> List[List[Message]]:
+    """count distinct requests: the sample with one numbered user turn added."""
+    return [
+        case.messages + [Message(role="user", content=f"concurrent call {index}")]
+        for index in range(count)
+    ]
+
+
+async def _concurrent_batch(
+    case: ChatModelConformanceCase, entry: str, requests: List[List[Message]]
+) -> List[object]:
+    """Send every request at once on one entry: ainvoke from tasks, invoke from threads."""
+    if entry == "ainvoke":
+        calls = [
+            _acall(case, lambda request=request: case.model.ainvoke(request))
+            for request in requests
+        ]
+    else:
+        calls = [
+            _off_loop(case, lambda request=request: case.model.invoke(request))
+            for request in requests
+        ]
+    return list(await asyncio.gather(*calls, return_exceptions=True))
+
+
+def _event_digests(events: List[ModelInvocationEvent]) -> List[str]:
+    """The request_digest of each event, read by exact type; anything else reads as empty."""
+    return sorted(
+        exact_str(event.request_digest)
+        if exact_isinstance(event.request_digest, str)
+        else ""
+        for event in events
+    )
+
+
+async def _check_concurrent_calls(case: ChatModelConformanceCase) -> ConformanceFinding:
+    """Pin how one instance serves concurrent calls on invoke and ainvoke.
+
+    The check sends distinct requests at once, first on ainvoke from tasks
+    on the suite's loop, then on invoke from as many threads. Each call
+    must end in a reply or an AdapterError, each must publish exactly one
+    ModelInvocationEvent carrying its own request's digest, and a
+    CostBudget the check binds (when the case bound none) must hold no
+    reservation after. Under the case's concurrency_gate the fake holds
+    every reply until the model's declared guaranteed_concurrent_calls are
+    in flight together (all of them when it declares None); a gate that
+    never opens is a bound below the declared floor. The gate sees bounds
+    in the adapter's own code, not a pool inside the transport the fake
+    replaces. A declaration that is neither a positive int nor None is a
+    finding.
+    """
+    check = "concurrent_calls"
+    hook = case.concurrency_gate
+    count = _GATED_CONCURRENT_CALLS if hook is not None else _CONCURRENT_CALLS
+    try:
+        capabilities = await _off_loop(
+            case, lambda: case.model.get_model_capabilities()
+        )
+        bound = await _off_loop(case, lambda: case.model.cost_budget)
+    except Exception as exc:
+        return _failed(check, f"reading the model raised {_failure_text(exc)}")
+    try:
+        floor = await _off_loop(case, lambda: _concurrency_floor(capabilities))
+    except ConfigurationError as exc:
+        return _failed(check, exception_text(exc))
+    except Exception as exc:
+        return _failed(
+            check,
+            f"reading guaranteed_concurrent_calls raised {_failure_text(exc)}",
+        )
+    target = count if floor is None else min(count, floor)
+    bus = AgentEventBus()
+    heard: List[ModelInvocationEvent] = []
+    lock = threading.Lock()
+
+    def _hear(event: ModelInvocationEvent) -> None:
+        with lock:
+            heard.append(event)
+
+    bus.subscribe(ModelInvocationEvent, _hear)
+    budget = CostBudget(rates=_BILLED_RATES) if bound is None else None
+    try:
+        await _off_loop(case, lambda: case.model.bind_event_bus(bus))
+    except Exception as exc:
+        return _failed(check, f"bind_event_bus raised {_failure_text(exc)}")
+    try:
+        if budget is not None:
+            await _off_loop(case, lambda: case.model.bind_cost_budget(budget))
+        for entry in ("ainvoke", "invoke"):
+            with lock:
+                heard.clear()
+            requests = _concurrent_requests(case, count)
+            expected = sorted(request_digest(request) for request in requests)
+            gate = (
+                ConcurrencyGate(target, _GATE_WAIT_SECONDS)
+                if hook is not None
+                else None
+            )
+            installed: Optional[ContextManager[None]] = None
+            if hook is not None and gate is not None:
+                # The hook is the case's code, wired to the fake transport,
+                # so each stage of its protocol is a touch off the loop.
+                built = gate
+                entering = await _off_loop(case, lambda: hook(built))
+                await _off_loop(case, lambda: entering.__enter__())
+                installed = entering
+            try:
+                outcomes = await _concurrent_batch(case, entry, requests)
+            finally:
+                if installed is not None:
+                    leaving = installed
+                    await _off_loop(case, lambda: leaving.__exit__(None, None, None))
+            for outcome in outcomes:
+                if exact_isinstance(outcome, BaseException) and not exact_isinstance(
+                    outcome, Exception
+                ):
+                    raise cast(BaseException, outcome)
+                if exact_isinstance(outcome, Exception) and not exact_isinstance(
+                    outcome, AdapterError
+                ):
+                    return _failed(
+                        check,
+                        f"a concurrent {entry} call raised "
+                        f"{_failure_text(cast(Exception, outcome))}",
+                    )
+            replies = [
+                outcome
+                for outcome in outcomes
+                if not exact_isinstance(outcome, BaseException)
+            ]
+            problems = await _off_loop(
+                case, lambda: [e for e in map(_reply_error, replies) if e]
+            )
+            if problems:
+                return _failed(
+                    check,
+                    f"a concurrent {entry} call {bounded(problems[0], _SNIPPET_CHARS)}",
+                )
+            with lock:
+                events = list(heard)
+            if len(events) != count:
+                return _failed(
+                    check,
+                    f"{count} concurrent {entry} calls emitted {len(events)} "
+                    "ModelInvocationEvent(s); exactly one per call is the contract",
+                )
+            if await _off_loop(case, lambda: _event_digests(events)) != expected:
+                return _failed(
+                    check,
+                    f"the events of {count} concurrent {entry} calls do not carry "
+                    "each request's digest once",
+                )
+            if gate is not None and not gate.opened:
+                return _failed(
+                    check,
+                    f"only {gate.peak} of {target} {entry} calls were in flight "
+                    "together",
+                )
+        if budget is not None and budget.reserved_usd != 0.0:
+            return _failed(
+                check, "the bound CostBudget holds a reservation after the calls"
+            )
+    except Exception as exc:
+        return _failed(check, f"the concurrent calls raised {_failure_text(exc)}")
+    finally:
+        await _off_loop(case, lambda: case.model.unbind_event_bus(bus))
+        if budget is not None:
+            await _off_loop(case, lambda: case.model.bind_cost_budget(None))
+    if hook is None:
+        return _passed(
+            check,
+            f"{count} concurrent calls per entry, each with one event; floor not "
+            "checked: no concurrency_gate",
+        )
+    declared = "None" if floor is None else str(floor)
+    return _passed(
+        check,
+        f"{count} concurrent calls per entry, each with one event; {target} in "
+        f"flight together (guaranteed_concurrent_calls {declared})",
+    )
+
+
 _CHECKS: Tuple[Tuple[str, _Check], ...] = (
     ("declared_surface", _check_declared_surface),
     ("describe_config", _check_describe_config),
@@ -2978,6 +3345,7 @@ _CHECKS: Tuple[Tuple[str, _Check], ...] = (
     ("model_capability_gating", _check_model_capability_gating),
     ("ainvoke_cooperates_with_the_loop", _check_cooperates_with_loop),
     ("ainvoke_budget_steps_off_loop", _check_budget_steps_off_loop),
+    ("concurrent_calls", _check_concurrent_calls),
 )
 
 CHAT_MODEL_CHECKS: Tuple[str, ...] = tuple(name for name, _ in _CHECKS)

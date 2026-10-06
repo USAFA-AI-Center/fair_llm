@@ -79,8 +79,34 @@ def _conforming_case(options=None) -> ChatModelConformanceCase:
         )
     response = _response(_REPLY, genai_types.FinishReason.STOP, True)
     client = adapter.client
-    client.models.generate_content = MagicMock(return_value=response)
-    client.aio.models.generate_content = AsyncMock(return_value=response)
+
+    held: dict = {"gate": None}
+
+    @contextlib.contextmanager
+    def install_gate(gate):
+        # Every reply the fake serves waits in the gate while it is installed.
+        held["gate"] = gate
+        try:
+            yield
+        finally:
+            held["gate"] = None
+
+    def generate(**kwargs):
+        gate = held["gate"]
+        if gate is None:
+            return response
+        with gate.hold():
+            return response
+
+    async def agenerate(**kwargs):
+        gate = held["gate"]
+        if gate is None:
+            return response
+        async with gate.ahold():
+            return response
+
+    client.models.generate_content = MagicMock(side_effect=generate)
+    client.aio.models.generate_content = AsyncMock(side_effect=agenerate)
     client.models.generate_content_stream = MagicMock(
         side_effect=lambda **kwargs: _chunks()
     )
@@ -135,6 +161,7 @@ def _conforming_case(options=None) -> ChatModelConformanceCase:
         construction_stop_case=(
             None if options else lambda stop: _conforming_case({"stop": [stop]})
         ),
+        concurrency_gate=install_gate,
     )
 
 
@@ -153,6 +180,9 @@ def test_gemini_adapter_conforms():
     assert merge.status is CheckStatus.PASSED, report.render()
     billed = next(f for f in report.findings if f.check == "billed_failure_accounting")
     assert billed.status is CheckStatus.PASSED, report.render()
+    concurrent = next(f for f in report.findings if f.check == "concurrent_calls")
+    assert concurrent.status is CheckStatus.PASSED, report.render()
+    assert "64 in flight together" in concurrent.detail, report.render()
 
 
 def test_gemini_system_message_reaches_the_payload():

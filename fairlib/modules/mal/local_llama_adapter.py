@@ -303,6 +303,16 @@ def _carries_tool_turn(messages: List[Message]) -> bool:
     )
 
 
+def _uncapped_limits() -> Any:
+    """httpx connection limits with no cap, for every client the adapter builds.
+
+    httpx's default pool holds 100 connections, so the 101st concurrent
+    call would wait for a free one; the adapter declares no client-side
+    bound (guaranteed_concurrent_calls None), so its clients carry none.
+    """
+    return httpx.Limits(max_connections=None, max_keepalive_connections=None)
+
+
 class OllamaAdapter(AbstractChatModel):
     """Chat adapter for an Ollama server's /api/chat endpoint.
 
@@ -379,7 +389,7 @@ class OllamaAdapter(AbstractChatModel):
         )
         self.timeout = self._resilience.timeout
         # httpx interprets timeout=None as unbounded, matching the default.
-        self.client = httpx.AsyncClient(timeout=self.timeout)
+        self.client = httpx.AsyncClient(timeout=self.timeout, limits=_uncapped_limits())
         self._client_loop: Optional[asyncio.AbstractEventLoop] = None
         logger.info(
             "OllamaAdapter initialized for model '%s' at '%s'",
@@ -408,7 +418,9 @@ class OllamaAdapter(AbstractChatModel):
             and self._client_loop is not loop
             and isinstance(self.client, httpx.AsyncClient)
         ):
-            self.client = httpx.AsyncClient(timeout=self.timeout)
+            self.client = httpx.AsyncClient(
+                timeout=self.timeout, limits=_uncapped_limits()
+            )
         self._client_loop = loop
         return self.client
 
@@ -737,7 +749,7 @@ class OllamaAdapter(AbstractChatModel):
         async def _bridged() -> Message:
             if not isinstance(self.client, httpx.AsyncClient):
                 return await self._ainvoke_impl(messages, self.client, **kwargs)
-            client = httpx.AsyncClient(timeout=self.timeout)
+            client = httpx.AsyncClient(timeout=self.timeout, limits=_uncapped_limits())
             try:
                 return await self._ainvoke_impl(messages, client, **kwargs)
             finally:
@@ -833,7 +845,11 @@ class OllamaAdapter(AbstractChatModel):
         self._enforce_model_capability()
         kwargs = self._checked_call_options(kwargs)
         ephemeral = isinstance(self.client, httpx.AsyncClient)
-        client = httpx.AsyncClient(timeout=self.timeout) if ephemeral else self.client
+        client = (
+            httpx.AsyncClient(timeout=self.timeout, limits=_uncapped_limits())
+            if ephemeral
+            else self.client
+        )
 
         async def get_chunks():
             async for chunk in self._astream_impl(messages, client, **kwargs):
@@ -877,6 +893,8 @@ class OllamaAdapter(AbstractChatModel):
         tool_results is False until the first request that needs the
         server's /api/show reply reads it (see _settle_record), and the value
         read from it after that; the record makes no request of its own.
+        guaranteed_concurrent_calls is None: the adapter builds its httpx
+        clients with no connection cap.
         """
         # The adapter sends no OpenAI-style tool definitions, and the
         # served model's context length is not read from the server.
@@ -891,4 +909,6 @@ class OllamaAdapter(AbstractChatModel):
             tool_results=self._tool_results is True,
             # Ollama's options.stop states no limit.
             max_stop_sequences=None,
+            # The adapter builds its httpx clients with no connection cap.
+            guaranteed_concurrent_calls=None,
         )

@@ -448,7 +448,11 @@ class AnthropicAdapter(AbstractChatModel):
         return frozenset()
 
     def get_model_capabilities(self) -> ModelCapabilities:
-        """Describe the model's known capabilities."""
+        """Describe the model's known capabilities.
+
+        guaranteed_concurrent_calls is 1000, the connection pool of the
+        anthropic SDK client the adapter builds.
+        """
         return ModelCapabilities(
             streaming=True,
             tool_calling=False,
@@ -469,6 +473,8 @@ class AnthropicAdapter(AbstractChatModel):
             tool_results=False,
             # The Messages API states no stop-sequence limit.
             max_stop_sequences=None,
+            # The anthropic SDK client's connection pool holds 1000 connections.
+            guaranteed_concurrent_calls=1000,
         )
 
     def chat(self, messages: List[Message], temperature: float = 0.7) -> str:

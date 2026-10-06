@@ -44,6 +44,7 @@ class ReplyModel(AbstractChatModel):
             generation_options=frozenset(GENERATION_OPTION_NAMES),
             tool_results=False,
             max_stop_sequences=None,
+            guaranteed_concurrent_calls=None,
         )
 
     def describe_config(self) -> ModelDescription:
@@ -90,6 +91,7 @@ class SchemaReplyModel(ReplyModel):
             generation_options=frozenset({"max_tokens", "stop", "response_schema"}),
             tool_results=False,
             max_stop_sequences=None,
+            guaranteed_concurrent_calls=None,
         )
 
     def response_schema_refusal(self, schema: Mapping[str, Any]) -> Optional[str]:

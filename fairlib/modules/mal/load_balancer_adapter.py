@@ -335,6 +335,8 @@ class LoadBalancerAdapter(AbstractChatModel):
             tool_results=False,
             # The pooled vLLM servers state no stop-sequence limit.
             max_stop_sequences=None,
+            # The manager admits and queues; no client-side bound is declared.
+            guaranteed_concurrent_calls=None,
         )
 
         if options is not None:
@@ -688,7 +690,11 @@ class LoadBalancerAdapter(AbstractChatModel):
         return frozenset()
 
     def get_model_capabilities(self) -> ModelCapabilities:
-        """Return the record built at construction."""
+        """Return the record built at construction.
+
+        guaranteed_concurrent_calls is None: the load manager admits and
+        queues requests, and the adapter declares no client-side bound.
+        """
         return self._capabilities
 
     def get_health_status(self) -> Dict[str, Any]:

@@ -194,6 +194,7 @@ class ConformingFakeModel(AbstractChatModel):
             generation_options=frozenset(GENERATION_OPTION_NAMES),
             tool_results=True,
             max_stop_sequences=self.max_stop,
+            guaranteed_concurrent_calls=None,
         )
 
     def describe_config(self) -> ModelDescription:
@@ -1008,7 +1009,10 @@ def test_invocation_event_check_passes_for_the_conforming_model():
 
 def test_a_model_that_emits_no_event_is_a_finding():
     report = check_chat_model_conformance(_case(_SilentModel()))
-    assert [f.check for f in report.failures] == ["model_invocation_event"]
+    assert [f.check for f in report.failures] == [
+        "model_invocation_event",
+        "concurrent_calls",
+    ]
     assert "emitted 0" in _detail(report, "model_invocation_event")
 
 
@@ -1200,17 +1204,25 @@ class _CountingModel(ConformingFakeModel):
             "astream": 0,
         }
         self._refused: List[int] = [0]
+        # concurrent_calls runs invoke from several threads at once, so
+        # each update goes under one lock and the counts stay exact.
+        self._count_lock = threading.Lock()
+
+    def _count(self, entry: str) -> None:
+        with self._count_lock:
+            self.calls[entry] += 1
 
     @property
     def refusals(self) -> int:
         return self._refused[0]
 
     def _count_refusal(self, sent_before: int) -> None:
-        if len(self.requests) == sent_before and not self.failing:
-            self._refused[0] += 1
+        with self._count_lock:
+            if len(self.requests) == sent_before and not self.failing:
+                self._refused[0] += 1
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        self.calls["invoke"] += 1
+        self._count("invoke")
         sent = len(self.requests)
         try:
             return super().invoke(messages, **kwargs)
@@ -1219,7 +1231,7 @@ class _CountingModel(ConformingFakeModel):
             raise
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        self.calls["ainvoke"] += 1
+        self._count("ainvoke")
         sent = len(self.requests)
         try:
             return await super().ainvoke(messages, **kwargs)
@@ -1228,7 +1240,7 @@ class _CountingModel(ConformingFakeModel):
             raise
 
     def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
-        self.calls["stream"] += 1
+        self._count("stream")
         sent = len(self.requests)
         try:
             yield from super().stream(messages, **kwargs)
@@ -1239,7 +1251,7 @@ class _CountingModel(ConformingFakeModel):
     async def astream(
         self, messages: List[Message], **kwargs: Any
     ) -> AsyncIterator[Message]:
-        self.calls["astream"] += 1
+        self._count("astream")
         sent = len(self.requests)
         try:
             async for chunk in super().astream(messages, **kwargs):
@@ -1257,13 +1269,14 @@ def test_a_full_report_spends_the_documented_number_of_calls():
         _case(model, billed_failure_mode=model.billed)
     )
     assert report.ok, report.render()
-    # Eighty-two plus four for the fake's one provider option synonym, and
+    # Ninety-eight plus four for the fake's one provider option synonym, and
     # four for response_schema_handling, which refuses the schema the fake
     # does not declare on every entry. control_token_text_inert spends three
     # (forged text, a forged tool turn, clean text); the fake's declaration
     # answers at once, so control_token_texts_declared spends none.
-    assert model.calls == {"invoke": 12, "ainvoke": 51, "stream": 13, "astream": 14}
-    assert sum(model.calls.values()) == 90
+    # concurrent_calls spends eight ainvoke and eight invoke.
+    assert model.calls == {"invoke": 20, "ainvoke": 59, "stream": 13, "astream": 14}
+    assert sum(model.calls.values()) == 106
     # Forty-one refusals plus four for the synonym and four for the schema,
     # as the case docstring states.
     assert model.refusals == 49
@@ -1274,7 +1287,7 @@ def test_a_model_with_no_stop_limit_spends_five_calls_fewer():
     model.max_stop = None
     report = check_chat_model_conformance(_case(model))
     assert report.ok, report.render()
-    assert sum(model.calls.values()) == 84
+    assert sum(model.calls.values()) == 100
 
 
 class _HostileReplyMessage(Message):
@@ -1535,6 +1548,7 @@ class _NoStreamingModel(ConformingFakeModel):
             generation_options=frozenset(GENERATION_OPTION_NAMES),
             tool_results=False,
             max_stop_sequences=None,
+            guaranteed_concurrent_calls=None,
         )
 
 
@@ -2019,8 +2033,8 @@ def test_the_chat_model_docstring_names_every_check():
 # The stop-count limit.
 
 
-def test_the_suite_runs_thirty_three_checks():
-    assert len(CHAT_MODEL_CHECKS) == 33
+def test_the_suite_runs_thirty_four_checks():
+    assert len(CHAT_MODEL_CHECKS) == 34
     assert "control_token_texts_declared" in CHAT_MODEL_CHECKS
     assert "control_token_text_inert" in CHAT_MODEL_CHECKS
     assert "ainvoke_budget_steps_off_loop" in CHAT_MODEL_CHECKS
@@ -2062,6 +2076,7 @@ class _NoStopModel(ConformingFakeModel):
             generation_options=frozenset(GENERATION_OPTION_NAMES - {"stop"}),
             tool_results=True,
             max_stop_sequences=2,
+            guaranteed_concurrent_calls=None,
         )
 
 
@@ -2224,7 +2239,7 @@ def test_a_model_without_synonyms_spends_four_calls_fewer():
     model = _CountingNoSynonymModel()
     report = check_chat_model_conformance(_case(model))
     assert report.ok, report.render()
-    assert sum(model.calls.values()) == 85
+    assert sum(model.calls.values()) == 101
     assert model.refusals == 45
 
 
@@ -2664,3 +2679,193 @@ def test_the_expected_control_texts_annotation_is_the_stored_frozenset() -> None
 
     hints = typing.get_type_hints(ChatModelConformanceCase)
     assert hints["expected_control_texts"] == typing.Optional[frozenset[str]]
+
+
+# Concurrent calls: count, events, budget, and the declared floor.
+
+
+class _GatedModel(ConformingFakeModel):
+    """The conforming fake whose replies wait in the ConcurrencyGate a case installs."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.gate: Any = None
+
+    @contextlib.contextmanager
+    def install_gate(self, gate: Any) -> Iterator[None]:
+        self.gate = gate
+        try:
+            yield
+        finally:
+            self.gate = None
+
+    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        gate = self.gate
+        if gate is None:
+            return super().invoke(messages, **kwargs)
+        with gate.hold():
+            return super().invoke(messages, **kwargs)
+
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        gate = self.gate
+        if gate is None:
+            return await super().ainvoke(messages, **kwargs)
+        async with gate.ahold():
+            return await super().ainvoke(messages, **kwargs)
+
+
+def _concurrent(model: ConformingFakeModel, **overrides: Any):
+    return _finding("concurrent_calls", _case(model, **overrides))
+
+
+def _is_numbered(messages: List[Message], index: int) -> bool:
+    return messages[-1].content == f"concurrent call {index}"
+
+
+class _DropsOneEventModel(ConformingFakeModel):
+    """One of the concurrent ainvoke calls opens no invocation."""
+
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        if not _is_numbered(messages, 3):
+            return await super().ainvoke(messages, **kwargs)
+        self._enforce_model_capability()
+        await asyncio.sleep(0.06)
+        self._record(messages, kwargs)
+        return self._reply()
+
+
+class _DuplicatesOneEventModel(ConformingFakeModel):
+    """One of the concurrent ainvoke calls publishes a second event."""
+
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        if _is_numbered(messages, 3):
+            with self._invocation(messages):
+                pass
+        return await super().ainvoke(messages, **kwargs)
+
+
+class _LeavesAReservationModel(ConformingFakeModel):
+    """One of the concurrent ainvoke calls reserves against the budget and never settles."""
+
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        budget = self.cost_budget
+        if _is_numbered(messages, 3) and budget is not None:
+            budget.reserve_before_call(0.01)
+        return await super().ainvoke(messages, **kwargs)
+
+
+class _BoundedModel(_GatedModel):
+    """Lets eight calls in at once on each entry while it declares no bound."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._threads = threading.BoundedSemaphore(8)
+        self._tasks: Optional[asyncio.Semaphore] = None
+
+    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        with self._threads:
+            return super().invoke(messages, **kwargs)
+
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        if self._tasks is None:
+            self._tasks = asyncio.Semaphore(8)
+        async with self._tasks:
+            return await super().ainvoke(messages, **kwargs)
+
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return replace(
+            super().get_model_capabilities(), guaranteed_concurrent_calls=None
+        )
+
+
+class _OneAtATimeModel(_GatedModel):
+    """Serves one call at a time on each entry and declares a floor of 1."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._thread_lock = threading.Lock()
+        self._task_lock: Optional[asyncio.Lock] = None
+
+    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        with self._thread_lock:
+            return super().invoke(messages, **kwargs)
+
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        if self._task_lock is None:
+            self._task_lock = asyncio.Lock()
+        # The reply is served at once: sixty-four serial calls stay quick.
+        self._enforce_model_capability()
+        async with self._task_lock:
+            gate = self.gate
+            async with self._invocation(messages) as call:
+                if gate is None:
+                    self._record(messages, kwargs)
+                else:
+                    async with gate.ahold():
+                        self._record(messages, kwargs)
+                return call.completed(self._reply())
+
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return replace(super().get_model_capabilities(), guaranteed_concurrent_calls=1)
+
+
+class _ForgedFloorModel(ConformingFakeModel):
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return _forged_record(guaranteed_concurrent_calls=0)
+
+
+def test_concurrent_calls_pass_under_a_gate_the_case_installs():
+    model = _GatedModel()
+    finding = _concurrent(model, concurrency_gate=model.install_gate)
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert "64 concurrent calls per entry" in finding.detail
+    assert "64 in flight together (guaranteed_concurrent_calls None)" in finding.detail
+
+
+def test_a_dropped_event_among_concurrent_calls_is_a_finding():
+    finding = _concurrent(_DropsOneEventModel())
+    assert finding.status is CheckStatus.FAILED
+    assert "8 concurrent ainvoke calls emitted 7" in finding.detail
+
+
+def test_a_duplicate_event_among_concurrent_calls_is_a_finding():
+    finding = _concurrent(_DuplicatesOneEventModel())
+    assert finding.status is CheckStatus.FAILED
+    assert "8 concurrent ainvoke calls emitted 9" in finding.detail
+
+
+def test_a_reservation_left_by_concurrent_calls_is_a_finding():
+    finding = _concurrent(_LeavesAReservationModel())
+    assert finding.status is CheckStatus.FAILED
+    assert "holds a reservation" in finding.detail
+
+
+def test_a_bound_below_the_declared_floor_is_a_finding(monkeypatch):
+    from fairlib.conformance import chat_models
+
+    # The gate expires quickly; the eight inside never become sixty-four.
+    monkeypatch.setattr(chat_models, "_GATE_WAIT_SECONDS", 0.3)
+    model = _BoundedModel()
+    finding = _concurrent(model, concurrency_gate=model.install_gate)
+    assert finding.status is CheckStatus.FAILED
+    assert "only 8 of 64 ainvoke calls were in flight together" in finding.detail
+
+
+def test_a_declared_floor_of_one_is_met_by_one_call_at_a_time():
+    model = _OneAtATimeModel()
+    finding = _concurrent(model, concurrency_gate=model.install_gate)
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert "1 in flight together (guaranteed_concurrent_calls 1)" in finding.detail
+
+
+def test_concurrent_calls_without_a_gate_pass_with_the_floor_unchecked():
+    finding = _concurrent(ConformingFakeModel())
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert "8 concurrent calls per entry" in finding.detail
+    assert "floor not checked: no concurrency_gate" in finding.detail
+
+
+def test_a_forged_concurrency_floor_is_a_finding():
+    finding = _concurrent(_ForgedFloorModel())
+    assert finding.status is CheckStatus.FAILED
+    assert finding.detail == "guaranteed_concurrent_calls is not a positive int or None"

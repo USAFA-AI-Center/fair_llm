@@ -19,6 +19,7 @@ def _record(**overrides):
         generation_options=frozenset({"max_tokens", "temperature"}),
         tool_results=False,
         max_stop_sequences=None,
+        guaranteed_concurrent_calls=None,
     )
     values.update(overrides)
     return ModelCapabilities(**values)
@@ -34,6 +35,7 @@ def _forged(**overrides):
         generation_options=frozenset(),
         tool_results=False,
         max_stop_sequences=None,
+        guaranteed_concurrent_calls=None,
     )
     values.update(overrides)
     forged = object.__new__(ModelCapabilities)
@@ -135,6 +137,7 @@ def test_tool_results_is_required():
             max_context_window=None,
             generation_options=frozenset(),
             max_stop_sequences=None,
+            guaranteed_concurrent_calls=None,
         )
 
 
@@ -610,6 +613,7 @@ def test_max_stop_sequences_is_required():
             max_context_window=None,
             generation_options=frozenset(),
             tool_results=False,
+            guaranteed_concurrent_calls=None,
         )
 
 
@@ -863,3 +867,36 @@ def test_a_fairlib_error_from_an_images_read_passes_unchanged():
             _ReaderModel(_record(vision=False)), [message]
         )
     assert info.value is raised
+
+
+# The concurrency floor: declared by every model, read by exact type.
+
+
+def test_guaranteed_concurrent_calls_is_required():
+    with pytest.raises(TypeError):
+        ModelCapabilities(  # type: ignore[call-arg]
+            streaming=True,
+            tool_calling=False,
+            vision=False,
+            max_context_window=None,
+            generation_options=frozenset(),
+            tool_results=False,
+            max_stop_sequences=None,
+        )
+
+
+@pytest.mark.parametrize(
+    ("floor", "fragment"),
+    [
+        ("8", "must be a positive int or None, got str"),
+        (0, "got a 0-bit non-negative int"),
+        (2**64, "got a 65-bit non-negative int"),
+    ],
+    ids=["not-an-int", "not-positive", "wider-than-64-bits"],
+)
+def test_a_concurrency_floor_that_is_not_a_positive_int_is_refused(floor, fragment):
+    with pytest.raises(ConfigurationError) as info:
+        _record(guaranteed_concurrent_calls=floor)
+    text = str(info.value)
+    assert "ModelCapabilities.guaranteed_concurrent_calls" in text
+    assert fragment in text
