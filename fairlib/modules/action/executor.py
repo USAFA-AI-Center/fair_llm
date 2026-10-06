@@ -487,7 +487,7 @@ class ToolExecutor(AbstractToolExecutor):
 
         # The security scanner inspects strings, so scan the normalized model's
         # serialized form, which carries every field's text.
-        if manager:
+        if manager is not None:
             try:
                 serialized = model.model_dump_json()
             except Exception as exc:

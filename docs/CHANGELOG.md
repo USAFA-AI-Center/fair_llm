@@ -1622,6 +1622,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The dispatch scans every tool input with `validate_input` on the effective security manager, the executor's own
+  or an enclosing scope's, whatever the manager's truth value: a manager that reads as False (one defining
+  `__len__` or `__bool__`) has each input scanned before the tool runs.
 - A work-queue job file whose `restart_backoff_seconds` is an int too large for a float is quarantined like any
   other malformed job file, so `claim`, `list_jobs` and `get` go on past it.
 - `write_text_atomic` sets a replaced file's mode on the temporary file before any data is written, so the text is

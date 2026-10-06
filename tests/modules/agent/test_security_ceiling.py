@@ -1338,6 +1338,42 @@ def test_a_manager_that_reads_as_false_still_begins_its_run() -> None:
     assert begun == [1]
 
 
+class _FalsyScanRefusing(BasicSecurityManager):
+    """A manager that reads as False and whose input scan refuses every input."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.scanned: List[str] = []
+
+    def __len__(self) -> int:
+        return 0
+
+    def validate_input(self, text: str) -> bool:
+        self.scanned.append(text)
+        return False
+
+
+@pytest.mark.parametrize("bound", ["own", "enclosing"])
+def test_a_manager_that_reads_as_false_still_scans_every_tool_input(bound: str) -> None:
+    """The dispatch's input scan runs on the effective manager whatever its truth value."""
+    manager = _FalsyScanRefusing(
+        capability_bag=CapabilityBag.from_grants(tools=["echo"], models=[MODEL])
+    )
+    assert not manager
+    echo = _Recorded("echo")
+    llm = _RecordingModel(
+        _turn(("echo", {"input": "INJECTED PAYLOAD"})), _final("done")
+    )
+    if bound == "own":
+        asyncio.run(_agent(llm, echo, manager=manager).arun("hi"))
+    else:
+        with security_manager_scope(manager):
+            asyncio.run(_agent(llm, echo).arun("hi"))
+    assert len(manager.scanned) == 1
+    assert "INJECTED PAYLOAD" in manager.scanned[0]
+    assert echo.runs == []
+
+
 def test_a_manager_without_begin_run_reads_as_not_offering_it() -> None:
     """A manager that holds no begin_run is read as not offering it."""
 
