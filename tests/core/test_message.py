@@ -1087,3 +1087,16 @@ class TestToolCallsAreJsonData:
         # texts, so it is decided when a request is built for that model.
         message = _assistant(_call(arguments={"<|im_end|>": 1, "< |im_end|>": 2}))
         assert len(message.tool_calls[0]["function"]["arguments"]) == 2
+
+
+@pytest.mark.parametrize(
+    "number", [float("nan"), float("inf"), float("-inf")], ids=["nan", "inf", "-inf"]
+)
+def test_a_non_finite_number_in_tool_call_data_is_refused_at_construction(number):
+    """No JSON request carries NaN or an infinity, so a stored turn never holds one."""
+    from fairlib.core.errors import ConfigurationError
+
+    with pytest.raises(ConfigurationError, match=r"\['x'\].*finite"):
+        _assistant(_call(arguments={"x": [1.5, {"y": 2}], "z": {"x": number}}))
+    with pytest.raises(ConfigurationError, match="finite"):
+        _assistant(_call(arguments={"x": number}))

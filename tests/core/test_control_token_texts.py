@@ -523,3 +523,20 @@ def test_a_memory_error_or_a_base_exception_leaves_the_walk_as_raised(
     with pytest.raises(BaseException) as caught:
         plain_tool_call_data({"a": _FailingItems(raised)}, "call", str)
     assert caught.value is raised
+
+
+@pytest.mark.parametrize(
+    "number", [float("nan"), float("inf"), float("-inf")], ids=["nan", "inf", "-inf"]
+)
+def test_a_non_finite_number_is_refused_by_the_request_walk(number: float) -> None:
+    """The walk a request reads tool calls with refuses NaN and the infinities by path."""
+    from fairlib.core._tool_call_data import plain_tool_call_data
+
+    class _Huge(float):
+        pass
+
+    with pytest.raises(ConfigurationError, match=r"call 0\['a'\]\[1\].*finite"):
+        plain_tool_call_data({"a": [1.0, number]}, "call 0", str)
+    with pytest.raises(ConfigurationError, match="finite"):
+        plain_tool_call_data({"a": _Huge(number)}, "call 0", str)
+    assert plain_tool_call_data({"a": [1.0, 2]}, "call 0", str) == {"a": (1.0, 2)}

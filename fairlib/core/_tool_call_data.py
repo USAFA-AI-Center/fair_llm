@@ -8,6 +8,7 @@ own leaf, so a stored turn holds only what a request can carry.
 from __future__ import annotations
 
 import collections.abc
+import math
 from typing import Any, Callable, Dict, List, Set
 
 from fairlib.core.errors import ConfigurationError
@@ -28,11 +29,12 @@ def plain_tool_call_data(value: Any, field: str, leaf: Callable[[str], str]) -> 
     The value is read by its real type. A str, a str subclass included,
     goes to leaf as an exact str; a mapping of any kind becomes a dict,
     its keys read the same way; a list or a tuple, a subclass included,
-    becomes a tuple; None, a bool, and an int or a float (a subclass read
-    as its exact base) are kept. Anything else (a set, bytes, a deque, any
-    other object) can carry text that no template or scan reads safely,
-    so it is refused rather than passed through, and so is nesting deeper
-    than _TOOL_CALL_DEPTH containers. Message reads every tool call it is
+    becomes a tuple; None, a bool, and an int or a finite float (a subclass
+    read as its exact base) are kept. Anything else (a set, bytes, a deque,
+    any other object) can carry text that no template or scan reads safely,
+    so it is refused rather than passed through, and so are NaN and the
+    infinities, which no JSON request carries, and nesting deeper than
+    _TOOL_CALL_DEPTH containers. Message reads every tool call it is
     built with through this walk, so a stored turn holds only what a
     request can carry, and the control-token neutralizer reads each call
     through it again with its own leaf. A MemoryError, and a BaseException
@@ -40,7 +42,8 @@ def plain_tool_call_data(value: Any, field: str, leaf: Callable[[str], str]) -> 
 
     Raises:
         ConfigurationError: Naming field and the path to the value, for a
-            value of any other type, a key that is not a str, two keys that
+            value of any other type, a float that is not finite, a key that
+            is not a str, two keys that
             read alike once leaf has rewritten them, a container that
             contains itself or nests too deep, or a container whose own
             methods fail while it is read.
@@ -62,7 +65,10 @@ def plain_tool_call_data(value: Any, field: str, leaf: Callable[[str], str]) -> 
         if exact_isinstance(value, int):
             return int.__int__(value)
         if exact_isinstance(value, float):
-            return float.__float__(value)
+            number = float.__float__(value)
+            if not math.isfinite(number):
+                raise refused(path, f"is {number!r}, a float that is not finite")
+            return number
         if not exact_isinstance(value, (collections.abc.Mapping, list, tuple)):
             raise refused(path, f"is a {type_name(value)}")
         if id(value) in active:

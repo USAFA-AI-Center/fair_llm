@@ -1581,13 +1581,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** a `Message`'s tool calls are plain JSON data, or the message is refused when it is built. A tool
   call is read by its real type: a `str` subclass as its text, any mapping as a dict, a list or tuple (a subclass
   included) as a tuple, an `int` or `float` subclass as its exact base; a set, bytes, a deque or any other object, a
-  key that is not a `str`, a container that contains itself, and arguments nesting more than `MAX_JSON_DEPTH`
-  containers (the strict reader's bound for a model's tool input) are refused with `ConfigurationError` naming the
-  tool call and the path, so a turn no request could carry is refused once, when it is built, rather than on every
-  later request. A request to a HuggingFace or Ollama model that declares control-token texts reads each tool call
-  by the same walk and also refuses two keys that read alike once their control-token texts are made inert; that
-  depends on the model's texts, so it is decided when the request is built. Migration: build tool-call arguments
-  from str, int, float, bool, None, mappings and lists.
+  `float` that is NaN or an infinity (no JSON request carries one), a key that is not a `str`, a container that
+  contains itself, and arguments nesting more than `MAX_JSON_DEPTH` containers (the strict reader's bound for a
+  model's tool input) are refused with `ConfigurationError` naming the tool call and the path, so a turn no request
+  could carry is refused once, when it is built, rather than on every later request. A request to a HuggingFace or
+  Ollama model that declares control-token texts reads each tool call by the same walk and also refuses two keys
+  that read alike once their control-token texts are made inert; that depends on the model's texts, so it is decided
+  when the request is built. Migration: build tool-call arguments from str, int, finite float, bool, None, mappings
+  and lists.
 - **Breaking:** `sandbox_worker.collect_artifacts` returns a `CollectedArtifacts` in place of a dict of files or a str
   reason. It holds exactly one outcome, built by `CollectedArtifacts.found(files)`, `.refused(reason)` or
   `.ran_out_of_memory()`, so no collection carries files beside a refusal or beside running out of memory; `files`
