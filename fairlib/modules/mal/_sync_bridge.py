@@ -5,8 +5,10 @@ under the resilience guard. run_sync runs that coroutine for a synchronous
 entry, whether or not an event loop is running on the calling thread.
 LoopBoundClient keeps an adapter's shared httpx.AsyncClient usable when a
 call arrives on another event loop, and call_client gives a synchronous
-entry a client of its own for the length of one call. back_off is the one
-awaited retry delay, so a waiting call holds no thread.
+entry a client of its own for the length of one call. tls_context is the
+one TLS context those clients verify with, so a per-call client costs no
+context build. back_off is the one awaited retry delay, so a waiting call
+holds no thread.
 
 Everything here is private to the MAL; the adapters supply their own
 client factories, so every client is still built in the adapter's module.
@@ -15,6 +17,7 @@ client factories, so every client is still built in the adapter's module.
 import asyncio
 import contextlib
 import contextvars
+import ssl
 import threading
 from typing import (
     Any,
@@ -38,6 +41,11 @@ T = TypeVar("T")
 WORKER_NAME = "fairlib-run-sync"
 # How long an interrupted caller waits for its cancelled call to finish.
 _REJOIN_SECONDS = 5.0
+
+# The TLS context every client the HTTP adapters build verifies with,
+# built on first use.
+_tls_context: Optional[ssl.SSLContext] = None
+_tls_lock = threading.Lock()
 
 
 class _Worker:
@@ -141,6 +149,23 @@ def run_sync(make_coro: Callable[[], Coroutine[Any, Any, T]]) -> T:
         worker.join(_REJOIN_SECONDS)
         raise
     return worker.outcome()
+
+
+def tls_context() -> ssl.SSLContext:
+    """The one TLS context the clients the HTTP adapters build verify with.
+
+    httpx builds a new verifying context for every client that is not
+    given one, which costs more than the rest of building the client, and
+    a synchronous call builds a client per call. This context is built once,
+    on first use, the way httpx builds its default (certifi, or
+    SSL_CERT_FILE / SSL_CERT_DIR when set), and shared by every client; an
+    ssl.SSLContext is safe to share across threads and event loops.
+    """
+    global _tls_context
+    with _tls_lock:
+        if _tls_context is None:
+            _tls_context = httpx.create_ssl_context()
+        return _tls_context
 
 
 async def back_off(seconds: float) -> None:

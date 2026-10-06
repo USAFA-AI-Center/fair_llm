@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `timeout` is the whole call's budget - every attempt, back-off and wait included. A back-off that would end past
     it is not slept, and the call ends with the failure it would have retried (carrying `retry_after`).
   - Construction and `get_health_status` keep their 30 s per-request bound.
+  - Every client it builds verifies with one TLS context, built once per process the way httpx builds its default
+    (`SSL_CERT_FILE` / `SSL_CERT_DIR` are read when it is built), so a synchronous call does not build one.
   - `invoke` and `stream` also work when called from a running event loop (a notebook cell).
   Migration: size `timeout` (through ModelManager, `llm.timeout`, default 120) as the whole call's budget. Tests that
   patched `fairlib.modules.mal.load_balancer_adapter.requests` patch the module's `httpx` for construction, and for

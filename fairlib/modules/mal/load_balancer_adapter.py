@@ -50,6 +50,7 @@ from fairlib.modules.mal._sync_bridge import (
     back_off,
     call_client,
     run_sync,
+    tls_context,
 )
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.schema_dialects import (
@@ -510,8 +511,10 @@ class LoadBalancerAdapter(AbstractChatModel):
         self._resilience.timeout = Resilience.normalize_timeout(value)
 
     def _new_client(self) -> Any:
-        """A new async httpx client for chat calls: no connection cap."""
-        return httpx.AsyncClient(timeout=self.timeout, limits=_uncapped_limits())
+        """A new async httpx client for chat calls: no connection cap, the shared TLS context."""
+        return httpx.AsyncClient(
+            timeout=self.timeout, limits=_uncapped_limits(), verify=tls_context()
+        )
 
     def _live_client(self) -> Any:
         """Return self.client, replaced when the running event loop changed."""
@@ -554,7 +557,9 @@ class LoadBalancerAdapter(AbstractChatModel):
         """
         try:
             with httpx.Client(
-                timeout=_MANAGER_READ_SECONDS, limits=_uncapped_limits()
+                timeout=_MANAGER_READ_SECONDS,
+                limits=_uncapped_limits(),
+                verify=tls_context(),
             ) as client:
                 response = client.get(f"{self.base_url}{path}")
                 response.raise_for_status()

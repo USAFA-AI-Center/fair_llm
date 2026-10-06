@@ -8,9 +8,11 @@ context, value and exception come through unchanged.
 
 import asyncio
 import contextvars
+import ssl
 import threading
 import time
 
+import httpx
 import pytest
 
 from fairlib.modules.mal import _sync_bridge
@@ -135,3 +137,31 @@ def test_an_interrupt_cancels_the_call_and_rejoins_the_worker(moment, monkeypatc
     else:
         assert cancelled.is_set()
     assert _workers_alive() == []
+
+
+def test_the_tls_context_is_built_once_and_shared_by_every_caller(monkeypatch):
+    builds = []
+    real_build = httpx.create_ssl_context
+
+    def counting_build(*args, **kwargs):
+        builds.append(threading.current_thread().name)
+        # Widen the window in which concurrent first callers could each build one.
+        time.sleep(0.05)
+        return real_build(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "create_ssl_context", counting_build)
+    monkeypatch.setattr(_sync_bridge, "_tls_context", None)
+    seen = []
+    callers = [
+        threading.Thread(target=lambda: seen.append(_sync_bridge.tls_context()))
+        for _ in range(8)
+    ]
+    for caller in callers:
+        caller.start()
+    for caller in callers:
+        caller.join(5.0)
+    seen.append(_sync_bridge.tls_context())
+    assert len(builds) == 1
+    assert len(seen) == 9
+    assert all(context is seen[0] for context in seen)
+    assert isinstance(seen[0], ssl.SSLContext)

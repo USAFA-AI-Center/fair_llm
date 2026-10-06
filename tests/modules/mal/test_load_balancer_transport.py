@@ -10,6 +10,7 @@ import json
 import logging
 import select
 import socket
+import ssl
 import threading
 import time
 from typing import Any, List, Optional
@@ -497,3 +498,36 @@ def test_retry_lines_are_warnings_only_when_verbose(monkeypatch, caplog):
         }
     assert quiet_levels == {logging.DEBUG}
     assert loud_levels == {logging.WARNING}
+
+
+def test_every_client_the_adapter_builds_shares_one_tls_context(monkeypatch, managers):
+    # A synchronous call builds a client of its own; none of them, nor the
+    # shared async client or the manager reads, builds a TLS context.
+    verifies: List[Any] = []
+
+    class RecordingAsyncClient(httpx.AsyncClient):
+        def __init__(self, **kwargs: Any) -> None:
+            verifies.append(kwargs.get("verify"))
+            super().__init__(**kwargs)
+
+    class RecordingClient(httpx.Client):
+        def __init__(self, **kwargs: Any) -> None:
+            verifies.append(kwargs.get("verify"))
+            super().__init__(**kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", RecordingAsyncClient)
+    monkeypatch.setattr(httpx, "Client", RecordingClient)
+    manager = managers()
+    adapter = _adapter(manager)
+    outcomes = within(
+        10,
+        lambda: (
+            [_one(adapter, "sync", i) for i in range(3)] + [_one(adapter, "async", 3)]
+        ),
+    )
+    adapter.get_supported_models()
+    assert [_kind(o) for o in outcomes] == [f"reply {i}" for i in range(4)]
+    # One construction read, the shared client, three per-call clients, one read.
+    assert len(verifies) == 6
+    assert isinstance(verifies[0], ssl.SSLContext)
+    assert all(verify is verifies[0] for verify in verifies)
