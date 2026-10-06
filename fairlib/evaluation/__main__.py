@@ -1,8 +1,16 @@
-"""Command line for the evaluation grid: python -m fairlib.evaluation run|report.
+"""Command line for the evaluation grid and the load instrument: python -m fairlib.evaluation.
 
-run executes cells (route x planner x condition over the task set) and
+run executes grid cells (route x planner x condition over the task set) and
 writes their evidence; report writes SUMMARY.md (and DIFF.md against an
-earlier run). Progress goes to the log on stderr; results go to files.
+earlier run). load run measures one route under concurrent calls, one cell
+(a level and an entry) at a time, and with a baseline compares each gated
+cell to it; load merge folds repetitions into a report and a baseline; load
+compare checks a run's cells against a baseline again. The load commands
+exit 0 when every invariant holds and every gated timing is inside the
+margin, 1 when a timing is outside it, 3 when an invariant breaks, and 2
+for refused input (a fingerprint that differs from the baseline's, or a
+declared concurrency floor that is neither a positive int nor None
+included). Progress goes to the log on stderr; results go to files.
 """
 
 from __future__ import annotations
@@ -13,10 +21,13 @@ import json
 import logging
 import sys
 from pathlib import Path
-from typing import List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
-from fairlib.core.errors import ConfigurationError
+from fairlib.core.errors import ConfigurationError, FairlibError
+from fairlib.core.limits import exception_text, exception_type_name
 from fairlib.core.log import get_logger
+from fairlib.evaluation import _load_files as files
+from fairlib.evaluation import load
 from fairlib.evaluation.composition import PLANNERS, GridComposition, load_routes
 from fairlib.evaluation.conditions import CONDITIONS, condition_by_name
 from fairlib.evaluation.report import write_report
@@ -78,7 +89,196 @@ def _parser() -> argparse.ArgumentParser:
     report = commands.add_parser("report", help="write SUMMARY.md (and DIFF.md)")
     report.add_argument("root", type=Path, help="evidence directory of a run")
     report.add_argument("--diff", type=Path, help="an earlier run to diff against")
+    _load_parser(commands)
     return parser
+
+
+def _load_parser(commands: argparse._SubParsersAction) -> None:
+    measure = commands.add_parser(
+        "load", help="measure one route under concurrent calls"
+    )
+    actions = measure.add_subparsers(dest="load_command", required=True)
+    gated = ",".join(str(level) for level in load.GATED_LEVELS)
+    run = actions.add_parser("run", help="run load cells and write their reports")
+    run.add_argument("--routes-file", type=Path, required=True, help="routes document")
+    run.add_argument("--route", required=True, help="the route alias to measure")
+    run.add_argument("--levels", help="comma-separated concurrency levels")
+    run.add_argument(
+        "--entries",
+        default=",".join(load.ENTRIES),
+        help=f"comma-separated entries (default {','.join(load.ENTRIES)})",
+    )
+    run.add_argument(
+        "--cell",
+        action="append",
+        default=[],
+        help="one LEVEL:ENTRY cell to run, instead of --levels (repeatable)",
+    )
+    run.add_argument("--reps", type=int, default=1, help="repetitions per cell")
+    run.add_argument("--out", type=Path, required=True, help="evidence directory")
+    run.add_argument("--baseline", type=Path, help="a baseline file to compare to")
+    run.add_argument(
+        "--fingerprint",
+        action="append",
+        default=[],
+        help="KEY=VALUE identifying the environment (repeatable)",
+    )
+    run.add_argument(
+        "--latency-objective",
+        type=float,
+        default=load.LATENCY_OBJECTIVE_SECONDS,
+        help="the p95 in seconds a sustained level stays within",
+    )
+    run.add_argument(
+        "--gated-levels",
+        default=gated,
+        help=f"levels whose timings are compared (default {gated})",
+    )
+    merge = actions.add_parser(
+        "merge", help="merge repetitions into a report and a baseline"
+    )
+    merge.add_argument("dirs", type=Path, nargs="+", help="evidence directories")
+    merge.add_argument("--report", type=Path, required=True, help="Markdown report")
+    merge.add_argument(
+        "--write-baseline", type=Path, required=True, help="baseline file to write"
+    )
+    merge.add_argument(
+        "--latency-objective",
+        type=float,
+        default=load.LATENCY_OBJECTIVE_SECONDS,
+        help="the p95 in seconds a sustained level stays within",
+    )
+    compare = actions.add_parser("compare", help="compare a run to a baseline")
+    compare.add_argument("dir", type=Path, help="evidence directory of a load run")
+    compare.add_argument("--baseline", type=Path, required=True, help="baseline file")
+    compare.add_argument(
+        "--gated-levels",
+        default=gated,
+        help=f"levels whose timings are compared (default {gated})",
+    )
+
+
+def _levels(text: str, option: str) -> List[int]:
+    levels: List[int] = []
+    for name in _names(text) or []:
+        if not name.isdigit() or int(name) < 1:
+            raise ConfigurationError(f"{option} takes positive integers; got {name!r}.")
+        levels.append(int(name))
+    if not levels:
+        raise ConfigurationError(f"{option} names no level.")
+    return levels
+
+
+def _load_cells(args: argparse.Namespace) -> List[Tuple[int, str]]:
+    if args.cell:
+        if args.levels:
+            raise ConfigurationError("Give --cell or --levels, not both.")
+        cells: List[Tuple[int, str]] = []
+        for text in args.cell:
+            level, _, entry = text.partition(":")
+            cells.append((_levels(level, "--cell")[0], entry))
+    elif args.levels:
+        entries = _names(args.entries) or []
+        cells = [
+            (level, entry)
+            for level in _levels(args.levels, "--levels")
+            for entry in entries
+        ]
+    else:
+        raise ConfigurationError("Give --levels or --cell.")
+    unknown = sorted({entry for _, entry in cells} - set(load.ENTRIES))
+    if unknown or not cells:
+        raise ConfigurationError(
+            f"Unknown entry {', '.join(unknown) or '(none)'}; the entries are "
+            f"{', '.join(load.ENTRIES)}."
+        )
+    return cells
+
+
+def _pairs(texts: Sequence[str]) -> Dict[str, str]:
+    pairs: Dict[str, str] = {}
+    for text in texts:
+        key, sep, value = text.partition("=")
+        if not sep or not key.strip():
+            raise ConfigurationError(f"--fingerprint takes KEY=VALUE; got {text!r}.")
+        pairs[key.strip()] = value.strip()
+    return pairs
+
+
+def _report_verdict(code: int, lines: Sequence[str]) -> int:
+    for line in lines:
+        logger.error("%s", line)
+    logger.info(
+        "load verdict: %s",
+        {0: "pass", 1: "timing outside the margin", 3: "invariant breach"}[code],
+    )
+    return code
+
+
+async def _load_run(args: argparse.Namespace) -> int:
+    cells = _load_cells(args)
+    if args.reps < 1:
+        raise ConfigurationError("--reps must be at least 1.")
+    marks = _pairs(args.fingerprint)
+    gated = _levels(args.gated_levels, "--gated-levels")
+    baseline = files.read_baseline(args.baseline) if args.baseline else None
+    model = GridComposition(load_routes(args.routes_file)).route(args.route)
+    reports: List[load.LoadReport] = []
+    for level, entry in cells:
+        for _ in range(args.reps):
+            profile = load.LoadProfile(concurrency=level, entry=entry)
+            report = await load.run_load(
+                model, profile, route=args.route, fingerprint=marks
+            )
+            path = files.write_cell(args.out, report)
+            logger.info(
+                "%s: %d calls, %.2f replies/s, p95 %s s, outcomes %s",
+                path.name,
+                report.calls,
+                report.throughput_rps,
+                files.seconds(report.latency_p95_s),
+                files.outcome_text(report.outcomes),
+            )
+            reports.append(report)
+    for line in files.capacity_lines(reports, args.latency_objective):
+        logger.info("%s", line)
+    return _report_verdict(*files.verdict(reports, baseline, gated))
+
+
+def _load_merge(args: argparse.Namespace) -> int:
+    merged = files.merge(files.read_cells(args.dirs))
+    args.report.parent.mkdir(parents=True, exist_ok=True)
+    args.report.write_text(
+        files.render(merged, args.latency_objective), encoding="utf-8"
+    )
+    files.write_baseline(args.write_baseline, merged)
+    logger.info("wrote %s and %s", args.report, args.write_baseline)
+    return _report_verdict(*files.verdict(merged, None, ()))
+
+
+def _load_compare(args: argparse.Namespace) -> int:
+    reports = files.read_cells([args.dir])
+    baseline = files.read_baseline(args.baseline)
+    gated = _levels(args.gated_levels, "--gated-levels")
+    return _report_verdict(*files.verdict(reports, baseline, gated))
+
+
+def _load(args: argparse.Namespace) -> int:
+    try:
+        if args.load_command == "merge":
+            return _load_merge(args)
+        if args.load_command == "compare":
+            return _load_compare(args)
+        return asyncio.run(_load_run(args))
+    except ConfigurationError:
+        raise
+    except FairlibError as exc:
+        # A route that cannot be built or reached is refused input, never a
+        # timing or an invariant verdict.
+        raise ConfigurationError(
+            f"the load run could not start: {exception_type_name(exc)}: "
+            f"{exception_text(exc)}"
+        ) from exc
 
 
 async def _run(args: argparse.Namespace) -> int:
@@ -161,6 +361,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             for path in write_report(args.root, before=args.diff):
                 logger.info("wrote %s", path)
             return 0
+        if args.command == "load":
+            return _load(args)
         return asyncio.run(_run(args))
     except ConfigurationError as exc:
         logger.error("%s", exc)

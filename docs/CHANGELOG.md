@@ -1963,6 +1963,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `fairlib.evaluation.load` (`run_load`, `LoadProfile`, `LoadReport` with `LoadReport.compare`) and
+  `python -m fairlib.evaluation load run | merge | compare`:
+  - concurrent sync, async and streaming load against any configured route or chat model;
+  - reports throughput, p50/p95/p99, time to first content (marked simulated for a model that does not stream),
+    outcomes by `DegradedResponse` kind, the route's declared concurrency floor, and the sustained concurrency and
+    what happens past it;
+  - exact budget and event invariants;
+  - exit 1 for a timing outside the baseline margin, 3 for an invariant breach, 2 for refused input.
 - `ConcurrencyGate` (in `fairlib.conformance` and at the top level); `ChatModelConformanceCase.concurrency_gate` and
   `ChatModelConformanceCase.billed_stream_failure_mode` (a stream arm of `billed_failure_accounting`).
 - `BaseAgent.replace_checkpoints(checkpoints)`: replaces the agent's recorded checkpoints, refusing an entry that is
