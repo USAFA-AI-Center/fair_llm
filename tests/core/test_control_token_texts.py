@@ -615,3 +615,35 @@ def test_a_declaration_branching_deeper_than_the_tree_bound_finds_the_same_start
     assert found == _flat_starts(declared, value)
     assert len(found) == 3
     assert pattern.pattern.startswith("(?=(?:<" + "a" * (deep - 1))
+
+
+def test_the_flat_alternation_of_a_deep_declaration_matches_metacharacters_literally() -> (
+    None
+):
+    """A declared text holding regex metacharacters is a literal in the flat fallback too."""
+    import re
+
+    from fairlib.core.interfaces import llm
+
+    deep = llm._PREFIX_TREE_DEPTH + 6
+    special = "<[a|b]>"
+    declared = frozenset(
+        {"<" + "a" * depth + "b" for depth in range(deep)}
+        | {"<" + "a" * depth + "c" for depth in range(deep)}
+        | {special, "x.y"}
+    )
+    model = _Declared()
+    model.declared = declared
+    pattern = model._control_text_pattern()
+    assert pattern is not None
+    assert pattern.pattern.startswith("(?=(?:")
+    assert re.escape(special) in pattern.pattern
+    near_misses = "<a> <|> xzy x-y"
+    value = f"{near_misses} {special} x.y"
+    found = [match.start() for match in pattern.finditer(value)]
+    assert found == _flat_starts(declared, value)
+    assert found == [value.index(special), value.index("x.y")]
+    neutral = _neutral_text(model, value)
+    assert special not in neutral
+    assert "x.y" not in neutral
+    assert neutral.startswith(near_misses + " ")
