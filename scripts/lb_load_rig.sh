@@ -102,6 +102,7 @@ stop_tree() {
 }
 
 down() {
+    stop_tree "$STATE/cli.pid"
     stop_tree "$STATE/sampler.pid"
     stop_tree "$STATE/manager.pid"
     for port in "${PORTS[@]}"; do
@@ -182,7 +183,7 @@ start_ollama() {
         uuid="$(nvidia-smi -i "${GPU_INDEXES[$i]}" --query-gpu=uuid --format=csv,noheader)"
         env CUDA_VISIBLE_DEVICES="$uuid" OLLAMA_HOST="127.0.0.1:$port" \
             OLLAMA_MODELS="$MODELS_DIR" OLLAMA_NUM_PARALLEL=8 OLLAMA_CONTEXT_LENGTH=8192 \
-            OLLAMA_KEEP_ALIVE=-1 OLLAMA_NOPRUNE=1 OLLAMA_MAX_LOADED_MODELS=1 \
+            OLLAMA_KEEP_ALIVE=-1 OLLAMA_NOPRUNE=1 OLLAMA_MAX_LOADED_MODELS=1 OLLAMA_VULKAN=0 \
             "$OLLAMA_BIN" serve >"$OUT/logs/ollama-$port.log" 2>&1 &
         echo "$!" >"$STATE/ollama-$port.pid"
     done
@@ -199,7 +200,27 @@ start_ollama() {
     local busy
     busy="$(foreign_pids | tr '\n' ' ')"
     [ -z "${busy// /}" ] || die "GPU2/GPU3 hold foreign PID(s) $busy after warm-up"
+    placement_check
     log "rig PIDs on GPU2/GPU3: $(nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory --format=csv,noheader | tr '\n' ';')"
+}
+
+# Each server's processes hold memory on its own GPU only, and on no other.
+# (Ollama's Vulkan backend ignores CUDA_VISIBLE_DEVICES, so the rig turns it
+# off; this check refuses the run if a server landed elsewhere anyway.)
+placement_check() {
+    local i port uuid tree pid on
+    for i in 0 1; do
+        port="${PORTS[$i]}"
+        uuid="$(nvidia-smi -i "${GPU_INDEXES[$i]}" --query-gpu=uuid --format=csv,noheader)"
+        tree=" $(tree_pids "$(cat "$STATE/ollama-$port.pid")" | tr '\n' ' ') "
+        on=0
+        while IFS=', ' read -r pid gpu; do
+            [[ "$tree" == *" $pid "* ]] || continue
+            [ "$gpu" = "$uuid" ] || die "the Ollama server on $port runs on $gpu, not GPU${GPU_INDEXES[$i]} ($uuid)"
+            on=1
+        done < <(nvidia-smi --query-compute-apps=pid,gpu_uuid --format=csv,noheader)
+        [ "$on" -eq 1 ] || die "the Ollama server on $port holds no memory on GPU${GPU_INDEXES[$i]}"
+    done
 }
 
 start_manager() {
@@ -261,18 +282,18 @@ run_one() {
     [ -z "$baseline" ] || extra+=(--baseline "$baseline")
     start_manager "$@"
     start_sampler
+    local env_args=(-u FAIR_LLM_SETTINGS)
+    [ -z "$settings" ] || env_args=(FAIR_LLM_SETTINGS="$settings")
+    # In the background, so a signal reaches the rig's trap at once.
+    env "${env_args[@]}" "$PY" -m fairlib.evaluation load run \
+        --routes-file "$OUT/routes.yml" --route lb --cell "$level:$entry" --reps 1 \
+        --out "$tmp" "${extra[@]}" "${FINGERPRINT[@]}" >>"$OUT/logs/load.log" 2>&1 &
+    echo "$!" >"$STATE/cli.pid"
     set +e
-    if [ -n "$settings" ]; then
-        env FAIR_LLM_SETTINGS="$settings" "$PY" -m fairlib.evaluation load run \
-            --routes-file "$OUT/routes.yml" --route lb --cell "$level:$entry" --reps 1 \
-            --out "$tmp" "${extra[@]}" "${FINGERPRINT[@]}" >>"$OUT/logs/load.log" 2>&1
-    else
-        env -u FAIR_LLM_SETTINGS "$PY" -m fairlib.evaluation load run \
-            --routes-file "$OUT/routes.yml" --route lb --cell "$level:$entry" --reps 1 \
-            --out "$tmp" "${extra[@]}" "${FINGERPRINT[@]}" >>"$OUT/logs/load.log" 2>&1
-    fi
+    wait "$!"
     CELL_CODE=$?
     set -e
+    rm -f "$STATE/cli.pid"
     mkdir -p "$tmp"
     curl -sf "$MANAGER_URL/stats" >"$tmp/stats.json" || echo '{}' >"$tmp/stats.json"
     stop_tree "$STATE/sampler.pid"
@@ -457,7 +478,11 @@ cmd_up() {
     rig_up
     start_manager
     log "rig up: manager $MANAGER_URL, Ollama on ${PORTS[*]}; interrupt to stop"
-    while true; do sleep 3600; done
+    while true; do
+        # A background sleep, so a signal reaches the trap at once.
+        sleep 3600 &
+        wait "$!"
+    done
 }
 
 cmd_baseline() {
