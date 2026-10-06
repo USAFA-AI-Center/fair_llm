@@ -30,7 +30,7 @@ from fairlib.core.interfaces.llm import (
     ModelDescription,
 )
 from fairlib.core.json_utils import plain_data
-from fairlib.core.limits import exception_text, exception_type_name
+from fairlib.core.limits import exact_str, exception_text, exception_type_name
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Role, Usage
 from fairlib.modules.mal.resilience import Resilience
@@ -217,12 +217,14 @@ def _could_spell_a_control_token(messages: List[Message]) -> bool:
     the vocabulary whatever its text (_carries_tool_turn), and the
     neutralizer then reads every string of its tool calls
     (_neutral_messages), so the scan never decides for a tool call.
+    Content is read as its exact text (exact_str), so a str subclass that
+    answers containment for itself cannot keep the scan quiet.
     """
-    return any(
-        character in message.content
-        for message in messages
-        for character in _TRIGGER_CHARACTERS
-    )
+    for message in messages:
+        content = exact_str(message.content)
+        if any(character in content for character in _TRIGGER_CHARACTERS):
+            return True
+    return False
 
 
 def _show_vocabulary(show: Dict[str, Any]) -> Optional[frozenset[str]]:

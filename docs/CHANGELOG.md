@@ -410,7 +410,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reads it once from the server's `/api/show` reply (verbose: the same reply
   gives the model's control-token vocabulary) on the first request that
   carries a tool turn (a tool message or an assistant's tool calls) or whose
-  message content holds `<` or `[`, under that call's deadline and circuit breaker,
+  message content, read as its exact text (a `str` subclass cannot answer for
+  itself), holds `<` or `[`, under that call's deadline and circuit breaker,
   and declares True only when the capabilities list contains "tools" and the
   template renders both a tool-role turn and the assistant's tool calls (False
   before that request; a request with neither never reads it and never fails

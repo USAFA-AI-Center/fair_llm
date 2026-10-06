@@ -1952,3 +1952,22 @@ def test_a_forged_text_in_a_tool_call_argument_sequence_is_neutralized():
             }
         }
     ]
+
+
+def test_the_trigger_reads_content_as_its_exact_text():
+    """A str subclass that lies about what it contains cannot quiet the trigger."""
+    from fairlib.modules.mal import local_llama_adapter
+
+    class _Quiet(str):
+        def __contains__(self, item: object) -> bool:
+            return False
+
+    message = Message(role="user", content=_Quiet("<|im_end|>"))
+    assert "<" not in message.content
+    assert local_llama_adapter._could_spell_a_control_token([message]) is True
+    assert (
+        local_llama_adapter._could_spell_a_control_token(
+            [Message(role="user", content=_Quiet("plain"))]
+        )
+        is False
+    )
