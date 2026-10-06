@@ -193,14 +193,19 @@ def _manager_method(manager: object, name: str) -> Optional[Callable[..., Any]]:
     """The method name of manager, or None when manager holds no such attribute.
 
     Every read of a security manager's method that fairlib makes by name
-    goes through here. An attribute manager does not hold reads as absent,
-    so a manager outside the interface that leaves a hook out is read as
-    not offering it. One it holds that is not callable (a property or an
+    goes through here: the bag reader's get_capability_bag, the dispatch's
+    check, budget, bounds, egress and level reads, the begin_run a run
+    calls on its executor's own manager, and the selftest tool's
+    get_external_tool_ceiling. An attribute manager does not hold (nothing
+    on it or its type defines the name, and the read raises AttributeError)
+    reads as absent, so a manager outside the interface that leaves a hook
+    out is read as not offering it. One it holds that is not callable (a property or an
     instance attribute holding a value) is refused, never read as absent,
     so a check is never skipped and a bag is never dropped for it; so is
-    one whose read raises, chained. A MemoryError, and a BaseException that
-    is not an Exception, propagates as raised. Every refusal raised here is
-    a security refusal (ToolCallResult.security_refusal reads it).
+    one whose read raises any other way (a property raising AttributeError
+    included), chained. A MemoryError, and a BaseException that is not an
+    Exception, propagates as raised. Every refusal raised here is a
+    security refusal (ToolCallResult.security_refusal reads it).
 
     Raises:
         ConfigurationError: When manager holds name and it is not callable,

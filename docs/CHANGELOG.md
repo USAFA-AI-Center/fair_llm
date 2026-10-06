@@ -1547,8 +1547,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `validate_network_egress`, `available_levels`), as something that is not callable (a property or an instance
   attribute holding a value), or whose read of it raises, is refused with `ConfigurationError` naming the manager,
   the method and what it holds, and the refusal ends the agent's run as a refused bag read does; the check is never
-  skipped and the bag never read as absent. A manager that does not hold the method is read as not offering it.
-  Migration: define the method as a method.
+  skipped and the bag never read as absent. `begin_run`, which a `SimpleAgent` run calls on its executor's own
+  manager before its first model call, is read the same way: held as something not callable, or raising when read,
+  it ends the run with that `ConfigurationError` before any model call, and it is called on any manager the
+  executor holds, whatever the manager's truth value. The selftest tool's `bag` command reads
+  `get_external_tool_ceiling` the same way and fails with that refusal. A manager that does not hold the method is
+  read as not offering it. Migration: define the method as a method.
 - **Breaking:** `SimpleAgent` binds its event bus on its executor's security manager only when that manager is an
   `AbstractSecurityManager`; a manager outside the interface receives no bus, so it publishes no `BoundedRunEvent` or
   `BudgetExceededEvent` where the agent listens. Migration: subclass `AbstractSecurityManager`.

@@ -107,6 +107,7 @@ from fairlib.core.message import (
 )
 from fairlib.core.model_invocation import reply_usage
 from fairlib.core.security_context import (
+    _manager_method,
     current_security_manager,
     reset_security_manager,
     set_security_manager,
@@ -601,7 +602,10 @@ class SimpleAgent(BaseAgent):
                 manager holds get_capability_bag or a method the dispatch
                 reads as something not callable), at the run's start or at
                 any dispatch or tool read of the run, raised as a refusal
-                of a call is; or when the wired tool executor breaks the
+                of a call is; when the executor's own manager holds
+                begin_run as something not callable, or reading it raises,
+                raised before any model call; or when the wired tool
+                executor breaks the
                 batch contract - it returned a result list not aligned 1:1
                 with the turn's actions, or raised from aexecute_batch (a
                 tool's own failure never raises here; it becomes a failure
@@ -675,13 +679,18 @@ class SimpleAgent(BaseAgent):
         # The run's generation options are a provider-neutral contract of the
         # agent channel; a name outside it is refused here, before any call.
         generation_options = checked_generation_options(generation_options)
-        # For stateless worker agents, clear memory at the start of each task.
+        # The executor's own manager begins the run (its per-run EXTERNAL
+        # counter), read by the strict reader: a begin_run held as a value,
+        # or one whose read raises, ends the run typed before any model call.
         security_manager = getattr(self.tool_executor, "security_manager", None)
         begin = (
-            getattr(security_manager, "begin_run", None) if security_manager else None
+            None
+            if security_manager is None
+            else _manager_method(security_manager, "begin_run")
         )
-        if callable(begin):
+        if begin is not None:
             begin()
+        # For stateless worker agents, clear memory at the start of each task.
         if self.stateless and not resume:
             self.memory.clear()
 

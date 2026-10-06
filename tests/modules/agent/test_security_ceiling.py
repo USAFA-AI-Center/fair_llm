@@ -1280,3 +1280,168 @@ def test_an_exact_attenuation_refusal_is_rebuilt_with_its_own_cause() -> None:
     assert refusals[0] is not refusals[1]
     assert all(r is not None and r.__cause__ is root for r in refusals)
     assert all(r is not None and r.parent == parent for r in refusals)
+
+
+class _BeginRunUnreadable(BasicSecurityManager):
+    """A manager whose begin_run read raises, as a property over an offline store does."""
+
+    @property
+    def begin_run(self) -> Any:  # type: ignore[override]
+        raise RuntimeError("hook store offline")
+
+
+def _begin_run_not_callable() -> BasicSecurityManager:
+    """A manager whose begin_run is an instance attribute holding a value."""
+    manager = BasicSecurityManager()
+    manager.begin_run = True  # type: ignore[method-assign,assignment]
+    return manager
+
+
+@pytest.mark.parametrize(
+    "make",
+    [_BeginRunUnreadable, _begin_run_not_callable],
+    ids=["raising-read", "not-callable"],
+)
+def test_a_begin_run_that_cannot_be_read_as_a_method_ends_the_run_before_the_model(
+    make: Any,
+) -> None:
+    """The run's start reads begin_run through the strict reader: refused typed, never skipped."""
+    from fairlib.core.security_context import _is_security_refusal
+
+    echo = _Recorded("echo")
+    llm = _RecordingModel(_final("done"))
+    agent = _agent(llm, echo, manager=make())
+    with pytest.raises(ConfigurationError, match="begin_run") as info:
+        asyncio.run(agent.arun("hi"))
+    assert _is_security_refusal(info.value)
+    if make is _BeginRunUnreadable:
+        assert type(info.value.__cause__) is RuntimeError
+        assert "hook store offline" in str(info.value)
+    assert llm.calls == 0
+
+
+def test_a_manager_that_reads_as_false_still_begins_its_run() -> None:
+    """begin_run is called on the executor's own manager whatever its truth value."""
+    begun: List[int] = []
+
+    class _Empty(BasicSecurityManager):
+        def __len__(self) -> int:
+            return 0
+
+        def begin_run(self) -> None:
+            begun.append(1)
+            super().begin_run()
+
+    llm = _RecordingModel(_final("done"))
+    agent = _agent(llm, _Recorded("echo"), manager=_Empty())
+    assert asyncio.run(agent.arun("hi")) == "done"
+    assert begun == [1]
+
+
+def test_a_manager_without_begin_run_reads_as_not_offering_it() -> None:
+    """A manager that holds no begin_run is read as not offering it."""
+
+    class _NoBeginRun:
+        def __getattribute__(self, name: str) -> Any:
+            if name == "begin_run":
+                raise AttributeError(name)
+            return object.__getattribute__(self, name)
+
+    from fairlib.core.security_context import _manager_method
+
+    assert _manager_method(_NoBeginRun(), "begin_run") is None
+
+
+# Names a security manager answers that fairlib reads by name; begin_run and
+# get_external_tool_ceiling are read from managers that offer them.
+_MANAGER_READ_EXTRA = frozenset({"begin_run", "get_external_tool_ceiling"})
+
+# Reads by name of a manager method name that are not a read of a manager,
+# each with the reason it is not; empty while there is none.
+_NOT_A_MANAGER_READ: dict = {}
+
+
+def _manager_method_names() -> frozenset:
+    """Every public name AbstractSecurityManager defines, plus the extra hooks."""
+    from fairlib.core.interfaces.security import AbstractSecurityManager
+
+    names = {
+        name
+        for cls in AbstractSecurityManager.__mro__
+        if cls is not object
+        for name in vars(cls)
+        if not name.startswith("_")
+    }
+    return frozenset(names | _MANAGER_READ_EXTRA)
+
+
+def _reads_by_name(source: str, names: frozenset) -> List[tuple]:
+    """Each getattr, hasattr or getattr_static of a constant name in names: (line, function)."""
+    import ast
+
+    found = []
+    tree = ast.parse(source)
+    scopes = {}
+    for scope in ast.walk(tree):
+        if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for inner in ast.walk(scope):
+                scopes.setdefault(id(inner), scope.name)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or len(node.args) < 2:
+            continue
+        func = node.func
+        called = (
+            func.id
+            if isinstance(func, ast.Name)
+            else func.attr
+            if isinstance(func, ast.Attribute)
+            else None
+        )
+        if called not in ("getattr", "hasattr", "getattr_static"):
+            continue
+        name = node.args[1]
+        if isinstance(name, ast.Constant) and name.value in names:
+            found.append((node.lineno, scopes.get(id(node), "<module>")))
+    return found
+
+
+def test_the_manager_read_guard_sees_getattr_hasattr_and_getattr_static() -> None:
+    """A read by getattr, hasattr or inspect.getattr_static of a manager method name is seen."""
+    names = frozenset({"begin_run"})
+    assert _reads_by_name('getattr(manager, "begin_run", None)', names) == [
+        (1, "<module>")
+    ]
+    assert _reads_by_name('def f(m):\n    return hasattr(m, "begin_run")', names) == [
+        (2, "f")
+    ]
+    assert _reads_by_name(
+        'import inspect\ninspect.getattr_static(m, "begin_run", None)', names
+    ) == [(2, "<module>")]
+    assert _reads_by_name('getattr(manager, "other", None)', names) == []
+    assert _reads_by_name("getattr(manager, name)", names) == []
+    assert {"check_tool_capability", "get_capability_bag", "begin_run"} <= (
+        _manager_method_names()
+    )
+
+
+def test_every_manager_method_read_by_name_in_fairlib_goes_through_the_strict_reader() -> (
+    None
+):
+    """No module reads a security manager's method by name except _manager_method."""
+    from pathlib import Path
+
+    import fairlib
+
+    root = Path(fairlib.__file__).parent
+    names = _manager_method_names()
+    readers = [
+        f"{relative}:{line} ({function})"
+        for path in sorted(root.rglob("*.py"))
+        for relative in [path.relative_to(root).as_posix()]
+        for line, function in _reads_by_name(path.read_text(encoding="utf-8"), names)
+        if not (
+            relative == "core/security_context.py" and function == "_manager_method"
+        )
+        and f"{relative}:{function}" not in _NOT_A_MANAGER_READ
+    ]
+    assert readers == []

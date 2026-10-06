@@ -1901,3 +1901,38 @@ class TestADeclarationRefusedBeforeAnySpawn:
         assert type(cause) is ConfigurationError
         assert "through a link" in str(cause)
         assert spawned == []
+
+
+class TestTheBagCommandReadsTheCeilingStrictly:
+    def test_a_ceiling_held_as_a_value_fails_the_bag_command_typed(self) -> None:
+        """The diagnostic ceiling read is the strict reader's: a value held there fails the command."""
+        from fairlib.core.security_context import (
+            _is_security_refusal,
+            security_manager_scope,
+        )
+        from fairlib.modules.security.sandbox_selftest import _bound_bag_view
+
+        manager = BasicSecurityManager()
+        manager.get_external_tool_ceiling = 3  # type: ignore[method-assign,assignment]
+        with security_manager_scope(manager):
+            with pytest.raises(
+                ConfigurationError, match="get_external_tool_ceiling"
+            ) as info:
+                _bound_bag_view()
+            with pytest.raises(ConfigurationError, match="get_external_tool_ceiling"):
+                asyncio.run(SelftestTool().acall(StringInput(input="bag")))
+        assert _is_security_refusal(info.value)
+
+    def test_a_manager_without_the_ceiling_reports_none(self) -> None:
+        """A manager that offers no get_external_tool_ceiling reports no ceiling."""
+        from fairlib.core.security_context import security_manager_scope
+        from fairlib.modules.security.sandbox_selftest import _bound_bag_view
+
+        class _NoCeiling(AbstractSecurityManager):
+            def validate_input(self, input_data: Any, schema: Any = None) -> bool:
+                return True
+
+        with security_manager_scope(_NoCeiling()):
+            view = _bound_bag_view()
+        assert view["manager"] == "_NoCeiling"
+        assert view["external_ceiling"] is None
