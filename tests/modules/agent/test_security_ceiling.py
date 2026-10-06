@@ -1567,3 +1567,125 @@ def test_the_seam_refusal_of_no_manager_names_no_security_manager(binder: str) -
     text = str(info.value)
     assert "(no security manager)" in text
     assert "NoneType" not in text
+
+
+class _OwnAttenuationOnEgress(BasicSecurityManager):
+    """A manager whose egress check raises an attenuation refusal of its own, unmarked."""
+
+    def validate_network_egress(self, host: str, port: int) -> None:
+        raise CapabilityAttenuationError("egress store narrower than the request")
+
+
+def test_an_attenuation_refusal_the_egress_check_raises_is_no_egress_denial(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A manager's own CapabilityAttenuationError from the egress check ends the run as itself."""
+    import logging
+
+    from fairlib.core.events import NetworkEgressDeniedEvent
+
+    bag = CapabilityBag.from_grants(
+        tools=["echo"], models=[MODEL], hosts=["api.example.invalid:443"]
+    )
+    tool = _Egress("echo")
+    llm = _RecordingModel(_turn(("echo", {"input": "x"})), _final("done"))
+    agent = _agent(llm, tool, manager=_OwnAttenuationOnEgress(capability_bag=bag))
+    denials: List[NetworkEgressDeniedEvent] = []
+    agent.events.subscribe(NetworkEgressDeniedEvent, denials.append)
+    with caplog.at_level(logging.WARNING, logger="fairlib"):
+        with pytest.raises(CapabilityAttenuationError, match="egress store narrower"):
+            asyncio.run(agent.arun("hi"))
+    assert denials == []
+    assert not any("Malformed" in r.getMessage() for r in caplog.records)
+    assert tool.runs == []
+    assert not any("egress store narrower" in text for text in llm.inputs)
+
+
+_REQUESTED = CapabilityBag.from_grants(tools=["echo", "more"])
+
+
+class _UnreadableParent(CapabilityAttenuationError):
+    """An adopter attenuation refusal whose parent read raises."""
+
+    failure: type = RuntimeError
+
+    def __init__(self) -> None:
+        super().__init__("store offline", requested=_REQUESTED)
+
+    @property
+    def parent(self) -> Any:  # type: ignore[override]
+        raise type(self).failure("parent store offline")
+
+    @parent.setter
+    def parent(self, value: Any) -> None:
+        pass
+
+
+class _UnreadableRequested(CapabilityAttenuationError):
+    """An adopter attenuation refusal whose requested read raises."""
+
+    failure: type = RuntimeError
+
+    def __init__(self) -> None:
+        super().__init__("store offline", parent=_REQUESTED)
+
+    @property
+    def requested(self) -> Any:  # type: ignore[override]
+        raise type(self).failure("requested store offline")
+
+    @requested.setter
+    def requested(self, value: Any) -> None:
+        pass
+
+
+class _ParentOutOfMemory(_UnreadableParent):
+    failure = MemoryError
+
+
+class _RequestedOutOfMemory(_UnreadableRequested):
+    failure = MemoryError
+
+
+@pytest.mark.parametrize("refusal_type", [_UnreadableParent, _UnreadableRequested])
+def test_an_adopter_refusal_whose_field_read_raises_is_rebuilt_with_that_field_none(
+    refusal_type: type,
+) -> None:
+    """The per-call copy reads each field defensively: a read that raises gives None."""
+    raised: List[BaseException] = []
+
+    class _Refusing(BasicSecurityManager):
+        def get_capability_bag(self) -> Any:
+            refusal = refusal_type()
+            raised.append(refusal)
+            raise refusal
+
+    echo = _Recorded("echo")
+    executor = ToolExecutor(_registry(echo), _Refusing())
+    with _scope("echo"):
+        (result,) = asyncio.run(
+            executor.aexecute_batch(
+                [Action(tool_name="echo", tool_input={"input": "a"})]
+            )
+        )
+    refusal = result.security_refusal
+    assert type(refusal) is CapabilityAttenuationError
+    assert refusal.__cause__ is raised[0]
+    if refusal_type is _UnreadableParent:
+        assert refusal.parent is None
+        assert refusal.requested == _REQUESTED
+    else:
+        assert refusal.parent == _REQUESTED
+        assert refusal.requested is None
+    assert echo.runs == []
+
+
+@pytest.mark.parametrize("refusal_type", [_ParentOutOfMemory, _RequestedOutOfMemory])
+def test_a_memory_error_reading_an_adopter_refusals_field_propagates(
+    refusal_type: type,
+) -> None:
+    """Rebuilding the per-call copy never reads a MemoryError as a missing field."""
+    from fairlib.modules.action.executor import _SecuritySnapshot
+
+    snapshot = _SecuritySnapshot(manager=None, refusal=refusal_type())
+    with pytest.raises(MemoryError):
+        snapshot.fresh_refusal()
