@@ -33,7 +33,12 @@ from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import exact_str, exception_text, exception_type_name
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Role, Usage
-from fairlib.modules.mal._sync_bridge import LoopBoundClient, call_client, run_sync
+from fairlib.modules.mal._sync_bridge import (
+    LoopBoundClient,
+    call_client,
+    run_sync,
+    tls_context,
+)
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.schema_dialects import (
     GRAMMAR,
@@ -412,8 +417,10 @@ class OllamaAdapter(AbstractChatModel):
         return self.client
 
     def _new_client(self) -> Any:
-        """A new httpx client for this adapter: its timeout, no connection cap."""
-        return httpx.AsyncClient(timeout=self.timeout, limits=_uncapped_limits())
+        """A new httpx client for this adapter: its timeout, no connection cap, the shared TLS context."""
+        return httpx.AsyncClient(
+            timeout=self.timeout, limits=_uncapped_limits(), verify=tls_context()
+        )
 
     def describe_config(self) -> ModelDescription:
         adapter_kwargs: Dict[str, Any] = {
@@ -823,11 +830,7 @@ class OllamaAdapter(AbstractChatModel):
         self._enforce_model_capability()
         kwargs = self._checked_call_options(kwargs)
         ephemeral = isinstance(self.client, httpx.AsyncClient)
-        client = (
-            httpx.AsyncClient(timeout=self.timeout, limits=_uncapped_limits())
-            if ephemeral
-            else self.client
-        )
+        client = self._new_client() if ephemeral else self.client
 
         async def get_chunks():
             async for chunk in self._astream_impl(messages, client, **kwargs):

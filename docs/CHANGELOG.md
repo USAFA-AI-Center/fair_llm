@@ -1666,7 +1666,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `CostBudget.reserved_usd` is exactly 0 once every reservation has been settled or released, whatever order the
   reservations come back in.
 - `OllamaAdapter`'s HTTP clients carry no connection cap, and its `invoke` works when called from a running event
-  loop instead of raising `RuntimeError`.
+  loop instead of raising `RuntimeError`. Its clients verify with one TLS context built once per process, as
+  `LoadBalancerAdapter`'s do, so a synchronous call does not build one.
 - A Gemini or Anthropic stream that fails, or stalls past the per-chunk deadline, after the provider reported usage
   is charged that usage once.
 - The dispatch scans every tool input with `validate_input` on the effective security manager, the executor's own

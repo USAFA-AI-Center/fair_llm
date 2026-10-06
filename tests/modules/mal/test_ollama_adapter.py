@@ -2131,3 +2131,26 @@ def test_invoke_works_from_a_running_event_loop():
 
     reply = asyncio.run(main())
     assert reply.content == "from the loop"
+
+
+def test_every_client_the_adapter_builds_shares_one_tls_context():
+    """Per-call sync clients reuse the adapter family's one TLS context, never building one."""
+    import ssl
+
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    built = []
+    messages = [Message(role="user", content="hi")]
+    with patch(
+        "fairlib.modules.mal.local_llama_adapter.httpx", _recording_httpx(built)
+    ):
+        adapter = OllamaAdapter(model_name="llama3")
+        _rebuild_on_a_new_loop(adapter, messages)
+        _sync_invoke(adapter, messages)
+        _sync_stream(adapter, messages)
+    verifies = [kwargs.get("verify") for kwargs in built]
+    # The constructor, one rebuild on a new loop, a per-call invoke client
+    # and a per-call stream client.
+    assert len(verifies) == 4
+    assert isinstance(verifies[0], ssl.SSLContext)
+    assert all(verify is verifies[0] for verify in verifies)
