@@ -1,0 +1,9 @@
+# Questions and security reports do not belong in the issue tracker.
+blank_issues_enabled: false
+contact_links:
+  - name: Question or support
+    url: https://pypi.org/project/fair-llm/
+    about: Ask by email at the address in the README's Contact section, shown on the PyPI project page.
+  - name: Security vulnerability
+    url: https://pypi.org/project/fair-llm/
+    about: Report it privately by email as SECURITY.md describes, never in a public issue.

@@ -1,6 +1,6 @@
 # Dependabot version updates for fair_llm.
 # Security updates are a separate GitHub setting - do not assume they are
-# enabled just because this file exists (see SECURITY.md).
+# enabled just because this file exists.
 #
 # Python uses package-ecosystem "uv" so version bumps rewrite pyproject.toml
 # and uv.lock together (required by `uv lock --check` in CI).

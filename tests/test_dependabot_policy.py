@@ -43,7 +43,7 @@ def test_dependabot_groups_and_no_zero_pr_limit() -> None:
     assert actions["open-pull-requests-limit"] >= 1
     assert "lint-and-test" in uv.get("groups", {})
     assert "actions-minor-patch" in actions.get("groups", {})
-    # No blanket ignore rules without documented justification in SECURITY.md.
+    # No blanket ignore rules: each update is reviewed on its own.
     assert "ignore" not in uv
     assert "ignore" not in actions
 

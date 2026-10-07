@@ -73,9 +73,7 @@ falls back to the local `--no-git` tree scan (a different scan).
 | Security / pip-audit | Yes | Locked export; ignore baseline CODEOWNERS-reviewed, each entry with its own `expires=YYYY-MM-DD` date; the gate fails on an uncovered finding, a passed, missing, malformed or doubled `expires=`, and an ignore id pip-audit no longer reports (stale) |
 | Security / gitleaks-and-actionlint | Yes | Secrets + workflow lint |
 | Semgrep | Yes | Focused `.semgrep.yml` ERROR rules |
-| Dependency Review | When GHAS graph works; else UNAVAILABLE | Compensated by pip-audit |
-| LLM-assisted local review | Advisory only | Never a required CI check; no LLM API secret in this repo |
-| CodeQL | UNAVAILABLE | Needs GitHub Advanced Security on this private repo |
+| Dependency Review | Advisory | Reads GitHub's dependency graph when it is available; pip-audit is the blocking audit |
 
 Demographic fairness / protected-attribute metric suites are **N/A** here
 (FAIR = Flexible, Agnostic, Interoperable Reasoning agent framework). Agent,
@@ -87,22 +85,6 @@ tool, RAG, and MAL behavior are covered by the existing pytest suite under
 Use exactly: **FIXED** (with commit SHA), **DEFERRED** (with issue ref), **DISPUTED** (with evidence), **FALSE POSITIVE** (with reason / rule tune), **DUPLICATE** (of finding).
 
 Severity: **BLOCKER** / **MAJOR** / **MINOR** / **INFO**.
-
-### Branch protection checklist (maintainer UI - often UNVERIFIED via API)
-
-Require these check names (exactly), approvals >= 1 with CODEOWNERS, dismiss stale reviews, require up-to-date branch:
-
-- `unit-tests`
-- `slim-install-tests`
-- `package-smoke`
-- `pip-audit`
-- `gitleaks-and-actionlint`
-- `semgrep`
-- `Dependency Review (GHAS or UNAVAILABLE)` (honesty path; still require Security)
-
-Do **not** require any LLM / advisory-only job.
-
-Tracked: [#149](https://github.com/USAFA-AI-Center/fair_llm/issues/149).
 
 ## Type gate
 
@@ -196,19 +178,64 @@ sums to the run summary and uploads them as the one artifact `dist`. No
 Actions cache is read or written.
 
 These are mistake guards, not a gate: whoever can push a tag can change the
-workflow file at that tag. The PyPI trusted publisher stays unregistered, and
-the workflow gains a publish job, only after a gate route protects the tags
-(a public repository with a protected `pypi` environment and a tag ruleset, a
-Team plan with a tag ruleset and a tag-only environment, or Enterprise).
-Until then a release is uploaded by the maintainer, either from a local build
-or from this workflow's artifact after checking the run's provenance (its
-event, ref and head SHA against the tag's commit, and that it ran
+workflow file at that tag. The workflow gains a publish job (PyPI trusted
+publishing) only once the tags it runs on are protected. Until then the
+maintainer uploads a release, either from a local build with the same pinned
+backend or from this workflow's artifact after checking the run's provenance
+(its event, ref and head SHA against the tag's commit, and that it ran
 `.github/workflows/publish.yml`).
 
-Dependabot opens weekly PRs for the **`uv`** and **`github-actions`** ecosystems
-(so `pyproject.toml` and `uv.lock` stay in sync). See
-[`SECURITY.md`](../SECURITY.md) for grouping, major policy, and the
-UNAVAILABLE Dependency Review path.
+## Dependency automation
 
-If GitHub Actions jobs fail to start (billing/spending limit), treat CI as
-**UNAVAILABLE** and rely on local `make qa-deep` until runners work again.
+Dependabot opens weekly pull requests ([`.github/dependabot.yml`](../.github/dependabot.yml)):
+
+| Ecosystem | Directory | Schedule | Open pull request limit |
+|-----------|-----------|----------|-------------------------|
+| `uv` | `/` | weekly (Monday) | 10 |
+| `github-actions` | `/` | weekly (Monday) | 5 |
+
+The Python ecosystem is `uv`, so an update rewrites `pyproject.toml` and
+`uv.lock` together and `uv lock --check` stays green. Dependabot does not
+regenerate `requirements.txt` or `build-constraints.txt`, so the Tests
+workflow checks the lock alone (`CHECK_REQUIREMENTS_DRIFT=0`) and the exports
+are refreshed at release. The `lint-and-test` group (ruff, pytest and its
+plugins, coverage, pip-audit, uv) and the `actions-minor-patch` group reduce
+noise; the ML stack (torch, transformers, accelerate), the model SDKs and the
+numerical stack stay ungrouped so each update is attributable. Nothing is
+merged automatically.
+
+| Update | Expectation |
+|--------|-------------|
+| Patch | `make qa` green |
+| Minor | `make qa`, and the upstream changelog read |
+| Major | the upstream migration notes read, `make qa-deep`, a migration note in our changelog when users are affected, human review |
+| Security | expedited, still through every gate |
+
+### pip-audit baseline
+
+[`scripts/pip-audit-ignore.txt`](../scripts/pip-audit-ignore.txt) lists the
+advisory ids a live audit of the locked `[all,test]` export reports and that
+the lock cannot clear yet (no fixed release, or an upgrade that is its own
+change), each with the locked package it applies to and its own
+`expires=YYYY-MM-DD` date.
+`scripts/pip_audit_baseline.py` runs
+`uv export --locked --extra all --extra test` and `pip-audit -r <export>
+--no-deps` with that file, and fails on a new advisory, on an entry whose date
+has passed, is missing, malformed or doubled, and on an entry the audit no
+longer reports. Clearing an entry means upgrading the package and deleting the
+line, not extending the date.
+
+### Static analysis
+
+| Check | Where | Blocking |
+|-------|-------|----------|
+| Semgrep (`.semgrep.yml`, `--error` fails on any finding) | Semgrep workflow | Yes |
+| gitleaks (secrets) | Security workflow | Yes |
+| actionlint (workflow lint) | Security workflow | Yes |
+| pip-audit (locked dependencies) | Security workflow | Yes |
+
+`make install-security-cli` installs gitleaks and actionlint from pinned
+release archives checked against their SHA-256 sums.
+
+If GitHub Actions cannot run, the same recipes run locally: `make qa-deep`
+runs every gate above.

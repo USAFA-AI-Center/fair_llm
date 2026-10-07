@@ -544,15 +544,11 @@ include.
 
 ## Contributing
 
-Contributions are welcome! Please open an issue or submit a pull request with any enhancements, bug fixes, or new features.
-
-Before opening a PR, run the local QA entrypoints (same recipes as CI):
-
-```bash
-make qa-fast
-make qa
-```
-
-See [docs/QA_AND_DEPENDENCIES.md](docs/QA_AND_DEPENDENCIES.md) and
-[SECURITY.md](SECURITY.md) for coverage floors, Dependabot policy, and
-dependency-update expectations.
+Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) says how a
+change is designed (interface first), the per-PR design checklist, the
+conformance suites a new adapter, tool, vector store or security manager
+passes, the checks you run (`make qa-fast`, `make qa`) and the ones the
+maintainer runs, and how to sign off your commits. Everyone taking part
+follows the [code of conduct](CODE_OF_CONDUCT.md).
+[docs/QA_AND_DEPENDENCIES.md](docs/QA_AND_DEPENDENCIES.md) describes the
+gates, the coverage floor and the dependency-update policy.

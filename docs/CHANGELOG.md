@@ -3,7 +3,8 @@
 All notable changes to `fair-llm` will be documented in this file.
 
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+and from 1.0.0 this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
+[the versioning and deprecation policy](VERSIONING.md) describes.
 
 ## [Unreleased]
 
@@ -2054,6 +2055,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Community and policy files: `CONTRIBUTING.md` (interface first, the per-PR design checklist, the conformance
+  suites, the checks a contributor runs and the ones the maintainer runs, and Developer Certificate of Origin
+  sign-off), `CODE_OF_CONDUCT.md` (Contributor Covenant 2.1), `docs/VERSIONING.md` (Semantic Versioning from 1.0.0,
+  the stable surface, concrete members with a refusing default as the only interface additions in a minor, and
+  deprecations kept for at least two minor releases and six months), issue templates that route questions and
+  security reports out of the tracker, and a pull request template. `SECURITY.md` is the public disclosure policy:
+  supported versions, how to report privately, what to include, what happens next and the scope.
+  `tests/test_community_files.py` holds every link and email address in the public files to an allowlist.
 - A pushed tag `v*` runs the release build workflow (`.github/workflows/publish.yml`), which carries no publish job:
   it refuses a lightweight tag, a commit not on `main`, a tag that is not `v` plus the PEP 440-normalized package
   version, a commit without a successful push-to-`main` Tests run, and drift between `uv.lock` and its generated

@@ -1,0 +1,192 @@
+"""The public community, policy and license files exist, are ASCII, and carry
+only approved links and addresses.
+
+Every absolute link and every email address in these files is on an
+allowlist of approved public ones; a relative link names a file in the
+repository. The allowlist names what may appear, never what may not, so this
+file publishes nothing it guards.
+"""
+
+from __future__ import annotations
+
+import re
+import tomllib
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+CONTACT = "austin.w@ardentinc.com"
+PYPI_PAGE = "https://pypi.org/project/fair-llm/"
+# The Contributor Covenant's own attribution links, kept verbatim with its text.
+COVENANT_LINKS = frozenset(
+    {
+        "https://www.contributor-covenant.org",
+        "https://www.contributor-covenant.org/version/2/1/code_of_conduct.html",
+        "https://www.contributor-covenant.org/faq",
+        "https://www.contributor-covenant.org/translations",
+        "https://github.com/mozilla/diversity",
+    }
+)
+ALLOWED_URLS = frozenset({PYPI_PAGE}) | COVENANT_LINKS
+ALLOWED_EMAILS = frozenset({CONTACT})
+
+PUBLIC_FILES = (
+    "README.md",
+    "LICENSE.md",
+    "SECURITY.md",
+    "CONTRIBUTING.md",
+    "CODE_OF_CONDUCT.md",
+    "docs/VERSIONING.md",
+    "docs/QA_AND_DEPENDENCIES.md",
+    ".github/pull_request_template.md",
+    ".github/ISSUE_TEMPLATE/bug_report.md",
+    ".github/ISSUE_TEMPLATE/feature_request.md",
+    ".github/ISSUE_TEMPLATE/config.yml",
+)
+
+_MARKDOWN_LINK = re.compile(r"\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
+_REFERENCE_LINK = re.compile(r"^\s*\[[^\]]+\]:\s*(\S+)", re.MULTILINE)
+_BARE_URL = re.compile(r"[a-z][a-z0-9+.-]*://[^\s)\]>\"'`]+", re.IGNORECASE)
+_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+
+
+def _text(name: str) -> str:
+    return (ROOT / name).read_text(encoding="utf-8")
+
+
+def _targets(text: str) -> set[str]:
+    found = set(_MARKDOWN_LINK.findall(text)) | set(_REFERENCE_LINK.findall(text))
+    found |= {url.rstrip(".,;:") for url in _BARE_URL.findall(text)}
+    return found
+
+
+@pytest.mark.parametrize("name", PUBLIC_FILES)
+def test_the_file_exists_and_is_ascii(name: str) -> None:
+    path = ROOT / name
+    assert path.is_file(), name
+    text = path.read_text(encoding="utf-8")
+    assert text.strip(), name
+    offenders = sorted({ch for ch in text if not ch.isascii()})
+    assert not offenders, (name, offenders)
+
+
+@pytest.mark.parametrize("name", PUBLIC_FILES)
+def test_every_link_is_approved_or_names_a_repository_file(name: str) -> None:
+    for target in sorted(_targets(_text(name))):
+        if re.match(r"[a-z][a-z0-9+.-]*:", target, re.IGNORECASE):
+            if target.lower().startswith("mailto:"):
+                assert target[len("mailto:") :] in ALLOWED_EMAILS, (name, target)
+            else:
+                assert target in ALLOWED_URLS, (name, target)
+            continue
+        path = target.split("#", 1)[0]
+        if not path:
+            continue
+        resolved = ((ROOT / name).parent / path).resolve()
+        assert resolved.is_relative_to(ROOT), (name, target)
+        assert resolved.exists(), (name, target)
+
+
+@pytest.mark.parametrize("name", PUBLIC_FILES)
+def test_every_email_address_is_approved(name: str) -> None:
+    found = set(_EMAIL.findall(_text(name)))
+    assert found <= ALLOWED_EMAILS, (name, sorted(found - ALLOWED_EMAILS))
+
+
+def test_the_project_urls_are_approved() -> None:
+    with (ROOT / "pyproject.toml").open("rb") as handle:
+        urls = tomllib.load(handle)["project"]["urls"]
+    assert set(urls.values()) <= ALLOWED_URLS, urls
+
+
+def test_the_contact_is_named_where_reports_go() -> None:
+    for name in ("README.md", "SECURITY.md", "CODE_OF_CONDUCT.md"):
+        assert CONTACT in _text(name), name
+
+
+def _headings(text: str) -> list[str]:
+    return [
+        line.lstrip("#").strip()
+        for line in text.splitlines()
+        if re.match(r"#{2,3} ", line)
+    ]
+
+
+def test_contributing_carries_the_design_checklist_and_the_conformance_rules() -> None:
+    text = _text("CONTRIBUTING.md")
+    headings = _headings(text)
+    for heading in (
+        "Interface first",
+        "Per-PR design checklist",
+        "Conformance suites",
+        "Checks you run",
+        "Checks the maintainer runs",
+        "Sign your work (DCO)",
+    ):
+        assert heading in headings, heading
+    checklist = text.split("## Per-PR design checklist", 1)[1].split("\n## ", 1)[0]
+    assert len(re.findall(r"^- \[ \] ", checklist, re.MULTILINE)) >= 10
+    conformance = text.split("## Conformance suites", 1)[1].split("\n## ", 1)[0]
+    for name in (
+        "check_chat_model_conformance",
+        "check_tool_conformance",
+        "check_vector_store_conformance",
+        "check_security_manager_conformance",
+        "tests/modules/mal/conformance/",
+    ):
+        assert name in conformance, name
+    assert "Signed-off-by:" in text
+    assert "Developer Certificate of Origin" in text
+
+
+def test_the_code_of_conduct_is_the_contributor_covenant_2_1() -> None:
+    text = _text("CODE_OF_CONDUCT.md")
+    assert text.startswith("# Contributor Covenant Code of Conduct\n")
+    assert "[INSERT CONTACT METHOD]" not in text
+    assert "version 2.1" in text
+    for heading in (
+        "Our Pledge",
+        "Our Standards",
+        "Enforcement Responsibilities",
+        "Scope",
+        "Enforcement",
+        "Enforcement Guidelines",
+        "Attribution",
+    ):
+        assert heading in _headings(text), heading
+
+
+def test_the_versioning_policy_names_the_stable_surface_and_the_windows() -> None:
+    text = _text("docs/VERSIONING.md")
+    for phrase in (
+        "Semantic Versioning 2.0.0",
+        "fairlib.__all__",
+        "fairlib/core/interfaces/",
+        "refusing default",
+        "two minor releases",
+        "six months",
+        "DeprecationWarning",
+        "end of life",
+    ):
+        assert phrase in text, phrase
+
+
+def test_the_security_policy_says_how_to_report() -> None:
+    headings = _headings(_text("SECURITY.md"))
+    for heading in (
+        "Supported versions",
+        "Reporting a vulnerability",
+        "What to include",
+        "What happens next",
+        "Scope",
+    ):
+        assert heading in headings, heading
+
+
+def test_the_pull_request_template_says_pull_request() -> None:
+    text = _text(".github/pull_request_template.md")
+    assert not re.search(r"\bMRs?\b", text)
+    assert "make qa" in text
+    assert "maintainer" in text.lower()
