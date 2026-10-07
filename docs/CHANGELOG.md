@@ -2063,7 +2063,8 @@ and from 1.0.0 this project follows [Semantic Versioning](https://semver.org/spe
   deprecations kept for at least two minor releases and six months), issue templates that route questions and
   security reports out of the tracker, and a pull request template. `SECURITY.md` is the public disclosure policy:
   supported versions, how to report privately, what to include, what happens next and the scope.
-  `tests/test_community_files.py` holds every link and email address in the public files to an allowlist.
+  `tests/test_community_files.py` holds every link, host name and email address in the public files to an
+  allowlist.
 - A pushed tag `v*` runs the release build workflow (`.github/workflows/publish.yml`), which carries no publish job:
   it refuses a lightweight tag, a commit not on `main`, a tag that is not `v` plus the PEP 440-normalized package
   version, a commit without a successful push-to-`main` Tests run, and drift between `uv.lock` and its generated

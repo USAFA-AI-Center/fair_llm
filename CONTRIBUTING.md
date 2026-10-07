@@ -156,7 +156,8 @@ it ships:
   `MissingExtraError`), the filesystem `OSError` subclasses
   (`FileNotFoundError`, `PermissionError` and their kind),
   `NotImplementedError` in an abstract method, and the iterator protocol's
-  `StopIteration`. A network failure in an adapter is an `AdapterError`.
+  `StopIteration` and `StopAsyncIteration`. A network failure in an adapter is
+  an `AdapterError`.
 - No silent fallbacks: a degraded answer is a typed `DegradedResponse` and an
   event, never a string.
 - Tool input and output are Pydantic models; no raw dict crosses the planner

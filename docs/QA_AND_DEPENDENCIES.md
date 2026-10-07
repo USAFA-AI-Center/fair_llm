@@ -74,7 +74,7 @@ falls back to the local `--no-git` tree scan (a different scan).
 | Security / pip-audit | Yes | Locked export; ignore baseline CODEOWNERS-reviewed, each entry with its own `expires=YYYY-MM-DD` date; the gate fails on an uncovered finding, a passed, missing, malformed or doubled `expires=`, and an ignore id pip-audit no longer reports (stale) |
 | Security / gitleaks-and-actionlint | Yes | Secrets + workflow lint |
 | Semgrep | Yes | Focused `.semgrep.yml` ERROR rules |
-| Dependency Review | Advisory | Reads GitHub's dependency graph when it is available; pip-audit is the blocking audit |
+| Dependency Review | Yes, when GitHub's dependency graph is readable | On a pull request to `main` it fails on a change that adds a dependency with an advisory of high severity or above; where the graph is empty or unreadable it records UNAVAILABLE in the run summary and exits 0, which is not a clean result, and pip-audit is the blocking audit |
 
 Demographic fairness / protected-attribute metric suites are **N/A** here
 (FAIR = Flexible, Agnostic, Interoperable Reasoning agent framework). Agent,

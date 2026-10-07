@@ -190,3 +190,26 @@ def test_the_pull_request_template_says_pull_request() -> None:
     assert not re.search(r"\bMRs?\b", text)
     assert "make qa" in text
     assert "maintainer" in text.lower()
+
+
+# A host written without a scheme (github.com/org/repo, www.example.net) is a
+# link too: renderers turn some into links, and every reader can follow one.
+# Once the approved links and addresses are taken out of a file, no host name
+# is left in it.
+_HOST = re.compile(
+    r"(?<![\w@.-])(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+"
+    r"(?:com|org|net|io|edu|gov|mil|dev|ai|us|uk|info|biz)\b",
+    re.IGNORECASE,
+)
+
+
+def _without_approved(text: str) -> str:
+    for approved in sorted(ALLOWED_URLS | ALLOWED_EMAILS, key=len, reverse=True):
+        text = text.replace(approved, " ")
+    return text
+
+
+@pytest.mark.parametrize("name", PUBLIC_FILES)
+def test_every_host_name_is_in_an_approved_link_or_address(name: str) -> None:
+    found = {m.group(0) for m in _HOST.finditer(_without_approved(_text(name)))}
+    assert not found, (name, sorted(found))
