@@ -286,18 +286,24 @@ class LoopBoundClient:
     def _bound_locked(
         self, loop: asyncio.AbstractEventLoop
     ) -> Tuple[Any, Optional[Tuple[Any, asyncio.AbstractEventLoop]]]:
-        """The client for loop, stored, and a replaced client no call holds."""
+        """The client for loop, stored, and a replaced client no call holds.
+
+        The new client is built before the current one is marked replaced,
+        so a factory that raises leaves the current client stored, bound
+        to its loop and open.
+        """
         client = self._read()
         retired = None
         previous = self._loop
         if previous is not None and previous is not loop and genuine_client(client):
+            fresh = self._factory()
             held = self._held.get(id(client))
             if held is not None and held.client is client:
                 # Calls on its own loop still hold it; the last one closes it.
                 held.replaced = True
             else:
                 retired = (client, previous)
-            client = self._factory()
+            client = fresh
             self._store(client)
         self._loop = loop
         return client, retired

@@ -40,10 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A client failure outside httpx's own errors (a URL httpx refuses, a client closed or bound to another event loop)
     ends the call with a typed `DegradedResponse`, as the construction and health reads do.
   Migration: size `timeout` (through ModelManager, `llm.timeout`, default 120) as the whole call's budget; pass
-  `port` as an int. Tests that
-  patched `fairlib.modules.mal.load_balancer_adapter.requests` patch the module's `httpx` for construction, and for
-  calls either keep that patch active or install a test double that is not an `httpx.AsyncClient` (an object with
-  an async `post`) on the adapter's `client` attribute; or they run a loopback manager.
+  `port` as an int. Tests that patched `fairlib.modules.mal.load_balancer_adapter.requests` patch the module's
+  `httpx` for construction, and for calls either keep that patch active or install a test double that is not an
+  `httpx.AsyncClient` (an object with an async `post`) on the adapter's `client` attribute; or they run a loopback
+  manager.
 - **Breaking:** `LoadBalancerAdapter` retries a request once only when it was never sent (a connection failure or
   connect timeout) or when the manager answered that it did not process it (503, 429). A read timeout, a write
   failure, a connection dropped after the request was sent, and a 500, 502 or 504 are final. A 503 or 429 that ends
@@ -1681,7 +1681,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   DEBUG.
 - `OllamaAdapter` and `LoadBalancerAdapter` called from several event loops at once on one instance hand each call
   a client bound to its own loop, and a client replaced for another loop is closed on its own loop once no call
-  holds it, instead of being left open.
+  holds it, instead of being left open. When building the new client fails, the client it would replace stays the
+  adapter's client, open and bound to its own loop.
 - The dispatch scans every tool input with `validate_input` on the effective security manager, the executor's own
   or an enclosing scope's, whatever the manager's truth value: a manager that reads as False (one defining
   `__len__` or `__bool__`) has each input scanned before the tool runs.
@@ -1994,8 +1995,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`scripts/lb_load_rig.sh` with the reference load manager `scripts/lb_reference_manager.py`, outside `make qa`);
   the baseline in `docs/evaluation/load/`. The rig keeps its PID files in a directory only its user can enter
   (`$XDG_RUNTIME_DIR/fairlib-lb-rig`, or `~/.cache/fairlib-lb-rig`; a symlink or a directory another user owns is
-  refused), records each PID with its start time and signals a PID only while it still names that process; an
-  invocation its checks refuse (a busy port, say) stops nothing.
+  refused, and with neither variable set the rig exits 4), records each PID with its start time and signals a PID
+  only while it still names that process; an invocation its checks refuse (a busy port, say) stops nothing, and an
+  interrupted `up` leaves no process of its own. It reads the models from `LB_RIG_MODELS` (default
+  `/usr/share/ollama/.ollama/models`) and the levels it gates against a baseline from
+  `fairlib.evaluation.load.GATED_LEVELS`.
 - `demos/demo_multi_agent_load_balancer.py` reads its manager and model from `FAIR_LLM_LB_HOST`,
   `FAIR_LLM_LB_PORT` and `FAIR_LLM_LB_MODEL`.
 - `ConcurrencyGate` (in `fairlib.conformance` and at the top level); `ChatModelConformanceCase.concurrency_gate` and

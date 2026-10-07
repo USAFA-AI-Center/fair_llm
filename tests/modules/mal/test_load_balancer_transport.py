@@ -721,6 +721,42 @@ def test_a_replaced_client_is_closed_only_after_the_call_holding_it_ends(manager
     assert adapter.client is not holding
 
 
+class _FactoryFailed(Exception):
+    """The error the failing client factory raises."""
+
+
+def test_a_client_factory_that_fails_leaves_the_held_client_in_service(managers):
+    manager = managers(script=lambda call_id: "gated" if call_id == 0 else "ok")
+    adapter = _adapter(manager)
+
+    def failing() -> httpx.AsyncClient:
+        raise _FactoryFailed("no client")
+
+    loop_a, loop_b = _LoopThread("A"), _LoopThread("B")
+    try:
+        held = loop_a.submit(adapter.ainvoke(_request(0)))
+        assert manager.arrived.wait(5.0)
+        holding = adapter.client
+        # A call on loop B would replace the client loop A's call holds,
+        # but building the new one fails.
+        adapter._client_binding._factory = failing
+        refused = loop_b.run(adapter.ainvoke(_request(1)))
+        manager.gate.set()
+        first = held.result(10.0)
+        # The held client was never replaced, so the call that held it does
+        # not close it and the next call on its loop still uses it.
+        later = loop_a.run(adapter.ainvoke(_request(2)))
+        closed = holding.is_closed
+    finally:
+        manager.gate.set()
+        loop_a.stop()
+        loop_b.stop()
+    assert type(refused) is _FactoryFailed
+    assert [_kind(first), _kind(later)] == ["reply 0", "reply 2"]
+    assert adapter.client is holding
+    assert not closed
+
+
 def test_a_pooled_connection_the_manager_closed_is_not_reused(managers):
     # The manager closes every connection after its reply; the next call
     # opens a new one instead of failing on the closed socket.

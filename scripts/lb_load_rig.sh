@@ -2,11 +2,12 @@
 # The live load test of LoadBalancerAdapter on this host's GPUs.
 #
 # The rig starts two Ollama servers of its own - 127.0.0.1:11460 on GPU2 and
-# 127.0.0.1:11461 on GPU3, reading the models in /usr/share/ollama/.ollama/models -
-# warms the model on each directly, and runs the reference load manager
-# (scripts/lb_reference_manager.py, 127.0.0.1:18123) in front of them, one
-# manager process per cell. Each cell is one `python -m fairlib.evaluation load
-# run --cell LEVEL:ENTRY`. Once its checks pass, everything the rig started is
+# 127.0.0.1:11461 on GPU3, reading the models in /usr/share/ollama/.ollama/models
+# (or LB_RIG_MODELS) - warms the model on each directly, and runs the reference
+# load manager (scripts/lb_reference_manager.py, 127.0.0.1:18123) in front of
+# them, one manager process per cell. Each cell is one `python -m
+# fairlib.evaluation load run --cell LEVEL:ENTRY`. Once its checks pass,
+# everything the rig started (the sleep 'up' holds it on included) is
 # stopped on every exit, interrupt or termination; an invocation refused by
 # its checks (a busy port, say) stops nothing. It never uses another Ollama
 # server (ports 11434-11440 belong to other work) and never signals a process
@@ -33,20 +34,23 @@
 # Exit codes: 0 pass, 1 a timing outside the margin twice, 2 refused input,
 # 3 an invariant breach, 4 the rig's own failure (busy port or GPU, a server
 # that does not start, a cell discarded twice, a state directory it cannot
-# trust).
+# trust or cannot place).
 #
 # Environment: LB_RIG_OUT (evidence directory, default outputs/load/<UTC stamp>),
 # LB_RIG_MODEL (default llama3.1:8b), LB_RIG_BASELINE (default
 # docs/evaluation/load/baseline_<host>.json), LB_RIG_OLLAMA (default
-# /usr/local/bin/ollama). State (the PID files) is kept in
-# $XDG_RUNTIME_DIR/fairlib-lb-rig, or $HOME/.cache/fairlib-lb-rig without it.
+# /usr/local/bin/ollama), LB_RIG_MODELS (default /usr/share/ollama/.ollama/models).
+# State (the PID files) is kept in $XDG_RUNTIME_DIR/fairlib-lb-rig, or
+# $HOME/.cache/fairlib-lb-rig without it; with neither set the rig exits 4.
+# The levels gated against a baseline are the ones load run gates by default
+# (fairlib.evaluation.load.GATED_LEVELS).
 
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PY="$ROOT/.venv/bin/python"
 OLLAMA_BIN="${LB_RIG_OLLAMA:-/usr/local/bin/ollama}"
-MODELS_DIR=/usr/share/ollama/.ollama/models
+MODELS_DIR="${LB_RIG_MODELS:-/usr/share/ollama/.ollama/models}"
 MODEL="${LB_RIG_MODEL:-llama3.1:8b}"
 PORTS=(11460 11461)
 GPU_INDEXES=(2 3)
@@ -56,19 +60,23 @@ HOST_NAME="$(hostname -s)"
 DOCS="$ROOT/docs/evaluation/load"
 BASELINE="${LB_RIG_BASELINE:-$DOCS/baseline_$HOST_NAME.json}"
 OUT="${LB_RIG_OUT:-$ROOT/outputs/load/$(date -u +%Y%m%dT%H%M%SZ)}"
-STATE="${XDG_RUNTIME_DIR:-$HOME/.cache}/fairlib-lb-rig"
+STATE_BASE="${XDG_RUNTIME_DIR:-${HOME:+$HOME/.cache}}"
+STATE="${STATE_BASE:+$STATE_BASE/fairlib-lb-rig}"
 LEVELS=(1 16 30 60 120)
 ENTRIES=(invoke ainvoke astream)
 PEAK_LEVELS=" 30 60 120 "
-# The levels load run gates against a baseline by default; a cell of another
-# level runs without one, since it has no timing to compare.
-GATED_LEVELS=" 30 60 "
+# The levels load run gates against a baseline by default, read from
+# fairlib.evaluation.load once the checks pass; a cell of another level runs
+# without one, since it has no timing to compare.
+GATED_LEVELS=""
 REPS=3
 
 GPU_UUIDS=""
 FINGERPRINT=()
 CELL_CODE=0
 CELL_FOREIGN=""
+# The sleep 'up' holds the rig on, while it runs.
+HOLD_PID=""
 
 log() { printf '%s lb_load_rig: %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
 die() { log "$1"; exit "${2:-4}"; }
@@ -76,6 +84,7 @@ die() { log "$1"; exit "${2:-4}"; }
 # State: one directory only this user can enter, never a symlink.
 
 state_dir() {
+    [ -n "$STATE" ] || die "no state directory: set XDG_RUNTIME_DIR or HOME"
     [ ! -L "$STATE" ] || die "refusing the state directory $STATE: it is a symlink"
     if [ -e "$STATE" ]; then
         [ -d "$STATE" ] && [ -O "$STATE" ] || die "refusing the state directory $STATE: not a directory this user owns"
@@ -188,10 +197,17 @@ down() {
     done
 }
 
+# The sleep 'up' holds the rig on is the rig's own child and still running
+# (wait has not reaped it), so its PID names no other process.
+stop_hold() {
+    [ -z "$HOLD_PID" ] || kill "$HOLD_PID" 2>/dev/null || true
+    HOLD_PID=""
+}
+
 # Called once the checks have passed: from here every exit stops what the
 # rig started. Before it, a refused invocation leaves a running rig alone.
 guard() {
-    trap 'down' EXIT
+    trap 'stop_hold; down' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
 }
@@ -551,6 +567,9 @@ PY
 rig_up() {
     preflight
     guard
+    GATED_LEVELS=" $("$PY" -c 'from fairlib.evaluation import load; print(*load.GATED_LEVELS)') " ||
+        die "cannot read the gated levels from fairlib.evaluation.load"
+    log "levels gated against a baseline:$GATED_LEVELS"
     mkdir -p "$OUT/logs"
     start_ollama
     fingerprint
@@ -563,9 +582,12 @@ cmd_up() {
     start_manager
     log "rig up: manager $MANAGER_URL, Ollama on ${PORTS[*]}; interrupt to stop"
     while true; do
-        # A background sleep, so a signal reaches the trap at once.
+        # A background sleep, so a signal reaches the trap at once; the
+        # trap stops it.
         sleep 3600 &
-        wait "$!"
+        HOLD_PID="$!"
+        wait "$HOLD_PID" || true
+        HOLD_PID=""
     done
 }
 
@@ -639,7 +661,7 @@ case "${1:-}" in
     check) cmd_check ;;
     demo) cmd_demo ;;
     *)
-        sed -n '2,43p' "$0" >&2
+        sed -n '2,47p' "$0" >&2
         exit 2
         ;;
 esac
