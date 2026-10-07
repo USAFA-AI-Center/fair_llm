@@ -3,7 +3,9 @@
 import importlib
 import importlib.util
 import inspect
+import subprocess
 import sys
+from pathlib import Path
 from typing import Any, Callable, Iterator
 
 import pytest
@@ -14,8 +16,19 @@ from fairlib.core.optional_deps import MissingExtraError, missing_extra_error
 
 @pytest.fixture
 def restore_sys_modules() -> Iterator[None]:
-    """Restore adapter and torch entries after tests that re-import with stubs."""
+    """Restore the adapter and torch after tests that re-import it with torch
+    blocked.
+
+    The adapter is imported for real first, so torch and transformers load
+    with torch present: transformers decides once per process whether
+    PyTorch exists, and a first import under a blocked torch leaves it
+    answering no for every later test. Teardown removes only a blocked
+    torch entry, never a torch the process really imported: a package
+    dropped from sys.modules while its submodules stay loaded runs its
+    initialization again on the next import.
+    """
     adapter_key = "fairlib.modules.mal.huggingface_adapter"
+    importlib.import_module(adapter_key)
     saved_adapter = sys.modules.get(adapter_key)
     saved_pkg_attr = getattr(mal_pkg, "huggingface_adapter", None)
     saved_torch = sys.modules.get("torch")
@@ -29,10 +42,10 @@ def restore_sys_modules() -> Iterator[None]:
             delattr(mal_pkg, "huggingface_adapter")
     else:
         setattr(mal_pkg, "huggingface_adapter", saved_pkg_attr)
-    if saved_torch is None:
-        sys.modules.pop("torch", None)
-    else:
+    if saved_torch is not None:
         sys.modules["torch"] = saved_torch
+    elif "torch" in sys.modules and sys.modules["torch"] is None:
+        del sys.modules["torch"]
 
 
 def test_fairlib_core_imports_without_torch() -> None:
@@ -104,10 +117,10 @@ def test_restore_sys_modules_restores_torch_installed(
     else:
         sys.modules["torch"] = saved_torch
     restored = importlib.import_module(adapter_key)
-    # The expectation is whether torch can be imported here, not whether an
-    # earlier test happened to import it: run alone, torch is not yet in
-    # sys.modules, and the restored adapter imports it for real.
+    # The fixture loaded the real torch when it is installed, so the restored
+    # adapter sees exactly whether torch can be imported here.
     assert restored.TORCH_INSTALLED is (importlib.util.find_spec("torch") is not None)
+    assert sys.modules.get("torch") is saved_torch
 
 
 @pytest.fixture
@@ -421,3 +434,45 @@ def test_a_lazy_export_keeps_the_missing_extra_error(
         getattr(fairlib, export)
     assert caught.value.extra == extra
     assert "check the path" not in str(caught.value)
+
+
+_ROOT = Path(__file__).resolve().parents[1]
+_HF_ROWS = [
+    "tests/test_optional_install.py::test_huggingface_adapter_reports_missing_extra",
+    "tests/test_optional_install.py::"
+    "test_huggingface_adapter_construct_names_local_extra",
+    "tests/test_optional_install.py::"
+    "test_restore_sys_modules_restores_package_attribute",
+    "tests/test_optional_install.py::test_restore_sys_modules_restores_torch_installed",
+]
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("torch") is None
+    or importlib.util.find_spec("transformers") is None,
+    reason="the order only matters where torch and transformers are installed",
+)
+def test_the_blocked_torch_rows_leave_torch_and_transformers_working() -> None:
+    """Run first in a fresh process, the rows that block torch leave the real
+    torch loaded once and transformers still seeing it, so the adapter's own
+    tests that follow them in the same process pass."""
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            "no:xdist",
+            *_HF_ROWS,
+            "tests/modules/mal/test_huggingface_adapter.py::TestFormatPrompt",
+        ],
+        cwd=_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert done.returncode == 0, done.stdout[-3000:]
+    assert " failed" not in done.stdout
