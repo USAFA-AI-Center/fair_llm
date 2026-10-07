@@ -1675,6 +1675,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `observation_snip_chars` and `max_summary_chars`, `CostBudget(estimated_completion_tokens=...)` and
   `CostBudget.cost_usd` refuse a string, a float or a bool (such as `"2"`, `2.0`, `True`) they converted with
   `int()` before, a negative value they clamped to 0, and an int wider than 64 bits.
+- The test suite runs in parallel: `pytest-xdist` is in the `test` extra, and `make qa` runs the suite on
+  `PYTEST_WORKERS` workers (default `auto`) and then, in a serial pass that appends to the same coverage and checks
+  the floor, the tests marked `serial` (the day-ledger contention tests, which bound lock waits in wall-clock seconds
+  on an idle CPU). Every test id is the same under any hash seed, so the workers collect one suite.
 
 ### Fixed
 

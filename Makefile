@@ -13,6 +13,8 @@ UV = $(PYTHON) -m uv
 # `make install-security-cli qa-gitleaks` works in one invocation.
 TOOLS_BIN := $(abspath .tools/bin)
 COV_FAIL_UNDER ?= 85
+# Worker count of the parallel pass of make qa (pytest-xdist -n).
+PYTEST_WORKERS ?= auto
 # Whitespace/conflict check against this commit (CI: PR base). Empty = bare
 # working-tree check. Override: make qa-fast BASE_SHA=<sha>
 BASE_SHA ?= $(shell git merge-base HEAD origin/main 2>/dev/null)
@@ -37,10 +39,17 @@ qa-fast:
 qa-types:
 	$(PYTHON) scripts/pyright_baseline.py
 
+# The suite runs in two passes: the parallel workers (pytest-xdist) first, then
+# the tests marked serial, which bound wall-clock waits and need an idle CPU.
+# The serial pass appends to the parallel pass's coverage and checks the floor.
 qa: qa-fast qa-types
 	$(PYTHON) -m pip check
-	$(PYTEST) tests/ -q \
+	$(PYTEST) tests/ -q -n $(PYTEST_WORKERS) -m "not serial" \
 		--cov=fairlib \
+		--cov-report=
+	$(PYTEST) tests/ -q -m serial \
+		--cov=fairlib \
+		--cov-append \
 		--cov-report=term-missing \
 		--cov-fail-under=$(COV_FAIL_UNDER)
 
