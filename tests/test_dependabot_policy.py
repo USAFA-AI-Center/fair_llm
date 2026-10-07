@@ -402,13 +402,31 @@ def test_the_standalone_security_row_is_a_make_target() -> None:
     assert "UV_PYTHON_INSTALL_DIR" not in block
     assert "$(UV) python install $(STANDALONE_PYTHON)" in block
     assert "--python-preference only-managed" in block
-    assert "$(UV) export --locked --extra test --no-emit-project" in block
+    assert (
+        "$(UV) export --locked --extra openai --extra test --no-emit-project" in block
+    )
     assert "-m pytest tests/modules/security -q -p no:cacheprovider" in block
     assert "trap" in block
     deep = _makefile_recipe(makefile, "qa-deep")
     assert "qa-standalone" in deep
     phony = makefile[makefile.index(".PHONY:") :].split("\n\n", 1)[0]
     assert "qa-standalone" in phony
+
+
+def test_the_standalone_row_installs_every_extra_it_pins() -> None:
+    """qa-standalone installs exactly the extras whose uv.lock versions it
+    exports as constraints, and they include the openai extra, because the
+    secure-configuration rows drive a real OpenAIAdapter."""
+    block = _makefile_recipe(
+        (ROOT / "Makefile").read_text(encoding="utf-8"), "qa-standalone"
+    )
+    export = re.search(r"\$\(UV\) export --locked((?: --extra [a-z]+)+) ", block)
+    assert export, block
+    pinned = set(re.findall(r"--extra ([a-z]+)", export.group(1)))
+    install = re.search(r'"\$\$tmpdir/src\[([a-z,]+)\]"', block)
+    assert install, block
+    assert set(install.group(1).split(",")) == pinned
+    assert {"openai", "test"} <= pinned
 
 
 def test_the_workflow_runs_the_standalone_row() -> None:

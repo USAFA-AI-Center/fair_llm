@@ -18,7 +18,8 @@ Local commands and CI share the same recipes ([`Makefile`](../Makefile)).
 | `make build-constraints` | `release_checks.py build-constraints`: the `[build-system]` requirements pinned to their `uv.lock` versions with every lock hash, into `build-constraints.txt` | release refresh (not a CI gate) |
 | `make qa-integrity` | `uv lock --check` + optional drift of `requirements.txt` and `build-constraints.txt` against `uv.lock` | Tests: lock check only (`CHECK_REQUIREMENTS_DRIFT=0`); Release build: both drifts |
 | `make package-smoke` | The sdist and the wheel in `DIST=<dir>` (the release workflow passes the files it built), or, with `DIST` empty, both built by `uv build --build-constraints build-constraints.txt --require-hashes` + `twine check --strict` on both + the wheel and the sdist each installed into a clean venv + `fairlib/py.typed` in the wheel + `pyright --verifytypes fairlib` on the installed wheel (fails without the marker, and fails when type completeness falls below the committed floor in `scripts/pyright-floor.txt` via `pyright_baseline.py check-verifytypes --floor`) + the evaluation data (`routes.yml` and the fixtures) in the wheel and in the sdist install + the isolation escape suite against the installed wheel | Tests / `package-smoke`; Release build / `build` |
-| `make qa-deep` | `qa` + `qa-security` + `qa-semgrep` + `qa-integrity` + `package-smoke` | all of the above |
+| `make qa-standalone` | The security tests (`tests/modules/security`) under a uv-managed CPython 3.13 (`STANDALONE_PYTHON`), with the base, the `openai` extra and the `test` extra at their `uv.lock` versions, run from a copy of the working tree | Tests / `standalone-security` |
+| `make qa-deep` | `qa` + `qa-security` + `qa-semgrep` + `qa-integrity` + `package-smoke` + `qa-standalone` | all of the above |
 
 Defaults use `.venv` via a single `PYTHON` (then `$(PYTHON) -m ruff` etc.). On CI:
 

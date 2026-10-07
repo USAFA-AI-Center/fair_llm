@@ -2845,8 +2845,9 @@ and from 1.0.0 this project follows [Semantic Versioning](https://semver.org/spe
   verbatim; `SummarizingMemory` and `WorkingMemory` use it.
 - `JobRecord.result` and `JobCompletedEvent.result`: the answer a succeeded
   orchestration job returned, `None` otherwise.
-- `make qa-standalone`: the security tests under a managed CPython 3.13 built from `uv.lock`, run from a copy of
-  the working tree; the CI job `standalone-security` runs it.
+- `make qa-standalone`: the security tests under a managed CPython 3.13 with the base, the `openai` extra (the
+  secure-configuration tests drive a real `OpenAIAdapter`) and the `test` extra at their `uv.lock` versions, run from
+  a copy of the working tree; the CI job `standalone-security` runs it.
 - `fairlib.conformance.check_security_manager_conformance`, `SecurityManagerConformanceCase(name, make_manager)`
   and `SECURITY_MANAGER_CHECKS`: the security-manager conformance suite. Its `egress_reaches_host_check` is skipped
   for a manager whose allowlist refuses the probe address `conformance.invalid:443` before its host check; the
