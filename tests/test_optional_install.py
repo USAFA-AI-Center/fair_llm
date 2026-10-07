@@ -2,6 +2,7 @@
 
 import importlib
 import importlib.util
+import inspect
 import sys
 from typing import Any, Callable, Iterator
 
@@ -185,6 +186,18 @@ class TestMissingExtraErrorFields:
             missing_extra_error(purpose="Thing")
         _assert_names(caught.value, None, None)
         assert "pip install fair-llm" in str(caught.value)
+
+    def test_the_install_command_comes_from_the_extra_alone(self) -> None:
+        """The advice in the message cannot name another install than the
+        extra field does."""
+        assert set(inspect.signature(missing_extra_error).parameters) == {
+            "purpose",
+            "package",
+            "extra",
+        }
+        with pytest.raises(MissingExtraError) as caught:
+            missing_extra_error(purpose="Thing", extra="rag", package="numpy")
+        assert str(caught.value).endswith("Install with: pip install 'fair-llm[rag]'")
 
     @pytest.mark.parametrize("field", ["extra", "package"])
     def test_the_fields_are_read_only(self, field: str) -> None:

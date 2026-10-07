@@ -44,12 +44,11 @@ def missing_extra_error(
     *,
     purpose: str,
     package: str | None = None,
-    install: str | None = None,
     extra: str | None = None,
 ) -> NoReturn:
     """Raise MissingExtraError naming the pip extra (and optional package) to install."""
     detail = f" ({package} is not installed)" if package else ""
-    install_cmd = install or (
+    install_cmd = (
         f"pip install 'fair-llm[{extra}]'" if extra else "pip install fair-llm"
     )
     if extra:
