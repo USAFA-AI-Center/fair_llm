@@ -1679,6 +1679,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PYTEST_WORKERS` workers (default `auto`) and then, in a serial pass that appends to the same coverage and checks
   the floor, the tests marked `serial` (the day-ledger contention tests, which bound lock waits in wall-clock seconds
   on an idle CPU). Every test id is the same under any hash seed, so the workers collect one suite.
+- **Breaking:** a feature whose optional package is not installed raises `MissingExtraError` (an `ImportError`
+  subclass) naming the fair-llm extra that installs it: constructing `OpenAIAdapter`, `AnthropicAdapter`,
+  `GeminiAdapter`, `MCPClient` or `MCPServer` names `fair-llm[openai]`, `[anthropic]`, `[gemini]` or `[mcp]`;
+  importing `FaissVectorStore` without numpy, `AdvancedCalculusTool` without sympy, or `DocumentProcessor` without
+  pillow, python-docx, pandas or python-pptx names `[rag]`, `[math]` or `[documents]`. The top-level lazy exports
+  (`from fairlib import DocumentProcessor`) raise that `MissingExtraError` unchanged. The evaluation grid imports
+  without sympy; a task that names `advanced_calculus_tool` needs the `math` extra.
+- **Breaking:** `setup_knowledge_base` raises `MissingExtraError` naming the `rag` extra when chromadb is not
+  installed; it returns None only when no materials are found or the setup fails.
 
 ### Fixed
 
@@ -2007,6 +2016,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `MissingExtraError` is exported from `fairlib` and carries read-only `extra` (the fair-llm extra that installs the
+  missing package, None for the base install) and `package` (the missing distribution), so a caller routes on the
+  fields.
 - `fairlib.evaluation.load` (`run_load`, `LoadProfile`, `LoadReport` with `LoadReport.compare`, `to_dict` and
   `from_dict`; the module's `__all__` names those three) and `python -m fairlib.evaluation load run | merge |
   compare`:

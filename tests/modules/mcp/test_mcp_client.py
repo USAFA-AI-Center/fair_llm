@@ -99,14 +99,15 @@ class TestMCPClientInitialization:
         assert mcp_client.StdioServerParameters is StdioServerParameters
 
     def test_client_raises_without_mcp_library(self):
-        """Client should raise ImportError if mcp library not installed."""
+        """Without the mcp library the client raises MissingExtraError naming the extra."""
+        from fairlib.core.optional_deps import MissingExtraError
         from fairlib.modules.mcp.client.mcp_client import MCPClient
 
         config = MCPServerConfig(
             name="test-server", transport="stdio", command="python"
         )
         with patch("fairlib.modules.mcp.client.mcp_client.MCP_INSTALLED", False):
-            with pytest.raises(ImportError, match="pip install mcp"):
+            with pytest.raises(MissingExtraError, match=r"fair-llm\[mcp\]"):
                 MCPClient(config)
 
     def test_client_stores_config(self):

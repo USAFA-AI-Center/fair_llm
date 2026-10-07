@@ -7,6 +7,7 @@ import pytest
 
 from fairlib import (
     AgentFactory,
+    MissingExtraError,
     ModelDescription,
     NetworkEgressDeniedError,
     PromptsReloadedEvent,
@@ -65,11 +66,28 @@ def test_grounding_types_importable_from_fairlib() -> None:
     assert issubclass(CitationVerificationError, Exception)
 
 
+# The exports whose module needs an extra at import, by the extra it names.
+_EXTRA_GATED_EXPORTS = {
+    "FaissVectorStore": "rag",
+    "AdvancedCalculusTool": "math",
+    "DocumentProcessor": "documents",
+}
+
+
 def test_all_public_names_resolve_via_getattr() -> None:
+    """Every export resolves; on an install without its extra, a gated one fails typed."""
     import fairlib
 
     for name in fairlib.__all__:
-        assert getattr(fairlib, name) is not None
+        if name not in _EXTRA_GATED_EXPORTS:
+            assert getattr(fairlib, name) is not None
+            continue
+        try:
+            value = getattr(fairlib, name)
+        except MissingExtraError as exc:
+            assert exc.extra == _EXTRA_GATED_EXPORTS[name], name
+        else:
+            assert value is not None
 
 
 def test_lazy_map_keys_have_type_checking_imports() -> None:

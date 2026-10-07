@@ -357,7 +357,7 @@ class OllamaAdapter(AbstractChatModel):
                 and into any trace export; this flag is the one opt-in.
 
         Raises:
-            ImportError: If httpx is not installed.
+            MissingExtraError: If httpx is not installed (the base install).
             ConfigurationError: If timeout is zero, negative, NaN, or
                 non-numeric, if capture_rendered_prompt is not a bool, or if
                 the adapter cannot build its HTTP client (the shared TLS
@@ -367,11 +367,8 @@ class OllamaAdapter(AbstractChatModel):
         if not HTTPX_INSTALLED:
             from fairlib.core.optional_deps import missing_extra_error
 
-            missing_extra_error(
-                install="pip install httpx",
-                purpose="OllamaAdapter",
-                package="httpx",
-            )
+            # httpx is part of the base install, so no extra is named.
+            missing_extra_error(purpose="OllamaAdapter", package="httpx")
         self._init_capture_rendered_prompt(capture_rendered_prompt)
         # Cleared when the server answers a render request without the text.
         self._server_renders = True

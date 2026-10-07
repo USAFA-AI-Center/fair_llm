@@ -5,12 +5,11 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional
 
-import numpy as np
-
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.memory import AbstractEmbedder, AbstractVectorStore
 from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import exact_isinstance
+from fairlib.core.optional_deps import missing_extra_error
 from fairlib.core.persistence import (
     json_document_text,
     read_json_document,
@@ -19,6 +18,11 @@ from fairlib.core.persistence import (
 )
 from fairlib.core.types import Document
 from fairlib.modules.memory.filters import metadata_matches
+
+try:
+    import numpy as np
+except ImportError:
+    missing_extra_error(extra="rag", purpose="FaissVectorStore", package="numpy")
 
 if TYPE_CHECKING:
     import faiss
@@ -68,8 +72,6 @@ class FaissVectorStore(AbstractVectorStore):
         batch_size: Optional[int] = None,
     ):
         if not _FAISS_AVAILABLE:
-            from fairlib.core.optional_deps import missing_extra_error
-
             missing_extra_error(
                 extra="rag", purpose="FaissVectorStore", package="faiss-cpu"
             )

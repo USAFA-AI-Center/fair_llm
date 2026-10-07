@@ -19,8 +19,6 @@ from typing import (
     runtime_checkable,
 )
 
-from PIL import Image
-
 if TYPE_CHECKING:
     import pdfplumber
     import pytesseract
@@ -38,11 +36,6 @@ else:
         PDF_LIBS_AVAILABLE = False
         pdfplumber, convert_from_path, pytesseract = None, None, None
 
-import docx
-import pandas as pd
-from pptx import Presentation
-from pptx.enum.shapes import MSO_SHAPE_TYPE
-
 from fairlib.core.errors import DocumentProcessingError
 from fairlib.core.limits import (
     exact_bytes,
@@ -58,6 +51,33 @@ from fairlib.core.optional_deps import MissingExtraError, missing_extra_error
 from fairlib.core.text_hygiene import collapse_untrusted_text
 from fairlib.core.types import Document
 from fairlib.utils.chunking import ChunkingStrategy, resolve_chunking_strategy
+
+# The documents extra: each library's guard names the distribution it misses.
+try:
+    from PIL import Image
+except ImportError:
+    missing_extra_error(
+        extra="documents", purpose="DocumentProcessor", package="pillow"
+    )
+try:
+    import docx
+except ImportError:
+    missing_extra_error(
+        extra="documents", purpose="DocumentProcessor", package="python-docx"
+    )
+try:
+    import pandas as pd
+except ImportError:
+    missing_extra_error(
+        extra="documents", purpose="DocumentProcessor", package="pandas"
+    )
+try:
+    from pptx import Presentation
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+except ImportError:
+    missing_extra_error(
+        extra="documents", purpose="DocumentProcessor", package="python-pptx"
+    )
 
 _T = TypeVar("_T")
 

@@ -165,15 +165,16 @@ class OpenAIAdapter(AbstractChatModel):
                 override these defaults.
 
         Raises:
-            ImportError: If openai is not installed.
+            MissingExtraError: If openai is not installed (the openai extra).
             AdapterError: If no API key is available.
             ConfigurationError: If timeout is zero, negative, NaN, or
                 non-numeric.
         """
         if not OPENAI_INSTALLED:
-            raise ImportError(
-                "The 'openai' library is not installed. "
-                "Please install it with `pip install openai` to use this adapter."
+            from fairlib.core.optional_deps import missing_extra_error
+
+            missing_extra_error(
+                extra="openai", purpose="OpenAIAdapter", package="openai"
             )
 
         resolved_api_key = api_key or os.getenv("OPENAI_API_KEY")
