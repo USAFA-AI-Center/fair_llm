@@ -1049,6 +1049,75 @@ class TestLandlockTables:
         assert ctypes.sizeof(LandlockPathBeneathAttr) == 12
         assert LandlockPathBeneathAttr.parent_fd.offset == 8
 
+    @pytest.mark.parametrize(
+        ("name", "values", "image"),
+        [
+            (
+                "LandlockRulesetAttr",
+                (0x0102030405060708, 0x1112131415161718, 0x2122232425262728),
+                "=QQQ",
+            ),
+            ("LandlockPathBeneathAttr", (0x0102030405060708, -2), "=Qi"),
+            ("_Instruction", (0x0015, 3, 4, 0xC000003E), "=HBBI"),
+            ("_SockFprog", (7, 0x00007F0102030405), "@HP"),
+            (
+                "_OpenHow",
+                (0x0102030405060708, 0o644, 0x2122232425262728),
+                "=QQQ",
+            ),
+        ],
+    )
+    def test_every_structure_has_the_kernel_byte_image(
+        self, name: str, values: tuple[int, ...], image: str
+    ) -> None:
+        """Each structure handed to the kernel is byte for byte the C layout."""
+        cls = getattr(confinement, name)
+        assert bytes(cls(*values)) == struct.pack(image, *values)
+        assert ctypes.sizeof(cls) == struct.calcsize(image)
+
+    def test_a_packed_structure_names_its_layout(self) -> None:
+        """A structure that sets a packing also names the layout it packs
+        by, which Python 3.19 requires."""
+        packed = [
+            value
+            for value in vars(confinement).values()
+            if isinstance(value, type)
+            and issubclass(value, ctypes.Structure)
+            and "_pack_" in vars(value)
+        ]
+        assert packed == [LandlockPathBeneathAttr]
+        for cls in packed:
+            assert vars(cls).get("_layout_") == "ms", cls.__name__
+
+    def test_loading_the_file_by_path_warns_nothing(self) -> None:
+        """The child's own load of the file, with deprecation warnings as
+        errors, defines every structure."""
+        code = (
+            "import importlib.util, sys\n"
+            "spec = importlib.util.spec_from_file_location("
+            "'confinement', sys.argv[1])\n"
+            "module = importlib.util.module_from_spec(spec)\n"
+            "sys.modules['confinement'] = module\n"
+            "spec.loader.exec_module(module)\n"
+            "print(module.ctypes.sizeof(module.LandlockPathBeneathAttr))\n"
+        )
+        done = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-W",
+                "error::DeprecationWarning",
+                "-c",
+                code,
+                str(MODULE_PATH),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.strip() == "12"
+
 
 def _layout(prefix: str, **overrides: object) -> InterpreterLayout:
     values: dict[str, object] = {

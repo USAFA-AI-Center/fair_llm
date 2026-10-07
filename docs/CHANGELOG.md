@@ -1719,6 +1719,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `glob` tool and the `grep` tool's `glob` filter refuse a pattern in which `**` is part of a path component
   (`src**/*.py`, a comma-joined `**/*.md,**/*.txt`) with the `ToolInvocationError` naming a valid glob on every
   Python. The rule is the tools' own, not pathlib's, which accepts such a pattern on Python 3.13 and later.
+- The sandbox's confinement module loads without a ctypes `DeprecationWarning` on Python 3.14: the packed
+  Landlock path-beneath structure names its layout, and its twelve-byte image is unchanged on every Python.
 - JSON a model wrote that breaks inside nesting deeper than `MAX_JSON_DEPTH` (256) is refused with the
   `PlannerParseError` "JSON nesting too deep to parse safely." on every Python, by every reader of the one decoder
   (`safe_json_loads`, `read_first_json_value`, `read_leading_json`, `read_json_strict`, the tool-input and grading

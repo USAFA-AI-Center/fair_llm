@@ -941,9 +941,16 @@ class LandlockRulesetAttr(ctypes.Structure):
 
 
 class LandlockPathBeneathAttr(ctypes.Structure):
-    """struct landlock_path_beneath_attr, packed: twelve bytes."""
+    """struct landlock_path_beneath_attr, packed: twelve bytes.
+
+    The layout is named because a packing without one is deprecated from
+    Python 3.14. The MSVC rule packs this structure exactly as the C
+    compiler's packed attribute does (there are no bit fields), and the
+    GCC layout refuses a packing.
+    """
 
     _pack_ = 1
+    _layout_ = "ms"
     _fields_ = [
         ("allowed_access", ctypes.c_uint64),
         ("parent_fd", ctypes.c_int32),
