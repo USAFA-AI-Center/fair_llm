@@ -15,8 +15,9 @@ Local commands and CI share the same recipes ([`Makefile`](../Makefile)).
 | `make qa-semgrep` | `semgrep scan --config .semgrep.yml --error` | Semgrep / `semgrep` |
 | `make qa-security` | gitleaks + actionlint + locked `pip-audit` (local composite) | See Security jobs below (CI splits this) |
 | `make requirements` | `uv export --locked ... -o requirements.txt` | release refresh (not a CI gate) |
-| `make qa-integrity` | `uv lock --check` + optional requirements drift | Tests: lock check only (`CHECK_REQUIREMENTS_DRIFT=0`) |
-| `make package-smoke` | `python -m build --outdir <temp>` + wheel import in a clean venv + `fairlib/py.typed` in the wheel + `pyright --verifytypes fairlib` on the installed wheel (fails without the marker, and fails when type completeness falls below the committed floor in `scripts/pyright-floor.txt` via `pyright_baseline.py check-verifytypes --floor`) + the evaluation data (`routes.yml` and the fixtures) in the wheel | Tests / `package-smoke` |
+| `make build-constraints` | `release_checks.py build-constraints`: the `[build-system]` requirements pinned to their `uv.lock` versions with every lock hash, into `build-constraints.txt` | release refresh (not a CI gate) |
+| `make qa-integrity` | `uv lock --check` + optional drift of `requirements.txt` and `build-constraints.txt` against `uv.lock` | Tests: lock check only (`CHECK_REQUIREMENTS_DRIFT=0`); Release build: both drifts |
+| `make package-smoke` | The sdist and the wheel in `DIST=<dir>` (the release workflow passes the files it built), or, with `DIST` empty, both built by `uv build --build-constraints build-constraints.txt --require-hashes` + `twine check --strict` on both + the wheel and the sdist each installed into a clean venv + `fairlib/py.typed` in the wheel + `pyright --verifytypes fairlib` on the installed wheel (fails without the marker, and fails when type completeness falls below the committed floor in `scripts/pyright-floor.txt` via `pyright_baseline.py check-verifytypes --floor`) + the evaluation data (`routes.yml` and the fixtures) in the wheel and in the sdist install + the isolation escape suite against the installed wheel | Tests / `package-smoke`; Release build / `build` |
 | `make qa-deep` | `qa` + `qa-security` + `qa-semgrep` + `qa-integrity` + `package-smoke` | all of the above |
 
 Defaults use `.venv` via a single `PYTHON` (then `$(PYTHON) -m ruff` etc.). On CI:
@@ -157,15 +158,52 @@ coverage omit rules to obtain green.
 2. Refresh `uv.lock` (`uv lock`) whenever you change the resolved set or bump
    the package version - a version bump without a lock refresh fails
    `uv lock --check`.
-3. At release (or when publishing the export): `make requirements` so
-   `requirements.txt` matches the locked `[all,test]` set. Never hand-edit it.
+3. At release (or when publishing the export): `make requirements
+   build-constraints` so `requirements.txt` matches the locked `[all,test]` set
+   and `build-constraints.txt` the locked build backend. Never hand-edit
+   either; the release workflow refuses a tag whose files have drifted.
 4. Run `make qa` (and `make qa-security` for security-sensitive bumps).
 5. For majors of torch / transformers / provider SDKs / numpy stack: run
    `make qa-deep` and read the upstream migration notes before merge.
 
-CI installs from **pyproject extras**, not by reading `requirements.txt`.
-`uv.lock` is authoritative between releases; `make qa-integrity` locally
-fails if the committed export has drifted.
+CI installs **`uv.lock`** (`uv sync --frozen`), never `requirements.txt`; the
+two resolution legs resolve the `pyproject.toml` ranges instead. `uv.lock` is
+authoritative between releases; `make qa-integrity` locally fails if a
+committed export has drifted.
+
+## The release build workflow
+
+`.github/workflows/publish.yml` runs on a pushed tag `v*` and on nothing else.
+Its token reads only (`permissions: {}` at the top, `contents: read` and
+`actions: read` on its one job, `build`). It holds no publish job, no job
+requests an OIDC token, it names no environment and reads no secret: nothing
+in it can upload to PyPI. Before it builds it refuses:
+
+- a lightweight tag, or a tag that does not point at the run's commit;
+- a commit that is not on `main`;
+- a tag other than `v` plus the PEP 440-normalized version in
+  `pyproject.toml` (`release_checks.py tag-version`), so a release-candidate
+  tag names a release-candidate version;
+- a commit whose latest completed push-to-`main` run of the Tests workflow
+  did not succeed, or that has none (`release_checks.py ci-green`); a pull
+  request run is never accepted in its place;
+- drift between `uv.lock` and `requirements.txt` or `build-constraints.txt`.
+
+It then builds the sdist and the wheel once, with the build backend pinned by
+hash (`uv build --build-constraints build-constraints.txt --require-hashes`),
+runs `make package-smoke DIST=dist` on those same files, writes their SHA-256
+sums to the run summary and uploads them as the one artifact `dist`. No
+Actions cache is read or written.
+
+These are mistake guards, not a gate: whoever can push a tag can change the
+workflow file at that tag. The PyPI trusted publisher stays unregistered, and
+the workflow gains a publish job, only after a gate route protects the tags
+(a public repository with a protected `pypi` environment and a tag ruleset, a
+Team plan with a tag ruleset and a tag-only environment, or Enterprise).
+Until then a release is uploaded by the maintainer, either from a local build
+or from this workflow's artifact after checking the run's provenance (its
+event, ref and head SHA against the tag's commit, and that it ran
+`.github/workflows/publish.yml`).
 
 Dependabot opens weekly PRs for the **`uv`** and **`github-actions`** ecosystems
 (so `pyproject.toml` and `uv.lock` stay in sync). See

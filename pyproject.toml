@@ -110,7 +110,7 @@ test = [
     "ruff==0.16.8",
     "pip-audit>=2.10.1",
     "uv>=0.12.17",
-    "build>=1.2.2.post1",
+    "twine>=6.2.0",
     "pyright[nodejs]==1.1.411",
 ]
 

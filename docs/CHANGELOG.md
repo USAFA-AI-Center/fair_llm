@@ -2043,6 +2043,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A pushed tag `v*` runs the release build workflow (`.github/workflows/publish.yml`), which carries no publish job:
+  it refuses a lightweight tag, a commit not on `main`, a tag that is not `v` plus the PEP 440-normalized package
+  version, a commit without a successful push-to-`main` Tests run, and drift between `uv.lock` and its generated
+  files; then it builds the sdist and the wheel once with the build backend pinned by hash (`build-constraints.txt`,
+  generated from `uv.lock` by `make build-constraints`), smokes and `twine check --strict`s those same files, and
+  uploads them as one artifact. `make package-smoke` checks the files in `DIST=<dir>`, or builds them the same way
+  when `DIST` is empty, and installs the sdist as well as the wheel. `twine` replaces `build` in the `test` extra.
 - `MissingExtraError` is exported from `fairlib` and carries read-only `extra` (the fair-llm extra that installs the
   missing package, None for the base install) and `package` (the missing distribution), so a caller routes on the
   fields.
