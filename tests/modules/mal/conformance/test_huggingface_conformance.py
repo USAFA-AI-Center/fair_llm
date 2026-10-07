@@ -97,9 +97,27 @@ def test_huggingface_adapter_conforms(do_sample):
                 if type(criterion).__name__ == "_GeneratedLength":
                     criterion(input_ids=_Ids())
 
-        def _generate(*args, **kwargs):
+        held: dict = {"gate": None}
+
+        @contextlib.contextmanager
+        def install_gate(gate):
+            # Every generation waits in the gate while it is installed.
+            held["gate"] = gate
+            try:
+                yield
+            finally:
+                held["gate"] = None
+
+        def _reply(kwargs):
             _observe(kwargs.get("stopping_criteria"))
             return [{"generated_text": _REPLY}]
+
+        def _generate(*args, **kwargs):
+            gate = held["gate"]
+            if gate is None:
+                return _reply(kwargs)
+            with gate.hold():
+                return _reply(kwargs)
 
         generator = MagicMock()
         generator.side_effect = _generate
@@ -175,6 +193,7 @@ def test_huggingface_adapter_conforms(do_sample):
             timeout_seconds=10,
             construction_stop_case=construction_stop_case,
             expected_control_texts=frozenset({"<|im_start|>", "<|im_end|>"}),
+            concurrency_gate=install_gate,
         )
         report = asyncio.run(asyncio.wait_for(acheck_chat_model_conformance(case), 60))
         assert report.ok, report.render()
@@ -193,3 +212,7 @@ def test_huggingface_adapter_conforms(do_sample):
             f for f in report.findings if f.check == "control_token_text_inert"
         )
         assert inert.status is CheckStatus.PASSED, report.render()
+        concurrent = next(f for f in report.findings if f.check == "concurrent_calls")
+        assert concurrent.status is CheckStatus.PASSED, report.render()
+        # One generation at a time: the declared floor of 1 is the target.
+        assert "1 in flight together" in concurrent.detail, report.render()

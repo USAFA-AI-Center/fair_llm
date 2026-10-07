@@ -106,20 +106,19 @@ def _ollama():
 
 
 def _load_balancer(declared=True):
-    import requests as real_requests
+    from tests.modules.mal.lb_transport import Transport, standin_httpx
 
     module = "fairlib.modules.mal.load_balancer_adapter"
-    mock_requests = MagicMock()
-    mock_requests.exceptions = real_requests.exceptions
+    transport = Transport()
     validate = MagicMock()
     validate.json.return_value = {"supported_models": ["m"]}
-    mock_requests.get.return_value = validate
+    transport.get.return_value = validate
     reply = MagicMock(status_code=200)
     reply.json.return_value = {
         "choices": [{"message": {"content": '{"answer": "a", "count": 1}'}}]
     }
-    mock_requests.post.return_value = reply
-    patcher = patch(f"{module}.requests", mock_requests)
+    transport.post.return_value = reply
+    patcher = patch(f"{module}.httpx", standin_httpx(transport))
     patcher.start()
     from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
@@ -133,10 +132,11 @@ def _load_balancer(declared=True):
         generation_options=names,
     )
     adapter._patcher = patcher
+    adapter._transport = transport
     return (
         adapter,
-        lambda: bool(mock_requests.post.called),
-        lambda: mock_requests.post.call_args.kwargs["json"]["response_format"],
+        lambda: bool(transport.post.called),
+        lambda: transport.post.call_args.kwargs["json"]["response_format"],
     )
 
 
@@ -264,14 +264,12 @@ def test_construction_options_refuse_the_schema(name):
 
 
 def _load_balancer_with_options(options):
-    import requests as real_requests
+    from tests.modules.mal.lb_transport import patched_transport
 
-    module = "fairlib.modules.mal.load_balancer_adapter"
-    with patch(f"{module}.requests") as mock_requests:
-        mock_requests.exceptions = real_requests.exceptions
+    with patched_transport() as transport:
         validate = MagicMock()
         validate.json.return_value = {"supported_models": ["m"]}
-        mock_requests.get.return_value = validate
+        transport.get.return_value = validate
         from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
         return LoadBalancerAdapter(

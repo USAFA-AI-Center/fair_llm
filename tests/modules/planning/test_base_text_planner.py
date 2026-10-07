@@ -87,6 +87,7 @@ class _EchoLLM:
             generation_options=self.declared,
             tool_results=False,
             max_stop_sequences=self.max_stop,
+            guaranteed_concurrent_calls=None,
         )
 
 

@@ -100,6 +100,7 @@ class ScriptedChatModel(AbstractChatModel):
             generation_options=frozenset(GENERATION_OPTION_NAMES),
             tool_results=False,
             max_stop_sequences=None,
+            guaranteed_concurrent_calls=None,
         )
 
     def describe_config(self) -> ModelDescription:
@@ -684,7 +685,7 @@ def test_a_degraded_call_is_recorded_on_its_call_with_its_retry_after(
     assert degraded[0]["kind"] == "rate_limit"
 
 
-def test_the_package_advertises_only_the_grid_entry_points() -> None:
+def test_the_package_advertises_the_grid_and_load_entry_points() -> None:
     import fairlib.evaluation as evaluation
 
     assert sorted(evaluation.__all__) == sorted(
@@ -699,6 +700,9 @@ def test_the_package_advertises_only_the_grid_entry_points() -> None:
             "Condition",
             "condition_by_name",
             "write_report",
+            "LoadProfile",
+            "LoadReport",
+            "run_load",
         ]
     )
 

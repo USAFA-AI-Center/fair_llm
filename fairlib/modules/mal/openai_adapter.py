@@ -437,7 +437,11 @@ class OpenAIAdapter(AbstractChatModel):
         return frozenset()
 
     def get_model_capabilities(self) -> ModelCapabilities:
-        """Describe the model's known capabilities."""
+        """Describe the model's known capabilities.
+
+        guaranteed_concurrent_calls is 1000, the connection pool of the
+        openai SDK client the adapter builds.
+        """
         return ModelCapabilities(
             streaming=True,
             tool_calling=False,
@@ -461,4 +465,6 @@ class OpenAIAdapter(AbstractChatModel):
             tool_results=False,
             # The chat completions API takes up to 4 stop sequences.
             max_stop_sequences=4,
+            # The openai SDK client's connection pool holds 1000 connections.
+            guaranteed_concurrent_calls=1000,
         )

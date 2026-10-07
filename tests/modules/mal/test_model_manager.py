@@ -633,8 +633,10 @@ def test_load_balancer_narrowed_options_exclude_derived_defaults():
     )
     manager = ModelManager(_settings({"lb_narrow": config}))
 
-    with patch("fairlib.modules.mal.load_balancer_adapter.requests") as requests:
-        requests.get.return_value.json.return_value = {
+    from tests.modules.mal.lb_transport import patched_transport
+
+    with patched_transport() as transport:
+        transport.get.return_value.json.return_value = {
             "supported_models": ["mistralai/Mistral-7B-Instruct-v0.3"]
         }
         adapter = manager.get_model("lb_narrow")

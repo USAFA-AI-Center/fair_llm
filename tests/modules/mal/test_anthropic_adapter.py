@@ -730,3 +730,164 @@ def test_a_caller_extra_body_is_refused_never_merged():
             )
         )
     assert not mocks["async_client"].messages.create.called
+
+
+# A stream that fails after the provider reported usage: the adapter yields
+# the snapshot's usage on a content-less chunk after a text delta, and
+# consume_model_stream charges it.
+
+
+def _connection_error():
+    import anthropic
+
+    return anthropic.APIConnectionError(request=MagicMock())
+
+
+def _snapshot():
+    """The message snapshot mid-stream: input counted, no stop reason yet."""
+    snapshot = MagicMock()
+    snapshot.usage = MagicMock(input_tokens=7, output_tokens=1)
+    snapshot.stop_reason = None
+    snapshot.model = "claude-test"
+    return snapshot
+
+
+def _failing_stream(sync: bool, stall: bool = False):
+    """A stream object whose text stream gives one delta and then fails or stalls."""
+    stream_obj = MagicMock()
+    stream_obj.current_message_snapshot = _snapshot()
+    if sync:
+
+        def text_stream():
+            yield "Hel"
+            raise _connection_error()
+
+        stream_obj.text_stream = text_stream()
+        stream_cm = MagicMock()
+        stream_cm.__enter__ = MagicMock(return_value=stream_obj)
+        stream_cm.__exit__ = MagicMock(return_value=False)
+        return stream_cm
+
+    async def atext_stream():
+        yield "Hel"
+        if stall:
+            await asyncio.sleep(10)
+        raise _connection_error()
+
+    stream_obj.text_stream = atext_stream()
+    stream_cm = MagicMock()
+    stream_cm.__aenter__ = AsyncMock(return_value=stream_obj)
+    stream_cm.__aexit__ = AsyncMock(return_value=False)
+    return stream_cm
+
+
+def _consumed_stream(adapter):
+    """Consume astream with a budget and a bus; the budget, end events and failure."""
+    from fairlib.core.budget import CostBudget, CostRates
+    from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.events import ModelStreamEndEvent, StreamSource
+    from fairlib.core.streaming import consume_model_stream
+
+    budget = CostBudget(
+        rates=CostRates(usd_per_prompt_token=0.001, usd_per_completion_token=0.002)
+    )
+    adapter.bind_cost_budget(budget)
+    bus = AgentEventBus()
+    ends = []
+    bus.subscribe(ModelStreamEndEvent, ends.append)
+    with pytest.raises(DegradedResponse) as caught:
+        asyncio.run(
+            consume_model_stream(
+                adapter,
+                [Message(role="user", content="hi")],
+                events=bus,
+                source=StreamSource.PLANNER,
+            )
+        )
+    return budget, ends, caught.value
+
+
+def test_a_sync_stream_yields_the_snapshot_usage_before_failing():
+    adapter, mocks = _make_adapter()
+    mocks["sync_client"].messages.stream = MagicMock(
+        return_value=_failing_stream(sync=True)
+    )
+    chunks = []
+    with pytest.raises(DegradedResponse):
+        for chunk in adapter.stream([Message(role="user", content="hi")]):
+            chunks.append(chunk)
+    assert [c.content for c in chunks] == ["Hel", ""]
+    partial = chunks[-1].usage
+    assert (partial.prompt_tokens, partial.completion_tokens) == (7, 1)
+    assert partial.done_reason is None
+
+
+def test_an_async_stream_that_fails_after_its_usage_is_charged_it_once():
+    adapter, mocks = _make_adapter()
+    mocks["async_client"].messages.stream.return_value = _failing_stream(sync=False)
+    budget, ends, _ = _consumed_stream(adapter)
+    assert budget.session_spent_usd == pytest.approx(0.009)
+    assert budget.reserved_usd == 0.0
+    assert [(e.usage.prompt_tokens, e.usage.completion_tokens) for e in ends] == [
+        (7, 1)
+    ]
+
+
+def test_a_stream_that_fails_before_its_first_delta_yields_no_usage():
+    from unittest.mock import PropertyMock
+
+    adapter, mocks = _make_adapter()
+
+    async def atext_stream():
+        raise _connection_error()
+        yield  # pragma: no cover - makes this an async generator
+
+    stream_obj = MagicMock()
+    # The SDK asserts when the snapshot is read before message_start.
+    type(stream_obj).current_message_snapshot = PropertyMock(
+        side_effect=AssertionError("no message_start yet")
+    )
+    stream_obj.text_stream = atext_stream()
+    stream_cm = MagicMock()
+    stream_cm.__aenter__ = AsyncMock(return_value=stream_obj)
+    stream_cm.__aexit__ = AsyncMock(return_value=False)
+    mocks["async_client"].messages.stream.return_value = stream_cm
+    chunks = []
+
+    async def collect():
+        async for chunk in adapter.astream([Message(role="user", content="hi")]):
+            chunks.append(chunk)
+
+    with pytest.raises(DegradedResponse) as caught:
+        asyncio.run(collect())
+    assert caught.value.kind is DegradedResponse.Kind.CONNECTION
+    assert chunks == []
+
+
+def test_an_async_stream_stalled_past_the_chunk_deadline_is_charged_its_usage():
+    adapter, mocks = _make_adapter(timeout=0.2)
+    mocks["async_client"].messages.stream.return_value = _failing_stream(
+        sync=False, stall=True
+    )
+    budget, ends, failure = _consumed_stream(adapter)
+    assert failure.kind is DegradedResponse.Kind.TIMEOUT
+    assert budget.session_spent_usd == pytest.approx(0.009)
+    assert budget.reserved_usd == 0.0
+
+
+def test_a_snapshot_read_that_fails_is_logged_by_type_only(caplog):
+    import logging
+    from unittest.mock import PropertyMock
+
+    from fairlib.modules.mal import anthropic_adapter
+
+    stream_obj = MagicMock()
+    type(stream_obj).current_message_snapshot = PropertyMock(
+        side_effect=RuntimeError("sk-secret-in-the-sdk-text")
+    )
+    caplog.set_level(logging.DEBUG, logger=anthropic_adapter.__name__)
+    assert anthropic_adapter._snapshot_usage(stream_obj) is None
+    (record,) = [r for r in caplog.records if r.name == anthropic_adapter.__name__]
+    assert record.levelno == logging.DEBUG
+    assert "RuntimeError" in record.getMessage()
+    assert "sk-secret" not in record.getMessage()

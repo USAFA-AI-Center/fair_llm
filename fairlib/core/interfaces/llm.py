@@ -482,6 +482,29 @@ def _stop_sequence_limit(capabilities: object) -> Optional[int]:
     return None
 
 
+def _concurrency_floor(capabilities: object) -> Optional[int]:
+    """The record's guaranteed_concurrent_calls when it is an exact positive int, None when None.
+
+    Read by exact type, like _stop_sequence_limit, so a forged record's
+    value never runs its own methods. A value the constructor would refuse
+    (not an int, not positive, wider than 64 bits) is not read as a floor
+    or as no floor: it is refused, so a forged declaration is reported
+    rather than taken at its word.
+
+    Raises:
+        ConfigurationError: When the value is neither a positive int of at
+            most 64 bits nor None.
+    """
+    floor = getattr(capabilities, "guaranteed_concurrent_calls", None)
+    if floor is None:
+        return None
+    if type(floor) is int and floor > 0 and int.bit_length(floor) <= 64:
+        return floor
+    raise ConfigurationError(
+        "guaranteed_concurrent_calls is not a positive int or None"
+    )
+
+
 def _check_stop_count(
     adapter: str, value: object, capabilities: object, name: str = "stop"
 ) -> None:
@@ -577,12 +600,20 @@ class ModelCapabilities:
     caller that adds stops of its own, as the text planners add their
     action boundary, reads the limit first.
 
-    A value of the wrong type, a window or a stop limit that is not a
-    positive int, or an option name outside the neutral vocabulary is
-    refused with ConfigurationError at construction; an unknown field is
-    refused by the dataclass itself. Each field must be exactly its declared
-    type (a subclass is refused), so the record never runs a value's own
-    methods while it is checked or rendered.
+    guaranteed_concurrent_calls is a floor: invoke and ainvoke each serve
+    at least that many calls in flight at once (the largest count so
+    guaranteed) before any call can wait on a bound of the adapter's client
+    side, such as a local model's one generation at a time or a transport's
+    connection pool; more may run. None declares no such bound. The field
+    has no default, so an adapter decides it, and a call that waits on the
+    bound ends in a typed outcome within its timeout.
+
+    A value of the wrong type, a window, a stop limit or a concurrency
+    floor that is not a positive int, or an option name outside the neutral
+    vocabulary is refused with ConfigurationError at construction; an
+    unknown field is refused by the dataclass itself. Each field must be
+    exactly its declared type (a subclass is refused), so the record never
+    runs a value's own methods while it is checked or rendered.
     """
 
     streaming: bool
@@ -592,6 +623,7 @@ class ModelCapabilities:
     generation_options: frozenset[str]
     tool_results: bool
     max_stop_sequences: Optional[int]
+    guaranteed_concurrent_calls: Optional[int]
 
     def __post_init__(self) -> None:
         for name in _CAPABILITY_FLAGS:
@@ -627,6 +659,19 @@ class ModelCapabilities:
                 "ModelCapabilities.max_stop_sequences must be a positive int of "
                 f"at most 64 bits or None, got a {int.bit_length(limit)}-bit "
                 f"{'negative' if limit < 0 else 'non-negative'} int"
+            )
+        floor = self.guaranteed_concurrent_calls
+        if floor is not None and type(floor) is not int:
+            raise ConfigurationError(
+                "ModelCapabilities.guaranteed_concurrent_calls must be a positive "
+                f"int or None, got {type_name(floor)}"
+            )
+        # Bounded and named by size like the window, never by value.
+        if floor is not None and (floor <= 0 or int.bit_length(floor) > 64):
+            raise ConfigurationError(
+                "ModelCapabilities.guaranteed_concurrent_calls must be a positive "
+                f"int of at most 64 bits or None, got a {int.bit_length(floor)}-bit "
+                f"{'negative' if floor < 0 else 'non-negative'} int"
             )
         options = self.generation_options
         if type(options) is not frozenset:
@@ -802,6 +847,21 @@ class AbstractChatModel(abc.ABC):
     carrying that reply's usage, so a bound CostBudget is charged for it
     once (billed_failure_accounting).
 
+    Concurrency: one instance serves concurrent calls from several tasks,
+    several threads, or both. Each call sends its own request and returns
+    or raises its own outcome; each invoke or ainvoke publishes exactly one
+    ModelInvocationEvent and each stream consumed through
+    consume_model_stream one ModelStreamStartEvent / ModelStreamEndEvent
+    pair; no call is lost or duplicated, and each takes its own budget
+    step. get_model_capabilities().guaranteed_concurrent_calls is a floor:
+    invoke and ainvoke each serve at least that many calls in flight at
+    once (the largest count so guaranteed) before any call can wait on a
+    bound of the implementation's client side (a local model's one
+    generation at a time, a transport's connection pool); more may run, and
+    None declares no such bound. A call that waits on a bound ends in a
+    typed outcome within its timeout (concurrent_calls, which runs invoke
+    and ainvoke).
+
     Message roles: an implementation sends the messages as given. The
     leading run of system messages is the system instruction and reaches the
     provider (system_message_delivery); every other message reaches it once,
@@ -887,7 +947,19 @@ class AbstractChatModel(abc.ABC):
 
     Usage: every one-shot reply carries the provider's Usage
     (usage_reporting), and the last chunk of a stream carries it, with a
-    done_reason, and no earlier chunk does (streaming_usage).
+    done_reason. A stream that receives usage before its end yields it as
+    it arrives, on a chunk whose content is empty and whose Usage names no
+    done_reason, and only when a token count changed; the terminal provider
+    chunk's usage is the final one, never a partial. Partials are
+    cumulative: each carries at least one token count, a count that was an
+    int stays an int and never decreases (None may come before an int), and
+    the final Usage is no smaller on every count present in both. No chunk
+    with content carries a Usage before the last (streaming_usage).
+    consume_model_stream charges the last usage seen when the stream ends
+    in a DegradedResponse that carries none, so a stream that fails after
+    the provider reported usage is charged it once; a cancelled stream is
+    charged nothing (billed_failure_accounting, through
+    billed_stream_failure_mode).
 
     Events: every call an implementation sends is observable on every bound
     bus: one ModelRequestEvent (published through _emit_request, after the

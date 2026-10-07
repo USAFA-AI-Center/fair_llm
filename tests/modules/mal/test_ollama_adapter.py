@@ -524,7 +524,9 @@ class TestClientAcrossLoops:
         adapter.client = httpx.AsyncClient()
 
         async def two_lookups():
-            return adapter._live_client(), adapter._live_client()
+            async with adapter._live_client() as first:
+                async with adapter._live_client() as second:
+                    return first, second
 
         first, second = asyncio.run(two_lookups())
         assert first is second
@@ -537,7 +539,8 @@ class TestClientAcrossLoops:
         adapter.client = httpx.AsyncClient()
 
         async def lookup():
-            return adapter._live_client()
+            async with adapter._live_client() as client:
+                return client
 
         first = asyncio.run(lookup())
         second = asyncio.run(lookup())
@@ -549,7 +552,8 @@ class TestClientAcrossLoops:
         adapter, mocks = _make_adapter()
 
         async def lookup():
-            return adapter._live_client()
+            async with adapter._live_client() as client:
+                return client
 
         first = asyncio.run(lookup())
         second = asyncio.run(lookup())
@@ -1971,3 +1975,322 @@ def test_the_trigger_reads_content_as_its_exact_text():
         )
         is False
     )
+
+
+# Client limits: every httpx client the adapter builds carries no connection cap.
+
+_SHOW_BODY = {"capabilities": ["completion"], "template": "", "model_info": {}}
+_CHAT_BODY = {
+    "message": {"role": "assistant", "content": "hi"},
+    "done": True,
+    "done_reason": "stop",
+    "prompt_eval_count": 1,
+    "eval_count": 1,
+}
+
+
+def _recording_httpx(built):
+    """The module's httpx with an AsyncClient that records its keywords and answers locally."""
+    import types
+
+    import httpx as real_httpx
+
+    def handler(request):
+        if request.url.path == "/api/show":
+            return real_httpx.Response(200, json=_SHOW_BODY)
+        if json.loads(request.content).get("stream"):
+            frames = [{"message": {"content": "hi"}}, {**_CHAT_BODY, "message": {}}]
+            text = "\n".join(json.dumps(frame) for frame in frames)
+            return real_httpx.Response(200, content=text.encode())
+        return real_httpx.Response(200, json=_CHAT_BODY)
+
+    class _RecordingClient(real_httpx.AsyncClient):
+        def __init__(self, **kwargs):
+            built.append(kwargs)
+            super().__init__(transport=real_httpx.MockTransport(handler), **kwargs)
+
+    names = {name: getattr(real_httpx, name) for name in dir(real_httpx)}
+    stand_in = types.SimpleNamespace(**names)
+    stand_in.AsyncClient = _RecordingClient
+    return stand_in
+
+
+def _construct(adapter, messages):
+    """Construction alone builds the adapter's own client."""
+
+
+def _rebuild_on_a_new_loop(adapter, messages):
+    asyncio.run(adapter.ainvoke(messages))
+    asyncio.run(adapter.ainvoke(messages))
+
+
+def _sync_invoke(adapter, messages):
+    adapter.invoke(messages)
+
+
+def _sync_stream(adapter, messages):
+    list(adapter.stream(messages))
+
+
+@pytest.mark.parametrize(
+    "use",
+    [_construct, _rebuild_on_a_new_loop, _sync_invoke, _sync_stream],
+    ids=["constructor", "loop-change-rebuild", "invoke-bridge", "stream-bridge"],
+)
+def test_every_client_the_adapter_builds_has_no_connection_cap(use):
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    built = []
+    with patch(
+        "fairlib.modules.mal.local_llama_adapter.httpx", _recording_httpx(built)
+    ):
+        adapter = OllamaAdapter(model_name="llama3")
+        use(adapter, [Message(role="user", content="hi")])
+    expected = {
+        _construct: 1,
+        _rebuild_on_a_new_loop: 2,
+        _sync_invoke: 2,
+        _sync_stream: 2,
+    }[use]
+    assert len(built) == expected
+    limits = built[-1].get("limits")
+    assert limits is not None
+    assert limits.max_connections is None
+    assert limits.max_keepalive_connections is None
+
+
+def test_concurrent_calls_past_httpx_default_pool_reach_the_server_together():
+    """A real client: 120 calls are in flight at a loopback server at once."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    calls = 120
+    together = threading.Barrier(calls, timeout=5.0)
+
+    class _Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            status, body = 200, _SHOW_BODY
+            if self.path == "/api/chat":
+                body = _CHAT_BODY
+                try:
+                    together.wait()
+                except threading.BrokenBarrierError:
+                    status, body = 503, {"error": "not all calls arrived together"}
+            data = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    class _Server(ThreadingHTTPServer):
+        daemon_threads = True
+        request_queue_size = 256
+
+    server = _Server(("127.0.0.1", 0), _Handler)
+    serving = threading.Thread(target=server.serve_forever, daemon=True)
+    serving.start()
+    try:
+        adapter = OllamaAdapter(
+            model_name="llama3", host=f"http://127.0.0.1:{server.server_port}"
+        )
+
+        async def main():
+            replies = await asyncio.gather(
+                *(
+                    adapter.ainvoke([Message(role="user", content=f"call {index}")])
+                    for index in range(calls)
+                ),
+                return_exceptions=True,
+            )
+            await adapter.client.aclose()
+            return replies
+
+        replies = asyncio.run(main())
+    finally:
+        server.shutdown()
+        server.server_close()
+    failures = [reply for reply in replies if not isinstance(reply, Message)]
+    assert failures == []
+    assert [reply.content for reply in replies] == ["hi"] * calls
+
+
+def test_invoke_works_from_a_running_event_loop():
+    # A notebook cell runs inside an event loop; the synchronous entry still
+    # returns the reply there instead of failing on the running loop.
+    adapter = _adapter_with_response(
+        {"message": {"role": "assistant", "content": "from the loop"}}
+    )
+
+    async def main() -> Message:
+        return adapter.invoke([Message(role="user", content="hi")])
+
+    reply = asyncio.run(main())
+    assert reply.content == "from the loop"
+
+
+def test_every_client_the_adapter_builds_shares_one_tls_context():
+    """Per-call sync clients reuse the adapter family's one TLS context, never building one."""
+    import ssl
+
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    built = []
+    messages = [Message(role="user", content="hi")]
+    with patch(
+        "fairlib.modules.mal.local_llama_adapter.httpx", _recording_httpx(built)
+    ):
+        adapter = OllamaAdapter(model_name="llama3")
+        _rebuild_on_a_new_loop(adapter, messages)
+        _sync_invoke(adapter, messages)
+        _sync_stream(adapter, messages)
+    verifies = [kwargs.get("verify") for kwargs in built]
+    # The constructor, one rebuild on a new loop, a per-call invoke client
+    # and a per-call stream client.
+    assert len(verifies) == 4
+    assert isinstance(verifies[0], ssl.SSLContext)
+    assert all(verify is verifies[0] for verify in verifies)
+
+
+def test_a_tls_context_that_cannot_be_built_refuses_the_call_typed(break_tls_context):
+    """A client the adapter cannot build fails the call with a ConfigurationError."""
+    import httpx as real_httpx
+
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    adapter = OllamaAdapter(model_name="llama3")
+    holding = adapter.client
+    messages = [Message(role="user", content="hi")]
+
+    async def bind():
+        async with adapter._live_client():
+            pass
+
+    async def drained():
+        return [chunk async for chunk in adapter.astream(messages)]
+
+    def caught(call):
+        try:
+            return call()
+        except Exception as exc:
+            return exc
+
+    # The shared client is bound to a loop that has ended, so the next async
+    # call builds a new one, and a synchronous call builds its own.
+    asyncio.run(bind())
+    expected = break_tls_context()
+    outcomes = [
+        caught(lambda: asyncio.run(adapter.ainvoke(messages))),
+        caught(lambda: asyncio.run(drained())),
+        caught(lambda: adapter.invoke(messages)),
+    ]
+    for outcome in outcomes:
+        assert type(outcome) is ConfigurationError
+        assert type(outcome.__cause__) is expected
+        assert expected.__name__ in str(outcome)
+    # The held client is still the adapter's, open.
+    assert adapter.client is holding
+    assert isinstance(holding, real_httpx.AsyncClient) and not holding.is_closed
+    asyncio.run(holding.aclose())
+
+
+def test_a_tls_context_that_cannot_be_built_refuses_construction_typed(
+    break_tls_context,
+):
+    """An adapter that cannot build its first client refuses construction typed."""
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    expected = break_tls_context()
+    with pytest.raises(ConfigurationError) as info:
+        OllamaAdapter(model_name="llama3")
+    assert type(info.value.__cause__) is expected
+    assert expected.__name__ in str(info.value)
+
+
+def test_a_tls_context_that_cannot_be_built_refuses_the_sync_stream_typed(
+    break_tls_context,
+):
+    """The synchronous stream's per-call client failing to build is a ConfigurationError."""
+    import httpx as real_httpx
+
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    adapter = OllamaAdapter(model_name="llama3")
+    holding = adapter.client
+    expected = break_tls_context()
+    with pytest.raises(ConfigurationError) as info:
+        list(adapter.stream([Message(role="user", content="hi")]))
+    assert type(info.value.__cause__) is expected
+    assert expected.__name__ in str(info.value)
+    assert adapter.client is holding
+    assert isinstance(holding, real_httpx.AsyncClient) and not holding.is_closed
+    asyncio.run(holding.aclose())
+
+
+def test_a_client_replaced_by_another_loop_is_closed_on_its_own_loop():
+    """Calls alternating between two running loops close every client they replace."""
+    import threading
+    import types
+
+    import httpx as real_httpx
+
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    def handler(request):
+        if request.url.path == "/api/show":
+            return real_httpx.Response(200, json=_SHOW_BODY)
+        return real_httpx.Response(200, json=_CHAT_BODY)
+
+    clients = []
+
+    def build(**kwargs):
+        client = real_httpx.AsyncClient(
+            transport=real_httpx.MockTransport(handler), **kwargs
+        )
+        clients.append(client)
+        return client
+
+    names = {name: getattr(real_httpx, name) for name in dir(real_httpx)}
+    stand_in = types.SimpleNamespace(**names)
+    stand_in.AsyncClient = build
+    loops = [asyncio.new_event_loop() for _ in range(2)]
+    threads = [threading.Thread(target=loop.run_forever, daemon=True) for loop in loops]
+    for thread in threads:
+        thread.start()
+    try:
+        with patch("fairlib.modules.mal.local_llama_adapter.httpx", stand_in):
+            adapter = OllamaAdapter(model_name="llama3")
+            replies = [
+                asyncio.run_coroutine_threadsafe(
+                    adapter.ainvoke([Message(role="user", content="hi")]),
+                    loops[index % 2],
+                ).result(10.0)
+                for index in range(4)
+            ]
+        # The constructor's client and the first three rebuilt ones were
+        # replaced; each is closed on the loop it belonged to.
+        replaced = clients[:-1]
+        for _ in range(250):
+            if all(client.is_closed for client in replaced):
+                break
+            threading.Event().wait(0.02)
+        assert [reply.content for reply in replies] == ["hi"] * 4
+        assert len(clients) == 4
+        assert all(client.is_closed for client in replaced)
+        assert adapter.client is clients[-1] and not clients[-1].is_closed
+    finally:
+        for loop, thread in zip(loops, threads):
+            loop.call_soon_threadsafe(loop.stop)
+            thread.join(5.0)
+            loop.close()

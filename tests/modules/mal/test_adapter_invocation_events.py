@@ -287,14 +287,11 @@ def _json_response(payload):
 
 @contextlib.contextmanager
 def _lb_adapter():
-    import requests as _real_requests
+    from tests.modules.mal.lb_transport import patched_transport
 
-    with patch(f"{_LB}.requests") as mock_requests:
-        mock_requests.exceptions = _real_requests.exceptions
-        mock_requests.get.return_value = _json_response(
-            {"supported_models": ["lb-model"]}
-        )
-        mock_requests.post.return_value = _json_response(
+    with patched_transport() as transport:
+        transport.get.return_value = _json_response({"supported_models": ["lb-model"]})
+        transport.post.return_value = _json_response(
             {
                 "model": "lb-model",
                 "choices": [

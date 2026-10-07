@@ -1552,6 +1552,7 @@ class TestGetModelCapabilities:
             ),
             tool_results=False,
             max_stop_sequences=None,
+            guaranteed_concurrent_calls=1,
         )
 
     def test_the_pre_load_record_reports_false(self):

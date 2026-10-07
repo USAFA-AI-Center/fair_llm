@@ -41,9 +41,14 @@ PREREQUISITES:
 1. vllm_load_manager running
 2. At least one vllm_load_node registered
 3. Model available in supported models list
+
+FAIR_LLM_LB_HOST, FAIR_LLM_LB_PORT and FAIR_LLM_LB_MODEL name another manager
+and model; scripts/lb_load_rig.sh demo runs this demo against the reference
+manager in front of two local Ollama servers.
 """
 
 import asyncio
+import os
 import time
 
 from fairlib import (
@@ -60,9 +65,9 @@ from fairlib import (
 # =============================================================================
 # CONFIGURATION - Modify these as needed
 # =============================================================================
-MANAGER_IP = "localhost"
-MANAGER_PORT = 8123
-MODEL = "mistralai/Mistral-7B-Instruct-v0.3"
+MANAGER_IP = os.environ.get("FAIR_LLM_LB_HOST", "localhost")
+MANAGER_PORT = int(os.environ.get("FAIR_LLM_LB_PORT", "8123"))
+MODEL = os.environ.get("FAIR_LLM_LB_MODEL", "mistralai/Mistral-7B-Instruct-v0.3")
 NUM_AGENTS = 4
 # =============================================================================
 

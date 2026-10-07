@@ -82,8 +82,26 @@ def _conforming_case(options=None) -> ChatModelConformanceCase:
         },
     }
 
+    held: dict = {"gate": None}
+
+    @contextlib.contextmanager
+    def install_gate(gate):
+        # Every reply the fake serves waits in the gate while it is installed.
+        held["gate"] = gate
+        try:
+            yield
+        finally:
+            held["gate"] = None
+
     async def post(url: str, **kwargs: object) -> MagicMock:
-        return show if url.endswith("/api/show") else response
+        gate = held["gate"]
+        if url.endswith("/api/show"):
+            return show
+        if gate is None:
+            return response
+        # The sync invoke runs this on a loop of its own per call.
+        async with gate.ahold():
+            return response
 
     client = MagicMock()
     client.post = AsyncMock(side_effect=post)
@@ -146,6 +164,7 @@ def _conforming_case(options=None) -> ChatModelConformanceCase:
         construction_stop_case=(
             None if options else lambda stop: _conforming_case({"stop": [stop]})
         ),
+        concurrency_gate=install_gate,
     )
 
 
@@ -162,6 +181,9 @@ def test_ollama_adapter_conforms():
     assert merge.status is CheckStatus.PASSED, report.render()
     billed = next(f for f in report.findings if f.check == "billed_failure_accounting")
     assert billed.status is CheckStatus.PASSED, report.render()
+    concurrent = next(f for f in report.findings if f.check == "concurrent_calls")
+    assert concurrent.status is CheckStatus.PASSED, report.render()
+    assert "64 in flight together" in concurrent.detail, report.render()
     for check in ("control_token_texts_declared", "control_token_text_inert"):
         finding = next(f for f in report.findings if f.check == check)
         assert finding.status is CheckStatus.PASSED, report.render()

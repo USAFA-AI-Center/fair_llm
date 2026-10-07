@@ -283,3 +283,60 @@ class TestBuildUsage:
             )
             is None
         )
+
+
+class TestStreamPartialUsage:
+    """Which provider usage a stream yields as a partial: the cumulative rule."""
+
+    @pytest.mark.parametrize(
+        ("reported", "previous", "partial"),
+        [
+            (None, None, False),
+            (Usage(prompt_tokens=5), None, True),
+            (Usage(model="m"), None, False),
+            (Usage(prompt_tokens=5, done_reason=DoneReason.STOP), None, False),
+            (Usage(prompt_tokens=5, raw_done_reason="stop"), None, False),
+            (
+                Usage(prompt_tokens=5, completion_tokens=3),
+                Usage(prompt_tokens=5, completion_tokens=4),
+                False,
+            ),
+            (
+                Usage(prompt_tokens=None, completion_tokens=4),
+                Usage(prompt_tokens=5, completion_tokens=2),
+                False,
+            ),
+            (
+                Usage(prompt_tokens=5, completion_tokens=2),
+                Usage(prompt_tokens=5, completion_tokens=2),
+                False,
+            ),
+            (
+                Usage(prompt_tokens=5, completion_tokens=2),
+                Usage(prompt_tokens=5, completion_tokens=None),
+                True,
+            ),
+            (
+                Usage(prompt_tokens=5, completion_tokens=3),
+                Usage(prompt_tokens=5, completion_tokens=2),
+                True,
+            ),
+        ],
+        ids=[
+            "nothing-reported",
+            "first-partial",
+            "no-counts",
+            "done-reason-refused",
+            "raw-done-reason-refused",
+            "decreasing-refused",
+            "int-to-none-refused",
+            "unchanged-refused",
+            "none-to-int-accepted",
+            "increasing-accepted",
+        ],
+    )
+    def test_the_cumulative_rule(self, reported, previous, partial):
+        from fairlib.modules.mal.usage_mapping import stream_partial_usage
+
+        result = stream_partial_usage(reported, previous)
+        assert result is (reported if partial else None)

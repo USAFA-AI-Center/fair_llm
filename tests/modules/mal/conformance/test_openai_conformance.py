@@ -79,16 +79,41 @@ def _conforming_case(options=None) -> ChatModelConformanceCase:
         api_key="conformance-key", model_name="gpt-4o", options=options
     )
 
-    def sync_create(**kwargs):
+    held: dict = {"gate": None}
+
+    @contextlib.contextmanager
+    def install_gate(gate):
+        # Every reply the fake serves waits in the gate while it is installed.
+        held["gate"] = gate
+        try:
+            yield
+        finally:
+            held["gate"] = None
+
+    def sync_reply(**kwargs):
         if kwargs.get("stream"):
             return iter(_chunks())
         return _completion_response()
 
-    async def async_create(**kwargs):
+    def sync_create(**kwargs):
+        gate = held["gate"]
+        if gate is None:
+            return sync_reply(**kwargs)
+        with gate.hold():
+            return sync_reply(**kwargs)
+
+    async def async_reply(**kwargs):
         adapter.async_client.last_kwargs = kwargs
         if kwargs.get("stream"):
             return _AsyncChunks()
         return _completion_response()
+
+    async def async_create(**kwargs):
+        gate = held["gate"]
+        if gate is None:
+            return await async_reply(**kwargs)
+        async with gate.ahold():
+            return await async_reply(**kwargs)
 
     adapter.sync_client = MagicMock()
     adapter.sync_client.chat.completions.create = MagicMock(side_effect=sync_create)
@@ -157,6 +182,7 @@ def _conforming_case(options=None) -> ChatModelConformanceCase:
         construction_stop_case=(
             None if options else lambda stop: _conforming_case({"stop": [stop]})
         ),
+        concurrency_gate=install_gate,
     )
 
 
@@ -173,3 +199,6 @@ def test_openai_adapter_conforms():
     assert merge.status is CheckStatus.PASSED, report.render()
     billed = next(f for f in report.findings if f.check == "billed_failure_accounting")
     assert billed.status is CheckStatus.PASSED, report.render()
+    concurrent = next(f for f in report.findings if f.check == "concurrent_calls")
+    assert concurrent.status is CheckStatus.PASSED, report.render()
+    assert "64 in flight together" in concurrent.detail, report.render()

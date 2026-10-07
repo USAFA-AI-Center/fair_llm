@@ -11,6 +11,7 @@ from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
     Any,
+    AsyncContextManager,
     AsyncIterator,
     Dict,
     Iterator,
@@ -33,6 +34,14 @@ from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import exact_str, exception_text, exception_type_name
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Role, Usage
+from fairlib.modules.mal._sync_bridge import (
+    LoopBoundClient,
+    built_client,
+    call_client,
+    run_sync,
+    tls_context,
+    uncapped_limits,
+)
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.schema_dialects import (
     GRAMMAR,
@@ -350,7 +359,10 @@ class OllamaAdapter(AbstractChatModel):
         Raises:
             ImportError: If httpx is not installed.
             ConfigurationError: If timeout is zero, negative, NaN, or
-                non-numeric, or capture_rendered_prompt is not a bool.
+                non-numeric, if capture_rendered_prompt is not a bool, or if
+                the adapter cannot build its HTTP client (the shared TLS
+                context failing to build from a bad SSL_CERT_FILE, say), the
+                cause chained.
         """
         if not HTTPX_INSTALLED:
             from fairlib.core.optional_deps import missing_extra_error
@@ -379,38 +391,38 @@ class OllamaAdapter(AbstractChatModel):
         )
         self.timeout = self._resilience.timeout
         # httpx interprets timeout=None as unbounded, matching the default.
-        self.client = httpx.AsyncClient(timeout=self.timeout)
-        self._client_loop: Optional[asyncio.AbstractEventLoop] = None
+        self.client = built_client(self._new_client)
+        self._client_binding = LoopBoundClient(
+            lambda: self.client, self._store_client, self._new_client
+        )
         logger.info(
             "OllamaAdapter initialized for model '%s' at '%s'",
             self.model_name,
             self.api_url,
         )
 
-    def _live_client(self) -> Any:
-        """Return self.client, replaced when the running event loop changed.
+    def _store_client(self, client: Any) -> None:
+        """Install client as the shared client of the async entries."""
+        self.client = client
 
-        httpx.AsyncClient binds its connection pool to the first loop that
-        uses it, and touching that pool from another loop raises a raw
-        RuntimeError. A direct async caller that hops loops (one
-        asyncio.run per call, say) would otherwise hit that; a real
-        client that has crossed is dropped and rebuilt on the running
-        loop (the abandoned client holds only sockets to the local
-        server, and its loop may already be closed, so it is not closed
-        here). A test double installed on self.client is never replaced -
-        only a genuine httpx.AsyncClient is loop-bound. The sync bridges
-        do not use this path: each call there runs on a per-call
-        ephemeral client, so the bridges never mutate this state.
+    def _live_client(self) -> AsyncContextManager[Any]:
+        """self.client for one call on the running loop, held for the call's length.
+
+        A direct async caller that hops loops (one asyncio.run per call,
+        say) would otherwise touch a real client's pool from a loop it is
+        not bound to; LoopBoundClient replaces such a client on the running
+        loop, closes the replaced one on its own loop, and passes a test
+        double through. The synchronous entries do not use this path: each
+        of their calls runs on a per-call client (call_client), so they
+        never change this state.
         """
-        loop = asyncio.get_running_loop()
-        if (
-            self._client_loop is not None
-            and self._client_loop is not loop
-            and isinstance(self.client, httpx.AsyncClient)
-        ):
-            self.client = httpx.AsyncClient(timeout=self.timeout)
-        self._client_loop = loop
-        return self.client
+        return self._client_binding.lease()
+
+    def _new_client(self) -> Any:
+        """A new httpx client for this adapter: its timeout, no connection cap, the shared TLS context."""
+        return httpx.AsyncClient(
+            timeout=self.timeout, limits=uncapped_limits(), verify=tls_context()
+        )
 
     def describe_config(self) -> ModelDescription:
         adapter_kwargs: Dict[str, Any] = {
@@ -715,44 +727,35 @@ class OllamaAdapter(AbstractChatModel):
                 a non-2xx response; the original exception is chained.
                 MALFORMED_RESPONSE, carrying the usage the body reports,
                 for a body whose content cannot be read.
+            ConfigurationError: before any request, when the adapter cannot
+                build its HTTP client (the shared TLS context failing on a
+                bad SSL_CERT_FILE, say), the raw error chained.
         """
         self._enforce_model_capability()
         kwargs = self._checked_call_options(kwargs)
-        return await self._ainvoke_impl(messages, self._live_client(), **kwargs)
+        async with self._live_client() as client:
+            return await self._ainvoke_impl(messages, client, **kwargs)
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        """Synchronous wrapper around the async call, on a private loop.
+        """Run the async call to its end for a synchronous caller.
 
-        The call runs on a per-call ephemeral client closed on the same
-        loop before that loop is torn down, so the bridge never mutates
-        or closes adapter client state and one adapter instance is safe
-        for concurrent sync calls across threads. A test double installed
-        on the client attribute is passed through instead, and never
-        closed; a genuine httpx client installed there belongs to the
-        async path and is not consulted here.
+        The call runs through run_sync, so it also works from a thread with
+        a running event loop (a notebook cell). It runs on a per-call
+        client closed on its own loop before that loop ends, so the bridge
+        never changes or closes adapter client state and one adapter
+        instance is safe for concurrent sync calls across threads. A test
+        double installed on the client attribute is passed through instead,
+        and never closed; a genuine httpx client installed there belongs to
+        the async path and is not consulted here.
         """
         self._enforce_model_capability()
         kwargs = self._checked_call_options(kwargs)
 
         async def _bridged() -> Message:
-            if not isinstance(self.client, httpx.AsyncClient):
-                return await self._ainvoke_impl(messages, self.client, **kwargs)
-            client = httpx.AsyncClient(timeout=self.timeout)
-            try:
+            async with call_client(self.client, self._new_client) as client:
                 return await self._ainvoke_impl(messages, client, **kwargs)
-            finally:
-                # A close failure is logged, never raised: teardown must
-                # not mask the call's outcome.
-                try:
-                    await client.aclose()
-                except Exception as exc:
-                    logger.warning(
-                        "closing the per-call client failed: %s: %s",
-                        exception_type_name(exc),
-                        exception_text(exc),
-                    )
 
-        return asyncio.run(_bridged())
+        return run_sync(_bridged)
 
     async def _astream_impl(
         self, messages: List[Message], client: Any, **kwargs: Any
@@ -813,11 +816,14 @@ class OllamaAdapter(AbstractChatModel):
                 a non-2xx response, rather than yielding an error chunk.
                 MALFORMED_RESPONSE for a line whose content cannot be read,
                 carrying the usage of a terminal frame.
+            ConfigurationError: before any request, when the adapter cannot
+                build its HTTP client, as in ainvoke.
         """
         self._enforce_model_capability()
         kwargs = self._checked_call_options(kwargs)
-        async for msg in self._astream_impl(messages, self._live_client(), **kwargs):
-            yield msg
+        async with self._live_client() as client:
+            async for msg in self._astream_impl(messages, client, **kwargs):
+                yield msg
 
     def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
         """Synchronous generator wrapping the async stream.
@@ -828,12 +834,14 @@ class OllamaAdapter(AbstractChatModel):
         double installed on the client attribute is passed through and
         left open), so the bridge never mutates adapter client state and
         one adapter instance is safe for concurrent sync calls across
-        threads. As in astream, the final chunk carries the usage record.
+        threads. As in astream, the final chunk carries the usage record,
+        and a per-call client that cannot be built raises ConfigurationError
+        before any request.
         """
         self._enforce_model_capability()
         kwargs = self._checked_call_options(kwargs)
         ephemeral = isinstance(self.client, httpx.AsyncClient)
-        client = httpx.AsyncClient(timeout=self.timeout) if ephemeral else self.client
+        client = built_client(self._new_client) if ephemeral else self.client
 
         async def get_chunks():
             async for chunk in self._astream_impl(messages, client, **kwargs):
@@ -877,6 +885,8 @@ class OllamaAdapter(AbstractChatModel):
         tool_results is False until the first request that needs the
         server's /api/show reply reads it (see _settle_record), and the value
         read from it after that; the record makes no request of its own.
+        guaranteed_concurrent_calls is None: the adapter builds its httpx
+        clients with no connection cap.
         """
         # The adapter sends no OpenAI-style tool definitions, and the
         # served model's context length is not read from the server.
@@ -891,4 +901,6 @@ class OllamaAdapter(AbstractChatModel):
             tool_results=self._tool_results is True,
             # Ollama's options.stop states no limit.
             max_stop_sequences=None,
+            # The adapter builds its httpx clients with no connection cap.
+            guaranteed_concurrent_calls=None,
         )

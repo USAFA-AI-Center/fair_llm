@@ -331,6 +331,7 @@ _LAZY_LOAD_MAP = {
     "create_mcp_enhanced_registry": "fairlib.modules.mcp",
     # Conformance suites
     "ChatModelConformanceCase": "fairlib.conformance",
+    "ConcurrencyGate": "fairlib.conformance",
     "CHAT_MODEL_CHECKS": "fairlib.conformance",
     "check_chat_model_conformance": "fairlib.conformance",
     "acheck_chat_model_conformance": "fairlib.conformance",
@@ -662,6 +663,7 @@ __all__ = [
     "create_mcp_enhanced_registry",
     # Conformance suites
     "ChatModelConformanceCase",
+    "ConcurrencyGate",
     "CHAT_MODEL_CHECKS",
     "check_chat_model_conformance",
     "acheck_chat_model_conformance",
@@ -940,6 +942,7 @@ if TYPE_CHECKING:
     # Conformance suites
     from fairlib.conformance import (
         ChatModelConformanceCase,
+        ConcurrencyGate,
         CHAT_MODEL_CHECKS,
         check_chat_model_conformance,
         acheck_chat_model_conformance,

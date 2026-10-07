@@ -523,7 +523,7 @@ class CostBudget:
                 # The step's figures publish together, once its write has
                 # landed or been deferred; the hold is handed back either way.
                 with self._state_lock:
-                    self._reserved = max(0.0, self._reserved - amount)
+                    self._reserved = self._reserved_after_locked(amount)
                     if day_after is not None:
                         self._day_spent = day_after
 
@@ -589,7 +589,7 @@ class CostBudget:
                 # The step's figures publish together, once its write has
                 # landed or been deferred; the hold is handed back either way.
                 with self._state_lock:
-                    self._reserved = max(0.0, self._reserved - reserve)
+                    self._reserved = self._reserved_after_locked(reserve)
                     if day_after is not None:
                         self._session_spent += amount
                         self._day_spent = day_after
@@ -702,6 +702,17 @@ class CostBudget:
                 emit=first,
             )
         return None, None
+
+    def _reserved_after_locked(self, amount: float) -> float:
+        """The reserved total once amount is handed back; caller holds self._lock.
+
+        Reservations come back in any order, so subtracting floats leaves a
+        residue; with no hold left open (none, or only parts below the
+        tolerance _take_holds_locked matches within) the total is exactly 0.
+        """
+        if sum(part for _day_key, part in self._holds) <= 1e-12:
+            return 0.0
+        return max(0.0, self._reserved - amount)
 
     def _take_holds_locked(self, amount: float) -> list[Tuple[str, float]]:
         """Remove FIFO holds totaling amount; caller holds self._lock."""

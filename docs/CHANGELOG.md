@@ -9,6 +9,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** `ModelCapabilities` requires `guaranteed_concurrent_calls`, a floor: `invoke` and `ainvoke` each serve at
+  least that many calls in flight at once (the largest count so guaranteed) before any call can wait on a bound of
+  the adapter's client side; more may run, and None declares no such bound. The shipped adapters declare
+  `HuggingFaceAdapter` 1 (one generation at a time), `OpenAIAdapter` and `AnthropicAdapter` 1000 (their SDK
+  connection pools), `GeminiAdapter` 100 (the connection pool of its synchronous calls), and `OllamaAdapter` and
+  `LoadBalancerAdapter` None. Migration: a third-party adapter adds `guaranteed_concurrent_calls=` to its record
+  (None when nothing on its client side bounds concurrent calls).
+- **Breaking:** The `AbstractChatModel` contract states how one instance serves concurrent calls: each call its own
+  request and outcome, one `ModelInvocationEvent` per `invoke` / `ainvoke` and one stream start/end pair per consumed
+  stream, nothing lost or duplicated, one budget step each; a call waiting on a client-side bound ends in a typed
+  outcome within its timeout. The chat-model conformance suite checks it on `invoke` and `ainvoke`
+  (`concurrent_calls`: the count, the events and the budget of concurrent calls); with
+  `ChatModelConformanceCase.concurrency_gate` it also checks that the declared floor is met by the adapter's own code
+  (locks, semaphores, executors). Migration: run `check_chat_model_conformance`; an adapter that keeps per-call
+  state on the instance moves it into the call.
+- **Breaking:** `LoadBalancerAdapter` serves `invoke`, `ainvoke`, `stream` and `astream` through one async path over
+  httpx under the MAL resilience guard:
+  - concurrent calls are not limited by a thread pool or a connection pool;
+  - a cancelled `ainvoke` or `astream` closes its request and is not charged;
+  - `breaker.enabled` applies to every call entry;
+  - `timeout` is the whole call's budget - every attempt, back-off and wait included. A back-off that would end past
+    it is not slept, and the call ends with the failure it would have retried (carrying `retry_after`).
+  - Construction and `get_health_status` keep their 30 s per-request bound.
+  - Every client it builds verifies with one TLS context, built once per process the way httpx builds its default
+    (`SSL_CERT_FILE` / `SSL_CERT_DIR` are read when it is built), so a synchronous call does not build one.
+  - `invoke` and `stream` also work when called from a running event loop (a notebook cell).
+  - `port` is an int from 1 to 65535; any other value (a str, a bool, 0) is refused with `ConfigurationError` at
+    construction, before any request.
+  - A client failure outside httpx's own errors (a URL httpx refuses, a client closed or bound to another event loop)
+    ends the call with a typed `DegradedResponse`, as the construction and health reads do.
+  Migration: size `timeout` (through ModelManager, `llm.timeout`, default 120) as the whole call's budget; pass
+  `port` as an int. Tests that patched `fairlib.modules.mal.load_balancer_adapter.requests` patch the module's
+  `httpx` for construction, and for calls either keep that patch active or install a test double that is not an
+  `httpx.AsyncClient` (an object with an async `post`) on the adapter's `client` attribute; or they run a loopback
+  manager.
+- `LoadBalancerAdapter` and `OllamaAdapter` raise `ConfigurationError`, before any request, wherever they cannot
+  build an HTTP client (the shared TLS context failing to build from a bad `SSL_CERT_FILE`, an `ssl.SSLError` or
+  `OSError`, say): at construction, on every call entry (`invoke`, `ainvoke`, `astream`, and `OllamaAdapter.stream`),
+  and on the `LoadBalancerAdapter` manager reads (`get_health_status`, `get_supported_models`, the model check at
+  construction). The error names the cause's type and bounded text and chains it, and the client the adapter holds
+  stays in service. A `FairlibError`, a cancellation or an interrupt from the client factory passes through
+  unchanged.
+- **Breaking:** `LoadBalancerAdapter` retries a request once only when it was never sent (a connection failure or
+  connect timeout) or when the manager answered that it did not process it (503, 429). A read timeout, a write
+  failure, a connection dropped after the request was sent, and a 500, 502 or 504 are final. A 503 or 429 that ends
+  the call carries its Retry-After as `retry_after` on either attempt, and a 503 whose body cannot be parsed (a
+  proxy's HTML, JSON nested deeper than the parser recurses) is still `SERVER_ERROR`. Retry log lines are
+  WARNING when `verbose` is set and DEBUG otherwise. Migration: a caller that wants another attempt retries on
+  `DegradedResponse.retryable` itself.
+- **Breaking:** A stream that receives usage before its end yields it on a chunk with empty content and a cumulative
+  `Usage` without `done_reason`, only when a token count changed; the last chunk carries the final `Usage` with its
+  `done_reason`. `consume_model_stream` charges the last usage seen when the stream ends in a `DegradedResponse` that
+  carries none, and its `ModelStreamEndEvent` carries the charge: the usage charged, the usage with no token count
+  when the reserve floor was charged, and None only for a stream released uncharged; the stream's start event can
+  precede its first content. The `streaming_usage` conformance check accepts such chunks and checks they are cumulative. Migration:
+  code that reads `chunk.usage` from a stream takes the last one, as `consume_model_stream` does.
 - **Breaking:** session ids and work-queue job ids are 1 to 128 characters of `A-Z a-z 0-9 _ . -` and do not start
   with a dot. Any other id is refused with `ConfigurationError` before a file is touched, and `JsonSessionStore`
   never maps two ids to one file name (on a case-insensitive filesystem, ids that differ only in case share a
@@ -1622,6 +1678,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `CostBudget.reserved_usd` is exactly 0 once every reservation has been settled or released, whatever order the
+  reservations come back in.
+- `OllamaAdapter`'s HTTP clients carry no connection cap, and its `invoke` works when called from a running event
+  loop instead of raising `RuntimeError`. Its clients verify with one TLS context built once per process, as
+  `LoadBalancerAdapter`'s do, so a synchronous call does not build one.
+- A Gemini or Anthropic stream that fails, or stalls past the per-chunk deadline, after the provider reported usage
+  is charged that usage once. An Anthropic stream whose usage snapshot cannot be read logs the failure's type at
+  DEBUG.
+- `OllamaAdapter` and `LoadBalancerAdapter` called from several event loops at once on one instance hand each call
+  a client bound to its own loop, and a client replaced for another loop is closed on its own loop once no call
+  holds it, instead of being left open. When building the new client fails, the client it would replace stays the
+  adapter's client, open and bound to its own loop.
 - The dispatch scans every tool input with `validate_input` on the effective security manager, the executor's own
   or an enclosing scope's, whatever the manager's truth value: a manager that reads as False (one defining
   `__len__` or `__bool__`) has each input scanned before the tool runs.
@@ -1916,6 +1984,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `fairlib.evaluation.load` (`run_load`, `LoadProfile`, `LoadReport` with `LoadReport.compare`, `to_dict` and
+  `from_dict`; the module's `__all__` names those three) and `python -m fairlib.evaluation load run | merge |
+  compare`:
+  - concurrent sync, async and streaming load against any configured route or chat model;
+  - reports throughput, p50/p95/p99, time to first content (marked simulated for a model that does not stream),
+    outcomes by `DegradedResponse` kind, the route's declared concurrency floor, and the sustained concurrency and
+    what happens past it;
+  - exact budget and event invariants; a call the budget charged its reserve floor (a reply, or a failed stream,
+    whose usage holds no token count) is owed that floor;
+  - a run that is cancelled, or whose call raises a non-`Exception` error, starts no further call: the other task
+    clients are cancelled, and an `invoke` thread still in a call ends with it;
+  - exit 1 for a timing outside the baseline margin, 3 for an invariant breach, 2 for refused input: an input
+    file that cannot be read or is not UTF-8 (naming it), a level not written in ASCII digits, a `--cell` with no
+    entry, and a comparison against a baseline when the run holds no cell of a gated level (naming it) included.
+- `make load-baseline` and `make load-test`: the live load test of `LoadBalancerAdapter` on this host
+  (`scripts/lb_load_rig.sh` with the reference load manager `scripts/lb_reference_manager.py`, outside `make qa`);
+  the baseline in `docs/evaluation/load/`. The rig keeps its PID files in a directory only its user can enter
+  (`$XDG_RUNTIME_DIR/fairlib-lb-rig`, or `~/.cache/fairlib-lb-rig`; a symlink or a directory another user owns is
+  refused, and with neither variable set the rig exits 4), records each PID with its start time and signals a PID
+  only while it still names that process; an invocation its checks refuse (a busy port, say) stops nothing, and an
+  interrupted `up` leaves no process of its own. It reads the models from `LB_RIG_MODELS` (default
+  `/usr/share/ollama/.ollama/models`) and the levels it gates against a baseline from
+  `fairlib.evaluation.load.GATED_LEVELS`.
+- `demos/demo_multi_agent_load_balancer.py` reads its manager and model from `FAIR_LLM_LB_HOST`,
+  `FAIR_LLM_LB_PORT` and `FAIR_LLM_LB_MODEL`.
+- `ConcurrencyGate` (in `fairlib.conformance` and at the top level); `ChatModelConformanceCase.concurrency_gate` and
+  `ChatModelConformanceCase.billed_stream_failure_mode` (a stream arm of `billed_failure_accounting`).
 - `BaseAgent.replace_checkpoints(checkpoints)`: replaces the agent's recorded checkpoints, refusing an entry that is
   not an `AbstractCheckpoint` with `ConfigurationError`; `JsonSessionStore.restore_agent` restores through it, and
   so does a session store of any backend.

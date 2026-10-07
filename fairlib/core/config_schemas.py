@@ -859,7 +859,7 @@ class AppSettings(BaseModel):
     """SimpleAgent's parse attempts and loop guards."""
 
     breaker: BreakerSettings = Field(default_factory=BreakerSettings)
-    """Per-provider MAL circuit breaker thresholds (async ainvoke/astream only)."""
+    """Per-provider MAL circuit breaker thresholds, for calls under the resilience guard."""
 
     streaming: StreamingSettings = Field(default_factory=StreamingSettings)
     """Streaming model calls through the agent loop as typed events (opt-in)."""

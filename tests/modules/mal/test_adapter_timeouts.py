@@ -17,10 +17,10 @@ import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-import requests as _real_requests
 
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.message import Message
+from tests.modules.mal.lb_transport import patched_transport
 
 # ---------------------------------------------------------------------------
 # OpenAI
@@ -314,12 +314,10 @@ LB_MODULE = "fairlib.modules.mal.load_balancer_adapter"
 
 @contextlib.contextmanager
 def _lb_adapter(**init_kwargs):
-    with patch(f"{LB_MODULE}.requests") as mock_requests:
-        mock_requests.exceptions = _real_requests.exceptions
-
+    with patched_transport() as transport:
         mock_validate = MagicMock()
         mock_validate.json.return_value = {"supported_models": ["m"]}
-        mock_requests.get.return_value = mock_validate
+        transport.get.return_value = mock_validate
 
         from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
@@ -330,19 +328,22 @@ def _lb_adapter(**init_kwargs):
             verbose=False,
             **init_kwargs,
         )
-        yield adapter, mock_requests
+        yield adapter, transport
 
 
 class TestLoadBalancerTimeout:
-    def test_timeout_forwarded_to_requests_post(self):
-        with _lb_adapter(timeout=11) as (adapter, mock_requests):
+    def test_timeout_reaches_the_transport_as_the_remaining_budget(self):
+        with _lb_adapter(timeout=11) as (adapter, transport):
             resp = MagicMock()
             resp.status_code = 200
             resp.json.return_value = {"choices": [{"message": {"content": "ok"}}]}
-            mock_requests.post.return_value = resp
+            transport.post.return_value = resp
 
             adapter.invoke([Message(role="user", content="hi")])
-            assert mock_requests.post.call_args.kwargs["timeout"] == 11.0
+            # The attempt gets what remains of the whole call's budget, and
+            # the call itself runs under the same 11 s deadline.
+            assert 0 < transport.post.call_args.kwargs["timeout"] <= 11.0
+            assert adapter.timeout == 11.0
 
     def test_timeout_off_by_default(self):
         with _lb_adapter() as (adapter, _):

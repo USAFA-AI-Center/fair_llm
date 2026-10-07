@@ -431,11 +431,14 @@ class ModelStreamEndEvent(FairlibEvent):
         total_chars: Length of the accumulated text; 0 unless COMPLETED.
         step: The agent loop step when known; None otherwise.
         simulated: Mirrors the start event's flag.
-        usage: The provider usage record when the stream's final chunk
-            (or the replayed reply, when simulated) carried one, or the
-            billed reply's usage a DEGRADED stream's failure carries
-            (DegradedResponse.usage); None for a stream that reports no
-            usage or did not complete otherwise.
+        usage: For a COMPLETED stream, the provider usage record its final
+            chunk (or the replayed reply, when simulated) carried, or None
+            when it reported none. For a DEGRADED stream, what the stream
+            was charged: the billed reply's usage its failure carries
+            (DegradedResponse.usage), else the last usage the stream
+            yielded, or a usage with no token count when the reserve floor
+            was charged; None only when the stream was released uncharged.
+            None for a CANCELLED or ERROR stream.
         model_name: The model the adapter reports in describe_config, when
             a bus observes the stream; None otherwise.
         provider: The adapter's provider label, alike.

@@ -24,7 +24,8 @@ GITLEAKS_FULL_HISTORY ?= 0
 STANDALONE_PYTHON ?= 3.13
 
 .PHONY: qa-fast qa qa-types qa-security qa-deep qa-integrity package-smoke requirements \
-	qa-gitleaks qa-actionlint qa-semgrep install-security-cli qa-standalone
+	qa-gitleaks qa-actionlint qa-semgrep install-security-cli qa-standalone \
+	load-baseline load-test
 
 qa-fast:
 	git diff --check $(BASE_SHA)
@@ -170,3 +171,14 @@ qa-standalone:
 	"$$tmpdir/venv/bin/python" -m pytest tests/modules/security -q -p no:cacheprovider
 
 qa-deep: qa qa-security qa-semgrep qa-integrity package-smoke qa-standalone
+
+# The live load test of LoadBalancerAdapter, outside qa: two Ollama servers of
+# the rig's own on GPU2/GPU3 behind the reference load manager, all stopped on
+# exit (scripts/lb_load_rig.sh). load-baseline records 3 repetitions of every
+# cell plus the fault cells in docs/evaluation/load/; load-test runs every cell
+# once against that baseline (exit 1 timing, 3 invariant, 2 refused, 4 rig).
+load-baseline:
+	scripts/lb_load_rig.sh baseline
+
+load-test:
+	scripts/lb_load_rig.sh check

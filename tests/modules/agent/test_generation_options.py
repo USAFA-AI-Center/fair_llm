@@ -365,6 +365,7 @@ class _LimitedModel(AbstractChatModel):
             generation_options=frozenset({"max_tokens"}),
             tool_results=False,
             max_stop_sequences=None,
+            guaranteed_concurrent_calls=None,
         )
 
     def describe_config(self):
