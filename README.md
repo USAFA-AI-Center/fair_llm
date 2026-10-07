@@ -31,8 +31,7 @@ Follow these steps to get your first agent running.
 
 ### 1\. Prerequisites
 
-  * Python 3.12+
-  * Git
+  * Python 3.11, 3.12, 3.13 or 3.14
 
 ### 2\. Installation
 
@@ -40,20 +39,45 @@ Follow these steps to get your first agent running.
 
 **Package name vs import name:** install with `pip install fair-llm` (hyphen). Import in Python as `import fairlib`. The unrelated PyPI package `fairlib` (0.1.0) is not this framework; pin `fair-llm==0.6.4` in `constraints.txt` to avoid the footgun.
 
-The slim core install ships `anthropic`, `openai`, `google-genai`, and `httpx` as first-class dependencies so the OpenAI, Anthropic, Gemini, and Ollama adapters work without optional extras. Use a virtual environment either way.
+Use a virtual environment.
 
 #### Use fairlib in a project
 
 You want to build on the framework: install the published package, no clone needed.
 
+The base install is what fairlib's core imports: `httpx`, `pydantic`, `pyyaml` and `typing-extensions`. It runs the agent loop, the planners, the built-in tools, the security manager, the conformance suites and the `OllamaAdapter` and `LoadBalancerAdapter`. Every other backend is an extra; a feature whose extra is not installed raises `MissingExtraError` naming the extra (its `extra` field) when it is imported or constructed.
+
 ```bash
-pip install fair-llm                # slim: OpenAI, Anthropic, Gemini, Ollama adapters
-pip install "fair-llm[local]"       # + local HuggingFace models (torch, transformers)
-pip install "fair-llm[rag]"         # + RAG (chromadb, sentence-transformers, faiss)
-pip install "fair-llm[documents]"   # + document ingestion (pdfplumber, pdf2image, pytesseract)
-pip install "fair-llm[mcp]"         # + Model Context Protocol SDK (mcp)
-pip install "fair-llm[all]"         # everything above
+pip install fair-llm                  # the base: Ollama, the load balancer, the agent loop
+pip install "fair-llm[openai]"        # + OpenAIAdapter
+pip install "fair-llm[anthropic]"     # + AnthropicAdapter
+pip install "fair-llm[gemini]"        # + GeminiAdapter
+pip install "fair-llm[local]"         # + HuggingFaceAdapter (local models)
+pip install "fair-llm[grammar]"       # + constrained decoding for local models
+pip install "fair-llm[rag]"           # + vector stores, embedders, rerankers
+pip install "fair-llm[documents]"     # + DocumentProcessor (PDF, Office, images)
+pip install "fair-llm[mcp]"           # + Model Context Protocol client and server
+pip install "fair-llm[math]"          # + AdvancedCalculusTool
+pip install "fair-llm[all]"           # every extra above
 ```
+
+Extras combine: `pip install "fair-llm[openai,rag]"`.
+
+| Extra | Installs | For |
+|-------|----------|-----|
+| `openai` | openai | `OpenAIAdapter` |
+| `anthropic` | anthropic | `AnthropicAdapter` |
+| `gemini` | google-genai | `GeminiAdapter` |
+| `local` | torch, transformers, accelerate | `HuggingFaceAdapter` |
+| `huggingface` | the `local` extra | an alias of `local` |
+| `grammar` | the `local` extra and xgrammar | constrained decoding on `HuggingFaceAdapter` |
+| `rag` | chromadb, faiss-cpu, numpy, sentence-transformers | `ChromaDBVectorStore`, `FaissVectorStore`, `SentenceTransformerEmbedder`, `CrossEncoderRerankingRetriever` |
+| `documents` | pdfplumber, pdf2image, pytesseract, pillow, python-docx, python-pptx, pandas, openpyxl | `DocumentProcessor` |
+| `mcp` | mcp | `MCPClient`, `MCPServer`, the MCP tool registries |
+| `math` | sympy | `AdvancedCalculusTool` |
+| `all` | every extra above | everything |
+
+Dependencies are version ranges, not pins, so fair-llm installs beside the versions your project already uses; your own lock file pins the environment. What the 1.x releases keep stable, and how a deprecation is announced, is in the [versioning and deprecation policy](docs/VERSIONING.md).
 
 Note: `pdf2image` and `pytesseract` also need the `poppler` and `tesseract`
 system binaries, which pip cannot install (for example
@@ -61,21 +85,26 @@ system binaries, which pip cannot install (for example
 
 #### Develop fairlib
 
-You want to change the framework itself: clone it and install it editable, so
-edits under `fairlib/` are live in your environment, with the test extras.
+You want to change the framework itself: from a checkout of the source,
+install it editable, so edits under `fairlib/` are live in your environment,
+with every extra and the test tools. The locked environment CI uses:
 
 ```bash
-git clone https://github.com/USAFA-AI-Center/fair_llm.git
 cd fair_llm
+uv sync --extra all --extra test          # the versions in uv.lock, into .venv
+```
+
+or, with pip, the declared ranges:
+
+```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[all,test]"
 ```
 
-The same extras apply (`-e .`, `-e ".[local]"`, `-e ".[rag]"`, `-e ".[documents]"`, `-e ".[mcp]"`)
-if you want a lighter development install. Prefer `pyproject.toml` + `uv.lock`
-as the resolved source of truth. `requirements.txt` is generated from
-`uv.lock` by `make requirements` and is never hand-edited; refresh it at
-each release.
+Any extra gives a lighter development install (`-e .`, `-e ".[openai]"`,
+`-e ".[rag,test]"`). `pyproject.toml` declares the ranges and `uv.lock` holds
+the resolved environment. `requirements.txt` is generated from `uv.lock` by
+`make requirements` and is never hand-edited.
 
 **Capability enforcement is opt-in by design:** `BasicSecurityManager()` leaves
 grants unenforced. Pass `capability_bag=CapabilityBag()` to deny every tool,
@@ -115,9 +144,8 @@ python -c "import fairlib; print(fairlib.__version__)"
 Common mistakes:
 
 - `pip install fairlib` installs an **unrelated** 0.1.0 project on PyPI, not this framework.
-- Installing from a capstone repo without `-c constraints.txt` can miss the shared `fair-llm` pin.
-
-Downstream apps (for example the [2026 fall capstone templates](https://github.com/USAFA-AI-Center/2026-fall-capstone-templates)) pin `fair-llm==0.6.x` in a root `constraints.txt`; always use `pip install -r requirements.txt` so the constraint file is honored.
+- Installing an application without its constraints file can miss the application's `fair-llm` pin. An application that pins `fair-llm` in a root `constraints.txt` installs with `pip install -r requirements.txt -c constraints.txt` so the pin is honored.
+- A feature raises `MissingExtraError`: install the extra it names (`exc.extra`), for example `pip install "fair-llm[rag]"`.
 
 ### 3\. Configuration
 
@@ -506,13 +534,13 @@ fair_llm/
 |-- requirements.txt
 `-- uv.lock
 ```
-## Contributors
+## Contact
 
-Developed by the USAFA AI Center team:
-- Ryan R (rrabinow@uccs.edu)
-- Austin W (austin.w@ardentinc.com)
-- Eli G (elijah.g@ardentinc.com)
-- Chad M (Chad.Mello@afacademy.af.edu)
+fair-llm is developed by the USAFA AI Center's Falcon AI Research (FAIR) Lab.
+Questions, security reports and code of conduct concerns go to
+austin.w@ardentinc.com. Report a suspected vulnerability privately to that
+address, never in a public issue; [SECURITY.md](SECURITY.md) says what to
+include.
 
 ## Contributing
 

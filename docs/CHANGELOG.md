@@ -766,6 +766,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   makes an installer fall back to an older fair-llm instead of failing clearly), and the classifiers name each
   supported version. The license is the SPDX expression `MIT` with `LICENSE.md` under `[project]`
   `license-files`; the build needs setuptools 77 or later.
+- The README, which PyPI shows as the project page, states the supported Python versions, what the base install
+  holds, every extra with what it installs, and links the versioning and deprecation policy; one Contact section
+  names the address for questions, security reports and conduct concerns. The package's `Homepage` URL is its PyPI
+  page. `LICENSE.md` is the MIT License text under its title, in ASCII.
 
 - The executor validates model-written data in one place
   (`ToolExecutor._validated`): the undeclared-key check, then the schema.

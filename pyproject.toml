@@ -133,7 +133,8 @@ omit = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/USAFA-AI-Center"
+# Only pages the public can open: the source repository is not public yet.
+Homepage = "https://pypi.org/project/fair-llm/"
 
 [tool.ruff]
 line-length = 88

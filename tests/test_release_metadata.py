@@ -297,3 +297,83 @@ def test_every_workflow_concurrency_group_is_its_own_and_only_supersedes() -> No
                 assert group.endswith("-7"), (name, case)
             elif not cancels:
                 assert group.endswith(sha), (name, case)
+
+
+# The README, which PyPI renders as the project page, states the same range,
+# names every extra and describes the base install as the base declares it.
+
+PYPI_PAGE = "https://pypi.org/project/fair-llm/"
+
+
+def _readme() -> str:
+    return (ROOT / "README.md").read_text(encoding="utf-8")
+
+
+def _readme_section(heading: str) -> str:
+    text = _readme()
+    start = text.index(heading)
+    following = re.search(r"^#{1,4} ", text[start + len(heading) :], re.MULTILINE)
+    end = start + len(heading) + following.start() if following else len(text)
+    return text[start:end]
+
+
+def _requirement_name(requirement: str) -> str:
+    match = re.match(r"[A-Za-z0-9][A-Za-z0-9._-]*", requirement)
+    assert match, requirement
+    return match.group(0).lower()
+
+
+def test_the_readme_prerequisite_names_each_supported_python() -> None:
+    prerequisites = _readme_section("### 1\\. Prerequisites")
+    lines = [line for line in prerequisites.splitlines() if "Python 3." in line]
+    assert len(lines) == 1, lines
+    assert tuple(re.findall(r"3\.\d+", lines[0])) == SUPPORTED
+
+
+def test_the_readme_names_no_python_outside_the_range() -> None:
+    text = _readme()
+    assert not re.search(r"Python 3\.\d+\s*\+|\b3\.\d+\+", text)
+    mentioned = set(re.findall(r"Python (3\.\d+)", text))
+    assert mentioned <= set(SUPPORTED), mentioned
+
+
+def test_the_readme_installs_every_extra() -> None:
+    extras = set(_pyproject()["project"]["optional-dependencies"]) - {"test"}
+    install = _readme_section("#### Use fairlib in a project")
+    named = set(re.findall(r'pip install "fair-llm\[([a-z]+)\]"', install))
+    assert extras - {"huggingface"} <= named, extras - named
+    assert named <= extras, named - extras
+    assert re.search(r"^pip install fair-llm\s", install, re.MULTILINE)
+    table = [line for line in install.splitlines() if line.startswith("| `")]
+    rows = {re.match(r"\| `([a-z]+)`", line).group(1) for line in table}
+    assert rows == extras, rows ^ extras
+
+
+def test_the_readme_base_install_is_the_declared_base() -> None:
+    install = _readme_section("#### Use fairlib in a project")
+    paragraph = next(
+        line for line in install.splitlines() if line.startswith("The base install")
+    )
+    sentence = paragraph.split(". ")[0]
+    base = {_requirement_name(r) for r in _pyproject()["project"]["dependencies"]}
+    assert set(re.findall(r"`([a-z][a-z0-9-]*)`", sentence)) == base
+
+
+def test_the_readme_links_the_stability_promise() -> None:
+    assert "](docs/VERSIONING.md)" in _readme()
+
+
+def test_the_project_urls_are_public_pages() -> None:
+    urls = _pyproject()["project"]["urls"]
+    assert set(urls.values()) == {PYPI_PAGE}, urls
+
+
+def test_the_license_is_the_mit_text_in_ascii() -> None:
+    text = (ROOT / "LICENSE.md").read_text(encoding="utf-8")
+    assert text.isascii()
+    lines = [line for line in text.splitlines() if line.strip()]
+    assert lines[0] == "MIT License"
+    assert lines[1].startswith("Copyright ")
+    assert "United States Air Force Academy" in lines[1]
+    assert 'associated documentation files (the "Software")' in text
+    assert 'THE SOFTWARE IS PROVIDED "AS IS"' in text
