@@ -6,9 +6,13 @@
 # warms the model on each directly, and runs the reference load manager
 # (scripts/lb_reference_manager.py, 127.0.0.1:18123) in front of them, one
 # manager process per cell. Each cell is one `python -m fairlib.evaluation load
-# run --cell LEVEL:ENTRY`. Everything the rig started is stopped on every exit,
-# interrupt or termination. It never uses another Ollama server (ports
-# 11434-11440 belong to other work) and never signals a process it did not start.
+# run --cell LEVEL:ENTRY`. Once its checks pass, everything the rig started is
+# stopped on every exit, interrupt or termination; an invocation refused by
+# its checks (a busy port, say) stops nothing. It never uses another Ollama
+# server (ports 11434-11440 belong to other work) and never signals a process
+# it did not start: its state lives in a directory only its user can enter,
+# and a process is signalled only while its PID still names the process the
+# rig recorded (the start time the kernel reports for it is unchanged).
 #
 # Usage: scripts/lb_load_rig.sh up | down | baseline | check | demo
 #   up        start the rig and hold it until interrupted (for a look by hand)
@@ -28,12 +32,14 @@
 #
 # Exit codes: 0 pass, 1 a timing outside the margin twice, 2 refused input,
 # 3 an invariant breach, 4 the rig's own failure (busy port or GPU, a server
-# that does not start, a cell discarded twice).
+# that does not start, a cell discarded twice, a state directory it cannot
+# trust).
 #
 # Environment: LB_RIG_OUT (evidence directory, default outputs/load/<UTC stamp>),
 # LB_RIG_MODEL (default llama3.1:8b), LB_RIG_BASELINE (default
 # docs/evaluation/load/baseline_<host>.json), LB_RIG_OLLAMA (default
-# /usr/local/bin/ollama).
+# /usr/local/bin/ollama). State (the PID files) is kept in
+# $XDG_RUNTIME_DIR/fairlib-lb-rig, or $HOME/.cache/fairlib-lb-rig without it.
 
 set -euo pipefail
 
@@ -50,10 +56,13 @@ HOST_NAME="$(hostname -s)"
 DOCS="$ROOT/docs/evaluation/load"
 BASELINE="${LB_RIG_BASELINE:-$DOCS/baseline_$HOST_NAME.json}"
 OUT="${LB_RIG_OUT:-$ROOT/outputs/load/$(date -u +%Y%m%dT%H%M%SZ)}"
-STATE="${TMPDIR:-/tmp}/fairlib-lb-rig-$(id -u)"
+STATE="${XDG_RUNTIME_DIR:-$HOME/.cache}/fairlib-lb-rig"
 LEVELS=(1 16 30 60 120)
 ENTRIES=(invoke ainvoke astream)
 PEAK_LEVELS=" 30 60 120 "
+# The levels load run gates against a baseline by default; a cell of another
+# level runs without one, since it has no timing to compare.
+GATED_LEVELS=" 30 60 "
 REPS=3
 
 GPU_UUIDS=""
@@ -63,6 +72,53 @@ CELL_FOREIGN=""
 
 log() { printf '%s lb_load_rig: %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
 die() { log "$1"; exit "${2:-4}"; }
+
+# State: one directory only this user can enter, never a symlink.
+
+state_dir() {
+    [ ! -L "$STATE" ] || die "refusing the state directory $STATE: it is a symlink"
+    if [ -e "$STATE" ]; then
+        [ -d "$STATE" ] && [ -O "$STATE" ] || die "refusing the state directory $STATE: not a directory this user owns"
+    fi
+    install -d -m 700 "$STATE" || die "cannot create the state directory $STATE"
+    [ -d "$STATE" ] && [ ! -L "$STATE" ] && [ -O "$STATE" ] ||
+        die "refusing the state directory $STATE: not a directory this user owns"
+    [ "$(stat -c %a "$STATE")" = 700 ] || die "refusing the state directory $STATE: its mode is not 700"
+}
+
+# The start time the kernel reports for a PID (field 22 of /proc/<pid>/stat),
+# or nothing when no such process exists. Its name, in parentheses, may hold
+# spaces, so the fields are read after the last ')'.
+start_of() {
+    local stat rest
+    stat="$(cat "/proc/$1/stat" 2>/dev/null)" || return 0
+    rest="${stat##*) }"
+    # shellcheck disable=SC2086
+    set -- $rest
+    printf '%s' "${20:-}"
+}
+
+# Whether PID still names the process that started at START.
+same_process() {
+    [ -n "$2" ] && [ "$(start_of "$1")" = "$2" ]
+}
+
+# Record PID and its start time in a state file, never through a symlink.
+record_pid() {
+    local file="$1" pid="$2"
+    rm -f "$file"
+    printf '%s %s\n' "$pid" "$(start_of "$pid")" >"$file"
+}
+
+# A state file's PID and start time, when the file holds exactly those: a
+# positive integer and a start time. Anything else reads as no process.
+read_pid() {
+    local file="$1" pid start extra
+    [ -f "$file" ] && [ ! -L "$file" ] || return 1
+    read -r pid start extra <"$file" || true
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] && [[ "$start" =~ ^[0-9]+$ ]] && [ -z "$extra" ] || return 1
+    printf '%s %s' "$pid" "$start"
+}
 
 # Teardown.
 
@@ -83,22 +139,39 @@ tree_pids() {
         }'
 }
 
-# Stop the process tree whose root PID is in the file, then remove the file.
+# Signal each PID of a "PID START" list that still names the same process.
+signal_same() {
+    local signal="$1" pid start
+    shift
+    while [ "$#" -ge 2 ]; do
+        pid="$1" start="$2"
+        shift 2
+        if same_process "$pid" "$start"; then
+            kill "-$signal" "$pid" 2>/dev/null || true
+        fi
+    done
+}
+
+# Stop the process tree whose root the state file records, then remove the
+# file. The root is signalled only while its PID still names the recorded
+# process, and the tree is taken from that root alone.
 stop_tree() {
-    local file="$1" root pids
-    [ -f "$file" ] || return 0
-    root="$(cat "$file")"
+    local file="$1" record root start pid members=()
+    [ -e "$file" ] || [ -L "$file" ] || return 0
+    record="$(read_pid "$file")" || record=""
     rm -f "$file"
-    kill -0 "$root" 2>/dev/null || return 0
-    pids="$(tree_pids "$root" | tr '\n' ' ')"
-    # shellcheck disable=SC2086
-    kill -TERM $pids 2>/dev/null || true
+    [ -n "$record" ] || { log "ignoring $file: it does not hold a PID and start time"; return 0; }
+    read -r root start <<<"$record"
+    same_process "$root" "$start" || return 0
+    for pid in $(tree_pids "$root"); do
+        members+=("$pid" "$(start_of "$pid")")
+    done
+    signal_same TERM "${members[@]}"
     for _ in $(seq 1 100); do
-        kill -0 "$root" 2>/dev/null || break
+        same_process "$root" "$start" || break
         sleep 0.2
     done
-    # shellcheck disable=SC2086
-    kill -KILL $pids 2>/dev/null || true
+    signal_same KILL "${members[@]}"
 }
 
 down() {
@@ -115,6 +188,8 @@ down() {
     done
 }
 
+# Called once the checks have passed: from here every exit stops what the
+# rig started. Before it, a refused invocation leaves a running rig alone.
 guard() {
     trap 'down' EXIT
     trap 'exit 130' INT
@@ -124,9 +199,11 @@ guard() {
 # Environment checks.
 
 rig_pids() {
-    local roots=()
+    local roots=() record root start
     for port in "${PORTS[@]}"; do
-        [ -f "$STATE/ollama-$port.pid" ] && roots+=("$(cat "$STATE/ollama-$port.pid")")
+        record="$(read_pid "$STATE/ollama-$port.pid")" || continue
+        read -r root start <<<"$record"
+        same_process "$root" "$start" && roots+=("$root")
     done
     tree_pids "${roots[@]}"
 }
@@ -149,7 +226,6 @@ preflight() {
         /bin/ollama | /usr/bin/ollama) die "refusing the system ollama binary; set LB_RIG_OLLAMA" ;;
     esac
     [ -d "$MODELS_DIR" ] || die "no models directory $MODELS_DIR"
-    mkdir -p "$STATE"
     for port in "${PORTS[@]}" "$MANAGER_PORT"; do
         if ss -ltnH "sport = :$port" | grep -q .; then
             die "port $port is in use; run 'scripts/lb_load_rig.sh down' or free it"
@@ -185,7 +261,7 @@ start_ollama() {
             OLLAMA_MODELS="$MODELS_DIR" OLLAMA_NUM_PARALLEL=8 OLLAMA_CONTEXT_LENGTH=8192 \
             OLLAMA_KEEP_ALIVE=-1 OLLAMA_NOPRUNE=1 OLLAMA_MAX_LOADED_MODELS=1 OLLAMA_VULKAN=0 \
             "$OLLAMA_BIN" serve >"$OUT/logs/ollama-$port.log" 2>&1 &
-        echo "$!" >"$STATE/ollama-$port.pid"
+        record_pid "$STATE/ollama-$port.pid" "$!"
     done
     for port in "${PORTS[@]}"; do
         wait_for "http://127.0.0.1:$port/api/version" 60 || die "ollama on $port did not start"
@@ -212,7 +288,10 @@ placement_check() {
     for i in 0 1; do
         port="${PORTS[$i]}"
         uuid="$(nvidia-smi -i "${GPU_INDEXES[$i]}" --query-gpu=uuid --format=csv,noheader)"
-        tree=" $(tree_pids "$(cat "$STATE/ollama-$port.pid")" | tr '\n' ' ') "
+        local record root start
+        record="$(read_pid "$STATE/ollama-$port.pid")" || die "the Ollama server on $port has no PID record"
+        read -r root start <<<"$record"
+        tree=" $(tree_pids "$root" | tr '\n' ' ') "
         on=0
         while IFS=', ' read -r pid gpu; do
             [[ "$tree" == *" $pid "* ]] || continue
@@ -227,13 +306,14 @@ start_manager() {
     "$PY" "$ROOT/scripts/lb_reference_manager.py" --port "$MANAGER_PORT" --model "$MODEL" \
         --backend "http://127.0.0.1:${PORTS[0]}" --backend "http://127.0.0.1:${PORTS[1]}" "$@" \
         >>"$OUT/logs/manager.log" 2>&1 &
-    echo "$!" >"$STATE/manager.pid"
+    record_pid "$STATE/manager.pid" "$!"
     wait_for "$MANAGER_URL/health" 30 || die "the reference manager did not start"
 }
 
 stop_manager() { stop_tree "$STATE/manager.pid"; }
 
 start_sampler() {
+    rm -f "$STATE/foreign.log"
     : >"$STATE/foreign.log"
     (
         while true; do
@@ -241,7 +321,7 @@ start_sampler() {
             sleep 2
         done
     ) &
-    echo "$!" >"$STATE/sampler.pid"
+    record_pid "$STATE/sampler.pid" "$!"
 }
 
 fingerprint() {
@@ -279,7 +359,11 @@ run_one() {
     shift 5
     local tmp="$OUT/.cell" extra=()
     rm -rf "$tmp"
-    [ -z "$baseline" ] || extra+=(--baseline "$baseline")
+    # A cell is compared to the baseline at its own level, when that level
+    # is gated; load run refuses a baseline that measures no gated level.
+    if [ -n "$baseline" ] && [[ "$GATED_LEVELS" == *" $level "* ]]; then
+        extra+=(--baseline "$baseline" --gated-levels "$level")
+    fi
     start_manager "$@"
     start_sampler
     local env_args=(-u FAIR_LLM_SETTINGS)
@@ -288,7 +372,7 @@ run_one() {
     env "${env_args[@]}" "$PY" -m fairlib.evaluation load run \
         --routes-file "$OUT/routes.yml" --route lb --cell "$level:$entry" --reps 1 \
         --out "$tmp" "${extra[@]}" "${FINGERPRINT[@]}" >>"$OUT/logs/load.log" 2>&1 &
-    echo "$!" >"$STATE/cli.pid"
+    record_pid "$STATE/cli.pid" "$!"
     set +e
     wait "$!"
     CELL_CODE=$?
@@ -466,6 +550,7 @@ PY
 
 rig_up() {
     preflight
+    guard
     mkdir -p "$OUT/logs"
     start_ollama
     fingerprint
@@ -474,7 +559,6 @@ rig_up() {
 }
 
 cmd_up() {
-    guard
     rig_up
     start_manager
     log "rig up: manager $MANAGER_URL, Ollama on ${PORTS[*]}; interrupt to stop"
@@ -486,7 +570,6 @@ cmd_up() {
 }
 
 cmd_baseline() {
-    guard
     rig_up
     local code=0 rep level entry
     for rep in $(seq 1 "$REPS"); do
@@ -515,7 +598,6 @@ cmd_baseline() {
 }
 
 cmd_check() {
-    guard
     [ -f "$BASELINE" ] || die "no baseline at $BASELINE; run 'make load-baseline' first" 2
     rig_up
     local level entry code
@@ -531,7 +613,6 @@ cmd_check() {
 }
 
 cmd_demo() {
-    guard
     rig_up
     start_manager
     local code
@@ -548,13 +629,17 @@ cmd_demo() {
 }
 
 case "${1:-}" in
+    up | down | baseline | check | demo) state_dir ;;
+esac
+
+case "${1:-}" in
     up) cmd_up ;;
     down) down ;;
     baseline) cmd_baseline ;;
     check) cmd_check ;;
     demo) cmd_demo ;;
     *)
-        sed -n '2,37p' "$0" >&2
+        sed -n '2,43p' "$0" >&2
         exit 2
         ;;
 esac

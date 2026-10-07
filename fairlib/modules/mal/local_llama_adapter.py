@@ -11,6 +11,7 @@ from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
     Any,
+    AsyncContextManager,
     AsyncIterator,
     Dict,
     Iterator,
@@ -38,6 +39,7 @@ from fairlib.modules.mal._sync_bridge import (
     call_client,
     run_sync,
     tls_context,
+    uncapped_limits,
 )
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.schema_dialects import (
@@ -309,16 +311,6 @@ def _carries_tool_turn(messages: List[Message]) -> bool:
     )
 
 
-def _uncapped_limits() -> Any:
-    """httpx connection limits with no cap, for every client the adapter builds.
-
-    httpx's default pool holds 100 connections, so the 101st concurrent
-    call would wait for a free one; the adapter declares no client-side
-    bound (guaranteed_concurrent_calls None), so its clients carry none.
-    """
-    return httpx.Limits(max_connections=None, max_keepalive_connections=None)
-
-
 class OllamaAdapter(AbstractChatModel):
     """Chat adapter for an Ollama server's /api/chat endpoint.
 
@@ -396,30 +388,36 @@ class OllamaAdapter(AbstractChatModel):
         self.timeout = self._resilience.timeout
         # httpx interprets timeout=None as unbounded, matching the default.
         self.client = self._new_client()
-        self._client_binding = LoopBoundClient(self._new_client)
+        self._client_binding = LoopBoundClient(
+            lambda: self.client, self._store_client, self._new_client
+        )
         logger.info(
             "OllamaAdapter initialized for model '%s' at '%s'",
             self.model_name,
             self.api_url,
         )
 
-    def _live_client(self) -> Any:
-        """Return self.client, replaced when the running event loop changed.
+    def _store_client(self, client: Any) -> None:
+        """Install client as the shared client of the async entries."""
+        self.client = client
+
+    def _live_client(self) -> AsyncContextManager[Any]:
+        """self.client for one call on the running loop, held for the call's length.
 
         A direct async caller that hops loops (one asyncio.run per call,
         say) would otherwise touch a real client's pool from a loop it is
         not bound to; LoopBoundClient replaces such a client on the running
-        loop and passes a test double through. The synchronous entries do
-        not use this path: each of their calls runs on a per-call client
-        (call_client), so they never change this state.
+        loop, closes the replaced one on its own loop, and passes a test
+        double through. The synchronous entries do not use this path: each
+        of their calls runs on a per-call client (call_client), so they
+        never change this state.
         """
-        self.client = self._client_binding.for_running_loop(self.client)
-        return self.client
+        return self._client_binding.lease()
 
     def _new_client(self) -> Any:
         """A new httpx client for this adapter: its timeout, no connection cap, the shared TLS context."""
         return httpx.AsyncClient(
-            timeout=self.timeout, limits=_uncapped_limits(), verify=tls_context()
+            timeout=self.timeout, limits=uncapped_limits(), verify=tls_context()
         )
 
     def describe_config(self) -> ModelDescription:
@@ -728,7 +726,8 @@ class OllamaAdapter(AbstractChatModel):
         """
         self._enforce_model_capability()
         kwargs = self._checked_call_options(kwargs)
-        return await self._ainvoke_impl(messages, self._live_client(), **kwargs)
+        async with self._live_client() as client:
+            return await self._ainvoke_impl(messages, client, **kwargs)
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         """Run the async call to its end for a synchronous caller.
@@ -813,8 +812,9 @@ class OllamaAdapter(AbstractChatModel):
         """
         self._enforce_model_capability()
         kwargs = self._checked_call_options(kwargs)
-        async for msg in self._astream_impl(messages, self._live_client(), **kwargs):
-            yield msg
+        async with self._live_client() as client:
+            async for msg in self._astream_impl(messages, client, **kwargs):
+                yield msg
 
     def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
         """Synchronous generator wrapping the async stream.

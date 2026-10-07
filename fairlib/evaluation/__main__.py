@@ -8,9 +8,11 @@ cell to it; load merge folds repetitions into a report and a baseline; load
 compare checks a run's cells against a baseline again. The load commands
 exit 0 when every invariant holds and every gated timing is inside the
 margin, 1 when a timing is outside it, 3 when an invariant breaks, and 2
-for refused input (a fingerprint that differs from the baseline's, or a
-declared concurrency floor that is neither a positive int nor None
-included). Progress goes to the log on stderr; results go to files.
+for refused input (an input file that cannot be read or is not UTF-8, a
+fingerprint that differs from the baseline's, a comparison against a
+baseline that measures no cell of a gated level, or a declared
+concurrency floor that is neither a positive int nor None included).
+Progress goes to the log on stderr; results go to files.
 """
 
 from __future__ import annotations
@@ -161,7 +163,9 @@ def _load_parser(commands: argparse._SubParsersAction) -> None:
 def _levels(text: str, option: str) -> List[int]:
     levels: List[int] = []
     for name in _names(text) or []:
-        if not name.isdigit() or int(name) < 1:
+        # ASCII digits only: str.isdigit is true of superscripts, which int
+        # refuses, and int reads other scripts' digits.
+        if not (name.isascii() and name.isdigit()) or int(name) < 1:
             raise ConfigurationError(f"{option} takes positive integers; got {name!r}.")
         levels.append(int(name))
     if not levels:
@@ -175,7 +179,12 @@ def _load_cells(args: argparse.Namespace) -> List[Tuple[int, str]]:
             raise ConfigurationError("Give --cell or --levels, not both.")
         cells: List[Tuple[int, str]] = []
         for text in args.cell:
-            level, _, entry = text.partition(":")
+            level, sep, entry = text.partition(":")
+            if not sep or not entry:
+                raise ConfigurationError(
+                    f"--cell {text} names no entry; write LEVEL:ENTRY, the entries "
+                    f"are {', '.join(load.ENTRIES)}."
+                )
             cells.append((_levels(level, "--cell")[0], entry))
     elif args.levels:
         entries = _names(args.entries) or []

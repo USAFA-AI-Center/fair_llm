@@ -873,3 +873,21 @@ def test_an_async_stream_stalled_past_the_chunk_deadline_is_charged_its_usage():
     assert failure.kind is DegradedResponse.Kind.TIMEOUT
     assert budget.session_spent_usd == pytest.approx(0.009)
     assert budget.reserved_usd == 0.0
+
+
+def test_a_snapshot_read_that_fails_is_logged_by_type_only(caplog):
+    import logging
+    from unittest.mock import PropertyMock
+
+    from fairlib.modules.mal import anthropic_adapter
+
+    stream_obj = MagicMock()
+    type(stream_obj).current_message_snapshot = PropertyMock(
+        side_effect=RuntimeError("sk-secret-in-the-sdk-text")
+    )
+    caplog.set_level(logging.DEBUG, logger=anthropic_adapter.__name__)
+    assert anthropic_adapter._snapshot_usage(stream_obj) is None
+    (record,) = [r for r in caplog.records if r.name == anthropic_adapter.__name__]
+    assert record.levelno == logging.DEBUG
+    assert "RuntimeError" in record.getMessage()
+    assert "sk-secret" not in record.getMessage()

@@ -264,6 +264,54 @@ class TestConstructor:
             )
             assert adapter.base_url == "http://10.0.0.1:9999"
 
+    @pytest.mark.parametrize(
+        "port",
+        ["8123", "abc", "1@evil.example", 0, 70000, -1, True, 8123.0, None],
+        ids=[
+            "digit-str",
+            "word-str",
+            "userinfo-str",
+            "zero",
+            "above-65535",
+            "negative",
+            "bool",
+            "float",
+            "none",
+        ],
+    )
+    def test_a_port_that_is_not_an_int_from_1_to_65535_is_refused(self, port):
+        from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+        with patched_transport() as transport:
+            transport.get.side_effect = AssertionError("no request may be sent")
+            with pytest.raises(ConfigurationError, match="port"):
+                LoadBalancerAdapter(
+                    manager_ip="10.0.0.1",
+                    model="m",
+                    port=port,
+                    preload_model=False,
+                    verbose=False,
+                )
+            transport.get.assert_not_called()
+
+    @pytest.mark.parametrize("port", [1, 65535])
+    def test_the_port_range_ends_are_accepted(self, port):
+        with patched_transport() as transport:
+            transport.get.return_value = MagicMock(
+                json=MagicMock(return_value={"supported_models": ["m"]})
+            )
+
+            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+            adapter = LoadBalancerAdapter(
+                manager_ip="10.0.0.1",
+                model="m",
+                port=port,
+                preload_model=False,
+                verbose=False,
+            )
+        assert adapter.base_url == f"http://10.0.0.1:{port}"
+
     def test_default_gen_kwargs(self, adapter_and_mocks):
         adapter, _ = adapter_and_mocks
         assert "temperature" in adapter.default_gen_kwargs
@@ -747,6 +795,33 @@ class TestRetryLogic:
         assert ei.value.retryable is True
         assert ei.value.status_code == 503
         assert ei.value.retry_after == 7.0
+
+    @pytest.mark.parametrize("entry", ["invoke", "ainvoke"])
+    def test_503_with_a_deeply_nested_json_body_is_still_server_error(
+        self, adapter_and_mocks, entry
+    ):
+        # A body nested deeper than the JSON parser recurses raises a
+        # RecursionError, which must not cross the MAL untyped.
+        adapter, transport = adapter_and_mocks
+        depth = 200_000
+        nested = httpx.Response(
+            503,
+            content=b"[" * depth + b"]" * depth,
+            headers={"Retry-After": "1"},
+        )
+        transport.post.side_effect = [nested, nested]
+
+        with patch(f"{MODULE}.back_off", new_callable=AsyncMock):
+            with pytest.raises(DegradedResponse) as ei:
+                messages = [Message(role="user", content="hi")]
+                if entry == "invoke":
+                    adapter.invoke(messages)
+                else:
+                    asyncio.run(adapter.ainvoke(messages))
+        assert type(ei.value) is DegradedResponse
+        assert ei.value.kind is DegradedResponse.Kind.SERVER_ERROR
+        assert ei.value.status_code == 503
+        assert transport.post.call_count == 2
 
     def test_429_exhausted_classified_as_retryable_rate_limit(self, adapter_and_mocks):
         # Regression: the adapter flattens transport failures into a

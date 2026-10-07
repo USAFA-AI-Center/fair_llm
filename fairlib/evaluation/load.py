@@ -69,14 +69,6 @@ from fairlib.core.model_invocation import request_digest
 from fairlib.core.streaming import consume_model_stream
 
 __all__ = [
-    "BASELINE_FORMAT",
-    "ENTRIES",
-    "ERROR_FREE_LEVEL",
-    "GATED_LEVELS",
-    "LATENCY_OBJECTIVE_SECONDS",
-    "MARGIN_FLOOR",
-    "P99_MIN_SAMPLES",
-    "PROMPTS",
     "LoadProfile",
     "LoadReport",
     "run_load",
@@ -483,6 +475,7 @@ class _Recorder:
         self._lock = threading.Lock()
         self._next = 0
         self._inside = 0
+        self._stopped = False
         self.calls = calls
         self.peak = 0
         self.results: List[Optional[_Call]] = [None] * calls
@@ -490,13 +483,18 @@ class _Recorder:
         self.stream_ends: List[ModelStreamEndEvent] = []
 
     def take(self) -> Optional[int]:
-        """The next call's index, or None when every call has been handed out."""
+        """The next call's index, or None when every call has been handed out or the run stopped."""
         with self._lock:
-            if self._next >= self.calls:
+            if self._stopped or self._next >= self.calls:
                 return None
             index = self._next
             self._next += 1
             return index
+
+    def stop(self) -> None:
+        """Hand out no further call: the run ended early."""
+        with self._lock:
+            self._stopped = True
 
     def enter(self) -> float:
         with self._lock:
@@ -559,12 +557,23 @@ class _Driver:
         if self.profile.entry == "invoke":
             await self._threads()
         else:
-            await asyncio.gather(
-                *(
-                    self._task_client(client)
-                    for client in range(self.profile.concurrency)
-                )
-            )
+            await self._tasks()
+
+    async def _tasks(self) -> None:
+        tasks = [
+            asyncio.ensure_future(self._task_client(client))
+            for client in range(self.profile.concurrency)
+        ]
+        try:
+            await asyncio.gather(*tasks)
+        except BaseException:
+            # A cancellation of the run, or a client that ended on one,
+            # ends every client: none sends another call.
+            self.recorder.stop()
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
 
     async def _task_client(self, client: int) -> None:
         while (index := self.recorder.take()) is not None:
@@ -618,6 +627,8 @@ class _Driver:
             try:
                 self._thread_client(client)
             except BaseException as exc:  # noqa: BLE001 - re-raised on the run's task
+                # The other clients send no further call.
+                self.recorder.stop()
                 with lock:
                     if self._escaped is None:
                         self._escaped = exc
@@ -626,15 +637,30 @@ class _Driver:
                     remaining[0] -= 1
                     last = remaining[0] == 0
                 if last:
-                    loop.call_soon_threadsafe(finished.set)
+                    try:
+                        loop.call_soon_threadsafe(finished.set)
+                    except RuntimeError:
+                        # The run was cancelled and its loop has closed.
+                        pass
 
+        # Daemon threads: a client still in a call when the run is
+        # cancelled ends with that call and never holds the process open.
         threads = [
-            threading.Thread(target=run, args=(client,), name=f"fairlib-load-{client}")
+            threading.Thread(
+                target=run,
+                args=(client,),
+                name=f"fairlib-load-{client}",
+                daemon=True,
+            )
             for client in range(self.profile.concurrency)
         ]
         for thread in threads:
             thread.start()
-        await finished.wait()
+        try:
+            await finished.wait()
+        except BaseException:
+            self.recorder.stop()
+            raise
         for thread in threads:
             thread.join()
         if self._escaped is not None:
@@ -684,21 +710,29 @@ def _owed(
     recorder: _Recorder,
     requests: Sequence[List[Message]],
 ) -> float:
-    """What the run's events owe the budget, by the charge rule of each event."""
+    """What the run's events owe the budget, by the charge rule of each event.
+
+    A completed call owes its usage's cost, or the reserve floor (the
+    estimate the budget reserved for its request) when that usage holds no
+    token count. A failed call owes the same when its event carries a usage
+    (the usage it was charged on), and nothing when it carries none (it was
+    released uncharged).
+    """
     owed = 0.0
+    floors: Dict[str, float] = {}
+    for messages in requests:
+        digest = request_digest(messages)
+        if digest not in floors:
+            floors[digest] = budget.estimate_call_usd(model, messages)
     if entry != "astream":
         for event in recorder.invocations:
             if (
                 event.outcome is ModelInvocationOutcome.COMPLETED
                 or event.usage is not None
             ):
-                owed += _charge(budget, event.usage, event.reserved_usd)
+                floor = floors.get(event.request_digest, 0.0)
+                owed += _charge(budget, event.usage, floor)
         return owed
-    floors: Dict[str, float] = {}
-    for messages in requests:
-        digest = request_digest(messages)
-        if digest not in floors:
-            floors[digest] = budget.estimate_call_usd(model, messages)
     for end in recorder.stream_ends:
         floor = floors.get(end.request_digest or "", 0.0)
         if end.finish_reason is StreamFinishReason.COMPLETED or (
@@ -800,8 +834,11 @@ async def run_load(
     measures the budget the model has bound by the change in its spend;
     with none bound it binds a fixed-rate CostBudget of its own and unbinds
     it after. A call that raises anything but an Exception (a cancellation,
-    an interrupt) ends the run with it; threads of the invoke entry that
-    are still in a call then finish that call on their own.
+    an interrupt), or a cancellation of the run itself, ends the run with
+    it, and no client sends another call: on ainvoke and astream every
+    other client is cancelled before the run re-raises, and on invoke a
+    thread that is still in a call finishes that call on its own, after
+    the run has ended, and then stops.
 
     Args:
         model: The chat model under load.

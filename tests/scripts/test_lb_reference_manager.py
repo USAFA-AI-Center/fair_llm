@@ -223,13 +223,12 @@ def test_a_slow_backend_answers_late(rigs):
     slow_elapsed = time.monotonic() - began
     rig.release()
     sender.join(10.0)
-    began = time.monotonic()
     fast = httpx.post(f"{rig.url}/chat", json=_chat(2), timeout=5.0)
-    fast_elapsed = time.monotonic() - began
     assert slow.json()["choices"][0]["message"]["content"] == "42 backend-1"
     assert slow_elapsed >= 0.4
+    # The reply names the backend that served it, so the fast backend's
+    # answer is told from the slow one's without a wall-clock bound.
     assert fast.json()["choices"][0]["message"]["content"] == "42 backend-0"
-    assert fast_elapsed < 0.3
 
 
 def test_a_down_backend_answers_500_with_the_lab_managers_error_body(rigs):

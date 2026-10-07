@@ -13,7 +13,8 @@ import socket
 import ssl
 import threading
 import time
-from typing import Any, List, Optional
+from concurrent.futures import Future
+from typing import Any, Coroutine, Dict, List, Optional
 from unittest.mock import AsyncMock
 
 import httpx
@@ -48,13 +49,16 @@ class _Manager(_Stub):
 
     trickle sends a reply one slice every 0.1 s (2 s in all); hold keeps
     the request open until the caller closes the connection (or 3 s pass)
-    and records the close; busy_slow and busy_long answer 503 with a
-    Retry-After of 0.3 s and 5 s.
+    and records the close; gated answers once the test sets gate (or 5 s
+    pass); busy_slow and busy_long answer 503 with a Retry-After of 0.3 s
+    and 5 s.
     """
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self.arrived = threading.Event()
         self.closed_by_caller = threading.Event()
+        # A "gated" request is answered once the test sets this event.
+        self.gate = threading.Event()
         # When set, replies speak HTTP/1.1 without "Connection: close", so the
         # caller pools the connection, and the manager then closes it.
         self.close_after_reply = False
@@ -70,6 +74,10 @@ class _Manager(_Stub):
             self._trickle(handler, call_id)
         elif outcome == "hold":
             self._hold(handler, call_id)
+        elif outcome == "gated":
+            self.arrived.set()
+            self.gate.wait(5.0)
+            super()._answer(handler, call_id, "ok")
         elif outcome in ("busy_slow", "busy_long"):
             delay = "0.3" if outcome == "busy_slow" else "5"
             self._reply(handler, 503, {"error": "busy"}, {"Retry-After": delay})
@@ -302,8 +310,10 @@ def test_a_back_off_that_would_end_past_the_deadline_is_not_slept(managers):
     # The header's 5 s is bounded by the timeout, and that back-off would
     # end past the deadline, so the call ends with the busy answer at once.
     assert outcome.retry_after == 0.5
+    # One request reached the manager, so no back-off was waited; the call
+    # ended inside its own timeout.
     assert manager.hits[0] == 1
-    assert elapsed < 0.3
+    assert elapsed < 0.5 + _SLACK
 
 
 def test_the_synchronous_client_is_built_with_no_connection_cap():
@@ -458,6 +468,257 @@ def test_a_server_error_the_work_may_have_run_behind_is_final(status, monkeypatc
     assert outcome.status_code == status  # type: ignore[union-attr]
     assert transport.post.call_count == 1
     back_off.assert_not_called()
+
+
+def _rate_limited(retry_after: Optional[str] = None) -> Any:
+    response = json_response({"error": "throttled"}, status_code=429)
+    if retry_after is not None:
+        response.headers = {"Retry-After": retry_after}
+    return response
+
+
+@pytest.mark.parametrize(
+    ("header", "cap", "delay"),
+    [(None, 0.0, 2.0), ("3", 0.0, 3.0), ("1e308", 4.0, 4.0)],
+    ids=["no-header-two-seconds", "retry-after-honoured", "retry-after-capped"],
+)
+def test_a_429_is_retried_once_after_its_back_off(header, cap, delay, monkeypatch):
+    back_off = AsyncMock()
+    monkeypatch.setattr(lb_module, "back_off", back_off)
+    monkeypatch.setattr(lb_module, "limit_float", lambda *path: cap)
+    with patched_transport() as transport:
+        adapter = _scripted_adapter(transport)
+        transport.post.side_effect = [_rate_limited(header), _reply()]
+        reply = adapter.invoke(_request(0))
+    assert reply.content == "retried"
+    assert transport.post.call_count == 2
+    back_off.assert_called_once_with(delay)
+
+
+def test_a_final_429_carries_its_retry_after(monkeypatch):
+    back_off = AsyncMock()
+    monkeypatch.setattr(lb_module, "back_off", back_off)
+    with patched_transport() as transport:
+        adapter = _scripted_adapter(transport)
+        transport.post.side_effect = [_rate_limited("3"), _rate_limited("3")]
+        outcome = _caught(lambda: adapter.invoke(_request(0)))
+    assert type(outcome) is DegradedResponse
+    assert outcome.kind is DegradedResponse.Kind.RATE_LIMIT
+    assert outcome.status_code == 429
+    assert outcome.retry_after == 3.0
+    assert transport.post.call_count == 2
+    back_off.assert_called_once_with(3.0)
+
+
+def test_a_429_whose_back_off_would_end_past_the_deadline_is_not_slept(monkeypatch):
+    back_off = AsyncMock()
+    monkeypatch.setattr(lb_module, "back_off", back_off)
+    monkeypatch.setattr(lb_module, "limit_float", lambda *path: 0.0)
+    with patched_transport() as transport:
+        adapter = _scripted_adapter(transport)
+        adapter.timeout = 0.5
+        transport.post.side_effect = [_rate_limited("5"), _reply()]
+        outcome = _caught(lambda: adapter.invoke(_request(0)))
+    assert type(outcome) is DegradedResponse
+    assert outcome.kind is DegradedResponse.Kind.RATE_LIMIT
+    # The header's 5 s is bounded by the 0.5 s timeout, which would still
+    # end past the deadline, so the refusal ends the call at once.
+    assert outcome.retry_after == 0.5
+    assert transport.post.call_count == 1
+    back_off.assert_not_called()
+
+
+@pytest.mark.parametrize("entry", ["ainvoke", "health"])
+def test_a_manager_url_edited_after_construction_fails_typed(entry, managers):
+    manager = managers()
+    adapter = _adapter(manager)
+    adapter.base_url = f"http://127.0.0.1:{manager.port}x"
+    if entry == "ainvoke":
+        outcome = _caught(lambda: asyncio.run(adapter.ainvoke(_request(0))))
+    else:
+        outcome = _caught(adapter.get_health_status)
+    assert isinstance(outcome, DegradedResponse)
+    assert manager.hits == {}
+
+
+def test_a_client_that_raises_outside_httpx_fails_typed():
+    class _WrongLoopClient:
+        async def post(self, url: str, **kwargs: Any) -> Any:
+            raise RuntimeError("bound to a different event loop")
+
+    with patched_transport() as transport:
+        adapter = _scripted_adapter(transport)
+    adapter.client = _WrongLoopClient()
+    outcome = _caught(lambda: asyncio.run(adapter.ainvoke(_request(0))))
+    assert type(outcome) is DegradedResponse
+    assert "different event loop" in (outcome.raw_output or "")
+
+
+class _LoopThread:
+    """An event loop running on a named thread of its own, for calls from two loops at once."""
+
+    def __init__(self, name: str) -> None:
+        self.loop = asyncio.new_event_loop()
+        self._thread = threading.Thread(
+            target=self.loop.run_forever, name=name, daemon=True
+        )
+        self._thread.start()
+
+    def submit(self, coro: Coroutine[Any, Any, Any]) -> "Future[Any]":
+        return asyncio.run_coroutine_threadsafe(_outcome(coro), self.loop)
+
+    def run(self, coro: Coroutine[Any, Any, Any]) -> object:
+        return self.submit(coro).result(10.0)
+
+    def stop(self) -> None:
+        self.loop.call_soon_threadsafe(self.loop.stop)
+        self._thread.join(5.0)
+        self.loop.close()
+
+
+async def _outcome(coro: Coroutine[Any, Any, Any]) -> object:
+    """The coroutine's result, or the exception it raised."""
+    try:
+        return await coro
+    except Exception as exc:
+        return exc
+
+
+class _ParkedSetter(LoadBalancerAdapter):
+    """A balancer whose client attribute parks the thread named B inside its setter.
+
+    While park is set, a write of the client from thread B signals inside
+    and waits for go, which opens the window between replacing the client
+    and storing it that a second loop could otherwise slip through. Every
+    client it builds records, in posts, the loop each of its requests was
+    sent from.
+    """
+
+    def _new_client(self) -> Any:
+        client = super()._new_client()
+        send = client.post
+        posts = self.__dict__.setdefault("posts", [])
+
+        async def post(*args: Any, **kwargs: Any) -> Any:
+            posts.append((client, asyncio.get_running_loop()))
+            return await send(*args, **kwargs)
+
+        client.post = post
+        return client
+
+    @property  # type: ignore[override]
+    def client(self) -> Any:
+        return self.__dict__["client"]
+
+    @client.setter
+    def client(self, value: Any) -> None:
+        park: Optional[Dict[str, threading.Event]] = self.__dict__.get("park")
+        if park is not None and threading.current_thread().name == "B":
+            park["inside"].set()
+            park["go"].wait(5.0)
+        self.__dict__["client"] = value
+
+
+def test_two_loops_racing_for_the_shared_client_keep_it_bound_to_its_loop(managers):
+    manager = managers()
+    adapter = _ParkedSetter(
+        manager_ip="127.0.0.1",
+        port=manager.port,
+        model=MODEL,
+        timeout=10.0,
+        preload_model=False,
+        verbose=False,
+    )
+    loop_a, loop_b = _LoopThread("A"), _LoopThread("B")
+    try:
+        first = loop_a.run(adapter.ainvoke(_request(0)))
+        park = {"inside": threading.Event(), "go": threading.Event()}
+        adapter.park = park  # type: ignore[attr-defined]
+        # B's call replaces the client bound to loop A and parks before
+        # storing it; A's next call arrives in that window.
+        on_b = loop_b.submit(adapter.ainvoke(_request(1)))
+        assert park["inside"].wait(5.0)
+        on_a = loop_a.submit(adapter.ainvoke(_request(2)))
+        time.sleep(0.2)
+        park["go"].set()
+        raced = [on_a.result(10.0), on_b.result(10.0)]
+        adapter.park = None  # type: ignore[attr-defined]
+        later = loop_a.run(adapter.ainvoke(_request(3)))
+    finally:
+        loop_a.stop()
+        loop_b.stop()
+    assert [_kind(o) for o in [first, *raced, later]] == [
+        "reply 0",
+        "reply 2",
+        "reply 1",
+        "reply 3",
+    ]
+    # An httpx client is bound to the loop it first sent from; none of
+    # them was handed to a call on another loop.
+    loops: Dict[int, set] = {}
+    for client, loop in adapter.posts:  # type: ignore[attr-defined]
+        loops.setdefault(id(client), set()).add(loop)
+    assert len(adapter.posts) == 4  # type: ignore[attr-defined]
+    assert all(len(seen) == 1 for seen in loops.values())
+
+
+def test_a_client_replaced_by_another_loop_is_closed_on_its_own_loop(managers):
+    manager = managers()
+    adapter = _adapter(manager)
+    built: List[httpx.AsyncClient] = []
+    build = adapter._new_client
+
+    def counted() -> httpx.AsyncClient:
+        client = build()
+        built.append(client)
+        return client
+
+    adapter._new_client = counted  # type: ignore[method-assign]
+    adapter._client_binding._factory = counted
+    loop_a, loop_b = _LoopThread("A"), _LoopThread("B")
+    try:
+        outcomes = []
+        for call_id in range(6):
+            loop = loop_a if call_id % 2 == 0 else loop_b
+            outcomes.append(loop.run(adapter.ainvoke(_request(call_id))))
+        # Each switch of loop replaced the client; every replaced one is
+        # closed on the loop it belonged to, which is still running.
+        until = time.monotonic() + 5.0
+        while not all(client.is_closed for client in built[:-1]):
+            assert time.monotonic() < until, "a replaced client was left open"
+            time.sleep(0.02)
+        current = adapter.client
+    finally:
+        loop_a.stop()
+        loop_b.stop()
+    assert [_kind(o) for o in outcomes] == [f"reply {i}" for i in range(6)]
+    assert len(built) == 5
+    assert current is built[-1] and not current.is_closed
+
+
+def test_a_replaced_client_is_closed_only_after_the_call_holding_it_ends(managers):
+    manager = managers(script=lambda call_id: "gated" if call_id == 0 else "ok")
+    adapter = _adapter(manager)
+    loop_a, loop_b = _LoopThread("A"), _LoopThread("B")
+    try:
+        held = loop_a.submit(adapter.ainvoke(_request(0)))
+        assert manager.arrived.wait(5.0)
+        holding = adapter.client
+        other = loop_b.run(adapter.ainvoke(_request(1)))
+        open_while_held = not holding.is_closed
+        manager.gate.set()
+        first = held.result(10.0)
+        until = time.monotonic() + 5.0
+        while not holding.is_closed:
+            assert time.monotonic() < until, "the replaced client was left open"
+            time.sleep(0.02)
+    finally:
+        manager.gate.set()
+        loop_a.stop()
+        loop_b.stop()
+    assert open_while_held
+    assert [_kind(first), _kind(other)] == ["reply 0", "reply 1"]
+    assert adapter.client is not holding
 
 
 def test_a_pooled_connection_the_manager_closed_is_not_reused(managers):

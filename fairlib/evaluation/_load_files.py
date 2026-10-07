@@ -51,8 +51,23 @@ def write_cell(out: Path, report: LoadReport) -> Path:
 
 
 def _read_json(path: Path) -> object:
+    """The one JSON value in the file at path.
+
+    Raises:
+        ConfigurationError: When the file cannot be read (missing, a
+            directory, not permitted), is not UTF-8, or is not one JSON
+            value; the message names the path.
+    """
     try:
-        return read_json_strict(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise ConfigurationError(f"{path} is not UTF-8 text.") from exc
+    except OSError as exc:
+        raise ConfigurationError(
+            f"{path} cannot be read: {exception_text(exc)}"
+        ) from exc
+    try:
+        return read_json_strict(text)
     except FairlibError as exc:
         raise ConfigurationError(
             f"{path} is not one JSON value: {exception_text(exc)}"
@@ -109,10 +124,14 @@ def verdict(
 
     3 when any report breaks an invariant; else 1 when a gated cell has a
     baseline and every repetition of it falls outside the margin; else 0.
+    With a baseline, every gated level is measured: a comparison that
+    holds no report of a gated level is refused, never a pass.
 
     Raises:
-        ConfigurationError: When a gated cell has no baseline cell, or a
-            fingerprint differs from its baseline's.
+        ConfigurationError: When a baseline is given and a gated level has
+            no report among reports (the message names the levels), a
+            gated cell has no baseline cell, or a fingerprint differs from
+            its baseline's.
     """
     lines: List[str] = []
     for report in reports:
@@ -123,6 +142,15 @@ def verdict(
     breached = bool(lines)
     timing = False
     if baseline is not None:
+        measured = {report.level for report in reports}
+        missing = [str(level) for level in gated_levels if level not in measured]
+        if missing:
+            plural = "s" if len(missing) > 1 else ""
+            raise ConfigurationError(
+                f"No cell of gated level{plural} {', '.join(missing)} is in the "
+                "run, so the baseline compares nothing there; run that level, or "
+                "name the levels to gate with --gated-levels."
+            )
         groups: Dict[Tuple[str, str, int], List[LoadReport]] = {}
         for report in reports:
             if report.level in gated_levels:

@@ -850,6 +850,25 @@ def test_reserved_is_exactly_zero_once_every_reservation_is_handed_back():
     for estimate in (0.1, 0.2, 0.3):
         budget.reserve_before_call(estimate)
     budget.release_reservation(0.3)
+    # Holds still open are never snapped away: 0.3 of them is left here.
+    assert budget.reserved_usd == pytest.approx(0.3)
     budget.consume_reservation(0.1, None)
+    assert budget.reserved_usd == pytest.approx(0.2)
     budget.release_reservation(0.2)
     assert budget.reserved_usd == 0.0
+
+
+@pytest.mark.parametrize(
+    ("left_open", "reserved"),
+    [(9e-13, 0.0), (1.1e-12, 1.1e-12)],
+    ids=["below-tolerance-snaps", "above-tolerance-kept"],
+)
+def test_reserved_snaps_to_zero_only_below_the_hold_tolerance(left_open, reserved):
+    budget = CostBudget()
+    budget.reserve_before_call(1e-6)
+    budget.reserve_before_call(left_open)
+    budget.release_reservation(1e-6)
+    if reserved == 0.0:
+        assert budget.reserved_usd == 0.0
+    else:
+        assert budget.reserved_usd == pytest.approx(reserved, rel=1e-3)

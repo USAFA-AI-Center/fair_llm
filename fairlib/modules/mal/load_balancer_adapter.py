@@ -14,6 +14,7 @@ import math
 import re
 from typing import (
     Any,
+    AsyncContextManager,
     AsyncIterator,
     Dict,
     Iterable,
@@ -28,7 +29,12 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
+from fairlib.core.errors import (
+    AdapterError,
+    ConfigurationError,
+    DegradedResponse,
+    FairlibError,
+)
 from fairlib.core.interfaces.llm import (
     AbstractChatModel,
     ModelCapabilities,
@@ -51,6 +57,7 @@ from fairlib.modules.mal._sync_bridge import (
     call_client,
     run_sync,
     tls_context,
+    uncapped_limits,
 )
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.schema_dialects import (
@@ -251,14 +258,12 @@ def _validate_manager_host(manager_ip: str) -> None:
         )
 
 
-def _uncapped_limits() -> Any:
-    """httpx connection limits with no cap, for every client the adapter builds.
-
-    The manager admits and queues requests, and the adapter declares no
-    client-side bound (guaranteed_concurrent_calls None), so its clients
-    carry none: a pool cap would hold the call past it in the client.
-    """
-    return httpx.Limits(max_connections=None, max_keepalive_connections=None)
+def _validate_port(port: object) -> None:
+    """Accept only an int from 1 to 65535; a bool or a str is not a port."""
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ConfigurationError(
+            "LoadBalancerAdapter port must be an int from 1 to 65535."
+        )
 
 
 def _transport_failure(exc: Any, after_retry: bool = False) -> DegradedResponse:
@@ -325,7 +330,9 @@ def _busy_text(response: Any) -> str:
     """
     try:
         error_body = response.json().get("error", "No online nodes available")
-    except (ValueError, AttributeError):
+    except Exception:
+        # A body the parser cannot read, however it fails (a JSON nesting
+        # deeper than it recurses included), reads as its text.
         error_body = response.text or "No online nodes available"
     return bounded(error_body, RAW_OUTPUT_CHARS)
 
@@ -386,7 +393,7 @@ class LoadBalancerAdapter(AbstractChatModel):
             manager_ip: IP address of the vLLM load manager.
             model: Model identifier, such as mistralai/Mistral-7B-Instruct-v0.3.
                 Exactly one of model or model_name must be set.
-            port: Port of the load manager.
+            port: Port of the load manager, an int from 1 to 65535.
             timeout: The whole call's budget in seconds - every attempt,
                 back-off and wait, on invoke, ainvoke, stream and astream;
                 None means no client deadline. Construction and
@@ -407,8 +414,9 @@ class LoadBalancerAdapter(AbstractChatModel):
 
         Raises:
             ConfigurationError: If timeout is zero, negative, NaN, or
-                non-numeric, if both or neither of model/model_name are set,
-                or if generation_options names an option outside the
+                non-numeric, if port is not an int from 1 to 65535, if both
+                or neither of model/model_name are set, or if
+                generation_options names an option outside the
                 provider-neutral vocabulary.
         """
         if model is not None and model_name is None:
@@ -421,6 +429,7 @@ class LoadBalancerAdapter(AbstractChatModel):
             )
 
         _validate_manager_host(manager_ip)
+        _validate_port(port)
         self.manager_ip = manager_ip
         self.port = port
         self.model = resolved_model
@@ -486,7 +495,9 @@ class LoadBalancerAdapter(AbstractChatModel):
         # The shared client of the async entries; a synchronous call uses a
         # client of its own (call_client).
         self.client = self._new_client()
-        self._client_binding = LoopBoundClient(self._new_client)
+        self._client_binding = LoopBoundClient(
+            lambda: self.client, self._store_client, self._new_client
+        )
 
         if self.verbose:
             logger.info("Initializing load balancer adapter for model: %s", self.model)
@@ -513,13 +524,20 @@ class LoadBalancerAdapter(AbstractChatModel):
     def _new_client(self) -> Any:
         """A new async httpx client for chat calls: no connection cap, the shared TLS context."""
         return httpx.AsyncClient(
-            timeout=self.timeout, limits=_uncapped_limits(), verify=tls_context()
+            timeout=self.timeout, limits=uncapped_limits(), verify=tls_context()
         )
 
-    def _live_client(self) -> Any:
-        """Return self.client, replaced when the running event loop changed."""
-        self.client = self._client_binding.for_running_loop(self.client)
-        return self.client
+    def _store_client(self, client: Any) -> None:
+        """Install client as the shared client of the async entries."""
+        self.client = client
+
+    def _live_client(self) -> AsyncContextManager[Any]:
+        """self.client for one call on the running loop, held for the call's length.
+
+        A real client bound to another event loop is replaced first, and
+        the one it replaces is closed on its own loop (LoopBoundClient).
+        """
+        return self._client_binding.lease()
 
     def describe_config(self) -> ModelDescription:
         """Export the active backend model and connection endpoint for audit.
@@ -558,12 +576,12 @@ class LoadBalancerAdapter(AbstractChatModel):
         try:
             with httpx.Client(
                 timeout=_MANAGER_READ_SECONDS,
-                limits=_uncapped_limits(),
+                limits=uncapped_limits(),
                 verify=tls_context(),
             ) as client:
                 response = client.get(f"{self.base_url}{path}")
                 response.raise_for_status()
-        except httpx.HTTPError as e:
+        except (httpx.HTTPError, httpx.InvalidURL) as e:
             raise _transport_failure(e) from e
         return _json_dict(response, what)
 
@@ -642,7 +660,8 @@ class LoadBalancerAdapter(AbstractChatModel):
         adapter's timeout: each attempt's transport timeout is what remains
         of it, and a back-off that would end past it is not waited; the
         call ends with the failure it would have retried, carrying
-        retry_after.
+        retry_after. A 503 or 429 that ends the call carries its
+        Retry-After as retry_after, on either attempt.
 
         Args:
             client: The async httpx client (or an installed test double).
@@ -697,6 +716,13 @@ class LoadBalancerAdapter(AbstractChatModel):
                 # Sent, or failed in a way that may have been: the manager may
                 # have run the work, so the failure is final.
                 raise _transport_failure(e, after_retry=attempt > 0) from e
+            except FairlibError:
+                raise
+            except Exception as e:
+                # A client that cannot send at all (a URL httpx refuses, a
+                # client closed or bound to another event loop) fails typed
+                # and final, like any other transport failure.
+                raise _transport_failure(e, after_retry=attempt > 0) from e
 
             status = response.status_code
             # 503 means the queue is full or no node is online: the manager
@@ -734,7 +760,10 @@ class LoadBalancerAdapter(AbstractChatModel):
                         await back_off(delay)
                         continue
                     raise _status_failure(status, error_msg, False, delay)
-                raise _status_failure(status, error_msg, attempt > 0)
+                retry_after = (
+                    _capped_retry_after(response, timeout) if status == 429 else None
+                )
+                raise _status_failure(status, error_msg, attempt > 0, retry_after)
 
             return _json_dict(response, "chat")
 
@@ -873,7 +902,8 @@ class LoadBalancerAdapter(AbstractChatModel):
         A cancelled call closes its request and is not charged.
         """
         call = self._prepared_call(messages, kwargs)
-        return await self._ainvoke_impl(messages, call, self._live_client(), "ainvoke")
+        async with self._live_client() as client:
+            return await self._ainvoke_impl(messages, call, client, "ainvoke")
 
     def stream(self, messages: List[Message], **kwargs) -> Iterator[Message]:
         """Yield the complete response as one Message carrying its usage; the manager does not stream."""

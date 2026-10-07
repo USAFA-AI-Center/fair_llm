@@ -175,8 +175,10 @@ async def consume_model_stream(
     deadline passing after one included), is charged the last usage the
     stream yielded, or the reserve floor when that usage holds no token
     count. The DEGRADED end event carries what the stream was charged and
-    is the record of a failed stream's charge; DegradedResponse.usage stays
-    the adapter's record of a billed reply it refused. The start event
+    is the record of a failed stream's charge: the usage charged, the
+    usage with no token count when the reserve floor was charged, and None
+    only when the stream was released uncharged. DegradedResponse.usage
+    stays the adapter's record of a billed reply it refused. The start event
     fires on the first chunk, which can be a usage chunk with no content.
     Cancellation emits end(CANCELLED), charges nothing, and re-raises; any
     other exception emits end(ERROR) and propagates unwrapped.
@@ -448,7 +450,9 @@ async def _consume_model_stream_body(
                 chunk_count=chunk_count,
                 total_chars=0,
                 step=step,
-                usage=charge,
+                # A floor charge is recorded as the count-less usage it was
+                # charged on, so None stays the mark of a release.
+                usage=usage if settle and charge is None else charge,
             )
         )
         raise

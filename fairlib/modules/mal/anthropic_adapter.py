@@ -39,6 +39,7 @@ from fairlib.core.interfaces.llm import (
 from fairlib.core.limits import (
     bounded,
     exact_isinstance,
+    exception_type_name,
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Role, Usage
@@ -61,11 +62,16 @@ def _snapshot_usage(stream: Any) -> Optional[Usage]:
     """The usage of a stream's message snapshot, or None when it cannot be read.
 
     It is read only after a text delta, so message_start has been seen and
-    the SDK's snapshot exists; anything the read raises reads as no usage.
+    the SDK's snapshot exists; anything the read raises reads as no usage,
+    and is logged at debug by its type alone (the SDK's text is not).
     """
     try:
         snapshot = stream.current_message_snapshot
-    except Exception:  # noqa: BLE001 - a partial is best-effort accounting
+    except Exception as exc:  # noqa: BLE001 - a partial is best-effort accounting
+        logger.debug(
+            "the stream's usage snapshot could not be read: %s",
+            exception_type_name(exc),
+        )
         return None
     return usage_from_anthropic_response(snapshot)
 

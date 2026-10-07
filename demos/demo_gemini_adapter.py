@@ -95,14 +95,20 @@ def main() -> None:
     show_usage("budgeted", short)
 
     print("\n=== 3. Streaming ===")
+    # A chunk with no content carries the usage the provider has counted so
+    # far, so a stream that breaks off is still charged what it used.
     pieces = []
+    usage_only = 0
     for chunk in llm.stream(
         [Message(role="user", content="Count from one to five in words.")]
     ):
-        pieces.append(chunk.content)
-        print(chunk.content, end="", flush=True)
+        if chunk.content:
+            pieces.append(chunk.content)
+            print(chunk.content, end="", flush=True)
+        elif chunk.usage is not None:
+            usage_only += 1
     print()
-    print(f"[stream] {len(pieces)} chunks")
+    print(f"[stream] {len(pieces)} content chunk(s), {usage_only} carrying usage only")
 
     print("\n=== 4. A picture, typed from its own bytes ===")
     picture = Message(

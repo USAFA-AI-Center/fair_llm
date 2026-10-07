@@ -524,7 +524,9 @@ class TestClientAcrossLoops:
         adapter.client = httpx.AsyncClient()
 
         async def two_lookups():
-            return adapter._live_client(), adapter._live_client()
+            async with adapter._live_client() as first:
+                async with adapter._live_client() as second:
+                    return first, second
 
         first, second = asyncio.run(two_lookups())
         assert first is second
@@ -537,7 +539,8 @@ class TestClientAcrossLoops:
         adapter.client = httpx.AsyncClient()
 
         async def lookup():
-            return adapter._live_client()
+            async with adapter._live_client() as client:
+                return client
 
         first = asyncio.run(lookup())
         second = asyncio.run(lookup())
@@ -549,7 +552,8 @@ class TestClientAcrossLoops:
         adapter, mocks = _make_adapter()
 
         async def lookup():
-            return adapter._live_client()
+            async with adapter._live_client() as client:
+                return client
 
         first = asyncio.run(lookup())
         second = asyncio.run(lookup())
@@ -2154,3 +2158,61 @@ def test_every_client_the_adapter_builds_shares_one_tls_context():
     assert len(verifies) == 4
     assert isinstance(verifies[0], ssl.SSLContext)
     assert all(verify is verifies[0] for verify in verifies)
+
+
+def test_a_client_replaced_by_another_loop_is_closed_on_its_own_loop():
+    """Calls alternating between two running loops close every client they replace."""
+    import threading
+    import types
+
+    import httpx as real_httpx
+
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    def handler(request):
+        if request.url.path == "/api/show":
+            return real_httpx.Response(200, json=_SHOW_BODY)
+        return real_httpx.Response(200, json=_CHAT_BODY)
+
+    clients = []
+
+    def build(**kwargs):
+        client = real_httpx.AsyncClient(
+            transport=real_httpx.MockTransport(handler), **kwargs
+        )
+        clients.append(client)
+        return client
+
+    names = {name: getattr(real_httpx, name) for name in dir(real_httpx)}
+    stand_in = types.SimpleNamespace(**names)
+    stand_in.AsyncClient = build
+    loops = [asyncio.new_event_loop() for _ in range(2)]
+    threads = [threading.Thread(target=loop.run_forever, daemon=True) for loop in loops]
+    for thread in threads:
+        thread.start()
+    try:
+        with patch("fairlib.modules.mal.local_llama_adapter.httpx", stand_in):
+            adapter = OllamaAdapter(model_name="llama3")
+            replies = [
+                asyncio.run_coroutine_threadsafe(
+                    adapter.ainvoke([Message(role="user", content="hi")]),
+                    loops[index % 2],
+                ).result(10.0)
+                for index in range(4)
+            ]
+        # The constructor's client and the first three rebuilt ones were
+        # replaced; each is closed on the loop it belonged to.
+        replaced = clients[:-1]
+        for _ in range(250):
+            if all(client.is_closed for client in replaced):
+                break
+            threading.Event().wait(0.02)
+        assert [reply.content for reply in replies] == ["hi"] * 4
+        assert len(clients) == 4
+        assert all(client.is_closed for client in replaced)
+        assert adapter.client is clients[-1] and not clients[-1].is_closed
+    finally:
+        for loop, thread in zip(loops, threads):
+            loop.call_soon_threadsafe(loop.stop)
+            thread.join(5.0)
+            loop.close()

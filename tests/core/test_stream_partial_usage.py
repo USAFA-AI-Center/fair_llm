@@ -169,12 +169,26 @@ def test_a_completed_stream_is_charged_its_final_usage_not_a_partial():
 
 
 def test_a_partial_with_no_token_count_settles_at_the_reserve_floor():
-    llm = _Scripted([_text("par"), _partial(Usage(model="fake"))], "raise")
+    countless = Usage(model="fake")
+    llm = _Scripted([_text("par"), _partial(countless)], "raise")
     estimate = _budget().estimate_call_usd(llm, _MESSAGES)
     budget, ends, outcome = _consume(llm)
     assert type(outcome) is DegradedResponse
     assert estimate > 0.0
     assert budget.session_spent_usd == pytest.approx(estimate)
+    assert budget.reserved_usd == 0.0
+    # The end event carries the usage the floor was charged on, so it reads
+    # as charged; None is left to a stream released uncharged.
+    assert [(e.finish_reason, e.usage) for e in ends] == [
+        (StreamFinishReason.DEGRADED, countless)
+    ]
+
+
+def test_a_failed_stream_that_yielded_no_usage_ends_with_no_usage_on_its_event():
+    llm = _Scripted([_text("par")], "raise")
+    budget, ends, outcome = _consume(llm)
+    assert type(outcome) is DegradedResponse
+    assert budget.session_spent_usd == 0.0
     assert budget.reserved_usd == 0.0
     assert [(e.finish_reason, e.usage) for e in ends] == [
         (StreamFinishReason.DEGRADED, None)
