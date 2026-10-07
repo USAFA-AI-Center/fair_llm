@@ -1713,6 +1713,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A bounded run that reaches its memory bound on Python 3.11 is the memory bound (`ResourceExhaustedError` with
+  `Bound.MEMORY` at a tool boundary) also when the interpreter raises `SystemError` in place of `MemoryError`
+  because it cannot map a new frame ("error return without exception set"). Under a memory bound a bounded child
+  holds its own `/proc/self/status` open, close-on-exec, from before the handshake; a `SystemError` of exactly that
+  type at any step is the memory status when the kernel's peak address space (`VmPeak`) came within 1 MiB of the
+  bound. Below it, with no memory bound, for a subclass, and in an isolated child (which reads no `/proc`), it is
+  reported as raised.
 - No file of the locked environment is installed by two distributions: typer-slim, which shipped typer's own
   files, is not in it. `tests/test_installed_distributions.py` holds whichever environment the suite runs in to
   that, an identical empty namespace file (the `nvidia` stubs) excepted.

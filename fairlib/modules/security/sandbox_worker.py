@@ -26,7 +26,12 @@ are the host's answer, so the parent reports seal_failed as a host that
 can reach no level and isolation_failed as a host that cannot reach the
 isolated one. A bound the child owns that cannot be applied, the watchdog
 thread included, is the confinement_failed status, a failed child, and a
-MemoryError under a memory bound at any step is the memory status. After
+MemoryError under a memory bound at any step is the memory status. So is a
+SystemError at any step once the address space reached the bound: Python
+3.11 raises one in place of a MemoryError when it cannot map a new frame. A
+bounded child under a memory bound holds its own /proc/self/status open,
+close-on-exec, from before the handshake to read that peak; an isolated
+child reads no /proc, so there a SystemError is reported as raised. After
 the handshake the child imports the entry point, and only then sets its CPU
 limit and gives SIGXFSZ its default action, so the import is not charged
 to the entry point and a bytecode file the import could not write past the
@@ -1307,6 +1312,86 @@ class Reply:
 _MEMORY_TEXT = "The child ran out of memory under its memory bound."
 
 
+_PROC_SELF_STATUS = "/proc/self/status"
+
+_STATUS_READ_BYTES = 8192
+"""Enough of the status file to reach its VmPeak line."""
+
+_PEAK_SLACK_BYTES = 1 << 20
+"""How far below the bound a peak address space may stay and still have reached it.
+
+The kernel refuses a mapping that would carry the address space past the
+bound, so a process whose request was refused peaked within that request
+of the bound. The memory Python 3.11 maps for a new frame, sixteen
+kilobytes doubled only for a frame larger than that, falls well within it.
+"""
+
+
+class _AddressSpaceRecord:
+    """The kernel's record of the most address space this process has held.
+
+    A bounded child under a memory bound holds its own status file open
+    from before the handshake, and reads its VmPeak line, the peak the
+    kernel keeps through every unmapping, only when it must tell whether a
+    failure was the bound. An isolated child reads no /proc, so it holds
+    none. A record that is not held, or that cannot be read or parsed, has
+    not reached the bound; one that runs out of memory while it is read
+    has.
+    """
+
+    def __init__(self) -> None:
+        self._fd = -1
+        self._bound_bytes = 0
+
+    def hold(self, bound_bytes: int, path: str = _PROC_SELF_STATUS) -> None:
+        """Open the status file at path and remember the bound it is read against."""
+        try:
+            self._fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+        except OSError:
+            self._fd = -1
+            return
+        self._bound_bytes = bound_bytes
+
+    def reached(self) -> bool:
+        """True when the peak address space came within the slack of the bound."""
+        if self._fd < 0:
+            return False
+        try:
+            status = os.pread(self._fd, _STATUS_READ_BYTES, 0)
+            for line in status.split(b"\n"):
+                if line.startswith(b"VmPeak:"):
+                    fields = line.split()
+                    if len(fields) != 3 or fields[2] != b"kB":
+                        return False
+                    if not fields[1].isdigit():
+                        return False
+                    peak = int(fields[1]) * 1024
+                    return peak + _PEAK_SLACK_BYTES >= self._bound_bytes
+        except MemoryError:
+            return True
+        except OSError:
+            return False
+        return False
+
+
+_ADDRESS_SPACE = _AddressSpaceRecord()
+"""This process's record; the child serves one request, so it holds at most one."""
+
+
+def _exhausted_without_saying_so(exc: BaseException, memory_bound: bool) -> bool:
+    """True for a call the interpreter failed without an exception, at the memory bound.
+
+    Python 3.11 cannot always say it ran out of memory: a frame it cannot
+    map under the address-space bound leaves no exception, and the
+    interpreter raises SystemError in its place. A SystemError says only
+    that some call failed silently, which a C extension's defect does as
+    well, so the real type is read, a subclass never counts, and it is the
+    bound only when this process's record shows the address space reached
+    it.
+    """
+    return memory_bound and type(exc) is SystemError and _ADDRESS_SPACE.reached()
+
+
 def resolve_entry_point(
     module: str, function: str, entry_point: str, memory_bound: bool, text_chars: int
 ) -> "Union[Callable[..., object], Reply]":
@@ -1316,7 +1401,9 @@ def resolve_entry_point(
     of bounded entry points holds; nothing else is ever called. The check
     runs after the import, so it does not cover what the module does while
     it is imported. A MemoryError under a memory bound is the memory status,
-    whichever import it came from.
+    whichever import it came from, and so is a SystemError the interpreter
+    raised for a call that failed silently once the address space reached
+    the bound.
 
     The registry is imported first and on its own: a fairlib that does not
     import in the child is a failure of the install, reported as the
@@ -1333,6 +1420,8 @@ def resolve_entry_point(
             "memory.",
         )
     except BaseException as exc:  # a broken install still owes the parent a status
+        if _exhausted_without_saying_so(exc, memory_bound):
+            return Reply(STATUS_MEMORY, _MEMORY_TEXT)
         name, text = describe_exception(exc, text_chars)
         return Reply(
             STATUS_INTERNAL,
@@ -1352,6 +1441,8 @@ def resolve_entry_point(
             f"Importing the module of {entry_point} ran out of memory.",
         )
     except BaseException as exc:  # the module's import is the caller's code
+        if _exhausted_without_saying_so(exc, memory_bound):
+            return Reply(STATUS_MEMORY, _MEMORY_TEXT)
         name, text = describe_exception(exc, text_chars)
         return Reply(
             STATUS_NOT_IMPORTABLE,
@@ -1428,6 +1519,8 @@ class _Worker:
         except MemoryError:
             return self._send_out_of_memory()
         except Exception as exc:  # a defect of this file still owes the parent a status
+            if _exhausted_without_saying_so(exc, self._memory_frame is not None):
+                return self._send_out_of_memory()
             name, _ = describe_exception(exc, 80)
             return self._send(Reply(STATUS_INTERNAL, f"The child failed: {name}."))
 
@@ -1503,6 +1596,14 @@ class _Worker:
         limits = self._apply_limits(request.memory_bytes, request.file_bytes)
         if isinstance(limits, Reply):
             return limits
+        if (
+            request.memory_bytes != 0
+            and limits[0] is not None
+            and request.required != ISOLATION_ISOLATED
+        ):
+            # Opened here, before the entry point can touch its paths, so a
+            # silent failure later can be checked against the bound.
+            _ADDRESS_SPACE.hold(limits[0])
         sys.set_int_max_str_digits(request.int_max_str_digits)
         self._owns_group = os.getpgid(0) == os.getpid()
         tasks = _tasks_limit() if request.max_tasks != 0 else None
@@ -1859,6 +1960,8 @@ class _Worker:
                 "of memory.",
             )
         except Exception as exc:  # a broken install still owes the parent a status
+            if _exhausted_without_saying_so(exc, memory_bound):
+                return Reply(STATUS_MEMORY, _MEMORY_TEXT)
             name, _ = describe_exception(exc, 80)
             return Reply(
                 STATUS_INTERNAL,
@@ -1901,6 +2004,8 @@ class _Worker:
                 # A thread the entry point needed could not get its stack
                 # under the address-space bound: exhaustion, reported as
                 # the bound rather than as the RuntimeError it surfaces as.
+                return Reply(STATUS_MEMORY, _MEMORY_TEXT)
+            if _exhausted_without_saying_so(exc, memory_bound):
                 return Reply(STATUS_MEMORY, _MEMORY_TEXT)
             name, text = describe_exception(exc, request.text_chars)
             kind = describe_tool_failure(exc)

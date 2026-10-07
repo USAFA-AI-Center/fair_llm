@@ -2070,3 +2070,314 @@ class TestAnOverflowingBound:
         assert failure["status"] == protocol.STATUS_CONFINEMENT_FAILED
         assert "wall_seconds" in failure["text"]
         assert "OverflowError" not in failure["text"]
+
+
+_FRAME_FAILURE = "error return without exception set"
+"""What Python 3.11 raises when it cannot map the memory for a new frame."""
+
+
+@pytest.fixture
+def record_at(tmp_path: Path) -> Iterator[Any]:
+    """Build address-space records over a status file of a given peak; close them after."""
+    held: list[Any] = []
+
+    def build(peak_bytes: int, bound_bytes: int, contents: Optional[str] = None) -> Any:
+        path = tmp_path / f"status{len(held)}"
+        if contents is None:
+            contents = (
+                "Name:\tpython3\n"
+                f"VmPeak:\t{peak_bytes // 1024:>8} kB\n"
+                "VmSize:\t    1024 kB\n"
+            )
+        path.write_text(contents, encoding="ascii")
+        record = protocol._AddressSpaceRecord()
+        record.hold(bound_bytes, str(path))
+        held.append(record)
+        return record
+
+    try:
+        yield build
+    finally:
+        for record in held:
+            if record._fd >= 0:
+                os.close(record._fd)
+
+
+class TestTheAddressSpaceRecord:
+    """The kernel's record of the peak address space, read against the bound."""
+
+    def test_a_peak_at_the_bound_has_reached_it(self, record_at):
+        assert record_at(1 << 27, 1 << 27).reached() is True
+
+    def test_a_peak_within_the_slack_has_reached_it_and_one_below_has_not(
+        self, record_at
+    ):
+        bound = 1 << 30
+        slack = protocol._PEAK_SLACK_BYTES
+        assert record_at(bound - slack, bound).reached() is True
+        assert record_at(bound - slack - 1024, bound).reached() is False
+
+    def test_a_record_never_held_has_not_reached_it(self):
+        assert protocol._AddressSpaceRecord().reached() is False
+
+    @pytest.mark.parametrize(
+        "contents",
+        [
+            "Name:\tpython3\nVmSize:\t  147456 kB\n",
+            "VmPeak:\t    lots kB\n",
+            "VmPeak:\t  147456 MB\n",
+            "VmPeak:\n",
+            "",
+        ],
+    )
+    def test_a_record_without_a_readable_peak_has_not_reached_it(
+        self, record_at, contents
+    ):
+        assert record_at(0, 1 << 27, contents).reached() is False
+
+    def test_a_record_that_cannot_be_opened_has_not_reached_it(self, tmp_path):
+        record = protocol._AddressSpaceRecord()
+        record.hold(1 << 27, str(tmp_path / "absent"))
+        assert record.reached() is False
+
+    def test_running_out_of_memory_while_reading_it_has_reached_the_bound(
+        self, record_at, monkeypatch
+    ):
+        record = record_at(0, 1 << 40)
+
+        def exhausted(*args: Any) -> bytes:
+            raise MemoryError
+
+        monkeypatch.setattr(protocol.os, "pread", exhausted)
+        assert record.reached() is True
+
+    @linux_only
+    def test_it_reads_this_process_s_own_peak(self):
+        far = protocol._AddressSpaceRecord()
+        near = protocol._AddressSpaceRecord()
+        far.hold(1 << 62)
+        near.hold(1)
+        try:
+            assert far.reached() is False
+            assert near.reached() is True
+        finally:
+            os.close(far._fd)
+            os.close(near._fd)
+
+
+class TestASystemErrorAtTheMemoryBound:
+    """A call the interpreter failed without an exception, at the bound, is the bound.
+
+    Python 3.11 reports a frame it cannot map under the address-space bound
+    as a SystemError that names no exception. It is the memory status only
+    when the record shows the address space reached the bound; anywhere
+    below it, or with no memory bound, it is reported as what it is.
+    """
+
+    def _serve(
+        self, monkeypatch: pytest.MonkeyPatch, error: BaseException, memory_bytes: int
+    ) -> Any:
+        monkeypatch.setattr(
+            protocol, "resolve_entry_point", lambda *args: _raising_target(error)
+        )
+        worker = protocol._Worker()
+        monkeypatch.setattr(worker, "_limit_cpu", lambda seconds: None)
+        return worker._serve(
+            _parsed("echo", memory_bytes=memory_bytes, collect_artifacts=False)
+        )
+
+    def test_raised_by_the_entry_point_at_the_bound_it_is_the_memory_status(
+        self, tmp_path, monkeypatch, record_at
+    ):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(protocol, "_ADDRESS_SPACE", record_at(1 << 27, 1 << 27))
+        reply = self._serve(monkeypatch, SystemError(_FRAME_FAILURE), 1 << 27)
+        assert reply.status == protocol.STATUS_MEMORY
+        assert reply.text == protocol._MEMORY_TEXT
+
+    def test_below_the_bound_it_is_the_raise_it_is(
+        self, tmp_path, monkeypatch, record_at
+    ):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(protocol, "_ADDRESS_SPACE", record_at(1 << 20, 1 << 30))
+        reply = self._serve(monkeypatch, SystemError(_FRAME_FAILURE), 1 << 30)
+        assert reply.status == protocol.STATUS_RAISED
+        assert reply.type_name == "SystemError"
+        assert reply.text == _FRAME_FAILURE
+
+    def test_without_a_record_it_is_the_raise_it_is(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(protocol, "_ADDRESS_SPACE", protocol._AddressSpaceRecord())
+        reply = self._serve(monkeypatch, SystemError(_FRAME_FAILURE), 1 << 27)
+        assert reply.status == protocol.STATUS_RAISED
+        assert reply.type_name == "SystemError"
+
+    def test_without_a_memory_bound_it_is_the_raise_it_is(
+        self, tmp_path, monkeypatch, record_at
+    ):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(protocol, "_ADDRESS_SPACE", record_at(1 << 27, 1 << 27))
+        reply = self._serve(monkeypatch, SystemError(_FRAME_FAILURE), 0)
+        assert reply.status == protocol.STATUS_RAISED
+        assert reply.type_name == "SystemError"
+
+    def test_a_subclass_or_another_type_at_the_bound_is_the_raise_it_is(
+        self, tmp_path, monkeypatch, record_at
+    ):
+        class _Posing(SystemError):
+            pass
+
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(protocol, "_ADDRESS_SPACE", record_at(1 << 27, 1 << 27))
+        posing = self._serve(monkeypatch, _Posing(_FRAME_FAILURE), 1 << 27)
+        assert posing.status == protocol.STATUS_RAISED
+        assert posing.type_name == "_Posing"
+        other = self._serve(monkeypatch, ValueError(_FRAME_FAILURE), 1 << 27)
+        assert other.status == protocol.STATUS_RAISED
+        assert other.type_name == "ValueError"
+
+    def test_raised_while_importing_the_entry_point_it_is_the_memory_status(
+        self, monkeypatch, record_at
+    ):
+        def failed(name: str) -> None:
+            raise SystemError(_FRAME_FAILURE)
+
+        monkeypatch.setattr(protocol.importlib, "import_module", failed)
+        monkeypatch.setattr(protocol, "_ADDRESS_SPACE", record_at(1 << 27, 1 << 27))
+        bounded = protocol.resolve_entry_point("os", "getcwd", "os:getcwd", True, 0)
+        assert isinstance(bounded, protocol.Reply)
+        assert bounded.status == protocol.STATUS_MEMORY
+        unbounded = protocol.resolve_entry_point("os", "getcwd", "os:getcwd", False, 0)
+        assert isinstance(unbounded, protocol.Reply)
+        assert unbounded.status == protocol.STATUS_NOT_IMPORTABLE
+        assert "SystemError" in unbounded.text
+
+    def test_raised_while_importing_fairlib_it_is_the_memory_status(
+        self, monkeypatch, record_at
+    ):
+        real = builtins.__import__
+
+        def broken(name: str, *args: Any, **kwargs: Any) -> Any:
+            if name == "fairlib.core.sandbox":
+                raise SystemError(_FRAME_FAILURE)
+            return real(name, *args, **kwargs)
+
+        monkeypatch.setattr(protocol, "_ADDRESS_SPACE", record_at(1 << 27, 1 << 27))
+        monkeypatch.setattr(builtins, "__import__", broken)
+        bounded = protocol.resolve_entry_point("os", "getcwd", "os:getcwd", True, 0)
+        unbounded = protocol.resolve_entry_point("os", "getcwd", "os:getcwd", False, 0)
+        monkeypatch.setattr(builtins, "__import__", real)
+        assert isinstance(bounded, protocol.Reply)
+        assert bounded.status == protocol.STATUS_MEMORY
+        assert isinstance(unbounded, protocol.Reply)
+        assert unbounded.status == protocol.STATUS_INTERNAL
+
+    def test_raised_while_binding_the_level_it_is_the_memory_status(
+        self, tmp_path, monkeypatch, record_at
+    ):
+        from fairlib.core import security_context
+
+        called: list[bool] = []
+
+        def refuse(level: object) -> None:
+            raise SystemError(_FRAME_FAILURE)
+
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(protocol, "_ADDRESS_SPACE", record_at(1 << 27, 1 << 27))
+        monkeypatch.setattr(security_context, "_bind_isolation", refuse)
+        monkeypatch.setattr(
+            protocol,
+            "resolve_entry_point",
+            lambda *args: lambda **arguments: called.append(True),
+        )
+        worker = protocol._Worker()
+        monkeypatch.setattr(worker, "_limit_cpu", lambda seconds: None)
+        reply = worker._serve(
+            _parsed("echo", memory_bytes=1 << 27, collect_artifacts=False)
+        )
+        assert reply.status == protocol.STATUS_MEMORY
+        assert called == []
+
+    @pytest.mark.parametrize("reached", [False, True])
+    def test_raised_anywhere_else_in_the_run_it_follows_the_record(
+        self, channel, monkeypatch, record_at, reached
+    ):
+        peak = 1 << 27 if reached else 1 << 20
+        monkeypatch.setattr(protocol, "_ADDRESS_SPACE", record_at(peak, 1 << 27))
+        worker = protocol._Worker()
+        worker._result_fd = channel.write_fd
+        worker._memory_frame = _memory_frame()
+
+        def failed() -> Any:
+            raise SystemError(_FRAME_FAILURE)
+
+        worker._read_request = failed  # type: ignore[method-assign]
+        code = worker.run()
+        (frame,) = channel.frames()
+        if reached:
+            assert code == protocol.EXIT_CODES[protocol.STATUS_MEMORY]
+            assert frame["status"] == protocol.STATUS_MEMORY
+        else:
+            assert code == protocol.EXIT_CODES[protocol.STATUS_INTERNAL]
+            assert frame["text"] == "The child failed: SystemError."
+
+    def test_raised_anywhere_else_with_no_memory_bound_it_is_the_internal_status(
+        self, channel, monkeypatch, record_at
+    ):
+        monkeypatch.setattr(protocol, "_ADDRESS_SPACE", record_at(1 << 27, 1 << 27))
+        worker = protocol._Worker()
+        worker._result_fd = channel.write_fd
+
+        def failed() -> Any:
+            raise SystemError(_FRAME_FAILURE)
+
+        worker._read_request = failed  # type: ignore[method-assign]
+        assert worker.run() == protocol.EXIT_CODES[protocol.STATUS_INTERNAL]
+        (frame,) = channel.frames()
+        assert frame["status"] == protocol.STATUS_INTERNAL
+
+
+@linux_only
+class TestTheChildThatHoldsTheRecord:
+    """A bounded child under a memory bound holds its status record; an isolated one holds none."""
+
+    def test_a_memory_bounded_child_holds_one_more_private_descriptor(self, spawn):
+        child, code = _run(
+            spawn,
+            _request(
+                "report_environment",
+                memory_bytes=1 << 31,
+                wall_seconds=PATIENCE_SECONDS,
+            ),
+        )
+        assert code == 0, child.stderr
+        seen = child.frames[1]["value"]
+        targets = {int(fd): target for fd, target in seen["open_fds"].items()}
+        private = without_the_interpreter_file(
+            {fd: t for fd, t in targets.items() if fd > 2}
+        )
+        assert len(private) == 3, targets
+        assert sorted(t.split(":")[0] for t in private.values()) == [
+            "file",
+            "pipe",
+            "pipe",
+        ]
+        assert all(seen["cloexec_fds"][str(fd)] is True for fd in private)
+
+    @isolation_supported
+    def test_an_isolated_child_under_a_memory_bound_holds_none(self, spawn, tmp_path):
+        child = spawn(extra_env=_key_free_settings(tmp_path))
+        child.send(
+            _request(
+                "report_environment",
+                required="isolated",
+                memory_bytes=1 << 31,
+                wall_seconds=PATIENCE_SECONDS,
+            )
+        )
+        assert child.finish() == 0, child.stderr
+        seen = child.frames[1]["value"]
+        targets = {int(fd): target for fd, target in seen["open_fds"].items()}
+        private = {fd: t for fd, t in targets.items() if fd > 2}
+        assert len(without_the_interpreter_file(private)) == 2, targets
+        assert seen["proc_readable"] is False
