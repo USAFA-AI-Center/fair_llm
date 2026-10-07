@@ -80,6 +80,7 @@ ALLOWED_PROCESS_FILES = frozenset(
         Path("modules/security/bounded_runner.py"),
         Path("modules/security/sandbox_selftest.py"),
         Path("modules/action/tools/builtin_tools/shell_tool.py"),
+        Path("modules/action/tools/internet/_cli.py"),
     }
 )
 

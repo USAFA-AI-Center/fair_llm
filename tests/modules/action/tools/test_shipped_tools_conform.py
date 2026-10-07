@@ -68,6 +68,16 @@ from fairlib.modules.action.tools.grading_tool import (
     GradeEssayFromRubricTool,
     GradeEssayInput,
 )
+from fairlib.modules.action.tools.internet import (
+    GitHubSearchInput,
+    GitHubSearchTool,
+    InternetCapabilitiesInput,
+    InternetCapabilitiesTool,
+    WebReadInput,
+    WebReadTool,
+    WebSearchInput,
+    WebSearchTool,
+)
 from fairlib.modules.action.tools.rag_tool import RAGQueryInput, RAGQueryTool
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
@@ -204,6 +214,29 @@ def _rag_case(tmp) -> ToolConformanceCase:
 
 
 CASES: Dict[str, Callable] = {
+    "internet_search": lambda tmp: ToolConformanceCase(
+        WebSearchTool(),
+        WebSearchInput(query="evidence"),
+        "source evidence",
+        failing_input=WebSearchInput(query="explode"),
+    ),
+    "internet_read": lambda tmp: ToolConformanceCase(
+        WebReadTool(),
+        WebReadInput(url="https://example.com/"),
+        "source evidence",
+        failing_input=WebReadInput(url="https://example.com/explode"),
+    ),
+    "internet_github": lambda tmp: ToolConformanceCase(
+        GitHubSearchTool(),
+        GitHubSearchInput(query="evidence"),
+        "source evidence",
+        failing_input=GitHubSearchInput(query="explode"),
+    ),
+    "internet_status": lambda tmp: ToolConformanceCase(
+        InternetCapabilitiesTool(),
+        InternetCapabilitiesInput(),
+        "gh CLI",
+    ),
     "read_file": lambda tmp: ToolConformanceCase(
         ReadFileTool(_file_root(tmp)),
         ReadFileInput(path="a.txt"),
@@ -369,7 +402,7 @@ def _with_sample_from_schema(
 # with passed false) while the failures that are not a grade, a dead child
 # or a refused level, pass through as the seam's own typed errors for the
 # executor to classify.
-NO_FAILING_INPUT = {"weather", "code_execution"}
+NO_FAILING_INPUT = {"weather", "code_execution", "internet_status"}
 
 # Tools whose every dispatch runs in an isolated child.
 ISOLATED_CASES = {"shell"}
@@ -386,6 +419,43 @@ def test_shipped_tool_conforms(key, tmp_path, monkeypatch):
         pytest.skip("the isolated level is not available: " + _HOST_SUPPORT.reason)
     monkeypatch.chdir(tmp_path)
     case = CASES[key](tmp_path)
+    if key.startswith("internet_"):
+        import httpx
+
+        from fairlib.core.errors import ToolInvocationError
+        from fairlib.modules.action.tools.internet import (
+            github_search_tool,
+            status_tool,
+            web_read_tool,
+            web_search_tool,
+        )
+
+        async def run_cli(name, *args, **kwargs):
+            if "explode" in " ".join(args):
+                raise ToolInvocationError("fixture failure", tool_name=name)
+            if name == "get_internet_capabilities":
+                return '{"github":{"status":"ok","active_backend":"gh CLI"}}'
+            return "source evidence"
+
+        async def check_dns(url):
+            if url.endswith("explode"):
+                raise ToolInvocationError("fixture failure", tool_name="read_web_page")
+
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(
+                200,
+                stream=httpx.ByteStream(b"source evidence"),
+            )
+        )
+        monkeypatch.setattr(web_search_tool, "run_cli", run_cli)
+        monkeypatch.setattr(github_search_tool, "run_cli", run_cli)
+        monkeypatch.setattr(status_tool, "run_cli", run_cli)
+        monkeypatch.setattr(web_read_tool, "check_public_dns", check_dns)
+        monkeypatch.setattr(
+            web_read_tool,
+            "AsyncClient",
+            lambda **kwargs: httpx.AsyncClient(transport=transport, **kwargs),
+        )
     if key in ("worker_agent", "mcp_adapter"):
         case = _with_sample_from_schema(
             case, "hello from the conformance suite", "explode"
