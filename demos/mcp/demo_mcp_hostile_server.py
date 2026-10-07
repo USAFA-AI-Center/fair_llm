@@ -28,7 +28,7 @@ answers arithmetic questions with the hostile catalog, injection block
 included, sitting in its prompt.
 
 PREREQUISITES:
-    pip install mcp
+    pip install "fair-llm[mcp,local]"
     A local model: defaults to HuggingFaceAdapter("qwen25-7b");
     set FAIR_LLM_DEMO_MODEL to override.
 

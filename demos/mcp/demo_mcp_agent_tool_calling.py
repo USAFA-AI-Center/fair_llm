@@ -38,7 +38,7 @@ Architecture:
 
 Prerequisites:
 
-1. pip install mcp
+1. pip install "fair-llm[mcp,local]"
 2. Start Brave Search MCP server:
    docker run -d -p 8080:8080 -e BRAVE_API_KEY="YOUR_KEY" \\
      --name brave-search-mcp shoofio/brave-search-mcp-sse:latest

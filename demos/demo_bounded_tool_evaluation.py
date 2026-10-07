@@ -24,7 +24,7 @@ BOUNDED is a resource bound, not isolation: the child runs as the same user
 with the same reach, so it is for fairlib's own compute, never model-written
 code.
 
-Requires the local extra (pip install 'fair-llm[local]') and a local model;
+Requires the local and math extras (pip install 'fair-llm[local,math]') and a local model;
 defaults to HuggingFaceAdapter("qwen25-14b"). Set FAIR_LLM_DEMO_MODEL to
 override. The 14B is the default because question 2 needs a model that writes
 a long nested command intact and then reports the tripped bound honestly: the

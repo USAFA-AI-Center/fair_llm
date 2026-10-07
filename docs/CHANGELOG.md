@@ -739,20 +739,20 @@ and from 1.0.0 this project follows [Semantic Versioning](https://semver.org/spe
   (xgrammar constrained decoding, with `local`), `rag` (chromadb, faiss-cpu, numpy, sentence-transformers),
   `documents` (pillow, python-docx, pandas, python-pptx, openpyxl and the PDF and OCR libraries), `mcp`, `math`
   (sympy); `all` installs every one. Requirements are ranges, not pins: each has a floor the suite was proven on
-  (pydantic 2.12, httpx 0.28.1), and the only upper bounds are openai<4, google-genai<3, anthropic<2,
-  transformers<6, mcp<2 (the 2.x line fails the MCP suite), pydantic<3 and httpx<1. `uv.lock` is the reproducible
-  development and CI environment and `requirements.txt` its export. The `test` extra declares what the tests and
-  scripts import (aiohttp, httpx2, jsonschema, psutil) with floors at the locked tool versions; ruff and pyright
-  stay exact. Beautifulsoup4, matplotlib, pypdf, pypdf2, python-dotenv, typer, posthog, tiktoken, kubernetes,
-  opentelemetry, uvicorn and the other packages fairlib never imports are not declared. Migration: install the extra
-  a feature names (`pip install 'fair-llm[openai]'`, `fair-llm[rag,documents]`, or `fair-llm[all]` for every
-  backend); a feature whose extra is missing raises `MissingExtraError` naming it. A project that imports a package
-  fair-llm used to install for it (numpy, pandas, pillow, kubernetes, opentelemetry, uvicorn, tiktoken) declares it
-  itself. A project that pins a shared package (numpy, pydantic, pandas, openai) to a version inside these ranges
-  installs beside fair-llm without a conflict. `tests/test_dependency_declarations.py` holds the base, the extras,
-  the floors and the caps to these rules. The pip-audit baseline lists only the advisories a live audit reports,
-  each with its own `expires=` date, and `scripts/pip_audit_baseline.py` refuses an entry with no date or a passed
-  one.
+  (pydantic 2.12, httpx 0.28.1), and the only upper bounds are openai<4, google-genai<3, anthropic<2, transformers<6,
+  mcp<2 (the 2.x line fails the MCP suite), pydantic<3 and httpx<1. `uv.lock` is the reproducible development and CI
+  environment and `requirements.txt` its export. The `test` extra declares what the tests and scripts import (aiohttp,
+  httpx2, jsonschema, psutil) with floors at the locked tool versions; ruff and pyright stay exact. Beautifulsoup4,
+  matplotlib, pypdf, pypdf2, python-dotenv, typer, posthog, tiktoken, kubernetes, opentelemetry, uvicorn and the other
+  packages fairlib never imports are not declared. Migration: install the extra a feature names (`pip install
+  'fair-llm[openai]'`, `fair-llm[rag,documents]`, or `fair-llm[all]` for every backend); a feature whose extra is
+  missing raises `MissingExtraError` naming it. An application pinned to an earlier fair-llm is unaffected until it
+  upgrades; on upgrade it adds the extras it uses. A project that imports a package fair-llm used to install for it
+  (numpy, pandas, pillow, kubernetes, opentelemetry, uvicorn, tiktoken) declares it itself. A project that pins a
+  shared package (numpy, pydantic, pandas, openai) to a version inside these ranges installs beside fair-llm without a
+  conflict. `tests/test_dependency_declarations.py` holds the base, the extras, the floors and the caps to these
+  rules. The pip-audit baseline lists only the advisories a live audit reports, each with its own `expires=` date, and
+  `scripts/pip_audit_baseline.py` refuses an entry with no date or a passed one.
 - **Breaking:** the `rag` extra needs chromadb 1.5.3 or later, which has no posthog dependency, so a Chroma client
   with `anonymized_telemetry=False` logs no telemetry failure. Migration: chromadb 1.5 migrates a persistent store
   (a `PersistentClient` path written by chromadb 1.0.x) on its first open, silently and one way; the store opens,
@@ -763,10 +763,11 @@ and from 1.0.0 this project follows [Semantic Versioning](https://semver.org/spe
 - The `local` extra needs transformers 5.6 or later, which prints no LOAD REPORT banner when a checkpoint carries a
   buffer the model class no longer has (the legacy `embeddings.position_ids` of most BERT checkpoints), so loading a
   `SentenceTransformerEmbedder` or a cross-encoder prints nothing of the kind.
-- fair-llm supports Python 3.11, 3.12, 3.13 and 3.14: `requires-python` is `>=3.11` with no upper bound (a bound
-  makes an installer fall back to an older fair-llm instead of failing clearly), and the classifiers name each
-  supported version. The license is the SPDX expression `MIT` with `LICENSE.md` under `[project]`
-  `license-files`; the build needs setuptools 77 or later.
+- fair-llm supports Python 3.11, 3.12, 3.13 and 3.14: `requires-python` is `>=3.11` with no upper bound (a bound makes
+  an installer fall back to an older fair-llm instead of failing clearly), and the classifiers name each supported
+  version. CI runs the suite on each of them for every pull request to `main` and every push to `main`. The license is
+  the SPDX expression `MIT` with `LICENSE.md` under `[project]` `license-files`; the build needs setuptools 77 or
+  later.
 - The README, which PyPI shows as the project page, states the supported Python versions, what the base install
   holds, every extra with what it installs, and links the versioning and deprecation policy; one Contact section
   names the address for questions, security reports and conduct concerns. The package's `Homepage` URL is its PyPI

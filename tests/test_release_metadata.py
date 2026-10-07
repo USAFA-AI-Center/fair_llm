@@ -377,3 +377,18 @@ def test_the_license_is_the_mit_text_in_ascii() -> None:
     assert "United States Air Force Academy" in lines[1]
     assert 'associated documentation files (the "Software")' in text
     assert 'THE SOFTWARE IS PROVIDED "AS IS"' in text
+
+
+def test_every_demo_install_line_names_declared_extras() -> None:
+    """A demo tells its reader to install fair-llm with the extras it needs,
+    never a bare package an extra provides."""
+    extras = set(_pyproject()["project"]["optional-dependencies"]) - {"test"}
+    lines = []
+    for path in sorted((ROOT / "demos").rglob("*.py")):
+        for line in re.findall(r"pip install [^\n]*", path.read_text(encoding="utf-8")):
+            lines.append((path.relative_to(ROOT).as_posix(), line))
+    assert lines
+    for name, line in lines:
+        named = re.search(r"fair-llm\[([a-z,]+)\]", line)
+        assert named, (name, line)
+        assert set(named.group(1).split(",")) <= extras, (name, line)

@@ -423,7 +423,7 @@ The FAIR Agentic Framework is organized into a modular architecture. Below is an
       * `learning/`: Model selection and learning utilities.
       * `security/`: The `BasicSecurityManager` and the bounded and isolated child runner behind it (the runner, the child worker, Landlock and seccomp confinement, and the code-run entry point).
   * `config/`: Centralized YAML configuration (`settings.yml`), including MCP server configuration.
-  * `utils/`: Utility code - `document_processor`, `autograder_utils`, `math_expression_parser`, `chart_utils`, `WolframGPT`, and more.
+  * `utils/`: Utility code - `document_processor`, `autograder_utils`, `math_expression_parser`, `chunking` and `response_pool`.
   * `fairlib/__init__.py`: The central, user-facing API providing lazy-loaded access to all framework components.
   * `demos/`: A collection of scripts that serve as practical, executable examples of the framework's capabilities.
 
@@ -496,8 +496,9 @@ fair_llm/
 |   |   |   |-- retriever.py
 |   |   |   |-- retriever_rerank.py
 |   |   |   |-- summarization.py
+|   |   |   |-- vector_chroma.py           (ChromaDB)
 |   |   |   |-- vector_faiss.py
-|   |   |   `-- vector_store.py            (ChromaDB)
+|   |   |   `-- vector_inmemory.py
 |   |   |-- perception/
 |   |   |   |-- echo_preprocessor.py
 |   |   |   `-- text_parser.py
@@ -514,26 +515,30 @@ fair_llm/
 |   |       `-- sandbox_worker.py        (the child process)
 |   |-- utils/
 |   |   |-- autograder_utils.py
-|   |   |-- chart_utils.py
+|   |   |-- chunking.py
 |   |   |-- document_processor.py
 |   |   |-- math_expression_parser.py
-|   |   |-- nuextract.py
-|   |   |-- speech_util.py
-|   |   `-- WolframGPT.py
+|   |   `-- response_pool.py
 |   `-- __init__.py                        (central API with lazy loading)
 |-- demos/
 |-- docs/
+|   |-- A Guide to the FAIR Agentic Framework.pdf
 |   |-- Agentic System Design Blueprint.pdf
-|   |-- fair_lib_dev_doc.pdf
+|   |-- CHANGELOG.md
+|   |-- VERSIONING.md
 |   `-- latex/
 |-- tests/
+|-- CODE_OF_CONDUCT.md
+|-- CONTRIBUTING.md
 |-- Jenkinsfile
 |-- LICENSE.md
 |-- pyproject.toml
 |-- README.md
 |-- requirements.txt
+|-- SECURITY.md
 `-- uv.lock
 ```
+
 ## Contact
 
 fair-llm is developed by the USAFA AI Center's Falcon AI Research (FAIR) Lab.
