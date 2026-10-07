@@ -1682,6 +1682,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The `glob` tool and the `grep` tool's `glob` filter refuse a pattern in which `**` is part of a path component
+  (`src**/*.py`, a comma-joined `**/*.md,**/*.txt`) with the `ToolInvocationError` naming a valid glob on every
+  Python. The rule is the tools' own, not pathlib's, which accepts such a pattern on Python 3.13 and later.
 - `CostBudget.reserved_usd` is exactly 0 once every reservation has been settled or released, whatever order the
   reservations come back in.
 - `OllamaAdapter`'s HTTP clients carry no connection cap, and its `invoke` works when called from a running event

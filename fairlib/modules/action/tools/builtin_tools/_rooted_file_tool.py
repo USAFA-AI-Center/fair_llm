@@ -235,21 +235,32 @@ class _RootedTool(AbstractTool):
         """The paths under base matching pattern, or a ToolInvocationError.
 
         recursive matches at any depth below base (Path.rglob); otherwise
-        the pattern is matched relative to base (Path.glob). A pattern
-        pathlib refuses is a typed error that says what a valid glob is.
+        the pattern is matched relative to base (Path.glob). A pattern in
+        which '**' is part of a path component, or one pathlib refuses, is a
+        typed error that says what a valid glob is. The '**' rule is checked
+        here rather than left to pathlib, which accepts such a pattern on
+        Python 3.13 and later.
         """
+        if any("**" in part and part != "**" for part in Path(pattern).parts):
+            raise self._invalid_glob(
+                pattern, "'**' can only be an entire path component"
+            )
         try:
             return list(base.rglob(pattern) if recursive else base.glob(pattern))
         except (ValueError, NotImplementedError) as exc:
-            raise ToolInvocationError(
-                f"Invalid glob '{pattern}': {exception_text(exc)}. A glob is "
-                "one relative pattern such as '*.py' or 'src/**/*.md', in "
-                "which '**' stands alone as a whole path component; a "
-                "comma-separated list is not a glob, so search one pattern "
-                "per call.",
-                tool_name=self.name,
-                raw_output=exception_text(exc),
-            ) from exc
+            raise self._invalid_glob(pattern, exception_text(exc)) from exc
+
+    def _invalid_glob(self, pattern: str, reason: str) -> ToolInvocationError:
+        """The error for a glob no rooted tool can match, naming a valid one."""
+        return ToolInvocationError(
+            f"Invalid glob '{pattern}': {reason}. A glob is "
+            "one relative pattern such as '*.py' or 'src/**/*.md', in "
+            "which '**' stands alone as a whole path component; a "
+            "comma-separated list is not a glob, so search one pattern "
+            "per call.",
+            tool_name=self.name,
+            raw_output=reason,
+        )
 
     def _relative(self, path: Path) -> str:
         """Render an absolute resolved path back as a root-relative string."""
