@@ -117,6 +117,7 @@ test = [
 [tool.pytest.ini_options]
 markers = [
     "serial: asserts wall-clock bounds on an idle CPU; make qa runs it in a serial pass after the parallel one",
+    "slim: runs on the base install and pytest alone; the slim-install CI job runs exactly the files carrying it",
 ]
 
 [tool.pyright]

@@ -118,9 +118,9 @@ Actions when practical. Semgrep is installed from a pinned PyPI version in CI.
   runners. In that case CI checks are **UNAVAILABLE** evidence - use local
   `make qa-deep` until Actions billing is restored. Do not weaken gates to
   obtain a false green.
-- CI still installs via `pip install -e ".[all,test]"` while pip-audit audits the
-  locked export; `uv lock --check` limits skew, but ambient `>=` resolution can
-  differ until installs use `uv sync --frozen`
+- The test jobs install the lock (`uv sync --frozen`), the set pip-audit
+  audits; the two resolution legs resolve the declared ranges instead and are
+  not audited
 - Semgrep / gitleaks configs live in the PR tree (CI checks out head). Weakening
   them (or listing a path in `.semgrepignore`) in the same PR that introduces a
   finding is intended to be mitigated by CODEOWNERS on `.semgrep.yml`,
@@ -133,8 +133,8 @@ Actions when practical. Semgrep is installed from a pinned PyPI version in CI.
 
 ## Install path vs lock and requirements
 
-CI and `make qa*` install from `pyproject.toml` extras (`pip install -e ".[all,test]"`
-or `".[test]"`). `uv.lock` is the resolved source of truth and is checked with
-`uv lock --check`. A version bump or pin change must refresh `uv.lock`
+CI installs `uv.lock` with `uv sync --frozen` (the resolution legs excepted);
+`make qa*` runs in whatever `.venv` holds. `uv.lock` is the resolved source of
+truth and is checked with `uv lock --check`. A version bump or pin change must refresh `uv.lock`
 (`uv lock`). `requirements.txt` is generated from `uv.lock` by
 `make requirements` and refreshed at each release; never hand-edit it.

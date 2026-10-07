@@ -13,6 +13,8 @@ import pytest
 import fairlib.modules.mal as mal_pkg
 from fairlib.core.optional_deps import MissingExtraError, missing_extra_error
 
+pytestmark = pytest.mark.slim
+
 
 @pytest.fixture
 def restore_sys_modules() -> Iterator[None]:
@@ -164,6 +166,14 @@ def evict() -> Iterator[Callable[..., None]]:
             setattr(parent, child, attribute)
         elif hasattr(parent, child):
             delattr(parent, child)
+
+
+def _needs(*modules: str) -> pytest.MarkDecorator:
+    """Skip a row unless the modules the processor guards before its own are installed."""
+    absent = [name for name in modules if importlib.util.find_spec(name) is None]
+    return pytest.mark.skipif(
+        bool(absent), reason=f"guarded earlier and not installed: {absent}"
+    )
 
 
 def _block(monkeypatch: pytest.MonkeyPatch, *packages: str) -> None:
@@ -341,6 +351,7 @@ _IMPORTED = [
         "documents",
         "python-docx",
         id="documents-docx",
+        marks=_needs("PIL"),
     ),
     pytest.param(
         ("fairlib.utils.document_processor",),
@@ -348,6 +359,7 @@ _IMPORTED = [
         "documents",
         "pandas",
         id="documents-pandas",
+        marks=_needs("PIL", "docx"),
     ),
     pytest.param(
         ("fairlib.utils.document_processor",),
@@ -355,6 +367,7 @@ _IMPORTED = [
         "documents",
         "python-pptx",
         id="documents-pptx",
+        marks=_needs("PIL", "docx", "pandas"),
     ),
 ]
 

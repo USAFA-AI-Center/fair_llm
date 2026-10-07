@@ -12,6 +12,7 @@ import re
 import tomllib
 from pathlib import Path
 
+import pytest
 from packaging.specifiers import SpecifierSet
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -64,3 +65,235 @@ def test_the_tool_targets_are_the_floor() -> None:
     tool = _pyproject()["tool"]
     assert tool["ruff"]["target-version"] == "py311"
     assert tool["pyright"]["pythonVersion"] == "3.11"
+
+
+# The CI shape: the full matrix on pull requests to main and on pushes to
+# main, the light floor-and-ceiling pair on pushes to any other branch.
+
+LIGHT = (SUPPORTED[0], SUPPORTED[-1])
+MATRIX_JOBS = ("unit-tests", "slim-install-tests", "package-smoke")
+FULL_ONLY_JOBS = ("extra", "resolution", "standalone-security")
+SLIM_TEST_FILES = ("tests/test_optional_install.py", "tests/test_public_api_exports.py")
+
+
+def _events() -> dict[str, dict]:
+    from tests.github_expressions import github_context
+
+    return {
+        "pull request to main": github_context(
+            "pull_request", "refs/pull/7/merge", pull_request=7
+        ),
+        "push to main": github_context("push", "refs/heads/main"),
+        "push to a branch": github_context("push", "refs/heads/257-a-branch"),
+        "manual run on main": github_context("workflow_dispatch", "refs/heads/main"),
+    }
+
+
+def _steps(job: dict) -> list[str]:
+    return [step.get("run", "") for step in job["steps"]]
+
+
+def test_the_expression_reader_follows_github_semantics() -> None:
+    from tests.github_expressions import evaluate, render
+
+    context = {"github": {"ref": "refs/heads/Main", "number": 0, "name": "x"}}
+    assert evaluate("${{ github.ref == 'refs/heads/main' }}", context) is True
+    assert evaluate("${{ github.number || 'fallback' }}", context) == "fallback"
+    assert evaluate("${{ github.name && 'kept' || 'other' }}", context) == "kept"
+    assert evaluate("${{ github.missing && 'kept' }}", context) is None
+    assert evaluate("${{ !(github.name != 'x') }}", context) is True
+    assert evaluate("${{ fromJSON('[\"3.11\"]') }}", context) == ["3.11"]
+    assert render("a-${{ github.name }}-${{ github.missing }}", context) == "a-x-"
+
+
+def test_the_tests_workflow_runs_on_pull_requests_to_main_and_branch_pushes() -> None:
+    from tests.github_expressions import workflow
+
+    on = workflow("tests.yml")["on"]
+    assert set(on) == {"pull_request", "push", "workflow_dispatch"}
+    assert on["pull_request"]["branches"] == ["main"]
+    assert on["push"] == {"branches": ["**"]}
+
+
+def test_no_tag_runs_the_tests_workflow() -> None:
+    from tests.github_expressions import workflow
+
+    push = workflow("tests.yml")["on"]["push"]
+    assert "tags" not in push and "tags-ignore" not in push
+
+
+@pytest.mark.parametrize("job", MATRIX_JOBS)
+def test_the_matrix_is_full_except_on_a_branch_push(job: str) -> None:
+    from tests.github_expressions import evaluate, workflow
+
+    strategy = workflow("tests.yml")["jobs"][job]["strategy"]
+    assert strategy["fail-fast"] is False
+    for event, context in _events().items():
+        expected = LIGHT if event == "push to a branch" else SUPPORTED
+        pythons = evaluate(strategy["matrix"]["python-version"], context)
+        assert tuple(pythons) == expected, event
+
+
+def test_the_light_pair_is_the_floor_and_the_ceiling() -> None:
+    assert LIGHT == ("3.11", "3.14")
+
+
+@pytest.mark.parametrize("job", FULL_ONLY_JOBS)
+def test_the_full_only_jobs_skip_a_branch_push(job: str) -> None:
+    from tests.github_expressions import evaluate, truthy, workflow
+
+    condition = workflow("tests.yml")["jobs"][job]["if"]
+    for event, context in _events().items():
+        runs = truthy(evaluate(f"${{{{ {condition} }}}}", context))
+        assert runs is (event != "push to a branch"), event
+
+
+def test_the_per_extra_job_covers_every_extra_on_one_python() -> None:
+    from tests.github_expressions import workflow
+
+    job = workflow("tests.yml")["jobs"]["extra"]
+    rows = job["strategy"]["matrix"]["include"]
+    declared = set(_pyproject()["project"]["optional-dependencies"])
+    assert {row["extra"] for row in rows} == declared - {"all", "huggingface", "test"}
+    assert {str(row["python-version"]) for row in rows} == {"3.12"}
+    for row in rows:
+        paths = row["tests"].split()
+        assert paths, row["extra"]
+        assert all((ROOT / path).exists() for path in paths), row["extra"]
+    runs = _steps(job)
+    assert any(
+        'uv sync --frozen --extra "${{ matrix.extra }}" --extra test' in run
+        for run in runs
+    )
+    assert any(
+        'scripts/import_walk.py --require "${{ matrix.extra }}"' in run for run in runs
+    )
+    assert any("${{ matrix.tests }}" in run for run in runs)
+
+
+def test_the_resolution_legs_are_lowest_on_the_floor_and_highest_on_the_ceiling() -> (
+    None
+):
+    from tests.github_expressions import workflow
+
+    job = workflow("tests.yml")["jobs"]["resolution"]
+    rows = [
+        (str(row["python-version"]), row["resolution"])
+        for row in job["strategy"]["matrix"]["include"]
+    ]
+    assert rows == [(SUPPORTED[0], "lowest-direct"), (SUPPORTED[-1], "highest")]
+    runs = "\n".join(_steps(job))
+    assert (
+        'uv pip install --python .venv/bin/python --resolution "${{ matrix.resolution }}"'
+        in runs
+    )
+    assert '-e ".[all,test]"' in runs
+    assert "uv sync" not in runs
+    assert '-m "not serial"' in runs and "-m serial" in runs
+
+
+@pytest.mark.parametrize("job", ("unit-tests", "package-smoke"))
+def test_the_matrix_jobs_install_from_the_lock(job: str) -> None:
+    from tests.github_expressions import workflow
+
+    runs = "\n".join(_steps(workflow("tests.yml")["jobs"][job]))
+    assert "uv sync --frozen" in runs
+    assert "pip install -e" not in runs
+
+
+def test_the_slim_job_installs_the_base_and_pytest_alone() -> None:
+    from tests.github_expressions import workflow
+
+    runs = "\n".join(_steps(workflow("tests.yml")["jobs"]["slim-install-tests"]))
+    assert "uv export --frozen --extra test --no-emit-project" in runs
+    assert "-e . pytest" in runs
+    assert ".[" not in runs and "uv sync" not in runs
+    for module in ("numpy", "PIL", "sympy", "openai"):
+        assert f"'{module}'" in runs
+    assert "make " not in runs
+    command = next(line for line in runs.splitlines() if "-m pytest -m slim" in line)
+    assert tuple(command.split()[-len(SLIM_TEST_FILES) :]) == SLIM_TEST_FILES
+
+
+def test_the_slim_files_are_exactly_the_files_marked_slim() -> None:
+    marked = sorted(
+        str(path.relative_to(ROOT))
+        for path in (ROOT / "tests").rglob("test_*.py")
+        if "pytestmark = pytest.mark.slim"
+        in path.read_text(encoding="utf-8").splitlines()
+    )
+    assert tuple(marked) == SLIM_TEST_FILES
+    markers = _pyproject()["tool"]["pytest"]["ini_options"]["markers"]
+    assert any(marker.startswith("slim:") for marker in markers)
+
+
+def test_every_job_runs_on_the_pinned_runner() -> None:
+    from tests.github_expressions import workflow, workflow_names
+
+    for name in workflow_names():
+        for job_id, job in workflow(name)["jobs"].items():
+            assert job["runs-on"] == "ubuntu-24.04", (name, job_id)
+
+
+def test_every_workflow_concurrency_group_is_its_own_and_only_supersedes() -> None:
+    """A pull request run and a run for a push to a branch other than main are
+    cancelled by the next one; a run for main, a tag or a manual run never is,
+    so every commit on main keeps a completed run."""
+    from tests.github_expressions import (
+        evaluate,
+        github_context,
+        render,
+        truthy,
+        workflow,
+        workflow_names,
+    )
+
+    sha = "c" * 40
+    for name in workflow_names():
+        data = workflow(name)
+        concurrency = data["concurrency"]
+        title = data["name"]
+        cases = {
+            "pull request": (
+                github_context(
+                    "pull_request",
+                    "refs/pull/7/merge",
+                    workflow_name=title,
+                    sha=sha,
+                    pull_request=7,
+                ),
+                True,
+            ),
+            "push to main": (
+                github_context("push", "refs/heads/main", workflow_name=title, sha=sha),
+                False,
+            ),
+            "push to a branch": (
+                github_context("push", "refs/heads/x", workflow_name=title, sha=sha),
+                True,
+            ),
+            "tag": (
+                github_context(
+                    "push", "refs/tags/v1.0.0", workflow_name=title, sha=sha
+                ),
+                False,
+            ),
+            "manual run": (
+                github_context(
+                    "workflow_dispatch", "refs/heads/main", workflow_name=title, sha=sha
+                ),
+                False,
+            ),
+        }
+        for case, (context, cancels) in cases.items():
+            group = render(concurrency["group"], context)
+            cancel = truthy(evaluate(concurrency["cancel-in-progress"], context))
+            assert group.startswith(f"{title}-{context['github']['ref']}-"), (
+                name,
+                case,
+            )
+            assert cancel is cancels, (name, case)
+            if case == "pull request":
+                assert group.endswith("-7"), (name, case)
+            elif not cancels:
+                assert group.endswith(sha), (name, case)

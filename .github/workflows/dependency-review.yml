@@ -15,15 +15,15 @@ permissions:
   contents: read
 
 concurrency:
-  group: dependency-review-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref != 'refs/heads/main' && 'head') || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref != 'refs/heads/main') }}
 
 jobs:
   dependency-review:
     name: Dependency Review (GHAS or UNAVAILABLE)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Probe dependency graph
         id: graph
@@ -68,8 +68,7 @@ jobs:
       # comment-summary-in-pr needs pull-requests: write; keep contents:read only.
       - name: Run dependency review
         if: steps.graph.outputs.available == 'true'
-        # Pin to v5.0.0 commit SHA; Dependabot still bumps Actions.
-        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294
+        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
         with:
           fail-on-severity: high
           comment-summary-in-pr: never

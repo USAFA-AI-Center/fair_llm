@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -100,12 +101,13 @@ def test_pip_audit_ignore_ids_strict_format() -> None:
         assert bad_err is not None
 
 
-def test_ci_install_uses_pyproject_not_requirements_txt() -> None:
-    """CI resolves from pyproject extras; requirements.txt is generated, not installed."""
+def test_ci_installs_from_the_lock_not_requirements_txt() -> None:
+    """CI installs uv.lock with uv sync; requirements.txt is generated, not installed."""
     tests_yml = (ROOT / ".github" / "workflows" / "tests.yml").read_text(
         encoding="utf-8"
     )
-    assert 'pip install -e ".[all,test]"' in tests_yml
+    assert "uv sync --frozen --extra all --extra test" in tests_yml
+    assert 'pip install -e ".[all,test]"' not in tests_yml
     assert "pip install -r requirements.txt" not in tests_yml
     assert "-r requirements.txt" not in tests_yml
     assert (ROOT / "requirements.txt").is_file()
@@ -120,7 +122,7 @@ def test_tests_workflow_uses_make_not_curl_pipe() -> None:
     text = (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
     assert 'BASE_SHA="$BASE_SHA"' in text
     assert "$$BASE_SHA" not in text
-    assert "make qa PYTHON=python" in text
+    assert "make qa PYTHON=.venv/bin/python" in text
     assert "make package-smoke" in text
     assert "CHECK_REQUIREMENTS_DRIFT=0" in text
     assert "fetch-depth: 0" in text
@@ -419,3 +421,22 @@ def test_the_workflow_runs_the_standalone_row() -> None:
     runs = [step.get("run", "") for step in job["steps"]]
     assert any(run.strip() == "pip install uv" for run in runs)
     assert any(run.startswith("make qa-standalone") for run in runs)
+
+
+_USES = re.compile(r"^\s*(?:-\s+)?uses:\s*(\S+)(.*)$")
+
+
+def test_every_action_is_pinned_by_commit_sha() -> None:
+    """Each uses: names a full 40-hex commit and a version comment on its line."""
+    seen = 0
+    for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            match = _USES.match(line)
+            if match is None:
+                continue
+            seen += 1
+            where = f"{path.name}:{number}"
+            target, rest = match.groups()
+            assert re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", target), where
+            assert re.fullmatch(r"\s+# v\d+(\.\d+){0,2}", rest), where
+    assert seen

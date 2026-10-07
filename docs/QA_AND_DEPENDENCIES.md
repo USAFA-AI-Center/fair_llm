@@ -6,7 +6,7 @@ Local commands and CI share the same recipes ([`Makefile`](../Makefile)).
 
 | Target | What it runs | CI counterpart |
 |--------|--------------|----------------|
-| `make qa-fast` | `git diff --check $(BASE_SHA)`, `ruff check`, `ruff format --check` | Tests / `unit-tests` + `slim-install-tests` |
+| `make qa-fast` | `git diff --check $(BASE_SHA)`, `ruff check`, `ruff format --check` | Tests / `unit-tests` (inside `make qa`) |
 | `make qa-types` | pyright (standard mode) on `fairlib/` against `scripts/pyright-baseline.txt` (see Type gate) | Tests / `unit-tests` (inside `make qa`) |
 | `make qa` | `qa-fast` + `qa-types` + `pip check` + pytest with `--cov-fail-under=85` | Tests / `unit-tests` |
 | `make install-security-cli` | Pinned checksummed gitleaks + actionlint into `.tools/bin` | Security / `gitleaks-and-actionlint` |
@@ -22,13 +22,41 @@ Local commands and CI share the same recipes ([`Makefile`](../Makefile)).
 Defaults use `.venv` via a single `PYTHON` (then `$(PYTHON) -m ruff` etc.). On CI:
 
 ```bash
-make qa PYTHON=python BASE_SHA="$BASE_SHA"
+uv sync --frozen --extra all --extra test   # the lock, into .venv
+make qa PYTHON=.venv/bin/python BASE_SHA="$BASE_SHA"
 make install-security-cli
 make qa-gitleaks qa-actionlint BASE_SHA="$BASE_SHA"
 python scripts/pip_audit_baseline.py
 make qa-semgrep PYTHON=python   # after pip install semgrep==1.110.0
-make qa-integrity PYTHON=python CHECK_REQUIREMENTS_DRIFT=0
+make qa-integrity PYTHON=.venv/bin/python CHECK_REQUIREMENTS_DRIFT=0
 ```
+
+### The Tests workflow
+
+| Event | Runs |
+|-------|------|
+| Pull request whose base is `main`, push to `main`, manual run | full: `unit-tests`, `slim-install-tests` and `package-smoke` on Python 3.11, 3.12, 3.13 and 3.14, one `extra-<name>` job per extra, the two resolution legs, `standalone-security` |
+| Push to any other branch | light: `unit-tests`, `slim-install-tests` and `package-smoke` on 3.11 and 3.14 |
+| Tag | nothing (the release workflow reads the push-to-`main` run of the tagged commit) |
+
+- `unit-tests` and `package-smoke` install `uv.lock` with `uv sync --frozen`.
+- `slim-install-tests` installs the base and pytest alone (locked versions,
+  no `[test]` extra), checks that numpy, PIL, sympy and openai are absent, and
+  runs the test files marked `slim` with pytest alone.
+- `extra-<name>` (Python 3.12) installs that extra and `[test]` from the lock,
+  runs `scripts/import_walk.py --require <name>` (every fairlib module imports,
+  or raises `MissingExtraError` naming an extra the environment does not
+  install), then that extra's tests.
+- `resolution-lowest-direct` (3.11) and `resolution-highest` (3.14) resolve
+  the declared ranges from `pyproject.toml` with `uv pip install --resolution`,
+  not from the lock, and run the suite.
+- Every job runs on `ubuntu-24.04`, and every Action is pinned by commit SHA
+  with its version in a comment (Dependabot's `github-actions` ecosystem
+  updates both).
+- A pull request run, and a run for a push to a branch other than `main`, is
+  cancelled by the next push to the same head; a run for `main`, a tag or a
+  manual run is never cancelled, so every commit on `main` keeps a completed
+  run. Each workflow's concurrency group starts with its own name.
 
 `security.yml` does **not** call `make qa-security` as one job: it runs
 `gitleaks-and-actionlint` (`make qa-gitleaks qa-actionlint BASE_SHA=...`) and

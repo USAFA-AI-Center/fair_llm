@@ -28,6 +28,8 @@ from fairlib import (
     save_multi_agent_config,
 )
 
+pytestmark = pytest.mark.slim
+
 
 def test_tool_primitives_importable_from_fairlib() -> None:
     assert SideEffect.READ_ONLY.value == "read_only"
