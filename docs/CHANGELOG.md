@@ -732,18 +732,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   SafeLoader subclass. A manual (`workflow_dispatch`) security run scans the
   whole git history with gitleaks (`make qa-gitleaks GITLEAKS_FULL_HISTORY=1`).
 
-- Runtime dependencies are what fairlib imports: beautifulsoup4, matplotlib,
-  pypdf, pypdf2, python-dotenv and typer are not declared (matplotlib is a
-  `test` dependency, for sandboxed code in the security suite); posthog is
-  pinned to 5.4.0, the release whose `capture` signature chromadb 1.0.13
-  calls, and fairlib's chroma client runs with `anonymized_telemetry=False`;
-  pydantic is 2.13.5 with pydantic-core 2.46.5; anyio 4.15.1, httpx2 and
-  httpcore2 2.13.1 (with idna 3.18), accelerate 1.15.0 and oauthlib 4.0.0
-  clear their advisories. `tests/test_dependency_declarations.py` holds the
-  declared set to fairlib's imports. The pip-audit baseline lists only the
-  advisories a live audit reports, each with its own `expires=` date, and
-  `scripts/pip_audit_baseline.py` refuses an entry with no date or a passed
+- **Breaking:** `pip install fair-llm` installs the lightweight base, what fairlib's always-loaded core imports:
+  httpx, pydantic, pyyaml and typing-extensions. Every other backend is an extra: `openai`, `anthropic`, `gemini`,
+  `local` (torch, transformers and accelerate for `HuggingFaceAdapter`; `huggingface` is its alias), `grammar`
+  (xgrammar constrained decoding, with `local`), `rag` (chromadb, faiss-cpu, numpy, sentence-transformers),
+  `documents` (pillow, python-docx, pandas, python-pptx, openpyxl and the PDF and OCR libraries), `mcp`, `math`
+  (sympy); `all` installs every one. Requirements are ranges, not pins: each has a floor the suite was proven on
+  (pydantic 2.12, httpx 0.28.1), and the only upper bounds are openai<4, google-genai<3, anthropic<2,
+  transformers<6, mcp<2 (the 2.x line fails the MCP suite), pydantic<3 and httpx<1. `uv.lock` is the reproducible
+  development and CI environment and `requirements.txt` its export. The `test` extra declares what the tests and
+  scripts import (aiohttp, httpx2, jsonschema, psutil) with floors at the locked tool versions; ruff and pyright
+  stay exact. Beautifulsoup4, matplotlib, pypdf, pypdf2, python-dotenv, typer, posthog, tiktoken, kubernetes,
+  opentelemetry, uvicorn and the other packages fairlib never imports are not declared. Migration: install the extra
+  a feature names (`pip install 'fair-llm[openai]'`, `fair-llm[rag,documents]`, or `fair-llm[all]` for every
+  backend); a feature whose extra is missing raises `MissingExtraError` naming it. A project that imports a package
+  fair-llm used to install for it (numpy, pandas, pillow, kubernetes, opentelemetry, uvicorn, tiktoken) declares it
+  itself. A project that pins a shared package (numpy, pydantic, pandas, openai) to a version inside these ranges
+  installs beside fair-llm without a conflict. `tests/test_dependency_declarations.py` holds the base, the extras,
+  the floors and the caps to these rules. The pip-audit baseline lists only the advisories a live audit reports,
+  each with its own `expires=` date, and `scripts/pip_audit_baseline.py` refuses an entry with no date or a passed
   one.
+- **Breaking:** the `rag` extra needs chromadb 1.5.3 or later, which has no posthog dependency, so a Chroma client
+  with `anonymized_telemetry=False` logs no telemetry failure. Migration: chromadb 1.5 migrates a persistent store
+  (a `PersistentClient` path written by chromadb 1.0.x) on its first open, silently and one way; the store opens,
+  queries and accepts adds unchanged, but chromadb 1.0.x cannot open it afterwards (it raises
+  `pyo3_runtime.PanicException` at client construction, which `except Exception` does not catch). Copy the persist
+  directory before the first run on chromadb 1.5 if a rollback may be needed. A Chroma server (`HttpClient`) is
+  unaffected: its data migrates only when the server itself is upgraded.
+- The `local` extra needs transformers 5.6 or later, which prints no LOAD REPORT banner when a checkpoint carries a
+  buffer the model class no longer has (the legacy `embeddings.position_ids` of most BERT checkpoints), so loading a
+  `SentenceTransformerEmbedder` or a cross-encoder prints nothing of the kind.
+- fair-llm supports Python 3.11, 3.12, 3.13 and 3.14: `requires-python` is `>=3.11` with no upper bound (a bound
+  makes an installer fall back to an older fair-llm instead of failing clearly), and the classifiers name each
+  supported version. The license is the SPDX expression `MIT` with `LICENSE.md` under `[project]`
+  `license-files`; the build needs setuptools 77 or later.
 
 - The executor validates model-written data in one place
   (`ToolExecutor._validated`): the undeclared-key check, then the schema.
@@ -1691,6 +1713,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- No file of the locked environment is installed by two distributions: typer-slim, which shipped typer's own
+  files, is not in it. `tests/test_installed_distributions.py` holds whichever environment the suite runs in to
+  that, an identical empty namespace file (the `nvidia` stubs) excepted.
 - The `glob` tool and the `grep` tool's `glob` filter refuse a pattern in which `**` is part of a path component
   (`src**/*.py`, a comma-joined `**/*.md,**/*.txt`) with the `ToolInvocationError` naming a valid glob on every
   Python. The rule is the tools' own, not pathlib's, which accepts such a pattern on Python 3.13 and later.

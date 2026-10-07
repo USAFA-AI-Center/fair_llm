@@ -122,7 +122,10 @@ coverage omit rules to obtain green.
 
 ## Updating dependencies
 
-1. Edit pins in `pyproject.toml`.
+1. Edit the ranges in `pyproject.toml`: every requirement has a floor the suite
+   was proven on, and an upper bound only where
+   `tests/test_dependency_declarations.py` allows one. The exact versions live
+   in `uv.lock`.
 2. Refresh `uv.lock` (`uv lock`) whenever you change the resolved set or bump
    the package version - a version bump without a lock refresh fails
    `uv lock --check`.

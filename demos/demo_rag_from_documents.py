@@ -145,7 +145,7 @@ async def demo_chroma_rag_agent() -> None:
         llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512)
         embedder = SentenceTransformerEmbedder()
         vector_store = ChromaDBVectorStore(
-            # Telemetry off: the chromadb client otherwise logs posthog errors.
+            # Telemetry off: the client sends no usage events.
             client=chromadb.Client(ChromaSettings(anonymized_telemetry=False)),
             collection_name="readme_rag",
             embedder=embedder,
