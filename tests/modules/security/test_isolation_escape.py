@@ -64,6 +64,7 @@ from tests.modules.conftest import (
     linux_only,
     refused_loader_shim_source,
     supported_host_only,
+    without_the_interpreter_file,
 )
 
 pytestmark = [pytest.mark.usefixtures("work_root"), linux_only]
@@ -426,9 +427,9 @@ class TestWhatTheChildHolds:
         seen = _isolated(BasicSecurityManager(), "report_environment")
         targets = {int(fd): target for fd, target in seen["open_fds"].items()}
         assert targets[0] == "/dev/null"
-        private = sorted(fd for fd in targets if fd > 2)
-        assert len(private) == 2, targets
+        private = {fd: t for fd, t in targets.items() if fd > 2}
         assert all(seen["cloexec_fds"][str(fd)] for fd in private)
+        assert len(without_the_interpreter_file(private)) == 2, targets
         assert seen["proc_readable"] is False
 
     def test_a_key_the_agent_holds_is_absent_from_the_child_settings(self, monkeypatch):

@@ -1781,6 +1781,62 @@ class TestAnIsolatedChildThatCannotConfineItself:
             )
 
 
+@linux_only
+class TestAChildThatCannotSealItsDescriptors:
+    """seal_failed before the handshake is the host's answer at every level."""
+
+    def _script(self, tmp_path: Path, body: str) -> str:
+        script = tmp_path / "unsealed_worker.py"
+        script.write_text(
+            f"PROTOCOL = {protocol.PROTOCOL_VERSION}\n"
+            + _FAKE_PRELUDE
+            + _READ_REQUEST
+            + body,
+            encoding="ascii",
+        )
+        return str(script)
+
+    @pytest.mark.parametrize("required", list(IsolationLevel))
+    def test_its_refusal_is_sandbox_unavailable_with_no_level_available(
+        self, tmp_path, spawned, required
+    ):
+        code = protocol.EXIT_CODES[protocol.STATUS_SEAL_FAILED]
+        body = (
+            "send(fd, result('seal_failed', "
+            "text='No descriptor above 2 could be marked close-on-exec.'))\n"
+            f"sys.exit({code})\n"
+        )
+        runner = BoundedRunner(self._script(tmp_path, body), isolation_probe=_supported)
+        with pytest.raises(SandboxUnavailableError) as caught:
+            runner.run(
+                _entry("echo"),
+                {"value": 1},
+                ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+                required=required,
+            )
+        assert not isinstance(caught.value, SandboxWorkerError)
+        assert caught.value.required is required
+        assert caught.value.available == frozenset()
+        assert "close-on-exec" in str(caught.value)
+        assert "No descriptor above 2 could be marked" in str(caught.value)
+        assert len(spawned) == 1
+        assert _wait_group_gone(spawned[0].pid) == []
+
+    def test_the_same_status_after_the_handshake_stays_a_failed_child(self, tmp_path):
+        code = protocol.EXIT_CODES[protocol.STATUS_SEAL_FAILED]
+        body = (
+            "send(fd, handshake() + result('seal_failed', text='forged'))\n"
+            f"sys.exit({code})\n"
+        )
+        runner = BoundedRunner(self._script(tmp_path, body), isolation_probe=_supported)
+        with pytest.raises(SandboxWorkerError, match="seal_failed"):
+            runner.run(
+                _entry("echo"),
+                {"value": 1},
+                ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+            )
+
+
 _REPORT_REQUEST_AND_SETTINGS = """
 request = read_request()
 path = os.environ.get("FAIR_LLM_SETTINGS", "")
@@ -5093,6 +5149,7 @@ class TestTheKindOfAWorkerError:
             protocol.STATUS_NOT_SERIALIZABLE: Kind.CHILD_STATUS,
             protocol.STATUS_CONFINEMENT_FAILED: Kind.CHILD_STATUS,
             protocol.STATUS_ISOLATION_FAILED: Kind.CHILD_STATUS,
+            protocol.STATUS_SEAL_FAILED: Kind.CHILD_STATUS,
             protocol.STATUS_MEMORY: Kind.CHILD_STATUS,
         }
         assert set(expected) == protocol.STATUSES - {

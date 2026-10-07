@@ -8,21 +8,29 @@ Order. The child clears its dumpable flag, pins numeric libraries to one
 thread, sets its resource limits, reads back the task limit of its cgroup
 when the request bounds tasks, moves the request pipe aside and points
 descriptor 0 at the null device, and drops the variables in
-DROPPED_VARIABLES. A run that requires the isolated level then loads the
-confinement module from the file beside this one, checks that it is the
-only thread, sets no_new_privs, restricts itself with Landlock and installs
-its seccomp filter on every thread. Only then does the watchdog thread
-start and the wall-clock backstop arm, so no thread ever runs unconfined.
-Any step of the isolated level that does not take refuses the run with the
-isolation_failed status, the reason written to the result frame and to
-descriptor 2; that status is the host's answer, so the parent reports it as
-a level the host cannot reach. A bound the child owns that cannot be
-applied, the watchdog thread included, is the confinement_failed status, a
-failed child, and a MemoryError under a memory bound at any step is the
-memory status. After the handshake the child imports the entry point, and
-only then sets its CPU limit and gives SIGXFSZ its default action, so the
-import is not charged to the entry point and a bytecode file the import
-could not write past the file size limit does not end the run.
+DROPPED_VARIABLES. It then marks every descriptor above 2 close-on-exec,
+closing none: one close_range call, or, when that call cannot be made, a
+walk of /proc/self/fd. A library may hold a descriptor it opened without
+close-on-exec (libffi before 3.5.2, which Python 3.14 initializes when
+ctypes is imported, keeps the interpreter file open), and no program the
+entry point starts inherits it. A child that can mark them neither way
+refuses the run with the seal_failed status. A run that requires the
+isolated level then loads the confinement module from the file beside this
+one, checks that it is the only thread, sets no_new_privs, restricts itself
+with Landlock and installs its seccomp filter on every thread. Only then
+does the watchdog thread start and the wall-clock backstop arm, so no thread
+ever runs unconfined. Any step of the isolated level that does not take
+refuses the run with the isolation_failed status. The reason of either
+refusal is written to the result frame and to descriptor 2; both statuses
+are the host's answer, so the parent reports seal_failed as a host that
+can reach no level and isolation_failed as a host that cannot reach the
+isolated one. A bound the child owns that cannot be applied, the watchdog
+thread included, is the confinement_failed status, a failed child, and a
+MemoryError under a memory bound at any step is the memory status. After
+the handshake the child imports the entry point, and only then sets its CPU
+limit and gives SIGXFSZ its default action, so the import is not charged
+to the entry point and a bytecode file the import could not write past the
+file size limit does not end the run.
 
 The protocol lives in this file because the child must be one file that
 imports the standard library only: an isolated interpreter does not put the
@@ -181,7 +189,7 @@ __all__ = [
     "result_fd_of",
 ]
 
-PROTOCOL_VERSION = 9
+PROTOCOL_VERSION = 10
 
 PREFIX_DIGITS = 8
 """Hexadecimal digits in a frame's length prefix."""
@@ -230,6 +238,7 @@ STATUS_BAD_REQUEST = "bad_request"
 STATUS_NOT_SERIALIZABLE = "not_serializable"
 STATUS_CONFINEMENT_FAILED = "confinement_failed"
 STATUS_ISOLATION_FAILED = "isolation_failed"
+STATUS_SEAL_FAILED = "seal_failed"
 STATUS_INTERNAL = "internal"
 
 EXIT_CODES: Mapping[str, int] = MappingProxyType(
@@ -244,6 +253,7 @@ EXIT_CODES: Mapping[str, int] = MappingProxyType(
         STATUS_CONFINEMENT_FAILED: 69,
         STATUS_INTERNAL: 70,
         STATUS_ISOLATION_FAILED: 71,
+        STATUS_SEAL_FAILED: 72,
     }
 )
 """The exit code that accompanies each status. The entry point ran to its
@@ -425,6 +435,15 @@ _CONFINEMENT_MODULE = "_fairlib_bounded_confinement"
 _TASK_DIRECTORY = "/proc/self/task"
 _FAILURE_LINE_CHARS = 400
 
+_CLOSE_RANGE_CLOEXEC = 4
+"""The close_range flag that marks the range close-on-exec instead of closing it."""
+
+_LAST_DESCRIPTOR = 0xFFFFFFFF
+"""The highest descriptor number close_range takes: an unsigned int's largest."""
+
+_PROC_FDS = "/proc/self/fd"
+"""The listing of this process's open descriptors, walked when close_range cannot be made."""
+
 LIBRARY_REFUSAL_CHARS = 1000
 """The longest library_refusal a handshake states, and the parent reads."""
 
@@ -488,6 +507,61 @@ def _load_confinement() -> Union[ModuleType, str]:
         name, text = describe_exception(exc, 200)
         return f"The confinement module {path} did not load: {name}: {text}"
     return module
+
+
+def _close_range_from_three(module: Union[ModuleType, str]) -> Optional[str]:
+    """Mark descriptors 3 and up close-on-exec in one close_range call; return why not.
+
+    The call goes through the confinement module's syscall wrapper with the
+    number of this machine's table, so a module that did not load, a machine
+    with no table, and a kernel or C library that refuses the call are each
+    a reason, never a raise.
+    """
+    if isinstance(module, str):
+        return module
+    machine = os.uname().machine
+    table = module.table_for_machine(machine)
+    if table is None:
+        return f"The {machine} architecture has no syscall table."
+    import ctypes
+
+    result, code = module.syscall(
+        table.numbers["close_range"],
+        ctypes.c_uint(3),
+        ctypes.c_uint(_LAST_DESCRIPTOR),
+        ctypes.c_uint(_CLOSE_RANGE_CLOEXEC),
+    )
+    if result == 0:
+        return None
+    return f"close_range failed: {_errno_text(code)}."
+
+
+def _mark_listed_descriptors() -> Optional[str]:
+    """Mark each descriptor above 2 that /proc/self/fd lists close-on-exec; return why not.
+
+    The listing's own descriptor is closed by the time it is marked, so a
+    descriptor that is gone is skipped.
+    """
+    try:
+        names = os.listdir(_PROC_FDS)
+    except OSError as exc:
+        return f"{_PROC_FDS} could not be listed: {_errno_text(exc.errno)}."
+    for name in names:
+        number = int(name) if name.isdigit() else -1
+        if number <= 2:
+            continue
+        try:
+            os.set_inheritable(number, False)
+        except OSError as exc:
+            if exc.errno != errno.EBADF:
+                reason = _errno_text(exc.errno)
+                return f"Descriptor {number} could not be marked: {reason}."
+    return None
+
+
+def _errno_text(code: Optional[int]) -> str:
+    """The system's message for an error number, or a note that there is none."""
+    return os.strerror(code) if code else "no error number"
 
 
 def single_threaded() -> Optional[str]:
@@ -1316,6 +1390,13 @@ def _limit_value(value: int, infinity: int) -> Optional[int]:
     return None if value == infinity else value
 
 
+def _refusal(status: str, reason: str, text_chars: int) -> Reply:
+    """A refusal before the handshake, its reason also written to descriptor 2."""
+    line = bounded_text(reason, _FAILURE_LINE_CHARS).encode("ascii", "replace")
+    _write_all(2, line + b"\n")
+    return Reply(status, bounded_text(reason, text_chars))
+
+
 class _Worker:
     """One run of the child, from the first descriptor move to the exit code."""
 
@@ -1430,20 +1511,13 @@ class _Worker:
             return liveness_fd
         for name in DROPPED_VARIABLES:
             os.environ.pop(name, None)
+        unsealed = self._seal_descriptors()
+        if unsealed is not None:
+            return _refusal(STATUS_SEAL_FAILED, unsealed, request.text_chars)
         if request.required == ISOLATION_ISOLATED:
             failure = self._isolate(request)
             if failure is not None:
-                _write_all(
-                    2,
-                    bounded_text(failure, _FAILURE_LINE_CHARS).encode(
-                        "ascii", "replace"
-                    )
-                    + b"\n",
-                )
-                return Reply(
-                    STATUS_ISOLATION_FAILED,
-                    bounded_text(failure, request.text_chars),
-                )
+                return _refusal(STATUS_ISOLATION_FAILED, failure, request.text_chars)
         backstop = self._arm_liveness(request, liveness_fd)
         if isinstance(backstop, Reply):
             return backstop
@@ -1464,6 +1538,30 @@ class _Worker:
             FIELD_LIBRARY_REFUSAL: attested_library_refusal(self._library_refusal),
         }
         return None
+
+    def _seal_descriptors(self) -> Optional[str]:
+        """Mark every descriptor above 2 close-on-exec; return why it could not be.
+
+        A library the child loaded may hold a descriptor it opened without
+        close-on-exec - libffi before 3.5.2, which Python 3.14 initializes
+        when ctypes is imported, keeps the interpreter file open - and a
+        program the entry point starts would inherit it. No descriptor is
+        closed, since its owner may still need it. close_range marks them all
+        in one call; when it cannot be made, the walk of /proc/self/fd marks
+        each one. It runs after the steps that open the child's own
+        descriptors and before the kernel confinement, while /proc is still
+        readable.
+        """
+        closed = _close_range_from_three(self._confinement())
+        if closed is None:
+            return None
+        walked = _mark_listed_descriptors()
+        if walked is None:
+            return None
+        return (
+            "The descriptors above 2 could not be marked close-on-exec, so a "
+            f"program the entry point starts could inherit them: {closed} {walked}"
+        )
 
     def _isolate(self, request: WorkerRequest) -> Optional[str]:
         """Confine this process to the isolated level; return why it could not be.

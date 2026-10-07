@@ -2342,11 +2342,13 @@ class _Run:
     ) -> BoundedResult:
         """One frame alone is a failure before the handshake, or a death after it.
 
-        Of the failures before the handshake, only isolation_failed from a
-        run that required the isolated level is a refusal: the child wrote
-        it when a step of the confinement did not take, and only its own
-        code had run. Every other status is a failed child, or the memory
-        bound.
+        Of the failures before the handshake, two are the host's answer, a
+        refusal rather than a failed child, since only the child's own code
+        had run: seal_failed at any level, written when the child could not
+        mark its descriptors close-on-exec, which leaves no level available;
+        and isolation_failed from a run that required the isolated level,
+        written when a step of the confinement did not take. Every other
+        status is a failed child, or the memory bound.
         """
         if frame.get(protocol.FIELD_FRAME) == protocol.FRAME_HANDSHAKE:
             reader.handshake(frame)
@@ -2354,6 +2356,8 @@ class _Run:
         verdict = reader.status(frame)
         if verdict in (protocol.STATUS_OK, protocol.STATUS_RAISED):
             raise self._died("its result came with no handshake before it")
+        if verdict == protocol.STATUS_SEAL_FAILED:
+            raise reader.seal_refusal(frame)
         if (
             verdict == protocol.STATUS_ISOLATION_FAILED
             and self._required is IsolationLevel.ISOLATED

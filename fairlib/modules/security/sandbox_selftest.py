@@ -350,10 +350,16 @@ def setsid_escapee(seconds: float, pid_file: str = "") -> int:
 
 
 @bounded_entry_point
-def grandchild_descriptors() -> list[int]:
-    """Return the descriptors a process started from here holds as it starts."""
+def grandchild_descriptors(inherit: bool = False) -> list[int]:
+    """Return the descriptors a process started from here holds as it starts.
+
+    With inherit the process is started without closing descriptors, so it
+    holds every descriptor of this one that is not close-on-exec.
+    """
     report_read, report_write = os.pipe()
     try:
+        if inherit:
+            os.set_inheritable(report_write, True)
         subprocess.run(
             [
                 sys.executable,
@@ -364,8 +370,8 @@ def grandchild_descriptors() -> list[int]:
                 str(_DESCRIPTOR_SCAN_LIMIT),
             ],
             stdin=None,
-            close_fds=True,
-            pass_fds=(report_write,),
+            close_fds=not inherit,
+            pass_fds=() if inherit else (report_write,),
             check=False,
             timeout=60.0,
         )

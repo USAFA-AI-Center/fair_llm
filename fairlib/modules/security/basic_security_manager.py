@@ -661,9 +661,9 @@ class BasicSecurityManager(AbstractSecurityManager):
                 ),
             )
         except SandboxUnavailableError as exc:
-            # Refused before any spawn, or by an isolated child before its
-            # entry point was imported: no entry point ran, so the run is
-            # reported as taking no time.
+            # Refused before any spawn, or by a child before its entry point
+            # was imported: no entry point ran, so the run is reported as
+            # taking no time.
             return _BoundedReport(
                 exc,
                 BoundedRunEvent(

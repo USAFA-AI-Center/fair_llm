@@ -37,6 +37,7 @@ from tests.modules.conftest import (
     expected_core_limit,
     linux_only,
     refused_loader_shim_source,
+    without_the_interpreter_file,
 )
 
 WORKER_PATH = Path(protocol.__file__).resolve()
@@ -935,14 +936,101 @@ class TestWhatTheTargetSees:
         assert targets[1].startswith("pipe:") and targets[2].startswith("pipe:")
         assert len({targets[1], targets[2]}) == 2
         private = {fd: t for fd, t in targets.items() if fd > 2}
-        assert len(private) == 2, targets
-        assert all(t.startswith("pipe:") for t in private.values())
         assert all(seen["cloexec_fds"][str(fd)] is True for fd in private)
+        channels = without_the_interpreter_file(private)
+        assert len(channels) == 2, targets
+        assert all(t.startswith("pipe:") for t in channels.values())
 
     def test_a_grandchild_inherits_only_the_standard_three(self, spawn):
         child, code = _run(spawn, _request("grandchild_descriptors"))
         assert code == 0, child.stderr
         assert sorted(int(fd) for fd in child.frames[1]["value"]) == [0, 1, 2]
+
+    def test_a_library_held_descriptor_is_close_on_exec_at_hand_off(
+        self, spawn, tmp_path
+    ):
+        """A descriptor a library opened inheritable is close-on-exec when the entry point starts."""
+        child = spawn(_shim("library_held", tmp_path))
+        child.send(_request("report_environment"))
+        assert child.finish() == 0, child.stderr
+        seen = child.frames[1]["value"]
+        private = [fd for fd in seen["open_fds"] if int(fd) > 2]
+        assert any(seen["open_fds"][fd].startswith("file:") for fd in private), seen
+        assert all(seen["cloexec_fds"][fd] is True for fd in private), seen
+
+    def test_a_grandchild_started_without_closing_descriptors_inherits_only_three(
+        self, spawn, tmp_path
+    ):
+        """A program the entry point starts with close_fds=False gets no library's descriptor."""
+        child = spawn(_shim("library_held", tmp_path))
+        child.send(_request("grandchild_descriptors", {"inherit": True}))
+        assert child.finish() == 0, child.stderr
+        assert child.frames[1]["status"] == protocol.STATUS_OK, child.stderr
+        assert sorted(int(fd) for fd in child.frames[1]["value"]) == [0, 1, 2]
+
+
+def _sealed(child: _Child) -> dict[str, Any]:
+    """The report of a child that served report_environment, every private descriptor checked."""
+    assert child.finish() == 0, child.stderr
+    assert [f["frame"] for f in child.frames] == [
+        protocol.FRAME_HANDSHAKE,
+        protocol.FRAME_RESULT,
+    ]
+    seen = child.frames[1]["value"]
+    private = [fd for fd in seen["open_fds"] if int(fd) > 2]
+    assert any(seen["open_fds"][fd].startswith("file:") for fd in private), seen
+    assert all(seen["cloexec_fds"][fd] is True for fd in private), seen
+    return seen
+
+
+@linux_only
+class TestTheDescriptorSeal:
+    """Every descriptor above 2 is close-on-exec before the kernel confinement.
+
+    close_range marks them in one call; a kernel or a C library that refuses
+    it, or a confinement module that did not load, leaves the walk of
+    /proc/self/fd; a child that can do neither refuses the run before its
+    handshake.
+    """
+
+    def test_close_range_seals_without_the_walk(self, spawn, tmp_path):
+        child = spawn(_shim("library_held,no_proc_walk", tmp_path))
+        child.send(_request("report_environment"))
+        _sealed(child)
+
+    @pytest.mark.parametrize("refused", ["close_range_enosys", "close_range_eperm"])
+    def test_a_refused_close_range_leaves_the_walk_to_seal(
+        self, spawn, tmp_path, refused
+    ):
+        child = spawn(_shim(f"library_held,{refused}", tmp_path))
+        child.send(_request("report_environment"))
+        _sealed(child)
+        assert "close_range_refused" in _shim_events(tmp_path)
+
+    def test_a_confinement_module_that_did_not_load_leaves_the_walk_to_seal(
+        self, spawn, tmp_path
+    ):
+        child = spawn(_shim("library_held,no_confinement", tmp_path))
+        child.send(_request("report_environment"))
+        _sealed(child)
+
+    @pytest.mark.parametrize("required", ["bounded", "isolated"])
+    def test_a_child_that_cannot_seal_refuses_before_its_handshake(
+        self, spawn, tmp_path, required
+    ):
+        child = spawn(
+            _shim("library_held,no_confinement,no_proc_walk", tmp_path),
+            _key_free_settings(tmp_path),
+        )
+        child.send(_request("report_environment", required=required))
+        code = child.finish()
+        assert code == protocol.EXIT_CODES[protocol.STATUS_SEAL_FAILED], child.stderr
+        assert [f["frame"] for f in child.frames] == [protocol.FRAME_RESULT]
+        frame = child.frames[0]
+        assert frame["status"] == protocol.STATUS_SEAL_FAILED
+        assert "close-on-exec" in frame["text"]
+        assert "The confinement module did not load here." in frame["text"]
+        assert "close-on-exec" in child.stderr
 
 
 @linux_only
@@ -1150,8 +1238,9 @@ def _key_free_settings(home: Path) -> dict[str, str]:
 # worker by path, does what its mode names, then serves the request with the
 # worker's own main. Nothing here runs in the pytest process.
 _WORKER_SHIM_SOURCE = """
-import ctypes, importlib.util, json, os, sys, threading
+import ctypes, errno, importlib.util, json, os, sys, threading
 worker_path, mode, log_path = sys.argv[1], sys.argv[2], sys.argv[3]
+modes = set(mode.split(","))
 spec = importlib.util.spec_from_file_location("bounded_worker_under_test", worker_path)
 worker = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = worker
@@ -1169,7 +1258,7 @@ def spied(name, function):
         return function(*args, **kwargs)
     return wrapper
 
-if mode == "spy":
+if "spy" in modes:
     real_start = threading.Thread.start
     threading.Thread.start = spied("thread_start", real_start)
     real_load = getattr(worker, "_load_confinement", None)
@@ -1183,14 +1272,38 @@ if mode == "spy":
                     setattr(module, name, spied(name, getattr(module, name)))
             return module
         worker._load_confinement = load
-elif mode == "python_thread":
+if "python_thread" in modes:
     threading.Thread(target=threading.Event().wait, daemon=True).start()
-elif mode == "native_thread":
+if "native_thread" in modes:
     libc = ctypes.CDLL(None)
     thread_id = ctypes.c_ulong()
     start = ctypes.cast(libc.sleep, ctypes.c_void_p)
     if libc.pthread_create(ctypes.byref(thread_id), None, start, ctypes.c_void_p(60)):
         os._exit(99)
+if "library_held" in modes:
+    # What libffi before 3.5.2 does when Python 3.14 imports ctypes: the
+    # interpreter file held open, inheritable.
+    held = os.open(sys.executable, os.O_RDONLY)
+    os.set_inheritable(held, True)
+for refused, code in (("close_range_enosys", errno.ENOSYS), ("close_range_eperm", errno.EPERM)):
+    if refused in modes:
+        def refusing_load(load=worker._load_confinement, code=code):
+            module = load()
+            if not isinstance(module, str):
+                number = module.table_for_machine(os.uname().machine).numbers["close_range"]
+                real = module.syscall
+                def syscall(called, *arguments):
+                    if called == number:
+                        record("close_range_refused")
+                        return -1, code
+                    return real(called, *arguments)
+                module.syscall = syscall
+            return module
+        worker._load_confinement = refusing_load
+if "no_confinement" in modes:
+    worker._load_confinement = lambda: "The confinement module did not load here."
+if "no_proc_walk" in modes:
+    worker._PROC_FDS = "/proc/self/no-such-listing"
 record("serve")
 os._exit(worker.main())
 """
@@ -1288,9 +1401,9 @@ class TestTheIsolatedChild:
         targets = {int(fd): target for fd, target in seen["open_fds"].items()}
         assert targets[0] == "/dev/null"
         assert targets[1].startswith("pipe:") and targets[2].startswith("pipe:")
-        private = {fd for fd in targets if fd > 2}
-        assert len(private) == 2, targets
+        private = {fd: t for fd, t in targets.items() if fd > 2}
         assert all(seen["cloexec_fds"][str(fd)] is True for fd in private)
+        assert len(without_the_interpreter_file(private)) == 2, targets
         # The isolated child cannot read its own /proc entry.
         assert seen["proc_readable"] is False
 

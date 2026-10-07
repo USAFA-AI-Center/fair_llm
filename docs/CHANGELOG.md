@@ -1685,6 +1685,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `glob` tool and the `grep` tool's `glob` filter refuse a pattern in which `**` is part of a path component
   (`src**/*.py`, a comma-joined `**/*.md,**/*.txt`) with the `ToolInvocationError` naming a valid glob on every
   Python. The rule is the tools' own, not pathlib's, which accepts such a pattern on Python 3.13 and later.
+- JSON a model wrote that breaks inside nesting deeper than `MAX_JSON_DEPTH` (256) is refused with the
+  `PlannerParseError` "JSON nesting too deep to parse safely." on every Python, by every reader of the one decoder
+  (`safe_json_loads`, `read_first_json_value`, `read_leading_json`, `read_json_strict`, the tool-input and grading
+  reads). The depth is measured from the text the decoder read before it stopped, brackets inside strings not
+  counted, so it does not depend on the interpreter's recursion limit, which Python 3.14's decoder does not reach
+  on such text.
+- The dash-punctuation table behind the compaction banner check is Unicode 16's Pd category (it adds U+10D6E GARAY
+  HYPHEN), the same on every Python whatever Unicode version its `unicodedata` carries.
+- A bounded or isolated child marks every descriptor above 2 close-on-exec before its entry point is imported, so a
+  program the entry point starts inherits only descriptors 0, 1 and 2, on every Python. A library may hold a
+  descriptor it opened without close-on-exec (libffi before 3.5.2, which Python 3.14 initializes when ctypes is
+  imported, keeps the interpreter file open). The child marks them with `close_range`, or by walking
+  `/proc/self/fd` when that call is refused or the confinement module did not load. A child that can do neither
+  refuses the run with `SandboxUnavailableError` (`available` empty) at `BOUNDED` and at `ISOLATED`; a `BOUNDED`
+  run on such a host raises `SandboxUnavailableError` where a failed child raises `SandboxWorkerError`. The worker
+  protocol is version 10, with the `seal_failed` status (exit code 72).
 - `CostBudget.reserved_usd` is exactly 0 once every reservation has been settled or released, whatever order the
   reservations come back in.
 - `OllamaAdapter`'s HTTP clients carry no connection cap, and its `invoke` works when called from a running event

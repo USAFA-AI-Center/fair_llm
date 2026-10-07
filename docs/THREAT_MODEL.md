@@ -402,6 +402,25 @@ What stays open:
   program the child executes can reach it; that host's own crash-handler
   policy governs. A host whose crash handling works another way runs outside
   the confinement; on a host that runs model-written code, review it.
+- Before its entry point is imported, and before the isolated level's kernel
+  confinement, a bounded or isolated child marks every descriptor above 2
+  close-on-exec, closing none, so a program the entry point starts (with
+  `close_fds=False`, `os.system`, `os.exec*` or `os.posix_spawn`) inherits only
+  descriptors 0, 1 and 2. A library may hold a descriptor it opened without
+  close-on-exec: libffi before 3.5.2, which Python 3.14 initializes when ctypes
+  is imported, keeps the interpreter's executable open for the life of the
+  process. The child marks them with one `close_range` call, or, when the
+  kernel or the C library refuses it or the confinement module did not load,
+  by walking `/proc/self/fd`; a child that can do neither refuses the run with
+  `SandboxUnavailableError` and no available level, at `BOUNDED` and at
+  `ISOLATED`, and never runs the entry point unsealed. Residual: a descriptor
+  opened after the seal - the entry point's own, including one its module's
+  import opens - is not covered. The entry point itself can still read the
+  sealed descriptors in process; the one libffi holds names the interpreter
+  file, which the child already reads. The agent process holds the same
+  inheritable descriptor after it imports ctypes on such a Python; fairlib's
+  own spawns all close descriptors, but a program an adopter starts from the
+  agent process with `close_fds=False` inherits it.
 - If the agent process dies, the in-process watchdog thread and the
   child's own interval timer are what end an isolated child, and model code
   that shares that process can disable both: it then keeps running, with

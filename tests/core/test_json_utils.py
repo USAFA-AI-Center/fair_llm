@@ -7,6 +7,7 @@ import pytest
 
 from fairlib.core.errors import NoJsonValueError, PlannerParseError
 from fairlib.core.json_utils import (
+    MAX_JSON_DEPTH,
     read_first_json_value,
     read_json_strict,
     read_leading_json,
@@ -792,3 +793,46 @@ def test_the_leading_readers_return_the_value_and_its_text_and_read_latex():
         value, retained = result
         assert value == {"grade": "B", "note": "uses \\(x\\) and \\d"}
         assert retained == '{"grade": "B", "note": "uses \\(x\\) and \\d"}'
+
+
+class TestNestingIsMeasuredWithoutTheInterpreterLimit:
+    """Too-deep nesting is refused from the text, not from a RecursionError.
+
+    Python 3.14's decoder reads deep nesting without a RecursionError and
+    reports where the text breaks instead, so the refusal cannot depend on
+    the interpreter's recursion limit. A text one level past MAX_JSON_DEPTH
+    is below every interpreter's limit, so these rows hold on every Python.
+    """
+
+    _PAST = "[" * (MAX_JSON_DEPTH + 1)
+    _AT = "[" * MAX_JSON_DEPTH
+
+    @pytest.mark.parametrize("read", _WRAPPERS)
+    @pytest.mark.parametrize(
+        "text",
+        [_PAST, '["\\q", ' + _PAST, '{"a": ' + _PAST + ' "b"'],
+        ids=["unclosed", "after_an_invalid_escape", "broken_inside"],
+    )
+    def test_a_broken_text_past_the_limit_is_refused_as_too_deep(self, read, text):
+        with pytest.raises(PlannerParseError) as caught:
+            read(text)
+        assert "nesting too deep" in str(caught.value)
+        assert caught.value.raw_output is not None
+
+    def test_the_strict_read_refuses_it_too(self):
+        with pytest.raises(PlannerParseError) as caught:
+            read_json_strict(self._PAST)
+        assert type(caught.value) is PlannerParseError
+        assert "nesting too deep" in str(caught.value)
+
+    @pytest.mark.parametrize("read", _WRAPPERS)
+    def test_a_broken_text_at_the_limit_is_not_too_deep(self, read):
+        with pytest.raises((json.JSONDecodeError, PlannerParseError)) as caught:
+            read(self._AT)
+        assert "nesting too deep" not in str(caught.value)
+
+    def test_brackets_inside_a_string_are_not_nesting(self):
+        with pytest.raises(NoJsonValueError) as caught:
+            read_json_strict('["' + self._PAST + '\\"' + self._PAST + '\\q"]')
+        assert "nesting too deep" not in str(caught.value)
+        assert "Invalid \\escape" in str(caught.value)

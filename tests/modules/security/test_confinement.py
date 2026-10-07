@@ -132,6 +132,7 @@ X86_64_NUMBERS = {
     "landlock_add_rule": 445,
     "landlock_restrict_self": 446,
     "openat2": 437,
+    "close_range": 436,
     "prlimit64": 302,
     "setrlimit": 160,
     "setpriority": 141,
@@ -270,6 +271,7 @@ AARCH64_NUMBERS = {
     "landlock_add_rule": 445,
     "landlock_restrict_self": 446,
     "openat2": 437,
+    "close_range": 436,
     "prlimit64": 261,
     "setrlimit": 164,
     "setpriority": 140,
@@ -570,7 +572,7 @@ lsm_set_self_attr lsm_list_modules
 )
 # The calls the tables name because the child makes them itself, which the
 # filter lets through like any other reviewed call.
-CALLED_AND_ALLOWED = ("openat2",)
+CALLED_AND_ALLOWED = ("openat2", "close_range")
 # The refused names an architecture without the legacy path forms lacks.
 X86_ONLY_REFUSED = (
     "chmod",
@@ -1833,6 +1835,11 @@ class TestOpenat2GoesThroughTheTable:
     def test_both_tables_name_openat2(self) -> None:
         assert X86.numbers["openat2"] == 437
         assert ARM.numbers["openat2"] == 437
+
+    def test_both_tables_name_close_range(self) -> None:
+        """The worker marks its descriptors close-on-exec with close_range."""
+        assert X86.numbers["close_range"] == 436
+        assert ARM.numbers["close_range"] == 436
 
     def test_the_rule_open_asks_the_table_s_number(
         self, linked_tree: dict[str, Path], monkeypatch: pytest.MonkeyPatch

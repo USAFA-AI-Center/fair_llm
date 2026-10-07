@@ -510,6 +510,23 @@ class ReplyReader:
             available=available,
         )
 
+    def seal_refusal(self, frame: Mapping[str, object]) -> SandboxUnavailableError:
+        """The refusal a seal_failed result amounts to, at whatever level the run required.
+
+        Called for a result written before the handshake: the child could
+        not mark its descriptors close-on-exec, neither by close_range nor by
+        walking /proc/self/fd, so no level is reachable on this host and the
+        set of available levels is empty.
+        """
+        text = self._text(frame.get(protocol.FIELD_TEXT))
+        return SandboxUnavailableError(
+            f"The bounded child running {self._entry_point} could not mark its "
+            "descriptors close-on-exec, which every level needs, and refused the "
+            f"run before its entry point was imported: {text}",
+            required=self._required,
+            available=frozenset(),
+        )
+
     def value(self, frame: Mapping[str, object]) -> JsonValue:
         """The value of an ok result."""
         if protocol.FIELD_VALUE not in frame:

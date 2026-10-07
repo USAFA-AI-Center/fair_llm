@@ -309,9 +309,10 @@ class AbstractSecurityManager(abc.ABC):
         instead of learning it from a refusal. It is the host's standing
         answer; the available set a SandboxUnavailableError carries is what
         that one refusal found, and can be narrower: an isolated child that
-        could not confine itself leaves out ISOLATED, a run with a task
-        bound and no user systemd session to hold it reaches no level, and a
-        tool with no manager to run it reaches none. Levels are unordered,
+        could not confine itself leaves out ISOLATED, a child that could not
+        mark its inherited descriptors close-on-exec reaches no level, a run
+        with a task bound and no user systemd session to hold it reaches no
+        level, and a tool with no manager to run it reaches none. Levels are unordered,
         so the answer is a set and not a single highest level. A manager
         that runs children overrides this together with run_bounded and
         arun_bounded. The default is the empty set, the answer of a manager
