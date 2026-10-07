@@ -2160,6 +2160,49 @@ def test_every_client_the_adapter_builds_shares_one_tls_context():
     assert all(verify is verifies[0] for verify in verifies)
 
 
+def test_a_tls_context_that_cannot_be_built_refuses_the_call_typed(break_tls_context):
+    """A client the adapter cannot build fails the call with a ConfigurationError."""
+    import httpx as real_httpx
+
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    adapter = OllamaAdapter(model_name="llama3")
+    holding = adapter.client
+    messages = [Message(role="user", content="hi")]
+
+    async def bind():
+        async with adapter._live_client():
+            pass
+
+    async def drained():
+        return [chunk async for chunk in adapter.astream(messages)]
+
+    def caught(call):
+        try:
+            return call()
+        except Exception as exc:
+            return exc
+
+    # The shared client is bound to a loop that has ended, so the next async
+    # call builds a new one, and a synchronous call builds its own.
+    asyncio.run(bind())
+    expected = break_tls_context()
+    outcomes = [
+        caught(lambda: asyncio.run(adapter.ainvoke(messages))),
+        caught(lambda: asyncio.run(drained())),
+        caught(lambda: adapter.invoke(messages)),
+    ]
+    for outcome in outcomes:
+        assert type(outcome) is ConfigurationError
+        assert type(outcome.__cause__) is expected
+        assert expected.__name__ in str(outcome)
+    # The held client is still the adapter's, open.
+    assert adapter.client is holding
+    assert isinstance(holding, real_httpx.AsyncClient) and not holding.is_closed
+    asyncio.run(holding.aclose())
+
+
 def test_a_client_replaced_by_another_loop_is_closed_on_its_own_loop():
     """Calls alternating between two running loops close every client they replace."""
     import threading

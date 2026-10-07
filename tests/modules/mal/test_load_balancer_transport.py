@@ -21,7 +21,7 @@ import httpx
 import pytest
 
 from fairlib.core.budget import CostBudget, CostRates
-from fairlib.core.errors import DegradedResponse
+from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.message import Message
 from fairlib.modules.mal import load_balancer_adapter as lb_module
 from fairlib.modules.mal.circuit_breaker import CircuitBreakerRegistry
@@ -150,6 +150,18 @@ def _adapter(manager: _Stub, timeout: Optional[float] = 10.0) -> LoadBalancerAda
 
 def _one(adapter: LoadBalancerAdapter, mode: str, call_id: int) -> object:
     return _call_all(adapter, mode, [call_id])[0]
+
+
+def _caught_any(call: Any) -> object:
+    """call's result, or the exception it raised."""
+    try:
+        return call()
+    except Exception as exc:
+        return exc
+
+
+async def _drained(stream: Any) -> List[Any]:
+    return [chunk async for chunk in stream]
 
 
 def _caught(call: Any) -> object:
@@ -751,10 +763,44 @@ def test_a_client_factory_that_fails_leaves_the_held_client_in_service(managers)
         manager.gate.set()
         loop_a.stop()
         loop_b.stop()
-    assert type(refused) is _FactoryFailed
+    # The factory's failure reaches the caller as a ConfigurationError that
+    # names its type and text, the raw error chained.
+    assert type(refused) is ConfigurationError
+    assert "_FactoryFailed: no client" in str(refused)
+    assert type(refused.__cause__) is _FactoryFailed
     assert [_kind(first), _kind(later)] == ["reply 0", "reply 2"]
     assert adapter.client is holding
     assert not closed
+
+
+def test_a_tls_context_that_cannot_be_built_refuses_the_call_typed(
+    managers, break_tls_context
+):
+    manager = managers()
+    adapter = _adapter(manager)
+    holding = adapter.client
+
+    async def bind() -> None:
+        async with adapter._live_client():
+            pass
+
+    # The shared client is bound to a loop that has ended, so the next async
+    # call builds a new one, and a synchronous call builds its own.
+    asyncio.run(bind())
+    expected = break_tls_context()
+    outcomes = [
+        _caught_any(lambda: asyncio.run(adapter.ainvoke(_request(0)))),
+        _caught_any(lambda: asyncio.run(_drained(adapter.astream(_request(1))))),
+        _caught_any(lambda: adapter.invoke(_request(2))),
+    ]
+    for outcome in outcomes:
+        assert type(outcome) is ConfigurationError
+        assert type(outcome.__cause__) is expected
+        assert expected.__name__ in str(outcome)
+    # No request was sent, and the held client is still the adapter's, open.
+    assert manager.hits == {}
+    assert adapter.client is holding
+    assert not holding.is_closed
 
 
 def test_a_pooled_connection_the_manager_closed_is_not_reused(managers):

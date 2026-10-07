@@ -44,6 +44,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `httpx` for construction, and for calls either keep that patch active or install a test double that is not an
   `httpx.AsyncClient` (an object with an async `post`) on the adapter's `client` attribute; or they run a loopback
   manager.
+- `LoadBalancerAdapter` and `OllamaAdapter` refuse a call with `ConfigurationError`, before any request, when they
+  cannot build the HTTP client it runs on (the shared TLS context failing to build from a bad `SSL_CERT_FILE`, an
+  `ssl.SSLError` or `OSError`, say): the error names the cause's type and bounded text and chains it, and the client
+  the adapter holds stays in service. A `FairlibError`, a cancellation or an interrupt from the client factory passes
+  through unchanged.
 - **Breaking:** `LoadBalancerAdapter` retries a request once only when it was never sent (a connection failure or
   connect timeout) or when the manager answered that it did not process it (503, 429). A read timeout, a write
   failure, a connection dropped after the request was sent, and a 500, 502 or 504 are final. A 503 or 429 that ends

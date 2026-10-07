@@ -33,6 +33,7 @@ from typing import (
 
 import httpx
 
+from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.limits import exception_text, exception_type_name
 from fairlib.core.log import get_logger
 
@@ -222,6 +223,28 @@ async def _close_client(client: Any) -> None:
         )
 
 
+def _built(factory: Callable[[], Any]) -> Any:
+    """A new client from the adapter's factory, a failure to build it typed.
+
+    A factory that raises a raw Exception (the shared TLS context failing
+    to build from a bad SSL_CERT_FILE, an ssl.SSLError or OSError, say)
+    raises ConfigurationError naming that error's type and bounded text,
+    the error chained: the adapter cannot make a client, a setup problem
+    the caller fixes. A FairlibError passes through unchanged, and so does
+    a BaseException that is not an Exception (a cancellation, an
+    interrupt).
+    """
+    try:
+        return factory()
+    except FairlibError:
+        raise
+    except Exception as exc:
+        raise ConfigurationError(
+            "the adapter could not build its HTTP client: "
+            f"{exception_type_name(exc)}: {exception_text(exc)}"
+        ) from exc
+
+
 class LoopBoundClient:
     """The client an adapter's async calls share, bound to one event loop at a time.
 
@@ -290,13 +313,13 @@ class LoopBoundClient:
 
         The new client is built before the current one is marked replaced,
         so a factory that raises leaves the current client stored, bound
-        to its loop and open.
+        to its loop and open; its failure is typed as _built types it.
         """
         client = self._read()
         retired = None
         previous = self._loop
         if previous is not None and previous is not loop and genuine_client(client):
-            fresh = self._factory()
+            fresh = _built(self._factory)
             held = self._held.get(id(client))
             if held is not None and held.client is client:
                 # Calls on its own loop still hold it; the last one closes it.
@@ -335,12 +358,12 @@ async def call_client(installed: Any, factory: Callable[[], Any]) -> AsyncIterat
     closes it on the same loop before that loop ends; the adapter's state
     is never touched, so one instance serves concurrent synchronous calls
     across threads. A test double installed on the adapter is used as is
-    and never closed.
+    and never closed. A factory failure is typed as _built types it.
     """
     if not genuine_client(installed):
         yield installed
         return
-    client = factory()
+    client = _built(factory)
     try:
         yield client
     finally:

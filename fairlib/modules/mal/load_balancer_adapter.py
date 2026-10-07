@@ -887,6 +887,9 @@ class LoadBalancerAdapter(AbstractChatModel):
                 MALFORMED_RESPONSE, carrying the reply's usage, when the
                 reply is the model's refusal, has no choices, or carries a
                 choice or message that is not an object.
+            ConfigurationError: before any request, when the adapter cannot
+                build its HTTP client (the shared TLS context failing on a
+                bad SSL_CERT_FILE, say), the raw error chained.
         """
         call = self._prepared_call(messages, kwargs)
 

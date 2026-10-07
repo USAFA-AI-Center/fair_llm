@@ -723,6 +723,9 @@ class OllamaAdapter(AbstractChatModel):
                 a non-2xx response; the original exception is chained.
                 MALFORMED_RESPONSE, carrying the usage the body reports,
                 for a body whose content cannot be read.
+            ConfigurationError: before any request, when the adapter cannot
+                build its HTTP client (the shared TLS context failing on a
+                bad SSL_CERT_FILE, say), the raw error chained.
         """
         self._enforce_model_capability()
         kwargs = self._checked_call_options(kwargs)
@@ -809,6 +812,8 @@ class OllamaAdapter(AbstractChatModel):
                 a non-2xx response, rather than yielding an error chunk.
                 MALFORMED_RESPONSE for a line whose content cannot be read,
                 carrying the usage of a terminal frame.
+            ConfigurationError: before any request, when the adapter cannot
+                build its HTTP client, as in ainvoke.
         """
         self._enforce_model_capability()
         kwargs = self._checked_call_options(kwargs)
