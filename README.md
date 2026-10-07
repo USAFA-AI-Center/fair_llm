@@ -77,7 +77,7 @@ Extras combine: `pip install "fair-llm[openai,rag]"`.
 | `math` | sympy | `AdvancedCalculusTool` |
 | `all` | every extra above | everything |
 
-Dependencies are version ranges, not pins, so fair-llm installs beside the versions your project already uses; your own lock file pins the environment. What the 1.x releases keep stable, and how a deprecation is announced, is in the [versioning and deprecation policy](docs/VERSIONING.md).
+Dependencies are version ranges, not pins, so fair-llm installs beside the versions your project already uses; your own lock file pins the environment. What the 1.x releases keep stable, and how a deprecation is announced, is in the versioning and deprecation policy (docs/VERSIONING.md in the source distribution).
 
 Note: `pdf2image` and `pytesseract` also need the `poppler` and `tesseract`
 system binaries, which pip cannot install (for example
@@ -544,16 +544,18 @@ fair_llm/
 fair-llm is developed by the USAFA AI Center's Falcon AI Research (FAIR) Lab.
 Questions, security reports and code of conduct concerns go to
 austin.w@ardentinc.com. Report a suspected vulnerability privately to that
-address, never in a public issue; [SECURITY.md](SECURITY.md) says what to
-include.
+address, never in a public issue. Include the fair-llm version, the Python
+version and platform, a description of the problem, and the smallest steps
+that reproduce it. SECURITY.md in the source distribution has the full
+policy.
 
 ## Contributing
 
-Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) says how a
+Contributions are welcome. CONTRIBUTING.md in the source distribution says how a
 change is designed (interface first), the per-PR design checklist, the
 conformance suites a new adapter, tool, vector store or security manager
 passes, the checks you run (`make qa-fast`, `make qa`) and the ones the
 maintainer runs, and how to sign off your commits. Everyone taking part
-follows the [code of conduct](CODE_OF_CONDUCT.md).
-[docs/QA_AND_DEPENDENCIES.md](docs/QA_AND_DEPENDENCIES.md) describes the
+follows the code of conduct (CODE_OF_CONDUCT.md, Contributor Covenant 2.1).
+docs/QA_AND_DEPENDENCIES.md describes the
 gates, the coverage floor and the dependency-update policy.

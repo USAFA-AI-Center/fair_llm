@@ -359,8 +359,11 @@ def test_the_readme_base_install_is_the_declared_base() -> None:
     assert set(re.findall(r"`([a-z][a-z0-9-]*)`", sentence)) == base
 
 
-def test_the_readme_links_the_stability_promise() -> None:
-    assert "](docs/VERSIONING.md)" in _readme()
+def test_the_readme_names_the_stability_promise_without_a_relative_link() -> None:
+    """PyPI renders the README and cannot resolve a relative link, so the policy is named by path."""
+    readme = _readme()
+    assert "docs/VERSIONING.md" in readme
+    assert "](docs/VERSIONING.md)" not in readme
 
 
 def test_the_project_urls_are_public_pages() -> None:
@@ -392,3 +395,29 @@ def test_every_demo_install_line_names_declared_extras() -> None:
         named = re.search(r"fair-llm\[([a-z,]+)\]", line)
         assert named, (name, line)
         assert set(named.group(1).split(",")) <= extras, (name, line)
+
+
+def test_the_source_distribution_carries_the_files_the_readme_names() -> None:
+    """The README says these files ship in the source distribution; MANIFEST.in lists them."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    manifest = (ROOT / "MANIFEST.in").read_text(encoding="utf-8")
+    listed = {
+        line.split(maxsplit=1)[1].strip()
+        for line in manifest.splitlines()
+        if line.startswith("include ")
+    }
+    named = {
+        name
+        for name in (
+            "SECURITY.md",
+            "CONTRIBUTING.md",
+            "CODE_OF_CONDUCT.md",
+            "docs/VERSIONING.md",
+        )
+        if f"{name} in the source distribution" in readme
+        or (name == "CODE_OF_CONDUCT.md" and "CODE_OF_CONDUCT.md," in readme)
+    }
+    assert named, "the README names no file as shipped in the source distribution"
+    assert named <= listed, sorted(named - listed)
+    for name in listed:
+        assert (ROOT / name).is_file(), name

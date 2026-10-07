@@ -1,0 +1,5 @@
+include SECURITY.md
+include CONTRIBUTING.md
+include CODE_OF_CONDUCT.md
+include docs/VERSIONING.md
+include docs/QA_AND_DEPENDENCIES.md

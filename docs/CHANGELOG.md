@@ -2056,6 +2056,7 @@ and from 1.0.0 this project follows [Semantic Versioning](https://semver.org/spe
 
 ### Added
 
+- The source distribution carries `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `docs/VERSIONING.md` and `docs/QA_AND_DEPENDENCIES.md` (a `MANIFEST.in`); the README, which PyPI renders and which cannot resolve relative links, names them by path and states the vulnerability-report contents itself.
 - Community and policy files: `CONTRIBUTING.md` (interface first, the per-PR design checklist, the conformance
   suites, the checks a contributor runs and the ones the maintainer runs, and Developer Certificate of Origin
   sign-off), `CODE_OF_CONDUCT.md` (Contributor Covenant 2.1), `docs/VERSIONING.md` (Semantic Versioning from 1.0.0,
