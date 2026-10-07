@@ -36,6 +36,7 @@ from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Role, Usage
 from fairlib.modules.mal._sync_bridge import (
     LoopBoundClient,
+    built_client,
     call_client,
     run_sync,
     tls_context,
@@ -358,7 +359,10 @@ class OllamaAdapter(AbstractChatModel):
         Raises:
             ImportError: If httpx is not installed.
             ConfigurationError: If timeout is zero, negative, NaN, or
-                non-numeric, or capture_rendered_prompt is not a bool.
+                non-numeric, if capture_rendered_prompt is not a bool, or if
+                the adapter cannot build its HTTP client (the shared TLS
+                context failing to build from a bad SSL_CERT_FILE, say), the
+                cause chained.
         """
         if not HTTPX_INSTALLED:
             from fairlib.core.optional_deps import missing_extra_error
@@ -387,7 +391,7 @@ class OllamaAdapter(AbstractChatModel):
         )
         self.timeout = self._resilience.timeout
         # httpx interprets timeout=None as unbounded, matching the default.
-        self.client = self._new_client()
+        self.client = built_client(self._new_client)
         self._client_binding = LoopBoundClient(
             lambda: self.client, self._store_client, self._new_client
         )
@@ -830,12 +834,14 @@ class OllamaAdapter(AbstractChatModel):
         double installed on the client attribute is passed through and
         left open), so the bridge never mutates adapter client state and
         one adapter instance is safe for concurrent sync calls across
-        threads. As in astream, the final chunk carries the usage record.
+        threads. As in astream, the final chunk carries the usage record,
+        and a per-call client that cannot be built raises ConfigurationError
+        before any request.
         """
         self._enforce_model_capability()
         kwargs = self._checked_call_options(kwargs)
         ephemeral = isinstance(self.client, httpx.AsyncClient)
-        client = self._new_client() if ephemeral else self.client
+        client = built_client(self._new_client) if ephemeral else self.client
 
         async def get_chunks():
             async for chunk in self._astream_impl(messages, client, **kwargs):

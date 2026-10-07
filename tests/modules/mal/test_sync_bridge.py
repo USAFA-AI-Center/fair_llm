@@ -6,11 +6,13 @@ one-shot worker thread while the caller waits, and either way the caller's
 context, value and exception come through unchanged.
 """
 
+import ast
 import asyncio
 import contextvars
 import ssl
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -265,3 +267,67 @@ def test_a_per_call_client_factory_failure_is_a_configuration_error():
     assert "SSLError" in str(raised.value)
     assert not installed.is_closed
     asyncio.run(installed.aclose())
+
+
+# The calls that build an HTTP client or the TLS context it verifies with.
+_HTTPX_CLIENTS = frozenset({"Client", "AsyncClient", "create_ssl_context"})
+
+
+def _builds_a_client(func: ast.expr) -> bool:
+    if isinstance(func, ast.Name):
+        return func.id == "tls_context"
+    if isinstance(func, ast.Attribute):
+        if func.attr == "_new_client":
+            return True
+        return (
+            func.attr in _HTTPX_CLIENTS
+            and isinstance(func.value, ast.Name)
+            and func.value.id == "httpx"
+        )
+    return False
+
+
+def _under_the_typed_conversion(node: ast.AST, parents: dict) -> bool:
+    """Whether the nearest enclosing scope of node types a build failure.
+
+    That is a lambda handed straight to built_client, the adapters' client
+    factories (_new_client, which reach a caller only through built_client,
+    call_client or LoopBoundClient), or tls_context itself.
+    """
+    scope = parents.get(node)
+    while scope is not None:
+        if isinstance(scope, ast.Lambda):
+            call = parents.get(scope)
+            return (
+                isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Name)
+                and call.func.id == "built_client"
+                and scope in call.args
+            )
+        if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return scope.name in ("_new_client", "tls_context")
+        scope = parents.get(scope)
+    return False
+
+
+def test_every_client_the_mal_builds_is_built_under_the_typed_conversion():
+    # A client factory is passed by reference (built_client, call_client,
+    # LoopBoundClient), never called directly, and an httpx client or a TLS
+    # context is built only inside such a factory.
+    found = 0
+    stray = []
+    for path in sorted(Path(_sync_bridge.__file__).parent.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        parents = {
+            child: node
+            for node in ast.walk(tree)
+            for child in ast.iter_child_nodes(node)
+        }
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and _builds_a_client(node.func):
+                found += 1
+                if not _under_the_typed_conversion(node, parents):
+                    stray.append(f"{path.name}:{node.lineno}")
+    assert stray == []
+    # The scan sees the adapters' factories, so an empty stray list is not vacuous.
+    assert found >= 4

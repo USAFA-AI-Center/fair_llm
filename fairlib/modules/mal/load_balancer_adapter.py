@@ -54,6 +54,7 @@ from fairlib.core.message import Message, Role, Usage
 from fairlib.modules.mal._sync_bridge import (
     LoopBoundClient,
     back_off,
+    built_client,
     call_client,
     run_sync,
     tls_context,
@@ -417,7 +418,9 @@ class LoadBalancerAdapter(AbstractChatModel):
                 non-numeric, if port is not an int from 1 to 65535, if both
                 or neither of model/model_name are set, or if
                 generation_options names an option outside the
-                provider-neutral vocabulary.
+                provider-neutral vocabulary, or if the adapter cannot build
+                its HTTP client (the shared TLS context failing to build from
+                a bad SSL_CERT_FILE, say), the cause chained.
         """
         if model is not None and model_name is None:
             resolved_model = model
@@ -494,7 +497,7 @@ class LoadBalancerAdapter(AbstractChatModel):
 
         # The shared client of the async entries; a synchronous call uses a
         # client of its own (call_client).
-        self.client = self._new_client()
+        self.client = built_client(self._new_client)
         self._client_binding = LoopBoundClient(
             lambda: self.client, self._store_client, self._new_client
         )
@@ -572,12 +575,16 @@ class LoadBalancerAdapter(AbstractChatModel):
             DegradedResponse: If the manager cannot be reached, answers an
                 error status, or answers with a body that is not a JSON
                 object.
+            ConfigurationError: If the read's client cannot be built, before
+                any request.
         """
         try:
-            with httpx.Client(
-                timeout=_MANAGER_READ_SECONDS,
-                limits=uncapped_limits(),
-                verify=tls_context(),
+            with built_client(
+                lambda: httpx.Client(
+                    timeout=_MANAGER_READ_SECONDS,
+                    limits=uncapped_limits(),
+                    verify=tls_context(),
+                )
             ) as client:
                 response = client.get(f"{self.base_url}{path}")
                 response.raise_for_status()
@@ -943,6 +950,7 @@ class LoadBalancerAdapter(AbstractChatModel):
 
         Raises:
             DegradedResponse: If the load manager cannot be reached.
+            ConfigurationError: If the read's client cannot be built.
         """
         return self._manager_get("/health", "health")
 
@@ -952,5 +960,6 @@ class LoadBalancerAdapter(AbstractChatModel):
 
         Raises:
             DegradedResponse: If the load manager cannot be reached.
+            ConfigurationError: If the read's client cannot be built.
         """
         return _model_list(self._manager_get("/supported_models", "supported models"))

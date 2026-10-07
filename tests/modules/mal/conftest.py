@@ -19,9 +19,10 @@ def break_tls_context(request, monkeypatch, tmp_path):
 
     It points SSL_CERT_FILE at a file with no certificate in it (ssl.SSLError)
     or at a file that does not exist (FileNotFoundError) and drops the built
-    context, so the next client an adapter builds fails building it. Call it
-    after the adapter is constructed; the built context comes back after the
-    test.
+    context, so the next client an adapter builds fails building it: called
+    before construction it fails the constructor's client, called after it
+    fails the next call's or read's client. The built context comes back
+    after the test.
     """
 
     def apply() -> type:

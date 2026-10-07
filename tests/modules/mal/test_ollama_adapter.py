@@ -2203,6 +2203,41 @@ def test_a_tls_context_that_cannot_be_built_refuses_the_call_typed(break_tls_con
     asyncio.run(holding.aclose())
 
 
+def test_a_tls_context_that_cannot_be_built_refuses_construction_typed(
+    break_tls_context,
+):
+    """An adapter that cannot build its first client refuses construction typed."""
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    expected = break_tls_context()
+    with pytest.raises(ConfigurationError) as info:
+        OllamaAdapter(model_name="llama3")
+    assert type(info.value.__cause__) is expected
+    assert expected.__name__ in str(info.value)
+
+
+def test_a_tls_context_that_cannot_be_built_refuses_the_sync_stream_typed(
+    break_tls_context,
+):
+    """The synchronous stream's per-call client failing to build is a ConfigurationError."""
+    import httpx as real_httpx
+
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    adapter = OllamaAdapter(model_name="llama3")
+    holding = adapter.client
+    expected = break_tls_context()
+    with pytest.raises(ConfigurationError) as info:
+        list(adapter.stream([Message(role="user", content="hi")]))
+    assert type(info.value.__cause__) is expected
+    assert expected.__name__ in str(info.value)
+    assert adapter.client is holding
+    assert isinstance(holding, real_httpx.AsyncClient) and not holding.is_closed
+    asyncio.run(holding.aclose())
+
+
 def test_a_client_replaced_by_another_loop_is_closed_on_its_own_loop():
     """Calls alternating between two running loops close every client they replace."""
     import threading

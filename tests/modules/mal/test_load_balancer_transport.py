@@ -803,6 +803,38 @@ def test_a_tls_context_that_cannot_be_built_refuses_the_call_typed(
     assert not holding.is_closed
 
 
+def test_a_tls_context_that_cannot_be_built_refuses_construction_typed(
+    managers, break_tls_context
+):
+    manager = managers()
+    expected = break_tls_context()
+    with pytest.raises(ConfigurationError) as info:
+        _adapter(manager)
+    assert type(info.value.__cause__) is expected
+    assert expected.__name__ in str(info.value)
+
+
+def test_a_tls_context_that_cannot_be_built_refuses_the_manager_reads_typed(
+    managers, break_tls_context
+):
+    manager = managers()
+    adapter = _adapter(manager)
+    holding = adapter.client
+    expected = break_tls_context()
+    # The manager reads build a synchronous client of their own per read.
+    outcomes = [
+        _caught_any(adapter.get_health_status),
+        _caught_any(adapter.get_supported_models),
+        _caught_any(adapter._validate_model),
+    ]
+    for outcome in outcomes:
+        assert type(outcome) is ConfigurationError
+        assert type(outcome.__cause__) is expected
+        assert expected.__name__ in str(outcome)
+    assert adapter.client is holding
+    assert not holding.is_closed
+
+
 def test_a_pooled_connection_the_manager_closed_is_not_reused(managers):
     # The manager closes every connection after its reply; the next call
     # opens a new one instead of failing on the closed socket.
