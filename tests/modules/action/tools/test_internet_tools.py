@@ -473,14 +473,3 @@ def test_cli_cancellation_reaps_child(monkeypatch):
         assert processes[0].returncode is not None
 
     asyncio.run(scenario())
-
-
-def test_offline_research_demo(capsys):
-    from demos.demo_internet_research_team import run_offline
-
-    team = asyncio.run(run_offline())
-    assert "OFFLINE DEMO:" in capsys.readouterr().out
-    assert set(team.tool_executor.tool_registry.get_all_tools()) == {
-        "research_web",
-        "research_code",
-    }

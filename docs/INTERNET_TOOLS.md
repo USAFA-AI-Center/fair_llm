@@ -102,9 +102,6 @@ platform is unavailable: upstream can deliberately skip a live probe.
 ## Run the demo
 
 ```bash
-# Deterministic end-to-end fixture run: no GPU, model download, CLI, or network.
-python demos/demo_internet_research_team.py --offline
-
 # With already configured backends and a running local Ollama model:
 python demos/demo_internet_research_team.py --backend ollama --model qwen2.5:14b \
   --query 'Find the official Python TaskGroup documentation and explain cancellation with citations.'
@@ -121,11 +118,64 @@ ten-dispatch external budget, including delegation, and have step ceilings.
 Workers summarize cited evidence back to the manager. The existing Brave MCP demo
 remains available as a separate integration example.
 
-The offline mode substitutes explicitly labeled model and backend fixtures while
-running real registries, planners, executors, workers, and security policy. Its
-page includes hostile instructions as data. The regression tests additionally
-attempt denied tool dispatches after observing hostile content; they do not claim
-that a model will always resist prompt injection.
+The demo always uses a real model and live backends. Its default question asks
+both workers to research HTTPX. It prints each delegation and internet-tool
+result, the final answer, and the source URLs actually read and cited. A run exits
+nonzero if it does not complete a worker delegation, a web or GitHub search, a
+page read, and an answer citing a read source. This checks that retrieval happened;
+it does not certify every claim in the answer. Missing backends, model errors,
+and service failures are visible in the run; there is no fixture fallback.
+
+For the default question, install `mcporter`, authenticate `gh`, and ensure Jina
+Reader is reachable. `mcporter` 0.7.3 supports the required flags on Node 20.
+For Ollama, pull the selected model and start its server before running the demo.
+For Hugging Face, install FAIR's `grammar` extra to enable constrained decoding
+and allow enough GPU memory for the selected model.
+
+Scripted-model and backend fixtures live in
+`tests/modules/action/tools/test_internet_research_demo.py`, including the
+hostile-source regression. The tool tests additionally attempt denied dispatches
+after observing hostile content; they do not claim that a model will always
+resist prompt injection. Run this offline regression coverage with:
+
+```bash
+python -m pytest tests/modules/action/tools/test_internet_research_demo.py \
+  tests/modules/action/tools/test_internet_tools.py -q
+```
+
+### Recorded live run (2026-10-08)
+
+The default task completed with the real `Qwen/Qwen2.5-14B-Instruct` model through
+`HuggingFaceAdapter`, on one RTX A6000, with `mcporter` 0.7.3 and authenticated
+`gh`. No model or backend was mocked. With those backends on `PATH`, reproduce it
+with:
+
+```bash
+python demos/demo_internet_research_team.py --backend huggingface --model qwen25-14b
+```
+
+The event output recorded these successful operations:
+
+| Worker | Operation | Observed result |
+| --- | --- | --- |
+| `research_web` | `search_web` through Exa | Found the official HTTPX async documentation |
+| `research_code` | `search_github`, repositories query `encode/httpx`, limit 1 | Returned `https://github.com/encode/httpx` |
+| `research_web` | `read_web_page` through Jina, twice | Read `https://www.python-httpx.org/async/` |
+
+The manager completed three delegations (two web, one code), for seven external
+dispatches total under the shared ceiling of ten. Its final answer explained
+`AsyncClient`, included an `async with` / `await client.get(...)` example, and
+cited the page it read. The process exited 0 and printed:
+
+```text
+Successful tools: read_web_page, research_code, research_web, search_github, search_web
+Retrieved and cited source: https://www.python-httpx.org/async/
+```
+
+A separate live run with the smaller Ollama `llama3.2:latest` model reached all
+three services but repeated calls until it exhausted the budget and exited
+nonzero. That is not counted as a completed demo; model choice matters for
+finishing the research within these limits.
 
 ## Security boundary and limits
 
