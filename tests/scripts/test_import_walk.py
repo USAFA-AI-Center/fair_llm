@@ -110,3 +110,16 @@ def test_fairlib_walks_clean_where_every_extra_is_installed() -> None:
         timeout=600,
     )
     assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-3000:]
+
+
+def test_the_command_line_runs_with_docstrings_stripped() -> None:
+    """Under python -OO the module has no docstring; the help still prints."""
+    done = subprocess.run(
+        [sys.executable, "-OO", str(ROOT / "scripts" / "import_walk.py"), "--help"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert "Import every fairlib module" in done.stdout

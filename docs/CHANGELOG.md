@@ -2,8 +2,8 @@
 
 All notable changes to `fair-llm` will be documented in this file.
 
-The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and from 1.0.0 this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as
+The format is loosely based on the Keep a Changelog 1.1.0 convention, and from 1.0.0 this
+project follows Semantic Versioning 2.0.0 as
 [the versioning and deprecation policy](VERSIONING.md) describes.
 
 ## [Unreleased]
@@ -761,8 +761,10 @@ and from 1.0.0 this project follows [Semantic Versioning](https://semver.org/spe
   directory before the first run on chromadb 1.5 if a rollback may be needed. A Chroma server (`HttpClient`) is
   unaffected: its data migrates only when the server itself is upgraded.
 - The `local` extra needs transformers 5.6 or later, which prints no LOAD REPORT banner when a checkpoint carries a
-  buffer the model class no longer has (the legacy `embeddings.position_ids` of most BERT checkpoints), so loading a
-  `SentenceTransformerEmbedder` or a cross-encoder prints nothing of the kind.
+  buffer the model class no longer has (the legacy `embeddings.position_ids` of most BERT checkpoints). The `rag`
+  extra, which holds `SentenceTransformerEmbedder` and the cross-encoder reranker, sets no transformers floor of its
+  own: with the `local` or `all` extra, or from `uv.lock`, transformers is 5.6 or later and loading either prints
+  nothing of the kind; with `rag` alone, an earlier transformers that sentence-transformers accepts can print it.
 - fair-llm supports Python 3.11, 3.12, 3.13 and 3.14: `requires-python` is `>=3.11` with no upper bound (a bound makes
   an installer fall back to an older fair-llm instead of failing clearly), and the classifiers name each supported
   version. CI runs the suite on each of them for every pull request to `main` and every push to `main`. The license is
@@ -772,6 +774,23 @@ and from 1.0.0 this project follows [Semantic Versioning](https://semver.org/spe
   holds, every extra with what it installs, and links the versioning and deprecation policy; one Contact section
   names the address for questions, security reports and conduct concerns. The package's `Homepage` URL is its PyPI
   page. `LICENSE.md` is the MIT License text under its title, in ASCII.
+- The README names `docs/SECURITY.md`, `docs/THREAT_MODEL.md` and the capability-enforcement design record by path,
+  as it names the community files, since PyPI cannot resolve a relative link. Every file the source distribution
+  publishes (the changelog, the security guide, the threat model and the design record included) is held to the
+  public-file allowlist: the changelog names the Keep a Changelog and Semantic Versioning conventions without a
+  link, and the security guide's grant example names a placeholder provider host.
+- `from fairlib import *` needs `fair-llm[all]`: it resolves every name in `fairlib.__all__`, and on a smaller
+  install it raises `MissingExtraError` naming a missing extra. The README and `docs/VERSIONING.md` say so.
+- Every `actions/checkout` in the workflows but the demo sync's target checkout, whose push uses the credential it
+  was checked out with, sets `persist-credentials: false`, so no later step can read the job token from the git
+  configuration; the release build's tag and `main` fetches pass the read-only job token for that step alone.
+- The `standalone-security` job installs uv through the SHA-pinned `astral-sh/setup-uv` step at the version
+  `uv.lock` records and runs `make qa-standalone UV=uv`. The Security workflow's `pip-audit` job installs pip-audit
+  and uv from the lock (the same setup-uv step, then `uv sync --frozen --extra all --extra test`) instead of
+  resolving `.[all,test]` with pip; no workflow installs uv, or an extra that declares it, with pip. The constraints exported from `uv.lock` for the
+  `slim-install-tests` job and for `make qa-standalone` carry the lock's hashes, and uv checks every installed
+  package against them.
+- `scripts/release_checks.py` and `scripts/import_walk.py` print their help under `python -OO`.
 
 - The executor validates model-written data in one place
   (`ToolExecutor._validated`): the undeclared-key check, then the schema.
@@ -2056,12 +2075,21 @@ and from 1.0.0 this project follows [Semantic Versioning](https://semver.org/spe
 
 ### Added
 
-- The source distribution carries `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `docs/VERSIONING.md` and `docs/QA_AND_DEPENDENCIES.md` (a `MANIFEST.in`); the README, which PyPI renders and which cannot resolve relative links, names them by path and states the vulnerability-report contents itself.
+- The source distribution carries `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, the `Makefile`,
+  `docs/VERSIONING.md`, `docs/QA_AND_DEPENDENCIES.md`, `docs/CHANGELOG.md`, `docs/SECURITY.md`,
+  `docs/THREAT_MODEL.md` and `docs/design/0001-capability-enforcement-default.md` (a `MANIFEST.in`), so every
+  relative link in a shipped document names a shipped file; a file it does not carry (a workflow, a script, a demo,
+  a test) is named by its path in plain text. The README, which PyPI renders and which cannot resolve relative
+  links, names the community files by path and states the vulnerability-report contents itself.
 - Community and policy files: `CONTRIBUTING.md` (interface first, the per-PR design checklist, the conformance
   suites, the checks a contributor runs and the ones the maintainer runs, and Developer Certificate of Origin
   sign-off), `CODE_OF_CONDUCT.md` (Contributor Covenant 2.1), `docs/VERSIONING.md` (Semantic Versioning from 1.0.0,
-  the stable surface, concrete members with a refusing default as the only interface additions in a minor, and
-  deprecations kept for at least two minor releases and six months), issue templates that route questions and
+  the stable surface, which includes every abstract base class in `fairlib/core/interfaces/` whether or not
+  `fairlib.__all__` names it, concrete members with a refusing default as the only interface additions in a minor,
+  deprecations kept for at least two minor releases and six months, the supported CPython versions as exactly the
+  classifiers, a new one added in a minor release within three months of its final release and one dropped in a
+  minor release only after its end of life and an earlier announcement, and declared dependency floors as
+  compatibility floors with `uv.lock` the secure set), issue templates that route questions and
   security reports out of the tracker, and a pull request template. `SECURITY.md` is the public disclosure policy:
   supported versions, how to report privately, what to include, what happens next and the scope.
   `tests/test_community_files.py` holds every link, host name and email address in the public files to an

@@ -1,8 +1,8 @@
 # Pre-existing pip-audit findings on the uv.lock-resolved [all,test] export.
 # Review by: the per-id expires= date. Do not permanently suppress NEW IDs without a reason.
 # Reason: PRE-EXISTING locked baseline; each id is held by a locked version whose upgrade
-# is its own change (torch on its CUDA 12 line, the one the GPU development host's driver
-# runs; protobuf and pyasn1 as transitive locks; chromadb with no fix).
+# is its own change (torch stays on its CUDA 12 line; protobuf and pyasn1 as transitive
+# locks; chromadb with no fix).
 # Format: ID  # package==version  expires=YYYY-MM-DD
 # pip_audit_baseline.py refuses an entry with no expires= date or one whose date has
 # passed, so every suppression is re-reviewed or removed by its date.

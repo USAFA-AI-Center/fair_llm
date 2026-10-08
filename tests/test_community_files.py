@@ -40,6 +40,10 @@ PUBLIC_FILES = (
     "CODE_OF_CONDUCT.md",
     "docs/VERSIONING.md",
     "docs/QA_AND_DEPENDENCIES.md",
+    "docs/CHANGELOG.md",
+    "docs/SECURITY.md",
+    "docs/THREAT_MODEL.md",
+    "docs/design/0001-capability-enforcement-default.md",
     ".github/pull_request_template.md",
     ".github/ISSUE_TEMPLATE/bug_report.md",
     ".github/ISSUE_TEMPLATE/feature_request.md",
@@ -213,3 +217,45 @@ def _without_approved(text: str) -> str:
 def test_every_host_name_is_in_an_approved_link_or_address(name: str) -> None:
     found = {m.group(0) for m in _HOST.finditer(_without_approved(_text(name)))}
     assert not found, (name, sorted(found))
+
+
+# Files a public document names by path without linking them: a reader of the
+# public page opens them next, so they carry no address or host name either.
+NAMED_FILES = (
+    "Makefile",
+    ".github/dependabot.yml",
+    "scripts/pip-audit-ignore.txt",
+)
+
+
+def test_every_named_file_is_named_in_a_public_file() -> None:
+    public = "\n".join(_text(name) for name in PUBLIC_FILES)
+    for name in NAMED_FILES:
+        assert name in public, name
+
+
+@pytest.mark.parametrize("name", NAMED_FILES)
+def test_a_named_file_carries_no_address_or_host_name(name: str) -> None:
+    text = _without_approved(_text(name))
+    assert not set(_EMAIL.findall(text)), name
+    found = {m.group(0) for m in _HOST.finditer(text)}
+    assert not found, (name, sorted(found))
+
+
+def test_the_versioning_policy_states_the_python_window_and_the_floors() -> None:
+    """The Python rule names the add window and the end-of-life drop, the
+    dependency rule says a floor is for compatibility and the lock is the
+    secure set, and the interface classes are stable outside fairlib.__all__."""
+    text = " ".join(_text("docs/VERSIONING.md").split())
+    for phrase in (
+        "no later than three months after its final release",
+        "dropped only after its end of life, in a minor release",
+        "a compatibility floor, not a security floor",
+        "The secure set is `uv.lock`",
+        "No release lowers an upper bound below a version a previous 1.x release accepted",
+        "whether or not `fairlib.__all__` names them",
+        "needs `fair-llm[all]`",
+    ):
+        assert phrase in text, phrase
+    assert "every CPython version that is not past its end of life" not in text
+    assert "never narrows a range" not in text

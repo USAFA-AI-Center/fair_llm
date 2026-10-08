@@ -430,15 +430,42 @@ def test_the_standalone_row_installs_every_extra_it_pins() -> None:
 
 
 def test_the_workflow_runs_the_standalone_row() -> None:
-    """A standalone-security job installs uv and runs make qa-standalone."""
+    """A standalone-security job installs the locked uv through the pinned
+    setup-uv step and runs make qa-standalone with that uv."""
     data = yaml.safe_load(
         (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
     )
     job = data["jobs"]["standalone-security"]
     assert job["name"] == "standalone-security"
     runs = [step.get("run", "") for step in job["steps"]]
-    assert any(run.strip() == "pip install uv" for run in runs)
-    assert any(run.startswith("make qa-standalone") for run in runs)
+    assert not any("pip install" in run for run in runs), runs
+    setup = [
+        step
+        for step in job["steps"]
+        if step.get("uses", "").startswith("astral-sh/setup-uv@")
+    ]
+    assert len(setup) == 1
+    assert setup[0]["with"]["version-file"] == "uv.lock"
+    assert any(run.startswith("make qa-standalone UV=uv") for run in runs), runs
+
+
+def test_the_locked_installs_check_the_lock_hashes() -> None:
+    """The constraints that pin the slim job and make qa-standalone to uv.lock
+    carry the lock's hashes, and the install checks them."""
+    tests_yml = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
+    )
+    slim = "\n".join(
+        step.get("run", "") for step in tests_yml["jobs"]["slim-install-tests"]["steps"]
+    )
+    standalone = _makefile_recipe(
+        (ROOT / "Makefile").read_text(encoding="utf-8"), "qa-standalone"
+    )
+    for name, block in (("slim-install-tests", slim), ("qa-standalone", standalone)):
+        assert "export --frozen" in block or "export --locked" in block, name
+        assert "--no-hashes" not in block, name
+        assert "--no-verify-hashes" not in block, name
+        assert re.search(r"\s-c\s", block), name
 
 
 _USES = re.compile(r"^\s*(?:-\s+)?uses:\s*(\S+)(.*)$")

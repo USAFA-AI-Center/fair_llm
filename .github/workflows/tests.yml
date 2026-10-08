@@ -41,6 +41,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Set up Python ${{ matrix.python-version }}
@@ -76,6 +77,8 @@ jobs:
         python-version: ${{ fromJSON(github.event_name == 'push' && github.ref != 'refs/heads/main' && '["3.11", "3.14"]' || '["3.11", "3.12", "3.13", "3.14"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python ${{ matrix.python-version }}
         id: python
@@ -90,10 +93,11 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
 
-      # The base install and pytest, nothing else, at their locked versions.
+      # The base install and pytest, nothing else, at their locked versions;
+      # uv checks each against the hashes the exported constraints carry.
       - name: Install the base and pytest alone
         run: |
-          uv export --frozen --extra test --no-emit-project --no-hashes --no-annotate -o "$RUNNER_TEMP/constraints.txt"
+          uv export --frozen --extra test --no-emit-project --no-annotate -o "$RUNNER_TEMP/constraints.txt"
           uv venv --python "${{ steps.python.outputs.python-path }}" .venv
           uv pip install --python .venv/bin/python -c "$RUNNER_TEMP/constraints.txt" -e . pytest
 
@@ -114,6 +118,8 @@ jobs:
         python-version: ${{ fromJSON(github.event_name == 'push' && github.ref != 'refs/heads/main' && '["3.11", "3.14"]' || '["3.11", "3.12", "3.13", "3.14"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python ${{ matrix.python-version }}
         id: python
@@ -197,6 +203,8 @@ jobs:
               tests/modules/action/tools/test_advanced_calculator_tool.py
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python ${{ matrix.python-version }}
         id: python
@@ -237,6 +245,8 @@ jobs:
             resolution: highest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python ${{ matrix.python-version }}
         id: python
@@ -268,15 +278,16 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: "3.12"
-          cache: pip
+          persist-credentials: false
 
-      - name: Install uv
-        run: pip install uv
+      - name: Install uv (the version uv.lock records)
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          version-file: uv.lock
+          enable-cache: true
+          cache-dependency-glob: uv.lock
 
+      # The recipe needs no Python of its own: uv installs the managed CPython.
       - name: make qa-standalone (security tests on a uv-managed CPython 3.13, uv.lock deps)
-        run: make qa-standalone PYTHON=python
+        run: make qa-standalone UV=uv

@@ -18,7 +18,7 @@ Local commands and CI share the same recipes ([`Makefile`](../Makefile)).
 | `make build-constraints` | `release_checks.py build-constraints`: the `[build-system]` requirements pinned to their `uv.lock` versions with every lock hash, into `build-constraints.txt` | release refresh (not a CI gate) |
 | `make qa-integrity` | `uv lock --check` + optional drift of `requirements.txt` and `build-constraints.txt` against `uv.lock` | Tests: lock check only (`CHECK_REQUIREMENTS_DRIFT=0`); Release build: both drifts |
 | `make package-smoke` | The sdist and the wheel in `DIST=<dir>` (the release workflow passes the files it built), or, with `DIST` empty, both built by `uv build --build-constraints build-constraints.txt --require-hashes` + `twine check --strict` on both + the wheel and the sdist each installed into a clean venv + `fairlib/py.typed` in the wheel + `pyright --verifytypes fairlib` on the installed wheel (fails without the marker, and fails when type completeness falls below the committed floor in `scripts/pyright-floor.txt` via `pyright_baseline.py check-verifytypes --floor`) + the evaluation data (`routes.yml` and the fixtures) in the wheel and in the sdist install + the isolation escape suite against the installed wheel | Tests / `package-smoke`; Release build / `build` |
-| `make qa-standalone` | The security tests (`tests/modules/security`) under a uv-managed CPython 3.13 (`STANDALONE_PYTHON`), with the base, the `openai` extra and the `test` extra at their `uv.lock` versions, run from a copy of the working tree | Tests / `standalone-security` |
+| `make qa-standalone` | The security tests (`tests/modules/security`) under a uv-managed CPython 3.13 (`STANDALONE_PYTHON`), with the base, the `openai` extra and the `test` extra at their `uv.lock` versions, checked against the lock's hashes, run from a copy of the working tree | Tests / `standalone-security` |
 | `make qa-deep` | `qa` + `qa-security` + `qa-semgrep` + `qa-integrity` + `package-smoke` + `qa-standalone` | all of the above |
 
 Defaults use `.venv` via a single `PYTHON` (then `$(PYTHON) -m ruff` etc.). On CI:
@@ -28,7 +28,7 @@ uv sync --frozen --extra all --extra test   # the lock, into .venv
 make qa PYTHON=.venv/bin/python BASE_SHA="$BASE_SHA"
 make install-security-cli
 make qa-gitleaks qa-actionlint BASE_SHA="$BASE_SHA"
-python scripts/pip_audit_baseline.py
+.venv/bin/python scripts/pip_audit_baseline.py   # pip-audit and uv from the lock
 make qa-semgrep PYTHON=python   # after pip install semgrep==1.110.0
 make qa-integrity PYTHON=.venv/bin/python CHECK_REQUIREMENTS_DRIFT=0
 ```
@@ -43,8 +43,9 @@ make qa-integrity PYTHON=.venv/bin/python CHECK_REQUIREMENTS_DRIFT=0
 
 - `unit-tests` and `package-smoke` install `uv.lock` with `uv sync --frozen`.
 - `slim-install-tests` installs the base and pytest alone (locked versions,
-  no `[test]` extra), checks that numpy, PIL, sympy and openai are absent, and
-  runs the test files marked `slim` with pytest alone.
+  checked against the lock's hashes, no `[test]` extra), checks that numpy,
+  PIL, sympy and openai are absent, and runs the test files marked `slim` with
+  pytest alone.
 - `extra-<name>` (Python 3.12) installs that extra and `[test]` from the lock,
   runs `scripts/import_walk.py --require <name>` (every fairlib module imports,
   or raises `MissingExtraError` naming an extra the environment does not
@@ -55,6 +56,18 @@ make qa-integrity PYTHON=.venv/bin/python CHECK_REQUIREMENTS_DRIFT=0
 - Every job runs on `ubuntu-24.04`, and every Action is pinned by commit SHA
   with its version in a comment (Dependabot's `github-actions` ecosystem
   updates both).
+- Every job that runs uv in any form (the `uv` command, `python -m uv`, a
+  `make` target whose recipe calls uv, or a script that runs the uv module,
+  such as `scripts/pip_audit_baseline.py`) installs it with the SHA-pinned
+  `astral-sh/setup-uv` step at the version `uv.lock` records. No job installs
+  uv, or an extra that declares it, with `pip install`; the `pip-audit` job
+  takes pip-audit and uv from the lock (`uv sync --frozen --extra all --extra
+  test`).
+- Every checkout but one sets `persist-credentials: false`, so no later step
+  reads the job token from the git configuration; the release build passes
+  the read-only job token to its tag and `main` fetches for that step alone.
+  The one exception is the demo sync's target checkout, whose push uses the
+  credential it was checked out with.
 - A pull request run, and a run for a push to a branch other than `main`, is
   cancelled by the next push to the same head; a run for `main`, a tag or a
   manual run is never cancelled, so every commit on `main` keeps a completed
@@ -62,7 +75,8 @@ make qa-integrity PYTHON=.venv/bin/python CHECK_REQUIREMENTS_DRIFT=0
 
 `security.yml` does **not** call `make qa-security` as one job: it runs
 `gitleaks-and-actionlint` (`make qa-gitleaks qa-actionlint BASE_SHA=...`) and
-`pip-audit` (`python scripts/pip_audit_baseline.py`) separately. Pass
+`pip-audit` (`.venv/bin/python scripts/pip_audit_baseline.py` after a
+`uv sync --frozen` of the lock) separately. Pass
 `BASE_SHA` so gitleaks uses the PR-base history scan; an empty `BASE_SHA`
 falls back to the local `--no-git` tree scan (a different scan).
 
@@ -128,16 +142,18 @@ signatures no caller can use. A new faiss call adds its signature to the stub.
 
 ## Coverage floor
 
-Measured on `main` @ `3f8bfcd` (2026-08-28): ~**88%** line coverage of `fairlib`
-with the full unit suite. CI fails under **85%**. Do not lower the floor or add
-coverage omit rules to obtain green.
+`make qa` fails when line coverage of `fairlib` under the full unit suite is
+below **85%** (`COV_FAIL_UNDER` in the `Makefile`). Do not lower the floor or
+add coverage omit rules to obtain green.
 
 ## Updating dependencies
 
 1. Edit the ranges in `pyproject.toml`: every requirement has a floor the suite
    was proven on, and an upper bound only where
    `tests/test_dependency_declarations.py` allows one. The exact versions live
-   in `uv.lock`.
+   in `uv.lock`. A floor is a compatibility floor, not a security floor: it can
+   admit a version with a known advisory. The secure set is `uv.lock`, which CI
+   installs (`uv sync --frozen`) and pip-audit checks.
 2. Refresh `uv.lock` (`uv lock`) whenever you change the resolved set or bump
    the package version - a version bump without a lock refresh fails
    `uv lock --check`.
@@ -188,7 +204,7 @@ backend or from this workflow's artifact after checking the run's provenance
 
 ## Dependency automation
 
-Dependabot opens weekly pull requests ([`.github/dependabot.yml`](../.github/dependabot.yml)):
+Dependabot opens weekly pull requests (`.github/dependabot.yml` in the repository):
 
 | Ecosystem | Directory | Schedule | Open pull request limit |
 |-----------|-----------|----------|-------------------------|
@@ -214,7 +230,7 @@ merged automatically.
 
 ### pip-audit baseline
 
-[`scripts/pip-audit-ignore.txt`](../scripts/pip-audit-ignore.txt) lists the
+`scripts/pip-audit-ignore.txt` in the repository lists the
 advisory ids a live audit of the locked `[all,test]` export reports and that
 the lock cannot clear yet (no fixed release, or an upgrade that is its own
 change), each with the locked package it applies to and its own

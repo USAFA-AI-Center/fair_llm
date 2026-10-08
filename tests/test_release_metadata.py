@@ -360,10 +360,21 @@ def test_the_readme_base_install_is_the_declared_base() -> None:
 
 
 def test_the_readme_names_the_stability_promise_without_a_relative_link() -> None:
-    """PyPI renders the README and cannot resolve a relative link, so the policy is named by path."""
+    """PyPI renders the README and cannot resolve a relative link, so the policy
+    and every other repository file are named by path; only absolute links and
+    in-page anchors are links."""
+    from tests.test_community_files import _targets
+
     readme = _readme()
     assert "docs/VERSIONING.md" in readme
     assert "](docs/VERSIONING.md)" not in readme
+    relative = sorted(
+        target
+        for target in _targets(readme)
+        if not re.match(r"[a-z][a-z0-9+.-]*:", target, re.IGNORECASE)
+        and not target.startswith("#")
+    )
+    assert not relative, relative
 
 
 def test_the_project_urls_are_public_pages() -> None:
@@ -421,3 +432,159 @@ def test_the_source_distribution_carries_the_files_the_readme_names() -> None:
     assert named <= listed, sorted(named - listed)
     for name in listed:
         assert (ROOT / name).is_file(), name
+
+
+def test_no_checkout_leaves_the_token_in_the_git_config() -> None:
+    """Every checkout sets persist-credentials false, so no later step (a
+    dependency's build script, a test) can read the job token from .git/config.
+    The one exception is the target checkout of the demo sync, whose own push
+    uses the credential it was checked out with."""
+    from tests.github_expressions import workflow, workflow_names
+
+    checkouts = 0
+    for name in workflow_names():
+        for job_id, job in workflow(name)["jobs"].items():
+            for step in job["steps"]:
+                if not step.get("uses", "").startswith("actions/checkout@"):
+                    continue
+                checkouts += 1
+                options = step.get("with", {})
+                if name == "sync-folder.yml" and options.get("path") == "target-repo":
+                    assert "persist-credentials" not in options, (name, job_id)
+                    continue
+                assert options.get("persist-credentials") is False, (name, job_id)
+    assert checkouts >= 8
+
+
+def test_uv_comes_only_from_the_pinned_setup_step() -> None:
+    """A job that runs uv installs the version uv.lock records through the
+    SHA-pinned setup-uv step, never with an unpinned pip install."""
+    from tests.github_expressions import workflow, workflow_names
+
+    for name in workflow_names():
+        for job_id, job in workflow(name)["jobs"].items():
+            runs = "\n".join(step.get("run", "") for step in job["steps"])
+            assert not re.search(r"pip install[^\n]*\buv\b", runs), (name, job_id)
+            if not re.search(r"(^|\s)uv\s|UV=uv", runs):
+                continue
+            setup = [
+                step
+                for step in job["steps"]
+                if step.get("uses", "").startswith("astral-sh/setup-uv@")
+            ]
+            assert len(setup) == 1, (name, job_id)
+            assert setup[0]["with"]["version-file"] == "uv.lock", (name, job_id)
+
+
+def _shipped_files() -> set[str]:
+    """The repository files the source distribution carries beside the package:
+    the readme and the license files pyproject names, and every MANIFEST.in
+    include (the manifest holds include lines only, so this list is whole)."""
+    project = _pyproject()["project"]
+    shipped = {project["readme"], *project["license-files"], "pyproject.toml"}
+    for line in (ROOT / "MANIFEST.in").read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        directive, _, name = line.strip().partition(" ")
+        assert directive == "include" and name and " " not in name.strip(), line
+        shipped.add(name.strip())
+    return shipped
+
+
+def test_every_relative_link_in_a_shipped_document_resolves_in_the_sdist() -> None:
+    """A link in a shipped Markdown file names another shipped file, so the
+    source distribution holds no dangling link; a file not worth shipping is
+    named by its path in plain text instead."""
+    import posixpath
+
+    from tests.test_community_files import _targets
+
+    shipped = _shipped_files()
+    documents = sorted(name for name in shipped if name.endswith(".md"))
+    assert {"SECURITY.md", "CONTRIBUTING.md", "docs/VERSIONING.md"} <= set(documents)
+    for name in documents:
+        assert (ROOT / name).is_file(), name
+        text = (ROOT / name).read_text(encoding="utf-8")
+        for target in sorted(_targets(text)):
+            if re.match(r"[a-z][a-z0-9+.-]*:", target, re.IGNORECASE):
+                continue
+            path = target.split("#", 1)[0]
+            if not path:
+                continue
+            resolved = posixpath.normpath(posixpath.join(posixpath.dirname(name), path))
+            assert resolved in shipped, (name, target)
+
+
+def _extras_with(package: str) -> set[str]:
+    """The fair-llm extras whose closure, through fair-llm[...] references,
+    declares package."""
+    declared = _pyproject()["project"]["optional-dependencies"]
+
+    def closure(extra: str, seen: frozenset[str] = frozenset()) -> set[str]:
+        names: set[str] = set()
+        for requirement in declared[extra]:
+            nested = re.match(r"fair-llm\[([a-z,]+)\]", requirement)
+            if nested is None:
+                names.add(_requirement_name(requirement))
+                continue
+            for name in nested.group(1).split(","):
+                if name not in seen:
+                    names |= closure(name, seen | {extra})
+        return names
+
+    return {extra for extra in declared if package in closure(extra)}
+
+
+def _runs_uv(run: str) -> bool:
+    """Whether a run block calls uv: the command, the module, a make target whose
+    recipe calls $(UV), or a repository script that runs the uv module."""
+    if re.search(r"(^|[\s;&|(])uv\s|UV=uv|-m\s+uv\b", run):
+        return True
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    for line in run.splitlines():
+        command = re.match(r"\s*make\s+(.*)", line)
+        if command is None:
+            continue
+        for target in command.group(1).split():
+            if "=" in target:
+                continue
+            found = re.search(
+                rf"^{re.escape(target)}:.*?(?=^\S|\Z)",
+                makefile,
+                re.MULTILINE | re.DOTALL,
+            )
+            if found and "$(UV)" in found.group(0):
+                return True
+    for script in re.findall(r"scripts/[\w-]+\.py", run):
+        source = (ROOT / script).read_text(encoding="utf-8")
+        if re.search(r"\"-m\",\s*\"uv\"|-m uv\b", source):
+            return True
+    return False
+
+
+def test_no_job_resolves_uv_with_pip_and_every_uv_job_installs_the_locked_one() -> None:
+    """No workflow installs uv, or an extra that declares it, with pip; every
+    job that runs uv in any form, directly, through make or through a script,
+    sets up the version uv.lock records with the SHA-pinned setup-uv step."""
+    from tests.github_expressions import workflow, workflow_names
+
+    uv_extras = _extras_with("uv")
+    assert "test" in uv_extras
+    for name in workflow_names():
+        for job_id, job in workflow(name)["jobs"].items():
+            runs = "\n".join(step.get("run", "") for step in job["steps"])
+            # uv pip install is uv itself resolving (the resolution legs test the
+            # declared ranges that way); a plain pip install is what is checked.
+            for line in re.findall(r"(?<!uv )pip install[^\n]*", runs):
+                assert not re.search(r"\buv\b", line), (name, job_id, line)
+                for extras in re.findall(r"\.\[([a-z,]+)\]", line):
+                    assert not set(extras.split(",")) & uv_extras, (name, job_id, line)
+            if not _runs_uv(runs):
+                continue
+            setup = [
+                step
+                for step in job["steps"]
+                if step.get("uses", "").startswith("astral-sh/setup-uv@")
+            ]
+            assert len(setup) == 1, (name, job_id)
+            assert setup[0]["with"]["version-file"] == "uv.lock", (name, job_id)

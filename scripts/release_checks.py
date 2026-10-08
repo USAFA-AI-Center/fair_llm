@@ -33,6 +33,8 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
+# The help text, held apart from the docstring, which python -OO strips.
+DESCRIPTION = "The release workflow's guards and the build-constraints generator."
 ROOT = Path(__file__).resolve().parents[1]
 TESTS_WORKFLOW = ".github/workflows/tests.yml"
 
@@ -136,7 +138,7 @@ def _load_toml(path: Path) -> dict:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=DESCRIPTION)
     commands = parser.add_subparsers(dest="command", required=True)
     tag = commands.add_parser("tag-version")
     tag.add_argument("tag")

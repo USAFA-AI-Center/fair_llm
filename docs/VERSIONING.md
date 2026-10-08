@@ -11,8 +11,9 @@ From 1.0.0, fair-llm follows Semantic Versioning 2.0.0. A version is
 - a patch release (1.4.0 -> 1.4.1) fixes defects and changes no stable
   surface;
 - a minor release (1.4 -> 1.5) adds to the stable surface, deprecates parts of
-  it, and may raise a dependency floor, add an extra, or support a new Python;
-  it removes and breaks nothing;
+  it, and may raise a dependency floor, add an extra, add a new CPython version
+  or drop one past its end of life (see Python versions and Dependencies
+  below); it removes and breaks nothing else;
 - a major release (1.x -> 2.0) may remove or change any part of the stable
   surface. Each removal and change is listed in the changelog with a migration
   note.
@@ -29,8 +30,14 @@ The promise covers exactly these:
 
 - every name in `fairlib.__all__`, with its signature and type annotations
   (the package ships `py.typed`), imported from the top level
-  (`from fairlib import SimpleAgent`);
-- the abstract base classes in `fairlib/core/interfaces/`: their members,
+  (`from fairlib import SimpleAgent`). A name whose module needs an extra
+  resolves once that extra is installed, so `from fairlib import *`, which
+  resolves every name, needs `fair-llm[all]`; on a smaller install it raises
+  `MissingExtraError` naming the extra;
+- the abstract base classes in `fairlib/core/interfaces/`, whether or not
+  `fairlib.__all__` names them (`AbstractToolExecutor`,
+  `AbstractLanguageModel` and `AbstractWorkQueue` are imported from their own
+  module, such as `fairlib.core.interfaces.executor`): their names, members,
   signatures and documented contracts;
 - the error taxonomy: the `FairlibError` subclasses, their hierarchy (which
   type a caller catches) and their documented fields;
@@ -47,7 +54,8 @@ Not covered, and free to change in any release:
 
 - names that start with an underscore, and attributes documented as private;
 - imports from deeper modules (`fairlib.modules...`, `fairlib.core...`) of
-  names that are not in `fairlib.__all__`;
+  names that are not in `fairlib.__all__`, except the abstract base classes in
+  `fairlib/core/interfaces/` named above;
 - the text of error messages, warnings and log lines (route on the error type
   and its fields, not its message);
 - prompt wording, rendered tool descriptions and other text fairlib sends to a
@@ -82,14 +90,28 @@ leave users exposed; the changelog says so and gives the migration.
 
 ## Python versions
 
-Each 1.x minor release supports every CPython version that is not past its end
-of life on the day of the release. Support for a version past its end of life
-is dropped in a minor release, announced in the changelog. The supported
-versions are the classifiers on PyPI and the `requires-python` floor.
+The supported CPython versions are exactly the ones the Python version
+classifiers on PyPI name, from the `requires-python` floor up; CI runs the
+suite on each of them.
+
+- A new CPython version is added in a minor release once the full suite
+  passes on it, no later than three months after its final release.
+- A supported version is dropped only after its end of life, in a minor
+  release, and only after the changelog has announced the drop in an earlier
+  release.
+- A patch release neither adds nor drops a version.
 
 ## Dependencies
 
 Dependencies are declared as ranges with a proven floor; an upper bound is set
-only where a dependency's next major is known to break fairlib. A minor release
-may raise a floor or widen a range; it never narrows a range to exclude
-versions a previous 1.x release accepted, except for a security fix.
+only where a dependency's next major is known to break fairlib.
+
+A declared floor is a compatibility floor, not a security floor: it is the
+oldest version the suite passes on, and it can admit a version with a known
+advisory. The secure set is `uv.lock`, which CI installs and audits; an
+application keeps its own lock file current in the same way.
+
+A minor release may raise a floor, announced in the changelog, or widen a
+range. No release lowers an upper bound below a version a previous 1.x
+release accepted. A patch release changes a range only for a security fix,
+and the changelog says so.

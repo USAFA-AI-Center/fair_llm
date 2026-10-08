@@ -61,7 +61,7 @@ pip install "fair-llm[math]"          # + AdvancedCalculusTool
 pip install "fair-llm[all]"           # every extra above
 ```
 
-Extras combine: `pip install "fair-llm[openai,rag]"`.
+Extras combine: `pip install "fair-llm[openai,rag]"`. `from fairlib import *` resolves every exported name, so it needs `fair-llm[all]`; on a smaller install it raises `MissingExtraError` naming a missing extra, and importing the names you use (`from fairlib import SimpleAgent`) needs only their extras.
 
 | Extra | Installs | For |
 |-------|----------|-----|
@@ -113,9 +113,10 @@ or list the grants under `security.grants` in `settings.yml` and build the
 manager with `BasicSecurityManager.from_settings(settings)` (`grants: {}` is
 the deny-all bag; `grants: null`, the shipped value, enforces none).
 This is the deliberate 1.0 default; changing it requires a major version.
-See the [copyable secure agent configuration](docs/SECURITY.md),
-[threat model](docs/THREAT_MODEL.md), and
-[design record](docs/design/0001-capability-enforcement-default.md).
+See the copyable secure agent configuration (docs/SECURITY.md), the threat
+model (docs/THREAT_MODEL.md), and the design record
+(docs/design/0001-capability-enforcement-default.md), all in the source
+distribution.
 
 **Network egress allowlist:** `BasicSecurityManager(allowed_egress=...)` and tool
 `network_egress` declarations validate declared targets only. This is NOT a network
@@ -363,8 +364,8 @@ answer = result.value if result.completed else result.raised.text
   reports, not a tamper-proof one, because the student code shares the
   interpreter with pytest.
 
-See [docs/SECURITY.md](docs/SECURITY.md) and
-[docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) for the full boundary.
+See docs/SECURITY.md and docs/THREAT_MODEL.md in the source distribution for
+the full boundary.
 
 Point the framework at your own config instead of the packaged `settings.yml`:
 

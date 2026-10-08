@@ -25,6 +25,8 @@ from typing import Mapping, Optional, Sequence
 
 from packaging.requirements import Requirement
 
+# The help text, held apart from the docstring, which python -OO strips.
+DESCRIPTION = "Import every fairlib module and check each optional-dependency refusal."
 ROOT = Path(__file__).resolve().parents[1]
 SELF = "fair-llm"
 
@@ -107,7 +109,7 @@ def _declared_extras() -> dict[str, list[str]]:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=DESCRIPTION)
     parser.add_argument(
         "--require",
         action="append",

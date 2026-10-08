@@ -206,3 +206,16 @@ def test_the_command_line_refuses_with_exit_one(tmp_path: Path) -> None:
         timeout=60,
     )
     assert done.returncode == 1
+
+
+def test_the_command_line_runs_with_docstrings_stripped() -> None:
+    """Under python -OO the module has no docstring; the help still prints."""
+    done = subprocess.run(
+        [sys.executable, "-OO", str(ROOT / "scripts" / "release_checks.py"), "--help"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert "guards" in done.stdout

@@ -92,6 +92,36 @@ def test_all_public_names_resolve_via_getattr() -> None:
             assert value is not None
 
 
+def test_a_star_import_needs_the_extras_of_the_gated_exports() -> None:
+    """A star import resolves every name in fairlib.__all__, so it succeeds
+    only where every gated export's extra is installed (fair-llm[all] covers
+    them) and otherwise fails typed, naming an extra."""
+    import subprocess
+    import sys
+
+    import fairlib
+
+    absent = set()
+    for name, extra in _EXTRA_GATED_EXPORTS.items():
+        try:
+            getattr(fairlib, name)
+        except MissingExtraError:
+            absent.add(extra)
+    done = subprocess.run(
+        [sys.executable, "-c", "from fairlib import *"],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    if not absent:
+        assert done.returncode == 0, done.stderr[-2000:]
+        return
+    assert done.returncode != 0
+    tail = done.stderr[-2000:]
+    assert "MissingExtraError" in tail, tail
+    assert any(f"fair-llm[{extra}]" in tail for extra in absent), tail
+
+
 def test_lazy_map_keys_have_type_checking_imports() -> None:
     import fairlib
 

@@ -35,10 +35,12 @@ def workflow(name: str) -> dict:
 
 
 def workflow_names() -> list[str]:
+    """The file names of every workflow, sorted."""
     return sorted(path.name for path in WORKFLOWS.glob("*.yml"))
 
 
 def _tokens(text: str) -> list[tuple[str, str]]:
+    """Split an expression into (kind, text) tokens; unreadable text raises."""
     found: list[tuple[str, str]] = []
     position = 0
     text = text.rstrip()
@@ -53,25 +55,32 @@ def _tokens(text: str) -> list[tuple[str, str]]:
 
 
 def truthy(value: Any) -> bool:
+    """Whether GitHub treats value as true: null, false, 0 and "" are false."""
     return value not in (None, False, 0, "")
 
 
 def _equal(left: Any, right: Any) -> bool:
+    """Compare two values as GitHub does: strings without case."""
     if isinstance(left, str) and isinstance(right, str):
         return left.lower() == right.lower()
     return left == right
 
 
 class _Parser:
+    """A recursive-descent reader of one expression against a context."""
+
     def __init__(self, text: str, context: Mapping[str, Any]) -> None:
+        """Tokenize text and hold the context its names are read from."""
         self.tokens = _tokens(text)
         self.index = 0
         self.context = context
 
     def peek(self) -> tuple[str, str]:
+        """The next token, or an empty pair at the end."""
         return self.tokens[self.index] if self.index < len(self.tokens) else ("", "")
 
     def take(self, value: str | None = None) -> tuple[str, str]:
+        """Consume the next token, which must be value when one is given."""
         token = self.peek()
         if value is not None and token[1] != value:
             raise ValueError(f"expected {value!r}, found {token[1]!r}")
@@ -79,12 +88,14 @@ class _Parser:
         return token
 
     def parse(self) -> Any:
+        """Read the whole expression; tokens left over raise."""
         value = self.either()
         if self.index != len(self.tokens):
             raise ValueError(f"unread tokens: {self.tokens[self.index :]}")
         return value
 
     def either(self) -> Any:
+        """Read an || chain, which returns the first truthy operand or the last."""
         value = self.both()
         while self.peek()[1] == "||":
             self.take()
@@ -93,6 +104,7 @@ class _Parser:
         return value
 
     def both(self) -> Any:
+        """Read an && chain, which returns the first falsy operand or the last."""
         value = self.compare()
         while self.peek()[1] == "&&":
             self.take()
@@ -101,6 +113,7 @@ class _Parser:
         return value
 
     def compare(self) -> Any:
+        """Read one == or != comparison, or a lone operand."""
         value = self.unary()
         if self.peek()[1] in ("==", "!="):
             operator = self.take()[1]
@@ -110,12 +123,14 @@ class _Parser:
         return value
 
     def unary(self) -> Any:
+        """Read a ! negation, or a primary value."""
         if self.peek()[1] == "!":
             self.take()
             return not truthy(self.unary())
         return self.primary()
 
     def primary(self) -> Any:
+        """Read a literal, a parenthesized expression, a call or a context path."""
         kind, text = self.take()
         if kind == "string":
             return text[1:-1].replace("''", "'")
@@ -139,6 +154,7 @@ class _Parser:
         return value
 
     def call(self, function: str) -> Any:
+        """Read the arguments of fromJSON, startsWith or format and apply it."""
         self.take("(")
         arguments = []
         while self.peek()[1] != ")":
@@ -170,6 +186,7 @@ def evaluate(text: str, context: Mapping[str, Any]) -> Any:
 
 
 def render_value(value: Any) -> str:
+    """The text GitHub substitutes for a value: null is empty, booleans lowercase."""
     if value is None:
         return ""
     if isinstance(value, bool):

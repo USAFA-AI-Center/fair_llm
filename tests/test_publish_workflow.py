@@ -88,10 +88,7 @@ def test_no_cache_is_read_or_written() -> None:
 
 def test_the_tag_is_annotated_on_main_and_names_the_version() -> None:
     runs = "\n".join(step.get("run", "") for step in _steps())
-    assert (
-        'git fetch --no-tags --force origin "+refs/tags/${TAG}:refs/tags/${TAG}"'
-        in runs
-    )
+    assert 'fetch --no-tags --force origin "+refs/tags/${TAG}:refs/tags/${TAG}"' in runs
     assert 'test "$(git cat-file -t "refs/tags/${TAG}")" = tag' in runs
     assert 'git merge-base --is-ancestor "$GITHUB_SHA" origin/main' in runs
     assert 'scripts/release_checks.py tag-version "$TAG"' in runs
@@ -170,3 +167,19 @@ def test_twine_checks_and_the_build_frontend_is_not_a_test_tool() -> None:
     names = {re.split(r"[<>=!~\[; ]", requirement)[0] for requirement in test_extra}
     assert "twine" in names
     assert "build" not in names
+
+
+def test_the_tag_and_main_fetches_carry_the_job_token_for_that_step_alone() -> None:
+    """The checkout keeps no credential, so the step that fetches the tag and
+    main passes the read-only job token in its own environment."""
+    step = _steps()[_index("git cat-file -t")]
+    assert step["env"]["GH_TOKEN"] == "${{ github.token }}"
+    fetches = [
+        line
+        for line in step["run"].splitlines()
+        if "git " in line and " fetch " in line
+    ]
+    assert len(fetches) == 2, fetches
+    assert all('-c "http.extraheader=$auth"' in line for line in fetches), fetches
+    checkout = _steps()[_index("actions/checkout@")]
+    assert checkout["with"]["persist-credentials"] is False

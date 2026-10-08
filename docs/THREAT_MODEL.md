@@ -1,9 +1,8 @@
 # Agent threat model
 
-This page describes the capability-enforcement boundary for the 1.0 contract
-([#224](https://github.com/USAFA-AI-Center/fair_llm/issues/224)). It covers
-resource grants for tools, paths, hosts, and models - not every deployment
-threat.
+This page describes the capability-enforcement boundary for the 1.0 contract.
+It covers resource grants for tools, paths, hosts, and models - not every
+deployment threat.
 
 ## Trust and assets
 
@@ -85,7 +84,7 @@ executor's own manager only, never of an enclosing manager it inherits. A
 tool that catches the refusal and returns normally, or an executor that
 settles it without chaining it as the cause, turns it into an observation.
 
-The [integration tests](../tests/modules/security/test_secure_configuration.py)
+The integration tests (`tests/modules/security/test_secure_configuration.py`)
 build agents from this configuration and exercise all four refusals. They
 also confirm explicitly permitted operations succeed and the no-bag default
 remains permissive for grant checks.

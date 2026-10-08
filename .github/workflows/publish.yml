@@ -37,13 +37,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: The tag is annotated, points at this commit, and the commit is on main
+        # The checkout keeps no credential (persist-credentials: false), so the
+        # two fetches carry the read-only job token for this step alone.
         env:
           TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git fetch --no-tags --force origin "+refs/tags/${TAG}:refs/tags/${TAG}"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c "http.extraheader=$auth" fetch --no-tags --force origin "+refs/tags/${TAG}:refs/tags/${TAG}"
           if ! test "$(git cat-file -t "refs/tags/${TAG}")" = tag; then
             echo "::error::${TAG} is a lightweight tag; a release tag is annotated (git tag -a)"
             exit 1
@@ -52,7 +57,7 @@ jobs:
             echo "::error::${TAG} does not point at ${GITHUB_SHA}"
             exit 1
           fi
-          git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
+          git -c "http.extraheader=$auth" fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
             echo "::error::${GITHUB_SHA} is not on main"
             exit 1

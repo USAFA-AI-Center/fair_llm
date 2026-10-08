@@ -190,7 +190,8 @@ package-smoke:
 # The security tests under a uv-managed CPython (python-build-standalone, never
 # a system interpreter) with the base, the openai extra (the secure-configuration
 # tests drive a real OpenAIAdapter) and the test tools, each pinned from uv.lock
-# by the export of exactly the extras installed. They run from a
+# by the export of exactly the extras installed, whose hashes uv checks on
+# install. They run from a
 # copy of the working tree (tracked and untracked files, ignored ones left out),
 # so an uncommitted change is what runs, and the copy keeps docs/ and demos/,
 # which some security tests read. uv keeps the interpreter in its own managed
@@ -208,7 +209,7 @@ qa-standalone:
 	$(UV) python install $(STANDALONE_PYTHON); \
 	$(UV) venv -q --python $(STANDALONE_PYTHON) --python-preference only-managed \
 		"$$tmpdir/venv"; \
-	$(UV) export --locked --extra openai --extra test --no-emit-project --no-hashes \
+	$(UV) export --locked --extra openai --extra test --no-emit-project \
 		--no-annotate -q -o "$$tmpdir/constraints.txt"; \
 	$(UV) pip install -q --python "$$tmpdir/venv/bin/python" \
 		-c "$$tmpdir/constraints.txt" "$$tmpdir/src[openai,test]"; \

@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Decision date: 2026-09-21 (maintainer ruling)
-- Issue: [#224](https://github.com/USAFA-AI-Center/fair_llm/issues/224)
+- Topic: the capability-enforcement default of the 1.0 contract
 
 ## Context and decision
 
@@ -54,9 +54,9 @@ manager holds, so a settings bag is the default and code configures explicitly.
 
 The copyable construction is in the [security guide](../SECURITY.md) and
 [threat model](../THREAT_MODEL.md). The
-[secure-configuration demo](../../demos/demo_secure_configuration.py) uses the
+secure-configuration demo (`demos/demo_secure_configuration.py`) uses the
 same builder against a real local model. The
-[integration tests](../../tests/modules/security/test_secure_configuration.py)
+integration tests (`tests/modules/security/test_secure_configuration.py`)
 pin the builder and the narrow-grant snippet to the test-tree helper and run
 the real agent, planner, executor, file tool, and model adapter with an offline
 provider transport. They check tool, path, host, and model refusals, the typed
