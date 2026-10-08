@@ -409,28 +409,23 @@ def test_every_demo_install_line_names_declared_extras() -> None:
 
 
 def test_the_source_distribution_carries_the_files_the_readme_names() -> None:
-    """The README says these files ship in the source distribution; MANIFEST.in lists them."""
+    """The README names these files by path as shipped in the source
+    distribution; MANIFEST.in includes each of them."""
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    manifest = (ROOT / "MANIFEST.in").read_text(encoding="utf-8")
-    listed = {
-        line.split(maxsplit=1)[1].strip()
-        for line in manifest.splitlines()
-        if line.startswith("include ")
-    }
-    named = {
-        name
-        for name in (
-            "SECURITY.md",
-            "CONTRIBUTING.md",
-            "CODE_OF_CONDUCT.md",
-            "docs/VERSIONING.md",
-        )
-        if f"{name} in the source distribution" in readme
-        or (name == "CODE_OF_CONDUCT.md" and "CODE_OF_CONDUCT.md," in readme)
-    }
-    assert named, "the README names no file as shipped in the source distribution"
-    assert named <= listed, sorted(named - listed)
-    for name in listed:
+    assert "in the source distribution" in readme
+    shipped = _shipped_files()
+    for name in (
+        "SECURITY.md",
+        "CONTRIBUTING.md",
+        "CODE_OF_CONDUCT.md",
+        "docs/VERSIONING.md",
+        "docs/SECURITY.md",
+        "docs/THREAT_MODEL.md",
+        "docs/design/0001-capability-enforcement-default.md",
+    ):
+        assert re.search(rf"(?<![\w/.-]){re.escape(name)}(?![\w/-])", readme), name
+        assert name in shipped, name
+    for name in shipped:
         assert (ROOT / name).is_file(), name
 
 
@@ -454,26 +449,6 @@ def test_no_checkout_leaves_the_token_in_the_git_config() -> None:
                     continue
                 assert options.get("persist-credentials") is False, (name, job_id)
     assert checkouts >= 8
-
-
-def test_uv_comes_only_from_the_pinned_setup_step() -> None:
-    """A job that runs uv installs the version uv.lock records through the
-    SHA-pinned setup-uv step, never with an unpinned pip install."""
-    from tests.github_expressions import workflow, workflow_names
-
-    for name in workflow_names():
-        for job_id, job in workflow(name)["jobs"].items():
-            runs = "\n".join(step.get("run", "") for step in job["steps"])
-            assert not re.search(r"pip install[^\n]*\buv\b", runs), (name, job_id)
-            if not re.search(r"(^|\s)uv\s|UV=uv", runs):
-                continue
-            setup = [
-                step
-                for step in job["steps"]
-                if step.get("uses", "").startswith("astral-sh/setup-uv@")
-            ]
-            assert len(setup) == 1, (name, job_id)
-            assert setup[0]["with"]["version-file"] == "uv.lock", (name, job_id)
 
 
 def _shipped_files() -> set[str]:
@@ -535,31 +510,75 @@ def _extras_with(package: str) -> set[str]:
     return {extra for extra in declared if package in closure(extra)}
 
 
-def _runs_uv(run: str) -> bool:
-    """Whether a run block calls uv: the command, the module, a make target whose
-    recipe calls $(UV), or a repository script that runs the uv module."""
-    if re.search(r"(^|[\s;&|(])uv\s|UV=uv|-m\s+uv\b", run):
+def _make_rules() -> dict[str, tuple[list[str], str]]:
+    """Each Makefile target with its prerequisites and its recipe text."""
+    rules: dict[str, tuple[list[str], str]] = {}
+    lines = (ROOT / "Makefile").read_text(encoding="utf-8").splitlines()
+    for number, line in enumerate(lines):
+        rule = re.match(r"^([A-Za-z0-9_.-]+):(?!=)(.*)$", line)
+        if rule is None or rule.group(1).startswith("."):
+            continue
+        recipe = []
+        for following in lines[number + 1 :]:
+            if not following.startswith("\t"):
+                break
+            recipe.append(following)
+        rules[rule.group(1)] = (rule.group(2).split(), "\n".join(recipe))
+    return rules
+
+
+def _text_runs_uv(text: str) -> bool:
+    """Whether shell text calls uv itself or runs a repository script that runs
+    the uv module."""
+    if re.search(
+        r"(?:^|[\s;&|(])uv(?:\s|$)|UV=uv|-m\s+uv\b|\$\(UV\)", text, re.MULTILINE
+    ):
         return True
-    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    for script in re.findall(r"scripts/[\w-]+\.py", text):
+        source = (ROOT / script).read_text(encoding="utf-8")
+        if re.search(r"\"-m\",\s*\"uv\"|-m uv\b", source):
+            return True
+    return False
+
+
+def _runs_uv(run: str) -> bool:
+    """Whether a run block calls uv: the command or the module, a repository
+    script that runs the uv module, or a make target whose recipe, or the
+    recipe of any prerequisite it pulls in, does one of those."""
+    if _text_runs_uv(run):
+        return True
+    rules = _make_rules()
+
+    def target_runs_uv(target: str, seen: frozenset[str]) -> bool:
+        if target in seen or target not in rules:
+            return False
+        prerequisites, recipe = rules[target]
+        return _text_runs_uv(recipe) or any(
+            target_runs_uv(name, seen | {target}) for name in prerequisites
+        )
+
     for line in run.splitlines():
         command = re.match(r"\s*make\s+(.*)", line)
         if command is None:
             continue
         for target in command.group(1).split():
-            if "=" in target:
-                continue
-            found = re.search(
-                rf"^{re.escape(target)}:.*?(?=^\S|\Z)",
-                makefile,
-                re.MULTILINE | re.DOTALL,
-            )
-            if found and "$(UV)" in found.group(0):
+            if "=" not in target and target_runs_uv(target, frozenset()):
                 return True
-    for script in re.findall(r"scripts/[\w-]+\.py", run):
-        source = (ROOT / script).read_text(encoding="utf-8")
-        if re.search(r"\"-m\",\s*\"uv\"|-m uv\b", source):
-            return True
     return False
+
+
+def test_the_uv_detector_follows_make_prerequisites_and_scripts() -> None:
+    """A make target runs uv when its recipe, a script its recipe runs, or a
+    prerequisite does; the command counts at the very end of a block too."""
+    assert _runs_uv("make qa-deep")
+    assert _runs_uv("make qa-security")
+    assert _runs_uv("make qa-integrity PYTHON=.venv/bin/python")
+    assert _runs_uv("python scripts/pip_audit_baseline.py")
+    assert _runs_uv("set -e\nuv")
+    assert not _runs_uv("make qa-gitleaks qa-actionlint BASE_SHA=x")
+    # make qa lints, type-checks and runs pytest: no step of it calls uv.
+    assert not _runs_uv("make qa PYTHON=.venv/bin/python")
+    assert not _runs_uv("make qa-semgrep PYTHON=python")
 
 
 def test_no_job_resolves_uv_with_pip_and_every_uv_job_installs_the_locked_one() -> None:
@@ -573,10 +592,12 @@ def test_no_job_resolves_uv_with_pip_and_every_uv_job_installs_the_locked_one() 
     for name in workflow_names():
         for job_id, job in workflow(name)["jobs"].items():
             runs = "\n".join(step.get("run", "") for step in job["steps"])
-            # uv pip install is uv itself resolving (the resolution legs test the
-            # declared ranges that way); a plain pip install is what is checked.
-            for line in re.findall(r"(?<!uv )pip install[^\n]*", runs):
+            # No install names uv. A uv pip install of the uv-bearing extras is
+            # uv itself resolving (the resolution legs test the declared ranges
+            # that way); a plain pip install of them is what is refused.
+            for line in re.findall(r"pip install[^\n]*", runs):
                 assert not re.search(r"\buv\b", line), (name, job_id, line)
+            for line in re.findall(r"(?<!uv )pip install[^\n]*", runs):
                 for extras in re.findall(r"\.\[([a-z,]+)\]", line):
                     assert not set(extras.split(",")) & uv_extras, (name, job_id, line)
             if not _runs_uv(runs):
@@ -588,3 +609,36 @@ def test_no_job_resolves_uv_with_pip_and_every_uv_job_installs_the_locked_one() 
             ]
             assert len(setup) == 1, (name, job_id)
             assert setup[0]["with"]["version-file"] == "uv.lock", (name, job_id)
+
+
+def _readme_tree() -> list[str]:
+    """The repository paths the README's folder tree names, relative to the
+    root, directories ending in a slash."""
+    section = _readme_section("## Folder Structure")
+    block = section.split("```", 2)[1]
+    lines = [line for line in block.splitlines() if line.strip()]
+    assert lines[0] == "fair_llm/", lines[0]
+    stack: list[str] = []
+    paths = []
+    for line in lines[1:]:
+        entry = re.match(r"^((?:[|` ]   )*)[|`]-- (.+)$", line)
+        assert entry, line
+        depth = len(entry.group(1)) // 4
+        name = re.split(r"\s{2,}|\s\(", entry.group(2).rstrip(), maxsplit=1)[0]
+        stack[depth:] = [name]
+        assert all(part.endswith("/") for part in stack[:-1]), line
+        paths.append("".join(stack))
+    return paths
+
+
+def test_every_entry_in_the_readme_folder_tree_exists() -> None:
+    """The folder tree names files and directories that exist, each with its kind."""
+    paths = _readme_tree()
+    assert "fairlib/__init__.py" in paths
+    assert "docs/A Guide to the FAIR Agentic Framework.pdf" in paths
+    for path in paths:
+        target = ROOT / path.rstrip("/")
+        if path.endswith("/"):
+            assert target.is_dir(), path
+        else:
+            assert target.is_file(), path

@@ -475,7 +475,6 @@ fair_llm/
 |   |   |-- communication/
 |   |   |   `-- in_memory_communicator.py
 |   |   |-- learning/
-|   |   |   |-- base.py
 |   |   |   `-- model_selector.py
 |   |   |-- mal/
 |   |   |   |-- anthropic_adapter.py

@@ -430,8 +430,9 @@ def test_the_standalone_row_installs_every_extra_it_pins() -> None:
 
 
 def test_the_workflow_runs_the_standalone_row() -> None:
-    """A standalone-security job installs the locked uv through the pinned
-    setup-uv step and runs make qa-standalone with that uv."""
+    """A standalone-security job runs make qa-standalone with the setup-uv uv
+    and installs nothing with pip. That every job running uv sets up the
+    locked uv is held for all workflows in tests/test_release_metadata.py."""
     data = yaml.safe_load(
         (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
     )
@@ -439,13 +440,6 @@ def test_the_workflow_runs_the_standalone_row() -> None:
     assert job["name"] == "standalone-security"
     runs = [step.get("run", "") for step in job["steps"]]
     assert not any("pip install" in run for run in runs), runs
-    setup = [
-        step
-        for step in job["steps"]
-        if step.get("uses", "").startswith("astral-sh/setup-uv@")
-    ]
-    assert len(setup) == 1
-    assert setup[0]["with"]["version-file"] == "uv.lock"
     assert any(run.startswith("make qa-standalone UV=uv") for run in runs), runs
 
 
@@ -465,7 +459,13 @@ def test_the_locked_installs_check_the_lock_hashes() -> None:
         assert "export --frozen" in block or "export --locked" in block, name
         assert "--no-hashes" not in block, name
         assert "--no-verify-hashes" not in block, name
-        assert re.search(r"\s-c\s", block), name
+        # One command: continuation lines joined, then split at ; && and newlines,
+        # so a -c of some other command (python -c) does not count.
+        commands = re.split(r";|&&|\n", re.sub(r"\\\n\s*", " ", block))
+        assert any(
+            re.search(r"(?:\buv|\$\(UV\)) pip install\b.*\s-c\s", command)
+            for command in commands
+        ), name
 
 
 _USES = re.compile(r"^\s*(?:-\s+)?uses:\s*(\S+)(.*)$")

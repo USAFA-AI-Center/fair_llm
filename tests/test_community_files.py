@@ -199,12 +199,61 @@ def test_the_pull_request_template_says_pull_request() -> None:
 # A host written without a scheme (github.com/org/repo, www.example.net) is a
 # link too: renderers turn some into links, and every reader can follow one.
 # Once the approved links and addresses are taken out of a file, no host name
-# is left in it.
+# is left in it. A host is a dotted name under a public or an internal-network
+# suffix (a subdomain after a dot included), an IPv4 literal, localhost, or a
+# name with a port. A file name with its line (foo.py:42) is not a host, nor is
+# a name under the reserved example and invalid suffixes, which never resolve.
+_FILE_SUFFIXES = "py|pyi|md|txt|yml|yaml|toml|json|lock|cfg|ini|sh|log|csv"
 _HOST = re.compile(
-    r"(?<![\w@.-])(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+"
-    r"(?:com|org|net|io|edu|gov|mil|dev|ai|us|uk|info|biz)\b",
+    r"(?<![\w@])(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+"
+    r"(?:com|org|net|io|edu|gov|mil|dev|ai|us|uk|info|biz"
+    r"|local|internal|corp|lan|home|intranet)\b"
+    r"|(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])"
+    r"|\blocalhost\b"
+    r"|(?<![\w@./-])(?:"
+    r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9-]+)*"
+    rf"\.(?!(?:example|invalid|test|{_FILE_SUFFIXES}):)[a-z][a-z0-9-]*:\d{{2,5}}"
+    r"|[a-z][a-z0-9-]*:\d{3,5}"
+    r")(?![\w.])",
     re.IGNORECASE,
 )
+
+
+@pytest.mark.parametrize(
+    ("text", "is_host"),
+    [
+        ("github.com/org/repo", True),
+        ("www.example.net", True),
+        ("db.corp.example.com", True),
+        (".corp.example.com", True),
+        ("gpu-box.lan", True),
+        ("nas.home", True),
+        ("wiki.intranet", True),
+        ("x.internal", True),
+        ("build.local", True),
+        ("10.1.2.3", True),
+        ("localhost", True),
+        ("ollama:11434", True),
+        ("proxy.lab:80", True),
+        ("foo.py", False),
+        ("foo.py:42", False),
+        ("uv.lock", False),
+        ("pyproject.toml", False),
+        ("Makefile", False),
+        ("settings.yml", False),
+        ("fair-llm 0.6.4", False),
+        ("2.0.0.post1", False),
+        ("1.2.3.4.5", False),
+        ("fairlib.core.interfaces", False),
+        ("tick:30", False),
+        ("conformance.invalid:443", False),
+        ("reports.example:443", False),
+    ],
+)
+def test_the_host_pattern_sees_internal_names_and_skips_file_names(
+    text: str, is_host: bool
+) -> None:
+    assert bool(_HOST.search(text)) is is_host, (text, _HOST.findall(text))
 
 
 def _without_approved(text: str) -> str:
@@ -228,10 +277,17 @@ NAMED_FILES = (
 )
 
 
+def _names_path(text: str, name: str) -> bool:
+    """Whether text names the repository path as a path: in a code span of its
+    own or as a link target, not as a word inside prose (Makefiles)."""
+    path = re.escape(name)
+    return bool(re.search(rf"`{path}`|\]\((?:\.\./)*{path}\)", text))
+
+
 def test_every_named_file_is_named_in_a_public_file() -> None:
     public = "\n".join(_text(name) for name in PUBLIC_FILES)
     for name in NAMED_FILES:
-        assert name in public, name
+        assert _names_path(public, name), name
 
 
 @pytest.mark.parametrize("name", NAMED_FILES)
