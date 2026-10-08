@@ -1330,18 +1330,20 @@ class SandboxUnavailableError(ConfigurationError):
     The security manager does not implement bounded runs, the platform
     cannot enforce them, the required isolation level is not one this
     manager reaches, an isolated child could not confine itself before its
-    entry point was imported, a task bound has no user systemd session to
-    hold it, or a run's result reports a level weaker than the one
-    required. The run is refused; it never degrades to a weaker guarantee
-    or to an unbounded call.
+    entry point was imported, a child at any level could not mark its
+    inherited descriptors close-on-exec before its entry point was imported,
+    a task bound has no user systemd session to hold it, or a run's result
+    reports a level weaker than the one required. The run is refused; it
+    never degrades to a weaker guarantee or to an unbounded call.
 
     Attributes:
         required: The IsolationLevel the caller asked for.
         available: The IsolationLevel members this refusal found reachable,
             as a frozenset; empty when none is. It can be narrower than the
             manager's available_levels(): an isolated child that could not
-            confine itself leaves out ISOLATED, and a task bound with no
-            scope to hold it reaches no level. Levels are unordered, so this
+            confine itself leaves out ISOLATED, while a child that could not
+            mark its descriptors close-on-exec and a task bound with no
+            scope to hold it reach no level. Levels are unordered, so this
             is a set and not a single highest level.
     """
 

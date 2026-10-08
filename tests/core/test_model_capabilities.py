@@ -537,7 +537,11 @@ def _options_model(provider_names=frozenset()):
 
 
 @pytest.mark.parametrize(
-    "stop", [{"a", "b"}, "", ["ok", ""], ["ok", 3], [], 5], ids=repr
+    "stop",
+    # A set's repr follows the hash seed, so its id is fixed by hand: parallel
+    # workers each draw a seed and must collect the same ids.
+    [pytest.param({"a", "b"}, id="set"), "", ["ok", ""], ["ok", 3], [], 5],
+    ids=repr,
 )
 def test_a_stop_value_of_the_wrong_shape_is_refused(stop):
     with pytest.raises(ConfigurationError, match="stop value is a non-empty str"):

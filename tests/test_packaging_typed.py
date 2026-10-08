@@ -23,7 +23,7 @@ def test_package_data_declares_the_py_typed_marker() -> None:
 
 def test_the_mcp_extra_is_declared_and_included_in_all() -> None:
     extras = _pyproject()["project"]["optional-dependencies"]
-    assert any(entry.startswith("mcp==") for entry in extras["mcp"])
+    assert any(entry.startswith("mcp>=") for entry in extras["mcp"])
     (all_entry,) = extras["all"]
     included = all_entry.split("[", 1)[1].rstrip("]").split(",")
     assert "mcp" in included

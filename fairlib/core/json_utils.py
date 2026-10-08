@@ -308,6 +308,7 @@ def _decode(text: str, *, first_only: bool, strict: bool = False) -> Tuple[Any, 
         try:
             value, end = _decode_once(text, first_only, text, strict)
         except ValueError as exc:
+            _refuse_when_broken_too_deep(exc, text, text)
             if (
                 strict
                 or not exact_isinstance(exc, json.JSONDecodeError)
@@ -322,6 +323,7 @@ def _decode(text: str, *, first_only: bool, strict: bool = False) -> Tuple[Any, 
             value, end = _decode_once(sanitized, first_only, text)
         except ValueError as exc:
             if exact_isinstance(exc, json.JSONDecodeError):
+                _refuse_when_broken_too_deep(exc, sanitized, text)
                 raise text_error from None
             raise
         value = _depth_checked(value, text)
@@ -338,6 +340,27 @@ def _decode(text: str, *, first_only: bool, strict: bool = False) -> Tuple[Any, 
         raise PlannerParseError(
             "A JSON number is too long to parse safely.", raw_output=text
         ) from exc
+
+
+# A token that matters to the nesting depth of JSON text: an escape (which
+# hides the character after the backslash), a quote, or a bracket.
+_NESTING_TOKEN = re.compile(r'\\.|["\[\]{}]', re.DOTALL)
+
+
+def _refuse_when_broken_too_deep(exc: ValueError, candidate: str, text: str) -> None:
+    """Refuse a decode that broke inside nesting past MAX_JSON_DEPTH, read from candidate.
+
+    Python 3.14's decoder raises no RecursionError there; strings hold no nesting.
+    """
+    depth, quoted = 0, False
+    if exact_isinstance(exc, json.JSONDecodeError):
+        for token in _NESTING_TOKEN.findall(candidate, 0, exc.pos):
+            if quoted or token == '"':
+                quoted = quoted != (token == '"')
+            else:
+                depth += 1 if token in "[{" else -1
+                if depth > MAX_JSON_DEPTH:
+                    raise PlannerParseError(_TOO_DEEP, raw_output=text) from exc
 
 
 def _depth_checked(value: Any, text: str) -> Any:

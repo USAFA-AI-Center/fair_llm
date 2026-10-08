@@ -31,8 +31,7 @@ Follow these steps to get your first agent running.
 
 ### 1\. Prerequisites
 
-  * Python 3.12+
-  * Git
+  * Python 3.11, 3.12, 3.13 or 3.14
 
 ### 2\. Installation
 
@@ -40,20 +39,45 @@ Follow these steps to get your first agent running.
 
 **Package name vs import name:** install with `pip install fair-llm` (hyphen). Import in Python as `import fairlib`. The unrelated PyPI package `fairlib` (0.1.0) is not this framework; pin `fair-llm==0.6.4` in `constraints.txt` to avoid the footgun.
 
-The slim core install ships `anthropic`, `openai`, `google-genai`, and `httpx` as first-class dependencies so the OpenAI, Anthropic, Gemini, and Ollama adapters work without optional extras. Use a virtual environment either way.
+Use a virtual environment.
 
 #### Use fairlib in a project
 
 You want to build on the framework: install the published package, no clone needed.
 
+The base install is what fairlib's core imports: `httpx`, `pydantic`, `pyyaml` and `typing-extensions`. It runs the agent loop, the planners, the built-in tools, the security manager, the conformance suites and the `OllamaAdapter` and `LoadBalancerAdapter`. Every other backend is an extra; a feature whose extra is not installed raises `MissingExtraError` naming the extra (its `extra` field) when it is imported or constructed.
+
 ```bash
-pip install fair-llm                # slim: OpenAI, Anthropic, Gemini, Ollama adapters
-pip install "fair-llm[local]"       # + local HuggingFace models (torch, transformers)
-pip install "fair-llm[rag]"         # + RAG (chromadb, sentence-transformers, faiss)
-pip install "fair-llm[documents]"   # + document ingestion (pdfplumber, pdf2image, pytesseract)
-pip install "fair-llm[mcp]"         # + Model Context Protocol SDK (mcp)
-pip install "fair-llm[all]"         # everything above
+pip install fair-llm                  # the base: Ollama, the load balancer, the agent loop
+pip install "fair-llm[openai]"        # + OpenAIAdapter
+pip install "fair-llm[anthropic]"     # + AnthropicAdapter
+pip install "fair-llm[gemini]"        # + GeminiAdapter
+pip install "fair-llm[local]"         # + HuggingFaceAdapter (local models)
+pip install "fair-llm[grammar]"       # + constrained decoding for local models
+pip install "fair-llm[rag]"           # + vector stores, embedders, rerankers
+pip install "fair-llm[documents]"     # + DocumentProcessor (PDF, Office, images)
+pip install "fair-llm[mcp]"           # + Model Context Protocol client and server
+pip install "fair-llm[math]"          # + AdvancedCalculusTool
+pip install "fair-llm[all]"           # every extra above
 ```
+
+Extras combine: `pip install "fair-llm[openai,rag]"`. `from fairlib import *` resolves every exported name, so it needs `fair-llm[all]`; on a smaller install it raises `MissingExtraError` naming a missing extra, and importing the names you use (`from fairlib import SimpleAgent`) needs only their extras.
+
+| Extra | Installs | For |
+|-------|----------|-----|
+| `openai` | openai | `OpenAIAdapter` |
+| `anthropic` | anthropic | `AnthropicAdapter` |
+| `gemini` | google-genai | `GeminiAdapter` |
+| `local` | torch, transformers, accelerate | `HuggingFaceAdapter` |
+| `huggingface` | the `local` extra | an alias of `local` |
+| `grammar` | the `local` extra and xgrammar | constrained decoding on `HuggingFaceAdapter` |
+| `rag` | chromadb, faiss-cpu, numpy, sentence-transformers | `ChromaDBVectorStore`, `FaissVectorStore`, `SentenceTransformerEmbedder`, `CrossEncoderRerankingRetriever` |
+| `documents` | pdfplumber, pdf2image, pytesseract, pillow, python-docx, python-pptx, pandas, openpyxl | `DocumentProcessor` |
+| `mcp` | mcp | `MCPClient`, `MCPServer`, the MCP tool registries |
+| `math` | sympy | `AdvancedCalculusTool` |
+| `all` | every extra above | everything |
+
+Dependencies are version ranges, not pins, so fair-llm installs beside the versions your project already uses; your own lock file pins the environment. What the 1.x releases keep stable, and how a deprecation is announced, is in the versioning and deprecation policy (docs/VERSIONING.md in the source distribution).
 
 Note: `pdf2image` and `pytesseract` also need the `poppler` and `tesseract`
 system binaries, which pip cannot install (for example
@@ -61,21 +85,26 @@ system binaries, which pip cannot install (for example
 
 #### Develop fairlib
 
-You want to change the framework itself: clone it and install it editable, so
-edits under `fairlib/` are live in your environment, with the test extras.
+You want to change the framework itself: from a checkout of the source,
+install it editable, so edits under `fairlib/` are live in your environment,
+with every extra and the test tools. The locked environment CI uses:
 
 ```bash
-git clone https://github.com/USAFA-AI-Center/fair_llm.git
 cd fair_llm
+uv sync --extra all --extra test          # the versions in uv.lock, into .venv
+```
+
+or, with pip, the declared ranges:
+
+```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[all,test]"
 ```
 
-The same extras apply (`-e .`, `-e ".[local]"`, `-e ".[rag]"`, `-e ".[documents]"`, `-e ".[mcp]"`)
-if you want a lighter development install. Prefer `pyproject.toml` + `uv.lock`
-as the resolved source of truth. `requirements.txt` is generated from
-`uv.lock` by `make requirements` and is never hand-edited; refresh it at
-each release.
+Any extra gives a lighter development install (`-e .`, `-e ".[openai]"`,
+`-e ".[rag,test]"`). `pyproject.toml` declares the ranges and `uv.lock` holds
+the resolved environment. `requirements.txt` is generated from `uv.lock` by
+`make requirements` and is never hand-edited.
 
 **Capability enforcement is opt-in by design:** `BasicSecurityManager()` leaves
 grants unenforced. Pass `capability_bag=CapabilityBag()` to deny every tool,
@@ -84,9 +113,10 @@ or list the grants under `security.grants` in `settings.yml` and build the
 manager with `BasicSecurityManager.from_settings(settings)` (`grants: {}` is
 the deny-all bag; `grants: null`, the shipped value, enforces none).
 This is the deliberate 1.0 default; changing it requires a major version.
-See the [copyable secure agent configuration](docs/SECURITY.md),
-[threat model](docs/THREAT_MODEL.md), and
-[design record](docs/design/0001-capability-enforcement-default.md).
+See the copyable secure agent configuration (docs/SECURITY.md), the threat
+model (docs/THREAT_MODEL.md), and the design record
+(docs/design/0001-capability-enforcement-default.md), all in the source
+distribution.
 
 **Network egress allowlist:** `BasicSecurityManager(allowed_egress=...)` and tool
 `network_egress` declarations validate declared targets only. This is NOT a network
@@ -115,9 +145,8 @@ python -c "import fairlib; print(fairlib.__version__)"
 Common mistakes:
 
 - `pip install fairlib` installs an **unrelated** 0.1.0 project on PyPI, not this framework.
-- Installing from a capstone repo without `-c constraints.txt` can miss the shared `fair-llm` pin.
-
-Downstream apps (for example the [2026 fall capstone templates](https://github.com/USAFA-AI-Center/2026-fall-capstone-templates)) pin `fair-llm==0.6.x` in a root `constraints.txt`; always use `pip install -r requirements.txt` so the constraint file is honored.
+- Installing an application without its constraints file can miss the application's `fair-llm` pin. An application that pins `fair-llm` in a root `constraints.txt` installs with `pip install -r requirements.txt -c constraints.txt` so the pin is honored.
+- A feature raises `MissingExtraError`: install the extra it names (`exc.extra`), for example `pip install "fair-llm[rag]"`.
 
 ### 3\. Configuration
 
@@ -335,8 +364,8 @@ answer = result.value if result.completed else result.raised.text
   reports, not a tamper-proof one, because the student code shares the
   interpreter with pytest.
 
-See [docs/SECURITY.md](docs/SECURITY.md) and
-[docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) for the full boundary.
+See docs/SECURITY.md and docs/THREAT_MODEL.md in the source distribution for
+the full boundary.
 
 Point the framework at your own config instead of the packaged `settings.yml`:
 
@@ -395,7 +424,7 @@ The FAIR Agentic Framework is organized into a modular architecture. Below is an
       * `learning/`: Model selection and learning utilities.
       * `security/`: The `BasicSecurityManager` and the bounded and isolated child runner behind it (the runner, the child worker, Landlock and seccomp confinement, and the code-run entry point).
   * `config/`: Centralized YAML configuration (`settings.yml`), including MCP server configuration.
-  * `utils/`: Utility code - `document_processor`, `autograder_utils`, `math_expression_parser`, `chart_utils`, `WolframGPT`, and more.
+  * `utils/`: Utility code - `document_processor`, `autograder_utils`, `math_expression_parser`, `chunking` and `response_pool`.
   * `fairlib/__init__.py`: The central, user-facing API providing lazy-loaded access to all framework components.
   * `demos/`: A collection of scripts that serve as practical, executable examples of the framework's capabilities.
 
@@ -446,7 +475,6 @@ fair_llm/
 |   |   |-- communication/
 |   |   |   `-- in_memory_communicator.py
 |   |   |-- learning/
-|   |   |   |-- base.py
 |   |   |   `-- model_selector.py
 |   |   |-- mal/
 |   |   |   |-- anthropic_adapter.py
@@ -468,8 +496,9 @@ fair_llm/
 |   |   |   |-- retriever.py
 |   |   |   |-- retriever_rerank.py
 |   |   |   |-- summarization.py
+|   |   |   |-- vector_chroma.py           (ChromaDB)
 |   |   |   |-- vector_faiss.py
-|   |   |   `-- vector_store.py            (ChromaDB)
+|   |   |   `-- vector_inmemory.py
 |   |   |-- perception/
 |   |   |   |-- echo_preprocessor.py
 |   |   |   `-- text_parser.py
@@ -486,45 +515,47 @@ fair_llm/
 |   |       `-- sandbox_worker.py        (the child process)
 |   |-- utils/
 |   |   |-- autograder_utils.py
-|   |   |-- chart_utils.py
+|   |   |-- chunking.py
 |   |   |-- document_processor.py
 |   |   |-- math_expression_parser.py
-|   |   |-- nuextract.py
-|   |   |-- speech_util.py
-|   |   `-- WolframGPT.py
+|   |   `-- response_pool.py
 |   `-- __init__.py                        (central API with lazy loading)
 |-- demos/
 |-- docs/
+|   |-- A Guide to the FAIR Agentic Framework.pdf
 |   |-- Agentic System Design Blueprint.pdf
-|   |-- fair_lib_dev_doc.pdf
+|   |-- CHANGELOG.md
+|   |-- VERSIONING.md
 |   `-- latex/
 |-- tests/
+|-- CODE_OF_CONDUCT.md
+|-- CONTRIBUTING.md
 |-- Jenkinsfile
 |-- LICENSE.md
 |-- pyproject.toml
 |-- README.md
 |-- requirements.txt
+|-- SECURITY.md
 `-- uv.lock
 ```
-## Contributors
 
-Developed by the USAFA AI Center team:
-- Ryan R (rrabinow@uccs.edu)
-- Austin W (austin.w@ardentinc.com)
-- Eli G (elijah.g@ardentinc.com)
-- Chad M (Chad.Mello@afacademy.af.edu)
+## Contact
+
+fair-llm is developed by the USAFA AI Center's Falcon AI Research (FAIR) Lab.
+Questions, security reports and code of conduct concerns go to
+austin.w@ardentinc.com. Report a suspected vulnerability privately to that
+address, never in a public issue. Include the fair-llm version, the Python
+version and platform, a description of the problem, and the smallest steps
+that reproduce it. SECURITY.md in the source distribution has the full
+policy.
 
 ## Contributing
 
-Contributions are welcome! Please open an issue or submit a pull request with any enhancements, bug fixes, or new features.
-
-Before opening a PR, run the local QA entrypoints (same recipes as CI):
-
-```bash
-make qa-fast
-make qa
-```
-
-See [docs/QA_AND_DEPENDENCIES.md](docs/QA_AND_DEPENDENCIES.md) and
-[SECURITY.md](SECURITY.md) for coverage floors, Dependabot policy, and
-dependency-update expectations.
+Contributions are welcome. CONTRIBUTING.md in the source distribution says how a
+change is designed (interface first), the per-PR design checklist, the
+conformance suites a new adapter, tool, vector store or security manager
+passes, the checks you run (`make qa-fast`, `make qa`) and the ones the
+maintainer runs, and how to sign off your commits. Everyone taking part
+follows the code of conduct (CODE_OF_CONDUCT.md, Contributor Covenant 2.1).
+docs/QA_AND_DEPENDENCIES.md describes the
+gates, the coverage floor and the dependency-update policy.

@@ -1350,3 +1350,38 @@ def test_create_agent_puts_the_role_on_a_given_prompt_builder():
     assert agent.planner.prompt_builder is builder
     assert builder.role_definition.text == "You grade essays."
     assert agent.role_description == "You grade essays."
+
+
+class TestTheOptionalExtras:
+    """A missing optional package fails typed, naming the extra that installs it."""
+
+    def test_setting_up_a_knowledge_base_without_chromadb_names_the_rag_extra(
+        self, monkeypatch, tmp_path
+    ):
+        from fairlib.core.optional_deps import MissingExtraError
+        from fairlib.utils import autograder_utils
+
+        monkeypatch.setattr(autograder_utils, "_CHROMA_AVAILABLE", False)
+        with pytest.raises(MissingExtraError) as caught:
+            autograder_utils.setup_knowledge_base(str(tmp_path))
+        assert caught.value.extra == "rag"
+        assert caught.value.package == "chromadb"
+        assert "fair-llm[rag]" in str(caught.value)
+
+    def test_importing_without_pillow_names_the_documents_extra(self, monkeypatch):
+        import importlib
+        import sys
+
+        from fairlib.core.optional_deps import MissingExtraError
+
+        for name in (
+            "fairlib.utils.document_processor",
+            "fairlib.utils.autograder_utils",
+        ):
+            monkeypatch.setitem(sys.modules, name, sys.modules.get(name))
+            del sys.modules[name]
+        monkeypatch.setitem(sys.modules, "PIL", None)
+        with pytest.raises(MissingExtraError) as caught:
+            importlib.import_module("fairlib.utils.autograder_utils")
+        assert caught.value.extra == "documents"
+        assert caught.value.package == "pillow"

@@ -41,10 +41,11 @@ SUMMARY_BANNER_CLOSE = "--- End of Summarized Conversation ---"
 RE_GROUND_BANNER_OPEN_PREFIX = "--- Re-grounded artifact"
 RE_GROUND_BANNER_CLOSE = "--- End re-grounded artifact ---"
 
-# Unicode general category Pd (dash punctuation) for unidata_version 15.0.0,
+# Unicode general category Pd (dash punctuation) for unidata_version 16.0.0,
 # vendored as inclusive ranges the same way core.text_hygiene vendors the
 # Default_Ignorable property, so the bar class is derived from the Unicode
-# property rather than hand-picked. A test compares this table to
+# property rather than hand-picked, and is the same on every Python whatever
+# Unicode version its unicodedata carries. A test compares this table to
 # unicodedata so it cannot silently fall behind the interpreter's tables.
 _DASH_PUNCTUATION_RANGES: tuple[tuple[int, int], ...] = (
     (0x002D, 0x002D),
@@ -65,6 +66,7 @@ _DASH_PUNCTUATION_RANGES: tuple[tuple[int, int], ...] = (
     (0xFE58, 0xFE58),
     (0xFE63, 0xFE63),
     (0xFF0D, 0xFF0D),
+    (0x10D6E, 0x10D6E),
     (0x10EAD, 0x10EAD),
 )
 

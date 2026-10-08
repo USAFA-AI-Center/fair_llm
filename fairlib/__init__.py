@@ -78,6 +78,7 @@ from fairlib.core.errors import (
     DuplicateJobError,
     WorkQueueBusyError,
 )
+from fairlib.core.optional_deps import MissingExtraError
 from fairlib.core.events import (
     ActionVerificationEvent,
     AgentStepEvent,
@@ -425,6 +426,7 @@ __all__ = [
     "ToolNotFoundError",
     "AmbiguousToolError",
     "ToolGroupNotFoundError",
+    "MissingExtraError",
     "ActionVerificationEvent",
     "AgentStepEvent",
     "CitationVerificationEvent",
@@ -977,6 +979,10 @@ def __getattr__(name: str):
             attribute = getattr(module, name)
             globals()[name] = attribute
             return attribute
+        except MissingExtraError:
+            # A missing optional extra reaches the caller as raised: typed,
+            # naming the extra to install.
+            raise
         except ImportError as e:
             raise ImportError(
                 f"Could not import {name} from {module_path}. Please check the path in fairlib/__init__.py."

@@ -270,6 +270,23 @@ def expected_core_limit() -> int:
     return 0 if resource.getrlimit(resource.RLIMIT_CORE)[1] == 0 else 1
 
 
+def without_the_interpreter_file(targets: dict[int, str]) -> dict[int, str]:
+    """A child's descriptors less the one a C library holds on the interpreter file.
+
+    libffi before 3.5.2, which Python 3.14 initializes when ctypes is
+    imported, keeps the interpreter's executable open for the life of the
+    process. The worker marks it close-on-exec like every descriptor above
+    2, so a count of the child's own channels is read without it. At most
+    one such descriptor is accepted; the file is named by its device and
+    inode, the way the child names a regular file.
+    """
+    status = os.stat(os.path.realpath(sys.executable))
+    name = f"file:[{status.st_dev}:{status.st_ino}]"
+    held = [fd for fd, target in targets.items() if target == name]
+    assert len(held) <= 1, targets
+    return {fd: target for fd, target in targets.items() if target != name}
+
+
 def host_loader() -> str:
     """The dynamic loader mapped into this process, resolved.
 

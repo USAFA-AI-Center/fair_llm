@@ -132,6 +132,7 @@ X86_64_NUMBERS = {
     "landlock_add_rule": 445,
     "landlock_restrict_self": 446,
     "openat2": 437,
+    "close_range": 436,
     "prlimit64": 302,
     "setrlimit": 160,
     "setpriority": 141,
@@ -270,6 +271,7 @@ AARCH64_NUMBERS = {
     "landlock_add_rule": 445,
     "landlock_restrict_self": 446,
     "openat2": 437,
+    "close_range": 436,
     "prlimit64": 261,
     "setrlimit": 164,
     "setpriority": 140,
@@ -570,7 +572,7 @@ lsm_set_self_attr lsm_list_modules
 )
 # The calls the tables name because the child makes them itself, which the
 # filter lets through like any other reviewed call.
-CALLED_AND_ALLOWED = ("openat2",)
+CALLED_AND_ALLOWED = ("openat2", "close_range")
 # The refused names an architecture without the legacy path forms lacks.
 X86_ONLY_REFUSED = (
     "chmod",
@@ -1046,6 +1048,75 @@ class TestLandlockTables:
         assert LandlockRulesetAttr.scoped.offset == 16
         assert ctypes.sizeof(LandlockPathBeneathAttr) == 12
         assert LandlockPathBeneathAttr.parent_fd.offset == 8
+
+    @pytest.mark.parametrize(
+        ("name", "values", "image"),
+        [
+            (
+                "LandlockRulesetAttr",
+                (0x0102030405060708, 0x1112131415161718, 0x2122232425262728),
+                "=QQQ",
+            ),
+            ("LandlockPathBeneathAttr", (0x0102030405060708, -2), "=Qi"),
+            ("_Instruction", (0x0015, 3, 4, 0xC000003E), "=HBBI"),
+            ("_SockFprog", (7, 0x00007F0102030405), "@HP"),
+            (
+                "_OpenHow",
+                (0x0102030405060708, 0o644, 0x2122232425262728),
+                "=QQQ",
+            ),
+        ],
+    )
+    def test_every_structure_has_the_kernel_byte_image(
+        self, name: str, values: tuple[int, ...], image: str
+    ) -> None:
+        """Each structure handed to the kernel is byte for byte the C layout."""
+        cls = getattr(confinement, name)
+        assert bytes(cls(*values)) == struct.pack(image, *values)
+        assert ctypes.sizeof(cls) == struct.calcsize(image)
+
+    def test_a_packed_structure_names_its_layout(self) -> None:
+        """A structure that sets a packing also names the layout it packs
+        by, which Python 3.19 requires."""
+        packed = [
+            value
+            for value in vars(confinement).values()
+            if isinstance(value, type)
+            and issubclass(value, ctypes.Structure)
+            and "_pack_" in vars(value)
+        ]
+        assert packed == [LandlockPathBeneathAttr]
+        for cls in packed:
+            assert vars(cls).get("_layout_") == "ms", cls.__name__
+
+    def test_loading_the_file_by_path_warns_nothing(self) -> None:
+        """The child's own load of the file, with deprecation warnings as
+        errors, defines every structure."""
+        code = (
+            "import importlib.util, sys\n"
+            "spec = importlib.util.spec_from_file_location("
+            "'confinement', sys.argv[1])\n"
+            "module = importlib.util.module_from_spec(spec)\n"
+            "sys.modules['confinement'] = module\n"
+            "spec.loader.exec_module(module)\n"
+            "print(module.ctypes.sizeof(module.LandlockPathBeneathAttr))\n"
+        )
+        done = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-W",
+                "error::DeprecationWarning",
+                "-c",
+                code,
+                str(MODULE_PATH),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.strip() == "12"
 
 
 def _layout(prefix: str, **overrides: object) -> InterpreterLayout:
@@ -1833,6 +1904,11 @@ class TestOpenat2GoesThroughTheTable:
     def test_both_tables_name_openat2(self) -> None:
         assert X86.numbers["openat2"] == 437
         assert ARM.numbers["openat2"] == 437
+
+    def test_both_tables_name_close_range(self) -> None:
+        """The worker marks its descriptors close-on-exec with close_range."""
+        assert X86.numbers["close_range"] == 436
+        assert ARM.numbers["close_range"] == 436
 
     def test_the_rule_open_asks_the_table_s_number(
         self, linked_tree: dict[str, Path], monkeypatch: pytest.MonkeyPatch

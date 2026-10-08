@@ -78,8 +78,8 @@ _KNOWN_LANDLOCK_ABI = 9
 class SyscallTable:
     """The call numbers of one architecture, keyed by the audit value the
     kernel reports for it: the calls the filter classifies and the calls the
-    child makes itself (Landlock's and openat2, which the filter lets
-    through). An unverified table is shipped but never used to
+    child makes itself (Landlock's, openat2 and close_range, which the filter
+    lets through). An unverified table is shipped but never used to
     confine: the support probe refuses its architecture. reviewed_through is
     the highest call number the filter classifies, and unassigned holds the
     inclusive ranges below it that the reviewed kernel leaves empty; every
@@ -149,6 +149,7 @@ _X86_64_NUMBERS = {
     "landlock_add_rule": 445,
     "landlock_restrict_self": 446,
     "openat2": 437,
+    "close_range": 436,
     "prlimit64": 302,
     "setrlimit": 160,
     "setpriority": 141,
@@ -290,6 +291,7 @@ _AARCH64_NUMBERS = {
     "landlock_add_rule": 445,
     "landlock_restrict_self": 446,
     "openat2": 437,
+    "close_range": 436,
     "prlimit64": 261,
     "setrlimit": 164,
     "setpriority": 140,
@@ -939,9 +941,16 @@ class LandlockRulesetAttr(ctypes.Structure):
 
 
 class LandlockPathBeneathAttr(ctypes.Structure):
-    """struct landlock_path_beneath_attr, packed: twelve bytes."""
+    """struct landlock_path_beneath_attr, packed: twelve bytes.
+
+    The layout is named because a packing without one is deprecated from
+    Python 3.14. The MSVC rule packs this structure exactly as the C
+    compiler's packed attribute does (there are no bit fields), and the
+    GCC layout refuses a packing.
+    """
 
     _pack_ = 1
+    _layout_ = "ms"
     _fields_ = [
         ("allowed_access", ctypes.c_uint64),
         ("parent_fd", ctypes.c_int32),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -42,7 +43,7 @@ def test_dependabot_groups_and_no_zero_pr_limit() -> None:
     assert actions["open-pull-requests-limit"] >= 1
     assert "lint-and-test" in uv.get("groups", {})
     assert "actions-minor-patch" in actions.get("groups", {})
-    # No blanket ignore rules without documented justification in SECURITY.md.
+    # No blanket ignore rules: each update is reviewed on its own.
     assert "ignore" not in uv
     assert "ignore" not in actions
 
@@ -100,12 +101,13 @@ def test_pip_audit_ignore_ids_strict_format() -> None:
         assert bad_err is not None
 
 
-def test_ci_install_uses_pyproject_not_requirements_txt() -> None:
-    """CI resolves from pyproject extras; requirements.txt is generated, not installed."""
+def test_ci_installs_from_the_lock_not_requirements_txt() -> None:
+    """CI installs uv.lock with uv sync; requirements.txt is generated, not installed."""
     tests_yml = (ROOT / ".github" / "workflows" / "tests.yml").read_text(
         encoding="utf-8"
     )
-    assert 'pip install -e ".[all,test]"' in tests_yml
+    assert "uv sync --frozen --extra all --extra test" in tests_yml
+    assert 'pip install -e ".[all,test]"' not in tests_yml
     assert "pip install -r requirements.txt" not in tests_yml
     assert "-r requirements.txt" not in tests_yml
     assert (ROOT / "requirements.txt").is_file()
@@ -120,7 +122,7 @@ def test_tests_workflow_uses_make_not_curl_pipe() -> None:
     text = (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
     assert 'BASE_SHA="$BASE_SHA"' in text
     assert "$$BASE_SHA" not in text
-    assert "make qa PYTHON=python" in text
+    assert "make qa PYTHON=.venv/bin/python" in text
     assert "make package-smoke" in text
     assert "CHECK_REQUIREMENTS_DRIFT=0" in text
     assert "fetch-depth: 0" in text
@@ -400,7 +402,9 @@ def test_the_standalone_security_row_is_a_make_target() -> None:
     assert "UV_PYTHON_INSTALL_DIR" not in block
     assert "$(UV) python install $(STANDALONE_PYTHON)" in block
     assert "--python-preference only-managed" in block
-    assert "$(UV) export --locked --extra test --no-emit-project" in block
+    assert (
+        "$(UV) export --locked --extra openai --extra test --no-emit-project" in block
+    )
     assert "-m pytest tests/modules/security -q -p no:cacheprovider" in block
     assert "trap" in block
     deep = _makefile_recipe(makefile, "qa-deep")
@@ -409,13 +413,75 @@ def test_the_standalone_security_row_is_a_make_target() -> None:
     assert "qa-standalone" in phony
 
 
+def test_the_standalone_row_installs_every_extra_it_pins() -> None:
+    """qa-standalone installs exactly the extras whose uv.lock versions it
+    exports as constraints, and they include the openai extra, because the
+    secure-configuration rows drive a real OpenAIAdapter."""
+    block = _makefile_recipe(
+        (ROOT / "Makefile").read_text(encoding="utf-8"), "qa-standalone"
+    )
+    export = re.search(r"\$\(UV\) export --locked((?: --extra [a-z]+)+) ", block)
+    assert export, block
+    pinned = set(re.findall(r"--extra ([a-z]+)", export.group(1)))
+    install = re.search(r'"\$\$tmpdir/src\[([a-z,]+)\]"', block)
+    assert install, block
+    assert set(install.group(1).split(",")) == pinned
+    assert {"openai", "test"} <= pinned
+
+
 def test_the_workflow_runs_the_standalone_row() -> None:
-    """A standalone-security job installs uv and runs make qa-standalone."""
+    """A standalone-security job runs make qa-standalone with the setup-uv uv
+    and installs nothing with pip. That every job running uv sets up the
+    locked uv is held for all workflows in tests/test_release_metadata.py."""
     data = yaml.safe_load(
         (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
     )
     job = data["jobs"]["standalone-security"]
     assert job["name"] == "standalone-security"
     runs = [step.get("run", "") for step in job["steps"]]
-    assert any(run.strip() == "pip install uv" for run in runs)
-    assert any(run.startswith("make qa-standalone") for run in runs)
+    assert not any("pip install" in run for run in runs), runs
+    assert any(run.startswith("make qa-standalone UV=uv") for run in runs), runs
+
+
+def test_the_locked_installs_check_the_lock_hashes() -> None:
+    """The constraints that pin the slim job and make qa-standalone to uv.lock
+    carry the lock's hashes, and the install checks them."""
+    tests_yml = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
+    )
+    slim = "\n".join(
+        step.get("run", "") for step in tests_yml["jobs"]["slim-install-tests"]["steps"]
+    )
+    standalone = _makefile_recipe(
+        (ROOT / "Makefile").read_text(encoding="utf-8"), "qa-standalone"
+    )
+    for name, block in (("slim-install-tests", slim), ("qa-standalone", standalone)):
+        assert "export --frozen" in block or "export --locked" in block, name
+        assert "--no-hashes" not in block, name
+        assert "--no-verify-hashes" not in block, name
+        # One command: continuation lines joined, then split at ; && and newlines,
+        # so a -c of some other command (python -c) does not count.
+        commands = re.split(r";|&&|\n", re.sub(r"\\\n\s*", " ", block))
+        assert any(
+            re.search(r"(?:\buv|\$\(UV\)) pip install\b.*\s-c\s", command)
+            for command in commands
+        ), name
+
+
+_USES = re.compile(r"^\s*(?:-\s+)?uses:\s*(\S+)(.*)$")
+
+
+def test_every_action_is_pinned_by_commit_sha() -> None:
+    """Each uses: names a full 40-hex commit and a version comment on its line."""
+    seen = 0
+    for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            match = _USES.match(line)
+            if match is None:
+                continue
+            seen += 1
+            where = f"{path.name}:{number}"
+            target, rest = match.groups()
+            assert re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", target), where
+            assert re.fullmatch(r"\s+# v\d+(\.\d+){0,2}", rest), where
+    assert seen

@@ -7,6 +7,7 @@ import pytest
 
 from fairlib import (
     AgentFactory,
+    MissingExtraError,
     ModelDescription,
     NetworkEgressDeniedError,
     PromptsReloadedEvent,
@@ -26,6 +27,8 @@ from fairlib import (
     save_agent_config,
     save_multi_agent_config,
 )
+
+pytestmark = pytest.mark.slim
 
 
 def test_tool_primitives_importable_from_fairlib() -> None:
@@ -65,11 +68,58 @@ def test_grounding_types_importable_from_fairlib() -> None:
     assert issubclass(CitationVerificationError, Exception)
 
 
+# The exports whose module needs an extra at import, by the extra it names.
+_EXTRA_GATED_EXPORTS = {
+    "FaissVectorStore": "rag",
+    "AdvancedCalculusTool": "math",
+    "DocumentProcessor": "documents",
+}
+
+
 def test_all_public_names_resolve_via_getattr() -> None:
+    """Every export resolves; on an install without its extra, a gated one fails typed."""
     import fairlib
 
     for name in fairlib.__all__:
-        assert getattr(fairlib, name) is not None
+        if name not in _EXTRA_GATED_EXPORTS:
+            assert getattr(fairlib, name) is not None
+            continue
+        try:
+            value = getattr(fairlib, name)
+        except MissingExtraError as exc:
+            assert exc.extra == _EXTRA_GATED_EXPORTS[name], name
+        else:
+            assert value is not None
+
+
+def test_a_star_import_needs_the_extras_of_the_gated_exports() -> None:
+    """A star import resolves every name in fairlib.__all__, so it succeeds
+    only where every gated export's extra is installed (fair-llm[all] covers
+    them) and otherwise fails typed, naming an extra."""
+    import subprocess
+    import sys
+
+    import fairlib
+
+    absent = set()
+    for name, extra in _EXTRA_GATED_EXPORTS.items():
+        try:
+            getattr(fairlib, name)
+        except MissingExtraError:
+            absent.add(extra)
+    done = subprocess.run(
+        [sys.executable, "-c", "from fairlib import *"],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    if not absent:
+        assert done.returncode == 0, done.stderr[-2000:]
+        return
+    assert done.returncode != 0
+    tail = done.stderr[-2000:]
+    assert "MissingExtraError" in tail, tail
+    assert any(f"fair-llm[{extra}]" in tail for extra in absent), tail
 
 
 def test_lazy_map_keys_have_type_checking_imports() -> None:

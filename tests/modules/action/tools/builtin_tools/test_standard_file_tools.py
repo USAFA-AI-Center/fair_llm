@@ -291,6 +291,28 @@ async def test_glob_invalid_pattern_names_a_valid_glob(tree):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("bad_glob", ["**/*.md,**/*.txt", "src**/*.py", "a/b**"])
+async def test_a_partial_double_star_is_refused_whatever_pathlib_accepts(
+    tree, bad_glob, monkeypatch
+):
+    """The '**' rule is the tools' own: a pathlib that accepts the glob changes nothing."""
+
+    def _accepting(self, pattern, *args, **kwargs):
+        return iter(())
+
+    monkeypatch.setattr(Path, "glob", _accepting)
+    monkeypatch.setattr(Path, "rglob", _accepting)
+    for tool, request in (
+        (GlobTool(tree), GlobInput(pattern=bad_glob)),
+        (GrepTool(tree), GrepInput(pattern="def", glob=bad_glob)),
+    ):
+        with pytest.raises(ToolInvocationError) as caught:
+            await tool.acall(request)
+        assert f"Invalid glob '{bad_glob}'" in str(caught.value)
+        assert caught.value.raw_output == "'**' can only be an entire path component"
+
+
+@pytest.mark.asyncio
 async def test_grep_path_scopes_search(tree):
     out = await GrepTool(tree).acall(GrepInput(pattern="second", path="data"))
     assert all(m.path.startswith("data/") for m in out.matches)

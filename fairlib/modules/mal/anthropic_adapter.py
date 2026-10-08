@@ -206,7 +206,8 @@ class AnthropicAdapter(AbstractChatModel):
                 override these defaults.
 
         Raises:
-            ImportError: If anthropic is not installed.
+            MissingExtraError: If anthropic is not installed (the anthropic
+                extra).
             AdapterError: If no API key is available.
             ConfigurationError: If timeout is zero, negative, NaN, or
                 non-numeric.
@@ -215,9 +216,7 @@ class AnthropicAdapter(AbstractChatModel):
             from fairlib.core.optional_deps import missing_extra_error
 
             missing_extra_error(
-                purpose="AnthropicAdapter",
-                package="anthropic",
-                install="pip install anthropic",
+                extra="anthropic", purpose="AnthropicAdapter", package="anthropic"
             )
 
         resolved_api_key = api_key or os.getenv("ANTHROPIC_API_KEY")

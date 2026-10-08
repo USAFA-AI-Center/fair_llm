@@ -62,7 +62,7 @@ either way.
 
 PREREQUISITES:
     Optional (for MCP web search):
-        pip install mcp
+        pip install "fair-llm[mcp]"
         docker run -d -p 8080:8080 \\
           -e BRAVE_API_KEY="YOUR_KEY" \\
           --name brave-search-mcp \\
@@ -186,7 +186,7 @@ async def setup_brave_search_mcp(url: Optional[str] = None):
         return mcp_registry
 
     except ImportError:
-        print("    MCP library not installed (pip install mcp). Skipping.")
+        print('    MCP library not installed (pip install "fair-llm[mcp]"). Skipping.')
         return None
     except Exception as e:
         print(f"    Could not connect to Brave Search at {sse_url}: {e}")

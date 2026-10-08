@@ -969,7 +969,9 @@ _STRICT_READ_REFUSES = {
     "blank": ("   ", None),
     "blank_lines": ("\n\t", None),
     "object_then_text": ('{"command": "ls"} then more', "Extra data"),
-    "trailing_comma": ('{"command": "ls",}', "Expecting property name"),
+    # The decoder words this one differently across Python versions, so the
+    # row checks the typed refusal's own text rather than the decoder's.
+    "trailing_comma": ('{"command": "ls",}', "The text is not one JSON value"),
     "invalid_escape": ('{"command": "grep \\d+"}', "Invalid \\escape"),
 }
 

@@ -405,28 +405,23 @@ def test_deterministic_view_strips_nested_worker_metadata():
     assert "snapshot_id" not in view["workers"]["alpha"]
 
 
+def _deep_chain_json(depth: int) -> str:
+    """The JSON text of an agent config whose workers nest depth levels deep.
+
+    It is written as text, not through json.dumps: the encoder recurses once
+    per level and on Python 3.11 runs out of stack before the loader under
+    test is reached.
+    """
+    leaf = '{"version": "1.0", "type": "agent", "prompts": {}, "agent": {"tools": []}'
+    level = leaf + ', "workers": {"w": '
+    return level * depth + leaf + "}" + "}}" * depth
+
+
 def test_load_deep_workers_chain_raises_configuration_error(tmp_path):
     """Hostile nested workers file must raise ConfigurationError, not RecursionError."""
 
-    def _deep_node(depth: int) -> dict:
-        node: dict = {
-            "version": "1.0",
-            "type": "agent",
-            "prompts": {},
-            "agent": {"tools": []},
-        }
-        for _ in range(depth):
-            node = {
-                "version": "1.0",
-                "type": "agent",
-                "prompts": {},
-                "agent": {"tools": []},
-                "workers": {"w": node},
-            }
-        return node
-
     path = tmp_path / "deep.json"
-    path.write_text(json.dumps(_deep_node(1000)), encoding="utf-8")
+    path.write_text(_deep_chain_json(1000), encoding="utf-8")
     with pytest.raises(ConfigurationError, match="(?i)recursion|cyclic"):
         _read_config(str(path))
 
@@ -434,25 +429,8 @@ def test_load_deep_workers_chain_raises_configuration_error(tmp_path):
 def test_load_deep_workers_default_knob_raises_configuration_error(tmp_path):
     """At default unlimited depth, megatrees hit the recursion backstop."""
 
-    def _deep_node(depth: int) -> dict:
-        node: dict = {
-            "version": "1.0",
-            "type": "agent",
-            "prompts": {},
-            "agent": {"tools": []},
-        }
-        for _ in range(depth):
-            node = {
-                "version": "1.0",
-                "type": "agent",
-                "prompts": {},
-                "agent": {"tools": []},
-                "workers": {"w": node},
-            }
-        return node
-
     path = tmp_path / "deep_default.json"
-    path.write_text(json.dumps(_deep_node(1000)), encoding="utf-8")
+    path.write_text(_deep_chain_json(1000), encoding="utf-8")
     with pytest.raises(ConfigurationError, match="(?i)recursion|cyclic"):
         _read_config(str(path))
 
@@ -876,38 +854,12 @@ def test_load_agent_preserves_default_role_description_when_role_absent(tmp_path
 
 
 def test_load_deep_manager_chain_raises_configuration_error(tmp_path):
-    def _deep_worker(depth: int) -> dict:
-        node = {
-            "version": "1.0",
-            "type": "agent",
-            "prompts": {},
-            "agent": {"tools": []},
-        }
-        for _ in range(depth):
-            node = {
-                "version": "1.0",
-                "type": "agent",
-                "prompts": {},
-                "agent": {"tools": []},
-                "workers": {"w": node},
-            }
-        return node
-
     path = tmp_path / "deep_manager.json"
-    path.write_text(
-        json.dumps(
-            {
-                "version": "1.1",
-                "type": "multi_agent",
-                "manager": {
-                    "prompts": {},
-                    "agent": {"tools": []},
-                    "workers": {"w": _deep_worker(1000)},
-                },
-            }
-        ),
-        encoding="utf-8",
+    manager = (
+        '{"version": "1.1", "type": "multi_agent", "manager": {"prompts": {}, '
+        '"agent": {"tools": []}, "workers": {"w": '
     )
+    path.write_text(manager + _deep_chain_json(1000) + "}}}", encoding="utf-8")
     with pytest.raises(ConfigurationError, match="(?i)recursion|cyclic"):
         _read_config(str(path))
 

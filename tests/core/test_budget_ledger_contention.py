@@ -31,6 +31,10 @@ from fairlib.core.model_invocation import ModelInvocation
 
 fcntl = pytest.importorskip("fcntl")
 
+# These tests bound the lock wait in wall-clock seconds on an idle CPU, so they
+# run in the serial pass of make qa, not beside the parallel workers.
+pytestmark = pytest.mark.serial
+
 _MESSAGES = [Message(role="user", content="hello there")]
 # 10 prompt tokens at 0.001 USD each.
 _USAGE = Usage(prompt_tokens=10, completion_tokens=0)

@@ -244,7 +244,8 @@ class GeminiAdapter(AbstractChatModel):
                 time.
 
         Raises:
-            ImportError: If google-genai is not installed.
+            MissingExtraError: If google-genai is not installed (the gemini
+                extra).
             AdapterError: If no API key is available.
             ConfigurationError: If timeout is zero, negative, NaN, or
                 non-numeric, or an option is not a generation option.
@@ -253,9 +254,7 @@ class GeminiAdapter(AbstractChatModel):
             from fairlib.core.optional_deps import missing_extra_error
 
             missing_extra_error(
-                purpose="GeminiAdapter",
-                package="google-genai",
-                install="pip install google-genai",
+                extra="gemini", purpose="GeminiAdapter", package="google-genai"
             )
 
         resolved_api_key = api_key

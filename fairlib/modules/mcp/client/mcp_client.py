@@ -188,13 +188,12 @@ class MCPClient:
             config: MCPServerConfig with connection details.
 
         Raises:
-            ImportError: If the mcp library is not installed.
+            MissingExtraError: If mcp is not installed (the mcp extra).
         """
         if not MCP_INSTALLED:
-            raise ImportError(
-                "The 'mcp' library is not installed. "
-                "Please install it with `pip install mcp` to use MCP features."
-            )
+            from fairlib.core.optional_deps import missing_extra_error
+
+            missing_extra_error(extra="mcp", purpose="MCPClient", package="mcp")
 
         self.config = config
         self.session: Optional[ClientSession] = None

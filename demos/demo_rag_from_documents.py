@@ -17,7 +17,8 @@ SentenceTransformerEmbedder, storing in ChromaDBVectorStore, retrieving with
 RAGQueryTool, and generating answers with a local HuggingFace model.
 
 Run: PYTHONPATH=. python demos/demo_rag_from_documents.py
-Requires chromadb, sentence-transformers, and a GPU for the agent section.
+Requires the rag, documents and local extras
+(pip install "fair-llm[rag,documents,local]") and a GPU for the agent section.
 Set FAIR_LLM_DEMO_MODEL to override the default model.
 """
 
@@ -33,7 +34,9 @@ try:
 
     CHROMADB_LOADED = True
 except ImportError:
-    print("chromadb not found. To run this RAG demo, please run 'pip install chromadb'")
+    print(
+        'chromadb not found. To run this RAG demo, run: pip install "fair-llm[rag,documents,local]"'
+    )
     chromadb = None
     CHROMADB_LOADED = False
 
@@ -145,7 +148,7 @@ async def demo_chroma_rag_agent() -> None:
         llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512)
         embedder = SentenceTransformerEmbedder()
         vector_store = ChromaDBVectorStore(
-            # Telemetry off: the chromadb client otherwise logs posthog errors.
+            # Telemetry off: the client sends no usage events.
             client=chromadb.Client(ChromaSettings(anonymized_telemetry=False)),
             collection_name="readme_rag",
             embedder=embedder,

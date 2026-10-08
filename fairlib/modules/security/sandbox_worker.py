@@ -8,21 +8,34 @@ Order. The child clears its dumpable flag, pins numeric libraries to one
 thread, sets its resource limits, reads back the task limit of its cgroup
 when the request bounds tasks, moves the request pipe aside and points
 descriptor 0 at the null device, and drops the variables in
-DROPPED_VARIABLES. A run that requires the isolated level then loads the
-confinement module from the file beside this one, checks that it is the
-only thread, sets no_new_privs, restricts itself with Landlock and installs
-its seccomp filter on every thread. Only then does the watchdog thread
-start and the wall-clock backstop arm, so no thread ever runs unconfined.
-Any step of the isolated level that does not take refuses the run with the
-isolation_failed status, the reason written to the result frame and to
-descriptor 2; that status is the host's answer, so the parent reports it as
-a level the host cannot reach. A bound the child owns that cannot be
-applied, the watchdog thread included, is the confinement_failed status, a
-failed child, and a MemoryError under a memory bound at any step is the
-memory status. After the handshake the child imports the entry point, and
-only then sets its CPU limit and gives SIGXFSZ its default action, so the
-import is not charged to the entry point and a bytecode file the import
-could not write past the file size limit does not end the run.
+DROPPED_VARIABLES. It then marks every descriptor above 2 close-on-exec,
+closing none: one close_range call, or, when that call cannot be made, a
+walk of /proc/self/fd. A library may hold a descriptor it opened without
+close-on-exec (libffi before 3.5.2, which Python 3.14 initializes when
+ctypes is imported, keeps the interpreter file open), and no program the
+entry point starts inherits it. A child that can mark them neither way
+refuses the run with the seal_failed status. A run that requires the
+isolated level then loads the confinement module from the file beside this
+one, checks that it is the only thread, sets no_new_privs, restricts itself
+with Landlock and installs its seccomp filter on every thread. Only then
+does the watchdog thread start and the wall-clock backstop arm, so no thread
+ever runs unconfined. Any step of the isolated level that does not take
+refuses the run with the isolation_failed status. The reason of either
+refusal is written to the result frame and to descriptor 2; both statuses
+are the host's answer, so the parent reports seal_failed as a host that
+can reach no level and isolation_failed as a host that cannot reach the
+isolated one. A bound the child owns that cannot be applied, the watchdog
+thread included, is the confinement_failed status, a failed child, and a
+MemoryError under a memory bound at any step is the memory status. So is a
+SystemError at any step once the address space reached the bound: Python
+3.11 raises one in place of a MemoryError when it cannot map a new frame. A
+bounded child under a memory bound holds its own /proc/self/status open,
+close-on-exec, from before the handshake to read that peak; an isolated
+child reads no /proc, so there a SystemError is reported as raised. After
+the handshake the child imports the entry point, and only then sets its CPU
+limit and gives SIGXFSZ its default action, so the import is not charged
+to the entry point and a bytecode file the import could not write past the
+file size limit does not end the run.
 
 The protocol lives in this file because the child must be one file that
 imports the standard library only: an isolated interpreter does not put the
@@ -181,7 +194,7 @@ __all__ = [
     "result_fd_of",
 ]
 
-PROTOCOL_VERSION = 9
+PROTOCOL_VERSION = 10
 
 PREFIX_DIGITS = 8
 """Hexadecimal digits in a frame's length prefix."""
@@ -230,6 +243,7 @@ STATUS_BAD_REQUEST = "bad_request"
 STATUS_NOT_SERIALIZABLE = "not_serializable"
 STATUS_CONFINEMENT_FAILED = "confinement_failed"
 STATUS_ISOLATION_FAILED = "isolation_failed"
+STATUS_SEAL_FAILED = "seal_failed"
 STATUS_INTERNAL = "internal"
 
 EXIT_CODES: Mapping[str, int] = MappingProxyType(
@@ -244,6 +258,7 @@ EXIT_CODES: Mapping[str, int] = MappingProxyType(
         STATUS_CONFINEMENT_FAILED: 69,
         STATUS_INTERNAL: 70,
         STATUS_ISOLATION_FAILED: 71,
+        STATUS_SEAL_FAILED: 72,
     }
 )
 """The exit code that accompanies each status. The entry point ran to its
@@ -425,6 +440,15 @@ _CONFINEMENT_MODULE = "_fairlib_bounded_confinement"
 _TASK_DIRECTORY = "/proc/self/task"
 _FAILURE_LINE_CHARS = 400
 
+_CLOSE_RANGE_CLOEXEC = 4
+"""The close_range flag that marks the range close-on-exec instead of closing it."""
+
+_LAST_DESCRIPTOR = 0xFFFFFFFF
+"""The highest descriptor number close_range takes: an unsigned int's largest."""
+
+_PROC_FDS = "/proc/self/fd"
+"""The listing of this process's open descriptors, walked when close_range cannot be made."""
+
 LIBRARY_REFUSAL_CHARS = 1000
 """The longest library_refusal a handshake states, and the parent reads."""
 
@@ -488,6 +512,61 @@ def _load_confinement() -> Union[ModuleType, str]:
         name, text = describe_exception(exc, 200)
         return f"The confinement module {path} did not load: {name}: {text}"
     return module
+
+
+def _close_range_from_three(module: Union[ModuleType, str]) -> Optional[str]:
+    """Mark descriptors 3 and up close-on-exec in one close_range call; return why not.
+
+    The call goes through the confinement module's syscall wrapper with the
+    number of this machine's table, so a module that did not load, a machine
+    with no table, and a kernel or C library that refuses the call are each
+    a reason, never a raise.
+    """
+    if isinstance(module, str):
+        return module
+    machine = os.uname().machine
+    table = module.table_for_machine(machine)
+    if table is None:
+        return f"The {machine} architecture has no syscall table."
+    import ctypes
+
+    result, code = module.syscall(
+        table.numbers["close_range"],
+        ctypes.c_uint(3),
+        ctypes.c_uint(_LAST_DESCRIPTOR),
+        ctypes.c_uint(_CLOSE_RANGE_CLOEXEC),
+    )
+    if result == 0:
+        return None
+    return f"close_range failed: {_errno_text(code)}."
+
+
+def _mark_listed_descriptors() -> Optional[str]:
+    """Mark each descriptor above 2 that /proc/self/fd lists close-on-exec; return why not.
+
+    The listing's own descriptor is closed by the time it is marked, so a
+    descriptor that is gone is skipped.
+    """
+    try:
+        names = os.listdir(_PROC_FDS)
+    except OSError as exc:
+        return f"{_PROC_FDS} could not be listed: {_errno_text(exc.errno)}."
+    for name in names:
+        number = int(name) if name.isdigit() else -1
+        if number <= 2:
+            continue
+        try:
+            os.set_inheritable(number, False)
+        except OSError as exc:
+            if exc.errno != errno.EBADF:
+                reason = _errno_text(exc.errno)
+                return f"Descriptor {number} could not be marked: {reason}."
+    return None
+
+
+def _errno_text(code: Optional[int]) -> str:
+    """The system's message for an error number, or a note that there is none."""
+    return os.strerror(code) if code else "no error number"
 
 
 def single_threaded() -> Optional[str]:
@@ -1233,6 +1312,86 @@ class Reply:
 _MEMORY_TEXT = "The child ran out of memory under its memory bound."
 
 
+_PROC_SELF_STATUS = "/proc/self/status"
+
+_STATUS_READ_BYTES = 8192
+"""Enough of the status file to reach its VmPeak line."""
+
+_PEAK_SLACK_BYTES = 1 << 20
+"""How far below the bound a peak address space may stay and still have reached it.
+
+The kernel refuses a mapping that would carry the address space past the
+bound, so a process whose request was refused peaked within that request
+of the bound. The memory Python 3.11 maps for a new frame, sixteen
+kilobytes doubled only for a frame larger than that, falls well within it.
+"""
+
+
+class _AddressSpaceRecord:
+    """The kernel's record of the most address space this process has held.
+
+    A bounded child under a memory bound holds its own status file open
+    from before the handshake, and reads its VmPeak line, the peak the
+    kernel keeps through every unmapping, only when it must tell whether a
+    failure was the bound. An isolated child reads no /proc, so it holds
+    none. A record that is not held, or that cannot be read or parsed, has
+    not reached the bound; one that runs out of memory while it is read
+    has.
+    """
+
+    def __init__(self) -> None:
+        self._fd = -1
+        self._bound_bytes = 0
+
+    def hold(self, bound_bytes: int, path: str = _PROC_SELF_STATUS) -> None:
+        """Open the status file at path and remember the bound it is read against."""
+        try:
+            self._fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+        except OSError:
+            self._fd = -1
+            return
+        self._bound_bytes = bound_bytes
+
+    def reached(self) -> bool:
+        """True when the peak address space came within the slack of the bound."""
+        if self._fd < 0:
+            return False
+        try:
+            status = os.pread(self._fd, _STATUS_READ_BYTES, 0)
+            for line in status.split(b"\n"):
+                if line.startswith(b"VmPeak:"):
+                    fields = line.split()
+                    if len(fields) != 3 or fields[2] != b"kB":
+                        return False
+                    if not fields[1].isdigit():
+                        return False
+                    peak = int(fields[1]) * 1024
+                    return peak + _PEAK_SLACK_BYTES >= self._bound_bytes
+        except MemoryError:
+            return True
+        except OSError:
+            return False
+        return False
+
+
+_ADDRESS_SPACE = _AddressSpaceRecord()
+"""This process's record; the child serves one request, so it holds at most one."""
+
+
+def _exhausted_without_saying_so(exc: BaseException, memory_bound: bool) -> bool:
+    """True for a call the interpreter failed without an exception, at the memory bound.
+
+    Python 3.11 cannot always say it ran out of memory: a frame it cannot
+    map under the address-space bound leaves no exception, and the
+    interpreter raises SystemError in its place. A SystemError says only
+    that some call failed silently, which a C extension's defect does as
+    well, so the real type is read, a subclass never counts, and it is the
+    bound only when this process's record shows the address space reached
+    it.
+    """
+    return memory_bound and type(exc) is SystemError and _ADDRESS_SPACE.reached()
+
+
 def resolve_entry_point(
     module: str, function: str, entry_point: str, memory_bound: bool, text_chars: int
 ) -> "Union[Callable[..., object], Reply]":
@@ -1242,7 +1401,9 @@ def resolve_entry_point(
     of bounded entry points holds; nothing else is ever called. The check
     runs after the import, so it does not cover what the module does while
     it is imported. A MemoryError under a memory bound is the memory status,
-    whichever import it came from.
+    whichever import it came from, and so is a SystemError the interpreter
+    raised for a call that failed silently once the address space reached
+    the bound.
 
     The registry is imported first and on its own: a fairlib that does not
     import in the child is a failure of the install, reported as the
@@ -1259,6 +1420,8 @@ def resolve_entry_point(
             "memory.",
         )
     except BaseException as exc:  # a broken install still owes the parent a status
+        if _exhausted_without_saying_so(exc, memory_bound):
+            return Reply(STATUS_MEMORY, _MEMORY_TEXT)
         name, text = describe_exception(exc, text_chars)
         return Reply(
             STATUS_INTERNAL,
@@ -1278,6 +1441,8 @@ def resolve_entry_point(
             f"Importing the module of {entry_point} ran out of memory.",
         )
     except BaseException as exc:  # the module's import is the caller's code
+        if _exhausted_without_saying_so(exc, memory_bound):
+            return Reply(STATUS_MEMORY, _MEMORY_TEXT)
         name, text = describe_exception(exc, text_chars)
         return Reply(
             STATUS_NOT_IMPORTABLE,
@@ -1316,6 +1481,13 @@ def _limit_value(value: int, infinity: int) -> Optional[int]:
     return None if value == infinity else value
 
 
+def _refusal(status: str, reason: str, text_chars: int) -> Reply:
+    """A refusal before the handshake, its reason also written to descriptor 2."""
+    line = bounded_text(reason, _FAILURE_LINE_CHARS).encode("ascii", "replace")
+    _write_all(2, line + b"\n")
+    return Reply(status, bounded_text(reason, text_chars))
+
+
 class _Worker:
     """One run of the child, from the first descriptor move to the exit code."""
 
@@ -1347,6 +1519,8 @@ class _Worker:
         except MemoryError:
             return self._send_out_of_memory()
         except Exception as exc:  # a defect of this file still owes the parent a status
+            if _exhausted_without_saying_so(exc, self._memory_frame is not None):
+                return self._send_out_of_memory()
             name, _ = describe_exception(exc, 80)
             return self._send(Reply(STATUS_INTERNAL, f"The child failed: {name}."))
 
@@ -1422,6 +1596,14 @@ class _Worker:
         limits = self._apply_limits(request.memory_bytes, request.file_bytes)
         if isinstance(limits, Reply):
             return limits
+        if (
+            request.memory_bytes != 0
+            and limits[0] is not None
+            and request.required != ISOLATION_ISOLATED
+        ):
+            # Opened here, before the entry point can touch its paths, so a
+            # silent failure later can be checked against the bound.
+            _ADDRESS_SPACE.hold(limits[0])
         sys.set_int_max_str_digits(request.int_max_str_digits)
         self._owns_group = os.getpgid(0) == os.getpid()
         tasks = _tasks_limit() if request.max_tasks != 0 else None
@@ -1430,20 +1612,13 @@ class _Worker:
             return liveness_fd
         for name in DROPPED_VARIABLES:
             os.environ.pop(name, None)
+        unsealed = self._seal_descriptors()
+        if unsealed is not None:
+            return _refusal(STATUS_SEAL_FAILED, unsealed, request.text_chars)
         if request.required == ISOLATION_ISOLATED:
             failure = self._isolate(request)
             if failure is not None:
-                _write_all(
-                    2,
-                    bounded_text(failure, _FAILURE_LINE_CHARS).encode(
-                        "ascii", "replace"
-                    )
-                    + b"\n",
-                )
-                return Reply(
-                    STATUS_ISOLATION_FAILED,
-                    bounded_text(failure, request.text_chars),
-                )
+                return _refusal(STATUS_ISOLATION_FAILED, failure, request.text_chars)
         backstop = self._arm_liveness(request, liveness_fd)
         if isinstance(backstop, Reply):
             return backstop
@@ -1464,6 +1639,30 @@ class _Worker:
             FIELD_LIBRARY_REFUSAL: attested_library_refusal(self._library_refusal),
         }
         return None
+
+    def _seal_descriptors(self) -> Optional[str]:
+        """Mark every descriptor above 2 close-on-exec; return why it could not be.
+
+        A library the child loaded may hold a descriptor it opened without
+        close-on-exec - libffi before 3.5.2, which Python 3.14 initializes
+        when ctypes is imported, keeps the interpreter file open - and a
+        program the entry point starts would inherit it. No descriptor is
+        closed, since its owner may still need it. close_range marks them all
+        in one call; when it cannot be made, the walk of /proc/self/fd marks
+        each one. It runs after the steps that open the child's own
+        descriptors and before the kernel confinement, while /proc is still
+        readable.
+        """
+        closed = _close_range_from_three(self._confinement())
+        if closed is None:
+            return None
+        walked = _mark_listed_descriptors()
+        if walked is None:
+            return None
+        return (
+            "The descriptors above 2 could not be marked close-on-exec, so a "
+            f"program the entry point starts could inherit them: {closed} {walked}"
+        )
 
     def _isolate(self, request: WorkerRequest) -> Optional[str]:
         """Confine this process to the isolated level; return why it could not be.
@@ -1761,6 +1960,8 @@ class _Worker:
                 "of memory.",
             )
         except Exception as exc:  # a broken install still owes the parent a status
+            if _exhausted_without_saying_so(exc, memory_bound):
+                return Reply(STATUS_MEMORY, _MEMORY_TEXT)
             name, _ = describe_exception(exc, 80)
             return Reply(
                 STATUS_INTERNAL,
@@ -1803,6 +2004,8 @@ class _Worker:
                 # A thread the entry point needed could not get its stack
                 # under the address-space bound: exhaustion, reported as
                 # the bound rather than as the RuntimeError it surfaces as.
+                return Reply(STATUS_MEMORY, _MEMORY_TEXT)
+            if _exhausted_without_saying_so(exc, memory_bound):
                 return Reply(STATUS_MEMORY, _MEMORY_TEXT)
             name, text = describe_exception(exc, request.text_chars)
             kind = describe_tool_failure(exc)

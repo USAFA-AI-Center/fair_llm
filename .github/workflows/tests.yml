@@ -1,107 +1,293 @@
 name: Tests
 
-# The gate runs only on code inbound for main: every pull request whose base
-# is main, re-run on each push to the PR head, on reopen, and when a draft is
-# marked ready. Pushes to feature branches do not run it. A newer run on the
-# same PR cancels the one it supersedes. workflow_dispatch allows a manual run.
-# Local parity: `make qa-fast`, `make qa`, `make package-smoke`, `make qa-standalone`
-# (see Makefile).
+# Full runs: every pull request whose base is main (on open, each push to its
+# head, reopen, and ready for review), every push to main, and a manual run.
+# A full run tests Python 3.11, 3.12, 3.13 and 3.14 in the three matrix jobs
+# (unit-tests, slim-install-tests, package-smoke) and adds the per-extra jobs,
+# the lowest and highest resolution legs and the standalone security row.
+# A push to any other branch is a light run: the three matrix jobs on 3.11
+# and 3.14 only, the floor and the ceiling. Tags do not run this workflow:
+# the release workflow reads the completed push-to-main run of the tagged
+# commit. A pull request run, and a light run, is cancelled by the next push
+# to the same head; a run for main or a manual run is never cancelled, so
+# every commit on main keeps a completed run.
+# The matrix jobs install uv.lock (uv sync --frozen); the resolution legs
+# resolve pyproject's ranges instead, at their lowest and highest versions.
+# Local parity: `make qa-fast`, `make qa`, `make package-smoke`,
+# `make qa-standalone` (see Makefile).
 on:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: ["**"]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref != 'refs/heads/main' && 'head') || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref != 'refs/heads/main') }}
 
 jobs:
   unit-tests:
     name: unit-tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ${{ fromJSON(github.event_name == 'push' && github.ref != 'refs/heads/main' && '["3.11", "3.14"]' || '["3.11", "3.12", "3.13", "3.14"]') }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v7
+      - name: Set up Python ${{ matrix.python-version }}
+        id: python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: "3.12"
-          cache: pip
+          python-version: ${{ matrix.python-version }}
 
-      - name: Install dependencies
-        run: pip install -e ".[all,test]"
+      - name: Install uv (the version uv.lock records)
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          version-file: uv.lock
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install from the lock
+        run: uv sync --frozen --extra all --extra test --python "${{ steps.python.outputs.python-path }}"
 
       - name: make qa (lint, format, types, pip check, coverage floor)
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
-        run: make qa PYTHON=python BASE_SHA="$BASE_SHA"
+        run: make qa PYTHON=.venv/bin/python BASE_SHA="$BASE_SHA"
 
       - name: uv lock --check (CI skips requirements.txt drift)
-        run: make qa-integrity PYTHON=python CHECK_REQUIREMENTS_DRIFT=0
+        run: make qa-integrity PYTHON=.venv/bin/python CHECK_REQUIREMENTS_DRIFT=0
 
   slim-install-tests:
     name: slim-install-tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ${{ fromJSON(github.event_name == 'push' && github.ref != 'refs/heads/main' && '["3.11", "3.14"]' || '["3.11", "3.12", "3.13", "3.14"]') }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v7
+      - name: Set up Python ${{ matrix.python-version }}
+        id: python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: "3.12"
-          cache: pip
+          python-version: ${{ matrix.python-version }}
 
-      - name: Install slim core + test extras
-        run: pip install -e ".[test]"
+      - name: Install uv (the version uv.lock records)
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          version-file: uv.lock
+          enable-cache: true
+          cache-dependency-glob: uv.lock
 
-      - name: make qa-fast
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
-        run: make qa-fast PYTHON=python BASE_SHA="$BASE_SHA"
+      # The base install and pytest, nothing else, at their locked versions;
+      # uv checks each against the hashes the exported constraints carry.
+      - name: Install the base and pytest alone
+        run: |
+          uv export --frozen --extra test --no-emit-project --no-annotate -o "$RUNNER_TEMP/constraints.txt"
+          uv venv --python "${{ steps.python.outputs.python-path }}" .venv
+          uv pip install --python .venv/bin/python -c "$RUNNER_TEMP/constraints.txt" -e . pytest
 
-      - name: Run slim-install tests
-        run: pytest tests/test_optional_install.py tests/test_public_api_exports.py -v
+      - name: No optional package is installed
+        run: |
+          .venv/bin/python -c "import importlib.util, sys; found = [name for name in ('numpy', 'PIL', 'sympy', 'openai') if importlib.util.find_spec(name)]; sys.exit(f'installed beside the base: {found}' if found else 0)"
+
+      - name: Run the slim tests
+        run: |
+          .venv/bin/python -m pytest -m slim -q -p no:cacheprovider tests/test_optional_install.py tests/test_public_api_exports.py
 
   package-smoke:
     name: package-smoke
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ${{ fromJSON(github.event_name == 'push' && github.ref != 'refs/heads/main' && '["3.11", "3.14"]' || '["3.11", "3.12", "3.13", "3.14"]') }}
     steps:
-      - uses: actions/checkout@v7
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python-version: "3.12"
-          cache: pip
+          persist-credentials: false
 
-      - name: Install package and build tooling
-        run: pip install -e ".[test]"
+      - name: Set up Python ${{ matrix.python-version }}
+        id: python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install uv (the version uv.lock records)
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          version-file: uv.lock
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install the build and test tools from the lock
+        run: uv sync --frozen --extra test --python "${{ steps.python.outputs.python-path }}"
 
       - name: make package-smoke
-        run: make package-smoke PYTHON=python
+        run: make package-smoke PYTHON=.venv/bin/python
+
+  # One job per extra on one Python: the extra and the test tools from the
+  # lock, an import walk of every fairlib module, then that extra's tests.
+  extra:
+    name: extra-${{ matrix.extra }}
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - extra: openai
+            python-version: "3.12"
+            tests: >-
+              tests/modules/mal/test_openai_adapter.py
+              tests/modules/mal/conformance/test_openai_conformance.py
+          - extra: anthropic
+            python-version: "3.12"
+            tests: >-
+              tests/modules/mal/test_anthropic_adapter.py
+              tests/modules/mal/conformance/test_anthropic_conformance.py
+          - extra: gemini
+            python-version: "3.12"
+            tests: >-
+              tests/modules/mal/test_gemini_adapter.py
+              tests/modules/mal/conformance/test_gemini_conformance.py
+          - extra: local
+            python-version: "3.12"
+            tests: >-
+              tests/modules/mal/test_huggingface_adapter.py
+              tests/modules/mal/test_huggingface_templates.py
+              tests/modules/mal/conformance/test_huggingface_conformance.py
+          - extra: grammar
+            python-version: "3.12"
+            tests: >-
+              tests/core/test_tool_input_closure.py
+              tests/modules/mal/test_huggingface_adapter.py
+              tests/modules/mal/test_response_schema_per_adapter.py
+          - extra: rag
+            python-version: "3.12"
+            tests: >-
+              tests/modules/memory/test_vector_store.py
+              tests/modules/memory/test_vector_faiss.py
+              tests/modules/memory/test_embedder.py
+              tests/modules/memory/test_embedder_load_quiet.py
+              tests/modules/memory/test_chroma_telemetry.py
+              tests/modules/memory/test_retriever.py
+              tests/modules/memory/test_retriever_rerank.py
+              tests/modules/memory/conformance
+          - extra: documents
+            python-version: "3.12"
+            tests: >-
+              tests/utils/test_document_processor.py
+              tests/modules/memory/test_rag_chunking_filters_incremental.py
+          - extra: mcp
+            python-version: "3.12"
+            tests: >-
+              tests/modules/mcp
+          - extra: math
+            python-version: "3.12"
+            tests: >-
+              tests/modules/action/tools/test_advanced_calculator_tool.py
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python ${{ matrix.python-version }}
+        id: python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install uv (the version uv.lock records)
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          version-file: uv.lock
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install the extra and the test tools from the lock
+        run: uv sync --frozen --extra "${{ matrix.extra }}" --extra test --python "${{ steps.python.outputs.python-path }}"
+
+      - name: Import walk
+        run: .venv/bin/python scripts/import_walk.py --require "${{ matrix.extra }}"
+
+      - name: The extra's tests
+        run: .venv/bin/python -m pytest -q -p no:cacheprovider -n auto ${{ matrix.tests }}
+
+  # The declared ranges, resolved from pyproject rather than the lock: the
+  # lowest version of every direct requirement on the oldest Python, and the
+  # highest version of everything on the newest.
+  resolution:
+    name: resolution-${{ matrix.resolution }}
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python-version: "3.11"
+            resolution: lowest-direct
+          - python-version: "3.14"
+            resolution: highest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python ${{ matrix.python-version }}
+        id: python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install uv (the version uv.lock records)
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          version-file: uv.lock
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Resolve the ranges (${{ matrix.resolution }})
+        run: |
+          uv venv --python "${{ steps.python.outputs.python-path }}" .venv
+          uv pip install --python .venv/bin/python --resolution "${{ matrix.resolution }}" -e ".[all,test]"
+
+      - name: The suite, parallel pass
+        run: .venv/bin/python -m pytest tests -q -p no:cacheprovider -n auto -m "not serial"
+
+      - name: The suite, serial pass
+        run: .venv/bin/python -m pytest tests -q -p no:cacheprovider -m serial
 
   standalone-security:
     name: standalone-security
-    runs-on: ubuntu-latest
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python-version: "3.12"
-          cache: pip
+          persist-credentials: false
 
-      - name: Install uv
-        run: pip install uv
+      - name: Install uv (the version uv.lock records)
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          version-file: uv.lock
+          enable-cache: true
+          cache-dependency-glob: uv.lock
 
+      # The recipe needs no Python of its own: uv installs the managed CPython.
       - name: make qa-standalone (security tests on a uv-managed CPython 3.13, uv.lock deps)
-        run: make qa-standalone PYTHON=python
+        run: make qa-standalone UV=uv

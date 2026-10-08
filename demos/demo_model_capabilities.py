@@ -29,6 +29,7 @@ carry the result.
 
 Set FAIR_LLM_DEMO_VLM for the Ollama vision model, FAIR_LLM_DEMO_MODEL for
 the Hugging Face text model and FAIR_LLM_DEMO_GEMINI for the Gemini model.
+It needs the local and gemini extras (pip install "fair-llm[local,gemini]").
 GEMINI_API_KEY must be set; without it the demo prints the adapter's typed
 refusal and exits non-zero. The Hugging Face model declares response_schema
 when the grammar extra is installed (pip install "fair-llm[grammar]").

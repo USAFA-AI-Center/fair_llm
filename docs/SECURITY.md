@@ -128,7 +128,7 @@ security:
   grants:
     tools: [read_file, grep]
     path_prefixes: ["~/workspace"]   # absolute after ~ expansion; relative refused
-    hosts: ["api.example.com:443"]
+    hosts: ["<provider-host>:443"]   # the provider endpoint the agent calls
     models: ["Qwen/Qwen2.5-7B-Instruct"]   # model ids, not models: aliases
 ```
 
@@ -246,7 +246,7 @@ unconfined on the host.
 ## Run the example and verification
 
 From an installed source checkout with `fair-llm[local]`, the
-[secure-configuration demo](../demos/demo_secure_configuration.py) loads a
+secure-configuration demo (`demos/demo_secure_configuration.py`) loads a
 local HuggingFace model (`FAIR_LLM_DEMO_MODEL`, default
 `Qwen/Qwen2.5-7B-Instruct`) and shows an empty-bag model refusal, a granted
 path read, an ungranted path `CAPABILITY_DENIED`, and the same grants written

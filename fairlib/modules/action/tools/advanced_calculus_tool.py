@@ -5,9 +5,7 @@ import sys
 import threading
 from typing import Callable, Dict, Optional, Type
 
-import sympy
 from pydantic import BaseModel, Field
-from sympy import diff, integrate, symbols
 
 from fairlib.core.errors import ToolInputValidationError, ToolInvocationError
 from fairlib.core.interfaces.tools import (
@@ -17,7 +15,14 @@ from fairlib.core.interfaces.tools import (
     ToolOutput,
 )
 from fairlib.core.limits import exception_text, exception_type_name
+from fairlib.core.optional_deps import missing_extra_error
 from fairlib.core.sandbox import IsolationLevel
+
+try:
+    import sympy
+    from sympy import diff, integrate, symbols
+except ImportError:
+    missing_extra_error(extra="math", purpose="AdvancedCalculusTool", package="sympy")
 
 _LOG10_2 = math.log10(2)
 

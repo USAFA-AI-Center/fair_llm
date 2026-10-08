@@ -30,7 +30,6 @@ from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
 from fairlib.evaluation.runner import cell_directory
 from fairlib.evaluation.tasks import TaskSpec
 from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.advanced_calculus_tool import AdvancedCalculusTool
 from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileTool
 from fairlib.modules.action.tools.builtin_tools.glob_tool import GlobTool
 from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepTool
@@ -86,8 +85,22 @@ PLANNERS: Mapping[str, PlannerFactory] = MappingProxyType(
 )
 """The planners the grid compares, by the name reports use."""
 
+
+def _calculus_tool(root: Path) -> AbstractTool:
+    """AdvancedCalculusTool, imported when a task names it.
+
+    SymPy is the math extra, so the grid imports without it and only a task
+    that names this tool raises MissingExtraError.
+    """
+    from fairlib.modules.action.tools.advanced_calculus_tool import (
+        AdvancedCalculusTool,
+    )
+
+    return AdvancedCalculusTool()
+
+
 _TOOLS: Dict[str, Callable[[Path], AbstractTool]] = {
-    "advanced_calculus_tool": lambda root: AdvancedCalculusTool(),
+    "advanced_calculus_tool": _calculus_tool,
     "edit_file": EditFileTool,
     "glob": GlobTool,
     "grep": GrepTool,
@@ -172,6 +185,8 @@ class GridComposition:
 
         Raises:
             ConfigurationError: When the planner or a tool name is unknown.
+            MissingExtraError: When a tool's package is not installed (the
+                calculus tool needs the math extra).
         """
         planner_class = PLANNERS.get(planner_name)
         if planner_class is None:

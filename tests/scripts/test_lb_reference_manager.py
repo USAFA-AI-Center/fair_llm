@@ -10,6 +10,7 @@ replies, and talk to it through LoadBalancerAdapter and httpx.
 from __future__ import annotations
 
 import asyncio
+import socket
 import threading
 import time
 from typing import Any, Dict, List, Optional
@@ -282,6 +283,47 @@ def test_chat_down_serves_the_reads_and_closes_every_chat(rigs):
     assert caught.value.kind is DegradedResponse.Kind.CONNECTION
     assert rig.stats()["dropped"] == 2
     assert [b.bodies for b in rig.backends] == [[], []]
+
+
+def test_chat_down_closes_a_chat_whose_body_arrives_late_without_a_reset(
+    rigs, monkeypatch
+):
+    """The body reaches the manager after its headers: the close is a FIN, not a reset.
+
+    The manager's loop is held inside the handler while the body arrives, so
+    the body sits unread in the socket's receive buffer when the handler runs.
+    A socket closed with unread bytes is reset by the kernel; the client would
+    see a reset instead of a connection closed without a reply.
+    """
+    entered = threading.Event()
+    body_sent = threading.Event()
+    chat = lb_reference_manager.ReferenceManager.chat
+
+    async def held_chat(manager: Any, request: web.Request) -> web.StreamResponse:
+        entered.set()
+        body_sent.wait(5.0)
+        time.sleep(0.05)
+        return await chat(manager, request)
+
+    monkeypatch.setattr(lb_reference_manager.ReferenceManager, "chat", held_chat)
+    rig = rigs(chat_down=True)
+    body = b'{"model": "llama3.1:8b", "messages": []}'
+    head = (
+        b"POST /chat HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+        b"Content-Type: application/json\r\n"
+        b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n"
+    )
+    with socket.create_connection(("127.0.0.1", rig.port), timeout=5.0) as sock:
+        sock.sendall(head)
+        assert entered.wait(5.0)
+        sock.sendall(body)
+        body_sent.set()
+        try:
+            received: Any = sock.recv(1024)
+        except ConnectionResetError as exc:
+            received = exc
+    assert received == b""
+    assert rig.stats()["dropped"] == 1
 
 
 def test_stats_report_the_peak_admitted_in_flight(rigs):

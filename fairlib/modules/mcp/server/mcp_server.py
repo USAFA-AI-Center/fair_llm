@@ -191,15 +191,14 @@ class MCPServer:
                 (http://example.com is http://example.com/).
 
         Raises:
-            ImportError: If the mcp library is not installed.
+            MissingExtraError: If mcp is not installed (the mcp extra).
             ConfigurationError: If two prompts share a name, two resources
                 share a URI once normalized, or a resource URI does not parse.
         """
         if not MCP_INSTALLED:
-            raise ImportError(
-                "The 'mcp' library is not installed. "
-                "Please install it with `pip install mcp` to run an MCP server."
-            )
+            from fairlib.core.optional_deps import missing_extra_error
+
+            missing_extra_error(extra="mcp", purpose="MCPServer", package="mcp")
 
         self._registry = tool_registry
         self._executor = ToolExecutor(tool_registry)

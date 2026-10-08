@@ -1,0 +1,10 @@
+include SECURITY.md
+include CONTRIBUTING.md
+include CODE_OF_CONDUCT.md
+include Makefile
+include docs/VERSIONING.md
+include docs/QA_AND_DEPENDENCIES.md
+include docs/CHANGELOG.md
+include docs/SECURITY.md
+include docs/THREAT_MODEL.md
+include docs/design/0001-capability-enforcement-default.md

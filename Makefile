@@ -13,6 +13,8 @@ UV = $(PYTHON) -m uv
 # `make install-security-cli qa-gitleaks` works in one invocation.
 TOOLS_BIN := $(abspath .tools/bin)
 COV_FAIL_UNDER ?= 85
+# Worker count of the parallel pass of make qa (pytest-xdist -n).
+PYTEST_WORKERS ?= auto
 # Whitespace/conflict check against this commit (CI: PR base). Empty = bare
 # working-tree check. Override: make qa-fast BASE_SHA=<sha>
 BASE_SHA ?= $(shell git merge-base HEAD origin/main 2>/dev/null)
@@ -22,8 +24,12 @@ CHECK_REQUIREMENTS_DRIFT ?= 1
 GITLEAKS_FULL_HISTORY ?= 0
 # The interpreter version make qa-standalone installs and runs.
 STANDALONE_PYTHON ?= 3.13
+# A directory holding one sdist and one wheel for make package-smoke to check;
+# empty, the recipe builds them itself with the hash-pinned build backend.
+DIST ?=
 
 .PHONY: qa-fast qa qa-types qa-security qa-deep qa-integrity package-smoke requirements \
+	build-constraints \
 	qa-gitleaks qa-actionlint qa-semgrep install-security-cli qa-standalone \
 	load-baseline load-test
 
@@ -37,10 +43,17 @@ qa-fast:
 qa-types:
 	$(PYTHON) scripts/pyright_baseline.py
 
+# The suite runs in two passes: the parallel workers (pytest-xdist) first, then
+# the tests marked serial, which bound wall-clock waits and need an idle CPU.
+# The serial pass appends to the parallel pass's coverage and checks the floor.
 qa: qa-fast qa-types
 	$(PYTHON) -m pip check
-	$(PYTEST) tests/ -q \
+	$(PYTEST) tests/ -q -n $(PYTEST_WORKERS) -m "not serial" \
 		--cov=fairlib \
+		--cov-report=
+	$(PYTEST) tests/ -q -m serial \
+		--cov=fairlib \
+		--cov-append \
 		--cov-report=term-missing \
 		--cov-fail-under=$(COV_FAIL_UNDER)
 
@@ -98,6 +111,13 @@ requirements:
 	$(UV) export --locked --extra all --extra test --no-emit-project \
 		--no-hashes --no-annotate -o requirements.txt
 
+# The build backend ([build-system] requires) pinned to its uv.lock version with
+# every lock hash, for uv build --build-constraints --require-hashes.
+build-constraints:
+	$(PYTHON) scripts/release_checks.py build-constraints -o build-constraints.txt
+
+# The drift rows compare the generated files (requirements.txt and
+# build-constraints.txt, which Dependabot does not refresh) with uv.lock.
 qa-integrity:
 	$(UV) lock --check
 	@if [ "$(CHECK_REQUIREMENTS_DRIFT)" = "1" ]; then \
@@ -106,10 +126,17 @@ qa-integrity:
 		$(UV) export --locked --extra all --extra test --no-emit-project \
 			--no-hashes --no-annotate -o "$$tmpdir/requirements.txt"; \
 		diff -u -I '^#' requirements.txt "$$tmpdir/requirements.txt"; \
+		$(PYTHON) scripts/release_checks.py build-constraints \
+			-o "$$tmpdir/build-constraints.txt"; \
+		diff -u build-constraints.txt "$$tmpdir/build-constraints.txt"; \
 	fi
 
 # The interpreter is resolved to an absolute path before any cd, so both the
 # relative .venv/bin/python and a bare PYTHON=python (CI) keep working.
+# The files checked are the ones in DIST (the release workflow passes the
+# sdist and the wheel it built and uploads), or, with DIST empty, an sdist and
+# a wheel built here with the hash-pinned backend. twine check --strict reads
+# both, and each is installed into a clean venv of its own.
 # pyright --verifytypes exits 1 below 100% completeness with or without the
 # marker, so its exit is ignored and its JSON report is checked instead.
 # The isolation escape suite then runs against the installed wheel, from a
@@ -120,12 +147,28 @@ package-smoke:
 	root="$(CURDIR)"; \
 	tmpdir=$$(mktemp -d); \
 	trap 'rm -rf "$$tmpdir"' EXIT; \
-	"$$py" -m build --outdir "$$tmpdir/dist"; \
+	if [ -n "$(DIST)" ]; then \
+		dist=$$(CDPATH= cd -- "$(DIST)" && pwd); \
+	else \
+		dist="$$tmpdir/dist"; \
+		$(UV) build --build-constraints build-constraints.txt --require-hashes \
+			--out-dir "$$dist"; \
+	fi; \
+	set -- "$$dist"/*.whl; \
+	if [ $$# -ne 1 ] || [ ! -f "$$1" ]; then echo "expected one wheel in $$dist"; exit 1; fi; \
+	whl="$$1"; \
+	set -- "$$dist"/*.tar.gz; \
+	if [ $$# -ne 1 ] || [ ! -f "$$1" ]; then echo "expected one sdist in $$dist"; exit 1; fi; \
+	sdist="$$1"; \
+	"$$py" -m twine check --strict "$$whl" "$$sdist"; \
 	"$$py" -m venv "$$tmpdir/venv"; \
-	"$$tmpdir/venv/bin/pip" install -q "$$tmpdir/dist"/*.whl; \
-	"$$tmpdir/venv/bin/python" -c "import fairlib; print('fairlib import ok', getattr(fairlib, '__version__', 'unknown'))"; \
-	"$$py" -c "import sys, zipfile; sys.exit(0 if 'fairlib/py.typed' in zipfile.ZipFile(sys.argv[1]).namelist() else 'the wheel does not contain fairlib/py.typed')" "$$tmpdir"/dist/*.whl; \
-	"$$py" -c "import sys, zipfile; names = set(zipfile.ZipFile(sys.argv[1]).namelist()); missing = sorted({'fairlib/evaluation/routes.yml', 'fairlib/evaluation/fixtures/data/prices.csv', 'fairlib/evaluation/fixtures/logs/app.log'} - names); sys.exit(0 if not missing else f'the wheel does not contain the evaluation data: {missing}')" "$$tmpdir"/dist/*.whl; \
+	"$$tmpdir/venv/bin/pip" install -q "$$whl"; \
+	"$$tmpdir/venv/bin/python" -I -c "import fairlib; print('fairlib import ok', getattr(fairlib, '__version__', 'unknown'))"; \
+	"$$py" -c "import sys, zipfile; sys.exit(0 if 'fairlib/py.typed' in zipfile.ZipFile(sys.argv[1]).namelist() else 'the wheel does not contain fairlib/py.typed')" "$$whl"; \
+	"$$py" -c "import sys, zipfile; names = set(zipfile.ZipFile(sys.argv[1]).namelist()); missing = sorted({'fairlib/evaluation/routes.yml', 'fairlib/evaluation/fixtures/data/prices.csv', 'fairlib/evaluation/fixtures/logs/app.log'} - names); sys.exit(0 if not missing else f'the wheel does not contain the evaluation data: {missing}')" "$$whl"; \
+	"$$py" -m venv "$$tmpdir/venv-sdist"; \
+	"$$tmpdir/venv-sdist/bin/pip" install -q "$$sdist"; \
+	"$$tmpdir/venv-sdist/bin/python" -I -c "import sys, fairlib; from pathlib import Path; package = Path(fairlib.__file__).resolve().parent; where = package.is_relative_to(Path(sys.prefix).resolve()); missing = [name for name in ('py.typed', 'evaluation/routes.yml', 'evaluation/fixtures/data/prices.csv', 'evaluation/fixtures/logs/app.log') if not (package / name).is_file()]; problem = f'fairlib imported from {package}, not the sdist install' if not where else f'the sdist install does not contain {missing}' if missing else ''; sys.exit(problem) if problem else print('sdist install ok')"; \
 	( cd "$$tmpdir" && VIRTUAL_ENV="$$tmpdir/venv" PATH="$$tmpdir/venv/bin:$$PATH" \
 		PYRIGHT_PYTHON_IGNORE_WARNINGS=1 "$$py" -m pyright --verifytypes fairlib \
 		--ignoreexternal --outputjson > "$$tmpdir/verifytypes.json" ) || true; \
@@ -145,7 +188,10 @@ package-smoke:
 		--rootdir "$$escape" -p no:cacheprovider -q -rs )
 
 # The security tests under a uv-managed CPython (python-build-standalone, never
-# a system interpreter) with dependencies pinned from uv.lock. They run from a
+# a system interpreter) with the base, the openai extra (the secure-configuration
+# tests drive a real OpenAIAdapter) and the test tools, each pinned from uv.lock
+# by the export of exactly the extras installed, whose hashes uv checks on
+# install. They run from a
 # copy of the working tree (tracked and untracked files, ignored ones left out),
 # so an uncommitted change is what runs, and the copy keeps docs/ and demos/,
 # which some security tests read. uv keeps the interpreter in its own managed
@@ -163,10 +209,10 @@ qa-standalone:
 	$(UV) python install $(STANDALONE_PYTHON); \
 	$(UV) venv -q --python $(STANDALONE_PYTHON) --python-preference only-managed \
 		"$$tmpdir/venv"; \
-	$(UV) export --locked --extra test --no-emit-project --no-hashes --no-annotate \
-		-q -o "$$tmpdir/constraints.txt"; \
+	$(UV) export --locked --extra openai --extra test --no-emit-project \
+		--no-annotate -q -o "$$tmpdir/constraints.txt"; \
 	$(UV) pip install -q --python "$$tmpdir/venv/bin/python" \
-		-c "$$tmpdir/constraints.txt" "$$tmpdir/src[test]"; \
+		-c "$$tmpdir/constraints.txt" "$$tmpdir/src[openai,test]"; \
 	cd "$$tmpdir/src"; \
 	"$$tmpdir/venv/bin/python" -m pytest tests/modules/security -q -p no:cacheprovider
 

@@ -1319,16 +1319,28 @@ import fairlib.modules.memory._compaction_text as _ct  # noqa: E402
 
 
 def test_dash_table_matches_interpreter_pd_category():
-    # The vendored ranges must equal the interpreter's Pd category exactly,
-    # so the bar class cannot fall behind the Unicode tables unnoticed.
+    # The vendored ranges hold every character of the interpreter's Pd
+    # category, so the bar class cannot fall behind the Unicode tables
+    # unnoticed. An interpreter on an older Unicode version than the table
+    # lacks only characters it has not assigned yet; on the table's own
+    # version or later the two are equal.
     vendored = {
         cp for lo, hi in _ct._DASH_PUNCTUATION_RANGES for cp in range(lo, hi + 1)
     }
     live = {cp for cp in range(0x110000) if unicodedata.category(chr(cp)) == "Pd"}
-    assert vendored == live, (
-        f"unidata {unicodedata.unidata_version}: missing {sorted(live - vendored)}, "
-        f"extra {sorted(vendored - live)}"
+    version = unicodedata.unidata_version
+    assert live <= vendored, f"unidata {version}: missing {sorted(live - vendored)}"
+    unassigned = {cp for cp in vendored - live if unicodedata.category(chr(cp)) == "Cn"}
+    assert vendored - live == unassigned, (
+        f"unidata {version}: extra {sorted(vendored - live)}"
     )
+    if tuple(map(int, version.split("."))) >= (16, 0, 0):
+        assert vendored == live, f"unidata {version}: extra {sorted(vendored - live)}"
+
+
+def test_the_dash_table_is_the_unicode_16_pd_category():
+    # GARAY HYPHEN is the Pd character Unicode 16 added.
+    assert "\U00010d6e" in _ct._DASH_CHARS
 
 
 @pytest.mark.parametrize(

@@ -158,6 +158,11 @@ class ReferenceManager:
         counts = self.counts
         if self.config.chat_down:
             counts.dropped += 1
+            # The body is read before the close: a socket closed with unread
+            # bytes in its receive buffer is reset by the kernel, and the
+            # client would see a reset instead of a connection closed without
+            # a reply.
+            await request.read()
             if request.transport is not None:
                 request.transport.abort()
             # The connection is gone, so aiohttp writes nothing of this reply.

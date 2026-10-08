@@ -2,8 +2,9 @@
 
 All notable changes to `fair-llm` will be documented in this file.
 
-The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+The format is loosely based on the Keep a Changelog 1.1.0 convention, and from 1.0.0 this
+project follows Semantic Versioning 2.0.0 as
+[the versioning and deprecation policy](VERSIONING.md) describes.
 
 ## [Unreleased]
 
@@ -732,18 +733,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   SafeLoader subclass. A manual (`workflow_dispatch`) security run scans the
   whole git history with gitleaks (`make qa-gitleaks GITLEAKS_FULL_HISTORY=1`).
 
-- Runtime dependencies are what fairlib imports: beautifulsoup4, matplotlib,
-  pypdf, pypdf2, python-dotenv and typer are not declared (matplotlib is a
-  `test` dependency, for sandboxed code in the security suite); posthog is
-  pinned to 5.4.0, the release whose `capture` signature chromadb 1.0.13
-  calls, and fairlib's chroma client runs with `anonymized_telemetry=False`;
-  pydantic is 2.13.5 with pydantic-core 2.46.5; anyio 4.15.1, httpx2 and
-  httpcore2 2.13.1 (with idna 3.18), accelerate 1.15.0 and oauthlib 4.0.0
-  clear their advisories. `tests/test_dependency_declarations.py` holds the
-  declared set to fairlib's imports. The pip-audit baseline lists only the
-  advisories a live audit reports, each with its own `expires=` date, and
-  `scripts/pip_audit_baseline.py` refuses an entry with no date or a passed
-  one.
+- **Breaking:** `pip install fair-llm` installs the lightweight base, what fairlib's always-loaded core imports:
+  httpx, pydantic, pyyaml and typing-extensions. Every other backend is an extra: `openai`, `anthropic`, `gemini`,
+  `local` (torch, transformers and accelerate for `HuggingFaceAdapter`; `huggingface` is its alias), `grammar`
+  (xgrammar constrained decoding, with `local`), `rag` (chromadb, faiss-cpu, numpy, sentence-transformers),
+  `documents` (pillow, python-docx, pandas, python-pptx, openpyxl and the PDF and OCR libraries), `mcp`, `math`
+  (sympy); `all` installs every one. Requirements are ranges, not pins: each has a floor the suite was proven on
+  (pydantic 2.12, httpx 0.28.1), and the only upper bounds are openai<4, google-genai<3, anthropic<2, transformers<6,
+  mcp<2 (the 2.x line fails the MCP suite), pydantic<3 and httpx<1. `uv.lock` is the reproducible development and CI
+  environment and `requirements.txt` its export. The `test` extra declares what the tests and scripts import (aiohttp,
+  httpx2, jsonschema, psutil) with floors at the locked tool versions; ruff and pyright stay exact. Beautifulsoup4,
+  matplotlib, pypdf, pypdf2, python-dotenv, typer, posthog, tiktoken, kubernetes, opentelemetry, uvicorn and the other
+  packages fairlib never imports are not declared. Migration: install the extra a feature names (`pip install
+  'fair-llm[openai]'`, `fair-llm[rag,documents]`, or `fair-llm[all]` for every backend); a feature whose extra is
+  missing raises `MissingExtraError` naming it. An application pinned to an earlier fair-llm is unaffected until it
+  upgrades; on upgrade it adds the extras it uses. A project that imports a package fair-llm used to install for it
+  (numpy, pandas, pillow, kubernetes, opentelemetry, uvicorn, tiktoken) declares it itself. A project that pins a
+  shared package (numpy, pydantic, pandas, openai) to a version inside these ranges installs beside fair-llm without a
+  conflict. `tests/test_dependency_declarations.py` holds the base, the extras, the floors and the caps to these
+  rules. The pip-audit baseline lists only the advisories a live audit reports, each with its own `expires=` date, and
+  `scripts/pip_audit_baseline.py` refuses an entry with no date or a passed one.
+- **Breaking:** the `rag` extra needs chromadb 1.5.3 or later, which has no posthog dependency, so a Chroma client
+  with `anonymized_telemetry=False` logs no telemetry failure. Migration: chromadb 1.5 migrates a persistent store
+  (a `PersistentClient` path written by chromadb 1.0.x) on its first open, silently and one way; the store opens,
+  queries and accepts adds unchanged, but chromadb 1.0.x cannot open it afterwards (it raises
+  `pyo3_runtime.PanicException` at client construction, which `except Exception` does not catch). Copy the persist
+  directory before the first run on chromadb 1.5 if a rollback may be needed. A Chroma server (`HttpClient`) is
+  unaffected: its data migrates only when the server itself is upgraded.
+- The `local` extra needs transformers 5.6 or later, which prints no LOAD REPORT banner when a checkpoint carries a
+  buffer the model class no longer has (the legacy `embeddings.position_ids` of most BERT checkpoints). The `rag`
+  extra, which holds `SentenceTransformerEmbedder` and the cross-encoder reranker, sets no transformers floor of its
+  own: with the `local` or `all` extra, or from `uv.lock`, transformers is 5.6 or later and loading either prints
+  nothing of the kind; with `rag` alone, an earlier transformers that sentence-transformers accepts can print it.
+- fair-llm supports Python 3.11, 3.12, 3.13 and 3.14: `requires-python` is `>=3.11` with no upper bound (a bound makes
+  an installer fall back to an older fair-llm instead of failing clearly), and the classifiers name each supported
+  version. CI runs the suite on each of them for every pull request to `main` and every push to `main`. The license is
+  the SPDX expression `MIT` with `LICENSE.md` under `[project]` `license-files`; the build needs setuptools 77 or
+  later.
+- The README, which PyPI shows as the project page, states the supported Python versions, what the base install
+  holds, every extra with what it installs, and links the versioning and deprecation policy; one Contact section
+  names the address for questions, security reports and conduct concerns. The package's `Homepage` URL is its PyPI
+  page. `LICENSE.md` is the MIT License text under its title, in ASCII.
+- The README names `docs/SECURITY.md`, `docs/THREAT_MODEL.md` and the capability-enforcement design record by path,
+  as it names the community files, since PyPI cannot resolve a relative link. Every file the source distribution
+  publishes (the changelog, the security guide, the threat model and the design record included) is held to the
+  public-file allowlist: the changelog names the Keep a Changelog and Semantic Versioning conventions without a
+  link, and the security guide's grant example names a placeholder provider host.
+- `from fairlib import *` needs `fair-llm[all]`: it resolves every name in `fairlib.__all__`, and on a smaller
+  install it raises `MissingExtraError` naming a missing extra. The README and `docs/VERSIONING.md` say so.
+- Every `actions/checkout` in the workflows but the demo sync's target checkout, whose push uses the credential it
+  was checked out with, sets `persist-credentials: false`, so no later step can read the job token from the git
+  configuration; the release build's tag and `main` fetches pass the read-only job token for that step alone.
+- The `standalone-security` job installs uv through the SHA-pinned `astral-sh/setup-uv` step at the version
+  `uv.lock` records and runs `make qa-standalone UV=uv`. The Security workflow's `pip-audit` job installs pip-audit
+  and uv from the lock (the same setup-uv step, then `uv sync --frozen --extra all --extra test`) instead of
+  resolving `.[all,test]` with pip; no workflow installs uv, or an extra that declares it, with pip. The constraints exported from `uv.lock` for the
+  `slim-install-tests` job and for `make qa-standalone` carry the lock's hashes, and uv checks every installed
+  package against them.
+- `scripts/release_checks.py` and `scripts/import_walk.py` print their help under `python -OO`.
 
 - The executor validates model-written data in one place
   (`ToolExecutor._validated`): the undeclared-key check, then the schema.
@@ -1675,9 +1722,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `observation_snip_chars` and `max_summary_chars`, `CostBudget(estimated_completion_tokens=...)` and
   `CostBudget.cost_usd` refuse a string, a float or a bool (such as `"2"`, `2.0`, `True`) they converted with
   `int()` before, a negative value they clamped to 0, and an int wider than 64 bits.
+- The test suite runs in parallel: `pytest-xdist` is in the `test` extra, and `make qa` runs the suite on
+  `PYTEST_WORKERS` workers (default `auto`) and then, in a serial pass that appends to the same coverage and checks
+  the floor, the tests marked `serial` (the day-ledger contention tests, which bound lock waits in wall-clock seconds
+  on an idle CPU). Every test id is the same under any hash seed, so the workers collect one suite.
+- **Breaking:** a feature whose optional package is not installed raises `MissingExtraError` (an `ImportError`
+  subclass) naming the fair-llm extra that installs it: constructing `OpenAIAdapter`, `AnthropicAdapter`,
+  `GeminiAdapter`, `MCPClient` or `MCPServer` names `fair-llm[openai]`, `[anthropic]`, `[gemini]` or `[mcp]`;
+  importing `FaissVectorStore` without numpy, `AdvancedCalculusTool` without sympy, or `DocumentProcessor` without
+  pillow, python-docx, pandas or python-pptx names `[rag]`, `[math]` or `[documents]`. The top-level lazy exports
+  (`from fairlib import DocumentProcessor`) raise that `MissingExtraError` unchanged. The evaluation grid imports
+  without sympy; a task that names `advanced_calculus_tool` needs the `math` extra.
+- **Breaking:** `setup_knowledge_base` raises `MissingExtraError` naming the `rag` extra when chromadb is not
+  installed; it returns None only when no materials are found or the setup fails.
 
 ### Fixed
 
+- A bounded run that reaches its memory bound on Python 3.11 is the memory bound (`ResourceExhaustedError` with
+  `Bound.MEMORY` at a tool boundary) also when the interpreter raises `SystemError` in place of `MemoryError`
+  because it cannot map a new frame ("error return without exception set"). Under a memory bound a bounded child
+  holds its own `/proc/self/status` open, close-on-exec, from before the handshake; a `SystemError` of exactly that
+  type at any step is the memory status when the kernel's peak address space (`VmPeak`) came within 1 MiB of the
+  bound. Below it, with no memory bound, for a subclass, and in an isolated child (which reads no `/proc`), it is
+  reported as raised.
+- No file of the locked environment is installed by two distributions: typer-slim, which shipped typer's own
+  files, is not in it. `tests/test_installed_distributions.py` holds whichever environment the suite runs in to
+  that, an identical empty namespace file (the `nvidia` stubs) excepted.
+- The `glob` tool and the `grep` tool's `glob` filter refuse a pattern in which `**` is part of a path component
+  (`src**/*.py`, a comma-joined `**/*.md,**/*.txt`) with the `ToolInvocationError` naming a valid glob on every
+  Python. The rule is the tools' own, not pathlib's, which accepts such a pattern on Python 3.13 and later.
+- The sandbox's confinement module loads without a ctypes `DeprecationWarning` on Python 3.14: the packed
+  Landlock path-beneath structure names its layout, and its twelve-byte image is unchanged on every Python.
+- JSON a model wrote that breaks inside nesting deeper than `MAX_JSON_DEPTH` (256) is refused with the
+  `PlannerParseError` "JSON nesting too deep to parse safely." on every Python, by every reader of the one decoder
+  (`safe_json_loads`, `read_first_json_value`, `read_leading_json`, `read_json_strict`, the tool-input and grading
+  reads). The depth is measured from the text the decoder read before it stopped, brackets inside strings not
+  counted, so it does not depend on the interpreter's recursion limit, which Python 3.14's decoder does not reach
+  on such text.
+- The dash-punctuation table behind the compaction banner check is Unicode 16's Pd category (it adds U+10D6E GARAY
+  HYPHEN), the same on every Python whatever Unicode version its `unicodedata` carries.
+- A bounded or isolated child marks every descriptor above 2 close-on-exec before its entry point is imported, so a
+  program the entry point starts inherits only descriptors 0, 1 and 2, on every Python. A library may hold a
+  descriptor it opened without close-on-exec (libffi before 3.5.2, which Python 3.14 initializes when ctypes is
+  imported, keeps the interpreter file open). The child marks them with `close_range`, or by walking
+  `/proc/self/fd` when that call is refused or the confinement module did not load. A child that can do neither
+  refuses the run with `SandboxUnavailableError` (`available` empty) at `BOUNDED` and at `ISOLATED`; a `BOUNDED`
+  run on such a host raises `SandboxUnavailableError` where a failed child raises `SandboxWorkerError`. The worker
+  protocol is version 10, with the `seal_failed` status (exit code 72).
 - `CostBudget.reserved_usd` is exactly 0 once every reservation has been settled or released, whatever order the
   reservations come back in.
 - `OllamaAdapter`'s HTTP clients carry no connection cap, and its `invoke` works when called from a running event
@@ -1984,6 +2075,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The source distribution carries `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, the `Makefile`,
+  `docs/VERSIONING.md`, `docs/QA_AND_DEPENDENCIES.md`, `docs/CHANGELOG.md`, `docs/SECURITY.md`,
+  `docs/THREAT_MODEL.md` and `docs/design/0001-capability-enforcement-default.md` (a `MANIFEST.in`), so every
+  relative link in a shipped document names a shipped file; a file it does not carry (a workflow, a script, a demo,
+  a test) is named by its path in plain text. The README, which PyPI renders and which cannot resolve relative
+  links, names the community files by path and states the vulnerability-report contents itself.
+- Community and policy files: `CONTRIBUTING.md` (interface first, the per-PR design checklist, the conformance
+  suites, the checks a contributor runs and the ones the maintainer runs, and Developer Certificate of Origin
+  sign-off), `CODE_OF_CONDUCT.md` (Contributor Covenant 2.1), `docs/VERSIONING.md` (Semantic Versioning from 1.0.0,
+  the stable surface, which includes every abstract base class in `fairlib/core/interfaces/` whether or not
+  `fairlib.__all__` names it, concrete members with a refusing default as the only interface additions in a minor,
+  deprecations kept for at least two minor releases and six months, the supported CPython versions as exactly the
+  classifiers, a new one added in a minor release within three months of its final release and one dropped in a
+  minor release only after its end of life and an earlier announcement, and declared dependency floors as
+  compatibility floors with `uv.lock` the secure set), issue templates that route questions and
+  security reports out of the tracker, and a pull request template. `SECURITY.md` is the public disclosure policy:
+  supported versions, how to report privately, what to include, what happens next and the scope.
+  `tests/test_community_files.py` holds every link, host name and email address in the public files to an
+  allowlist.
+- A pushed tag `v*` runs the release build workflow (`.github/workflows/publish.yml`), which carries no publish job:
+  it refuses a lightweight tag, a commit not on `main`, a tag that is not `v` plus the PEP 440-normalized package
+  version, a commit without a successful push-to-`main` Tests run, and drift between `uv.lock` and its generated
+  files; then it builds the sdist and the wheel once with the build backend pinned by hash (`build-constraints.txt`,
+  generated from `uv.lock` by `make build-constraints`), smokes and `twine check --strict`s those same files, and
+  uploads them as one artifact. `make package-smoke` checks the files in `DIST=<dir>`, or builds them the same way
+  when `DIST` is empty, and installs the sdist as well as the wheel. `twine` replaces `build` in the `test` extra.
+- `MissingExtraError` is exported from `fairlib` and carries read-only `extra` (the fair-llm extra that installs the
+  missing package, None for the base install) and `package` (the missing distribution), so a caller routes on the
+  fields.
 - `fairlib.evaluation.load` (`run_load`, `LoadProfile`, `LoadReport` with `LoadReport.compare`, `to_dict` and
   `from_dict`; the module's `__all__` names those three) and `python -m fairlib.evaluation load run | merge |
   compare`:
@@ -2755,8 +2875,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   verbatim; `SummarizingMemory` and `WorkingMemory` use it.
 - `JobRecord.result` and `JobCompletedEvent.result`: the answer a succeeded
   orchestration job returned, `None` otherwise.
-- `make qa-standalone`: the security tests under a managed CPython 3.13 built from `uv.lock`, run from a copy of
-  the working tree; the CI job `standalone-security` runs it.
+- `make qa-standalone`: the security tests under a managed CPython 3.13 with the base, the `openai` extra (the
+  secure-configuration tests drive a real `OpenAIAdapter`) and the `test` extra at their `uv.lock` versions, run from
+  a copy of the working tree; the CI job `standalone-security` runs it.
 - `fairlib.conformance.check_security_manager_conformance`, `SecurityManagerConformanceCase(name, make_manager)`
   and `SECURITY_MANAGER_CHECKS`: the security-manager conformance suite. Its `egress_reaches_host_check` is skipped
   for a manager whose allowlist refuses the probe address `conformance.invalid:443` before its host check; the

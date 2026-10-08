@@ -14,34 +14,45 @@ permissions:
   contents: read
 
 concurrency:
-  group: security-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref != 'refs/heads/main' && 'head') || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref != 'refs/heads/main') }}
 
 jobs:
   pip-audit:
     name: pip-audit
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v7
+        id: python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
-          cache: pip
 
-      - name: Install package and audit tooling
-        run: pip install -e ".[all,test]"
+      - name: Install uv (the version uv.lock records)
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          version-file: uv.lock
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      # pip-audit and the uv module the baseline script exports with, from the lock.
+      - name: Install the audit tools from the lock
+        run: uv sync --frozen --extra all --extra test --python "${{ steps.python.outputs.python-path }}"
 
       - name: pip-audit baseline
-        run: python scripts/pip_audit_baseline.py
+        run: .venv/bin/python scripts/pip_audit_baseline.py
 
   gitleaks-and-actionlint:
     name: gitleaks-and-actionlint
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Install gitleaks and actionlint (pinned + checksummed)

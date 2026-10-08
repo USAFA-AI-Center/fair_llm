@@ -503,6 +503,7 @@ class TestStatuses:
                 protocol.STATUS_NOT_SERIALIZABLE,
                 protocol.STATUS_CONFINEMENT_FAILED,
                 protocol.STATUS_ISOLATION_FAILED,
+                protocol.STATUS_SEAL_FAILED,
                 protocol.STATUS_INTERNAL,
             }
         )
@@ -706,8 +707,8 @@ class TestTheRequiredLevel:
     def test_the_protocol_version_counts_the_bound_fields_and_the_artifacts(
         self,
     ) -> None:
-        assert protocol.PROTOCOL_VERSION == 9
-        assert _request()["protocol"] == 9
+        assert protocol.PROTOCOL_VERSION == 10
+        assert _request()["protocol"] == 10
 
 
 class TestArtifacts:

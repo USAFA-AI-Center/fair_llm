@@ -34,6 +34,7 @@ from fairlib.core.limits import (
     limit,
 )
 from fairlib.core.log import get_logger
+from fairlib.core.optional_deps import missing_extra_error
 from fairlib.core.prompts import PromptBuilder, RoleDefinition
 from fairlib.core.text_hygiene import (
     collapse_untrusted_text,
@@ -42,7 +43,7 @@ from fairlib.core.text_hygiene import (
 from fairlib.core.types import Document, FinalGrade, GradingCriterion
 from fairlib.utils.document_processor import DocumentProcessor
 
-# chromadb is optional; setup_knowledge_base returns None without it.
+# chromadb is the rag extra; setup_knowledge_base refuses typed without it.
 try:
     import chromadb
     from chromadb.config import Settings as ChromaSettings
@@ -79,14 +80,16 @@ def setup_knowledge_base(materials_path: str) -> Optional[LongTermMemory]:
     """Build a LongTermMemory over course materials for context-aware grading.
 
     Chunks the folder with DocumentProcessor and embeds it into an in-memory
-    ChromaDB collection. Returns None when chromadb is not installed, no
-    materials are found, or setup fails.
+    ChromaDB collection. Returns None when no materials are found or setup
+    fails.
+
+    Raises:
+        MissingExtraError: When chromadb is not installed (the rag extra).
     """
     if not _CHROMA_AVAILABLE or chromadb is None or ChromaSettings is None:
-        logger.error(
-            "Cannot set up knowledge base because `chromadb` is not installed."
+        missing_extra_error(
+            extra="rag", purpose="setup_knowledge_base", package="chromadb"
         )
-        return None
 
     logger.info("Setting up course knowledge base from: %s", materials_path)
     try:
