@@ -60,7 +60,7 @@ huggingface-hub==1.33.0
 id==1.6.1
 idna==3.18
 importlib-metadata==8.7.0
-importlib-resources==6.5.2
+importlib-resources==7.1.0
 iniconfig==2.3.0
 jaraco-classes==3.4.0 ; platform_machine != 'ppc64le' and platform_machine != 's390x'
 jaraco-context==6.1.2 ; platform_machine != 'ppc64le' and platform_machine != 's390x'
