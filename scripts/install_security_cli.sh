@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 #!/usr/bin/env bash
 # Install pinned gitleaks + actionlint into DEST (default: .tools/bin).
 # Verifies SHA256 against known-good release checksums. No curl|sh installers.

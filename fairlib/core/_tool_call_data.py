@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """Tool-call data read as plain JSON data, by one walk.
 
 Message reads every tool call it is built with through plain_tool_call_data,

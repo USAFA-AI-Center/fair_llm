@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """
 This demo builds a miniature application on the agent event bus: a live
 console monitor for a running agent, in the style of a flight recorder.

@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """The persisted-file write rule: atomic replacement, kept modes, no torn files."""
 
 from __future__ import annotations

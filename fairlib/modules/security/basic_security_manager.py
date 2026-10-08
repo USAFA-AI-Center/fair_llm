@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 # fairlib.modules.security/basic_security_manager.py
 """
 This module provides a basic implementation of the AbstractSecurityManager.

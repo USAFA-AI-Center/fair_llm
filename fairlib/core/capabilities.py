@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """Agent capability value types."""
 
 from __future__ import annotations

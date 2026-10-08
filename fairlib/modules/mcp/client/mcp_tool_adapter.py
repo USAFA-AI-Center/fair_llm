@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 # fairlib/modules/mcp/client/mcp_tool_adapter.py
 """
 Adapter that wraps an MCP tool as a fair_llm AbstractTool.

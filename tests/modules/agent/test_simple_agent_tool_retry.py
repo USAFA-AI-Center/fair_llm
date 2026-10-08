@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """Opt-in retry of retryable tool failures within a planner turn."""
 
 import asyncio

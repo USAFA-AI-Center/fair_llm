@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """Tests for the _sanitize_history helper in SummarizingMemory (v0.3.4).
 
 _sanitize_history is a pure function over List[Message] that enforces

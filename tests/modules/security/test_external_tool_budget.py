@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """EXTERNAL tool-call budget enforced through BasicSecurityManager."""
 
 import pytest

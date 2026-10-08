@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """
 A subscriber cannot rewrite an agent's memory.
 

@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """The reference load manager the live load test runs LoadBalancerAdapter against.
 
 The manager speaks the load balancer's wire on 127.0.0.1 and forwards each

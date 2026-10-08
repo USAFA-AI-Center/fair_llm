@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """Abstract structured trace contracts."""
 
 from __future__ import annotations

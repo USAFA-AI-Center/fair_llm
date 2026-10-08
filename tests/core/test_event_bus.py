@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """Tests for the typed event bus on SimpleAgent (v0.3.4).
 
 The bus is the single observability substrate for SimpleAgent. Consumers

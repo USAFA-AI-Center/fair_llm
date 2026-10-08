@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 # Paths Semgrep should skip (generated / local env noise).
 .venv/
 **/__pycache__/

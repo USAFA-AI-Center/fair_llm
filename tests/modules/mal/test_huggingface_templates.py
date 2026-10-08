@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """The chat templates of the cached local models, read offline on the CPU.
 
 HuggingFaceAdapter decides tool_results at load by rendering a paired tool

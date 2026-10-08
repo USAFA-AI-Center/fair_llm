@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """Settings loading: YAML file -> validated AppSettings singleton, plus resolve_setting."""
 
 import os

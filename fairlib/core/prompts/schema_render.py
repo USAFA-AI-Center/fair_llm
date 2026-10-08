@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """Render a tool's input schema into model-readable text.
 
 The prompt catalog and the executor's validation-error observation both use

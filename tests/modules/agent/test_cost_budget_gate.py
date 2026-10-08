@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """Regression locks for cost-budget gate and factory wiring."""
 
 from __future__ import annotations

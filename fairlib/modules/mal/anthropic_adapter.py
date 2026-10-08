@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """Anthropic Claude adapter implementing AbstractChatModel."""
 
 import os

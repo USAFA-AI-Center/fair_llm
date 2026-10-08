@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """Closure of the tool input contract: what validation refuses, over generated schemas and generated values.
 
 Each schema is drawn from a grammar of the shapes a tool input takes, the

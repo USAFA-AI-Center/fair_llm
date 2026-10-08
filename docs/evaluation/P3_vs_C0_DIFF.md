@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 # Grid diff
 
 A cell regresses when its successes fall by more than 1 task(s), or its parse retries rise by more than 3 at equal successes. An incomplete cell never gates.

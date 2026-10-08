@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """Tests for the event-bus routing on SummarizingMemory.
 
 Pins these contracts:

@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 # tests/test_public_api.py
 """Guards for the fairlib top-level API surface.
 

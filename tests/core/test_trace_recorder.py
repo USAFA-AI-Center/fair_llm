@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """Trace recorder registration for agent lifecycle events."""
 
 from fairlib.core.event_bus import AgentEventBus

@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """Abstract checkpoint contracts for agent history-position bookmarks."""
 
 from __future__ import annotations

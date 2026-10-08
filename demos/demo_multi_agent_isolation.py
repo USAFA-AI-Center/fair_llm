@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 # demo_multi_agent_isolation.py
 """
 Multi-agent isolation with capability attenuation.

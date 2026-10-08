@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """The chat-model (adapter) conformance suite.
 
 Every check is written against the AbstractChatModel contract in

@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 # gitleaks config for fair_llm
 # Default ruleset + allowlists for synthetic test fixtures / bytecode.
 # Do not allowlist .tools/ or .venv/: those are gitignored but can be

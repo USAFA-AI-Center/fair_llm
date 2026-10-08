@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """Seeded fault-injection harness for reproducible resilience tests.
 
 Maps a fixed seed and scenario name to a deterministic fault schedule so

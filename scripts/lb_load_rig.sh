@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 #!/usr/bin/env bash
 # The live load test of LoadBalancerAdapter on this host's GPUs.
 #

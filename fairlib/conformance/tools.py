@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """The tool (effector) conformance suite.
 
 Every check is written against the AbstractTool contract in

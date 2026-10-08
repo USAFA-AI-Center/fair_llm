@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """Structured run-trace recording built on the FAIR event bus."""
 
 from __future__ import annotations

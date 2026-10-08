@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """The evaluation grid's composition root: every concrete class the grid runs is built here.
 
 The runner and the report are typed against fairlib's contracts; this module

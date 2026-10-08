@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 #!/usr/bin/env python3
 """Run pip-audit against the uv.lock-resolved [all,test] set.
 

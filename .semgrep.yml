@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 # Focused Semgrep rules for fair_llm (blocking ERROR only).
 # Prefer high-signal security patterns over noisy style packs.
 # Exclusions: see .semgrepignore

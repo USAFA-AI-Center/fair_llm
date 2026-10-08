@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 #!/usr/bin/env python3
 """Hold pyright's errors on fairlib/ to a committed, ratcheting baseline.
 

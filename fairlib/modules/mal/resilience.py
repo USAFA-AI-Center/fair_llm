@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """Wall-clock and availability guard for MAL adapter calls.
 
 Sync adapter paths rely on their transport's own deadline (SDK timeout

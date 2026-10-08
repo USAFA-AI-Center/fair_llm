@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """ModelCapabilities: the typed capability record every chat model returns."""
 
 from dataclasses import FrozenInstanceError, asdict

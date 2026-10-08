@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """The declared dependency set matches what fairlib imports.
 
 Two rules, read from pyproject.toml without installing anything: packages

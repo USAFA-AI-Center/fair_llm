@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """Top-level fairlib re-exports for tool extension primitives and agent config."""
 
 import ast

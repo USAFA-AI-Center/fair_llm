@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """Contract tests: malformed LLM outputs raise PlannerParseError.
 
 Every item in MALFORMED_RESPONSES simulates a real scaffolding leak that

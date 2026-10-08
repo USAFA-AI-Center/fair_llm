@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 name: Security
 
 # Hard dependency vulnerability gate + secret/workflow lint.

@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """Tests for json_utils - sanitization and safe parsing of malformed LLM JSON."""
 
 import json

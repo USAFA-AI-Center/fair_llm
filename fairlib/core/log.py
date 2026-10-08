@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 # fairlib/core/log.py
 """Loggers for fairlib modules, with opt-in safe logging.
 

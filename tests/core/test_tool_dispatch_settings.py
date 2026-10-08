@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """Tests for ToolDispatchSettings - the centralized batch-scheduling config.
 
 The scheduling knobs (whether read-only calls run in parallel, and the

@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """Tests for platform Abstract* interface compliance and plug-and-play stubs."""
 
 from __future__ import annotations

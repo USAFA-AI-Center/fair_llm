@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """render_system_prompt: the one-call transparency view of the full prompt.
 
 The builder holds only application content; this method shows everything

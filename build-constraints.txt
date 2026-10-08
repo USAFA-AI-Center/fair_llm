@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 # The build backend for uv build --build-constraints --require-hashes,
 # pinned from uv.lock by make build-constraints. Do not edit by hand.
 setuptools==84.0.0 \

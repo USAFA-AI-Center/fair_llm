@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """Tests for PromptBuilder assembly of the system prompt.
 
 These replace the ad-hoc main-guard demonstration that used to live at

@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 # Contributor Covenant Code of Conduct
 
 ## Our Pledge

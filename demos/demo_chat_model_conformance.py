@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 # demo_chat_model_conformance.py
 """
 Run the chat-model conformance suite over a real local adapter, then over

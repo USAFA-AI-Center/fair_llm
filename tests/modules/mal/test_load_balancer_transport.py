@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """LoadBalancerAdapter's transport: one async path, bounded by the timeout, on every call entry.
 
 The rows run against the loopback manager stub of the concurrency tests,

@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 # test_huggingface_adapter.py
 
 """

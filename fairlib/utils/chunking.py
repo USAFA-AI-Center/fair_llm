@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """Pluggable chunking strategies for RAG ingestion."""
 
 from __future__ import annotations

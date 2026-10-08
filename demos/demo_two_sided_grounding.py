@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """Two-sided RAG grounding: cite-only retrieval, then citation verification.
 
 The agent below has one tool, RAGQueryTool, over a two-document knowledge

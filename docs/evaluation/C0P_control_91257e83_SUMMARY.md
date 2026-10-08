@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 # Grid summary
 
 A cell run more than once is shown by its worse repetition. Gaps are tasks that ended on an operational provider failure (rate limit, timeout, connection, server error, quota, auth, open circuit); they are excluded from every other column. A cell with more than 3 gaps is incomplete. constrained is the calls that carried a response_schema of all calls, or not declared for a route without the option; declined_calls are calls a declaring route could not constrain; truncated_final_answers are answers returned although the output budget cut them off; placeholder_inputs are tool calls whose input copies the Example call's placeholder. A dash marks evidence written without the column.

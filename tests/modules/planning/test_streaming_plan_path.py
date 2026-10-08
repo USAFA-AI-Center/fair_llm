@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """Contract tests for the planner's streaming consumption path.
 
 The streaming path is opt-in: aplan consumes the model via astream,

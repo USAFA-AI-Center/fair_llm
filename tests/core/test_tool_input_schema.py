@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """The input JSON Schema of a tool: what it names, what it refuses, and what validation refuses against it."""
 
 from __future__ import annotations

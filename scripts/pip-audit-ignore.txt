@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 # Pre-existing pip-audit findings on the uv.lock-resolved [all,test] export.
 # Review by: the per-id expires= date. Do not permanently suppress NEW IDs without a reason.
 # Reason: PRE-EXISTING locked baseline; each id is held by a locked version whose upgrade

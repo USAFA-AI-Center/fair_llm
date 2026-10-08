@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """The enclosing security manager's bag is the ceiling of an agent run and of a dispatch.
 
 An executor with no manager of its own runs under the manager of the

@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """Provider option synonyms on every shipped adapter.
 
 Each adapter declares, in provider_option_aliases, the provider names it

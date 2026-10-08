@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 #!/usr/bin/env python3
 """Import every fairlib module and check each optional-dependency refusal.
 

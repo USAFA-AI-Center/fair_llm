@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """Budgets sharing one day ledger charge every call at the shipped lock wait."""
 
 from __future__ import annotations

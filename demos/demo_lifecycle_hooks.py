@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 # demo_lifecycle_hooks.py
 
 """

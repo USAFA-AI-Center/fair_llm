@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """The import walk: every module imports or names an extra the environment lacks."""
 
 from __future__ import annotations

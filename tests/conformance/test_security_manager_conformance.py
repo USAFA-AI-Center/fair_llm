@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """The security-manager conformance suite, proven against managers that break one rule each."""
 
 from __future__ import annotations

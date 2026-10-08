@@ -1,3 +1,4 @@
+<NOT_REVIEWed>
 """Tests for the MAL resilience layer (wall-clock timeout helpers)."""
 
 import asyncio
