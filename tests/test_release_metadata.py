@@ -581,6 +581,29 @@ def test_the_uv_detector_follows_make_prerequisites_and_scripts() -> None:
     assert not _runs_uv("make qa-semgrep PYTHON=python")
 
 
+def test_the_uv_detector_sees_the_module_form() -> None:
+    """The module form counts where uv is not a separate word, as at the end
+    of a quoted command."""
+    assert _runs_uv("python -m uv sync")
+    assert _runs_uv('sh -c "python -m uv"')
+    assert not _runs_uv('sh -c "python -m uvicorn"')
+
+
+def test_the_uv_detector_ends_on_a_prerequisite_cycle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cycle of make prerequisites ends; it runs uv only when a recipe on it does."""
+    import tests.test_release_metadata as module
+
+    rules = {"a": (["b"], "\techo a"), "b": (["a"], "\techo b")}
+    monkeypatch.setattr(module, "_make_rules", lambda: rules)
+    assert module._runs_uv("make a") is False
+    rules["c"] = (["a", "d"], "\techo c")
+    rules["d"] = (["c"], "\t$(UV) sync")
+    rules["a"] = (["b", "c"], "\techo a")
+    assert module._runs_uv("make a") is True
+
+
 def test_no_job_resolves_uv_with_pip_and_every_uv_job_installs_the_locked_one() -> None:
     """No workflow installs uv, or an extra that declares it, with pip; every
     job that runs uv in any form, directly, through make or through a script,

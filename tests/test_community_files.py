@@ -284,6 +284,19 @@ def _names_path(text: str, name: str) -> bool:
     return bool(re.search(rf"`{path}`|\]\((?:\.\./)*{path}\)", text))
 
 
+@pytest.mark.parametrize(
+    ("text", "named"),
+    [
+        ("the Makefiles run", False),
+        ("see docs/Makefile.md for more", False),
+        ("the recipes in the `Makefile`", True),
+        ("the [recipes](../../Makefile)", True),
+    ],
+)
+def test_a_path_is_named_only_as_a_path(text: str, named: bool) -> None:
+    assert _names_path(text, "Makefile") is named, text
+
+
 def test_every_named_file_is_named_in_a_public_file() -> None:
     public = "\n".join(_text(name) for name in PUBLIC_FILES)
     for name in NAMED_FILES:
