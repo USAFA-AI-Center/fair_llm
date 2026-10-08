@@ -213,4 +213,4 @@ websockets==15.0.1
 xgrammar==0.2.8
 xlsxwriter==3.2.5
 yarl==1.25.1
-zipp==4.1.0
+zipp==4.1.1
