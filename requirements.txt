@@ -211,6 +211,6 @@ watchfiles==1.2.0
 websocket-client==1.8.0
 websockets==15.0.1
 xgrammar==0.2.8
-xlsxwriter==3.2.5
+xlsxwriter==3.2.9
 yarl==1.25.1
 zipp==4.1.0
