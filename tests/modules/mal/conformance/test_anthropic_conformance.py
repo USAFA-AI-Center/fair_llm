@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 # test_anthropic_conformance.py
 
 """The AnthropicAdapter through the shared chat-model conformance suite.

@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """After a failed tool call, the agent loop's next prompt claims no success.
 
 Drives a real SimpleAgent with SimpleReActPlanner through a succeeding call,

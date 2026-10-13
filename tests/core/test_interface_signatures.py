@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """The tool and chat-model interfaces declare signatures their implementations honor."""
 
 import importlib

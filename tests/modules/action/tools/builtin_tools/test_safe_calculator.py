@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """SafeCalculatorTool refuses arithmetic it cannot do with a typed error."""
 
 import pytest

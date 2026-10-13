@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 # demo_mcp_agent_tool_calling.py
 """
 MCP agent tool calling over SSE and stdio.

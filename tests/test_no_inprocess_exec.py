@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """No shipped path runs code it was handed as text in the agent's process.
 
 An AST scan of fairlib/: the only reference to exec, eval or compile - by

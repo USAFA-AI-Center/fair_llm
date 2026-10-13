@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 # demo_checkpoint_resume.py
 
 """

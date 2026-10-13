@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Aggregate a grid's evidence into the per-cell SUMMARY table and a DIFF between two runs.
 
 The report reads only the tasks.jsonl and cell.json files the runner wrote,

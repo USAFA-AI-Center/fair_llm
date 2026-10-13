@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 # action/tools/builtin_tools/read_file.py
 
 """

@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 # pyright standard-mode errors on fairlib/. One entry per line: count, path,
 # rule and message, separated by tabs. Record fixes with
 # python scripts/pyright_baseline.py --update

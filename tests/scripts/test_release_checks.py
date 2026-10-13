@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """The release workflow's guards: the tag names the version, CI passed on main,
 and the build backend is pinned with hashes from the lock."""
 

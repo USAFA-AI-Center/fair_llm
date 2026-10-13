@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """PromptBuilder: assembles the system prompt and the message list sent to the model."""
 
 from __future__ import annotations

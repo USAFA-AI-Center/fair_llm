@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 # tests/modules/memory/test_vector_faiss.py
 import os
 import pickle

@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 ---
 name: Feature request
 about: A capability fairlib does not have yet

@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Loading an embedder or a cross-encoder prints no load report.
 
 transformers 5.0 to 5.5 prints a LOAD REPORT banner listing unexpected keys

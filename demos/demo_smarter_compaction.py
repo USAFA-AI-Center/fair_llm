@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """
 Demo: smarter SummarizingMemory compaction, live.
 

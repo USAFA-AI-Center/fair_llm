@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Tests for the pure construction half of the child's confinement.
 
 Nothing here applies a filter or a ruleset to any process. The seccomp

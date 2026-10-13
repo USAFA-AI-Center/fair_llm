@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Every use of a caught raw exception in fairlib is a permitted use.
 
 A raw exception (one that is not a fairlib error type) comes from a plugin, a

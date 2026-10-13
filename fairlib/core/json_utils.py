@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """JSON helpers: one decoder for model text, and plain_data.
 
 Every read of model JSON goes through one decoder, in one of two modes.

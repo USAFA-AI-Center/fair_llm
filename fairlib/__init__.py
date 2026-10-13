@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """The fairlib public API: one import location for the framework's classes and tools.
 
 Core data types, errors, and events are imported eagerly. Everything else is

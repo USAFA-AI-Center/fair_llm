@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 # tests/modules/memory/test_embedder.py
 import numpy as np
 import pytest

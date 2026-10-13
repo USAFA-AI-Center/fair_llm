@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Tests for CapabilityBag, attenuation, and executor enforcement."""
 
 from __future__ import annotations

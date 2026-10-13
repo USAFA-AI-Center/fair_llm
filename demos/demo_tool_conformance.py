@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 # demo_tool_conformance.py
 """
 Run the tool conformance suite over a tool you wrote, then put that tool in

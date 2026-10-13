@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 # fairlib.modules.planning/react_planner.py
 """The standard ReAct planner for powerful, JSON-compliant models.
 

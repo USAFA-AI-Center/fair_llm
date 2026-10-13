@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Planner parse-path matrix for ICS-shaped tool_input across text planners.
 
 SimpleReActPlanner reads its key-value envelope with one JSON object as

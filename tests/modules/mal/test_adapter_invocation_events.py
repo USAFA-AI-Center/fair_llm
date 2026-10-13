@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Every adapter emits exactly one ModelInvocationEvent per one-shot call and surfaces usage.
 
 The delegating entry points (a sync wrapper around ainvoke, an async wrapper

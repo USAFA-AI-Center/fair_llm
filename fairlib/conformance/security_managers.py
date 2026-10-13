@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """The security-manager conformance suite.
 
 Every check is written against the AbstractSecurityManager contract in

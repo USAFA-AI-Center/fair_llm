@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 # fairlib/modules/mcp/client/mcp_client.py
 """
 Client for one Model Context Protocol server: connection lifecycle, tool

@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 # test_worker_tool.py
 """Tests for WorkerAgentTool - the worker-as-tool adapter.
 

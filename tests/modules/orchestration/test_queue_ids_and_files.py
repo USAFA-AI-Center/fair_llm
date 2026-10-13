@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """The work queue's id alphabet and the job files it cannot read."""
 
 from __future__ import annotations

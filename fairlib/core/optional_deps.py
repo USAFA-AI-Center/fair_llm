@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Helpers for optional install extras with actionable ImportError messages."""
 
 from __future__ import annotations

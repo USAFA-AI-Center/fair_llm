@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 # fairlib/modules/memory/vector_faiss.py
 
 from __future__ import annotations

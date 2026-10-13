@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Unit tests for CostBudget pre-call gate and settlement."""
 
 import logging

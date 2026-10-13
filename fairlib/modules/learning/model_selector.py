@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 from typing import Optional
 
 from fairlib.core.interfaces.model_manager import AbstractModelManager

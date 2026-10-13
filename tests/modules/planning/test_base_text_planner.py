@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Tests for BaseTextPlanner - the shared planner shell.
 
 Covers what the base owns: the prepared-prompt cache and its invalidation

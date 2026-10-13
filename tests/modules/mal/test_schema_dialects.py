@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """The provider schema dialects: one keyword rule, the structural limits, and OpenAI's null removal."""
 
 import json

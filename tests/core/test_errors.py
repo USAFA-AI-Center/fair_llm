@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Tests for the typed error hierarchy in fairlib.core.errors."""
 
 import pytest

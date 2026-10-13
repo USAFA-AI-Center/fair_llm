@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 #!/usr/bin/env python3
 """The release workflow's guards and the build-constraints generator.
 

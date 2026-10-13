@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Pyright input for test_retriever_rerank, never run.
 
 sentence-transformers' CrossEncoder must satisfy fairlib's CrossEncoderScorer

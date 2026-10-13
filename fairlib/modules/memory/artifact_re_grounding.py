@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 # fairlib.modules.memory/artifact_re_grounding.py
 """
 Concrete artifact re-grounders for post-compaction refresh.

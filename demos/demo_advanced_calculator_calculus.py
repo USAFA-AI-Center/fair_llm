@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 # demo_advanced_calculator_calculus.py
 r"""
 This script demonstrates how to assemble a single intelligent agent that can reason,

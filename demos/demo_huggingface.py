@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 # demo_huggingface.py
 """
 This script demonstrates the HuggingFace adapter.

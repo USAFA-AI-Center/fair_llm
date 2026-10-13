@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Tests for the shell tool: an isolated child, its timeout, and its outcomes.
 
 The shell tool runs every command in an isolated child reached through a

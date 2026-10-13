@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Tests for the unified SimpleAgent.arun() with optional validator kwarg.
 
 When validator is None, arun() runs a single ReAct cycle (v0.3.2 contract).

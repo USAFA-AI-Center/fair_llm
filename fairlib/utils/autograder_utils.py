@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Shared helpers for the essay and programming autograders.
 
 Covers knowledge-base setup from course materials, a SimpleAgent factory,

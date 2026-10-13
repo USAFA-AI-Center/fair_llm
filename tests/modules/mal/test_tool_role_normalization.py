@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Per-adapter handling of role="tool" messages under the tool-turn contract.
 
 A model that declares tool_results False (OpenAI, Anthropic, Gemini, the load

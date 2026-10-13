@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Deterministic chaos-fault suite.
 
 Seeded schedules prove circuit-breaker, timeout, checkpoint/resume, and

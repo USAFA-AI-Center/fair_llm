@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Lightweight agent checkpoints anchored to message-history positions.
 
 A checkpoint records where in the agent's history to resume from, not the

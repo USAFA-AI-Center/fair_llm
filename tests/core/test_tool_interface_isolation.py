@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """The isolation declaration and the child-construction hook on AbstractTool."""
 
 import pytest

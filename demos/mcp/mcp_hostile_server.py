@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 #!/usr/bin/env python3
 # mcp_hostile_server.py
 """

@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 # test_huggingface_conformance.py
 
 """The HuggingFaceAdapter through the shared chat-model conformance suite.

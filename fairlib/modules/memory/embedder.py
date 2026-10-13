@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 # fairlib.modules.memory/embedder.py
 """
 This module provides concrete implementations of the AbstractEmbedder interface.

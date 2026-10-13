@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Every worked example must parse through its planner's own parser.
 
 An example that teaches a shape the parser rejects costs a failed parse

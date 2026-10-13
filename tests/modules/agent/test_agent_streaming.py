@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Agent-level streaming contract: retry streams and the rewrite path.
 
 Locks the two behaviors the planner-level tests cannot see: a parse

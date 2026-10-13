@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Provider usage blocks map onto Usage with drop-not-coerce reads and the shared overflow sentinel."""
 
 from types import SimpleNamespace

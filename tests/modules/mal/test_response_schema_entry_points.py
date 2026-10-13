@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """response_schema on every entry point of every shipped adapter: invoke, ainvoke, stream and astream.
 
 Each entry point re-reads a call's options, so each is held to the same

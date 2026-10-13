@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 # tests/core/test_text_hygiene.py
 """Tests for the core text hygiene primitives: collapse_untrusted_text,
 the one-line-and-bounded guarantee behind MCP schema text and retrieval

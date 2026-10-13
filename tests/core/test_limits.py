@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """fairlib.core.limits: opt-in caps read from central settings."""
 
 from pathlib import Path

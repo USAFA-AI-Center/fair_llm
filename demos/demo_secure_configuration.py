@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Default-deny agent configuration against a real local model.
 
 Loads HuggingFaceAdapter (FAIR_LLM_DEMO_MODEL, default

@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 # demo_named_prompt_instructions.py
 """Named prompt instructions, and worked examples checked against the planner.
 

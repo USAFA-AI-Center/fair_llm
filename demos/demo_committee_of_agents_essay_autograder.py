@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 # demo_committee_of_agents_essay_autograder.py
 
 """

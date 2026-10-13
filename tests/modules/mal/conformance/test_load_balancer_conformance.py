@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 # test_load_balancer_conformance.py
 
 """The LoadBalancerAdapter through the shared chat-model conformance suite.

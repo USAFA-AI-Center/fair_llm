@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """
 Golden test for Memory pinning in a 60-turn adversarial-tutor session.
 

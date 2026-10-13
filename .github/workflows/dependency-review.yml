@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 name: Dependency Review
 
 # Evaluates dependency changes introduced by a PR (not the same as Dependabot).

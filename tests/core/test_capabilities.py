@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """AgentCapability is immutable and stores its sequence fields as tuples."""
 
 import dataclasses

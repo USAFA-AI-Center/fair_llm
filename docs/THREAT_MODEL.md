@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 # Agent threat model
 
 This page describes the capability-enforcement boundary for the 1.0 contract.

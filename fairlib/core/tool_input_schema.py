@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """The keys a tool's input takes, read from its input JSON Schema, and the one validation of a tool's input.
 
 A tool's input_schema is declared once, as a pydantic model. Its JSON

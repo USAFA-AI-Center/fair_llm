@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Demo: CostBudget settles one real-model call, then refuses the next.
 
 Builds a SimpleAgent on FAIR_LLM_DEMO_MODEL with a session ceiling above one

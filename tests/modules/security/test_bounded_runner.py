@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Tests of the parent side of a bounded run.
 
 Every case goes through the real child and the shipped diagnostic entry

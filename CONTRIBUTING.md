@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 # Contributing to fair-llm
 
 Thank you for helping. fair-llm (imported as `fairlib`) is a framework other

@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Consume a streaming model call into typed bus events.
 
 consume_model_stream is the one implementation behind every streaming model

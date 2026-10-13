@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """fairlib.core.log: module loggers with the opt-in safe_logs filter."""
 
 import logging

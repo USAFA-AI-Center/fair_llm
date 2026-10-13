@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """The executor runs a tool in the bounded child when the manager's policy says so; the
 tool writes no sandbox code."""
 

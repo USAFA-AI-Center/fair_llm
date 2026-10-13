@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 # demo_model_comparison.py
 """
 Compare several models on the same task through the Model Abstraction Layer.

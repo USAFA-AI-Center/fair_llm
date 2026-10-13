@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 # Changelog
 
 All notable changes to `fair-llm` will be documented in this file.

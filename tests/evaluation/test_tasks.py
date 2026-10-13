@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """The evaluation task set validates without a model: tools, fixtures, checkers."""
 
 from __future__ import annotations

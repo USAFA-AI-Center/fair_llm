@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Usage telemetry as an agent author sees it: cost and truncation by subscription.
 
 A fairlib user defines agents; they do not talk to adapters. This demo

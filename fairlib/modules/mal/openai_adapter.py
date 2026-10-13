@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 # fairlib.modules.mal/openai_adapter.py
 """
 This module provides a robust, asynchronous-first adapter for interacting with

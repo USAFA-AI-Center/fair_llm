@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Tests for the read-only standard file tools (task 6b).
 
 Covers the shared confinement guarantee and each tool's behavior, driven

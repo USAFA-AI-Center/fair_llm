@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 ---
 name: Bug report
 about: fairlib does something it should not, or fails to do what its documentation says

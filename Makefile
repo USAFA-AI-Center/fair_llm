@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 # Local QA entrypoints - keep recipes identical to .github/workflows.
 # Usage: make qa-fast | make qa | make qa-security | make qa-standalone | make qa-deep
 #

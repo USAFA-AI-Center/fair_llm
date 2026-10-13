@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Every shipped planner's prepared prompt advertises the final_answer sentinel.
 
 The invariant (documented on BaseTextPlanner._final_answer_instruction): a

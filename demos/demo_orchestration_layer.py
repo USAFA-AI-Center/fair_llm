@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Demo: leased queue crash/resume with a real model and CostBudget.
 
 Shows CheckpointWorkRunner claiming a job inside run_one, crashing mid-run

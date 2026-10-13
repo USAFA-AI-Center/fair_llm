@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """python -m fairlib.evaluation: help, a dry run that builds no model, report."""
 
 from __future__ import annotations

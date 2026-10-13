@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Build numbered, cite-only grounded context from retrieved documents."""
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Demo: a hard wall-clock timeout bounds a hung provider call.
 
 Drives the real OllamaAdapter with a fake transport that never answers.

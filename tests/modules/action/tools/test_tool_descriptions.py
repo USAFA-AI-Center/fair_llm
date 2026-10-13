@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Shipped tool descriptions never name an input field the schema lacks.
 
 A model copies what the description shows. The rendered catalog lists a

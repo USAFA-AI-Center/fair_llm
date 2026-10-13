@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """
 Abstract interfaces for language models in the Model Abstraction Layer.
 

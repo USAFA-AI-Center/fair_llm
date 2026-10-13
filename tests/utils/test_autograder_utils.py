@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 #!/usr/bin/env python3
 """
 Unit tests for autograder_utils.py

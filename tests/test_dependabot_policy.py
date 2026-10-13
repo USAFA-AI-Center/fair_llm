@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Regression: Dependabot config stays parseable and covers real ecosystems."""
 
 from __future__ import annotations

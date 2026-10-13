@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """The tool conformance suite, proven against tools that break one rule each."""
 
 import asyncio

@@ -1,2 +1,2 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 """Ops helpers (not part of the fairlib distribution)."""

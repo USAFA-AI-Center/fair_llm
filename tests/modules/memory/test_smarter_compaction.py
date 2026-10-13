@@ -1,4 +1,4 @@
-<NOT_REVIEWed>
+<NOT_REVIEWED>
 # tests/modules/memory/test_smarter_compaction.py
 """Smarter compaction: cheap snip, token trigger, reinjection,
 artifact re-grounding, and incremental pin counter.
