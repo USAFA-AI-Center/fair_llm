@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 # demo_multi_agent_research_team_showcase.py
 """
 FAIR-LLM Showcase: Multi-Agent Research Team (with MCP Integration).
@@ -102,7 +102,17 @@ from typing import Dict, List, Optional, Tuple
 #                               merge its tools with the local ones
 #   AgentEventBus             - the typed event bus every step reports on;
 #                               subscribing is how consumers observe the system
+#   ToolBatchScheduledEvent, ToolCallPreEvent, ToolCallPostEvent - the events
+#                               the DelegationReporter subscribes to
+#   SideEffect                - each tool's dispatch classification. For worker
+#                               tools it is the author's assertion about the
+#                               wrapped agent: READ_ONLY delegations may run
+#                               concurrently within a turn; the conservative
+#                               default EXTERNAL is a sequential barrier
+#   OBSERVATION_MARKER_KEY, has_marker - pick the tool observations out of the
+#                               manager's memory
 from fairlib import (
+    OBSERVATION_MARKER_KEY,
     AgentEventBus,
     CompositeToolRegistry,
     HuggingFaceAdapter,
@@ -111,27 +121,19 @@ from fairlib import (
     ReActPlanner,
     RoleDefinition,
     SafeCalculatorTool,
+    SideEffect,
     SimpleAgent,
     SimpleReActPlanner,
+    ToolBatchScheduledEvent,
+    ToolCallPostEvent,
+    ToolCallPreEvent,
     ToolExecutor,
     ToolRegistry,
     WorkerAgentTool,
     WorkingMemory,
     build_worker_manager,
+    has_marker,
 )
-from fairlib.core.events import (
-    ToolBatchScheduledEvent,
-    ToolCallPostEvent,
-    ToolCallPreEvent,
-)
-
-# --- 1l. Tool Contract Types ---
-# SideEffect is each tool's dispatch classification. For worker tools it is
-# the author's assertion about the wrapped agent: READ_ONLY delegations may
-# run concurrently within a turn; the conservative default EXTERNAL is a
-# sequential barrier.
-from fairlib.core.interfaces.tools import SideEffect
-from fairlib.core.message import OBSERVATION_MARKER_KEY, has_marker
 
 
 def _delegation_text(tool_input: object) -> str:
@@ -174,7 +176,7 @@ async def setup_brave_search_mcp(url: Optional[str] = None):
     sse_url = url or os.environ.get("BRAVE_MCP_SSE_URL", "http://localhost:8080/sse")
 
     try:
-        from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
+        from fairlib import MCPToolRegistry
 
         mcp_config = MCPServerConfig(
             name="brave-search", transport="sse", url=sse_url, timeout=30

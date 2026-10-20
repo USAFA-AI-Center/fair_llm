@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """run_sync runs one coroutine to its end from synchronous code.
 
 With no event loop running on the calling thread the coroutine runs there;

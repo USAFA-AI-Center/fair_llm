@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+<!-- <NOT_REVIEWED> -->
 # QA and dependency workflow
 
 Local commands and CI share the same recipes ([`Makefile`](../Makefile)).
@@ -15,9 +15,9 @@ Local commands and CI share the same recipes ([`Makefile`](../Makefile)).
 | `make qa-actionlint` | `actionlint` on `.github/workflows` | Security / `gitleaks-and-actionlint` |
 | `make qa-semgrep` | `semgrep scan --config .semgrep.yml --error` | Semgrep / `semgrep` |
 | `make qa-security` | gitleaks + actionlint + locked `pip-audit` (local composite) | See Security jobs below (CI splits this) |
-| `make requirements` | `uv export --locked ... -o requirements.txt` | release refresh (not a CI gate) |
-| `make build-constraints` | `release_checks.py build-constraints`: the `[build-system]` requirements pinned to their `uv.lock` versions with every lock hash, into `build-constraints.txt` | release refresh (not a CI gate) |
-| `make qa-integrity` | `uv lock --check` + optional drift of `requirements.txt` and `build-constraints.txt` against `uv.lock` | Tests: lock check only (`CHECK_REQUIREMENTS_DRIFT=0`); Release build: both drifts |
+| `make requirements` | `uv export --locked ... -o requirements.txt` | run with every lock change (not a CI gate; `make qa-integrity` checks the file) |
+| `make build-constraints` | `release_checks.py build-constraints`: the `[build-system]` requirements pinned to their `uv.lock` versions with every lock hash, into `build-constraints.txt` | run with every lock change (not a CI gate; `make qa-integrity` checks the file) |
+| `make qa-integrity` | `uv lock --check` + drift of `requirements.txt` and `build-constraints.txt` against `uv.lock` | Tests / `unit-tests`; Release build / `build` |
 | `make package-smoke` | The sdist and the wheel in `DIST=<dir>` (the release workflow passes the files it built), or, with `DIST` empty, both built by `uv build --build-constraints build-constraints.txt --require-hashes` + `twine check --strict` on both + the wheel and the sdist each installed into a clean venv + `fairlib/py.typed` in the wheel + `pyright --verifytypes fairlib` on the installed wheel (fails without the marker, and fails when type completeness falls below the committed floor in `scripts/pyright-floor.txt` via `pyright_baseline.py check-verifytypes --floor`) + the evaluation data (`routes.yml` and the fixtures) in the wheel and in the sdist install + the isolation escape suite against the installed wheel | Tests / `package-smoke`; Release build / `build` |
 | `make qa-standalone` | The security tests (`tests/modules/security`) under a uv-managed CPython 3.13 (`STANDALONE_PYTHON`), with the base, the `openai` extra and the `test` extra at their `uv.lock` versions, checked against the lock's hashes, run from a copy of the working tree | Tests / `standalone-security` |
 | `make qa-deep` | `qa` + `qa-security` + `qa-semgrep` + `qa-integrity` + `package-smoke` + `qa-standalone` | all of the above |
@@ -31,7 +31,7 @@ make install-security-cli
 make qa-gitleaks qa-actionlint BASE_SHA="$BASE_SHA"
 .venv/bin/python scripts/pip_audit_baseline.py   # pip-audit and uv from the lock
 make qa-semgrep PYTHON=python   # after pip install semgrep==1.110.0
-make qa-integrity PYTHON=.venv/bin/python CHECK_REQUIREMENTS_DRIFT=0
+make qa-integrity PYTHON=.venv/bin/python
 ```
 
 ### The Tests workflow
@@ -55,8 +55,8 @@ make qa-integrity PYTHON=.venv/bin/python CHECK_REQUIREMENTS_DRIFT=0
   the declared ranges from `pyproject.toml` with `uv pip install --resolution`,
   not from the lock, and run the suite.
 - Every job runs on `ubuntu-24.04`, and every Action is pinned by commit SHA
-  with its version in a comment (Dependabot's `github-actions` ecosystem
-  updates both).
+  with its version in a comment. A pin is bumped by hand, the SHA and the
+  version comment changed together.
 - Every job that runs uv in any form (the `uv` command, `python -m uv`, a
   `make` target whose recipe calls uv, or a script that runs the uv module,
   such as `scripts/pip_audit_baseline.py`) installs it with the SHA-pinned
@@ -64,11 +64,9 @@ make qa-integrity PYTHON=.venv/bin/python CHECK_REQUIREMENTS_DRIFT=0
   uv, or an extra that declares it, with `pip install`; the `pip-audit` job
   takes pip-audit and uv from the lock (`uv sync --frozen --extra all --extra
   test`).
-- Every checkout but one sets `persist-credentials: false`, so no later step
-  reads the job token from the git configuration; the release build passes
-  the read-only job token to its tag and `main` fetches for that step alone.
-  The one exception is the demo sync's target checkout, whose push uses the
-  credential it was checked out with.
+- Every checkout sets `persist-credentials: false`, so no later step reads
+  the job token from the git configuration; the release build passes the
+  read-only job token to its tag and `main` fetches for that step alone.
 - A pull request run, and a run for a push to a branch other than `main`, is
   cancelled by the next push to the same head; a run for `main`, a tag or a
   manual run is never cancelled, so every commit on `main` keeps a completed
@@ -158,17 +156,19 @@ add coverage omit rules to obtain green.
 2. Refresh `uv.lock` (`uv lock`) whenever you change the resolved set or bump
    the package version - a version bump without a lock refresh fails
    `uv lock --check`.
-3. At release (or when publishing the export): `make requirements
-   build-constraints` so `requirements.txt` matches the locked `[all,test]` set
-   and `build-constraints.txt` the locked build backend. Never hand-edit
-   either; the release workflow refuses a tag whose files have drifted.
+3. With every lock change: `make requirements build-constraints` so
+   `requirements.txt` matches the locked `[all,test]` set and
+   `build-constraints.txt` the locked build backend. Never hand-edit either;
+   `make qa-integrity` (locally and in the Tests workflow) fails on a file
+   that has drifted, and the release workflow refuses a tag whose files have
+   drifted.
 4. Run `make qa` (and `make qa-security` for security-sensitive bumps).
 5. For majors of torch / transformers / provider SDKs / numpy stack: run
    `make qa-deep` and read the upstream migration notes before merge.
 
 CI installs **`uv.lock`** (`uv sync --frozen`), never `requirements.txt`; the
 two resolution legs resolve the `pyproject.toml` ranges instead. `uv.lock` is
-authoritative between releases; `make qa-integrity` locally fails if a
+the source of truth; `make qa-integrity`, locally and in CI, fails if a
 committed export has drifted.
 
 ## The release build workflow
@@ -203,24 +203,17 @@ backend or from this workflow's artifact after checking the run's provenance
 (its event, ref and head SHA against the tag's commit, and that it ran
 `.github/workflows/publish.yml`).
 
-## Dependency automation
+## Dependency updates
 
-Dependabot opens weekly pull requests (`.github/dependabot.yml` in the repository):
-
-| Ecosystem | Directory | Schedule | Open pull request limit |
-|-----------|-----------|----------|-------------------------|
-| `uv` | `/` | weekly (Monday) | 10 |
-| `github-actions` | `/` | weekly (Monday) | 5 |
-
-The Python ecosystem is `uv`, so an update rewrites `pyproject.toml` and
-`uv.lock` together and `uv lock --check` stays green. Dependabot does not
-regenerate `requirements.txt` or `build-constraints.txt`, so the Tests
-workflow checks the lock alone (`CHECK_REQUIREMENTS_DRIFT=0`) and the exports
-are refreshed at release. The `lint-and-test` group (ruff, pytest and its
-plugins, coverage, pip-audit, uv) and the `actions-minor-patch` group reduce
-noise; the ML stack (torch, transformers, accelerate), the model SDKs and the
-numerical stack stay ungrouped so each update is attributable. Nothing is
-merged automatically.
+A person changes the dependencies, through the steps in Updating dependencies
+above: edit `pyproject.toml` and run `uv lock`, or move one locked package
+with `uv lock --upgrade-package <name>`, then run `make requirements
+build-constraints`. `make qa-integrity`, locally and in the Tests workflow,
+refuses a lock that does not match `pyproject.toml` and an export that has
+drifted from the lock. Action pins are bumped by hand, the SHA and the version
+comment together. Advisories in the locked set surface through the pip-audit
+baseline below, which the Security workflow runs on every pull request to
+`main`.
 
 | Update | Expectation |
 |--------|-------------|

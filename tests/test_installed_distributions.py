@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """The installed environment is consistent: no file has two owners.
 
 Two distributions that install the same file overwrite each other, and the

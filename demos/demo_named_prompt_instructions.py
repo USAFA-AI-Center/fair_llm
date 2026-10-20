@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 # demo_named_prompt_instructions.py
 """Named prompt instructions, and worked examples checked against the planner.
 
@@ -33,6 +33,7 @@ import tempfile
 from pathlib import Path
 
 from fairlib import (
+    ConfigurationError,
     HuggingFaceAdapter,
     PromptBuilder,
     ReActPlanner,
@@ -45,7 +46,6 @@ from fairlib import (
     load_prompts_into_agent,
     save_agent_config,
 )
-from fairlib.core.errors import ConfigurationError
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 # Every file the demo writes lands in a scratch directory removed at exit.

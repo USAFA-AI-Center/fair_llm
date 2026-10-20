@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """Demo: CostBudget settles one real-model call, then refuses the next.
 
 Builds a SimpleAgent on FAIR_LLM_DEMO_MODEL with a session ceiling above one
@@ -19,6 +19,7 @@ import os
 from pydantic import BaseModel
 
 from fairlib import (
+    AbstractTool,
     BasicSecurityManager,
     BudgetExceededError,
     BudgetExceededEvent,
@@ -30,10 +31,10 @@ from fairlib import (
     SimpleReActPlanner,
     TextResult,
     ToolExecutor,
+    ToolOutput,
     ToolRegistry,
     WorkingMemory,
 )
-from fairlib.core.interfaces.tools import AbstractTool, ToolOutput
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 

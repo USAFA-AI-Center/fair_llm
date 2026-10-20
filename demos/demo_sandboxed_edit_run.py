@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 # demo_sandboxed_edit_run.py
 
 """
@@ -53,8 +53,8 @@ from fairlib import (
     WorkingMemory,
     WriteFileTool,
     settings,
+    settings_overlay,
 )
-from fairlib.core.config_schemas import ShellLimits
 
 MODEL_NAME = "Qwen/Qwen2.5-14B-Instruct"
 
@@ -134,7 +134,11 @@ async def main():
     )
     llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512)
 
-    with tempfile.TemporaryDirectory() as tmp:
+    # The shell's isolated child reads its timeout from
+    # limits.shell.default_timeout_seconds; the overlay sets it for this run
+    # and restores the settings when the run ends.
+    shell_timeout = {"limits.shell.default_timeout_seconds": SHELL_TIMEOUT_SECONDS}
+    with tempfile.TemporaryDirectory() as tmp, settings_overlay(shell_timeout):
         root = Path(tmp).resolve()
         build_fixture(root)
 
@@ -154,15 +158,10 @@ async def main():
             "Isolation levels this host reaches: "
             + ", ".join(sorted(level.value for level in security.available_levels()))
         )
-        # The live settings object is the configured seam the shell's isolated
-        # child reads, so the timeout is set there, validated as ShellLimits.
-        settings.limits.shell = ShellLimits.model_validate(
-            {
-                **settings.limits.shell.model_dump(),
-                "default_timeout_seconds": SHELL_TIMEOUT_SECONDS,
-            }
+        print(
+            "Each shell call runs under a "
+            f"{settings.limits.shell.default_timeout_seconds} s timeout."
         )
-        print(f"Each shell call runs under a {SHELL_TIMEOUT_SECONDS} s timeout.")
         print(CONFINEMENT_CLAIM)
 
         registry = ToolRegistry()

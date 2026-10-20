@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """README and docs import what they teach from the fairlib top level.
 
 Every python code block in README.md and the markdown under docs/ (the

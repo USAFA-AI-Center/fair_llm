@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """Derive static network egress declarations from MAL adapter endpoints."""
 
 from __future__ import annotations

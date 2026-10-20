@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """Security-manager propagation onto worker agents.
 
 A team built with a security manager but no capability bag enforces no

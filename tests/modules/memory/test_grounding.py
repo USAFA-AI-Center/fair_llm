@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """Tests for GroundedContextBuilder."""
 
 from fairlib.core.event_bus import AgentEventBus

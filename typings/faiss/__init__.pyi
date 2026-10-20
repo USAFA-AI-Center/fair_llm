@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """Partial stub for the faiss surface fairlib uses.
 
 faiss ships no type information, and its SWIG-generated classes have their

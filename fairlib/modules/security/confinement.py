@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """Kernel confinement for the isolated child: Landlock and a seccomp filter.
 
 The bounded child loads this file by its path, before anything from the

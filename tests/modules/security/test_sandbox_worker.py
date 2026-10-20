@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """Tests that drive the real bounded child over its wire protocol.
 
 The helper here is test code that speaks the protocol by hand. Every child

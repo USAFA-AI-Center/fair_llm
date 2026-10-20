@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 # demo_request_shape_across_routes.py
 """
 One agent, three providers, one request shape.
@@ -62,11 +62,11 @@ from fairlib import (
     SafeCalculatorTool,
     SimpleAgent,
     SimpleReActPlanner,
+    ToolBatchScheduledEvent,
     ToolExecutor,
     ToolRegistry,
     WorkingMemory,
 )
-from fairlib.core.events import ToolBatchScheduledEvent
 
 HF_MODEL = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 OLLAMA_MODEL = os.environ.get("FAIR_LLM_DEMO_OLLAMA", "qwen2.5:14b")

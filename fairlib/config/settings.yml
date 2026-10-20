@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 # -----------------------------------------------------------------------------
 # FAIR-LLM Framework Configuration
 # -----------------------------------------------------------------------------
@@ -236,9 +236,6 @@ limits:
   documents:
     max_upload_name_chars: 0     # stored upload filename
     max_upload_mb: 0             # one uploaded file's content, in megabytes
-  autograder:
-    max_report_name_chars: 0     # student or assignment name in a report
-    max_raw_output_chars: 0      # raw grader output kept in a report
   files:
     max_read_bytes: 0            # file read tool result
     max_write_bytes: 0           # file write tool input

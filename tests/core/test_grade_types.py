@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """The score invariants FinalGrade and GradingCriterion hold at validation."""
 
 import json

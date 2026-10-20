@@ -1,4 +1,3 @@
-<NOT_REVIEWED>
 ---
 name: Feature request
 about: A capability fairlib does not have yet
@@ -6,6 +5,7 @@ title: ""
 labels: enhancement
 assignees: ""
 ---
+<!-- <REVIEWED_APPROVED> -->
 
 ## The problem
 

@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 # demo_response_pool_template_cycling.py
 
 """
@@ -29,24 +29,22 @@ import os
 from pydantic import BaseModel, Field
 
 from fairlib import (
+    AbstractTool,
     HuggingFaceAdapter,
     LoopGuardStoppedError,
     LoopGuardTrippedEvent,
     MaxStepsExceeded,
     ResponsePool,
     RoleDefinition,
+    SideEffect,
     SimpleAgent,
     SimpleReActPlanner,
+    TextResult,
     ToolCallPostEvent,
     ToolExecutor,
+    ToolOutput,
     ToolRegistry,
     WorkingMemory,
-)
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    TextResult,
-    ToolOutput,
 )
 
 # Qwen2.5-14B-Instruct by default. The 7B model reads each redirect as a step

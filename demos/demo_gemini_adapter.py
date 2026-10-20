@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 # demo_gemini_adapter.py
 """
 Talk to Google Gemini through fairlib's Model Abstraction Layer.
@@ -33,13 +33,13 @@ import os
 from PIL import Image, ImageDraw
 
 from fairlib import (
+    AgentEventBus,
     ChatModelConformanceCase,
     GeminiAdapter,
     Message,
+    ModelInvocationEvent,
     check_chat_model_conformance,
 )
-from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import ModelInvocationEvent
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_GEMINI", "gemini-3.6-flash")
 

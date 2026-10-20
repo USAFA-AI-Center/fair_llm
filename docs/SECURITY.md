@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+<!-- <NOT_REVIEWED> -->
 # Agent security configuration
 
 ## The 1.0 default

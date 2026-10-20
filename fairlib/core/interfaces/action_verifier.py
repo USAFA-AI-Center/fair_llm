@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """Post-action verification interface for the agent ReAct loop."""
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """SimpleAgent starts every registered tool's run-scoped state at the start of each run."""
 
 import asyncio

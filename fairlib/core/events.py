@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """Typed event payloads emitted on the agent event bus.
 
 Events are frozen dataclasses subclassing FairlibEvent, so a subscriber

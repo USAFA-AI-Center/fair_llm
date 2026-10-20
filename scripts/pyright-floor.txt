@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 # pyright --verifytypes completeness floor for the installed fairlib wheel
 # (package-smoke). Raise it when completeness improves; never lower it.
 0.888

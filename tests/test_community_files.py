@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """The public community, policy and license files exist, are ASCII, and carry
 only approved links and addresses.
 
@@ -273,7 +273,6 @@ def test_every_host_name_is_in_an_approved_link_or_address(name: str) -> None:
 # public page opens them next, so they carry no address or host name either.
 NAMED_FILES = (
     "Makefile",
-    ".github/dependabot.yml",
     "scripts/pip-audit-ignore.txt",
 )
 
@@ -315,7 +314,7 @@ def test_a_named_file_carries_no_address_or_host_name(name: str) -> None:
 def test_the_versioning_policy_states_the_python_window_and_the_floors() -> None:
     """The Python rule names the add window and the end-of-life drop, the
     dependency rule says a floor is for compatibility and the lock is the
-    secure set, and the interface classes are stable outside fairlib.__all__."""
+    secure set, and the interface classes are imported from the top level."""
     text = " ".join(_text("docs/VERSIONING.md").split())
     for phrase in (
         "no later than three months after its final release",
@@ -323,9 +322,11 @@ def test_the_versioning_policy_states_the_python_window_and_the_floors() -> None
         "a compatibility floor, not a security floor",
         "The secure set is `uv.lock`",
         "No release lowers an upper bound below a version a previous 1.x release accepted",
-        "whether or not `fairlib.__all__` names them",
+        "Every public name, interfaces included, is imported from the top level",
+        "the abstract base classes in `fairlib/core/interfaces/` that `fairlib.__all__` names",
         "needs `fair-llm[all]`",
     ):
         assert phrase in text, phrase
     assert "every CPython version that is not past its end of life" not in text
     assert "never narrows a range" not in text
+    assert "imported from their own" not in text

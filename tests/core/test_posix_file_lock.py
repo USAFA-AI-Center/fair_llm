@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """The cross-process lock file is opened without following a symbolic link."""
 
 from __future__ import annotations

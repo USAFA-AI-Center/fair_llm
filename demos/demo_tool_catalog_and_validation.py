@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 # demo_tool_catalog_and_validation.py
 
 """
@@ -41,22 +41,20 @@ from typing import List, Literal
 from pydantic import BaseModel, Field
 
 from fairlib import (
+    AbstractTool,
     HuggingFaceAdapter,
+    PromptBuilder,
+    SideEffect,
     SimpleAgent,
     SimpleReActPlanner,
+    TextResult,
     ToolExecutor,
     ToolInputValidationError,
+    ToolOutput,
     ToolRegistry,
     UnverifiedCompletionEvent,
     WorkingMemory,
 )
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    TextResult,
-    ToolOutput,
-)
-from fairlib.core.prompts import PromptBuilder
 
 MODEL_NAME = "qwen25-7b"
 

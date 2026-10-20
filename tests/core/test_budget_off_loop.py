@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """The day ledger's read-modify-write runs in a worker thread on the async paths."""
 
 from __future__ import annotations

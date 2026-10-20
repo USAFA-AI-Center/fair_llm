@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 # fairlib.modules.agent/worker_tool.py
 """
 Workers as tools: the adapter that makes a worker agent a typed tool.

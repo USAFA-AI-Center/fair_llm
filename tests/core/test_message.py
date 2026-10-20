@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """Tests for fairlib.core.message.Message - focused on the importance field.
 
 Existing Message construction patterns must continue to work unchanged; the

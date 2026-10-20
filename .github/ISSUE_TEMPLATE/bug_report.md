@@ -1,4 +1,3 @@
-<NOT_REVIEWED>
 ---
 name: Bug report
 about: fairlib does something it should not, or fails to do what its documentation says
@@ -6,6 +5,7 @@ title: ""
 labels: bug
 assignees: ""
 ---
+<!-- <REVIEWED_APPROVED> -->
 
 Do not report a security vulnerability here: follow SECURITY.md instead.
 

@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """The slim install: optional packages fail typed, naming the extra to install."""
 
 import importlib

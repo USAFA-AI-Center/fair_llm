@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 # test_mcp_server.py
 """Tests for the MCP server's tool-call results."""
 

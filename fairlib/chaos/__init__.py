@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """Deterministic fault-injection helpers for resilience testing."""
 
 from fairlib.chaos.event_bus import ChaosEventBus

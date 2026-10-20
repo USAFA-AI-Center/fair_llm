@@ -1,9 +1,5 @@
-<NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 name: Security
-
-# Hard dependency vulnerability gate + secret/workflow lint.
-# Complements (and often replaces) GitHub Dependency Review on this private
-# repository. Local parity: `make install-security-cli` then `make qa-security`.
 
 on:
   pull_request:

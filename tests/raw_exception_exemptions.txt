@@ -1,3 +1,3 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 fairlib/modules/security/sandbox_worker.py module  # stdlib-only child (module docstring): it cannot import fairlib.core.limits before it confines itself; its own exact-type renderers are pinned by the protocol tests in tests/modules/security/test_bounded_tool.py
 fairlib/modules/mcp/client/mcp_client.py::_connect_failure_text sink sha=31a27958ce12  # reviewed renderer: walks exception groups and cause chains through the base descriptors (a list work queue, id() for cycles), bounded by _MAX_FAILURE_NODES, renders each part through exception_type_name/exception_text and cuts the whole to _FAILURE_TEXT_CHARS; the digest covers _leaf_failures, _root_cause and _described too

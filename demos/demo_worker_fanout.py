@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 # demo_worker_fanout.py
 
 """
@@ -57,32 +57,28 @@ from typing import List
 from fairlib import (
     OBSERVATION_MARKER_KEY,
     AbstractChatModel,
+    AbstractTool,
     AgentEventBus,
     BasicSecurityManager,
     CapabilityBag,
+    ConfigurationError,
     HuggingFaceAdapter,
     ReActPlanner,
     SafeCalculatorTool,
+    SideEffect,
     SimpleAgent,
+    StringInput,
+    TextResult,
+    ToolBatchScheduledEvent,
+    ToolCallPostEvent,
+    ToolCallPreEvent,
     ToolExecutor,
+    ToolOutput,
     ToolRegistry,
     WorkerAgentTool,
     WorkingMemory,
     build_worker_manager,
     has_marker,
-)
-from fairlib.core.errors import ConfigurationError
-from fairlib.core.events import (
-    ToolBatchScheduledEvent,
-    ToolCallPostEvent,
-    ToolCallPreEvent,
-)
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    StringInput,
-    TextResult,
-    ToolOutput,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct")

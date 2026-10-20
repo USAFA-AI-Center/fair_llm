@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 # test_mcp_client.py
 """
 Tests for the MCP client module.

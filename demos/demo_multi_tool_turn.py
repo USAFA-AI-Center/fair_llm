@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 # demo_multi_tool_turn.py
 
 """
@@ -38,22 +38,21 @@ import re
 import time
 
 from fairlib import (
+    AbstractTool,
     AgentEventBus,
     HuggingFaceAdapter,
     MultiActionReActPlanner,
-    SimpleAgent,
-    ToolExecutor,
-    ToolInvocationError,
-    ToolRegistry,
-    WorkingMemory,
-)
-from fairlib.core.events import ToolBatchScheduledEvent, ToolCallPostEvent
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
     SideEffect,
+    SimpleAgent,
     StringInput,
     TextResult,
+    ToolBatchScheduledEvent,
+    ToolCallPostEvent,
+    ToolExecutor,
+    ToolInvocationError,
     ToolOutput,
+    ToolRegistry,
+    WorkingMemory,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct")
@@ -139,7 +138,7 @@ async def show_scheduling_contract() -> None:
     results come back in original call order, the read-only calls overlap,
     and the mutating call runs as a barrier with no read in flight.
     """
-    from fairlib.core.message import Action
+    from fairlib import Action
 
     _in_flight["now"] = 0
     _in_flight["max"] = 0

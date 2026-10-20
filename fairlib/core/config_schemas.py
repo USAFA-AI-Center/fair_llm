@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 import os
 from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
 
@@ -547,16 +547,6 @@ class DocumentLimits(BaseModel):
     """Megabytes of one uploaded file's content."""
 
 
-class AutograderLimits(BaseModel):
-    """Caps on autograder report text. 0 = unlimited."""
-
-    max_report_name_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
-    """Characters of a student or assignment name in a report."""
-
-    max_raw_output_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
-    """Characters of raw grader output kept in a report."""
-
-
 class FileLimits(BaseModel):
     """Caps on the built-in file tools. 0 = unlimited."""
 
@@ -787,7 +777,6 @@ class LimitsSettings(BaseModel):
     mcp: MCPLimits = Field(default_factory=MCPLimits)
     mal: MalLimits = Field(default_factory=MalLimits)
     documents: DocumentLimits = Field(default_factory=DocumentLimits)
-    autograder: AutograderLimits = Field(default_factory=AutograderLimits)
     files: FileLimits = Field(default_factory=FileLimits)
     shell: ShellLimits = Field(default_factory=ShellLimits)
     compute: ComputeLimits = Field(default_factory=ComputeLimits)

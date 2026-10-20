@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 # Local QA entrypoints - keep recipes identical to .github/workflows.
 # Usage: make qa-fast | make qa | make qa-security | make qa-standalone | make qa-deep
 #
@@ -19,8 +19,6 @@ PYTEST_WORKERS ?= auto
 # Whitespace/conflict check against this commit (CI: PR base). Empty = bare
 # working-tree check. Override: make qa-fast BASE_SHA=<sha>
 BASE_SHA ?= $(shell git merge-base HEAD origin/main 2>/dev/null)
-# Local/qa-deep: 1. CI Dependabot PRs: 0 (lock updates without requirements.txt).
-CHECK_REQUIREMENTS_DRIFT ?= 1
 # 1 = gitleaks scans every commit in the history (manual security runs).
 GITLEAKS_FULL_HISTORY ?= 0
 # The interpreter version make qa-standalone installs and runs.
@@ -118,19 +116,18 @@ build-constraints:
 	$(PYTHON) scripts/release_checks.py build-constraints -o build-constraints.txt
 
 # The drift rows compare the generated files (requirements.txt and
-# build-constraints.txt, which Dependabot does not refresh) with uv.lock.
+# build-constraints.txt) with uv.lock; set -e makes either row's diff fail it.
 qa-integrity:
 	$(UV) lock --check
-	@if [ "$(CHECK_REQUIREMENTS_DRIFT)" = "1" ]; then \
-		tmpdir=$$(mktemp -d); \
-		trap 'rm -rf "$$tmpdir"' EXIT; \
-		$(UV) export --locked --extra all --extra test --no-emit-project \
-			--no-hashes --no-annotate -o "$$tmpdir/requirements.txt"; \
-		diff -u -I '^#' requirements.txt "$$tmpdir/requirements.txt"; \
-		$(PYTHON) scripts/release_checks.py build-constraints \
-			-o "$$tmpdir/build-constraints.txt"; \
-		diff -u build-constraints.txt "$$tmpdir/build-constraints.txt"; \
-	fi
+	@set -e; \
+	tmpdir=$$(mktemp -d); \
+	trap 'rm -rf "$$tmpdir"' EXIT; \
+	$(UV) export --locked --extra all --extra test --no-emit-project \
+		--no-hashes --no-annotate -o "$$tmpdir/requirements.txt"; \
+	diff -u -I '^#' requirements.txt "$$tmpdir/requirements.txt"; \
+	$(PYTHON) scripts/release_checks.py build-constraints \
+		-o "$$tmpdir/build-constraints.txt"; \
+	diff -u build-constraints.txt "$$tmpdir/build-constraints.txt"
 
 # The interpreter is resolved to an absolute path before any cd, so both the
 # relative .venv/bin/python and a bare PYTHON=python (CI) keep working.

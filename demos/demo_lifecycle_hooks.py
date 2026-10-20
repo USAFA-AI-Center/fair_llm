@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 # demo_lifecycle_hooks.py
 
 """
@@ -30,6 +30,8 @@ import os
 from pydantic import BaseModel, Field
 
 from fairlib import (
+    OBSERVATION_MARKER_KEY,
+    AbstractTool,
     CallableLifecycleHooks,
     HookResult,
     HuggingFaceAdapter,
@@ -38,19 +40,16 @@ from fairlib import (
     PreToolHookContext,
     RoleDefinition,
     SafeCalculatorTool,
+    SideEffect,
     SimpleAgent,
     SimpleReActPlanner,
+    TextResult,
     ToolExecutor,
+    ToolOutput,
     ToolRegistry,
     WorkingMemory,
+    has_marker,
 )
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    TextResult,
-    ToolOutput,
-)
-from fairlib.core.message import OBSERVATION_MARKER_KEY, has_marker
 
 # Default matches demos/demo_single_agent_calculator.py; override with
 # FAIR_LLM_DEMO_MODEL for a stronger instruct model if needed.

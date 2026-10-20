@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # Code owners for fair_llm.
 #
 # The maintainer reviews every change. Combined with a branch ruleset on `main`
@@ -9,7 +9,6 @@
 
 # Explicit reviewability for supply-chain / CI control plane
 .github/workflows/  @auswein7
-.github/dependabot.yml  @auswein7
 scripts/pip-audit-ignore.txt  @auswein7
 scripts/install_security_cli.sh  @auswein7
 .semgrep.yml  @auswein7

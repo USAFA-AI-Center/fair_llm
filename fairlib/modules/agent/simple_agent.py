@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 # fairlib.modules.agent/simple_agent.py
 
 """SimpleAgent, the framework's reasoning agent.

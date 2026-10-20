@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """Abstract response-pool contracts for deterministic template cycling."""
 
 from __future__ import annotations

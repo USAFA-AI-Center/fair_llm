@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """Per-provider three-state circuit breaker for async MAL calls.
 
 Guards ainvoke/astream paths only (via Resilience). HuggingFace local

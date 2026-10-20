@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """MAL egress target derivation from adapter endpoints."""
 
 from fairlib.modules.mal.egress_targets import _host_port_from_url

@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """The supported Python range is stated once and agrees everywhere it appears.
 
 pyproject's requires-python, its classifiers and the lock's requires-python
@@ -432,9 +432,7 @@ def test_the_source_distribution_carries_the_files_the_readme_names() -> None:
 
 def test_no_checkout_leaves_the_token_in_the_git_config() -> None:
     """Every checkout sets persist-credentials false, so no later step (a
-    dependency's build script, a test) can read the job token from .git/config.
-    The one exception is the target checkout of the demo sync, whose own push
-    uses the credential it was checked out with."""
+    dependency's build script, a test) can read the job token from .git/config."""
     from tests.github_expressions import workflow, workflow_names
 
     checkouts = 0
@@ -445,9 +443,6 @@ def test_no_checkout_leaves_the_token_in_the_git_config() -> None:
                     continue
                 checkouts += 1
                 options = step.get("with", {})
-                if name == "sync-folder.yml" and options.get("path") == "target-repo":
-                    assert "persist-credentials" not in options, (name, job_id)
-                    continue
                 assert options.get("persist-credentials") is False, (name, job_id)
     assert checkouts >= 8
 

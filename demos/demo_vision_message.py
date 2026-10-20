@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 # demo_vision_message.py
 """
 Ask a local vision model what it sees in an image, through fairlib.

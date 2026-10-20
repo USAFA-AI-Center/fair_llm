@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """The portable message shape on a live Ollama server, when one answers here.
 
 The adapter sends fairlib's messages as given; the server's own template

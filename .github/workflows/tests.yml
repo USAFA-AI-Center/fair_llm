@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 name: Tests
 
 # Full runs: every pull request whose base is main (on open, each push to its
@@ -66,8 +66,8 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
         run: make qa PYTHON=.venv/bin/python BASE_SHA="$BASE_SHA"
 
-      - name: uv lock --check (CI skips requirements.txt drift)
-        run: make qa-integrity PYTHON=.venv/bin/python CHECK_REQUIREMENTS_DRIFT=0
+      - name: make qa-integrity (uv.lock check, requirements.txt and build-constraints.txt drift)
+        run: make qa-integrity PYTHON=.venv/bin/python
 
   slim-install-tests:
     name: slim-install-tests

@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 # demo_multi_agent_isolation.py
 """
 Multi-agent isolation with capability attenuation.
@@ -27,37 +27,32 @@ import os
 import sys
 
 from fairlib import (
+    WORKER_SUMMARY_MARKER_KEY,
+    AbstractChatModel,
+    AbstractTool,
+    BasicSecurityManager,
+    CapabilityAttenuationError,
     CapabilityBag,
+    ConfigurationError,
     HuggingFaceAdapter,
+    InMemoryCommunicator,
+    Message,
     ReActPlanner,
     SafeCalculatorTool,
-    SimpleAgent,
-    ToolExecutor,
-    ToolRegistry,
-    WorkerAgentTool,
-    WorkingMemory,
-    build_worker_manager,
-)
-from fairlib.core.errors import (
-    CapabilityAttenuationError,
-    ConfigurationError,
-    ToolInvocationError,
-)
-from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
     SideEffect,
+    SimpleAgent,
     StringInput,
     TextResult,
+    ToolExecutor,
+    ToolInvocationError,
     ToolOutput,
-)
-from fairlib.core.message import Message
-from fairlib.modules.agent.worker_tool import (
-    WORKER_SUMMARY_MARKER_KEY,
+    ToolRegistry,
+    WorkerAgentTool,
     WorkerSubtaskInput,
+    WorkingMemory,
+    build_worker_manager,
+    has_marker,
 )
-from fairlib.modules.communication.in_memory_communicator import InMemoryCommunicator
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
@@ -170,7 +165,7 @@ async def main() -> int:
         print("communicator content:", msg.content)
         print(
             "communicator marker:",
-            msg.metadata.get(WORKER_SUMMARY_MARKER_KEY),
+            has_marker(msg, WORKER_SUMMARY_MARKER_KEY),
         )
         print(
             "provenance:",

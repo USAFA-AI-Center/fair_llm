@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 # demos/demo_streaming_agent.py
 """
 Stream an agent's model calls end-to-end as typed events.

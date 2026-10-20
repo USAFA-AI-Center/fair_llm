@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """The fairlib public API: one import location for the framework's classes and tools.
 
 Core data types, errors, and events are imported eagerly. Everything else is
@@ -16,7 +16,12 @@ from typing import TYPE_CHECKING
 # The distribution is fair-llm; core.version reads its metadata and reports a
 # placeholder for an uninstalled source tree.
 from fairlib.core.version import __version__
-from fairlib.core.config import configure_settings, load_settings, settings
+from fairlib.core.config import (
+    configure_settings,
+    load_settings,
+    settings,
+    settings_overlay,
+)
 from fairlib.core.types import Document
 from fairlib.core.message import (
     Message,
@@ -30,6 +35,8 @@ from fairlib.core.message import (
     OBSERVATION_MARKER_KEY,
     OBSERVATION_PREFIX,
     CORRECTION_MARKER_KEY,
+    RE_GROUND_MARKER_KEY,
+    SUMMARY_MARKER_KEY,
     FRAMEWORK_MARKER_KEYS,
     coalesce_user_turns,
     has_marker,
@@ -226,6 +233,7 @@ _LAZY_LOAD_MAP = {
     "SimpleAgent": "fairlib.modules.agent.simple_agent",
     "WorkerAgentTool": "fairlib.modules.agent.worker_tool",
     "WorkerSubtaskInput": "fairlib.modules.agent.worker_tool",
+    "WORKER_SUMMARY_MARKER_KEY": "fairlib.modules.agent.worker_tool",
     "build_worker_manager": "fairlib.modules.agent.worker_manager",
     "InMemoryCommunicator": "fairlib.modules.communication.in_memory_communicator",
     "AgentFactory": "fairlib.modules.agent.factory",
@@ -242,6 +250,12 @@ _LAZY_LOAD_MAP = {
     # Persistence
     "strict_json_data": "fairlib.core.persistence",
     "write_text_atomic": "fairlib.core.persistence",
+    # Orchestration
+    "AbstractWorkQueue": "fairlib.core.interfaces.orchestration",
+    "JobRecord": "fairlib.core.interfaces.orchestration",
+    "JobStatus": "fairlib.core.interfaces.orchestration",
+    "FileWorkQueue": "fairlib.modules.orchestration",
+    "CheckpointWorkRunner": "fairlib.modules.orchestration",
     # Planners
     "ReActPlanner": "fairlib.modules.planning.react_planner",
     "SimpleReActPlanner": "fairlib.modules.planning.simple_react_planner",
@@ -362,6 +376,7 @@ __all__ = [
     "settings",
     "configure_settings",
     "load_settings",
+    "settings_overlay",
     "Document",
     "Message",
     "Usage",
@@ -374,6 +389,9 @@ __all__ = [
     "OBSERVATION_MARKER_KEY",
     "OBSERVATION_PREFIX",
     "CORRECTION_MARKER_KEY",
+    "RE_GROUND_MARKER_KEY",
+    "SUMMARY_MARKER_KEY",
+    "WORKER_SUMMARY_MARKER_KEY",
     "FRAMEWORK_MARKER_KEYS",
     "coalesce_user_turns",
     "has_marker",
@@ -581,6 +599,12 @@ __all__ = [
     # Persistence
     "strict_json_data",
     "write_text_atomic",
+    # Orchestration
+    "AbstractWorkQueue",
+    "JobRecord",
+    "JobStatus",
+    "FileWorkQueue",
+    "CheckpointWorkRunner",
     # Planners
     "ReActPlanner",
     "SimpleReActPlanner",
@@ -829,7 +853,11 @@ if TYPE_CHECKING:
     # Agent Primitives & Orchestrators
     from fairlib.core.base_agent import BaseAgent
     from fairlib.modules.agent.simple_agent import SimpleAgent
-    from fairlib.modules.agent.worker_tool import WorkerAgentTool, WorkerSubtaskInput
+    from fairlib.modules.agent.worker_tool import (
+        WORKER_SUMMARY_MARKER_KEY,
+        WorkerAgentTool,
+        WorkerSubtaskInput,
+    )
     from fairlib.modules.agent.worker_manager import build_worker_manager
     from fairlib.modules.communication.in_memory_communicator import (
         InMemoryCommunicator,
@@ -852,6 +880,14 @@ if TYPE_CHECKING:
 
     # Persistence
     from fairlib.core.persistence import strict_json_data, write_text_atomic
+
+    # Orchestration
+    from fairlib.core.interfaces.orchestration import (
+        AbstractWorkQueue,
+        JobRecord,
+        JobStatus,
+    )
+    from fairlib.modules.orchestration import CheckpointWorkRunner, FileWorkQueue
 
     # Planners
     from fairlib.modules.planning.react_planner import ReActPlanner

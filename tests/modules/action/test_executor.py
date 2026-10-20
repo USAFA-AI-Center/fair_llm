@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """Tests for ToolExecutor's security-validation seam.
 
 Guards the regression where widening tool_input to `object` let structured (dict / model) input

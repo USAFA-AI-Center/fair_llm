@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 # fairlib/modules/mcp/__init__.py
 """
 Model Context Protocol support for fair_llm: a client side that connects to

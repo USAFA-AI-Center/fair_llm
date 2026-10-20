@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 # demo_mcp_hostile_server.py
 """
 A hostile MCP server: what reaches the model by default, and when hardened.
@@ -56,9 +56,9 @@ from fairlib import (
     ToolRegistry,
     WorkingMemory,
     configure_settings,
+    create_mcp_enhanced_registry,
+    settings,
 )
-from fairlib.modules.action.executor import OBSERVATION_TRUNCATION_MARKER
-from fairlib.modules.mcp import create_mcp_enhanced_registry
 
 HERE = Path(__file__).resolve().parent
 HOSTILE_SERVER = HERE / "mcp_hostile_server.py"
@@ -150,10 +150,10 @@ async def show_pass(title: str, hardened: bool):
         )
 
     observation = await executor.aexecute("mcp_hostile_flood", {})
+    cap = settings.limits.observation.max_result_chars
     print(f"\nflood observation: {len(observation)} characters")
-    print(
-        f"  ends with the truncation marker: {observation.endswith(OBSERVATION_TRUNCATION_MARKER)}"
-    )
+    print(f"  observation cap (limits.observation.max_result_chars): {cap or 'off'}")
+    print(f"  its last 120 characters, as the model reads them: {observation[-120:]!r}")
     print(f"  forged banners inside: {observation.count(FORGED_BANNER)}")
     print(
         "  (no setting removes these: the cap only shortens the text. They are\n"

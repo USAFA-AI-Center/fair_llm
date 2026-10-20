@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 # demo_constrained_tool_input.py
 """
 Constrained decoding: the model writes the action object the schema allows.
@@ -43,6 +43,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from fairlib import (
     AbstractChatModel,
+    AbstractTool,
     AgentEventBus,
     FairlibError,
     FinalAnswer,
@@ -51,18 +52,15 @@ from fairlib import (
     ModelRequestEvent,
     OllamaAdapter,
     RoleDefinition,
+    SideEffect,
     SimpleAgent,
     SimpleReActPlanner,
+    TextResult,
     ToolCallPreEvent,
     ToolExecutor,
+    ToolOutput,
     ToolRegistry,
     WorkingMemory,
-)
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    TextResult,
-    ToolOutput,
 )
 
 OLLAMA_MODEL = os.environ.get("FAIR_LLM_DEMO_OLLAMA", "qwen2.5:14b")

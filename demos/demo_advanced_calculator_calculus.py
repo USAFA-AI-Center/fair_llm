@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 # demo_advanced_calculator_calculus.py
 r"""
 This script demonstrates how to assemble a single intelligent agent that can reason,
@@ -21,9 +21,11 @@ symbolic forms too, for example:
 """
 
 import asyncio
+import re
 import sys
 
 from fairlib import (
+    AdvancedCalculusTool,
     HuggingFaceAdapter,
     RoleDefinition,
     SafeCalculatorTool,
@@ -35,11 +37,67 @@ from fairlib import (
     WorkingMemory,
 )
 
-# Step 2: Import the additional tools we want this agent to use
-# NOTE: SafeCalculatorTool is a built-in tool while AdvancedCalculusTool
-# is a tool we built to extend beyond our basic built-in tools.
-from fairlib.modules.action.tools.advanced_calculus_tool import AdvancedCalculusTool
-from fairlib.utils.math_expression_parser import parse_math_expression
+# SafeCalculatorTool is a built-in tool while AdvancedCalculusTool is a tool
+# we built to extend beyond our basic built-in tools; both come from the
+# fairlib root above. The parser below rewrites symbolic input (the integral
+# sign, "d/dx") before the agent sees it.
+
+
+def _parse_math_expression(expr: str) -> str:
+    """Rewrite one symbolic calculus form into the calculus tool's call syntax.
+
+    The integral sign is U+222B. These forms are rewritten, in this order:
+
+        d/dx x**2 + sin(x)                 becomes derivative(x**2 + sin(x), x)
+        integral sign (x * sin(x**2)) dx   becomes integral(x * sin(x**2), x)
+        integral sign 0 to 2 (x**2 + 1) dx becomes integral(x**2 + 1, x, 0, 2)
+
+    A fourth form takes the limits written in plain digits right after the
+    integral sign, the lower one optionally inside the subscript parentheses
+    U+208D and U+208E and the upper one optionally inside the superscript
+    parentheses U+207D and U+207E, then the parenthesised expression and dx;
+    it becomes integral(expr, x, lower, upper), and a limit left out is
+    written as None. Limits in subscript or superscript digits (U+2080 to
+    U+2089, U+00B2 and the like) are not decimal digits to these patterns,
+    so such a line is not rewritten. Any other text is returned unchanged.
+    """
+    expr = expr.strip()
+
+    deriv_match = re.match(r"d/d([a-zA-Z])\s+(.+)", expr)
+    if deriv_match:
+        var = deriv_match.group(1)
+        inner_expr = deriv_match.group(2)
+        return f"derivative({inner_expr.strip()}, {var})"
+
+    indef_match = re.match(r"\u222b\s*\((.+)\)\s*d([a-zA-Z])", expr)
+    if indef_match:
+        inner_expr = indef_match.group(1)
+        var = indef_match.group(2)
+        return f"integral({inner_expr.strip()}, {var})"
+
+    def_match = re.match(
+        r"\u222b\s*([-\d\.]+)\s*to\s*([-\d\.]+)\s*\((.+)\)\s*d([a-zA-Z])", expr
+    )
+    if def_match:
+        a = def_match.group(1)
+        b = def_match.group(2)
+        inner_expr = def_match.group(3)
+        var = def_match.group(4)
+        return f"integral({inner_expr.strip()}, {var}, {a}, {b})"
+
+    bracketed_match = re.match(
+        r"\u222b\u208d?([-\d\.]+)?\u208e?\u207d?([-\d\.]+)?\u207e?"
+        r"\s*\((.+)\)\s*d([a-zA-Z])",
+        expr,
+    )
+    if bracketed_match:
+        a = bracketed_match.group(1)
+        b = bracketed_match.group(2)
+        inner_expr = bracketed_match.group(3)
+        var = bracketed_match.group(4)
+        return f"integral({inner_expr.strip()}, {var}, {a}, {b})"
+
+    return expr
 
 
 def on_tool_call(event: ToolCallPostEvent) -> None:
@@ -139,7 +197,7 @@ async def main():
                 break
 
             # Run the agent's full Reason+Act cycle
-            parsed_input = parse_math_expression(user_input)
+            parsed_input = _parse_math_expression(user_input)
             if parsed_input != user_input:
                 print(f"  (parsed the symbolic form into: {parsed_input})")
             agent_response = await agent.arun(parsed_input)

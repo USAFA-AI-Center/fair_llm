@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+<!-- <NOT_REVIEWED> -->
 # Changelog
 
 All notable changes to `fair-llm` will be documented in this file.
@@ -782,9 +782,8 @@ project follows Semantic Versioning 2.0.0 as
   link, and the security guide's grant example names a placeholder provider host.
 - `from fairlib import *` needs `fair-llm[all]`: it resolves every name in `fairlib.__all__`, and on a smaller
   install it raises `MissingExtraError` naming a missing extra. The README and `docs/VERSIONING.md` say so.
-- Every `actions/checkout` in the workflows but the demo sync's target checkout, whose push uses the credential it
-  was checked out with, sets `persist-credentials: false`, so no later step can read the job token from the git
-  configuration; the release build's tag and `main` fetches pass the read-only job token for that step alone.
+- Every `actions/checkout` in the workflows sets `persist-credentials: false`, so no later step can read the job
+  token from the git configuration; the release build's tag and `main` fetches pass the read-only job token for that step alone.
 - The `standalone-security` job installs uv through the SHA-pinned `astral-sh/setup-uv` step at the version
   `uv.lock` records and runs `make qa-standalone UV=uv`. The Security workflow's `pip-audit` job installs pip-audit
   and uv from the lock (the same setup-uv step, then `uv sync --frozen --extra all --extra test`) instead of
@@ -792,6 +791,9 @@ project follows Semantic Versioning 2.0.0 as
   `slim-install-tests` job and for `make qa-standalone` carry the lock's hashes, and uv checks every installed
   package against them.
 - `scripts/release_checks.py` and `scripts/import_walk.py` print their help under `python -OO`.
+- The Tests workflow's `make qa-integrity` step checks `requirements.txt` and `build-constraints.txt` for drift
+  against `uv.lock` as well as the lock itself, as it does locally; the `CHECK_REQUIREMENTS_DRIFT` switch is removed.
+  The recipe fails when either file has drifted.
 
 - The executor validates model-written data in one place
   (`ToolExecutor._validated`): the undeclared-key check, then the schema.
@@ -1374,15 +1376,6 @@ project follows Semantic Versioning 2.0.0 as
   used; set `wall_seconds`; read `report.passed` and the other fields instead
   of the text.
 
-- `fairlib.utils.autograder_utils.create_agent` takes keyword-only
-  `security_manager`, the manager the agent's executor binds for every
-  dispatch (issue 48). A code-running tool is passed in `tools`: the coding
-  autograder demo builds its `CodeExecutionTool` subclass with
-  `wall_seconds=60` and passes it in `tools`, with a `BasicSecurityManager`
-  built from the settings whose capability bag grants `code_execution` and
-  the model. The role text is the planner's `role_definition`, the role
-  the model is prompted with; the agent's `role_description` reads it.
-
 - **Breaking (config):** `limits.graphing.render_wait_seconds` (the
   `GraphingLimits` group) is removed with `GraphingTool`, and
   `limits.extraction` (the `ExtractionLimits` group:
@@ -1734,8 +1727,37 @@ project follows Semantic Versioning 2.0.0 as
   pillow, python-docx, pandas or python-pptx names `[rag]`, `[math]` or `[documents]`. The top-level lazy exports
   (`from fairlib import DocumentProcessor`) raise that `MissingExtraError` unchanged. The evaluation grid imports
   without sympy; a task that names `advanced_calculus_tool` needs the `math` extra.
-- **Breaking:** `setup_knowledge_base` raises `MissingExtraError` naming the `rag` extra when chromadb is not
-  installed; it returns None only when no materials are found or the setup fails.
+- `demos/mcp/demo_mcp_agent_tool_calling.py` combines a local `ToolRegistry` (`ListDirTool` and `ReadFileTool`
+  rooted at `demos/`) with a Brave Search `MCPToolRegistry` in one `CompositeToolRegistry`, so one agent plans over
+  local and MCP tools from one schema-generated catalog; it exits with status 1 when the Brave server is not
+  reachable.
+- Demos import public names from top-level `fairlib`, and `tests/test_demo_imports.py` holds them to it: a demo
+  that imports a fairlib submodule, or a name not in `fairlib.__all__`, fails the test.
+
+- **Breaking:** `FileWorkQueue` and `CheckpointWorkRunner` take no `limits` keyword: each reads
+  `settings.limits.orchestration` once, when it is built, so the orchestration caps are configured one way.
+  `OrchestrationLimits` is not part of `fairlib.core.interfaces.orchestration`, since no interface method takes it;
+  the settings schema checks the ranges. Migration: set the caps under `limits.orchestration` in `settings.yml`, or
+  build the queue and the runner inside `settings_overlay({"limits.orchestration.max_attempts": 3})`.
+- `docs/VERSIONING.md`: every public name, interfaces included, is imported from top-level `fairlib`, and the
+  abstract base classes the stable surface covers are the ones `fairlib.__all__` names.
+- The two committee autograder demos run out of the box on built-in samples written to a temporary folder. Their
+  input arguments are optional, a missing companion is a usage error, reports go to `demos/outputs/<demo>/` by
+  default, and the essay demo's course-materials flag is `--course-materials`.
+- Demos:
+  - the committee autograder demos build their grading-tool inputs through the tools' declared `input_schema` and
+    take their helpers from `demos/autograder_common.py`;
+  - `demo_huggingface.py` prints the transformers version and what `get_model_capabilities()` reports, and takes no
+    branch on the adapter's transformers code path;
+  - `demo_sandboxed_edit_run.py` sets the shell timeout for its run with `settings_overlay`;
+  - `demo_mcp_hostile_server.py` prints the flood observation's length, the `limits.observation.max_result_chars`
+    cap ("off" when 0) and the observation's tail;
+  - `demo_bounded_tool_evaluation.py` asks two questions, both answered through `AdvancedCalculusTool`;
+  - `demo_multi_agent_isolation.py` and `demo_smarter_compaction.py` read framework markers with `has_marker`;
+  - `demo_orchestration_layer.py` sets its caps with `settings_overlay`;
+  - `demo_mcp_agent_tool_calling.py` registers the Brave tools under the `mcp` prefix
+    (`mcp_brave-search_brave_web_search`);
+  - `demo_advanced_calculator_calculus.py` carries its own symbolic-input parser.
 
 ### Fixed
 
@@ -2155,8 +2177,6 @@ project follows Semantic Versioning 2.0.0 as
   `loop_guard.repeat_signature_threshold`, `loop_guard.consecutive_error_threshold`, `loop_guard.stop_on_trip` (off:
   the guard only signals), and `LoopGuardStoppedError`, raised after `LoopGuardTrippedEvent` when the switch is on.
 - `strict_json_data` and `write_text_atomic` (`fairlib.core.persistence`).
-- `create_agent(max_steps=, prompt_builder=)` (`fairlib.utils.autograder_utils`); the role description becomes the
-  given builder's role definition.
 - `response_schema`, a call-only neutral generation option: a JSON Schema (a dict whose root type is object) the
   model's reply is constrained to (`CALL_ONLY_OPTION_NAMES`). A run's `generation_options` and a model's construction
   options refuse it. Ollama carries it as `format`, OpenAI as strict `json_schema`, Anthropic as `output_config.format`,
@@ -2918,6 +2938,34 @@ project follows Semantic Versioning 2.0.0 as
 - `AbstractSecurityManager.bind_event_bus` (no-op default): the bus a manager publishes on, replaced by a later
   bind; `SimpleAgent` and `build_worker_manager` bind theirs through it. The security-manager suite checks it
   (`bind_event_bus_accepts`).
+
+- `settings_overlay` is exported from top-level `fairlib`, beside `configure_settings`, `load_settings` and
+  `settings`.
+- `RE_GROUND_MARKER_KEY`, `SUMMARY_MARKER_KEY` and `WORKER_SUMMARY_MARKER_KEY` are exported from top-level `fairlib`,
+  beside `OBSERVATION_MARKER_KEY` and `CORRECTION_MARKER_KEY`; `has_marker(message, KEY)` reads one.
+- An orchestration group is exported from top-level `fairlib`: `AbstractWorkQueue`, `JobRecord`, `JobStatus`,
+  `FileWorkQueue` and `CheckpointWorkRunner`, beside the `Job*` events and the orchestration errors.
+- `demos/autograder_common.py`: the helpers both committee autograder demos share (`create_agent`, `format_report`,
+  `setup_knowledge_base`), built from top-level `fairlib` names only. `format_report` writes plain text, and
+  `setup_knowledge_base` returns None only for a materials folder with no document it reads and raises any other
+  failure.
+
+### Removed
+
+- The Dependabot configuration (`.github/dependabot.yml`): dependency and Action-pin updates are made by hand
+  (`docs/QA_AND_DEPENDENCIES.md`, Dependency updates).
+- `demos/mcp/mcp_filesystem_server.py`: the MCP tool-calling demo takes its file tools from fairlib's own
+  `ListDirTool` and `ReadFileTool`, and `demos/mcp/demo_mcp_hostile_server.py` demonstrates the stdio transport.
+- **Breaking:** `fairlib.utils.autograder_utils` (`create_agent`, `format_report`, `setup_knowledge_base`,
+  `GradeAggregator`, `aggregate_and_format_report`, `run_consistent_grading`, `set_global_seed`,
+  `configure_llm_deterministic`) and `fairlib.utils.math_expression_parser` (`parse_math_expression`). They are demo
+  code: the committee demos' helpers are in `demos/autograder_common.py` and the calculus demo carries its parser.
+  Migration: copy the helper you use from the demo.
+- **Breaking (config):** the `limits.autograder` settings section (`AutograderLimits`: `max_report_name_chars`,
+  `max_raw_output_chars`); nothing in fairlib reads it, and a settings file that still carries it has it ignored.
+- The sync-folder workflow, which pushed `demos/` to the fair_llm_demos repository on every push to `main` with the
+  `PAT_TOKEN` secret. Every workflow checkout sets `persist-credentials: false` with no exception.
+- The sample data folders `demos/coding_autograder_files/` and `demos/essay_autograder_files/`.
 
 ## [0.6.4] - 2026-09-23
 

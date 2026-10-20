@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 # action/tools/builtin_tools/write_file.py
 
 """

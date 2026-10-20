@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """Test bootstrap for editable-source runs.
 
 Some CI runners invoke pytest with a working directory that does not put the

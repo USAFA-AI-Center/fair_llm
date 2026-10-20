@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 # demo_committee_of_agents_essay_autograder.py
 
 """
@@ -90,42 +90,38 @@ The manager is driven by a real local model, so the delegation order is the
 model's own decision each run; the workflow in the prompt guides it, and an
 imperfect run still produces a report.
 
-How to Use This Tool: A Step-by-Step Guide
+How to run it
 
-Step 1: Prepare Your Folders
-Create the following three folders in the same directory as this script:
-  - essays_to_grade/: Place all student essays (.docx, .pdf, .txt) here.
-  - course_materials/ (Optional): Place any relevant course materials
-    (lecture notes, textbook chapters as .txt, .pdf, etc.) here. This will
-    activate the RAG-powered FactChecker agent. If you have no materials, you
-    can leave this folder empty or omit the --materials argument.
-  - graded_essays/: This is where the final grade reports will be saved.
+The demo runs out of the box. With no arguments it grades its built-in
+samples: three short essays on climate change and food security (one
+excellent, one average, one poor), a rubric, and two course-material
+texts (lecture notes and a textbook excerpt) that the fact checker
+searches through RAG. It writes them to a temporary folder at start-up,
+prints where, and removes them when the run ends:
 
-Step 2: Create Your Grading Rubric
-Create a text file (e.g., grading_rubric.txt) that contains the rubric for
-the assignment. Be as detailed as possible, including criteria and point
-values. For example:
+    python demos/demo_committee_of_agents_essay_autograder.py
+
+The grade reports go to demos/outputs/essay_autograder/ unless --output
+names another folder.
+
+To grade your own files, give a folder of essays (.docx, .pdf or .txt) and
+a rubric text file that lists each criterion with its point value, for
+example:
 
     - Thesis Statement (15 points): Must be clear, arguable, and located
       in the introduction.
     - Argument and Evidence (40 points): Arguments must be well-supported
       with specific, relevant evidence. Claims should be factually accurate.
-    - ...and so on.
 
-Step 3: Run the Script from Your Terminal
-Open your terminal or command prompt, navigate to the directory containing this
-script and your folders, and run the script using the following command structure.
+    python demos/demo_committee_of_agents_essay_autograder.py --essays essays_to_grade/ --rubric grading_rubric.txt --output graded_essays/
 
-Basic Usage:
+A folder of course materials (lecture notes, textbook chapters as .txt,
+.pdf and so on) is optional; it adds the RAG-powered fact checker to the
+committee:
 
-    python demo_essay_autograder.py --essays essays_to_grade/ --rubric grading_rubric.txt --output graded_essays/
+    python demos/demo_committee_of_agents_essay_autograder.py --essays essays_to_grade/ --rubric grading_rubric.txt --course-materials course_materials/
 
-Usage with RAG Fact-Checking:
-
-    python demo_essay_autograder.py --essays essays_to_grade/ --rubric grading_rubric.txt --output graded_essays/ --materials course_materials/
-
-The script will then process each essay in the essays_to_grade folder and
-generate a detailed .txt report for each one in the graded_essays folder.
+The demo writes one .txt grade report per essay to the output folder.
 """
 
 import argparse
@@ -133,43 +129,41 @@ import asyncio
 import json
 import logging
 import os
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
+# The helpers both committee demos share; demos/ is on the import path when
+# a demo runs as a script.
+from autograder_common import create_agent, format_report, setup_knowledge_base
 from pydantic import BaseModel, ValidationError
 
 from fairlib import (
+    AbstractChatModel,
+    AbstractTool,
     AgentEventBus,
+    DocumentProcessor,
     Example,
     FinalGrade,
     GradeEssayFromRubricTool,
     HuggingFaceAdapter,
+    LoopGuardTrippedEvent,
+    PlannerParseErrorEvent,
     PromptBuilder,
     RAGQueryTool,
     RoleDefinition,
+    SideEffect,
     SimpleAgent,
     SimpleRetriever,
-    WorkerAgentTool,
-    build_worker_manager,
-)
-from fairlib.core.errors import ToolInvocationError
-from fairlib.core.events import (
-    LoopGuardTrippedEvent,
-    PlannerParseErrorEvent,
     ToolBatchScheduledEvent,
     ToolCallPostEvent,
     ToolCallPreEvent,
+    ToolInvocationError,
+    ToolOutput,
+    WorkerAgentTool,
+    build_worker_manager,
 )
-from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.tools import AbstractTool, SideEffect, ToolOutput
-from fairlib.modules.action.tools.grading_tool import GradeEssayInput
-from fairlib.utils.autograder_utils import (
-    create_agent,
-    format_report,
-    setup_knowledge_base,
-)
-from fairlib.utils.document_processor import DocumentProcessor
 
 
 def _delegation_text(tool_input: object) -> str:
@@ -186,6 +180,188 @@ logger = logging.getLogger(__name__)
 COMMITTEE_SEATS = frozenset(
     {"fact_checker", "clarity_style_checker", "content_analyst"}
 )
+
+# The grade reports land here unless --output names another folder.
+DEFAULT_OUTPUT = Path(__file__).resolve().parent / "outputs" / "essay_autograder"
+
+# The built-in samples the demo grades when it is given no files of its own:
+# a rubric, three short essays of clearly different quality, and the two
+# course-material texts the fact checker searches.
+SAMPLE_RUBRIC = """Essay Grading Rubric: Climate Change and Food Security
+
+TOTAL POINTS: 100
+
+1. Thesis and structure (20 points)
+   - Clear, specific, arguable thesis in the introduction (10 pts)
+   - Structure supports the thesis; the conclusion reinforces it (10 pts)
+2. Content knowledge and accuracy (25 points)
+   - Accurately describes climate impacts on agriculture (10 pts)
+   - Correctly cites statistics, including IPCC findings (10 pts)
+   - Uses at least three concepts from the course materials (5 pts)
+3. Evidence and analysis (25 points)
+   - Specific, relevant examples (10 pts)
+   - Critical thinking: causes, trade-offs and limits (15 pts)
+4. Depth (15 points)
+   - Environmental, social and economic dimensions, including equity (10 pts)
+   - Discusses both impacts and solutions (5 pts)
+5. Writing quality (10 points)
+   - Grammar, spelling, paragraphing and academic tone (10 pts)
+6. Citations (5 points)
+   - Cites its sources (5 pts)
+
+GRADE SCALE: A 90-100, B 80-89, C 70-79, D 60-69, F 0-59.
+"""
+
+SAMPLE_ESSAYS = {
+    "student1_excellent.txt": """Climate Change and Global Food Security
+
+Climate change is no longer a distant risk to agriculture: it is already
+reducing harvests, and its burden falls hardest on the people least
+responsible for it. This essay argues that protecting food security needs
+both rapid adaptation in farming and climate finance aimed at the most
+vulnerable producers.
+
+The IPCC Sixth Assessment Report (2021) finds that global surface
+temperature rose by about 1.09 C between 1850-1900 and 2011-2020, and that
+agricultural regions are warming about 1.5 times faster than the global
+average. Heat stress cuts photosynthesis efficiency by up to 40 percent.
+Zhao et al. (2017) estimate that each degree of warming lowers global
+wheat yields by 6.0 percent and maize yields by 7.4 percent, and under the
+intermediate SSP2-4.5 scenario yields could fall 10-25 percent by 2050.
+The damage is already visible: parts of Sub-Saharan Africa show yield
+losses of about 20 percent, and South Asian monsoon variability rose by 40
+percent between 2015 and 2020.
+
+The burden is unequal. About 2 billion smallholder farmers produce 80
+percent of the food in Asia and Sub-Saharan Africa, yet they lack credit,
+irrigation and insurance. Women are 43 percent of the agricultural labor
+force in developing countries but own only 10-20 percent of the land. The
+average person in Sub-Saharan Africa emits 0.8 tonnes of CO2 a year against
+16.2 tonnes for the average American, which makes this a question of
+climate justice.
+
+Climate-smart agriculture, built on productivity, adaptation and
+mitigation, offers a way forward: drought-tolerant varieties raise yields
+by 20-30 percent under stress. Its limit is money. Adaptation in
+developing countries needs about $80 billion a year, while agricultural
+climate finance is near $10 billion, and inaction may cost $1.5 trillion in
+lost agricultural GDP by 2050.
+
+In conclusion, warming, erratic rainfall and inequality together threaten
+food security. The tools to adapt exist, but they protect the vulnerable
+only if finance and policy reach smallholders, and women farmers above
+all, first.
+
+References: IPCC (2021), Sixth Assessment Report. Zhao, C. et al. (2017),
+PNAS 114(35). Course textbook, Chapter 12.
+""",
+    "student2_average.txt": """Climate Change and Food Security Essay
+
+Climate change is a major problem that affects food security. This essay
+will discuss how climate change impacts food production and what can be
+done about it.
+
+Temperatures are rising, which makes it harder to grow crops like wheat
+and corn. When it gets too hot, plants do not grow well. Rainfall is also
+changing: some places get more rain and others have droughts, so farmers
+cannot plan when to plant. Extreme weather such as floods and heatwaves can
+destroy a harvest in days.
+
+Many countries already feel these effects. In Bangladesh, rising seas push
+salt water into rice fields. Africa is especially vulnerable because many
+farms depend on rain instead of irrigation, so when the rain fails, crops
+fail and people go hungry.
+
+There are several solutions. Scientists are breeding crops that resist
+heat and drought, and drip irrigation uses water more efficiently.
+Governments should give farmers money, training and weather information.
+Rich countries should also help poorer countries, since those countries
+are the most vulnerable.
+
+In conclusion, climate change threatens food security through heat,
+changing rainfall and extreme weather, but solutions exist. We must act
+quickly, or millions of people could face hunger.
+""",
+    "student3_poor.txt": """Essay on Climate and Food
+
+Climate change is bad for growing food. The weather is getting weird and
+farmers dont know what to do anymore.
+
+First of all its getting hotter everywhere. Plants need water and sun but
+now theres to much sun and not enough water in alot of places. My uncle
+who is a farmer says its harder to grow things now. Scientists say the
+temperature is going up by alot of degrees and this kills the plants.
+
+Rain is another big issue that effects farming. Sometimes it rains to much
+and sometimes it doesnt rain at all. Poor countries cant deal with this
+because they dont have money.
+
+The government should give farmers money. Also everyone needs to stop
+polluting. If we dont do something soon many people will starve.
+""",
+}
+
+SAMPLE_COURSE_MATERIALS = {
+    "lecture_notes_climate.txt": """Lecture 10: Climate Change and Agricultural Systems
+
+1. Temperature and crop physiology
+- Optimal ranges: wheat 15-20 C, rice 20-30 C, maize 18-27 C.
+- Heat stress reduces photosynthesis efficiency by up to 40 percent.
+
+2. IPCC Sixth Assessment Report (2021)
+- Global surface temperature rose by 1.09 C (0.95-1.20 C) from 1850-1900
+  to 2011-2020.
+- Agricultural regions are warming at 1.5 times the global average.
+- Projected yield reductions of 10-25 percent by 2050 under SSP2-4.5.
+
+3. Regional vulnerability
+- Sub-Saharan Africa: 20 percent yield reduction already observed in some
+  regions.
+- South Asia: 40 percent increase in monsoon variability (2015-2020).
+
+4. Adaptation
+- Climate-smart agriculture has three pillars: productivity, adaptation
+  and mitigation.
+- Drought-tolerant varieties show 20-30 percent yield improvement under
+  stress.
+
+5. Economics
+- Agricultural adaptation in developing countries needs $80 billion a year;
+  current agricultural climate finance is about $10 billion a year.
+- Cost of inaction: $1.5 trillion in lost agricultural GDP by 2050.
+""",
+    "textbook_excerpt.txt": """Chapter 12: Food Security in a Changing Climate
+
+Smallholder farmers, who number about 2 billion and produce 80 percent of
+the food in Asia and Sub-Saharan Africa, are the population most at risk
+from climate-induced agricultural disruption.
+
+Women make up 43 percent of the agricultural labor force in developing
+countries but own only 10-20 percent of agricultural land, which limits
+their access to credit, extension services and adaptation technology.
+During food crises, women and girls often reduce consumption first.
+
+Climate justice: those least responsible for emissions bear the most
+impact. The average person in Sub-Saharan Africa emits 0.8 tonnes of CO2 a
+year, compared to 16.2 tonnes for the average American.
+""",
+}
+
+
+def write_samples(folder: Path) -> Tuple[Path, Path, Path]:
+    """Write the built-in samples into folder; return the essays, rubric and course-materials paths."""
+    essays = folder / "essays_to_grade"
+    materials = folder / "course_materials"
+    for subfolder, files in (
+        (essays, SAMPLE_ESSAYS),
+        (materials, SAMPLE_COURSE_MATERIALS),
+    ):
+        subfolder.mkdir()
+        for name, text in files.items():
+            (subfolder / name).write_text(text, encoding="utf-8")
+    rubric = folder / "grading_rubric.txt"
+    rubric.write_text(SAMPLE_RUBRIC, encoding="utf-8")
+    return essays, rubric, materials
 
 
 # Step 2: Committee construction. Each grader is an ordinary stateless
@@ -347,8 +523,10 @@ class GradeCaseTool(GradeEssayFromRubricTool):
                 tool_name=self.name,
             )
         reports = self._case.reports
+        # The parent tool's declared schema builds its input; this class
+        # overrides input_schema, so the parent is named, not self.
         return await super().acall(
-            GradeEssayInput(
+            GradeEssayFromRubricTool.input_schema(
                 rubric=self._case.rubric,
                 content_feedback=reports["content_analyst"],
                 style_feedback=reports["clarity_style_checker"],
@@ -647,7 +825,7 @@ def _score_line(grade_json: str) -> str:
 async def main(essays_dir, rubric_path, output_dir, materials_dir):
     """Main function to run the batch grading process."""
     output_path = Path(output_dir)
-    output_path.mkdir(exist_ok=True)
+    output_path.mkdir(parents=True, exist_ok=True)
 
     doc_proc = DocumentProcessor()
     # The prompt needs the rubric as one plain-text block, and grading
@@ -720,42 +898,66 @@ async def main(essays_dir, rubric_path, output_dir, materials_dir):
     print("\n=== Grades ===")
     for line in summary:
         print(f"  {line}")
+    print(f"\nGrade reports written to {output_path.resolve()}")
     logger.info("\n--- Essay Grading Batch Complete ---")
 
 
 if __name__ == "__main__":
     # Setup command-line argument parsing
-    parser = argparse.ArgumentParser(description="Multi-Agent AI Essay Autograder")
+    parser = argparse.ArgumentParser(
+        description=(
+            "Multi-Agent AI Essay Autograder. With no input files it grades "
+            "its built-in sample essays."
+        )
+    )
     parser.add_argument(
-        "--essays", type=str, required=True, help="Directory with student essays."
+        "--essays",
+        type=str,
+        default=None,
+        help="Directory with student essays. Needs --rubric.",
     )
     parser.add_argument(
         "--rubric",
         type=str,
-        required=True,
+        default=None,
         help="Path to the grading rubric .txt file.",
     )
     parser.add_argument(
-        "--output", type=str, required=True, help="Directory to save grade reports."
+        "--output",
+        type=str,
+        default=str(DEFAULT_OUTPUT),
+        help="Directory to save grade reports (default: demos/outputs/essay_autograder).",
     )
     parser.add_argument(
-        "--materials",
+        "--course-materials",
         type=str,
         default=None,
-        help="Optional: Directory with course materials for RAG.",
+        help="Optional: directory with course materials for RAG fact-checking.",
     )
     args = parser.parse_args()
 
-    # Create dummy directories and files for demonstration if they don't exist
-    Path(args.essays).mkdir(exist_ok=True)
-    if not list(Path(args.essays).glob("*")):
-        (Path(args.essays) / "sample_essay.txt").write_text("This is a sample essay.")
-
-    if not Path(args.rubric).exists():
-        Path(args.rubric).write_text("- Thesis (10 pts): Clear and concise.")
-
-    if args.materials:
-        Path(args.materials).mkdir(exist_ok=True)
-
-    # Run the main asynchronous function
-    asyncio.run(main(args.essays, args.rubric, args.output, args.materials))
+    if args.essays or args.rubric or args.course_materials:
+        # Grading your own files: the essays need their rubric; course
+        # materials are optional.
+        if not args.essays:
+            parser.error(
+                "--rubric and --course-materials grade your own files: give --essays too"
+            )
+        if not args.rubric:
+            parser.error("--essays needs --rubric")
+        if not Path(args.essays).is_dir():
+            parser.error(f"--essays {args.essays} is not a directory")
+        if not Path(args.rubric).is_file():
+            parser.error(f"--rubric {args.rubric} is not a file")
+        if args.course_materials and not Path(args.course_materials).is_dir():
+            parser.error(
+                f"--course-materials {args.course_materials} is not a directory"
+            )
+        asyncio.run(main(args.essays, args.rubric, args.output, args.course_materials))
+    else:
+        with tempfile.TemporaryDirectory(prefix="essay_autograder_") as tmp:
+            essays_dir, rubric_file, materials_dir = write_samples(Path(tmp))
+            print(f"No input files given: using the built-in samples written to {tmp}")
+            asyncio.run(
+                main(str(essays_dir), str(rubric_file), args.output, str(materials_dir))
+            )

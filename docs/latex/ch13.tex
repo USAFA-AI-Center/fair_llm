@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+% <NOT_REVIEWED>
 \chapter{Installing FAIR-LLM and Working Through the Demo Repository}
 
 
@@ -351,10 +351,9 @@ export becomes important. This demo helps learners see agent definitions as asse
 not just ephemeral Python objects.
 
 \textbf{The underlying API.} The save and load operations in this demo are provided
-by three functions in \texttt{fairlib.utils.config\_manager}:
+by two functions exported from \texttt{fairlib}:
 \texttt{save\_agent\_config(agent, path)}, which serializes a \texttt{SimpleAgent}'s
 prompt builder, tool setup, and model settings to a JSON file;
-\texttt{load\_agent\_config(path)}, which reads that file back as a plain dictionary;
 and \texttt{load\_agent(path, llm)}, which reconstructs a fully functional
 \texttt{SimpleAgent} from the saved config, given a model instance. The JSON format
 is shared with the \texttt{fair\_prompt\_optimizer} tool, so configurations produced

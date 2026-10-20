@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """Round-trip tests for AbstractPlanner.format_turn_for_memory.
 
 Every concrete planner must produce a Message whose content round-trips

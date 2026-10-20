@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """The bounded child process, and the wire protocol it shares with its parent.
 
 A security manager starts this file as a script under an isolated

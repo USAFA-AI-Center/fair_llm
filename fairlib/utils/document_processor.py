@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """Text extraction, optional OCR, and chunking for files fed into RAG ingestion."""
 
 import base64

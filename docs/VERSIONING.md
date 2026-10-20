@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+<!-- <NOT_REVIEWED> -->
 # Versioning and deprecation policy
 
 This policy says what a fair-llm version number promises, which parts of
@@ -30,16 +30,15 @@ with a migration note.
 The promise covers exactly these:
 
 - every name in `fairlib.__all__`, with its signature and type annotations
-  (the package ships `py.typed`), imported from the top level
-  (`from fairlib import SimpleAgent`). A name whose module needs an extra
-  resolves once that extra is installed, so `from fairlib import *`, which
-  resolves every name, needs `fair-llm[all]`; on a smaller install it raises
-  `MissingExtraError` naming the extra;
-- the abstract base classes in `fairlib/core/interfaces/`, whether or not
-  `fairlib.__all__` names them (`AbstractToolExecutor`,
-  `AbstractLanguageModel` and `AbstractWorkQueue` are imported from their own
-  module, such as `fairlib.core.interfaces.executor`): their names, members,
-  signatures and documented contracts;
+  (the package ships `py.typed`). Every public name, interfaces included, is
+  imported from the top level (`from fairlib import SimpleAgent`,
+  `from fairlib import AbstractWorkQueue`). A name whose module needs an
+  extra resolves once that extra is installed, so `from fairlib import *`,
+  which resolves every name, needs `fair-llm[all]`; on a smaller install it
+  raises `MissingExtraError` naming the extra;
+- the abstract base classes in `fairlib/core/interfaces/` that
+  `fairlib.__all__` names: their names, members, signatures and documented
+  contracts;
 - the error taxonomy: the `FairlibError` subclasses, their hierarchy (which
   type a caller catches) and their documented fields;
 - the event taxonomy: the `FairlibEvent` types published on the agent event
@@ -54,9 +53,9 @@ The promise covers exactly these:
 Not covered, and free to change in any release:
 
 - names that start with an underscore, and attributes documented as private;
-- imports from deeper modules (`fairlib.modules...`, `fairlib.core...`) of
-  names that are not in `fairlib.__all__`, except the abstract base classes in
-  `fairlib/core/interfaces/` named above;
+- imports from deeper modules (`fairlib.modules...`, `fairlib.core...`),
+  including the module path of a name `fairlib.__all__` lists: the name is
+  stable at the top level, not where it is defined;
 - the text of error messages, warnings and log lines (route on the error type
   and its fields, not its message);
 - prompt wording, rendered tool descriptions and other text fairlib sends to a

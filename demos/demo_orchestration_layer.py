@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """Demo: leased queue crash/resume with a real model and CostBudget.
 
 Shows CheckpointWorkRunner claiming a job inside run_one, crashing mid-run
@@ -23,9 +23,18 @@ from pathlib import Path
 from typing import Any, Optional, Union
 
 from fairlib import (
+    AgentEventBus,
+    CheckpointWorkRunner,
     CostBudget,
     CostRates,
+    FileWorkQueue,
     HuggingFaceAdapter,
+    JobClaimedEvent,
+    JobCompletedEvent,
+    JobReleasedEvent,
+    JobRestartEvent,
+    JsonSessionStore,
+    Message,
     RoleDefinition,
     SafeCalculatorTool,
     SimpleAgent,
@@ -34,18 +43,8 @@ from fairlib import (
     ToolExecutor,
     ToolRegistry,
     WorkingMemory,
+    settings_overlay,
 )
-from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import (
-    JobClaimedEvent,
-    JobCompletedEvent,
-    JobReleasedEvent,
-    JobRestartEvent,
-)
-from fairlib.core.interfaces.orchestration import OrchestrationLimits
-from fairlib.core.message import Message
-from fairlib.core.session import JsonSessionStore
-from fairlib.modules.orchestration import CheckpointWorkRunner, FileWorkQueue
 
 MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
@@ -130,15 +129,17 @@ async def main() -> None:
         events=bus,
     )
 
-    with tempfile.TemporaryDirectory() as tmp:
+    # The queue and the runners read their caps from settings.limits.orchestration
+    # when they are built; the overlay sets a short restart backoff for this run.
+    orchestration = {
+        "limits.orchestration.claim_lease_seconds": 30.0,
+        "limits.orchestration.max_attempts": 0,
+        "limits.orchestration.base_backoff_seconds": 0.1,
+        "limits.orchestration.max_backoff_seconds": 1.0,
+    }
+    with tempfile.TemporaryDirectory() as tmp, settings_overlay(orchestration):
         root = Path(tmp)
-        limits = OrchestrationLimits(
-            claim_lease_seconds=30.0,
-            max_attempts=0,
-            base_backoff_seconds=0.1,
-            max_backoff_seconds=1.0,
-        )
-        queue = FileWorkQueue(root / "queue", events=bus, limits=limits)
+        queue = FileWorkQueue(root / "queue", events=bus)
         sessions = JsonSessionStore(root / "sessions")
         queue.enqueue({"goal": "Calculate 10 + 5."}, job_id="job-calc")
         queue.enqueue({"goal": "Calculate 3 * 4."}, job_id="job-extra")
@@ -148,7 +149,6 @@ async def main() -> None:
             queue,
             worker_id="demo-worker",
             sessions=sessions,
-            limits=limits,
         )
 
         print("run_one #1 (expect crash inside runner)...")
@@ -174,7 +174,6 @@ async def main() -> None:
             queue,
             worker_id="demo-worker-2",
             sessions=sessions,
-            limits=limits,
         )
         agent2.events.subscribe(ToolCallPostEvent, _on_tool_call)
         finished = await runner2.run_one(agent2)

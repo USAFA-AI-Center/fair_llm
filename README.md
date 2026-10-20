@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+<!-- <NOT_REVIEWED> -->
 # **FAIR-LLM: A Flexible, Agnostic, and Interoperable Reasoning Framework**
 
 FAIR-LLM is a Python framework designed to accelerate the development of powerful, consistent, and modular agentic applications. It provides a structured, interface-driven architecture that allows developers to easily build and customize agents with sophisticated reasoning capabilities, long-term memory, and collaborative multi-agent systems. Crafted to help engineers build powerful AI systems without vendor lock-in.
@@ -156,6 +156,7 @@ The framework uses a centralized YAML configuration file for API keys and model 
 1.  Either edit the packaged file at `fairlib/config/settings.yml`, **or** set `FAIR_LLM_SETTINGS` to a consumer-owned YAML path, **or** call `configure_settings(path=...)` to replace the module singleton, **or** pass explicit kwargs when constructing adapters. Whoever controls the process environment controls which YAML is loaded (including security-related fields); parsing uses `yaml.safe_load` only.
 2.  Add your API keys (e.g., for OpenAI, Anthropic, or Gemini).
 3.  Review the model definitions and other settings (RAG paths, cache, security, MCP) to suit your environment.
+4.  To change a few settings for one block of code, such as a test or a demo run, wrap it in `settings_overlay({"limits.orchestration.max_attempts": 3})`: the values are validated, applied to the live settings for the block, and restored when it ends.
 
 #### Local Ollama + SimpleReActPlanner
 
@@ -382,7 +383,7 @@ The `demos/` directory contains executable scripts that are the best way to lear
 
   * `demo_single_agent_calculator.py`: The best place to start. Learn the fundamentals of building and running a single agent with a simple tool.
   * `demo_advanced_calculator_calculus.py`: Shows how to equip an agent with multiple, more complex tools.
-  * `demo_bounded_tool_evaluation.py`: A security manager with `ComputeBounds` is handed to the executor and `AdvancedCalculusTool`, which declares `IsolationLevel.BOUNDED`, runs in a bounded child; the child that overruns is killed, the typed `RESOURCE_EXHAUSTED` observation reaches the model, and the model reacts; the shipped `SelftestTool` run with `tick:30` shows the partial output a tripped bound carries in that observation (`FAIR_LLM_DEMO_MODEL`).
+  * `demo_bounded_tool_evaluation.py`: A security manager with `ComputeBounds` is handed to the executor and `AdvancedCalculusTool`, which declares `IsolationLevel.BOUNDED`, runs in a bounded child; the child that overruns is killed, the typed `RESOURCE_EXHAUSTED` observation reaches the model, and the model reacts (`FAIR_LLM_DEMO_MODEL`).
   * `demo_secure_configuration.py`: Default-deny capability grants on a local model: an empty `CapabilityBag` refuses the model, a narrow bag lets the agent read a granted file and refuses an ungranted one as `CAPABILITY_DENIED`, the same grants written as `security.grants` build the manager through `BasicSecurityManager.from_settings`, then the same `ReadFileTool` declared `IsolationLevel.ISOLATED` on its instance runs every read in a confined child that reaches only the granted paths, reported through `BoundedRunEvent` and `CapabilityDeniedEvent`; a host without the isolated level (`available_levels()`) refuses the tool with a typed `SandboxUnavailableError` (`FAIR_LLM_DEMO_MODEL`).
   * `demo_sandboxed_edit_run.py`: An agent with the rooted read and edit tools and `ShellTool` fixes a failing check script under one granted project root: every shell command runs in an isolated child that writes only that root and its scratch directory, under a per-call timeout, reported through `BoundedRunEvent`; with no bag an isolated `read_file` reads its declared root and refuses a path outside it (Qwen2.5-14B-Instruct through the `HuggingFaceAdapter`).
   * `demo_rag_from_documents.py`: A deep dive into Retrieval-Augmented Generation using ChromaDB.
@@ -395,8 +396,8 @@ The `demos/` directory contains executable scripts that are the best way to lear
   * `demo_request_shape_across_routes.py`: One calculator agent on a HuggingFace, an Ollama and a Gemini model, printing each request's role sequence from `ModelRequestEvent` (the same on all three) and whether the call carried the planner's action schema, and the exact prompt the local models read, with the observation a user turn in position (`FAIR_LLM_DEMO_MODEL`, `FAIR_LLM_DEMO_OLLAMA`, `FAIR_LLM_DEMO_GEMINI`, `GEMINI_API_KEY`).
   * `demo_constrained_tool_input.py`: Constrained decoding on an Ollama and a HuggingFace model (`fair-llm[grammar]`): one planner step printing whether the call carried the action schema (`ModelRequestEvent.response_schema_digest`), the raw JSON action object and the executor accepting its input, then a contrast run with `constrained_decoding=False` on the strict key-value text path (`FAIR_LLM_DEMO_MODEL`, `FAIR_LLM_DEMO_OLLAMA`).
   * `mcp/demo_multi_agent_research_team.py`: The most advanced agent demo. A manager delegates to researcher, analyst and writer workers through `WorkerAgentTool` and `build_worker_manager`; the researcher's web search comes from a Brave Search MCP server merged in through `CompositeToolRegistry`.
-  * `demo_committee_of_agents_*.py`: Practical examples of the multi-agent architecture applied to autograding essays and code.
-  * `demo_orchestration_layer.py`: Leased durable work queue with `CheckpointWorkRunner` crash/resume via session store and `CostBudget` (`FAIR_LLM_DEMO_MODEL`).
+  * `demo_committee_of_agents_*.py`: Practical examples of the multi-agent architecture applied to autograding essays and code; the helpers both share live in `demos/autograder_common.py`.
+  * `demo_orchestration_layer.py`: Leased durable work queue with `CheckpointWorkRunner` crash/resume via session store and `CostBudget`, its caps set through `limits.orchestration` with `settings_overlay` (`FAIR_LLM_DEMO_MODEL`).
 
 ## Learn with Our Developer's Guide
 
@@ -425,7 +426,7 @@ The FAIR Agentic Framework is organized into a modular architecture. Below is an
       * `learning/`: Model selection and learning utilities.
       * `security/`: The `BasicSecurityManager` and the bounded and isolated child runner behind it (the runner, the child worker, Landlock and seccomp confinement, and the code-run entry point).
   * `config/`: Centralized YAML configuration (`settings.yml`), including MCP server configuration.
-  * `utils/`: Utility code - `document_processor`, `autograder_utils`, `math_expression_parser`, `chunking` and `response_pool`.
+  * `utils/`: Utility code - `document_processor`, `chunking` and `response_pool`.
   * `fairlib/__init__.py`: The central, user-facing API providing lazy-loaded access to all framework components.
   * `demos/`: A collection of scripts that serve as practical, executable examples of the framework's capabilities.
 
@@ -515,10 +516,8 @@ fair_llm/
 |   |       |-- confinement.py           (Landlock + seccomp)
 |   |       `-- sandbox_worker.py        (the child process)
 |   |-- utils/
-|   |   |-- autograder_utils.py
 |   |   |-- chunking.py
 |   |   |-- document_processor.py
-|   |   |-- math_expression_parser.py
 |   |   `-- response_pool.py
 |   `-- __init__.py                        (central API with lazy loading)
 |-- demos/

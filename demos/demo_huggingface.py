@@ -1,17 +1,13 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 # demo_huggingface.py
 """
 This script demonstrates the HuggingFace adapter.
 
-On transformers v5 (the pinned version), the adapter automatically:
-  1. Detects the version and sets the TRANSFORMERS_V5 flag
-  2. Passes attn_implementation="sdpa" for faster inference
-  3. Uses AsyncTextIteratorStreamer for true async streaming
-  4. Handles BatchEncoding returns from apply_chat_template
-
-This demo walks through all adapter methods, then drops you into an
-interactive chat loop. It works on transformers v4 too - you will just
-see the v4 fallback behavior instead.
+It prints the installed transformers version and what the adapter reports
+through get_model_capabilities(), walks through the adapter's methods
+(invoke, ainvoke, stream, astream, chat), then drops you into an
+interactive chat loop. Which transformers code path the adapter takes is
+the adapter's own business; the demo reads only what the adapter reports.
 """
 
 # --- Step 1: Import the necessary components ---
@@ -19,6 +15,7 @@ import asyncio
 import os
 import sys
 from dataclasses import fields
+from importlib.metadata import version
 
 from fairlib import (
     DegradedResponse,
@@ -33,7 +30,6 @@ from fairlib import (
     ToolRegistry,
     WorkingMemory,
 )
-from fairlib.modules.mal.huggingface_adapter import TRANSFORMERS_V5
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
@@ -43,36 +39,17 @@ async def main():
     The main function to demonstrate the HuggingFace adapter.
     """
 
-    # --- Step 2: Show version detection ---
+    # Step 2: show the installed transformers version.
     print("=== HuggingFace Adapter Demo ===\n")
+    # Read from the installed package's metadata: the provider SDK itself is
+    # imported only inside fairlib's model abstraction layer.
+    print(f"  transformers version: {version('transformers')}\n")
 
-    try:
-        import transformers
-
-        print(f"  transformers version: {transformers.__version__}")
-    except Exception:
-        print("  transformers: not available")
-    print(f"  TRANSFORMERS_V5 flag: {TRANSFORMERS_V5}")
-
-    if TRANSFORMERS_V5:
-        print("  -> v5 codepath ACTIVE")
-        print("     - SDPA attention auto-enabled")
-        print("     - AsyncTextIteratorStreamer for async streaming")
-        print("     - BatchEncoding handling in _format_prompt()")
-    else:
-        print(
-            "  -> v4 codepath ACTIVE (upgrade to transformers>=5.0.0 for v5 features)"
-        )
-    print()
-
-    # --- Step 3: Load the model with v5-relevant constructor arguments ---
-    # On v5, the adapter automatically passes attn_implementation="sdpa" to
-    # AutoModelForCausalLM.from_pretrained(). You can override this:
-    #   attn_implementation="flash_attention_2"  (requires flash-attn package)
-    #   attn_implementation="eager"              (disable optimized attention)
-
+    # Step 3: load the model.
+    # The adapter picks its attention implementation itself. You can name
+    # one with attn_implementation, for example "flash_attention_2" (needs
+    # the flash-attn package) or "eager" (no optimized attention).
     print(f"Loading model: {MODEL_NAME}")
-    print("  (v5 will auto-set attn_implementation='sdpa' for faster inference)")
     llm = HuggingFaceAdapter(
         model_name=MODEL_NAME,
         quantized=False,
@@ -82,14 +59,13 @@ async def main():
         max_new_tokens=256,
         temperature=0.3,
         top_p=0.9,
-        # v5-specific: override attention implementation if desired
         # attn_implementation="flash_attention_2",
     )
     print("Model loaded successfully.\n")
 
     # --- Step 4: _prepare_messages() - clean dict output ---
-    # This helper strips metadata and None fields so v5 chat templates
-    # do not choke on unexpected keys.
+    # This helper strips metadata and None fields so a chat template does
+    # not choke on unexpected keys.
     print("=== _prepare_messages() - Clean Message Dicts ===")
     raw_messages = [
         Message(role="system", content="Be concise.", metadata={"source": "demo"}),
@@ -101,6 +77,8 @@ async def main():
     print("  -> No 'metadata', 'tool_calls=None', or 'name=None' in output\n")
 
     # --- Step 5: get_model_capabilities() ---
+    # What the adapter reports about this model is the one place a caller
+    # learns what it can do; the demo never inspects the adapter's internals.
     print("=== get_model_capabilities() ===")
     caps = llm.get_model_capabilities()
     for field in fields(caps):
@@ -130,7 +108,6 @@ async def main():
     print(f"  Assistant: {async_response.content}\n")
 
     # --- Step 8: stream() - synchronous streaming ---
-    # Uses TextIteratorStreamer + Thread (works on both v4 and v5).
     # Streams raise DegradedResponse on provider failure instead of
     # yielding an error-text chunk, so wrap iteration when rendering.
     print("=== stream() - Synchronous Streaming ===")
@@ -146,13 +123,7 @@ async def main():
     print("\n")
 
     # --- Step 9: astream() - async streaming ---
-    # On v5: uses AsyncTextIteratorStreamer for true non-blocking iteration.
-    # On v4: runs the checked generation off the loop and yields one Message.
     print("=== astream() - Async Streaming ===")
-    if TRANSFORMERS_V5:
-        print("  (v5: using AsyncTextIteratorStreamer)")
-    else:
-        print("  (v4: one complete Message from a generation run off the loop)")
     print("  Assistant: ", end="", flush=True)
     try:
         async for chunk in llm.astream(

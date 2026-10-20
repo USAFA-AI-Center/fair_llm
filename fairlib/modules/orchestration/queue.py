@@ -1,4 +1,4 @@
-<NOT_REVIEWED>
+# <NOT_REVIEWED>
 """Filesystem-backed work queue with cross-process leased claims.
 
 Workers claim under a shared fcntl lock on root/.queue.lock (the same POSIX
@@ -38,7 +38,6 @@ from fairlib.core.interfaces.orchestration import (
     AbstractWorkQueue,
     JobRecord,
     JobStatus,
-    OrchestrationLimits,
 )
 from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import (
@@ -61,7 +60,10 @@ from fairlib.core.persistence import (
     write_text_atomic,
 )
 from fairlib.core.posix_file_lock import PosixFileLock
-from fairlib.modules.orchestration.limits import resolve_orchestration_limits
+from fairlib.modules.orchestration.limits import (
+    backoff_for_attempt,
+    orchestration_limits,
+)
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.event_bus import AbstractEventBus
@@ -114,9 +116,9 @@ class FileWorkQueue(AbstractWorkQueue):
         root: Path | str,
         *,
         events: Optional["AbstractEventBus"] = None,
-        limits: Optional[OrchestrationLimits] = None,
     ) -> None:
-        resolved = resolve_orchestration_limits(limits)
+        # The caps come from settings.limits.orchestration, read once here.
+        resolved = orchestration_limits()
         self._root = Path(root)
         self._pending = self._root / "pending"
         self._claimed = self._root / "claimed"
@@ -340,7 +342,7 @@ class FileWorkQueue(AbstractWorkQueue):
                     claimed_path=claimed_path,
                     reason=reason,
                 )
-            backoff = self._limits.backoff_for_attempt(record.attempt)
+            backoff = backoff_for_attempt(self._limits, record.attempt)
             pending = JobRecord(
                 job_id=record.job_id,
                 payload=dict(record.payload),
@@ -648,7 +650,7 @@ class FileWorkQueue(AbstractWorkQueue):
                     else f"max_attempts ({self._max_attempts}) exceeded",
                 )
                 return
-            backoff = self._limits.backoff_for_attempt(record.attempt)
+            backoff = backoff_for_attempt(self._limits, record.attempt)
             pending_path = self._pending / f"{jid}.json"
             pending = JobRecord(
                 job_id=record.job_id,
