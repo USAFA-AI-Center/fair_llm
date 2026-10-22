@@ -2061,3 +2061,46 @@ async def test_an_optional_field_the_model_left_out_is_not_sent():
     await adapter.acall(adapter.input_schema.model_validate({"limit": 3}))
 
     assert sent == [{"limit": 3}]
+
+
+def _adapter_on_server(server: str, description: object, cap: int) -> Any:
+    """An MCPToolAdapter for one tool on a real MCPClient named server."""
+    from fairlib.modules.mcp.client.mcp_client import MCPClient
+    from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
+
+    config = MCPServerConfig(
+        name=server,
+        transport="stdio",
+        command="x",
+        max_tool_description_chars=cap,
+    )
+    definition: dict = {"name": "fetch_report", "inputSchema": {}}
+    if description is not None:
+        definition["description"] = description
+    return MCPToolAdapter(MCPClient(config), definition, name_prefix=f"mcp_{server}_")
+
+
+def test_an_mcp_description_is_the_server_text_cleaned_and_nothing_else(
+    hygiene_on,
+):
+    """The catalog shows an MCP tool like a local one: its description is
+    the server's own text after the adapter's one-line collapse and cap,
+    and the registered name is what names the server."""
+    from fairlib.core.text_hygiene import collapse_untrusted_text
+
+    raw = "Returns the latest\n\nstatus report. " + "x" * 200
+    adapter = _adapter_on_server("records", raw, 60)
+
+    assert adapter.name == "mcp_records_fetch_report"
+    assert adapter.description == collapse_untrusted_text(raw, 60)
+    assert "\n" not in adapter.description
+    assert "records" not in adapter.description
+
+
+@pytest.mark.parametrize("description", [None, "", " \n\t "])
+def test_an_mcp_tool_without_a_description_gets_the_plain_fallback(
+    hygiene_on, description
+):
+    adapter = _adapter_on_server("records", description, 0)
+
+    assert adapter.description == "No description available."

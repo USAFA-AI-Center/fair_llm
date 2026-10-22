@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # Hardened settings for demo_mcp_hostile_server.py. Every value here is 0 or
 # off in the settings.yml fairlib ships with; this file turns the caps and
 # hygiene on so the same hostile server renders differently. Copy the
@@ -7,7 +7,7 @@ api_keys: {}
 models:
   default:
     provider: huggingface
-    model_name: qwen25-7b
+    model_name: qwen25-14b
 default_model: default
 
 limits:

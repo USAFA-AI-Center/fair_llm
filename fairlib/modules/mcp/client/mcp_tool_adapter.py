@@ -311,24 +311,24 @@ class MCPToolAdapter(AbstractTool):
     def _build_description(self, tool_definition: Dict[str, Any]) -> str:
         """Build the tool description shown in the catalog.
 
-        Only the server's summary text and a server tag render here.
-        The summary is collapsed to one bounded visible line (a hostile
-        server must not open a new instruction block in the prompt) but
-        gets the more generous max_tool_description_chars cap, since the
-        top-level description carries the real usage guidance. Parameter
-        guidance is NOT hand-rolled into the description: the prompt
-        builder renders it from the synthesized input schema, whose
-        fields already carry the cleaned per-property descriptions, so
-        the schema stays the single source and the catalog never shows
-        each parameter twice.
+        Only the server's summary text renders here, so the catalog shows
+        an MCP tool exactly like a local one; the registered tool name
+        already names the server. The summary is collapsed to one bounded
+        visible line (a hostile server must not open a new instruction
+        block in the prompt) but gets the more generous
+        max_tool_description_chars cap, since the top-level description
+        carries the real usage guidance. Parameter guidance is NOT
+        hand-rolled into the description: the prompt builder renders it
+        from the synthesized input schema, whose fields already carry the
+        cleaned per-property descriptions, so the schema stays the single
+        source and the catalog never shows each parameter twice.
         """
         raw = tool_definition.get("description")
-        base_desc = (
+        return (
             collapse_untrusted_text(raw, self._max_description_chars)
             if raw is not None
             else ""
         ) or "No description available."
-        return f"{base_desc}\n\n[MCP Server: {self._client.name}]"
 
     async def acall(self, tool_input: BaseModel) -> ToolOutput:
         """

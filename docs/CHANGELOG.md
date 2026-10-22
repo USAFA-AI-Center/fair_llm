@@ -239,6 +239,9 @@ project follows Semantic Versioning 2.0.0 as
   during the teardown) or `disconnect` raises `CancelledError` in it after the teardown; a client tool failure
   keeps its kind through `MCPToolAdapter`; a null the model wrote is forwarded, and a field it left out is not
   sent.
+- An MCP tool's description is the server's own description, cleaned (collapsed to one line and bounded by
+  `max_tool_description_chars`), or "No description available."; the tool catalog shows MCP and local tools alike,
+  and the registered tool name (`<prefix>_<server>_<tool>`) names the server.
 - **Breaking:** text-path replies are read one way. SimpleReActPlanner's `tool_input` line is one JSON object (a
   final answer's is `{"text": "..."}`), and a ReActPlanner or MultiActionReActPlanner reply is one JSON object.
   Anything else (field=value text, bare text, a quoted string, a markdown fence, text before or after the object, a
@@ -1750,13 +1753,17 @@ project follows Semantic Versioning 2.0.0 as
   - `demo_huggingface.py` prints the transformers version and what `get_model_capabilities()` reports, and takes no
     branch on the adapter's transformers code path;
   - `demo_sandboxed_edit_run.py` sets the shell timeout for its run with `settings_overlay`;
-  - `demo_mcp_hostile_server.py` prints the flood observation's length, the `limits.observation.max_result_chars`
-    cap ("off" when 0) and the observation's tail;
+  - `demo_mcp_hostile_server.py` runs a real agent on `qwen25-14b` in each pass and prints what reached the model
+    from the agent's event bus: the prompt the model read (`ModelRequestEvent.rendered`, with
+    `capture_rendered_prompt=True`) and each tool observation (`ToolCallPostEvent`); the hostile server and its
+    tools go by harmless names (`records`, `fetch_report`), and its flood result is 40,000 characters, sized to fit
+    the model's context window;
   - `demo_bounded_tool_evaluation.py` asks two questions, both answered through `AdvancedCalculusTool`;
   - `demo_multi_agent_isolation.py` and `demo_smarter_compaction.py` read framework markers with `has_marker`;
   - `demo_orchestration_layer.py` sets its caps with `settings_overlay`;
   - `demo_mcp_agent_tool_calling.py` registers the Brave tools under the `mcp` prefix
-    (`mcp_brave-search_brave_web_search`);
+    (`mcp_brave-search_brave_web_search`), and one stateful agent answers the scripted query and the interactive
+    chat;
   - `demo_advanced_calculator_calculus.py` carries its own symbolic-input parser.
 
 ### Fixed
