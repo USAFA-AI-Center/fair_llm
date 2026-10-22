@@ -1,3 +1,4 @@
+# <NOT_REVIEWED>
 # fairlib/modules/action/tools/rag_tool.py
 """Retrieval-augmented generation (RAG) query tool.
 

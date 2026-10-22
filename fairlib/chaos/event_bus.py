@@ -1,3 +1,4 @@
+# <NOT_REVIEWED>
 """Event-bus helpers for chaos fault injection."""
 
 from __future__ import annotations

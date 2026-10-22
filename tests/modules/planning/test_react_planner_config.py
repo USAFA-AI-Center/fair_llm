@@ -1,3 +1,4 @@
+# <NOT_REVIEWED>
 """ReActPlanner's settings: the reply format and the per-turn action count.
 
 Covers the constructor's refusals, the read-only properties, the defaults,

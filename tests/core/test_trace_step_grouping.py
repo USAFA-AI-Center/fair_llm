@@ -1,3 +1,4 @@
+# <NOT_REVIEWED>
 """Grouped trace steps hold every recorded event, step-less ones included.
 
 AgentStepEvent opens a step when the loop starts it, and nothing closes a

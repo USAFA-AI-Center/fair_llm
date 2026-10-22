@@ -1,3 +1,4 @@
+<!-- <NOT_REVIEWED> -->
 # Versioning and deprecation policy
 
 This policy says what a fair-llm version number promises, which parts of

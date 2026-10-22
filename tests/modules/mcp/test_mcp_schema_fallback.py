@@ -1,3 +1,4 @@
+# <NOT_REVIEWED>
 """An MCP tool whose input schema cannot be synthesized is an open bag the executor passes on."""
 
 from __future__ import annotations

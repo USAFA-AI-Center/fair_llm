@@ -1,3 +1,4 @@
+# <NOT_REVIEWED>
 """Verify generated citations against a grounded context."""
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# <NOT_REVIEWED>
 # fairlib.modules.memory/retriever.py
 """
 This module provides a concrete implementation of the AbstractRetriever interface.

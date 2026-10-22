@@ -1,3 +1,4 @@
+# <NOT_REVIEWED>
 """Adapter for a vLLM Load Manager that routes chat requests across GPU nodes.
 
 Each request carries the full chat history in OpenAI-compatible format.

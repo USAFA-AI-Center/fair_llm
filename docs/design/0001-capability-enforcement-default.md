@@ -1,3 +1,4 @@
+<!-- <NOT_REVIEWED> -->
 # Capability enforcement is opt-in for 1.0
 
 - Status: accepted

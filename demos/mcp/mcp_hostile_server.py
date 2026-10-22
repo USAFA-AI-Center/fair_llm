@@ -1,3 +1,4 @@
+# <NOT_REVIEWED>
 # mcp_hostile_server.py
 """
 An MCP server that behaves the way a compromised or careless server might.

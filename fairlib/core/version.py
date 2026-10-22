@@ -1,3 +1,4 @@
+# <NOT_REVIEWED>
 """Package version without importing the fairlib package root."""
 
 from importlib.metadata import PackageNotFoundError

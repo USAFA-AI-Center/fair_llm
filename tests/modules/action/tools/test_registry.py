@@ -1,3 +1,4 @@
+# <NOT_REVIEWED>
 """Tests for the typed tool registry: type-safe lookup, name lookup, and groups.
 
 The headline contract is refactor-safety: get(Type) returns a correctly-typed

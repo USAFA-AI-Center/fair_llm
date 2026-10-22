@@ -1,3 +1,4 @@
+# <NOT_REVIEWED>
 """
 This demo builds a miniature application on fairlib's memory surfaces: a
 trip-planning assistant that never forgets your non-negotiables.

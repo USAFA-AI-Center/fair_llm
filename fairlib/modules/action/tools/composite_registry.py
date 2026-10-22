@@ -1,3 +1,4 @@
+# <NOT_REVIEWED>
 # fairlib/modules/action/tools/composite_registry.py
 """
 A registry that combines several tool registries, so local and MCP tools can

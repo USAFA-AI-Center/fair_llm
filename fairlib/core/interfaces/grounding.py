@@ -1,3 +1,4 @@
+# <NOT_REVIEWED>
 """Contracts for two-sided RAG grounding and citation verification."""
 
 from __future__ import annotations

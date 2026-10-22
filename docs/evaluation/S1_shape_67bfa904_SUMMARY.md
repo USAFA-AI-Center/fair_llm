@@ -1,3 +1,4 @@
+<!-- <NOT_REVIEWED> -->
 # Grid summary
 
 A cell run more than once is shown by its worse repetition. Gaps are tasks that ended on an operational provider failure (rate limit, timeout, connection, server error, quota, auth, open circuit); they are excluded from every other column. A cell with more than 3 gaps is incomplete.

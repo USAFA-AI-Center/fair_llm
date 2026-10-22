@@ -1,3 +1,4 @@
+# <NOT_REVIEWED>
 """The request of the turn in progress survives every compaction verbatim.
 
 A ReAct turn commits the user's request, then one assistant tool call and its

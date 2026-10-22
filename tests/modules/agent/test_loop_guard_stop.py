@@ -1,3 +1,4 @@
+# <NOT_REVIEWED>
 """SimpleAgent reads parse attempts and its loop guard from settings, refuses inexact counts, and can stop on a trip."""
 
 from typing import List

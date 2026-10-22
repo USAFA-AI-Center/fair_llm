@@ -1,3 +1,4 @@
+# <NOT_REVIEWED>
 # fairlib/modules/mcp/server/mcp_server.py
 """
 MCP server that exposes fair_llm tools, prompts, and resources to external MCP

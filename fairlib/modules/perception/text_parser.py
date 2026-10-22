@@ -1,3 +1,4 @@
+# <NOT_REVIEWED>
 # fairlib.modules.perception/text_parser.py
 """
 This module provides a foundational perception component for cleaning and

@@ -1,3 +1,4 @@
+# <NOT_REVIEWED>
 """The key-value reply format: its rules, its linear reader, and its stored turn.
 
 A key-value reply writes the Thought:, Action:, tool_name: and tool_input:

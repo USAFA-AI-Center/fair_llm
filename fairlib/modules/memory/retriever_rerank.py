@@ -1,3 +1,4 @@
+# <NOT_REVIEWED>
 # fairlib/modules/memory/retriever_rerank.py
 
 from __future__ import annotations

@@ -1,3 +1,4 @@
+# <NOT_REVIEWED>
 """Per-call accounting for one-shot model calls.
 
 ModelInvocation is the base-class seam every adapter wraps around its

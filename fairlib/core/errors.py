@@ -1,3 +1,4 @@
+# <NOT_REVIEWED>
 """Typed exceptions for the framework.
 
 Every failure that crosses a fairlib boundary is a FairlibError subclass so

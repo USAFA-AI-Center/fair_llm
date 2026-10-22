@@ -1,3 +1,4 @@
+# <NOT_REVIEWED>
 """In-flight security manager for capability enforcement.
 
 Dispatch (tool executor) and agent runs bind the active

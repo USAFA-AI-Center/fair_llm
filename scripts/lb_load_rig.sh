@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# <NOT_REVIEWED>
 # The live load test of LoadBalancerAdapter on this host's GPUs.
 #
 # The rig starts two Ollama servers of its own - 127.0.0.1:11460 on GPU2 and

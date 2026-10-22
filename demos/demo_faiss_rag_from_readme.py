@@ -1,3 +1,4 @@
+# <NOT_REVIEWED>
 # demo_faiss_rag_from_readme.py
 """
 FAISS RAG with cross-encoder re-ranking and the full ReAct loop.

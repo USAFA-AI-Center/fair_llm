@@ -1,3 +1,4 @@
+# <NOT_REVIEWED>
 """Abstract session persistence and registry contracts."""
 
 from __future__ import annotations

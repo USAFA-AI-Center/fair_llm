@@ -1,3 +1,4 @@
+# <NOT_REVIEWED>
 """Lifecycle hook interface for intercepting, modifying, or blocking agent actions.
 
 Lifecycle hooks run before the optional action verifier on each transition.

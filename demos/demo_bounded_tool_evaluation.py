@@ -1,3 +1,4 @@
+# <NOT_REVIEWED>
 """Demo: a tool runs bounded by declaration, and the model reacts to a tripped bound.
 
 The adopter's path is three lines. A BasicSecurityManager is built with

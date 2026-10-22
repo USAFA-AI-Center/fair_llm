@@ -1,3 +1,4 @@
+# <NOT_REVIEWED>
 """Typed prompt wire models for agent config export and load."""
 
 from __future__ import annotations

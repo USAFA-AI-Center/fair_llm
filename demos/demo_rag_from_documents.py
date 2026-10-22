@@ -1,3 +1,4 @@
+# <NOT_REVIEWED>
 # demo_rag_from_documents.py
 """
 Retrieval-Augmented Generation (RAG) demonstration.
