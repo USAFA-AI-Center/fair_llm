@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Iterable, List, Optional
+from typing import Callable, Iterable, List, Optional
 
 from pydantic import BaseModel
 
@@ -82,13 +82,18 @@ class ToolInstruction(PromptItem):
 
 
 class ToolCatalogEntry(ToolInstruction):
-    """A tool's catalog entry: the ToolInstruction summary, one line per input-schema field, and an example call.
+    """A tool's catalog entry: the ToolInstruction summary, one line per input-schema field, and an example.
 
-    The field lines and the example call are the schema hint the executor
-    shows when it refuses an input, rendered by the same function, so the
-    model sees the call shape before its first call and the catalog and the
-    refusal can never disagree. A closed schema with no fields shows the
-    empty call {}; a schema with no fields that allows any key shows none.
+    The field lines and the example are the schema hint the executor shows
+    when it refuses an input, rendered by the same function, so the model
+    sees the call shape before its first call and the catalog and the
+    refusal can never disagree on the input. A schema with no fields shows
+    a directive line in place of field lines: a closed one shows the empty
+    object {} as its example; one that allows other keys shows none.
+
+    example_call, when given, writes the example in a planner's own call
+    syntax: render_schema_hint calls it with the entry's name and the
+    tool_input text. Without it the example is the tool_input object alone.
 
     side_effect, when given, adds the effect line a batching planner's
     catalog shows: the declared side effect and whether the tool's calls may
@@ -98,7 +103,8 @@ class ToolCatalogEntry(ToolInstruction):
 
     Raises:
         ConfigurationError: When side_effect is given and is not a SideEffect
-            member, or as render_schema_hint.
+            member, or as render_schema_hint (example_call is passed with the
+            entry's name).
     """
 
     def __init__(
@@ -109,15 +115,20 @@ class ToolCatalogEntry(ToolInstruction):
         *,
         side_effect: Optional[SideEffect] = None,
         parallel_read_only: bool = True,
+        example_call: Optional[Callable[[str, str], str]] = None,
     ):
         super().__init__(name, summary)
         self.input_schema = input_schema
         # Rendered once at construction; the entry is immutable and a prepared
         # builder lives across plan calls.
-        rendered = (
-            f"- {self.name}: {self.description}\n"
-            f"{render_schema_hint(self.input_schema)}"
+        hint = (
+            render_schema_hint(self.input_schema)
+            if example_call is None
+            else render_schema_hint(
+                self.input_schema, tool_name=self.name, example_call=example_call
+            )
         )
+        rendered = f"- {self.name}: {self.description}\n{hint}"
         if side_effect is not None:
             rendered += "\n" + render_side_effect_hint(side_effect, parallel_read_only)
         self._rendered: str = rendered

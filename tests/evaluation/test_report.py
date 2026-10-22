@@ -68,7 +68,7 @@ def _baseline(root: Path) -> None:
         root,
         "C0",
         "hf",
-        "react",
+        "json_action",
         1,
         [
             _row("T01", True),
@@ -77,28 +77,32 @@ def _baseline(root: Path) -> None:
             _row("T04", False),
         ],
     )
-    _write(root, "C0", "hf", "simple_react", 1, [_row("T01", True)])
+    _write(root, "C0", "hf", "key_value", 1, [_row("T01", True)])
 
 
 def test_summary_counts_one_row_per_cell(tmp_path: Path) -> None:
     _baseline(tmp_path)
     table = render_summary(load_cells(tmp_path))
-    assert "| C0 | hf | react | 1 | 3/4 | 0 | 0.08 (1/12) | 1 |" in table
+    assert "| C0 | hf | json_action | 1 | 3/4 | 0 | 0.08 (1/12) | 1 |" in table
     assert "| T04 |" in table
-    assert "| C0 | hf | simple_react | 1 | 1/1 | 0 |" in table
+    assert "| C0 | hf | key_value | 1 | 1/1 | 0 |" in table
 
 
 def test_a_cell_run_twice_is_reported_by_its_worse_repetition(tmp_path: Path) -> None:
-    _write(tmp_path, "C0", "api", "react", 1, [_row("T01", True), _row("T02", True)])
-    _write(tmp_path, "C0", "api", "react", 2, [_row("T01", True), _row("T02", False)])
+    _write(
+        tmp_path, "C0", "api", "json_action", 1, [_row("T01", True), _row("T02", True)]
+    )
+    _write(
+        tmp_path, "C0", "api", "json_action", 2, [_row("T01", True), _row("T02", False)]
+    )
     table = render_summary(load_cells(tmp_path))
-    assert "| C0 | api | react | 2 | 1/2 |" in table
+    assert "| C0 | api | json_action | 2 | 1/2 |" in table
 
 
 def test_gaps_are_excluded_and_too_many_mark_a_cell_incomplete(tmp_path: Path) -> None:
     rows = [_row(f"T{n:02d}", False, gap=True) for n in range(1, 5)]
     rows.append(_row("T05", True))
-    _write(tmp_path, "C0", "api", "react", 1, rows)
+    _write(tmp_path, "C0", "api", "json_action", 1, rows)
     (cell,) = load_cells(tmp_path)
     assert cell.gaps == 4
     assert cell.successes == 1
@@ -113,20 +117,20 @@ def test_diff_flags_a_success_drop_over_the_margin(tmp_path: Path) -> None:
         after,
         "S1",
         "hf",
-        "react",
+        "json_action",
         1,
         [_row("T01", True), _row("T02", False), _row("T03", False), _row("T04", False)],
     )
-    _write(after, "S1", "hf", "simple_react", 1, [_row("T01", True)])
+    _write(after, "S1", "hf", "key_value", 1, [_row("T01", True)])
     table = render_diff(load_cells(before), load_cells(after))
-    assert "| hf | react | 3 | 1 | 1 | 0 | 8 | 8 | REGRESSED |" in table
-    assert "| hf | simple_react | 1 | 1 | 0 | 0 | 2 | 2 | ok |" in table
+    assert "| hf | json_action | 3 | 1 | 1 | 0 | 8 | 8 | REGRESSED |" in table
+    assert "| hf | key_value | 1 | 1 | 0 | 0 | 2 | 2 | ok |" in table
 
 
 def test_diff_flags_a_retry_rise_at_equal_success(tmp_path: Path) -> None:
     before, after = tmp_path / "before", tmp_path / "after"
-    _write(before, "C0", "hf", "react", 1, [_row("T01", True)])
-    _write(after, "C1", "hf", "react", 1, [_row("T01", True, parse_retries=4)])
+    _write(before, "C0", "hf", "json_action", 1, [_row("T01", True)])
+    _write(after, "C1", "hf", "json_action", 1, [_row("T01", True, parse_retries=4)])
     assert "REGRESSED" in render_diff(load_cells(before), load_cells(after))
 
 
@@ -138,7 +142,7 @@ def test_diff_leaves_a_task_that_is_a_gap_on_either_side_out_of_both(
         before,
         "C0",
         "api",
-        "react",
+        "json_action",
         1,
         [_row("T01", True), _row("T02", True), _row("T03", True)],
     )
@@ -146,11 +150,11 @@ def test_diff_leaves_a_task_that_is_a_gap_on_either_side_out_of_both(
         after,
         "C1",
         "api",
-        "react",
+        "json_action",
         1,
         [_row("T01", True), _row("T02", False, gap=True), _row("T03", False, gap=True)],
     )
-    assert "| api | react | 1 | 1 | 0 | 0 | 2 | 2 | ok |" in render_diff(
+    assert "| api | json_action | 1 | 1 | 0 | 0 | 2 | 2 | ok |" in render_diff(
         load_cells(before), load_cells(after)
     )
 
@@ -220,10 +224,15 @@ def test_a_diff_refuses_a_run_holding_two_conditions(tmp_path: Path) -> None:
 
 
 def test_the_worse_repetition_breaks_a_success_tie_on_retries(tmp_path: Path) -> None:
-    _write(tmp_path, "C0", "api", "react", 1, [_row("T01", True, parse_retries=1)])
-    _write(tmp_path, "C0", "api", "react", 2, [_row("T01", True, parse_retries=5)])
-    assert "| C0 | api | react | 2 | 1/1 | 0 | 0.00 (0/3) | 5 |" in render_summary(
-        load_cells(tmp_path)
+    _write(
+        tmp_path, "C0", "api", "json_action", 1, [_row("T01", True, parse_retries=1)]
+    )
+    _write(
+        tmp_path, "C0", "api", "json_action", 2, [_row("T01", True, parse_retries=5)]
+    )
+    assert (
+        "| C0 | api | json_action | 2 | 1/1 | 0 | 0.00 (0/3) | 5 |"
+        in render_summary(load_cells(tmp_path))
     )
 
 
@@ -272,7 +281,7 @@ def test_the_summary_shows_the_decoding_and_placeholder_columns(tmp_path: Path) 
         tmp_path,
         "C3",
         "hf",
-        "react",
+        "json_action",
         1,
         [
             _row(
@@ -290,7 +299,7 @@ def test_the_summary_shows_the_decoding_and_placeholder_columns(tmp_path: Path) 
         tmp_path,
         "C3",
         "ollama",
-        "react",
+        "json_action",
         1,
         [
             _row(
@@ -327,7 +336,7 @@ def test_evidence_without_the_new_columns_still_loads_and_shows_a_dash(
     """A control run written before the columns existed still reports and diffs."""
     _baseline(tmp_path)
     summary = render_summary(load_cells(tmp_path))
-    row = next(line for line in summary.splitlines() if "| simple_react |" in line)
+    row = next(line for line in summary.splitlines() if "| key_value |" in line)
     assert row.endswith("| - | - | - | - |")
 
 
@@ -340,7 +349,7 @@ def test_evidence_without_the_new_columns_still_loads_and_shows_a_dash(
     ],
 )
 def test_an_ill_typed_new_column_is_refused(tmp_path: Path, field_value) -> None:
-    _write(tmp_path, "C3", "hf", "react", 1, [_row("T01", True, **field_value)])
+    _write(tmp_path, "C3", "hf", "json_action", 1, [_row("T01", True, **field_value)])
     with pytest.raises(ConfigurationError, match=next(iter(field_value))):
         load_cells(tmp_path)
 
@@ -356,7 +365,7 @@ def _summary_value(table: str, column: str) -> str:
 def test_a_row_without_the_repaired_count_loads_and_shows_no_count(tmp_path):
     row = _row("T01", True)
     del row["repaired_inputs"]
-    _write(tmp_path, "C2", "hf", "react", 1, [row])
+    _write(tmp_path, "C2", "hf", "json_action", 1, [row])
 
     (cell,) = load_cells(tmp_path)
 
@@ -368,10 +377,10 @@ def test_an_old_row_with_the_repaired_count_loads_and_diffs_against_a_new_one(
     tmp_path,
 ):
     before, after = tmp_path / "before", tmp_path / "after"
-    _write(before, "C2", "hf", "react", 1, [_row("T01", True, repaired_inputs=2)])
+    _write(before, "C2", "hf", "json_action", 1, [_row("T01", True, repaired_inputs=2)])
     new_row = _row("T01", True)
     del new_row["repaired_inputs"]
-    _write(after, "C2", "hf", "react", 1, [new_row])
+    _write(after, "C2", "hf", "json_action", 1, [new_row])
 
     (old,) = load_cells(before)
 

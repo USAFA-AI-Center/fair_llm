@@ -97,6 +97,7 @@ from fairlib.core.interfaces.tools import (
     ToolRunContext,
     declares_network_reach,
     is_verified_no_agent_side_egress,
+    tool_name_refusal,
     validate_network_egress_declaration,
 )
 from fairlib.core.limits import (
@@ -584,10 +585,15 @@ def _check_name(case: ToolConformanceCase) -> ConformanceFinding:
     name = exact_str(name)
     if not name.strip():
         return _failed("name", "name must be a non-empty str")
-    if name != name.strip() or any(ch.isspace() for ch in name):
-        return _failed("name", f"name {name!r} must not contain whitespace")
-    if name == FINAL_ANSWER_TOOL:
+    # The registry reserves final_answer in any letter case.
+    if name.strip().lower() == FINAL_ANSWER_TOOL:
         return _failed("name", f"{name!r} is the planner's reserved sentinel")
+    # The registry's name rule: one line, no surrounding whitespace, no lone
+    # surrogate and no key-value reply label. Whitespace inside a name passes,
+    # as the registry allows it.
+    reason = tool_name_refusal(name)
+    if reason is not None:
+        return _failed("name", f"name {name!r} is refused: {reason}")
     return _passed("name", name)
 
 
@@ -943,7 +949,7 @@ def _check_catalog_from_schema(case: ToolConformanceCase) -> ConformanceFinding:
         return _failed(
             check, "the schema's field lines are absent from the catalog entry"
         )
-    # The entry's example call is what a model copies: sent as text, it
+    # The entry's example input is what a model copies: sent as text, it
     # must convert and validate with no refusal, except at a placeholder,
     # the bracketed slot the model fills in, which a typed or constrained
     # leaf (a date, a UUID, a pattern, a length) refuses as written. A
@@ -957,7 +963,7 @@ def _check_catalog_from_schema(case: ToolConformanceCase) -> ConformanceFinding:
             if _placeholder_refusals(case.tool.input_schema, example) is None:
                 return _failed(
                     check,
-                    f"the catalog's example call {example} is refused: "
+                    f"the catalog's example input {example} is refused: "
                     f"{_failure_text(exc)}",
                 )
     return _passed(check, f"{len(keys)} field(s) rendered from the schema: {keys}")
@@ -969,7 +975,7 @@ _LEAF_CHECK_ERRORS = frozenset(get_args(ErrorType)) - {"value_error", "assertion
 
 
 def _is_placeholder(value: object) -> bool:
-    """Whether value is the bracketed slot text an example call writes for a value to fill in."""
+    """Whether value is the bracketed slot text an example input writes for a value to fill in."""
     if not exact_isinstance(value, str):
         return False
     text = exact_str(value)
@@ -977,7 +983,7 @@ def _is_placeholder(value: object) -> bool:
 
 
 def _placeholder_refusals(schema: type[BaseModel], example: str) -> Optional[list[str]]:
-    """The paths of an example call's refused placeholders, or None when anything else is refused.
+    """The paths of an example input's refused placeholders, or None when anything else is refused.
 
     Each validation error is followed from the example's top level along
     its location; it is a placeholder refusal when pydantic's own type or

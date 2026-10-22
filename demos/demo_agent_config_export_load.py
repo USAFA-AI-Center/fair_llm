@@ -291,13 +291,7 @@ async def demonstrate_rendered_tamper_proof(agent: SimpleAgent, config_path: Pat
 
 async def demonstrate_agent_factory_injectable(llm):
     """AgentFactory accepts injectable tool class maps for export/load."""
-    from fairlib.core.interfaces.tools import (
-        AbstractTool,
-        SideEffect,
-        StringInput,
-        TextResult,
-        ToolOutput,
-    )
+    from fairlib import AbstractTool, SideEffect, StringInput, TextResult, ToolOutput
 
     class DemoEchoTool(AbstractTool):
         name = "DemoEchoTool"
@@ -428,7 +422,7 @@ async def demonstrate_multi_agent_round_trip(llm):
     for name, tool in tools.items():
         tool.worker.events.subscribe(ToolCallPostEvent, ticker.worker_handler(name))
 
-    from fairlib.core.errors import PlannerParseError
+    from fairlib import PlannerParseError
 
     reloaded.memory.clear()
     query = "What is 12 times 7?"

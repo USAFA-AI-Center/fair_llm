@@ -7,10 +7,12 @@ A tool declares its input as a Pydantic schema. From that one declaration three
 things follow automatically, with no hand-written tool signatures to drift:
 
   1. The catalog the model reads is generated from the schema - every field, its
-     type, whether it is required, and its description. The renderer unwraps the
-     hard cases too: a nested model is expanded into its fields, a list reads as
-     "array of <element>", and Literal/Enum fields enumerate their legal values.
-     This demo prints that catalog so you can see it is the schema, rendered.
+     type, whether it is required, and its description, then the tool's whole
+     Example call. The renderer unwraps the hard cases too: a nested model is
+     expanded into its fields, a list reads as "array of <element>", and
+     Literal/Enum fields enumerate their legal values. This demo prints the
+     system prompt the planner sends, catalog included, so you can see it is
+     the schema, rendered.
   2. The executor validates the model's tool_input against the same schema before
      the tool runs. A call that does not fit is rejected as a typed
      ToolInputValidationError, before any tool code executes, and the error
@@ -40,22 +42,19 @@ from typing import List, Literal
 from pydantic import BaseModel, Field
 
 from fairlib import (
+    AbstractTool,
     HuggingFaceAdapter,
+    ReActPlanner,
+    SideEffect,
     SimpleAgent,
-    SimpleReActPlanner,
+    TextResult,
     ToolExecutor,
     ToolInputValidationError,
+    ToolOutput,
     ToolRegistry,
     UnverifiedCompletionEvent,
     WorkingMemory,
 )
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    TextResult,
-    ToolOutput,
-)
-from fairlib.core.prompts import PromptBuilder
 
 MODEL_NAME = "qwen25-7b"
 
@@ -115,14 +114,12 @@ QUESTION = (
 )
 
 
-def show_generated_catalog(registry: ToolRegistry) -> None:
-    """Feature 1: print the tool catalog the model will receive, from the schema."""
-    builder = PromptBuilder()
-    builder.add_tool_registry(registry)
+def show_generated_catalog(planner: ReActPlanner) -> None:
+    """Feature 1: print the system prompt the planner sends, its catalog generated from the schema."""
     print(
         "=== Feature 1: Auto-generated catalog (nested model, enum, list of literals) ==="
     )
-    print(builder.render_tool_catalog())
+    print(planner.render_system_prompt())
     print()
 
 
@@ -145,7 +142,7 @@ async def show_validation_rejection(registry: ToolRegistry) -> None:
 
     # A key the schema does not declare is refused at every level, not only
     # at the top: the nested Location has no 'zip', so the refusal names the
-    # dotted path to the key, and the hint ends with the example call.
+    # dotted path to the key, and the hint ends with the example input.
     extra_input = {
         "title": "Sprint Review",
         "location": {"city": "Denver", "country": "US", "zip": "80202"},
@@ -170,17 +167,16 @@ async def main() -> None:
     registry = ToolRegistry()
     registry.register_tool(ScheduleEventTool())
 
-    show_generated_catalog(registry)
-    await show_validation_rejection(registry)
-
     print(
         f"Loading {MODEL_NAME} via the HuggingFaceAdapter (first run downloads weights)..."
     )
     llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512)
+    planner = ReActPlanner(llm, registry)
+
+    show_generated_catalog(planner)
+    await show_validation_rejection(registry)
 
     executor = ToolExecutor(registry)
-    planner = SimpleReActPlanner(llm, registry)
-
     agent = SimpleAgent(
         llm=llm,
         planner=planner,

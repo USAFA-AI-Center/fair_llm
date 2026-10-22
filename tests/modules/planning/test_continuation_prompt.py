@@ -1,8 +1,8 @@
 """The continuation prompt never asserts how the last step went.
 
-Every text planner synthesizes a user turn when the loop continues with no
-user input (BaseTextPlanner._continuation_prompt), so a request never ends
-on an observation. The observations already in history carry each call's outcome
+ReActPlanner synthesizes a user turn when the loop continues with no user
+input (ReActPlanner._continuation_prompt), so a request never ends on an
+observation. The observations already in history carry each call's outcome
 (a failed call's observation is the typed error's own rendering), and a
 tool call that ran can still report a failed check in its output, so the
 prompt states no outcome of its own: it sends the model to the
@@ -20,9 +20,7 @@ from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.message import Message
 from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
 from fairlib.modules.planning.react_planner import ReActPlanner
-from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
 REQUEST = Message(role="user", content="Fix the failing check and confirm it passes.")
 CALL = Message(
@@ -33,7 +31,7 @@ CALL = Message(
 
 def _observation(text: str) -> Message:
     return AbstractPlanner.format_observation_for_memory(
-        SimpleReActPlanner(llm=None, tool_registry=ToolRegistry()), "shell", text
+        ReActPlanner(llm=None, tool_registry=ToolRegistry()), "shell", text
     )
 
 
@@ -50,7 +48,7 @@ HISTORIES = {
 
 
 def _continuation(history: list[Message]) -> str:
-    planner = SimpleReActPlanner(llm=None, tool_registry=ToolRegistry())
+    planner = ReActPlanner(llm=None, tool_registry=ToolRegistry())
     text = planner._resolve_user_input(history, None)
     assert isinstance(text, str)
     return text
@@ -77,12 +75,8 @@ def test_the_continuation_says_a_reported_failure_is_not_a_success():
     assert "as the observations show it" in text
 
 
-TEXT_PLANNERS = [ReActPlanner, SimpleReActPlanner, MultiActionReActPlanner]
-
-
-@pytest.mark.parametrize("planner_class", [ReActPlanner, MultiActionReActPlanner])
-def test_every_json_planner_sends_the_continuation(planner_class):
-    planner = planner_class(llm=None, tool_registry=ToolRegistry())
+def test_the_planner_sends_the_continuation_after_the_last_observation():
+    planner = ReActPlanner(llm=None, tool_registry=ToolRegistry())
     history = HISTORIES["failure"]
     assert planner._resolve_user_input(history, None) == _continuation(history)
     messages = planner._prepare_and_build_messages(history, None)
@@ -90,9 +84,8 @@ def test_every_json_planner_sends_the_continuation(planner_class):
     assert messages[-1].content == f"{FAILURE.content}\n\n{_continuation(history)}"
 
 
-@pytest.mark.parametrize("planner_class", TEXT_PLANNERS)
-def test_every_text_planner_sends_the_continuation(planner_class):
-    planner = planner_class(llm=None, tool_registry=ToolRegistry())
+def test_the_planner_sends_the_continuation_as_the_last_user_turn():
+    planner = ReActPlanner(llm=None, tool_registry=ToolRegistry())
     history = HISTORIES["success"]
     messages = planner._prepare_and_build_messages(history, None)
     assert messages[-1].role == "user"
@@ -110,9 +103,8 @@ def test_a_subclass_can_reword_the_continuation():
     assert messages[-1].content == f"{SUCCESS.content}\n\nCarry on."
 
 
-@pytest.mark.parametrize("planner_class", TEXT_PLANNERS)
-def test_an_explicit_empty_string_is_not_a_continuation(planner_class):
-    planner = planner_class(llm=None, tool_registry=ToolRegistry())
+def test_an_explicit_empty_string_is_not_a_continuation():
+    planner = ReActPlanner(llm=None, tool_registry=ToolRegistry())
     assert planner._resolve_user_input(HISTORIES["success"], "") == ""
 
 

@@ -57,15 +57,15 @@ from fairlib import (
     Message,
     ModelRequestEvent,
     OllamaAdapter,
+    ReActPlanner,
     RoleDefinition,
     SafeCalculatorTool,
     SimpleAgent,
-    SimpleReActPlanner,
+    ToolBatchScheduledEvent,
     ToolExecutor,
     ToolRegistry,
     WorkingMemory,
 )
-from fairlib.core.events import ToolBatchScheduledEvent
 
 HF_MODEL = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 OLLAMA_MODEL = os.environ.get("FAIR_LLM_DEMO_OLLAMA", "qwen2.5:14b")
@@ -102,7 +102,7 @@ def build_routes() -> List[Tuple[str, AbstractChatModel]]:
 def build_agent(llm: AbstractChatModel) -> SimpleAgent:
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
-    planner = SimpleReActPlanner(llm, registry)
+    planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a careful calculator assistant. Use the safe_calculator tool "
         "for arithmetic, then give the result as your final answer."

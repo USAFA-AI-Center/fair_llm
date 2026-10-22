@@ -14,19 +14,19 @@ The format-neutral contract is
 fairlib.core.interfaces.streaming.AbstractStreamFilter.
 
 JsonFinalAnswerStreamFilter reads one language: a reply whose first
-non-whitespace character is "{", holding the action object of a ReAct reply
-({"thought", "action": {...}}) or of a MultiAction reply ({"thought",
-"actions": [{...}]}). It streams the decoded text of the first action's
-tool_input.text once that action's tool_name is final_answer; a text seen
-before the name is held, bounded, and released when the name is read. Any
-other reply (a fence, a preamble, a key-value reply) streams nothing, and
-the consumer prints the returned answer.
+non-whitespace character is "{", holding the action object of a reply at
+one action per turn ({"thought", "action": {...}}) or of a batch reply
+({"thought", "actions": [{...}]}). It streams the decoded text of the
+first action's tool_input.text once that action's tool_name is
+final_answer; a text seen before the name is held, bounded, and released
+when the name is read. Any other reply (a fence, a preamble, a key-value
+reply) streams nothing, and the consumer prints the returned answer.
 
-KVFinalAnswerStreamFilter consumes the deltas of one SimpleReActPlanner
-text-path stream and passes through exactly the answer text the parser's
-key-value shape commits. Its labels are the parser's own
-(SIMPLE_REACT_KV_LABELS), matched by the parser's case fold, and the tool
-name is read as final_answer by the parser's own predicate
+KVFinalAnswerStreamFilter consumes the deltas of one key-value
+ReActPlanner text-path stream and passes through exactly the answer text
+the parser's key-value shape commits. Its labels are the parser's own
+(KEY_VALUE_LABELS), matched by the parser's case fold, and the tool name
+is read as final_answer by the parser's own predicate
 (names_final_answer), so it matches exactly.
 
 The matching mirrors the parser's binding rules so marker phrases in
@@ -34,34 +34,34 @@ unbound positions, the cheapest thing a prompt-injected document can make
 a model echo, can neither arm the filter nor suppress a real answer.
 Marker literals are the parser's own. The body is the text after
 tool_input: through the end of the stream, as the parser reads it
-(SimpleReactKVMatch.tool_input_remainder), its leading whitespace dropped.
-A turn whose bound action names any other tool yields nothing. A body that
-opens with a {"text": "..."} object (the
-taught shape, and the only one the parser reads) streams the decoded text of
-that string and nothing after it; any other body (bare text, a quoted
-string, another object) streams nothing, and the parser refuses it. Held
-partial lines and the text held before an object's value are capped; past
-the cap the stream is treated as malformed and yields nothing more.
+(KeyValueMatch.tool_input_remainder), its leading whitespace dropped. A
+turn whose bound action names any other tool yields nothing. A body that
+opens with a {"text": "..."} object (the taught shape, and the only one
+the parser reads) streams the decoded text of that string and nothing
+after it; any other body (bare text, a quoted string, another object)
+streams nothing, and the parser refuses it. Held partial lines and the
+text held before an object's value are capped; past the cap the stream is
+treated as malformed and yields nothing more.
 """
 
 from enum import Enum, auto
 from typing import List, Optional, Tuple, Union, assert_never
 
-from fairlib.core.events import ReplyFormat
+from fairlib.core.interfaces.planner import (
+    KEY_VALUE_LABELS,
+    ReplyFormat,
+    fold_label_case,
+)
 from fairlib.core.interfaces.streaming import AbstractStreamFilter
 from fairlib.core.json_utils import MAX_JSON_DEPTH
 from fairlib.core.limits import limit
+from fairlib.modules.planning.key_value_reply import label_end_after_whitespace
 from fairlib.modules.planning.parse_helpers import names_final_answer
-from fairlib.modules.planning.simple_react_kv import (
-    SIMPLE_REACT_KV_LABELS,
-    fold_label_case,
-    label_end_after_whitespace,
-)
 
-# The parser's labels, matched as match_simple_react_kv matches them:
+# The parser's labels, matched as match_key_value_reply matches them:
 # Thought: and Action: at line start (optional indent), tool_name: and
 # tool_input: across whitespace, in any case, with no space before the colon.
-_THOUGHT, _ACTION, _TOOL_NAME, _TOOL_INPUT = SIMPLE_REACT_KV_LABELS
+_THOUGHT, _ACTION, _TOOL_NAME, _TOOL_INPUT = KEY_VALUE_LABELS
 
 
 def _over_hold(held_chars: int) -> bool:
@@ -226,7 +226,7 @@ class _TextObjectBody:
 
 
 # Where the action's name and its final-answer text sit in a JSON action
-# reply: ReAct's single action, or the first action of a MultiAction batch.
+# reply: the single action, or the first action of a batch.
 _NAME_PATHS = (("action", "tool_name"), ("actions", 0, "tool_name"))
 _TEXT_PATHS = (("action", "tool_input", "text"), ("actions", 0, "tool_input", "text"))
 # The deepest role path; a string nested deeper is neither the name nor the text.
@@ -264,10 +264,10 @@ class _Frame:
 class JsonFinalAnswerStreamFilter(AbstractStreamFilter):
     """Passes through only the final-answer text of one JSON action stream.
 
-    The stream is a ReAct reply ({"thought", "action": {"tool_name",
-    "tool_input"}}) or a MultiAction reply ({"thought", "actions": [...]}),
-    as a constrained call or a JSON planner writes it. Once the first
-    action's tool_name is final_answer, the decoded text of its
+    The stream is a reply at one action per turn ({"thought", "action":
+    {"tool_name", "tool_input"}}) or a batch reply ({"thought", "actions":
+    [...]}), as a constrained call or a JSON_ACTION planner writes it. Once
+    the first action's tool_name is final_answer, the decoded text of its
     tool_input.text streams as it arrives and the filter stops at that
     string's close; a text read before the name is held until the name
     arrives, within limits.planner.max_stream_hold_chars. A reply whose
@@ -468,7 +468,7 @@ def final_answer_stream_filter(
 ) -> Optional[AbstractStreamFilter]:
     """The filter for one planner stream, chosen from the format its start event states.
 
-    KEY_VALUE builds KVFinalAnswerStreamFilter (the SimpleReActPlanner
+    KEY_VALUE builds KVFinalAnswerStreamFilter (the key-value
     text-path parse); JSON_ACTION builds JsonFinalAnswerStreamFilter. None,
     a stream whose producer states no format, gets no filter: the consumer
     prints the answer the run returns.
@@ -494,8 +494,8 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
     """Passes through only the final-answer text of one KV planner stream.
 
     One instance serves exactly one stream: create it at stream start and
-    call finish() at the end event. A used filter is inert. It matches
-    SimpleReActPlanner's KV parse, which accepts Thought: after a prose
+    call finish() at the end event. A used filter is inert. It matches the
+    key-value parse, which accepts Thought: after a prose
     preamble. A partial line is held as the pieces fed until its newline
     arrives, so each fed character is read a bounded number of times
     whatever the length of the line.
@@ -663,7 +663,7 @@ class KVFinalAnswerStreamFilter(AbstractStreamFilter):
             return
         if self._state is _FilterState.SCANNING:
             # Action: must sit at line start with optional indent, matching
-            # simple_react_kv._find_line_label.
+            # key_value_reply._find_line_label.
             if label_end_after_whitespace(line, _ACTION) >= 0:
                 self._scan_for_action(line, out)
             return

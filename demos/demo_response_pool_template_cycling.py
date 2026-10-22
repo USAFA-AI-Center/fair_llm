@@ -28,24 +28,22 @@ import os
 from pydantic import BaseModel, Field
 
 from fairlib import (
+    AbstractTool,
     HuggingFaceAdapter,
     LoopGuardStoppedError,
     LoopGuardTrippedEvent,
     MaxStepsExceeded,
+    ReActPlanner,
     ResponsePool,
     RoleDefinition,
+    SideEffect,
     SimpleAgent,
-    SimpleReActPlanner,
+    TextResult,
     ToolCallPostEvent,
     ToolExecutor,
+    ToolOutput,
     ToolRegistry,
     WorkingMemory,
-)
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    TextResult,
-    ToolOutput,
 )
 
 # Qwen2.5-14B-Instruct by default. The 7B model reads each redirect as a step
@@ -123,7 +121,7 @@ async def demo_pool_in_agent(pool: ResponsePool) -> None:
     registry = ToolRegistry()
     registry.register_tool(TutorRedirectTool(pool))
     executor = ToolExecutor(registry)
-    planner = SimpleReActPlanner(llm, registry)
+    planner = ReActPlanner(llm, registry)
     # The role names the two steps of a request (call the tool once, then
     # answer with its result word for word), so the model answers after one
     # tool call.

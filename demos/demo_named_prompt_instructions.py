@@ -14,10 +14,10 @@ real local model through the loop an application uses:
    is untouched. The edited instruction changes the answer style from a
    sentence with digits to the number spelled out in words, so the same
    question gets a visibly different answer.
-3. Add an example written in the wrong format for this planner. The planner
+3. Add an example written in another reply format. The planner
    refuses it with a typed ConfigurationError when it prepares the prompt,
-   naming the example, instead of letting the model imitate a shape the
-   parser rejects on every call.
+   naming the example, so the model never imitates a shape the parser
+   rejects on every call.
 4. Remove the bad example by name and ask again.
 
 Set FAIR_LLM_DEMO_MODEL to choose the local model.
@@ -32,6 +32,7 @@ import tempfile
 from pathlib import Path
 
 from fairlib import (
+    ConfigurationError,
     HuggingFaceAdapter,
     PromptBuilder,
     ReActPlanner,
@@ -44,15 +45,14 @@ from fairlib import (
     load_prompts_into_agent,
     save_agent_config,
 )
-from fairlib.core.errors import ConfigurationError
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 # Every file the demo writes lands in a scratch directory removed at exit.
 SCRATCH_DIR = Path(tempfile.mkdtemp(prefix="fair_named_prompts_demo_"))
 atexit.register(shutil.rmtree, SCRATCH_DIR, ignore_errors=True)
 
-# A worked example in the JSON shape ReActPlanner parses: two model turns,
-# with the observation between them.
+# A worked example in the JSON reply format this planner reads: two model
+# turns, with the observation between them.
 ADD_EXAMPLE = (
     "User: What is 15 plus 27?\n"
     '{"thought": "I need to add 15 and 27 with the calculator.", '
@@ -64,8 +64,8 @@ ADD_EXAMPLE = (
     '"tool_input": {"text": "15 plus 27 is 42."}}}'
 )
 
-# The same idea in SimpleReActPlanner's key-value shape, its input as bare
-# text: a shape this planner's parser refuses.
+# The same idea in the key-value reply format, its input as bare text: a
+# reply this planner's parser refuses.
 WRONG_FORMAT_EXAMPLE = (
     "User: What is 2 plus 2?\n"
     "Thought: I should add them.\n"
@@ -149,7 +149,7 @@ async def main() -> None:
     show_instructions(agent)
     await ask(agent, "What is 12 times 7?")
 
-    print("\n3. An example written for another planner's format")
+    print("\n3. An example written in another reply format")
     agent.planner.prompt_builder.set_example("wrong_format", WRONG_FORMAT_EXAMPLE)
     agent.planner.invalidate_prompt_cache()
     try:

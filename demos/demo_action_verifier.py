@@ -34,10 +34,10 @@ import re
 from fairlib import (
     ActionVerificationEvent,
     HuggingFaceAdapter,
+    ReActPlanner,
     RoleDefinition,
     SafeCalculatorTool,
     SimpleAgent,
-    SimpleReActPlanner,
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
@@ -103,7 +103,7 @@ async def main() -> None:
     tool_registry = ToolRegistry()
     tool_registry.register_tool(SafeCalculatorTool())
 
-    planner = SimpleReActPlanner(llm, tool_registry)
+    planner = ReActPlanner(llm, tool_registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a budget assistant. Your job is to perform the budget "
         "calculations the user asks for.\n"

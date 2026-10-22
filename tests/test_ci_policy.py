@@ -1,8 +1,14 @@
-"""Regression: Dependabot config stays parseable and covers real ecosystems."""
+"""CI and security policy: the workflows, the Makefile gates, the pip-audit
+baseline, the Semgrep rules and the Action pins hold the shape they are
+reviewed in."""
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -17,48 +23,6 @@ def _makefile_recipe(makefile: str, target: str) -> str:
     rest = makefile[start:]
     end = rest.find("\n\n")
     return rest if end < 0 else rest[:end]
-
-
-def test_dependabot_yml_version_and_ecosystems() -> None:
-    path = ROOT / ".github" / "dependabot.yml"
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    assert data["version"] == 2
-    ecosystems = {u["package-ecosystem"] for u in data["updates"]}
-    assert ecosystems == {"uv", "github-actions"}
-    for update in data["updates"]:
-        assert update["directory"] == "/"
-        assert update["open-pull-requests-limit"] >= 1
-        assert "dependencies" in update.get("labels", [])
-
-
-def test_dependabot_groups_and_no_zero_pr_limit() -> None:
-    """Durable invariants: tooling groups exist; never flood-stop with limit 0."""
-    data = yaml.safe_load(
-        (ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
-    )
-    by_eco = {u["package-ecosystem"]: u for u in data["updates"]}
-    uv = by_eco["uv"]
-    actions = by_eco["github-actions"]
-    assert uv["open-pull-requests-limit"] >= 1
-    assert actions["open-pull-requests-limit"] >= 1
-    assert "lint-and-test" in uv.get("groups", {})
-    assert "actions-minor-patch" in actions.get("groups", {})
-    # No blanket ignore rules: each update is reviewed on its own.
-    assert "ignore" not in uv
-    assert "ignore" not in actions
-
-
-def test_declared_ecosystems_have_manifests() -> None:
-    """Every Dependabot ecosystem we declare must have a matching manifest."""
-    data = yaml.safe_load(
-        (ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
-    )
-    ecosystems = {u["package-ecosystem"] for u in data["updates"]}
-    if "uv" in ecosystems:
-        assert (ROOT / "pyproject.toml").is_file()
-        assert (ROOT / "uv.lock").is_file()
-    if "github-actions" in ecosystems:
-        assert (ROOT / ".github" / "workflows").is_dir()
 
 
 def test_pip_audit_ignore_baseline_format() -> None:
@@ -114,7 +78,66 @@ def test_ci_installs_from_the_lock_not_requirements_txt() -> None:
     assert (ROOT / "uv.lock").is_file()
     makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
     assert "requirements:" in makefile
-    assert "CHECK_REQUIREMENTS_DRIFT" in makefile
+    integrity = _makefile_recipe(makefile, "qa-integrity")
+    assert "if [" not in integrity
+    assert "set -e;" in integrity
+    assert "diff -u -I '^#' requirements.txt" in integrity
+    assert "diff -u build-constraints.txt" in integrity
+
+
+_DRIFT_STUB = """\
+import os
+import sys
+
+args = sys.argv[1:]
+if "-o" in args:
+    target = args[args.index("-o") + 1]
+    name = "BC_OUT" if "build-constraints" in args else "REQ_OUT"
+    with open(target, "w", encoding="utf-8") as handle:
+        handle.write(os.environ[name])
+"""
+
+
+@pytest.mark.skipif(shutil.which("make") is None, reason="make is not installed")
+@pytest.mark.parametrize(
+    ("requirements", "constraints", "refused"),
+    [
+        ("a==1\n", "b==1\n", False),
+        ("a==2\n", "b==1\n", True),
+        ("a==1\n", "b==2\n", True),
+    ],
+)
+def test_qa_integrity_refuses_either_drifted_export(
+    tmp_path: Path, requirements: str, constraints: str, refused: bool
+) -> None:
+    """make qa-integrity fails when either generated file differs from what
+    the lock exports, whichever of the two drift rows sees the difference."""
+    (tmp_path / "requirements.txt").write_text("a==1\n", encoding="utf-8")
+    (tmp_path / "build-constraints.txt").write_text("b==1\n", encoding="utf-8")
+    stub = tmp_path / "stub.py"
+    stub.write_text(_DRIFT_STUB, encoding="utf-8")
+    command = f"{sys.executable} {stub}"
+    result = subprocess.run(
+        [
+            "make",
+            "--no-print-directory",
+            "-f",
+            str(ROOT / "Makefile"),
+            "qa-integrity",
+            f"UV={command}",
+            f"PYTHON={command}",
+        ],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "REQ_OUT": requirements,
+            "BC_OUT": constraints,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (result.returncode != 0) is refused, result.stdout + result.stderr
 
 
 def test_tests_workflow_uses_make_not_curl_pipe() -> None:
@@ -124,7 +147,11 @@ def test_tests_workflow_uses_make_not_curl_pipe() -> None:
     assert "$$BASE_SHA" not in text
     assert "make qa PYTHON=.venv/bin/python" in text
     assert "make package-smoke" in text
-    assert "CHECK_REQUIREMENTS_DRIFT=0" in text
+    assert re.search(
+        r"^\s*run: make qa-integrity PYTHON=\.venv/bin/python\s*$", text, re.MULTILINE
+    )
+    for path in (ROOT / "Makefile", *(ROOT / ".github" / "workflows").glob("*.yml")):
+        assert "CHECK_REQUIREMENTS_DRIFT" not in path.read_text(encoding="utf-8"), path
     assert "fetch-depth: 0" in text
     security = (ROOT / ".github" / "workflows" / "security.yml").read_text(
         encoding="utf-8"

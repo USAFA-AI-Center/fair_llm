@@ -25,7 +25,6 @@ Closes #
       package data changed
 - [ ] A line under `[Unreleased]` in `docs/CHANGELOG.md` describes any change
       users can observe
-- [ ] Every commit is signed off (`git commit -s`)
 - [ ] A changed demo was run against a live model; its output is described
       above
 

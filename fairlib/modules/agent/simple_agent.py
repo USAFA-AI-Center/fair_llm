@@ -160,11 +160,32 @@ def _validator_rewrite_request(feedback: str) -> str:
     )
 
 
+def _planner_member(planner: AbstractPlanner, member: str) -> Any:
+    """The planner member the agent's checks read, with a foreign failure of the read typed.
+
+    A planner is plugin code, so its property may raise anything.
+
+    Raises:
+        ConfigurationError: Naming the planner class and the member,
+            chained, when the read raises an exception that is not a
+            fairlib error; a fairlib error passes through unchanged.
+    """
+    try:
+        return getattr(planner, member)
+    except Exception as exc:  # noqa: BLE001 - a planner property is plugin code
+        if exact_isinstance(exc, FairlibError):
+            raise
+        raise ConfigurationError(
+            f"SimpleAgent could not read {type_name(planner)}.{member}: "
+            f"{exception_type_name(exc)}: {exception_text(exc)}"
+        ) from exc
+
+
 def require_shared_tool_registry(
     planner: AbstractPlanner, tool_executor: AbstractToolExecutor
 ) -> None:
     """Require the planner's optional catalog to share the executor's registry."""
-    planner_reg = planner.tool_registry
+    planner_reg = _planner_member(planner, "tool_registry")
     if planner_reg is not None and planner_reg is not tool_executor.tool_registry:
         raise ConfigurationError(
             "SimpleAgent planner.tool_registry and "
@@ -189,9 +210,32 @@ def _checked_max_tool_retries(value: object) -> int:
     return _checked_count(value, "max_tool_retries", 0)
 
 
+def _planner_ceiling(planner: AbstractPlanner, ceiling_limit: int) -> Optional[int]:
+    """The per-turn ceiling planner gives an agent under ceiling_limit (0 = no limit).
+
+    A stated count that is not an exact int of at least 1, or that is above
+    a set limit, is refused with ConfigurationError, and so is a read of the
+    count that raises (_planner_member). A planner that states None gives
+    the limit when it is set, else None.
+    """
+    stated = _planner_member(planner, "max_actions_per_turn")
+    if stated is None:
+        return ceiling_limit or None
+    name = f"SimpleAgent planner {type_name(planner)}.max_actions_per_turn"
+    count = exact_int(stated, name, minimum=1)
+    if ceiling_limit and count > ceiling_limit:
+        raise ConfigurationError(
+            f"SimpleAgent planner {type_name(planner)} states "
+            f"max_actions_per_turn={count}, above "
+            f"limits.agent.max_actions_per_turn_ceiling={ceiling_limit}. Give "
+            "the planner a count of at most the limit, or raise the limit."
+        )
+    return count
+
+
 def require_shared_llm(planner: AbstractPlanner, llm: AbstractChatModel) -> None:
     """Require the planner's optional model to be the agent's llm object."""
-    planner_llm = planner.llm
+    planner_llm = _planner_member(planner, "llm")
     if planner_llm is not None and planner_llm is not llm:
         raise ConfigurationError(
             "SimpleAgent llm and planner.llm are different objects; "
@@ -224,7 +268,6 @@ class SimpleAgent(BaseAgent):
         events: Optional[AbstractEventBus] = None,
         repeat_signature_threshold: Optional[int] = None,
         consecutive_error_threshold: Optional[int] = None,
-        max_actions_per_turn: Optional[int] = None,
         max_parse_attempts: Optional[int] = None,
         max_tool_retries: Optional[int] = None,
         action_verifier: Optional[Union[AbstractActionVerifier, ActionVerifier]] = None,
@@ -236,7 +279,10 @@ class SimpleAgent(BaseAgent):
 
         Args:
             llm: The language model behind the planner and the validator rewrite.
-            planner: Decides the next step from history and the current request.
+            planner: Decides the next step from history and the current
+                request. The count it states through max_actions_per_turn
+                is the agent's per-turn ceiling. Assigning planner later
+                runs the same checks.
             tool_executor: Runs tool calls. Required even for a toolless
                 agent (pass a ToolExecutor over an empty ToolRegistry).
             memory: Conversation history.
@@ -271,10 +317,6 @@ class SimpleAgent(BaseAgent):
                 either guard only signals unless
                 agent.loop_guard.stop_on_trip is on; then the run raises
                 LoopGuardStoppedError after the event.
-            max_actions_per_turn: Tool calls one planner turn may issue, an
-                int of at least 1; None reads
-                tool_dispatch.max_actions_per_turn. An oversized turn takes
-                the corrective re-prompt path.
             max_parse_attempts: Planner parse attempts before
                 PlannerParseError propagates, counting the first, an int of
                 at least 1; None reads agent.max_parse_attempts. Every count
@@ -308,22 +350,35 @@ class SimpleAgent(BaseAgent):
                 budget that is not a CostBudget, before it is bound or
                 attached.
         """
+        from fairlib.core.config import resolve_setting
+
         self.llm = llm
-        self.planner = planner
-        self.memory = memory
-        self.max_steps = max_steps
-        self.stateless = stateless
-        self.capability = capability
         self.events: AbstractEventBus = (
             events if events is not None else AgentEventBus()
+        )
+        # The planner's count is checked against the operator's limit, so the
+        # limit is resolved before the first planner.
+        self._max_actions_per_turn_limit = exact_int(
+            resolve_setting(
+                None, "limits", "agent", "max_actions_per_turn_ceiling", required=True
+            ),
+            "limits.agent.max_actions_per_turn_ceiling",
         )
         # The agent binds its bus into the planner and executor here, and into
         # the llm for the duration of each run (arun), so every collaborator
         # emits where this agent's subscribers listen while the agent runs and
-        # a model shared with other agents does not keep this bus. The
+        # a model shared with other agents does not keep this bus. The planner
+        # is checked here and bound after the executor and the budget, once
+        # every construction check has passed, so a refused construction
+        # leaves it unbound; the
         # tool_executor setter runs the executor's checks and binds it.
+        self._max_actions_per_turn = self._checked_planner_ceiling(planner)
+        self._planner = planner
+        self.memory = memory
+        self.max_steps = max_steps
+        self.stateless = stateless
+        self.capability = capability
         self.tool_executor = tool_executor
-        require_shared_llm(planner, llm)
         self.role_description = role_description
 
         # The budget is checked first, then bound to the model (which
@@ -335,13 +390,11 @@ class SimpleAgent(BaseAgent):
             self.budget.attach(self.events)
             # EXTERNAL ceilings come from limits.budget.max_external_calls or
             # the security manager constructor; spend budgets do not invent one.
-        self.planner.bind_event_bus(self.events)
+        planner.bind_event_bus(self.events)
 
         # Loop guards are always on; they detect repetition and runs of
         # failures across turns, and a verification rejection counts as a
         # failure. Whether a trip stops the run is settings policy.
-        from fairlib.core.config import resolve_setting
-
         self.repeat_signature_threshold = _checked_count(
             resolve_setting(
                 repeat_signature_threshold,
@@ -367,16 +420,6 @@ class SimpleAgent(BaseAgent):
         self._stop_on_loop_guard_trip = bool(
             resolve_setting(None, "agent", "loop_guard", "stop_on_trip", required=True)
         )
-        self._max_actions_per_turn = _checked_count(
-            resolve_setting(
-                max_actions_per_turn,
-                "tool_dispatch",
-                "max_actions_per_turn",
-                required=True,
-            ),
-            "max_actions_per_turn",
-            1,
-        )
         self._max_parse_attempts = _checked_count(
             resolve_setting(
                 max_parse_attempts, "agent", "max_parse_attempts", required=True
@@ -397,9 +440,52 @@ class SimpleAgent(BaseAgent):
         self._lifecycle_hooks = lifecycle_hooks
 
     @property
-    def max_actions_per_turn(self) -> int:
-        """Upper bound on tool calls the agent accepts in one turn."""
+    def max_actions_per_turn(self) -> Optional[int]:
+        """The most tool calls the agent accepts in one turn, or None for no bound.
+
+        It is the count the planner stated when it was installed; for a
+        planner that states None it is limits.agent.max_actions_per_turn_ceiling
+        when that limit is above 0, and otherwise None. A turn over it takes
+        the corrective re-prompt path.
+        """
         return self._max_actions_per_turn
+
+    @property
+    def planner(self) -> AbstractPlanner:
+        """The planner that decides each step of this agent."""
+        return self._planner
+
+    @planner.setter
+    def planner(self, planner: AbstractPlanner) -> None:
+        """Install a planner, at construction or later, under the construction checks.
+
+        The planner must share the agent's llm and the installed executor's
+        registry, and a count it states must be an exact int of at least 1
+        and not above limits.agent.max_actions_per_turn_ceiling when that
+        limit is set; each is refused with ConfigurationError before
+        anything changes, so a refused assignment keeps the current planner.
+        An accepted planner is bound to this agent's bus, and its count is
+        the agent's per-turn ceiling.
+        """
+        ceiling = self._checked_planner_ceiling(planner)
+        planner.bind_event_bus(self.events)
+        self._planner = planner
+        self._max_actions_per_turn = ceiling
+
+    def _checked_planner_ceiling(self, planner: AbstractPlanner) -> Optional[int]:
+        """The per-turn ceiling planner gives this agent, after the planner checks; changes nothing.
+
+        Refuses with ConfigurationError a planner whose llm is not the
+        agent's, whose registry is not the installed executor's, or whose
+        count _planner_ceiling refuses.
+        """
+        require_shared_llm(planner, self.llm)
+        # During construction no executor is installed yet; the
+        # tool_executor setter then checks the pair.
+        executor = getattr(self, "_tool_executor", None)
+        if executor is not None:
+            require_shared_tool_registry(planner, executor)
+        return _planner_ceiling(planner, self._max_actions_per_turn_limit)
 
     @property
     def tool_executor(self) -> AbstractToolExecutor:
@@ -905,7 +991,7 @@ class SimpleAgent(BaseAgent):
                     plan_result
                     if isinstance(plan_result, FinalAnswer)
                     else normalize_step(
-                        plan_result, max_actions_per_turn=self._max_actions_per_turn
+                        plan_result, max_actions_per_turn=self.max_actions_per_turn
                     )
                 )
                 _consecutive_parse_failures = 0

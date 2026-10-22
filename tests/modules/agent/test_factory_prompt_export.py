@@ -12,7 +12,7 @@ from fairlib.core.agent_config import deterministic_view
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
-from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.interfaces.planner import AbstractPlanner, ReplyFormat
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -35,7 +35,7 @@ from fairlib.modules.agent.factory import (
     save_multi_agent_config,
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner
 
 
 def _read_config(path: str) -> dict:
@@ -111,7 +111,7 @@ def _build_agent() -> SimpleAgent:
     tool = _fixed_output_tool("lookup", _QueryInput, "x")
     registry = ToolRegistry()
     registry.register_tool(tool)
-    planner = SimpleReActPlanner(llm, registry)
+    planner = ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE)
     planner.prompt_builder.role_definition = RoleDefinition("You are a test agent.")
     return SimpleAgent(llm, planner, _real_executor(planner=planner), _ListMemory())
 
@@ -139,7 +139,7 @@ def test_extract_config_is_deterministic_for_identical_agents():
     def _build() -> SimpleAgent:
         registry = ToolRegistry()
         registry.register_tool(tool)
-        planner = SimpleReActPlanner(llm, registry)
+        planner = ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE)
         planner.prompt_builder.role_definition = RoleDefinition("Same role.")
         planner.prompt_builder.format_instructions.append(FormatInstruction("Rule."))
         return SimpleAgent(llm, planner, _real_executor(planner=planner), _ListMemory())
@@ -213,7 +213,7 @@ def test_load_unsupported_version_raises_configuration_error(tmp_path):
             {
                 "version": "99.0",
                 "type": "agent",
-                "agent": {"tools": [], "planner_type": "SimpleReActPlanner"},
+                "agent": {"tools": [], "planner_type": "ReActPlanner"},
                 "prompts": {},
             }
         )
@@ -228,7 +228,7 @@ def test_load_missing_version_raises_configuration_error(tmp_path):
         json.dumps(
             {
                 "type": "agent",
-                "agent": {"tools": [], "planner_type": "SimpleReActPlanner"},
+                "agent": {"tools": [], "planner_type": "ReActPlanner"},
                 "prompts": {},
             }
         )
@@ -243,6 +243,7 @@ def test_extract_config_without_capture_raises_configuration_error():
 
     planner = MagicMock()
     planner.llm = None
+    planner.max_actions_per_turn = None
     planner.prompt_builder = PromptBuilder()
     planner.tool_registry = ToolRegistry()
     planner.capture_prompt_configuration.side_effect = ConfigurationError(
@@ -258,7 +259,7 @@ def test_load_prompts_into_agent_restores_rendered_surface(tmp_path):
     llm = _mock_llm()
     registry = ToolRegistry()
     registry.register_tool(_fixed_output_tool("lookup", _QueryInput, "x"))
-    planner = SimpleReActPlanner(llm, registry)
+    planner = ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE)
     planner.prompt_builder.role_definition = RoleDefinition("Original role.")
     agent = SimpleAgent(
         llm,
@@ -281,7 +282,7 @@ def test_load_prompts_into_agent_restores_rendered_surface(tmp_path):
 
 def test_load_prompts_into_agent_clears_stale_role_description(tmp_path):
     llm = _mock_llm()
-    planner = SimpleReActPlanner(llm, ToolRegistry())
+    planner = ReActPlanner(llm, ToolRegistry(), reply_format=ReplyFormat.KEY_VALUE)
     planner.prompt_builder.role_definition = RoleDefinition("Original role.")
     agent = SimpleAgent(
         llm,
@@ -303,7 +304,7 @@ def test_load_prompts_into_agent_clears_stale_role_description(tmp_path):
 
 def test_a_role_change_after_a_hot_reload_reaches_role_description(tmp_path):
     llm = _mock_llm()
-    planner = SimpleReActPlanner(llm, ToolRegistry())
+    planner = ReActPlanner(llm, ToolRegistry(), reply_format=ReplyFormat.KEY_VALUE)
     planner.prompt_builder.role_definition = RoleDefinition("Original role.")
     agent = SimpleAgent(
         llm,
@@ -334,7 +335,7 @@ def test_extract_config_cycle_raises_configuration_error():
     registry = ToolRegistry()
     dummy_worker = SimpleAgent(
         llm,
-        SimpleReActPlanner(llm, registry),
+        ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE),
         ToolExecutor(registry),
         _ListMemory(),
         stateless=True,
@@ -361,7 +362,7 @@ def test_extract_config_allows_shared_worker_aliases():
     registry = ToolRegistry()
     shared_worker = SimpleAgent(
         llm,
-        SimpleReActPlanner(llm, registry),
+        ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE),
         ToolExecutor(registry),
         _ListMemory(),
         stateless=True,
@@ -709,7 +710,7 @@ def test_load_malformed_prompts_section_raises_typed(tmp_path):
                 "version": "1.0",
                 "type": "agent",
                 "prompts": {"rendered": {"rendered_tool_catalog": "x"}},
-                "agent": {"tools": [], "planner_type": "SimpleReActPlanner"},
+                "agent": {"tools": [], "planner_type": "ReActPlanner"},
             }
         ),
         encoding="utf-8",
@@ -727,7 +728,7 @@ def test_load_non_object_prompts_raises_typed(tmp_path):
                 "version": "1.0",
                 "type": "agent",
                 "prompts": "notadict",
-                "agent": {"tools": [], "planner_type": "SimpleReActPlanner"},
+                "agent": {"tools": [], "planner_type": "ReActPlanner"},
             }
         ),
         encoding="utf-8",
@@ -800,7 +801,6 @@ def test_resolved_settings_from_capture_attribute_error_raises_typed(monkeypatch
     capture = PromptCapture(
         content=PromptContent(),
         stream_enabled=False,
-        max_actions_per_turn=16,
     )
     with pytest.raises(ConfigurationError, match="prompt-relevant settings"):
         _resolved_settings_from_capture(capture)
@@ -840,7 +840,7 @@ def test_load_agent_rejects_multi_agent_config(tmp_path):
 
 def test_load_agent_preserves_default_role_description_when_role_absent(tmp_path):
     llm = _mock_llm()
-    planner = SimpleReActPlanner(llm, ToolRegistry())
+    planner = ReActPlanner(llm, ToolRegistry(), reply_format=ReplyFormat.KEY_VALUE)
     agent = SimpleAgent(
         llm,
         planner,
@@ -872,7 +872,7 @@ def test_load_agent_round_trips_nested_workers(tmp_path):
     registry = ToolRegistry()
     dummy_worker = SimpleAgent(
         llm,
-        SimpleReActPlanner(llm, registry),
+        ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE),
         ToolExecutor(registry),
         _ListMemory(),
         stateless=True,
@@ -895,7 +895,7 @@ def test_save_multi_agent_config_round_trips_nested_workers(tmp_path):
     registry = ToolRegistry()
     dummy_worker = SimpleAgent(
         llm,
-        SimpleReActPlanner(llm, registry),
+        ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE),
         ToolExecutor(registry),
         _ListMemory(),
         stateless=True,
@@ -950,7 +950,7 @@ def test_multi_agent_manager_non_worker_tool_round_trip(tmp_path):
     registry = ToolRegistry()
     worker = SimpleAgent(
         llm,
-        SimpleReActPlanner(llm, registry),
+        ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE),
         ToolExecutor(registry),
         _ListMemory(),
         stateless=True,
@@ -1025,7 +1025,7 @@ async def test_agent_run_with_saved_config_preserves_prompt_surface():
     llm = _mock_llm()
     registry = ToolRegistry()
     registry.register_tool(_fixed_output_tool("lookup", _QueryInput, "observation"))
-    planner = SimpleReActPlanner(llm, registry)
+    planner = ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE)
     planner.prompt_builder.role_definition = RoleDefinition("You are a test agent.")
     planner.aplan = AsyncMock(return_value=FinalAnswer(text="done"))
     planner.format_turn_for_memory = MagicMock(
@@ -1102,7 +1102,7 @@ def test_export_subclass_agent_succeeds():
     registry = ToolRegistry()
     agent = MyAgent(
         llm,
-        SimpleReActPlanner(llm, registry),
+        ReActPlanner(llm, registry),
         ToolExecutor(registry),
         _ListMemory(),
     )
@@ -1115,7 +1115,7 @@ def test_export_large_max_steps_succeeds():
     registry = ToolRegistry()
     agent = SimpleAgent(
         llm,
-        SimpleReActPlanner(llm, registry),
+        ReActPlanner(llm, registry),
         ToolExecutor(registry),
         _ListMemory(),
         max_steps=1001,
@@ -1197,13 +1197,15 @@ def test_save_multi_agent_three_level_nested_round_trip(tmp_path):
     inner_registry = ToolRegistry()
     inner = SimpleAgent(
         llm,
-        SimpleReActPlanner(llm, inner_registry),
+        ReActPlanner(llm, inner_registry, reply_format=ReplyFormat.KEY_VALUE),
         ToolExecutor(inner_registry),
         _ListMemory(),
         stateless=True,
     )
     outer_registry = ToolRegistry()
-    outer_planner = SimpleReActPlanner(llm, outer_registry)
+    outer_planner = ReActPlanner(
+        llm, outer_registry, reply_format=ReplyFormat.KEY_VALUE
+    )
     outer_worker = SimpleAgent(
         llm,
         outer_planner,
@@ -1250,7 +1252,7 @@ def _build_manager_with_max_steps(llm, max_steps: int):
     worker_registry = ToolRegistry()
     worker = SimpleAgent(
         llm,
-        SimpleReActPlanner(llm, worker_registry),
+        ReActPlanner(llm, worker_registry, reply_format=ReplyFormat.KEY_VALUE),
         ToolExecutor(worker_registry),
         _ListMemory(),
         stateless=True,
@@ -1356,7 +1358,7 @@ def test_worker_description_empty_string_round_trips(tmp_path):
     registry = ToolRegistry()
     worker = SimpleAgent(
         llm,
-        SimpleReActPlanner(llm, registry),
+        ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE),
         ToolExecutor(registry),
         _ListMemory(),
         stateless=True,
@@ -1558,27 +1560,6 @@ def test_write_document_wraps_recursion_error(tmp_path, monkeypatch):
         factory._write_document(doc, str(tmp_path / "out.json"))
 
 
-def test_enrich_capture_exports_min_of_planner_and_agent_ceilings():
-    from fairlib.modules.agent.factory import _enrich_capture
-    from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
-
-    llm = _mock_llm()
-    planner = MultiActionReActPlanner(llm, ToolRegistry(), max_actions_per_turn=8)
-    agent = SimpleAgent(
-        llm,
-        planner,
-        _real_executor(planner=planner),
-        _ListMemory(),
-        max_actions_per_turn=2,
-    )
-    capture = planner.capture_prompt_configuration()
-    assert capture.max_actions_per_turn == 8
-    enriched = _enrich_capture(agent, capture)
-    assert enriched.max_actions_per_turn == 2
-    exported = AgentFactory().export(agent)
-    assert exported.resolved_settings.tool_dispatch.max_actions_per_turn == 2
-
-
 @pytest.mark.parametrize("stateless", [True, False])
 def test_manager_stateless_rejected_on_load(tmp_path, stateless):
     path = tmp_path / "mgr.json"
@@ -1610,53 +1591,6 @@ def test_manager_stateless_rejected_on_load(tmp_path, stateless):
         load_multi_agent(str(path), _mock_llm())
 
 
-def test_strict_wire_records_reject_true_to_one_coercion():
-    from pydantic import ValidationError
-
-    from fairlib.core.agent_config import ToolDispatchRecord
-
-    with pytest.raises(ValidationError):
-        ToolDispatchRecord(
-            max_actions_per_turn=True,
-            parallel_read_only=True,
-            max_parallel_tools=1,
-        )
-
-
-def test_strict_tool_dispatch_in_document_rejects_bool_ceiling():
-    from fairlib.core.agent_config import parse_agent_document
-
-    with pytest.raises(ConfigurationError, match="max_actions_per_turn"):
-        parse_agent_document(
-            {
-                "version": "1.1",
-                "type": "agent",
-                "prompts": {},
-                "resolved_settings": {
-                    "sanitizer": {"enabled": False},
-                    "streaming": {"enabled": False},
-                    "tool_dispatch": {
-                        "max_actions_per_turn": True,
-                        "parallel_read_only": True,
-                        "max_parallel_tools": 8,
-                    },
-                    "default_model": {"default_model": "demo"},
-                },
-            }
-        )
-
-
-def test_provider_from_llm_bad_provider_raises():
-    from fairlib.modules.planning.parse_helpers import provider_from_llm
-
-    llm = MagicMock(spec=AbstractChatModel)
-    llm.describe_config.return_value = ModelDescription(
-        adapter="Mock", model_name="m", provider="", adapter_kwargs={}
-    )
-    with pytest.raises(ConfigurationError, match="non-empty str provider"):
-        provider_from_llm(llm)
-
-
 def test_validate_config_version_rejects_bool_and_oversized():
     from fairlib.core.agent_config import validate_config_version
 
@@ -1685,17 +1619,6 @@ def test_composite_registry_rejects_nameless_tool():
 
     with pytest.raises(ConfigurationError, match="non-empty str name"):
         CompositeToolRegistry(ToolRegistry()).register_tool(_NoName())
-
-
-def test_planner_max_actions_per_turn_is_read_only():
-    from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
-
-    llm = _mock_llm()
-    planner = MultiActionReActPlanner(llm, ToolRegistry(), max_actions_per_turn=2)
-    assert planner.max_actions_per_turn == 2
-    with pytest.raises(AttributeError):
-        planner.max_actions_per_turn = 3
-    assert planner._max_actions_per_turn == 2
 
 
 def test_export_bare_planner_raises_typed_not_attribute_error():
@@ -1751,7 +1674,6 @@ class _RegistryPlanner(AbstractPlanner):
             content=PromptContent(),
             sanitizer_enabled=False,
             stream_enabled=False,
-            max_actions_per_turn=16,
         )
 
 
@@ -1792,11 +1714,10 @@ class _LlmPlanner(AbstractPlanner):
             content=PromptContent(),
             sanitizer_enabled=False,
             stream_enabled=False,
-            max_actions_per_turn=16,
         )
 
 
-@pytest.mark.parametrize("planner_class", [SimpleReActPlanner, _RegistryPlanner])
+@pytest.mark.parametrize("planner_class", [ReActPlanner, _RegistryPlanner])
 @pytest.mark.parametrize("swap_component", ["planner", "tool_executor"])
 def test_construction_and_export_reject_registry_mismatch(
     planner_class, swap_component
@@ -1831,7 +1752,7 @@ def test_construction_and_export_reject_registry_mismatch(
     assert factory.export(agent).agent.tools == []
 
 
-@pytest.mark.parametrize("planner_class", [SimpleReActPlanner, _LlmPlanner])
+@pytest.mark.parametrize("planner_class", [ReActPlanner, _LlmPlanner])
 def test_construction_and_export_reject_llm_mismatch(planner_class):
     llm_a = _mock_llm()
     llm_b = _mock_llm()
@@ -1953,16 +1874,18 @@ def test_load_ignores_resolved_settings_edits(tmp_path):
     llm = _mock_llm()
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
-    planner = SimpleReActPlanner(llm, registry)
+    planner = ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE)
     agent = SimpleAgent(llm, planner, ToolExecutor(registry), _ListMemory())
     factory = AgentFactory(llm)
     path = tmp_path / "agent.json"
     factory.save(agent, str(path))
     config = json.loads(path.read_text(encoding="utf-8"))
-    config["resolved_settings"]["tool_dispatch"]["max_actions_per_turn"] = 99
+    config["resolved_settings"]["tool_dispatch"]["max_parallel_tools"] = 99
     path.write_text(json.dumps(config), encoding="utf-8")
     loaded = factory.load(str(path))
-    assert loaded.max_actions_per_turn == agent.max_actions_per_turn
+    reexported = extract_config(loaded)["resolved_settings"]["tool_dispatch"]
+    assert reexported == extract_config(agent)["resolved_settings"]["tool_dispatch"]
+    assert reexported["max_parallel_tools"] != 99
 
 
 def test_export_rejects_hand_written_tool_instructions():
@@ -2304,7 +2227,7 @@ def test_saved_multi_agent_documents_are_version_1_3(tmp_path):
     registry = ToolRegistry()
     worker = SimpleAgent(
         llm,
-        SimpleReActPlanner(llm, registry),
+        ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE),
         ToolExecutor(registry),
         _ListMemory(),
         stateless=True,
@@ -2450,7 +2373,9 @@ def test_the_root_document_walks_its_nodes_once(monkeypatch):
 def _agent_with_switches(**switches) -> SimpleAgent:
     llm = _mock_llm()
     registry = ToolRegistry()
-    planner = SimpleReActPlanner(llm, registry, **switches)
+    planner = ReActPlanner(
+        llm, registry, reply_format=ReplyFormat.KEY_VALUE, **switches
+    )
     return SimpleAgent(llm, planner, _real_executor(planner=planner), _ListMemory())
 
 
@@ -2575,11 +2500,7 @@ def test_hot_reload_of_a_document_that_records_no_switch_keeps_the_planners_own(
 def _resolved(sanitizer=None) -> dict:
     record = {
         "streaming": {"enabled": False},
-        "tool_dispatch": {
-            "max_actions_per_turn": 1,
-            "parallel_read_only": True,
-            "max_parallel_tools": 4,
-        },
+        "tool_dispatch": {"parallel_read_only": True, "max_parallel_tools": 4},
         "default_model": {"default_model": "m"},
     }
     if sanitizer is not None:
@@ -2669,6 +2590,58 @@ def test_an_export_writes_no_sanitizer_and_no_tool_input_mode():
     assert "tool_input_mode" not in config["resolved_settings"]["planner"]
 
 
+# The retired record key resolved_settings.tool_dispatch.max_actions_per_turn.
+
+
+def _with_record_count(version: str) -> dict:
+    resolved = _resolved()
+    resolved["tool_dispatch"] = {**resolved["tool_dispatch"], "max_actions_per_turn": 4}
+    return {"version": version, "type": "agent", "resolved_settings": resolved}
+
+
+@pytest.mark.parametrize("version", ["1.0", "1.1", "1.2"])
+def test_a_1_0_to_1_2_document_with_a_record_count_loads_with_it_dropped(version):
+    from fairlib.core import agent_config
+
+    document = agent_config.parse_agent_document(_with_record_count(version))
+    assert document.resolved_settings is not None
+    assert document.resolved_settings.tool_dispatch.model_dump() == {
+        "parallel_read_only": True,
+        "max_parallel_tools": 4,
+    }
+
+
+def test_a_1_3_document_with_a_record_count_is_refused_naming_the_key():
+    from fairlib.core import agent_config
+
+    with pytest.raises(
+        ConfigurationError,
+        match=r"'resolved_settings\.tool_dispatch\.max_actions_per_turn' is a 1\.0-1\.2 key",
+    ):
+        agent_config.parse_agent_document(_with_record_count("1.3"))
+
+
+def test_a_1_3_worker_with_a_record_count_is_refused_naming_its_path():
+    from fairlib.core import agent_config
+
+    worker = {**_with_record_count("1.3"), "prompts": {}, "agent": {"tools": []}}
+    with pytest.raises(
+        ConfigurationError,
+        match=r"'workers\.Researcher\.resolved_settings\.tool_dispatch\.max_actions_per_turn'",
+    ):
+        agent_config.parse_agent_document(
+            {"version": "1.3", "type": "agent", "workers": {"Researcher": worker}}
+        )
+
+
+def test_an_export_writes_no_record_count():
+    config = extract_config(_build_agent())
+    assert config["resolved_settings"]["tool_dispatch"] == {
+        "parallel_read_only": True,
+        "max_parallel_tools": 8,
+    }
+
+
 def _team(worker_sanitizer: dict) -> dict:
     worker = {
         "version": "1.2",
@@ -2743,11 +2716,8 @@ def test_deterministic_view_refuses_a_mapping_whose_reads_raise():
 
 @pytest.mark.parametrize(
     "update",
-    [
-        {"max_actions_per_turn": 0},
-        {"temporal_context": True, "temporal_context_time": "not-a-time"},
-    ],
-    ids=["max_actions_per_turn_zero", "temporal_context_time_not_a_time"],
+    [{"temporal_context": True, "temporal_context_time": "not-a-time"}],
+    ids=["temporal_context_time_not_a_time"],
 )
 def test_export_refuses_a_malformed_planner_capture_typed(update):
     agent = _build_agent()
@@ -2782,7 +2752,6 @@ def test_resolved_settings_from_capture_renders_a_hostile_settings_error_typed(
     capture = PromptCapture(
         content=PromptContent(),
         stream_enabled=False,
-        max_actions_per_turn=16,
     )
     with pytest.raises(ConfigurationError) as caught:
         _resolved_settings_from_capture(capture)
@@ -2794,7 +2763,7 @@ def test_the_factory_refuses_a_model_bound_budget_that_is_not_a_cost_budget():
     registry = ToolRegistry()
     toolless = SimpleAgent(
         source_llm,
-        SimpleReActPlanner(source_llm, registry),
+        ReActPlanner(source_llm, registry),
         ToolExecutor(registry),
         _ListMemory(),
     )
@@ -2876,3 +2845,242 @@ def test_a_config_parse_failure_message_holds_no_raw_exception_text(
     with pytest.raises(ConfigurationError) as caught:
         agent_config.parse_config_file_text("a: 1", source="x.yaml", suffix=".yaml")
     assert "<unrenderable" in str(caught.value)
+
+
+# The planner record: the reply format and the count the planner states.
+
+
+def _agent_over(planner) -> SimpleAgent:
+    return SimpleAgent(
+        planner.llm, planner, _real_executor(planner=planner), _ListMemory()
+    )
+
+
+def test_a_key_value_planner_on_a_constrained_path_records_key_value(tmp_path):
+    from tests.modules.planning.scripted_model import SchemaReplyModel
+
+    llm = SchemaReplyModel()
+    planner = ReActPlanner(llm, ToolRegistry(), reply_format=ReplyFormat.KEY_VALUE)
+    assert planner._call_path().constrained
+    agent = _agent_over(planner)
+
+    assert planner.capture_prompt_configuration().reply_format is ReplyFormat.KEY_VALUE
+    path = tmp_path / "agent.json"
+    save_agent_config(agent, str(path))
+    assert json.loads(path.read_text())["agent"]["reply_format"] == "key_value"
+    loaded = load_agent(str(path), SchemaReplyModel())
+    assert loaded.planner.reply_format is ReplyFormat.KEY_VALUE
+
+
+def test_a_hand_edited_key_value_document_with_a_count_above_1_is_refused(tmp_path):
+    llm = _mock_llm()
+    planner = ReActPlanner(llm, ToolRegistry(), reply_format=ReplyFormat.KEY_VALUE)
+    path = tmp_path / "agent.json"
+    save_agent_config(_agent_over(planner), str(path))
+    raw = json.loads(path.read_text())
+    raw["agent"]["max_actions_per_turn"] = 4
+    path.write_text(json.dumps(raw))
+
+    with pytest.raises(ConfigurationError) as caught:
+        load_agent(str(path), llm)
+    assert type(caught.value) is ConfigurationError
+    message = str(caught.value)
+    assert "reply_format is ReplyFormat.KEY_VALUE" in message
+    assert "max_actions_per_turn is 4" in message
+
+
+def test_a_count_4_planner_round_trips_its_count(tmp_path):
+    llm = _mock_llm()
+    agent = _agent_over(ReActPlanner(llm, ToolRegistry(), max_actions_per_turn=4))
+    path = tmp_path / "agent.json"
+    first = save_agent_config(agent, str(path))
+
+    raw = json.loads(path.read_text())
+    assert raw["agent"]["max_actions_per_turn"] == 4
+    assert "max_actions_per_turn" not in raw["resolved_settings"]["tool_dispatch"]
+    loaded = load_agent(str(path), llm)
+    assert loaded.planner.max_actions_per_turn == 4
+    assert loaded.planner.reply_format is ReplyFormat.JSON_ACTION
+    assert loaded.max_actions_per_turn == 4
+    assert deterministic_view(extract_config(loaded)) == deterministic_view(first)
+
+
+def test_a_default_planner_agent_records_one_action_per_turn():
+    llm = _mock_llm()
+    config = extract_config(_agent_over(ReActPlanner(llm, ToolRegistry())))
+    assert config["agent"]["planner_type"] == "ReActPlanner"
+    assert config["agent"]["reply_format"] == "json_action"
+    assert config["agent"]["max_actions_per_turn"] == 1
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("max_actions_per_turn", 16),
+        ("provider", "mal"),
+        ("planner_class", "ReActPlanner"),
+    ],
+)
+def test_a_capture_naming_a_removed_field_is_refused(field, value):
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match=field):
+        PromptCapture(content=PromptContent(), **{field: value})
+
+
+def test_a_planner_that_states_no_count_records_no_count_and_no_reply_format():
+    llm = _mock_llm()
+    registry = ToolRegistry()
+    agent = SimpleAgent(
+        llm, _RegistryPlanner(llm, registry), ToolExecutor(registry), _ListMemory()
+    )
+    spec = AgentFactory().export(agent).agent
+    assert spec.planner_type == "_RegistryPlanner"
+    assert spec.max_actions_per_turn is None
+    assert spec.reply_format is None
+
+
+def test_the_export_reads_the_count_from_the_planner_not_the_agent_ceiling():
+    from fairlib.core.config import settings_overlay
+
+    llm = _mock_llm()
+    registry = ToolRegistry()
+    with settings_overlay({"limits.agent.max_actions_per_turn_ceiling": 3}):
+        agent = SimpleAgent(
+            llm, _RegistryPlanner(llm, registry), ToolExecutor(registry), _ListMemory()
+        )
+        spec = AgentFactory().export(agent).agent
+    assert agent.max_actions_per_turn == 3
+    assert spec.max_actions_per_turn is None
+
+
+class _RecordingPlanner(_RegistryPlanner):
+    """Records the arguments it is constructed with; states no count."""
+
+    def __init__(self, llm, tool_registry=None, **kwargs):
+        super().__init__(llm, tool_registry)
+        self.args = (llm, tool_registry)
+        self.kwargs = kwargs
+
+    def apply_prompt_configuration(self, content):
+        self.content = content
+
+
+class _CountPlanner(_RecordingPlanner):
+    """States the count it is constructed with, 3 when none is given."""
+
+    @property
+    def max_actions_per_turn(self):
+        return self.kwargs.get("max_actions_per_turn", 3)
+
+
+class _FixedCountPlanner(_RegistryPlanner):
+    """States a count of 3 its constructor does not take."""
+
+    @property
+    def max_actions_per_turn(self):
+        return 3
+
+
+def _round_trip(planner_class, tmp_path):
+    llm = _mock_llm()
+    registry = ToolRegistry()
+    source = SimpleAgent(
+        llm, planner_class(llm, registry), ToolExecutor(registry), _ListMemory()
+    )
+    factory = AgentFactory(llm, planner_classes={planner_class.__name__: planner_class})
+    path = tmp_path / "agent.json"
+    factory.save(source, str(path))
+    return factory, path, factory.load(str(path))
+
+
+def test_an_injected_class_that_states_nothing_is_built_from_llm_and_registry(
+    tmp_path,
+):
+    factory, path, loaded = _round_trip(_RecordingPlanner, tmp_path)
+    assert type(loaded.planner) is _RecordingPlanner
+    assert loaded.planner.args == (loaded.llm, loaded.tool_executor.tool_registry)
+    assert loaded.planner.kwargs == {}
+    assert deterministic_view(
+        factory.export(loaded).model_dump(mode="json")
+    ) == deterministic_view(_read_config(str(path)))
+
+
+def test_an_injected_class_that_states_a_count_takes_it_back_as_a_keyword(tmp_path):
+    _, path, loaded = _round_trip(_CountPlanner, tmp_path)
+    assert json.loads(path.read_text())["agent"]["max_actions_per_turn"] == 3
+    assert loaded.planner.kwargs == {"max_actions_per_turn": 3}
+    assert loaded.planner.max_actions_per_turn == 3
+    assert loaded.max_actions_per_turn == 3
+
+
+def test_an_injected_class_that_states_a_count_it_does_not_take_is_refused(
+    tmp_path,
+):
+    with pytest.raises(
+        ConfigurationError,
+        match=r"Cannot construct planner '_FixedCountPlanner': .*max_actions_per_turn",
+    ):
+        _round_trip(_FixedCountPlanner, tmp_path)
+
+
+def _alpha_worker(llm):
+    from fairlib.modules.agent.worker_tool import WorkerAgentTool
+
+    registry = ToolRegistry()
+    worker = SimpleAgent(
+        llm,
+        ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE),
+        ToolExecutor(registry),
+        _ListMemory(),
+        stateless=True,
+    )
+    return WorkerAgentTool(worker, name="alpha", description="alpha worker")
+
+
+def _team_document(manager_agent: dict) -> dict:
+    worker = {"version": "1.3", "type": "agent", "prompts": {}, "agent": {"tools": []}}
+    return {
+        "version": "1.3",
+        "type": "multi_agent",
+        "manager": {"prompts": {}, "agent": manager_agent, "workers": {"w": worker}},
+    }
+
+
+def test_a_manager_built_at_four_reloads_at_four(tmp_path):
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+
+    llm = _mock_llm()
+    manager = build_worker_manager(llm, [_alpha_worker(llm)], max_actions_per_turn=4)
+    path = tmp_path / "team.json"
+    save_multi_agent_config(manager, str(path))
+
+    assert json.loads(path.read_text())["manager"]["agent"]["max_actions_per_turn"] == 4
+    loaded = load_multi_agent(str(path), llm)
+    assert type(loaded.planner) is ReActPlanner
+    assert loaded.planner.reply_format is ReplyFormat.JSON_ACTION
+    assert loaded.planner.max_actions_per_turn == 4
+    assert loaded.max_actions_per_turn == 4
+
+
+def test_a_manager_document_with_no_count_builds_the_settings_count():
+    from fairlib.core.agent_config import parse_multi_agent_document
+    from fairlib.core.config import settings
+
+    document = parse_multi_agent_document(_team_document({"tools": []}))
+    manager = AgentFactory(_mock_llm()).from_multi_document(document)
+    assert type(manager.planner) is ReActPlanner
+    assert manager.planner.reply_format is ReplyFormat.JSON_ACTION
+    count = settings.tool_dispatch.max_actions_per_turn
+    assert manager.planner.max_actions_per_turn == count
+    assert manager.max_actions_per_turn == count
+
+
+def test_a_manager_document_recording_key_value_is_refused():
+    from fairlib.core.agent_config import parse_multi_agent_document
+
+    document = parse_multi_agent_document(
+        _team_document({"tools": [], "reply_format": "key_value"})
+    )
+    with pytest.raises(ConfigurationError, match="manager.agent.reply_format"):
+        AgentFactory(_mock_llm()).from_multi_document(document)

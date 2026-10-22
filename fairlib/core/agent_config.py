@@ -16,12 +16,14 @@ from pydantic import (
     Field,
     ModelWrapValidatorHandler,
     ValidationError,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
 from pydantic_core import PydanticCustomError
 
 from fairlib.core.errors import ConfigurationError, FairlibError
+from fairlib.core.interfaces.planner import ReplyFormat
 from fairlib.core.limits import (
     exact_isinstance,
     exception_text,
@@ -32,8 +34,10 @@ from fairlib.core.prompts.models import PromptsSection
 from fairlib.core.version import __version__ as fairlib_version
 
 _SUPPORTED_VERSIONS = frozenset({"1.0", "1.1", "1.2", "1.3"})
-# Document versions whose rendered prompts may carry the date_context key.
-_DATE_CONTEXT_VERSIONS = frozenset({"1.0", "1.1", "1.2"})
+# Document versions that may carry the keys a 1.3 document does not
+# (prompts.rendered.date_context and the tool_dispatch record's
+# max_actions_per_turn); _retired_keys_dropped drops them.
+_RETIRED_KEY_VERSIONS = frozenset({"1.0", "1.1", "1.2"})
 CONFIG_RECURSION_MSG = "config nesting exceeds the interpreter's recursion limit"
 # Reject version values whose string form would be pathological to compare.
 _MAX_VERSION_INT = 10**6
@@ -105,7 +109,8 @@ def _validated_without_retired_keys(
 def _retired_keys_dropped(data: Any) -> Any:
     """Drop or refuse the retired keys of a document and every node it holds.
 
-    rendered.date_context is dropped from a 1.0-1.2 document and refused at
+    rendered.date_context and resolved_settings.tool_dispatch's
+    max_actions_per_turn are dropped from a 1.0-1.2 document and refused at
     1.3; the document's own version decides for every manager and worker
     node inside it, so a nested node without a version follows its
     document. resolved_settings.sanitizer, in every version, is dropped when
@@ -120,7 +125,7 @@ def _retired_keys_dropped(data: Any) -> Any:
         # The version field reports an unsupported version; the keys are
         # judged only against a version the document can have.
         return data
-    return _retired_keys_walk(data, legacy=version in _DATE_CONTEXT_VERSIONS)
+    return _retired_keys_walk(data, legacy=version in _RETIRED_KEY_VERSIONS)
 
 
 def _child_documents(node: Dict[str, Any]) -> List[tuple[str, Dict[str, Any]]]:
@@ -158,6 +163,33 @@ def _without_date_context(node: Dict[str, Any], *, legacy: bool) -> Dict[str, An
     return {**node, "prompts": {**prompts, "rendered": kept}}
 
 
+def _without_record_count(
+    node: Dict[str, Any], path: str, *, legacy: bool
+) -> Dict[str, Any]:
+    """node without its own tool_dispatch record's max_actions_per_turn; refused unless legacy.
+
+    path is the node's field path in the document, so a refusal names the
+    key it refuses.
+    """
+    resolved = node.get("resolved_settings")
+    if not isinstance(resolved, dict):
+        return node
+    record = resolved.get("tool_dispatch")
+    if not isinstance(record, dict) or "max_actions_per_turn" not in record:
+        return node
+    if not legacy:
+        raise PydanticCustomError(
+            "record_count_retired",
+            "'{path}resolved_settings.tool_dispatch.max_actions_per_turn' is a "
+            "1.0-1.2 key; a 1.3 document does not carry it.",
+            {"path": path},
+        )
+    kept = {
+        key: value for key, value in record.items() if key != "max_actions_per_turn"
+    }
+    return {**node, "resolved_settings": {**resolved, "tool_dispatch": kept}}
+
+
 def _without_sanitizer(node: Dict[str, Any], path: str) -> Dict[str, Any]:
     """node without its own resolved_settings.sanitizer record; refused when it is enabled.
 
@@ -190,6 +222,7 @@ def _retired_keys_node(
 ) -> Dict[str, Any]:
     """Return node without its own retired keys, holding its walked children."""
     result = _without_sanitizer(_without_date_context(node, legacy=legacy), path)
+    result = _without_record_count(result, path, legacy=legacy)
     manager = node.get("manager")
     if isinstance(manager, dict):
         walked_manager = walked.get(id(manager), manager)
@@ -270,7 +303,6 @@ class ToolDispatchRecord(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    max_actions_per_turn: int = Field(ge=1)
     parallel_read_only: bool
     max_parallel_tools: int = Field(ge=1)
 
@@ -342,16 +374,22 @@ class AgentSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     planner_type: Optional[str] = None
+    reply_format: Optional[ReplyFormat] = None
+    """The reply format the planner is configured with; None leaves the planner's own."""
+
+    max_actions_per_turn: Optional[int] = Field(default=None, ge=1)
+    """The count the planner states; None leaves the planner's own."""
+
     tools: List[str] = Field(default_factory=list)
     max_steps: Optional[int] = Field(default=None, ge=1)
 
-    @field_validator("max_steps", mode="before")
+    @field_validator("max_steps", "max_actions_per_turn", mode="before")
     @classmethod
-    def _validate_max_steps(cls, value: Any) -> Any:
-        """Validate max_steps as a real int when present."""
+    def _validate_counts(cls, value: Any, info: ValidationInfo) -> Any:
+        """Validate a count as a real int when present."""
         if value is None:
             return value
-        return _validate_integer_field("max_steps", value)
+        return _validate_integer_field(str(info.field_name), value)
 
     stateless: Optional[bool] = None
 

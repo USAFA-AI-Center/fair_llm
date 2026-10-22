@@ -15,11 +15,7 @@ from typing import Optional
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import ConfigurationError, FairlibError, LeaseLostError
-from fairlib.core.interfaces.orchestration import (
-    AbstractWorkQueue,
-    JobRecord,
-    OrchestrationLimits,
-)
+from fairlib.core.interfaces.orchestration import AbstractWorkQueue, JobRecord
 from fairlib.core.interfaces.session import (
     AbstractSessionRecord,
     AbstractSessionStore,
@@ -32,7 +28,10 @@ from fairlib.core.limits import (
     exception_type_name,
     type_name,
 )
-from fairlib.modules.orchestration.limits import resolve_orchestration_limits
+from fairlib.modules.orchestration.limits import (
+    backoff_for_attempt,
+    orchestration_limits,
+)
 
 __all__ = ["CheckpointWorkRunner"]
 
@@ -64,7 +63,6 @@ class CheckpointWorkRunner:
         *,
         worker_id: str,
         sessions: AbstractSessionStore,
-        limits: Optional[OrchestrationLimits] = None,
     ) -> None:
         worker = exact_str(worker_id)
         if not worker:
@@ -72,7 +70,8 @@ class CheckpointWorkRunner:
         self._queue = queue
         self._worker_id = worker
         self._sessions = sessions
-        self._limits = resolve_orchestration_limits(limits)
+        # The caps come from settings.limits.orchestration, read once here.
+        self._limits = orchestration_limits()
         lease = float(self._limits.claim_lease_seconds)
         # Renew at half the lease so a slow turn cannot be reclaimed mid-work.
         self._renew_interval = max(0.05, lease / 2.0)
@@ -244,7 +243,7 @@ class CheckpointWorkRunner:
             backoff = (
                 float(job.restart_backoff_seconds)
                 if job.restart_backoff_seconds is not None
-                else self._limits.backoff_for_attempt(job.attempt)
+                else backoff_for_attempt(self._limits, job.attempt)
             )
             if backoff > 0:
                 await asyncio.sleep(backoff)

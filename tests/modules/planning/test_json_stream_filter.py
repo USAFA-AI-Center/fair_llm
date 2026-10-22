@@ -47,7 +47,7 @@ def test_a_react_final_answer_streams_char_by_char():
     assert _run(JsonFinalAnswerStreamFilter(), list(REACT_FINAL)) == ANSWER
 
 
-def test_a_multi_action_final_answer_streams_its_text():
+def test_a_batch_final_answer_streams_its_text():
     reply = _multi([{"tool_name": "final_answer", "tool_input": {"text": ANSWER}}])
     assert _run(JsonFinalAnswerStreamFilter(), list(reply)) == ANSWER
 

@@ -31,10 +31,10 @@ from typing import Any
 from fairlib import (
     AbstractTraceEventRecord,
     HuggingFaceAdapter,
+    ReActPlanner,
     RoleDefinition,
     SafeCalculatorTool,
     SimpleAgent,
-    SimpleReActPlanner,
     ToolExecutor,
     ToolRegistry,
     WorkingMemory,
@@ -86,7 +86,7 @@ async def main() -> None:
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
     executor = ToolExecutor(registry)
-    planner = SimpleReActPlanner(llm, registry)
+    planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a helpful calculator assistant. Use the safe_calculator tool for "
         "arithmetic, then give a concise final answer."

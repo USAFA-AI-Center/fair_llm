@@ -27,12 +27,12 @@ import tempfile
 from fairlib import (
     HuggingFaceAdapter,
     JsonSessionStore,
+    ReActPlanner,
     RoleDefinition,
     SafeCalculatorTool,
     SessionRegistry,
     SessionStatus,
     SimpleAgent,
-    SimpleReActPlanner,
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
@@ -53,7 +53,7 @@ def build_calculator_agent() -> SimpleAgent:
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
     executor = ToolExecutor(registry)
-    planner = SimpleReActPlanner(llm, registry)
+    planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a helpful calculator assistant. Use safe_calculator for math."
     )

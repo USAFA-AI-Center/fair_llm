@@ -74,7 +74,7 @@ def _refused(schema: type[BaseModel], tool_input: object) -> ToolInputValidation
     assert tool.received == []
     assert caught.value.tool_name == "probe"
     assert caught.value.schema_hint is not None
-    assert "Example call:" in caught.value.schema_hint
+    assert "Example input:" in caught.value.schema_hint
     return caught.value
 
 
@@ -151,7 +151,7 @@ def test_the_batch_observation_of_a_refusal_carries_the_hint():
     assert tool.received == []
     assert results[0].succeeded is False
     assert "Expected input for" in results[0].observation
-    assert "Example call" in results[0].observation
+    assert "Example input" in results[0].observation
 
 
 @pytest.mark.parametrize(
@@ -226,7 +226,10 @@ def test_a_key_given_to_a_tool_that_takes_no_input_is_refused(tool_input):
         asyncio.run(ToolExecutor(registry).aexecute("probe", tool_input))
     assert tool.received == []
     assert "'x'" in str(caught.value)
-    assert caught.value.schema_hint == "    (no input)\n    Example call: {}"
+    assert caught.value.schema_hint == (
+        "    Input: none; send the empty object {} as its tool_input.\n"
+        "    Example input: {}"
+    )
 
 
 def test_a_payload_tool_receives_an_object_without_the_input_key_as_json_text():
@@ -842,8 +845,8 @@ _SHIPPED_SCHEMAS = [
 ]
 
 
-def test_every_schema_accepts_its_own_example_call_as_text():
-    """The catalog's example call is a call the executor takes, written as the model would copy it."""
+def test_every_schema_accepts_its_own_example_input_as_text():
+    """The example input of a schema is an input the executor takes, written as the model would copy it."""
     import importlib
 
     from fairlib.core.prompts import render_schema_example

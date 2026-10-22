@@ -47,14 +47,6 @@ def test_the_loop_guard_thresholds_are_refused_unless_exact_non_negative_ints(
                 build_agent(real_memory_components, **{name: value})
 
 
-def test_max_actions_per_turn_is_refused_unless_an_exact_int_of_at_least_1(
-    real_memory_components, build_agent
-):
-    for value in ("2", True, 0):
-        with pytest.raises(ConfigurationError, match="max_actions_per_turn"):
-            build_agent(real_memory_components, max_actions_per_turn=value)
-
-
 def test_unset_counts_read_the_agent_settings_section(
     real_memory_components, build_agent, restore_settings_singleton
 ):

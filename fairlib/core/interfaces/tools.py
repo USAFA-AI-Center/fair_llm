@@ -36,9 +36,18 @@ from fairlib.core.errors import (
     ToolInvocationError,
     ToolNotFoundError,
 )
-from fairlib.core.limits import exact_isinstance, exact_str, exception_text, type_name
+from fairlib.core.interfaces.planner import KEY_VALUE_LABELS, fold_label_case
+from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
+from fairlib.core.limits import (
+    bounded,
+    exact_isinstance,
+    exact_str,
+    exception_text,
+    type_name,
+)
 from fairlib.core.message import FINAL_ANSWER_TOOL
 from fairlib.core.sandbox import IsolationLevel, JsonValue, PathGrants
+from fairlib.core.text_hygiene import LONE_SURROGATE
 from fairlib.core.tool_input_schema import input_json_schema
 
 
@@ -260,6 +269,16 @@ class AbstractTool(ABC):
     production; it passes a validated instance of input_schema and renders
     the returned output, so a tool never sees a raw string and never returns
     one.
+
+    name is the key the planner dispatches on and the text the model writes
+    to call the tool, so every reply format must be able to write it: it is
+    one line with no surrounding whitespace, holds no lone surrogate (UTF-8
+    cannot encode one), and holds none of the key-value reply labels
+    (KEY_VALUE_LABELS: Thought:, Action:, tool_name:, tool_input:) in any
+    ASCII letter case (fold_label_case), also inside a word, as
+    transaction:get holds action:. Inner spaces and a colon outside a label
+    are legal. final_answer is reserved. register_tool refuses a name that
+    breaks any of these rules with ConfigurationError.
 
     input_schema is a pydantic BaseModel with named fields, not a RootModel,
     built from the tool input grammar fairlib.core.tool_input_schema states:
@@ -499,6 +518,28 @@ class AbstractTool(ABC):
 _T = TypeVar("_T", bound=AbstractTool)
 
 
+def tool_name_refusal(name: str) -> Optional[str]:
+    """Why no reply format can write name as a tool name, or None when every one can.
+
+    The registry's name rule, the tool conformance suite's name check and
+    ReActPlanner's stored turn read it, so the suite and the registry
+    refuse the same names. The label test folds ASCII case only
+    (fold_label_case), as the key-value reader matches its labels.
+    """
+    text = exact_str(name)
+    if text.splitlines() != [text]:
+        return "it holds a line break"
+    if text != text.strip():
+        return "it starts or ends with whitespace"
+    if LONE_SURROGATE.search(text):
+        return "it holds a lone surrogate, which UTF-8 cannot encode"
+    folded = fold_label_case(text)
+    for label in KEY_VALUE_LABELS:
+        if fold_label_case(label) in folded:
+            return f"it holds the key-value reply label {label!r} in some letter case"
+    return None
+
+
 class AbstractToolRegistry(ABC):
     """An interface for a class that manages a collection of tools.
 
@@ -510,16 +551,30 @@ class AbstractToolRegistry(ABC):
     result, so a rename surfaces at the type checker rather than as a
     runtime miss.
 
-    Reserved tool names: final_answer (FINAL_ANSWER_TOOL) is the planner
-    final-answer sentinel and must not be registered as a tool. register_tool
-    is a template method that enforces that, and the input_schema contract
-    AbstractTool states (_validate_input_schema), on every concrete registry
-    before calling _register_tool. A registry that adds tools another way
-    (discovery) applies both checks to each tool it adds.
+    Tool names: a name is one line with no surrounding whitespace, no lone
+    surrogate and no key-value reply label (KEY_VALUE_LABELS, in any ASCII
+    letter case), so every reply format can write it, as AbstractTool
+    states; final_answer (FINAL_ANSWER_TOOL) is the planner final-answer
+    sentinel and must not be registered as a tool. register_tool is a
+    template method that enforces both (_validate_tool_name), and the
+    input_schema contract AbstractTool states (_validate_input_schema), on
+    every concrete registry before calling _register_tool. A registry that
+    adds tools another way (discovery) applies both checks to each tool it
+    adds.
     """
 
     def _validate_tool_name(self, tool: AbstractTool) -> None:
-        """Reject tools with missing, empty, or reserved names."""
+        """Refuse a tool whose name is missing, empty, reserved, or not writable in every reply format.
+
+        A name is one line with no surrounding whitespace, holds no lone
+        surrogate, and holds none of KEY_VALUE_LABELS under fold_label_case,
+        also inside a word, so a JSON reply and a key-value reply can both
+        write it and read it back whole.
+
+        Raises:
+            ConfigurationError: Naming the name, quoted and bounded, and the
+                reason.
+        """
         name = getattr(tool, "name", None)
         if not isinstance(name, str) or not name.strip():
             raise ConfigurationError("Tool must have a non-empty str name.")
@@ -527,6 +582,14 @@ class AbstractToolRegistry(ABC):
             raise ConfigurationError(
                 f"Tool name {name!r} is reserved; it shadows the planner "
                 f"final-answer sentinel {FINAL_ANSWER_TOOL!r}."
+            )
+        reason = tool_name_refusal(name)
+        if reason is not None:
+            raise ConfigurationError(
+                f"Tool name {repr(bounded(name, MAX_QUOTED_KEY_CHARS))} is "
+                f"refused: {reason}. A tool name is one line with no "
+                "surrounding whitespace, no lone surrogate and no key-value "
+                "reply label, so every reply format can write it."
             )
 
     def _validate_input_schema(self, tool: AbstractTool) -> None:

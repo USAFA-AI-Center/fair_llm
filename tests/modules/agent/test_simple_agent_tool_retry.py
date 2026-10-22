@@ -684,7 +684,7 @@ async def test_agent_does_not_retry_when_mutating_sibling_already_ran(
 
 
 @pytest.mark.asyncio
-async def test_agent_retry_preserves_call_index_in_multi_action_turn(
+async def test_agent_retry_preserves_call_index_in_a_batch_turn(
     real_memory_components, build_agent
 ):
     retry_events: List[ToolCallRetryEvent] = []

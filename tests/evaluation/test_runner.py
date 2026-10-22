@@ -19,6 +19,7 @@ from fairlib.core.interfaces.llm import (
     ModelCapabilities,
     ModelDescription,
 )
+from fairlib.core.interfaces.planner import ReplyFormat
 from fairlib.core.message import DoneReason, Message, Usage
 from fairlib.evaluation.composition import GridComposition, load_routes
 from fairlib.evaluation.conditions import condition_by_name
@@ -31,7 +32,7 @@ from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
-from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner
 
 
 def _call(expression: str) -> str:
@@ -113,7 +114,7 @@ class ScriptedChatModel(AbstractChatModel):
 
 
 class CalculatorComposition:
-    """Builds a SimpleReAct agent over the calculator, publishing on the runner's bus."""
+    """Builds a key-value ReActPlanner agent over the calculator, publishing on the runner's bus."""
 
     def build_agent(
         self,
@@ -128,7 +129,9 @@ class CalculatorComposition:
         registry.register_tool(SafeCalculatorTool())
         return SimpleAgent(
             llm=llm,
-            planner=SimpleReActPlanner(llm, registry, stream=False),
+            planner=ReActPlanner(
+                llm, registry, reply_format=ReplyFormat.KEY_VALUE, stream=False
+            ),
             tool_executor=ToolExecutor(registry),
             memory=WorkingMemory(),
             max_steps=6,
@@ -142,7 +145,7 @@ def _run(llm, tasks, out: Path, **kwargs):
             CalculatorComposition(),
             llm,
             route="scripted",
-            planner_name="simple_react",
+            planner_name="key_value",
             condition=condition_by_name("C0"),
             tasks=tasks,
             out_dir=out,
@@ -159,7 +162,7 @@ def test_a_cell_reads_every_count_from_its_event(tmp_path: Path) -> None:
     llm = ScriptedChatModel(["no labels at all", _call("100 - 3 * 17"), _final("49")])
     cell = _run(llm, [task_by_id("T01")], tmp_path)
 
-    directory = cell_directory(tmp_path, "C0", "scripted", "simple_react", 1)
+    directory = cell_directory(tmp_path, "C0", "scripted", "key_value", 1)
     assert cell.directory == directory
     (row,) = _lines(directory / "tasks.jsonl")
     assert row["task_id"] == "T01"
@@ -205,7 +208,7 @@ def test_a_cell_reads_every_count_from_its_event(tmp_path: Path) -> None:
     cell_file = json.loads((directory / "cell.json").read_text())
     assert cell_file == {
         "condition": "C0",
-        "planner": "simple_react",
+        "planner": "key_value",
         "repetition": 1,
         "route": "scripted",
         "successes": 1,
@@ -238,7 +241,7 @@ def test_a_provider_failure_is_a_gap_rerun_once(tmp_path: Path) -> None:
     assert result.error_type == "DegradedResponse"
     assert llm.calls == 2
     (row,) = _lines(
-        cell_directory(tmp_path, "C0", "scripted", "simple_react", 1) / "tasks.jsonl"
+        cell_directory(tmp_path, "C0", "scripted", "key_value", 1) / "tasks.jsonl"
     )
     assert row["gap"] is True
 
@@ -278,7 +281,7 @@ def test_only_an_operational_failure_is_a_gap(
     assert result.gap is _GAP_BY_KIND[kind]
     assert llm.calls == (2 if _GAP_BY_KIND[kind] else 1)
     (row,) = _lines(
-        cell_directory(tmp_path, "C0", "scripted", "simple_react", 1) / "tasks.jsonl"
+        cell_directory(tmp_path, "C0", "scripted", "key_value", 1) / "tasks.jsonl"
     )
     assert row["gap"] is _GAP_BY_KIND[kind]
 
@@ -305,7 +308,7 @@ def test_the_condition_overlay_is_live_during_the_cell_and_restored(
             Probe(),
             ScriptedChatModel([_final("49")]),
             route="scripted",
-            planner_name="simple_react",
+            planner_name="key_value",
             condition=probe,
             tasks=[task_by_id("T01")],
             out_dir=tmp_path,
@@ -365,7 +368,7 @@ def test_the_composition_builds_each_task_with_only_its_tools_rooted(
     root.mkdir()
     agent = composition.build_agent(
         llm=llm,
-        planner_name="react",
+        planner_name="json_action",
         task=task_by_id("T09"),
         root=root,
         bus=AgentEventBus(),
@@ -407,7 +410,7 @@ def test_a_tool_that_declares_no_capability_is_granted_by_name(
     root.mkdir()
     agent = composition.build_agent(
         llm=composition.route("fake-route"),
-        planner_name="react",
+        planner_name="json_action",
         task=task_by_id("T09"),
         root=root,
         bus=AgentEventBus(),
@@ -423,7 +426,7 @@ def test_each_call_holds_the_step_event_of_its_own_step(tmp_path: Path) -> None:
     llm = ScriptedChatModel([_call("100 - 3 * 17"), _final("49")])
     _run(llm, [task_by_id("T01")], tmp_path)
     calls = _lines(
-        cell_directory(tmp_path, "C0", "scripted", "simple_react", 1) / "calls.jsonl"
+        cell_directory(tmp_path, "C0", "scripted", "key_value", 1) / "calls.jsonl"
     )
     steps = [
         [
@@ -479,7 +482,7 @@ def test_a_provider_failure_then_success_keeps_both_attempts(
     assert result.success is True
     assert result.gap is False
     assert slept == [2.5]
-    directory = cell_directory(tmp_path, "C0", "scripted", "simple_react", 1)
+    directory = cell_directory(tmp_path, "C0", "scripted", "key_value", 1)
     (row,) = _lines(directory / "tasks.jsonl")
     assert row["attempts"] == 2
     assert row["first_attempt_error_type"] == "DegradedResponse"
@@ -514,7 +517,7 @@ def test_a_model_that_publishes_no_request_event_gets_one_record_per_call(
     llm = _SilentScriptedModel([_call("100 - 3 * 17"), _final("49")])
     _run(llm, [task_by_id("T01")], tmp_path)
     calls = _lines(
-        cell_directory(tmp_path, "C0", "scripted", "simple_react", 1) / "calls.jsonl"
+        cell_directory(tmp_path, "C0", "scripted", "key_value", 1) / "calls.jsonl"
     )
     assert len(calls) == 2
     assert all(call["request"] is None and call["invocation"] for call in calls)
@@ -550,7 +553,7 @@ def test_a_composition_error_aborts_the_cell(tmp_path: Path) -> None:
                 Broken(),
                 ScriptedChatModel([_final("49")]),
                 route="scripted",
-                planner_name="simple_react",
+                planner_name="key_value",
                 condition=condition_by_name("C0"),
                 tasks=[task_by_id("T01")],
                 out_dir=tmp_path,
@@ -579,7 +582,7 @@ def test_a_task_past_its_deadline_is_a_timed_out_miss(tmp_path: Path) -> None:
 @pytest.mark.parametrize("name", ["../escape", "a/b", "", ".hidden", "evil\n", "x\r"])
 def test_a_cell_path_component_must_be_a_plain_name(tmp_path: Path, name) -> None:
     with pytest.raises(ConfigurationError):
-        cell_directory(tmp_path, "C0", name, "react", 1)
+        cell_directory(tmp_path, "C0", name, "json_action", 1)
 
 
 def test_a_route_alias_that_is_not_a_plain_name_is_refused(tmp_path: Path) -> None:
@@ -594,6 +597,59 @@ def test_the_planner_table_is_read_only() -> None:
 
     with pytest.raises(TypeError):
         PLANNERS["extra"] = object()  # type: ignore[index]
+
+
+def _grid_agent(tmp_path: Path, planner_name: str) -> BaseAgent:
+    routes = tmp_path / "routes.yml"
+    routes.write_text(_ROUTES)
+    composition = GridComposition(load_routes(routes))
+    root = tmp_path / "root"
+    root.mkdir(exist_ok=True)
+    return composition.build_agent(
+        llm=composition.route("fake-route"),
+        planner_name=planner_name,
+        task=task_by_id("T01"),
+        root=root,
+        bus=AgentEventBus(),
+    )
+
+
+@pytest.mark.parametrize(
+    "label, reply_format, count",
+    [
+        ("key_value", ReplyFormat.KEY_VALUE, 1),
+        ("json_action", ReplyFormat.JSON_ACTION, 1),
+        ("json_action_batch", ReplyFormat.JSON_ACTION, 16),
+    ],
+)
+def test_each_planner_label_builds_its_configuration(
+    tmp_path: Path, fake_provider, label, reply_format, count
+) -> None:
+    from fairlib.evaluation.composition import PLANNERS
+
+    assert list(PLANNERS) == ["key_value", "json_action", "json_action_batch"]
+    planner = _grid_agent(tmp_path, label).planner
+    assert type(planner) is ReActPlanner
+    assert planner.reply_format is reply_format
+    assert planner.max_actions_per_turn == count
+
+
+def test_the_batch_label_reads_the_count_when_the_agent_is_built(
+    tmp_path: Path, fake_provider
+) -> None:
+    from fairlib.core.config import settings_overlay
+
+    with settings_overlay({"tool_dispatch.max_actions_per_turn": 5}):
+        planner = _grid_agent(tmp_path, "json_action_batch").planner
+    assert planner.max_actions_per_turn == 5
+
+
+@pytest.mark.parametrize("label", ["simple_react", "react", "multi_action"])
+def test_a_removed_planner_label_is_refused(
+    tmp_path: Path, fake_provider, label
+) -> None:
+    with pytest.raises(ConfigurationError, match=f"Unknown planner '{label}'"):
+        _grid_agent(tmp_path, label)
 
 
 @pytest.mark.parametrize(
@@ -659,7 +715,7 @@ def test_a_timed_out_task_keeps_the_calls_recorded_before_its_deadline(
     assert result.error_type == "TimeoutError"
     assert result.model_calls == 1
     calls = _lines(
-        cell_directory(tmp_path, "C0", "scripted", "simple_react", 1) / "calls.jsonl"
+        cell_directory(tmp_path, "C0", "scripted", "key_value", 1) / "calls.jsonl"
     )
     assert calls[0]["invocation"]["payload"]["outcome"] == "completed"
     assert any(e["event_type"] == "ToolCallPostEvent" for e in calls[0]["events"])
@@ -672,7 +728,7 @@ def test_a_degraded_call_is_recorded_on_its_call_with_its_retry_after(
     llm = ScriptedChatModel([_rate_limited(2.5), _final("49")])
     _run(llm, [task_by_id("T01")], tmp_path)
     calls = _lines(
-        cell_directory(tmp_path, "C0", "scripted", "simple_react", 1) / "calls.jsonl"
+        cell_directory(tmp_path, "C0", "scripted", "key_value", 1) / "calls.jsonl"
     )
     first = [call for call in calls if call["attempt"] == 1]
     degraded = [
@@ -741,7 +797,7 @@ def test_a_run_cell_refused_by_an_active_overlay_leaves_the_cell_untouched(
         [task_by_id("T01")],
         tmp_path,
     )
-    directory = cell_directory(tmp_path, "C0", "scripted", "simple_react", 1)
+    directory = cell_directory(tmp_path, "C0", "scripted", "key_value", 1)
     before = {
         name: (directory / name).read_bytes()
         for name in ("calls.jsonl", "tasks.jsonl", "cell.json")
@@ -791,13 +847,13 @@ def test_a_route_that_does_not_declare_response_schema_is_recorded_not_declared(
             CalculatorComposition(),
             llm,
             route="scripted",
-            planner_name="simple_react",
+            planner_name="key_value",
             tasks=[task_by_id("T01")],
             condition=condition_by_name("C3"),
             out_dir=tmp_path,
         )
     )
-    directory = cell_directory(tmp_path, "C3", "scripted", "simple_react", 1)
+    directory = cell_directory(tmp_path, "C3", "scripted", "key_value", 1)
     (row,) = _lines(directory / "tasks.jsonl")
     assert row["schema_declared"] is False
     assert row["schema_calls"] == 0
@@ -818,7 +874,7 @@ def test_a_declaring_route_counts_the_calls_that_carried_the_schema(
             CalculatorComposition(),
             llm,
             route="scripted",
-            planner_name="simple_react",
+            planner_name="key_value",
             condition=condition_by_name("C3"),
             tasks=[task_by_id("T01")],
             out_dir=tmp_path,
@@ -932,7 +988,7 @@ def test_the_strict_condition_reaches_the_planner_of_a_real_cell(
                 CalculatorComposition(),
                 ScriptedChatModel(list(script)),
                 route="scripted",
-                planner_name="simple_react",
+                planner_name="key_value",
                 condition=condition_by_name(condition),
                 tasks=[task_by_id("T01")],
                 out_dir=tmp_path / condition,

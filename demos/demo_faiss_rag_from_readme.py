@@ -20,6 +20,9 @@ from pathlib import Path
 from sentence_transformers import CrossEncoder
 
 from fairlib import (
+    CrossEncoderRerankingRetriever,
+    DocumentProcessor,
+    FaissVectorStore,
     HuggingFaceAdapter,
     LongTermMemory,
     RAGQueryTool,
@@ -34,9 +37,6 @@ from fairlib import (
     WorkingMemory,
     settings,
 )
-from fairlib.modules.memory.retriever_rerank import CrossEncoderRerankingRetriever
-from fairlib.modules.memory.vector_faiss import FaissVectorStore
-from fairlib.utils.document_processor import DocumentProcessor
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"

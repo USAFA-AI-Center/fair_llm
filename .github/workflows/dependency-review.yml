@@ -1,11 +1,5 @@
 name: Dependency Review
 
-# Evaluates dependency changes introduced by a PR (not the same as Dependabot).
-# On this private repository the GitHub dependency graph / GHAS path is often
-# unavailable. When unavailable, this workflow records UNAVAILABLE and does not
-# pretend the PR is clean - the hard compensating gate is pip-audit in
-# security.yml.
-
 on:
   pull_request:
     branches: [main]

@@ -15,10 +15,10 @@ import json
 import pytest
 
 from fairlib.core.errors import PlannerParseError
+from fairlib.core.interfaces.planner import ReplyFormat
 from fairlib.core.message import FinalAnswer
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.react_planner import ReActPlanner
-from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 from fairlib.modules.planning.streaming import KVFinalAnswerStreamFilter
 
 HEAD = "Thought: I have what I need.\nAction:\ntool_name: final_answer\n"
@@ -129,10 +129,14 @@ def _chunkings(text: str) -> list[list[str]]:
     return ways
 
 
-def _simple_parse(text: str) -> FinalAnswer:
-    step = SimpleReActPlanner(llm=None, tool_registry=ToolRegistry())._parse_response(
-        text
+def _key_value_planner() -> ReActPlanner:
+    return ReActPlanner(
+        llm=None, tool_registry=ToolRegistry(), reply_format=ReplyFormat.KEY_VALUE
     )
+
+
+def _key_value_parse(text: str) -> FinalAnswer:
+    step = _key_value_planner()._parse_response(text)
     assert isinstance(step, FinalAnswer)
     return step
 
@@ -146,14 +150,7 @@ def _react_parse(text: str) -> FinalAnswer:
 @pytest.mark.parametrize(
     ("text", "answer"), [c[1:] for c in READ], ids=[c[0] for c in READ]
 )
-def test_simple_react_parser_reads_the_text_object(text, answer):
-    assert _simple_parse(text).text == answer
-
-
-@pytest.mark.parametrize(
-    ("text", "answer"), [c[1:] for c in READ], ids=[c[0] for c in READ]
-)
-def test_the_stream_matches_the_simple_react_parser(text, answer):
+def test_the_stream_matches_the_key_value_parser(text, answer):
     for chunks in _chunkings(text):
         assert _stream(text, chunks) == answer, chunks
 
@@ -168,14 +165,14 @@ def test_a_json_shaped_final_answer_streams_nothing_and_both_parsers_return_it()
             },
         }
     )
-    assert _simple_parse(text).text == "Line one\nLine two"
+    assert _key_value_parse(text).text == "Line one\nLine two"
     assert _react_parse(text).text == "Line one\nLine two"
     assert _stream(text, [text]) == ""
 
 
 def test_a_prose_preamble_does_not_change_the_body():
     text = "Here is my answer.\n" + READ[0][1]
-    assert _simple_parse(text).text == READ[0][2]
+    assert _key_value_parse(text).text == READ[0][2]
     for chunks in _chunkings(text):
         assert _stream(text, chunks) == READ[0][2], chunks
 
@@ -202,7 +199,7 @@ def _one_line_variants() -> list[tuple[str, str]]:
     ids=[v[0] for v in _one_line_variants()],
 )
 def test_one_line_action_head_streams_what_the_parser_commits(text):
-    simple = _simple_parse(text).text
+    simple = _key_value_parse(text).text
     for chunks in _chunkings(text):
         assert _stream(text, chunks) == simple, chunks
 
@@ -211,7 +208,7 @@ def test_one_line_action_head_streams_what_the_parser_commits(text):
 def test_a_whitespace_only_body_is_refused_and_streams_nothing(body):
     text = HEAD + "tool_input:" + body
     with pytest.raises(PlannerParseError):
-        _simple_parse(text)
+        _key_value_parse(text)
     for chunks in _chunkings(text):
         assert _stream(text, chunks) == ""
 
@@ -220,7 +217,7 @@ def test_a_whitespace_only_body_is_refused_and_streams_nothing(body):
     ("case_id", "text", "answer"), CASES, ids=[c[0] for c in CASES]
 )
 def test_the_parser_reads_only_the_text_object(case_id, text, answer):
-    planner = SimpleReActPlanner(llm=None, tool_registry=ToolRegistry())
+    planner = _key_value_planner()
     if case_id in _STRICT_READ:
         assert planner._parse_response(text).text == answer
         return
@@ -228,7 +225,7 @@ def test_the_parser_reads_only_the_text_object(case_id, text, answer):
         planner._parse_response(text)
 
 
-@pytest.mark.parametrize("parse", [_simple_parse, _react_parse])
+@pytest.mark.parametrize("parse", [_key_value_parse, _react_parse])
 def test_a_text_object_followed_by_more_text_is_refused_and_streams_its_text(parse):
     text = HEAD + 'tool_input: {"text": "Paris."}\nIt is the capital.\n'
     with pytest.raises(PlannerParseError):

@@ -600,7 +600,12 @@ def test_simple_agent_wires_event_bus_to_llm():
     llm = MagicMock(spec=AbstractChatModel)
     agent = SimpleAgent(
         llm=llm,
-        planner=MagicMock(spec=AbstractPlanner, tool_registry=None, llm=None),
+        planner=MagicMock(
+            spec=AbstractPlanner,
+            tool_registry=None,
+            llm=None,
+            max_actions_per_turn=None,
+        ),
         tool_executor=MagicMock(spec=AbstractToolExecutor),
         memory=MagicMock(),
     )

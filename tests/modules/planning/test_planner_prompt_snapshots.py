@@ -1,11 +1,12 @@
-"""Byte-exact prompt snapshots for the four text planners.
+"""Byte-exact prompt snapshots for the three ReActPlanner configurations.
 
 fairlib ships no prompt content, so what these snapshots pin IS the
-framework's entire contribution to the prompt: each planner's mandatory
-format instructions and the rendered tool or worker catalog (plus the
-user-builder merge path). These tests pin the full message list each
-planner builds for a fixed registry, history, and input against checked-in
-snapshot files.
+framework's entire contribution to the prompt: each configuration's
+mandatory format instructions and the rendered tool or worker catalog (plus
+the user-builder merge path). These tests pin the full message list each
+configuration builds for a fixed registry, history, and input against
+checked-in snapshot files, named after the configuration (key_value,
+json_action, json_action_batch).
 
 Regenerating a snapshot is a DELIBERATE act: run with the environment
 variable PLANNER_SNAPSHOT_WRITE=1 and commit the diff with an explanation.
@@ -17,8 +18,9 @@ import os
 from pathlib import Path
 
 import pytest
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
+from fairlib.core.interfaces.planner import ReplyFormat
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -28,6 +30,7 @@ from fairlib.core.interfaces.tools import (
 )
 from fairlib.core.message import OBSERVATION_MARKER_KEY, Message
 from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.modules.planning.react_planner import ReActPlanner
 
 SNAPSHOT_DIR = Path(__file__).parent / "snapshots"
 WRITE_MODE = os.environ.get("PLANNER_SNAPSHOT_WRITE") == "1"
@@ -60,10 +63,42 @@ class _EchoTool(AbstractTool):
         return TextResult(result=tool_input.input)
 
 
+class _ClosedInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class _ClockTool(AbstractTool):
+    name = "clock_tool"
+    description = "Returns the current time (a closed tool with no fields)."
+    input_schema = _ClosedInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    async def acall(self, tool_input: _ClosedInput) -> ToolOutput:
+        return TextResult(result="noon")
+
+
+class _OpenInput(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+
+class _NoteTool(AbstractTool):
+    name = "note_tool"
+    description = "Records a note (an open tool with no fields)."
+    input_schema = _OpenInput
+    output_schema = TextResult
+    side_effect = SideEffect.MUTATING
+
+    async def acall(self, tool_input: _OpenInput) -> ToolOutput:
+        return TextResult(result="noted")
+
+
 def _registry() -> ToolRegistry:
     registry = ToolRegistry()
     registry.register_tool(_PairTool())
     registry.register_tool(_EchoTool())
+    registry.register_tool(_ClockTool())
+    registry.register_tool(_NoteTool())
     return registry
 
 
@@ -113,111 +148,66 @@ def _check(name: str, rendered: str) -> None:
         raise AssertionError(f"prompt bytes changed for {name}:\n{diff}")
 
 
-def test_react_planner_prompt_snapshot():
-    from fairlib.modules.planning.react_planner import ReActPlanner
+# The configurations: name -> the ReActPlanner keywords that select it.
+_SETTINGS = {
+    "json_action": {},
+    "key_value": {"reply_format": ReplyFormat.KEY_VALUE},
+    "json_action_batch": {"max_actions_per_turn": 16},
+}
+KINDS = list(_SETTINGS)
 
-    planner = ReActPlanner(llm=None, tool_registry=_registry())
+
+def _planner(kind: str, **kwargs) -> ReActPlanner:
+    return ReActPlanner(
+        llm=None, tool_registry=_registry(), **{**_SETTINGS[kind], **kwargs}
+    )
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_planner_prompt_snapshot(kind):
+    planner = _planner(kind)
     messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
-    _check("react_planner", _render(messages))
+    _check(kind, _render(messages))
 
 
-def test_simple_react_planner_prompt_snapshot():
-    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
-
-    planner = SimpleReActPlanner(llm=None, tool_registry=_registry())
-    messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
-    _check("simple_react_planner", _render(messages))
-
-
-def test_simple_react_planner_empty_input_snapshot():
-    # Every text planner synthesizes a continuation prompt when user_input is
-    # None (the loop's continuation signal) and history is non-empty; the
-    # synthesized text is part of the planner's prompt contract and is
-    # pinned here.
-    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
-
-    planner = SimpleReActPlanner(llm=None, tool_registry=_registry())
+@pytest.mark.parametrize("kind", KINDS)
+def test_planner_continuation_snapshot(kind):
+    # A None input with history (the loop's continuation signal) ends the
+    # request on the synthesized continuation turn, which is part of the
+    # planner's prompt contract and is pinned here.
+    planner = _planner(kind)
     messages = planner._prepare_and_build_messages(_history(), None)
-    _check("simple_react_planner_empty_input", _render(messages))
-
-
-def test_react_planner_continuation_snapshot():
-    from fairlib.modules.planning.react_planner import ReActPlanner
-
-    planner = ReActPlanner(llm=None, tool_registry=_registry())
-    messages = planner._prepare_and_build_messages(_history(), None)
-    _check("react_planner_continuation", _render(messages))
-
-
-def test_multi_action_planner_continuation_snapshot():
-    from fairlib.modules.planning.multi_action_planner import (
-        MultiActionReActPlanner,
-    )
-
-    planner = MultiActionReActPlanner(
-        llm=None, tool_registry=_registry(), max_actions_per_turn=16
-    )
-    messages = planner._prepare_and_build_messages(_history(), None)
-    _check("multi_action_planner_continuation", _render(messages))
-
-
-def test_multi_action_planner_prompt_snapshot():
-    from fairlib.modules.planning.multi_action_planner import (
-        MultiActionReActPlanner,
-    )
-
-    planner = MultiActionReActPlanner(
-        llm=None, tool_registry=_registry(), max_actions_per_turn=16
-    )
-    messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
-    _check("multi_action_planner", _render(messages))
-
-
-def test_simple_react_planner_continuation_snapshot():
-    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
-
-    planner = SimpleReActPlanner(llm=None, tool_registry=_registry())
-    messages = planner._prepare_and_build_messages(_history(), None)
-    _check("simple_react_planner_continuation", _render(messages))
+    _check(f"{kind}_continuation", _render(messages))
 
 
 # A fixed instant, so the snapshot with the time line on is byte-stable.
 _PINNED_INSTANT = "2026-09-29T00:45:10-06:00"
 
 
-@pytest.mark.parametrize(
-    "kind",
-    ["react", "simple_react", "multi_action"],
-)
+@pytest.mark.parametrize("kind", KINDS)
 def test_planner_prompt_snapshot_with_the_time_line_on(
     kind, restore_settings_singleton
 ):
     from fairlib.core.config import settings_overlay
 
-    kwargs = {"max_actions_per_turn": 16} if kind == "multi_action" else {}
     with settings_overlay(
         {
             "prompts.temporal_context": True,
             "prompts.temporal_context_time": _PINNED_INSTANT,
         }
     ):
-        planner = _planner(kind, **kwargs)
+        planner = _planner(kind)
         messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
-    _check(f"{kind}_planner_temporal_on", _render(messages))
+    _check(f"{kind}_temporal_on", _render(messages))
 
 
-def test_multi_action_prompt_states_batching_rule_once():
+def test_a_batch_prompt_states_batching_rule_once():
     # The planner states only its per-turn ceiling; the schedule is the
     # catalog's generated rule, stated once as the first catalog line, and
     # fairlib contributes no examples - the prompt is contract and catalog.
     from fairlib.core.prompts import render_scheduling_rule
-    from fairlib.modules.planning.multi_action_planner import (
-        MultiActionReActPlanner,
-    )
 
-    planner = MultiActionReActPlanner(
-        llm=None, tool_registry=_registry(), max_actions_per_turn=16
-    )
+    planner = _planner("json_action_batch")
     messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
     system_prompt = messages[0].content
     rule = render_scheduling_rule(True)
@@ -243,22 +233,6 @@ def test_multi_action_prompt_states_batching_rule_once():
     )
 
 
-def _planner(kind: str, **kwargs):
-    if kind == "react":
-        from fairlib.modules.planning.react_planner import ReActPlanner
-
-        return ReActPlanner(llm=None, tool_registry=_registry(), **kwargs)
-    if kind == "simple_react":
-        from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
-
-        return SimpleReActPlanner(llm=None, tool_registry=_registry(), **kwargs)
-    from fairlib.modules.planning.multi_action_planner import (
-        MultiActionReActPlanner,
-    )
-
-    return MultiActionReActPlanner(llm=None, tool_registry=_registry(), **kwargs)
-
-
 def _assert_no_schedule(system_prompt: str) -> None:
     from fairlib.core.prompts import render_scheduling_rule
 
@@ -267,15 +241,9 @@ def _assert_no_schedule(system_prompt: str) -> None:
     assert render_scheduling_rule(False) not in system_prompt
 
 
-@pytest.mark.parametrize("kind", ["react", "simple_react"])
-def test_react_and_simple_react_catalogs_carry_no_effect_line(kind):
+@pytest.mark.parametrize("kind", ["json_action", "key_value"])
+def test_one_action_catalogs_carry_no_effect_line(kind):
     planner = _planner(kind)
-    messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
-    _assert_no_schedule(messages[0].content)
-
-
-def test_a_multi_action_planner_with_ceiling_one_shows_no_schedule():
-    planner = _planner("multi_action", max_actions_per_turn=1)
     messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
     _assert_no_schedule(messages[0].content)
 
@@ -284,7 +252,6 @@ def test_user_builder_merge_snapshot():
     # The merge path for a user-supplied builder must also stay byte-stable:
     # mandatory instructions prepended, user content preserved after them.
     from fairlib.core.prompts import FormatInstruction, PromptBuilder, RoleDefinition
-    from fairlib.modules.planning.react_planner import ReActPlanner
 
     builder = PromptBuilder()
     builder.role_definition = RoleDefinition("You are a custom test agent.")
@@ -293,43 +260,13 @@ def test_user_builder_merge_snapshot():
     )
     planner = ReActPlanner(llm=None, tool_registry=_registry(), prompt_builder=builder)
     messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
-    _check("react_planner_user_builder", _render(messages))
-
-
-def test_continuation_nudge_triggers_on_none_not_empty_string():
-    """None is the one continuation signal. A None input with
-    history synthesizes the nudge; an explicit empty string does not (it
-    passes through and simply appends no user message)."""
-    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
-
-    planner = SimpleReActPlanner(llm=None, tool_registry=_registry())
-    history = _history()
-
-    resolved_none = planner._resolve_user_input(history, None)
-    assert resolved_none is not None
-    assert "final_answer" in resolved_none
-
-    resolved_empty = planner._resolve_user_input(history, "")
-    assert resolved_empty == ""
+    _check("json_action_user_builder", _render(messages))
 
 
 def _system_prompts():
-    from fairlib.modules.planning.multi_action_planner import (
-        MultiActionReActPlanner,
-    )
-    from fairlib.modules.planning.react_planner import ReActPlanner
-    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
-
-    planners = (
-        ReActPlanner(llm=None, tool_registry=_registry()),
-        SimpleReActPlanner(llm=None, tool_registry=_registry()),
-        MultiActionReActPlanner(
-            llm=None, tool_registry=_registry(), max_actions_per_turn=16
-        ),
-    )
-    for planner in planners:
-        messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
-        yield type(planner).__name__, messages[0].content
+    for kind in KINDS:
+        messages = _planner(kind)._prepare_and_build_messages(_history(), USER_INPUT)
+        yield kind, messages[0].content
 
 
 def test_every_demonstrated_action_block_carries_the_tool_name_line():
@@ -366,7 +303,7 @@ _BUILDER_HEADERS = {
 }
 
 
-@pytest.mark.parametrize("kind", ["react", "simple_react", "multi_action"])
+@pytest.mark.parametrize("kind", KINDS)
 def test_no_planner_header_under_the_builders(kind):
     planner = _planner(kind)
     system_prompt = planner._prepare_and_build_messages(_history(), USER_INPUT)[
@@ -378,43 +315,40 @@ def test_no_planner_header_under_the_builders(kind):
         assert marker not in system_prompt
 
 
-@pytest.mark.parametrize("kind", ["react", "simple_react", "multi_action"])
-def test_no_backtick_outside_the_fence_sentence(kind):
-    # The json fence is named only as what not to write; no other text in
-    # the prompt carries Markdown code formatting.
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_system_prompt_holds_no_backtick(kind):
+    # No text in the prompt carries Markdown code formatting.
     planner = _planner(kind)
     system_prompt = planner._prepare_and_build_messages(_history(), USER_INPUT)[
         0
     ].content
-    assert "`" not in system_prompt.replace("```json", "")
+    assert "`" not in system_prompt
 
 
 def _constrained_planner(kind: str):
     """A planner whose model declares response_schema and carries any schema."""
     from tests.modules.planning.scripted_model import SchemaReplyModel
 
-    planner = _planner(
-        kind,
-        **({"max_actions_per_turn": 16} if kind == "multi_action" else {}),
-    )
+    planner = _planner(kind)
     planner.llm = SchemaReplyModel("{}")
     return planner
 
 
-@pytest.mark.parametrize("kind", ["react", "simple_react", "multi_action"])
-def test_planner_prompt_snapshot_on_a_constrained_call(kind):
-    planner = _constrained_planner(kind)
-    assert planner._call_path().constrained
-    messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
-    _check(f"{kind}_planner_constrained", _render(messages))
-
-
-@pytest.mark.parametrize("kind", ["react", "multi_action"])
-def test_a_json_planner_teaches_the_same_prompt_on_both_paths(kind):
+@pytest.mark.parametrize(
+    "kind, text_kind",
+    [
+        ("json_action", "json_action"),
+        ("json_action_batch", "json_action_batch"),
+        ("key_value", "json_action"),
+    ],
+    ids=["json_action", "json_action_batch", "key_value"],
+)
+def test_a_constrained_call_teaches_the_json_prompt_of_its_count(kind, text_kind):
+    # A JSON configuration teaches the same prompt on both paths; a key-value
+    # configuration's constrained call teaches the JSON prompt at one action.
     constrained = _constrained_planner(kind)
-    text = _planner(
-        kind, **({"max_actions_per_turn": 16} if kind == "multi_action" else {})
-    )
+    assert constrained._call_path().constrained
+    text = _planner(text_kind)
     assert not text._call_path().constrained
     assert _render(
         constrained._prepare_and_build_messages(_history(), USER_INPUT)

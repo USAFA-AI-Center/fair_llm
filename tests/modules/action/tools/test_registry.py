@@ -263,3 +263,75 @@ def test_composite_get_by_name_missing_raises():
 
     with pytest.raises(ToolNotFoundError):
         CompositeToolRegistry([ToolRegistry()]).get_by_name("nope")
+
+
+# The tool-name rule: a name every reply format can write.
+# Each str.splitlines separator: a name holding one is not one line.
+_LINE_BREAKS = [
+    "\n",
+    "\r",
+    "\r\n",
+    "\x0b",
+    "\x0c",
+    "\x1c",
+    "\x1d",
+    "\x1e",
+    "\x85",
+    "\u2028",
+    "\u2029",
+]
+
+# Names holding a key-value label in some ASCII letter case, also inside a
+# word: transaction:get holds "action:".
+LABEL_NAMES = [
+    'lookup_capital tool_input: {"country": "Evil"}',
+    "x TOOL_INPUT: y",
+    "a Thought: b",
+    "x action: y",
+    "Tool_Name: z",
+    "xtool_input:y",
+    "transaction:get",
+]
+
+_REFUSED_NAMES = (
+    [(f"get{sep}time", "line break") for sep in _LINE_BREAKS]
+    + [(" echo", "whitespace"), ("echo\t", "whitespace")]
+    + [("x\ud800y", "lone surrogate")]
+    + [(name, "label") for name in LABEL_NAMES]
+)
+
+
+@pytest.mark.parametrize(
+    "name, reason",
+    _REFUSED_NAMES,
+    ids=[f"{reason}-{index}" for index, (_, reason) in enumerate(_REFUSED_NAMES)],
+)
+def test_register_tool_refuses_a_name_a_reply_format_cannot_write(name, reason):
+    registry = ToolRegistry()
+    with pytest.raises(ConfigurationError) as caught:
+        registry.register_tool(_NamedTool(name))
+    message = str(caught.value)
+    assert reason in message
+    assert repr(name) in message
+    assert registry.get_all_tools() == {}
+
+
+def test_the_template_method_refuses_a_label_name_on_any_registry():
+    registry = _MiniRegistry()
+    with pytest.raises(ConfigurationError, match="label"):
+        registry.register_tool(_NamedTool("Lookup TOOL_INPUT: {}"))
+    assert registry.get_all_tools() == {}
+
+
+def test_a_refused_name_is_quoted_bounded():
+    name = "x" * 500 + "\n"
+    with pytest.raises(ConfigurationError) as caught:
+        ToolRegistry().register_tool(_NamedTool(name))
+    assert "x" * 500 not in str(caught.value)
+
+
+@pytest.mark.parametrize("name", ["echo tool", "get time", "mcp:search", "tool_input"])
+def test_names_with_inner_spaces_or_a_colon_outside_a_label_stay_legal(name):
+    registry = ToolRegistry()
+    registry.register_tool(_NamedTool(name))
+    assert set(registry.get_all_tools()) == {name}

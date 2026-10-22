@@ -40,10 +40,10 @@ from fairlib import (
     AbstractTool,
     BasicSecurityManager,
     HuggingFaceAdapter,
+    ReActPlanner,
     RoleDefinition,
     SideEffect,
     SimpleAgent,
-    SimpleReActPlanner,
     TextResult,
     ToolConformanceCase,
     ToolExecutor,
@@ -159,7 +159,7 @@ async def ask_the_agent() -> None:
     llm = HuggingFaceAdapter(MODEL_NAME)
     registry = ToolRegistry()
     registry.register_tool(UnitConverterTool())
-    planner = SimpleReActPlanner(llm, registry)
+    planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a navigation assistant. You cannot convert units yourself: for "
         "any unit conversion you MUST call the convert_length tool first, then "

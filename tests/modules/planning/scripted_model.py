@@ -1,9 +1,11 @@
-"""A chat model that returns one fixed completion, for driving a planner through aplan."""
+"""Scripted chat models and a sample tool registry, for driving a planner through aplan."""
 
 from __future__ import annotations
 
 import asyncio
 from typing import Any, AsyncIterator, Dict, Iterator, List, Mapping, Optional
+
+from pydantic import BaseModel, Field
 
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.event_bus import AbstractEventBus
@@ -12,7 +14,46 @@ from fairlib.core.interfaces.llm import (
     ModelCapabilities,
     ModelDescription,
 )
+from fairlib.core.interfaces.tools import (
+    AbstractTool,
+    SideEffect,
+    TextResult,
+    ToolOutput,
+)
 from fairlib.core.message import FinalAnswer, Message, ToolCallBatch
+from fairlib.modules.action.tools.registry import ToolRegistry
+
+# A one-message history, for a planner call that is not the first turn.
+HISTORY = [Message(role="user", content="hello")]
+
+
+class _FieldyInput(BaseModel):
+    query: str = Field(description="What to look for.")
+    limit: int = Field(default=3, description="How many results.")
+
+
+def _make_tool(tool_name: str) -> AbstractTool:
+    """A read-only tool named tool_name that takes a query and a limit."""
+
+    class _Tool(AbstractTool):
+        name = tool_name
+        description = f"Test tool {tool_name}."
+        input_schema = _FieldyInput
+        output_schema = TextResult
+        side_effect = SideEffect.READ_ONLY
+
+        async def acall(self, tool_input) -> ToolOutput:
+            return TextResult(result=tool_name)
+
+    return _Tool()
+
+
+def _registry(n: int = 12) -> ToolRegistry:
+    """A registry of n such tools, named tool_00, tool_01 and on."""
+    registry = ToolRegistry()
+    for i in range(n):
+        registry.register_tool(_make_tool(f"tool_{i:02d}"))
+    return registry
 
 
 class ReplyModel(AbstractChatModel):
@@ -104,12 +145,13 @@ def plan_text(
     text: str,
     *,
     bus: Optional[AbstractEventBus] = None,
-    provider: str = "test",
 ) -> FinalAnswer | ToolCallBatch:
-    """Run one aplan of planner_class over registry with text as the model's completion."""
-    planner = planner_class(
-        llm=ReplyModel(text), tool_registry=registry, provider=provider, stream=False
-    )
+    """Run one aplan of planner_class over registry with text as the model's completion.
+
+    planner_class is any callable that takes the planner's llm and
+    tool_registry keywords, a configuration of ReActPlanner included.
+    """
+    planner = planner_class(llm=ReplyModel(text), tool_registry=registry, stream=False)
     if bus is not None:
         planner.bind_event_bus(bus)
     return asyncio.run(planner.aplan([], "go"))

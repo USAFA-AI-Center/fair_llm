@@ -52,7 +52,11 @@ Each component has a distinct role in processing information:
   behavior.
 \item
   \textbf{Planner (The Pipeline Controller)}: The \texttt{ReActPlanner} is
-  the primary control unit and cognitive engine of the pipeline. Its
+  the primary control unit and cognitive engine of the pipeline. It is
+  one class with two settings, its reply format (\texttt{reply\_format},
+  JSON by default, as in the walkthrough below) and the number of tool
+  calls one reply may hold (\texttt{max\_actions\_per\_turn}, 1 by
+  default). Its
   ultimate responsibility is to \textbf{decide the
   agent's next logical step} toward achieving the
   user's goal. While it delegates the low-level data

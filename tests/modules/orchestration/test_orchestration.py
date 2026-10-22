@@ -14,6 +14,7 @@ import pytest
 
 import fairlib.modules.orchestration.queue as queue_module
 from fairlib.core.base_agent import BaseAgent
+from fairlib.core.config import settings_overlay
 from fairlib.core.errors import (
     ConfigurationError,
     DuplicateJobError,
@@ -31,7 +32,7 @@ from fairlib.core.events import (
     JobReleasedEvent,
     JobRestartEvent,
 )
-from fairlib.core.interfaces.orchestration import JobStatus, OrchestrationLimits
+from fairlib.core.interfaces.orchestration import JobStatus
 from fairlib.core.interfaces.session import SessionStatus
 from fairlib.core.message import Message
 from fairlib.core.session import JsonSessionStore
@@ -135,6 +136,16 @@ class _RecordingSessionStore(JsonSessionStore):
         return super().save_agent(session_id, agent, metadata=metadata, status=status)
 
 
+def _caps(**values: float):
+    """Set limits.orchestration fields for a block.
+
+    A queue or runner built inside the block keeps those caps after it ends.
+    """
+    return settings_overlay(
+        {f"limits.orchestration.{name}": value for name, value in values.items()}
+    )
+
+
 def _runner(queue, tmp_path, **kwargs):
     sessions = kwargs.pop("sessions", None) or JsonSessionStore(tmp_path / "sessions")
     return CheckpointWorkRunner(
@@ -148,13 +159,13 @@ def _runner(queue, tmp_path, **kwargs):
 def test_file_queue_atomic_claim_across_instances(tmp_path: Path):
     """Two FileWorkQueue instances (two processes' stand-in) share one root."""
     root = tmp_path / "q"
-    q1 = FileWorkQueue(root, limits=OrchestrationLimits(max_attempts=0))
+    q1 = FileWorkQueue(root)
     q1.enqueue({"task": "a"}, job_id="a")
     q1.enqueue({"task": "b"}, job_id="b")
     claimed: list[str] = []
 
     def worker(name: str) -> None:
-        queue = FileWorkQueue(root, limits=OrchestrationLimits(max_attempts=0))
+        queue = FileWorkQueue(root)
         job = queue.claim(worker_id=name)
         if job is not None:
             claimed.append(job.job_id)
@@ -229,9 +240,8 @@ def test_file_queue_renew_prevents_lease_reclaim(
     """renew extends lease so a live worker is not reclaimed."""
     now = 100.0
     monkeypatch.setattr(queue_module.time, "time", lambda: now)
-    queue = FileWorkQueue(
-        tmp_path / "q", limits=OrchestrationLimits(claim_lease_seconds=0.2)
-    )
+    with _caps(claim_lease_seconds=0.2):
+        queue = FileWorkQueue(tmp_path / "q")
     queue.enqueue({"y": 2}, job_id="job2")
     claimed = queue.claim(worker_id="a")
     assert claimed is not None
@@ -266,11 +276,8 @@ def test_file_queue_max_attempts_dead_letters(tmp_path: Path):
     bus = AgentEventBus()
     dead = []
     bus.subscribe(JobDeadLetterEvent, dead.append)
-    queue = FileWorkQueue(
-        tmp_path / "q",
-        events=bus,
-        limits=OrchestrationLimits(claim_lease_seconds=0.05, max_attempts=1),
-    )
+    with _caps(claim_lease_seconds=0.05, max_attempts=1):
+        queue = FileWorkQueue(tmp_path / "q", events=bus)
     queue.enqueue({"z": 3}, job_id="job3")
     first = queue.claim(worker_id="a")
     assert first is not None
@@ -293,13 +300,8 @@ def test_file_queue_release_respects_max_attempts(tmp_path: Path):
     bus.subscribe(JobDeadLetterEvent, lambda event: event_order.append("dead-letter"))
     bus.subscribe(JobReleasedEvent, lambda event: event_order.append("released"))
     bus.subscribe(JobRestartEvent, restarts.append)
-    queue = FileWorkQueue(
-        tmp_path / "q",
-        events=bus,
-        limits=OrchestrationLimits(
-            claim_lease_seconds=30.0, max_attempts=2, base_backoff_seconds=0.0
-        ),
-    )
+    with _caps(claim_lease_seconds=30.0, max_attempts=2, base_backoff_seconds=0.0):
+        queue = FileWorkQueue(tmp_path / "q", events=bus)
     queue.enqueue({"goal": "x"}, job_id="loop")
     for _ in range(2):
         job = queue.claim(worker_id="w")
@@ -317,10 +319,8 @@ def test_file_queue_release_respects_max_attempts(tmp_path: Path):
 
 
 def test_file_queue_confirm_and_complete_reject_stale_token(tmp_path: Path):
-    queue = FileWorkQueue(
-        tmp_path / "q",
-        limits=OrchestrationLimits(claim_lease_seconds=0.05, max_attempts=0),
-    )
+    with _caps(claim_lease_seconds=0.05, max_attempts=0):
+        queue = FileWorkQueue(tmp_path / "q")
     queue.enqueue({"g": 1}, job_id="job")
     first = queue.claim(worker_id="old")
     assert first is not None
@@ -382,11 +382,8 @@ def test_file_queue_emits_claim_and_reclaim_events(tmp_path: Path):
     reclaimed_events = []
     bus.subscribe(JobClaimedEvent, claimed_events.append)
     bus.subscribe(JobReclaimedEvent, reclaimed_events.append)
-    queue = FileWorkQueue(
-        tmp_path / "q",
-        events=bus,
-        limits=OrchestrationLimits(claim_lease_seconds=0.05, max_attempts=0),
-    )
+    with _caps(claim_lease_seconds=0.05, max_attempts=0):
+        queue = FileWorkQueue(tmp_path / "q", events=bus)
     queue.enqueue({"t": 1}, job_id="e1")
     job = queue.claim(worker_id="a")
     assert job is not None
@@ -418,9 +415,8 @@ def test_file_queue_fails_when_private_permissions_cannot_be_enforced(
 
 
 def _mp_renewing_worker(root: str, job_id: str, worker_id: str, hold_s: float) -> None:
-    queue = FileWorkQueue(
-        root, limits=OrchestrationLimits(claim_lease_seconds=2.0, max_attempts=0)
-    )
+    with _caps(claim_lease_seconds=2.0, max_attempts=0):
+        queue = FileWorkQueue(root)
     job = queue.claim(worker_id=worker_id)
     if job is None or job.job_id != job_id:
         return
@@ -438,18 +434,15 @@ def _mp_renewing_worker(root: str, job_id: str, worker_id: str, hold_s: float) -
 
 def test_file_queue_multiprocess_renew_excludes_second_worker(tmp_path: Path):
     root = str(tmp_path / "q")
-    queue = FileWorkQueue(
-        root, limits=OrchestrationLimits(claim_lease_seconds=2.0, max_attempts=0)
-    )
+    with _caps(claim_lease_seconds=2.0, max_attempts=0):
+        queue = FileWorkQueue(root)
     queue.enqueue({"work": True}, job_id="solo")
     ctx = multiprocessing.get_context("spawn")
     p = ctx.Process(target=_mp_renewing_worker, args=(root, "solo", "keeper", 1.0))
     p.start()
     deadline = time.time() + 5.0
     while time.time() < deadline:
-        got = FileWorkQueue(
-            root, limits=OrchestrationLimits(claim_lease_seconds=2.0, max_attempts=0)
-        ).get("solo")
+        got = queue.get("solo")
         if (
             got is not None
             and got.status is JobStatus.CLAIMED
@@ -460,31 +453,18 @@ def test_file_queue_multiprocess_renew_excludes_second_worker(tmp_path: Path):
     else:
         p.join(timeout=1)
         pytest.fail("keeper never claimed the job")
-    intruder = FileWorkQueue(
-        root, limits=OrchestrationLimits(claim_lease_seconds=2.0, max_attempts=0)
-    )
+    with _caps(claim_lease_seconds=2.0, max_attempts=0):
+        intruder = FileWorkQueue(root)
     probe_deadline = time.time() + 0.8
     while time.time() < probe_deadline:
         assert intruder.claim(worker_id="intruder") is None
         time.sleep(0.05)
     p.join(timeout=10)
     assert p.exitcode == 0
-    done = FileWorkQueue(
-        root, limits=OrchestrationLimits(claim_lease_seconds=2.0, max_attempts=0)
-    ).get("solo")
+    done = queue.get("solo")
     assert done is not None
     assert done.status is JobStatus.SUCCEEDED
     assert done.worker_id == "keeper"
-
-
-def test_orchestration_limits_frozen_and_validated():
-    limits = OrchestrationLimits(max_attempts=2)
-    with pytest.raises(Exception):
-        limits.max_attempts = 99  # type: ignore[misc]
-    with pytest.raises(ConfigurationError):
-        OrchestrationLimits(claim_lease_seconds=-1)
-    with pytest.raises(ConfigurationError):
-        OrchestrationLimits(max_attempts=-1)
 
 
 @pytest.mark.asyncio
@@ -495,17 +475,10 @@ async def test_run_one_typed_fairlib_error_completes_failed(tmp_path: Path):
     released = []
     bus.subscribe(JobCompletedEvent, completed.append)
     bus.subscribe(JobReleasedEvent, released.append)
-    queue = FileWorkQueue(
-        tmp_path / "q",
-        events=bus,
-        limits=OrchestrationLimits(claim_lease_seconds=30.0, max_attempts=0),
-    )
+    with _caps(claim_lease_seconds=30.0, max_attempts=0, base_backoff_seconds=0.0):
+        queue = FileWorkQueue(tmp_path / "q", events=bus)
+        runner = _runner(queue, tmp_path)
     queue.enqueue({"goal": "bad"}, job_id="typed")
-    runner = _runner(
-        queue,
-        tmp_path,
-        limits=OrchestrationLimits(claim_lease_seconds=30.0, base_backoff_seconds=0.0),
-    )
     agent = _FakeAgent(
         fail_with=InvalidAgentInputError("goal rejected by input validation")
     )
@@ -525,14 +498,11 @@ async def test_run_one_crash_resume_via_session_store(tmp_path: Path):
     restarts = []
     bus.subscribe(JobRestartEvent, restarts.append)
     sessions = JsonSessionStore(tmp_path / "sessions")
-    limits = OrchestrationLimits(
-        claim_lease_seconds=30.0, max_attempts=0, base_backoff_seconds=0.0
-    )
-    queue = FileWorkQueue(tmp_path / "q", events=bus, limits=limits)
+    with _caps(claim_lease_seconds=30.0, max_attempts=0, base_backoff_seconds=0.0):
+        queue = FileWorkQueue(tmp_path / "q", events=bus)
+        runner1 = CheckpointWorkRunner(queue, worker_id="w1", sessions=sessions)
+        runner2 = CheckpointWorkRunner(queue, worker_id="w2", sessions=sessions)
     queue.enqueue({"goal": "do work"}, job_id="resume")
-    runner1 = CheckpointWorkRunner(
-        queue, worker_id="w1", sessions=sessions, limits=limits
-    )
     agent1 = _FakeAgent(crash_after_turns=0)
     # First call: user message appended, then crash (0 assistant turns yet).
     # crash_after_turns=0 means crash immediately after checking turns_done>=0.
@@ -544,9 +514,6 @@ async def test_run_one_crash_resume_via_session_store(tmp_path: Path):
     stored = sessions.load("resume")
     assert any(m.role == "user" for m in stored.messages)
 
-    runner2 = CheckpointWorkRunner(
-        queue, worker_id="w2", sessions=sessions, limits=limits
-    )
     agent2 = _FakeAgent()
     finished = await runner2.run_one(agent2)
     assert finished is not None
@@ -589,15 +556,14 @@ async def test_run_one_resume_uses_base_agent_contract(tmp_path: Path):
 
 @pytest.mark.asyncio
 async def test_periodic_session_save_preserves_attempt_metadata(tmp_path: Path):
-    limits = OrchestrationLimits(claim_lease_seconds=0.1)
-    queue = _RenewSignalQueue(tmp_path / "q", limits=limits)
-    queue.enqueue({"goal": "wait"}, job_id="metadata")
     sessions = _RecordingSessionStore(tmp_path / "sessions")
+    with _caps(claim_lease_seconds=0.1):
+        queue = _RenewSignalQueue(tmp_path / "q")
+        runner = _runner(queue, tmp_path, sessions=sessions)
+    queue.enqueue({"goal": "wait"}, job_id="metadata")
     release_agent = asyncio.Event()
     run_task = asyncio.create_task(
-        _runner(queue, tmp_path, sessions=sessions, limits=limits).run_one(
-            _FakeAgent(release_event=release_agent)
-        )
+        runner.run_one(_FakeAgent(release_event=release_agent))
     )
 
     saved_twice = await asyncio.to_thread(sessions.second_save.wait, _PATIENCE_SECONDS)
@@ -612,18 +578,15 @@ async def test_periodic_session_save_preserves_attempt_metadata(tmp_path: Path):
 @pytest.mark.asyncio
 async def test_run_one_cancels_arun_on_mid_work_lease_loss(tmp_path: Path):
     """renew LeaseLostError deterministically cancels agent.arun."""
-    limits = OrchestrationLimits(
-        claim_lease_seconds=0.1, max_attempts=0, base_backoff_seconds=0.0
-    )
     agent = _FakeAgent(hold_seconds=_PATIENCE_SECONDS * 2)
-    queue = _RenewSignalQueue(
-        tmp_path / "q",
-        limits=limits,
-        renew_error=LeaseLostError("lease stolen", job_id="lease"),
-        raise_after=agent.started,
-    )
+    with _caps(claim_lease_seconds=0.1, max_attempts=0, base_backoff_seconds=0.0):
+        queue = _RenewSignalQueue(
+            tmp_path / "q",
+            renew_error=LeaseLostError("lease stolen", job_id="lease"),
+            raise_after=agent.started,
+        )
+        runner = _runner(queue, tmp_path, worker_id="keeper")
     queue.enqueue({"goal": "long"}, job_id="lease")
-    runner = _runner(queue, tmp_path, worker_id="keeper", limits=limits)
     result = await asyncio.wait_for(runner.run_one(agent), timeout=_PATIENCE_SECONDS)
 
     assert queue.renewed.is_set()
@@ -636,22 +599,17 @@ async def test_run_one_cancels_arun_on_mid_work_lease_loss(tmp_path: Path):
 
 @pytest.mark.asyncio
 async def test_run_one_cancels_arun_when_renew_cannot_reach_queue(tmp_path: Path):
-    limits = OrchestrationLimits(
-        claim_lease_seconds=0.1, max_attempts=0, base_backoff_seconds=0.0
-    )
     agent = _FakeAgent(hold_seconds=_PATIENCE_SECONDS * 2)
-    queue = _RenewSignalQueue(
-        tmp_path / "q",
-        limits=limits,
-        renew_error=WorkQueueBusyError("renew unavailable"),
-        raise_after=agent.started,
-    )
+    with _caps(claim_lease_seconds=0.1, max_attempts=0, base_backoff_seconds=0.0):
+        queue = _RenewSignalQueue(
+            tmp_path / "q",
+            renew_error=WorkQueueBusyError("renew unavailable"),
+            raise_after=agent.started,
+        )
+        runner = _runner(queue, tmp_path)
     queue.enqueue({"goal": "long"}, job_id="busy")
 
-    result = await asyncio.wait_for(
-        _runner(queue, tmp_path, limits=limits).run_one(agent),
-        timeout=_PATIENCE_SECONDS,
-    )
+    result = await asyncio.wait_for(runner.run_one(agent), timeout=_PATIENCE_SECONDS)
 
     assert queue.renewed.is_set()
     assert agent.cancelled is True
@@ -660,13 +618,14 @@ async def test_run_one_cancels_arun_when_renew_cannot_reach_queue(tmp_path: Path
 
 @pytest.mark.asyncio
 async def test_run_one_renews_during_restart_backoff(tmp_path: Path):
-    limits = OrchestrationLimits(
+    with _caps(
         claim_lease_seconds=0.1,
         max_attempts=0,
         base_backoff_seconds=0.25,
         max_backoff_seconds=0.25,
-    )
-    queue = _RenewSignalQueue(tmp_path / "q", limits=limits)
+    ):
+        queue = _RenewSignalQueue(tmp_path / "q")
+        runner = _runner(queue, tmp_path, worker_id="second")
     queue.enqueue({"goal": "retry"}, job_id="backoff")
     first = queue.claim(worker_id="first")
     assert first is not None
@@ -678,9 +637,7 @@ async def test_run_one_renews_during_restart_backoff(tmp_path: Path):
     )
     release_agent = asyncio.Event()
     agent = _FakeAgent(release_event=release_agent)
-    run_task = asyncio.create_task(
-        _runner(queue, tmp_path, worker_id="second", limits=limits).run_one(agent)
-    )
+    run_task = asyncio.create_task(runner.run_one(agent))
 
     renewed = await asyncio.to_thread(queue.renewed.wait, _PATIENCE_SECONDS)
     assert renewed is True
@@ -894,3 +851,82 @@ async def test_a_failed_completed_save_is_logged_and_recorded_on_the_job(
     assert "disk full" in (finished.last_error or "")
     assert "disk full" in (queue.get("saved-late").last_error or "")
     assert any("saved-late" in record.getMessage() for record in caplog.records)
+
+
+@pytest.mark.parametrize("cls", [FileWorkQueue, CheckpointWorkRunner])
+def test_the_queue_and_the_runner_take_no_limits_keyword(cls):
+    """Orchestration caps are configured one way: through settings."""
+    import inspect
+
+    assert "limits" not in inspect.signature(cls.__init__).parameters
+
+
+def test_the_orchestration_interface_module_carries_no_limits_type():
+    """No interface method takes the caps, so no caps type is public there."""
+    import fairlib.core.interfaces.orchestration as interface
+
+    assert not hasattr(interface, "OrchestrationLimits")
+
+
+def test_the_queue_reads_its_caps_from_settings_at_construction(tmp_path: Path):
+    """A queue built under an overlay keeps those caps after the overlay ends."""
+    bus = AgentEventBus()
+    dead = []
+    bus.subscribe(JobDeadLetterEvent, dead.append)
+    with _caps(claim_lease_seconds=30.0, max_attempts=1):
+        queue = FileWorkQueue(tmp_path / "q", events=bus)
+    queue.enqueue({"goal": "x"}, job_id="capped")
+    job = queue.claim(worker_id="w")
+    assert job is not None
+    released = queue.release(
+        job.job_id, worker_id="w", lease_token=job.lease_token or "", error="crash"
+    )
+    assert released.status is JobStatus.FAILED
+    assert len(dead) == 1
+
+
+def test_the_runner_reads_its_lease_from_settings_at_construction(tmp_path: Path):
+    """The runner renews at half the configured claim lease."""
+    queue = FileWorkQueue(tmp_path / "q")
+    with _caps(claim_lease_seconds=8.0):
+        runner = _runner(queue, tmp_path)
+    assert runner._renew_interval == 4.0
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("claim_lease_seconds", 0),
+        ("claim_lease_seconds", -1),
+        ("max_attempts", -1),
+        ("base_backoff_seconds", -0.5),
+        ("max_backoff_seconds", -1),
+    ],
+)
+def test_the_settings_schema_refuses_an_out_of_range_cap(field, value):
+    with pytest.raises(ConfigurationError):
+        with _caps(**{field: value}):
+            pass
+
+
+@pytest.mark.parametrize(
+    "attempt, expected",
+    [(0, 0.0), (1, 0.5), (2, 1.0), (3, 2.0), (10, 3.0), (60, 3.0)],
+)
+def test_backoff_doubles_per_attempt_up_to_the_cap(attempt, expected):
+    from fairlib.core.config_schemas import OrchestrationSettings
+    from fairlib.modules.orchestration.limits import backoff_for_attempt
+
+    limits = OrchestrationSettings(base_backoff_seconds=0.5, max_backoff_seconds=3.0)
+    assert backoff_for_attempt(limits, attempt) == expected
+
+
+def test_backoff_is_zero_when_either_backoff_setting_is_zero():
+    from fairlib.core.config_schemas import OrchestrationSettings
+    from fairlib.modules.orchestration.limits import backoff_for_attempt
+
+    for limits in (
+        OrchestrationSettings(base_backoff_seconds=0.0),
+        OrchestrationSettings(max_backoff_seconds=0.0),
+    ):
+        assert backoff_for_attempt(limits, 3) == 0.0

@@ -2058,11 +2058,11 @@ def _batch_form(single: dict) -> dict:
 
 def _strict_text(kind: str, single: dict) -> str:
     """The text a planner's strict path reads for an action; the JSON form where key-value cannot say it."""
-    if kind == "multi_action":
+    if kind == "json_action_batch":
         return json.dumps(_batch_form(single))
     action = single.get("action")
     if (
-        kind == "simple_react"
+        kind == "key_value"
         and set(single) == {"thought", "action"}
         and isinstance(single["thought"], str)
         and "\n" not in single["thought"]
@@ -2098,11 +2098,8 @@ def _planner_and_executor_accept(planner: Any, schema: Any, text: str) -> bool:
 
 @pytest.mark.parametrize("seed", SEEDS)
 def test_each_planners_strict_path_agrees_with_the_action_schema(seed):
-    from fairlib.modules.planning.multi_action_planner import (
-        MultiActionReActPlanner,
-    )
+    from fairlib.core.interfaces.planner import ReplyFormat
     from fairlib.modules.planning.react_planner import ReActPlanner
-    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
     problems: list[str] = []
     checked = 0
@@ -2110,9 +2107,11 @@ def test_each_planners_strict_path_agrees_with_the_action_schema(seed):
         registry = ToolRegistry()
         registry.register_tool(_Probe(schema))
         planners = {
-            "simple_react": SimpleReActPlanner(llm=None, tool_registry=registry),
-            "react": ReActPlanner(llm=None, tool_registry=registry),
-            "multi_action": MultiActionReActPlanner(
+            "key_value": ReActPlanner(
+                llm=None, tool_registry=registry, reply_format=ReplyFormat.KEY_VALUE
+            ),
+            "json_action": ReActPlanner(llm=None, tool_registry=registry),
+            "json_action_batch": ReActPlanner(
                 llm=None, tool_registry=registry, max_actions_per_turn=4
             ),
         }
@@ -2133,7 +2132,7 @@ def test_each_planners_strict_path_agrees_with_the_action_schema(seed):
         )
         for label, single in _row6_mutations(tool_input):
             for kind, planner in planners.items():
-                batch = kind == "multi_action"
+                batch = kind == "json_action_batch"
                 expected = validators[batch].is_valid(
                     _batch_form(single) if batch else single
                 )

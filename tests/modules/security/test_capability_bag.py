@@ -300,7 +300,7 @@ def test_model_capability_enforced_on_planner():
     )
     from fairlib.core.message import Message
     from fairlib.core.security_context import security_manager_scope
-    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+    from fairlib.modules.planning.react_planner import ReActPlanner
 
     class _StubLLM(AbstractChatModel):
         model_name = "denied-model"
@@ -344,7 +344,7 @@ def test_model_capability_enforced_on_planner():
             )
 
     registry = ToolRegistry()
-    planner = SimpleReActPlanner(_StubLLM(), registry)
+    planner = ReActPlanner(_StubLLM(), registry)
     bag = CapabilityBag.from_grants(models=["allowed-model"], tools=["echo"])
     security = BasicSecurityManager(capability_bag=bag)
     with security_manager_scope(security):

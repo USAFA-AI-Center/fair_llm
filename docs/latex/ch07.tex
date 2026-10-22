@@ -40,10 +40,12 @@ up with an extra planner, validator, and executor layer.
 
 \section{A Critical Look at the ReAct Planner}\label{a-critical-look-at-the-react-planner}
 
-The ReActPlanner and its simpler counterpart, the SimpleReActPlanner,
-are the workhorses of the FAIR framework. Their logic, as
+The ReActPlanner, in either of its reply formats, is the workhorse of
+the FAIR framework. Its logic, as
 we've seen, is to decide on the single best \emph{next}
-step. This iterative, reactive approach is powerful for its simplicity
+step. A ReActPlanner whose \texttt{max\_actions\_per\_turn} is above 1
+can put several independent calls in one reply, but it still decides
+one turn at a time. This iterative, reactive approach is powerful for its simplicity
 and its ability to adapt to new information after every single action.
 However, for tasks that require foresight and have many dependencies,
 this model reveals several inherent limitations:

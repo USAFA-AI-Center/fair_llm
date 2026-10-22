@@ -14,8 +14,7 @@ an absent run all refuse; there is no fallback.
 build-constraints [-o FILE]: write the build backend's requirements, from
 pyproject's [build-system] requires, pinned to the versions uv.lock records,
 with every hash the lock lists, for uv build --build-constraints
---require-hashes. Dependabot refreshes uv.lock, not this file; make
-qa-integrity compares the two.
+--require-hashes. make qa-integrity compares this file with uv.lock.
 
 Exit 0 when the check passes, 1 with the reason on stderr when it refuses.
 """

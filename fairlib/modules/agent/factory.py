@@ -42,7 +42,7 @@ from fairlib.core.budget import CostBudget, require_cost_budget
 from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.events import PromptsReloadedEvent
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.interfaces.planner import AbstractPlanner, ReplyFormat
 from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.limits import exception_text, limit, type_name
 from fairlib.core.log import get_logger
@@ -63,24 +63,17 @@ from fairlib.modules.agent.simple_agent import (
 from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.memory.base import WorkingMemory
-from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
-from fairlib.modules.planning.parse_helpers import provider_from_llm
 from fairlib.modules.planning.react_planner import ReActPlanner
-from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 logger = get_logger(__name__)
 
 _ALLOWED_OUTPUT_FORMATS = frozenset({"json", "yaml"})
-_DEFAULT_PLANNER_TYPE = "SimpleReActPlanner"
+_DEFAULT_PLANNER_TYPE = "ReActPlanner"
 _DEFAULT_MAX_STEPS = 10
-_BUILTIN_PLANNER_CLASSES: Dict[str, type] = {
-    "ReActPlanner": ReActPlanner,
-    "SimpleReActPlanner": SimpleReActPlanner,
-    "MultiActionReActPlanner": MultiActionReActPlanner,
-}
+_BUILTIN_PLANNER_CLASSES: Dict[str, type] = {"ReActPlanner": ReActPlanner}
 _BUILTIN_TOOL_CLASSES: Dict[str, type] = {"SafeCalculatorTool": SafeCalculatorTool}
-_MANAGER_PLANNER_TYPE = MultiActionReActPlanner.__name__
+_MANAGER_PLANNER_TYPE = ReActPlanner.__name__
 
 
 def _within_step_ceiling(value: int, key: str) -> int:
@@ -136,9 +129,9 @@ def _apply_planner_switches(planner: AbstractPlanner, content: PromptContent) ->
     """Give planner the constrained-decoding switch content records.
 
     A manager's planner is built by build_worker_manager, which takes the
-    prompt builder only; the switch reaches it through its own prompt
-    configuration, its other content kept as captured. A switch content
-    leaves None is not recorded, and the planner keeps its own.
+    prompt builder and the recorded count; the switch reaches it through its
+    own prompt configuration, its other content kept as captured. A switch
+    content leaves None is not recorded, and the planner keeps its own.
     """
     if content.constrained_decoding is None:
         return
@@ -156,10 +149,6 @@ def _resolved_settings_from_capture(capture: PromptCapture) -> ResolvedSettings:
         raise ConfigurationError(
             "Planner capture_prompt_configuration() must report stream_enabled."
         )
-    if capture.max_actions_per_turn is None:
-        raise ConfigurationError(
-            "Planner capture_prompt_configuration() must report max_actions_per_turn."
-        )
     try:
         from fairlib.core.config import settings
 
@@ -175,7 +164,6 @@ def _resolved_settings_from_capture(capture: PromptCapture) -> ResolvedSettings:
         return ResolvedSettings(
             streaming=StreamingRecord(enabled=capture.stream_enabled),
             tool_dispatch=ToolDispatchRecord(
-                max_actions_per_turn=capture.max_actions_per_turn,
                 parallel_read_only=settings.tool_dispatch.parallel_read_only,
                 max_parallel_tools=settings.tool_dispatch.max_parallel_tools,
             ),
@@ -191,24 +179,6 @@ def _resolved_settings_from_capture(capture: PromptCapture) -> ResolvedSettings:
         raise ConfigurationError(
             f"Prompt-relevant settings unavailable: {exception_text(exc)}"
         ) from exc
-
-
-def _enrich_capture(agent: SimpleAgent, capture: PromptCapture) -> PromptCapture:
-    """Record the effective max_actions_per_turn ceiling for export.
-
-    The planner reports its own ceiling (or None when it has none). The agent
-    always has a concrete ceiling. Export stores min(planner, agent) so the
-    audit value matches what SimpleAgent enforces on each turn.
-    """
-    agent_ceiling = agent.max_actions_per_turn
-    planner_ceiling = capture.max_actions_per_turn
-    if planner_ceiling is None:
-        effective = agent_ceiling
-    else:
-        effective = min(int(planner_ceiling), agent_ceiling)
-    if capture.max_actions_per_turn == effective:
-        return capture
-    return capture.model_copy(update={"max_actions_per_turn": effective})
 
 
 def _exportable_worker(name: str, tool: WorkerAgentTool) -> SimpleAgent:
@@ -229,7 +199,18 @@ def _export_tool_registry(agent: SimpleAgent) -> AbstractToolRegistry:
 
 
 class AgentFactory:
-    """Export and load agent configurations with injectable tool and planner maps."""
+    """Export and load agent configurations with injectable tool and planner maps.
+
+    Load constructs a planner class from planner_classes as
+    cls(llm, tool_registry), adding reply_format= and max_actions_per_turn=
+    only when the document records them. An export records the count when
+    the planner's max_actions_per_turn states one, and the reply format when
+    its capture reports one, so a class that states either takes it back as
+    a keyword of the same name, and a class that states neither is
+    constructed with the llm and the registry alone. A class that states a
+    count its constructor does not take is refused at load with
+    ConfigurationError.
+    """
 
     def __init__(
         self,
@@ -420,6 +401,16 @@ class AgentFactory:
                 f"got {manager_spec.planner_type!r}."
             )
         if (
+            manager_spec.reply_format is not None
+            and manager_spec.reply_format is not ReplyFormat.JSON_ACTION
+        ):
+            raise ConfigurationError(
+                "manager.agent.reply_format must be "
+                f"{ReplyFormat.JSON_ACTION.value!r}, the format a manager's "
+                f"batch of delegations is read in; got "
+                f"{manager_spec.reply_format.value!r}."
+            )
+        if (
             "max_steps" in manager_spec.model_fields_set
             and manager_spec.max_steps is not None
             and manager_spec.max_steps != doc.max_delegation_steps
@@ -451,6 +442,7 @@ class AgentFactory:
             # worker's tool name against it on every delegation.
             capability_bag=_bag_of(worker_security),
             budget=worker_budget,
+            max_actions_per_turn=manager_spec.max_actions_per_turn,
         )
         _apply_planner_switches(manager.planner, doc.manager.prompts.content)
         return manager
@@ -512,14 +504,17 @@ class AgentFactory:
                     "capture_prompt_configuration() must return PromptCapture; "
                     f"got {type(capture).__name__}."
                 )
-            capture = _enrich_capture(agent, capture)
             prompts = _exported_prompts(capture)
+            # The count is read from the planner, never the agent's ceiling.
+            count = planner.max_actions_per_turn
             if for_multi_agent_manager:
-                agent_spec = AgentSpec(tools=tools)
+                agent_spec = AgentSpec(tools=tools, max_actions_per_turn=count)
             else:
                 effective_stateless = True if is_worker else bool(agent.stateless)
                 agent_spec = AgentSpec(
                     planner_type=planner.__class__.__name__,
+                    reply_format=capture.reply_format,
+                    max_actions_per_turn=count,
                     tools=tools,
                     max_steps=agent.max_steps,
                     stateless=effective_stateless,
@@ -611,7 +606,7 @@ class AgentFactory:
             tool_registry.register_tool(
                 self._wrap_worker_tool(worker_name, worker, worker_doc)
             )
-        planner = self._build_planner(planner_type, tool_registry)
+        planner = self._build_planner(planner_type, tool_registry, agent_spec)
         planner.apply_prompt_configuration(doc.prompts.content)
         agent = SimpleAgent(
             llm=self._require_llm(),
@@ -721,9 +716,13 @@ class AgentFactory:
         return registry
 
     def _build_planner(
-        self, planner_type: str, tool_registry: ToolRegistry
+        self, planner_type: str, tool_registry: ToolRegistry, spec: AgentSpec
     ) -> AbstractPlanner:
-        """Construct a planner from the injectable planner_classes map."""
+        """Construct a planner from the injectable planner_classes map.
+
+        The class takes the llm and the registry, plus reply_format and
+        max_actions_per_turn only when spec records them.
+        """
         if planner_type not in self.planner_classes:
             raise ConfigurationError(
                 f"Unknown planner_type {planner_type!r}; supported values are "
@@ -731,8 +730,13 @@ class AgentFactory:
             )
         llm = self._require_llm()
         cls = self.planner_classes[planner_type]
+        recorded: Dict[str, Any] = {}
+        if spec.reply_format is not None:
+            recorded["reply_format"] = spec.reply_format
+        if spec.max_actions_per_turn is not None:
+            recorded["max_actions_per_turn"] = spec.max_actions_per_turn
         try:
-            return cls(llm, tool_registry, provider=provider_from_llm(llm))
+            return cls(llm, tool_registry, **recorded)
         except TypeError as exc:
             raise ConfigurationError(
                 f"Cannot construct planner {planner_type!r}: {exception_text(exc)}"

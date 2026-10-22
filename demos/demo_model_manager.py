@@ -31,12 +31,12 @@ import tempfile
 from pathlib import Path
 
 from fairlib import (
+    AbstractChatModel,
+    ConfigurationError,
     Message,
     ModelManager,
     load_settings,
 )
-from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.llm import AbstractChatModel
 
 OLLAMA_MODEL = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen3-vl-instruct-16k")
 HF_MODEL = os.environ.get("FAIR_LLM_DEMO_HF_MODEL", "qwen25-7b")

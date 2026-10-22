@@ -99,28 +99,29 @@ A real model drives every decision, so the delegation flow is best-effort:
 the model may delegate one review per turn instead of batching, and grading
 output can vary between runs. The run still completes either way.
 
-How to Use This Tool
+How to run it
 
-Step 1: Prepare Your Folders
-  - submissions/: Place all student code files (e.g., student1.py) here.
-  - tests/ (Optional): Place the unit test file here if you plan to run tests.
-  - reports/: This is where the output grade reports will be saved.
+The demo runs out of the box. With no arguments it grades its built-in
+samples: three submissions of a small calculator assignment (one
+excellent, one average, one poor), a rubric, and the pytest file the
+code_runner runs them against. It writes them to a temporary folder at
+start-up, prints where, and removes them when the run ends:
 
-Step 2: Write Unit Tests
-Create a Python file with pytest-compatible unit tests. This file will be
-used to evaluate all submissions for the assignment.
+    python demos/demo_committee_of_agents_coding_autograder.py
 
-Step 3: Run from the Terminal
+The grade reports go to demos/outputs/coding_autograder/ unless --output
+names another folder.
 
-To run WITH test execution:
+To grade your own files, give a folder of submissions (one .txt file per
+student), a rubric text file, and a pytest file saved as .txt whose tests
+import the functions under test from the module student_code:
 
-    python demos/demo_committee_of_agents_coding_autograder.py --submissions submissions/ --tests tests/test_assignment1.py --rubric rubric.txt --output reports/
+    python demos/demo_committee_of_agents_coding_autograder.py --submissions submissions/ --rubric rubric.txt --tests test_assignment1.txt --output reports/
 
-To run WITHOUT test execution (static analysis only):
+To skip running the code (static review only), leave out --tests and add
+--no-run:
 
-    python demos/demo_committee_of_agents_coding_autograder.py --submissions submissions/ --rubric rubric.txt --output reports/ --no-run
-
-Note: The --tests argument is not needed when using --no-run.
+    python demos/demo_committee_of_agents_coding_autograder.py --submissions submissions/ --rubric rubric.txt --no-run
 """
 
 import argparse
@@ -128,44 +129,45 @@ import asyncio
 import json
 import logging
 import os
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
+# The helpers both committee demos share; demos/ is on the import path when
+# a demo runs as a script.
+from autograder_common import create_agent, format_report
 from pydantic import BaseModel, ValidationError
 
 from fairlib import (
+    AbstractChatModel,
     AbstractSecurityManager,
+    AbstractTool,
     AgentEventBus,
     BasicSecurityManager,
     BoundedRunEvent,
     CapabilityBag,
     CodeExecutionTool,
+    DocumentProcessor,
     Example,
     FinalGrade,
     GradeCodeFromRubricTool,
     HuggingFaceAdapter,
+    LoopGuardTrippedEvent,
+    PlannerParseErrorEvent,
     PromptBuilder,
     RoleDefinition,
+    SideEffect,
     SimpleAgent,
+    ToolBatchScheduledEvent,
+    ToolCallPostEvent,
+    ToolCallPreEvent,
+    ToolInvocationError,
+    ToolOutput,
     WorkerAgentTool,
     build_worker_manager,
     settings,
 )
-from fairlib.core.errors import ToolInvocationError
-from fairlib.core.events import (
-    LoopGuardTrippedEvent,
-    PlannerParseErrorEvent,
-    ToolBatchScheduledEvent,
-    ToolCallPostEvent,
-    ToolCallPreEvent,
-)
-from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.tools import AbstractTool, SideEffect, ToolOutput
-from fairlib.modules.action.tools.code_execution_tool import CodeExecutionInput
-from fairlib.modules.action.tools.grading_tool import GradeCodeInput
-from fairlib.utils.autograder_utils import create_agent, format_report
-from fairlib.utils.document_processor import DocumentProcessor
 
 
 def _delegation_text(tool_input: object) -> str:
@@ -183,6 +185,168 @@ GRADING_WALL_SECONDS = 60
 
 # The committee seats whose reports the manager files into the case file.
 COMMITTEE_SEATS = frozenset({"code_runner", "static_analyzer", "logic_reviewer"})
+
+# The grade reports land here unless --output names another folder.
+DEFAULT_OUTPUT = Path(__file__).resolve().parent / "outputs" / "coding_autograder"
+
+# The built-in samples the demo grades when it is given no files of its own:
+# a rubric, three submissions of clearly different quality, and the pytest
+# file they run against. The excellent submission passes every test, the
+# average one fails two and the poor one fails three.
+SAMPLE_RUBRIC = """Programming Assignment 1: Calculator Functions
+
+Implement add, subtract, multiply, divide and power for any numbers.
+
+1. Correctness (40 points)
+   - All unit tests pass (30 pts)
+   - Edge cases handled: negative numbers and exponents (10 pts)
+2. Code quality (25 points)
+   - Follows PEP 8 style (10 pts)
+   - Clear, meaningful names (10 pts)
+   - No unnecessary complexity (5 pts)
+3. Documentation (20 points)
+   - Every function has a docstring (10 pts)
+   - Docstrings describe parameters and return values (10 pts)
+4. Error handling (15 points)
+   - Division by zero raises ValueError with a clear message (15 pts)
+
+TOTAL: 100 points. A: 90-100, B: 80-89, C: 70-79, D: 60-69, F: below 60.
+"""
+
+SAMPLE_SUBMISSIONS = {
+    "student1_excellent.txt": '''"""Assignment 1: calculator functions."""
+
+
+def add(a, b):
+    """Return the sum of a and b."""
+    return a + b
+
+
+def subtract(a, b):
+    """Return a minus b."""
+    return a - b
+
+
+def multiply(a, b):
+    """Return the product of a and b."""
+    return a * b
+
+
+def divide(a, b):
+    """Return a divided by b.
+
+    Raises ValueError when b is zero.
+    """
+    if b == 0:
+        raise ValueError("Cannot divide by zero")
+    return a / b
+
+
+def power(base, exponent):
+    """Return base raised to exponent, for any real exponent."""
+    return base**exponent
+''',
+    "student2_average.txt": """# Basic calculator functions
+
+
+def add(a, b):
+    # adds two numbers
+    return a + b
+
+
+def subtract(a, b):
+    return a - b
+
+
+def multiply(a, b):
+    result = a * b
+    return result
+
+
+def divide(a, b):
+    if b != 0:
+        return a / b
+    else:
+        return None
+
+
+def power(base, exp):
+    result = 1
+    for i in range(int(exp)):
+        result = result * base
+    return result
+""",
+    "student3_poor.txt": """def add(x,y):
+    return x+y
+def subtract(x,y):
+    return x-y
+def multiply(x,y):
+    answer=0
+    for i in range(y):
+        answer=answer+x
+    return answer
+def divide(x,y):
+    return x/y
+def power(x,y):
+    pass
+""",
+}
+
+SAMPLE_TESTS = """import pytest
+
+from student_code import add, divide, multiply, power, subtract
+
+
+def expect(actual, expected):
+    if actual != expected:
+        pytest.fail(f"expected {expected!r}, got {actual!r}")
+
+
+def test_add():
+    expect(add(2, 3), 5)
+    expect(add(-1, -1), -2)
+
+
+def test_subtract():
+    expect(subtract(10, 5), 5)
+    expect(subtract(5, -3), 8)
+
+
+def test_multiply():
+    expect(multiply(3, 4), 12)
+    expect(multiply(-2, -3), 6)
+
+
+def test_divide():
+    expect(divide(7, 2), 3.5)
+
+
+def test_divide_by_zero():
+    with pytest.raises((ValueError, ZeroDivisionError)):
+        divide(10, 0)
+
+
+def test_power():
+    expect(power(2, 3), 8)
+    expect(power(5, 0), 1)
+
+
+def test_power_negative_exponent():
+    expect(power(2, -1), 0.5)
+"""
+
+
+def write_samples(folder: Path) -> Tuple[Path, Path, Path]:
+    """Write the built-in samples into folder; return the submissions, rubric and tests paths."""
+    submissions = folder / "submissions"
+    submissions.mkdir()
+    for name, code in SAMPLE_SUBMISSIONS.items():
+        (submissions / name).write_text(code, encoding="utf-8")
+    rubric = folder / "rubric.txt"
+    rubric.write_text(SAMPLE_RUBRIC, encoding="utf-8")
+    tests = folder / "test_calculator.txt"
+    tests.write_text(SAMPLE_TESTS, encoding="utf-8")
+    return submissions, rubric, tests
 
 
 # Each committee member is an ordinary stateless SimpleAgent from the shared
@@ -322,7 +486,7 @@ class RunCaseTestsTool(CodeExecutionTool):
     description = (
         CodeExecutionTool.description
         + " It runs the submission under review against the assignment's "
-        "tests, both taken from the case file, so it needs no input."
+        "tests, both taken from the case file."
     )
 
     def __init__(self, case: CaseFile, wall_seconds: float) -> None:
@@ -330,8 +494,10 @@ class RunCaseTestsTool(CodeExecutionTool):
         self._case = case
 
     async def acall(self, tool_input: CaseToolInput) -> ToolOutput:
+        # The parent tool's declared schema builds its input; this class
+        # overrides input_schema, so the parent is named, not self.
         return await super().acall(
-            CodeExecutionInput(
+            CodeExecutionTool.input_schema(
                 student_code=self._case.code, test_code=self._case.tests or ""
             )
         )
@@ -349,8 +515,7 @@ class GradeCaseTool(GradeCodeFromRubricTool):
     description = (
         "Fills the rubric for the submission under review as a structured "
         "JSON grade, from the rubric, the code, the test results and every "
-        "committee report on file. Call it once every review is in; it needs "
-        "no input."
+        "committee report on file. Call it once every review is in."
     )
 
     def __init__(
@@ -374,8 +539,10 @@ class GradeCaseTool(GradeCodeFromRubricTool):
             test_results = self._case.test_report or self._case.reports.get(
                 "code_runner", "No test report."
             )
+        # The parent tool's declared schema builds its input; this class
+        # overrides input_schema, so the parent is named, not self.
         return await super().acall(
-            GradeCodeInput(
+            GradeCodeFromRubricTool.input_schema(
                 rubric=self._case.rubric,
                 test_results=test_results,
                 static_analysis=self._case.reports["static_analyzer"],
@@ -666,7 +833,7 @@ async def main(
 ):
     """Main function to run the batch grading process for code."""
     output_path = Path(output_dir)
-    output_path.mkdir(exist_ok=True)
+    output_path.mkdir(parents=True, exist_ok=True)
 
     doc_proc = DocumentProcessor()
     # Prompts need the rubric and tests as plain-text blocks, and grading
@@ -752,32 +919,40 @@ async def main(
     print("\n=== Grades ===")
     for line in summary:
         print(f"  {line}")
+    print(f"\nGrade reports written to {output_path.resolve()}")
     logger.info("\n--- Programming Grading Batch Complete ---")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
-        description="Multi-Agent AI Programming Autograder"
+        description=(
+            "Multi-Agent AI Programming Autograder. With no input files it "
+            "grades its built-in sample submissions."
+        )
     )
     parser.add_argument(
         "--submissions",
         type=str,
-        required=True,
-        help="Directory with student code submissions.",
+        default=None,
+        help="Directory with student code submissions (.txt). Needs --rubric.",
     )
     parser.add_argument(
         "--rubric",
         type=str,
-        required=True,
+        default=None,
         help="Path to the grading rubric .txt file.",
     )
     parser.add_argument(
-        "--output", type=str, required=True, help="Directory to save grade reports."
+        "--output",
+        type=str,
+        default=str(DEFAULT_OUTPUT),
+        help="Directory to save grade reports (default: demos/outputs/coding_autograder).",
     )
     parser.add_argument(
         "--tests",
         type=str,
-        help="Path to the pytest unit tests file. Required unless --no-run is specified.",
+        default=None,
+        help="Path to the pytest unit tests file (.txt). Required with --submissions unless --no-run is given.",
     )
     parser.add_argument(
         "--no-run",
@@ -787,26 +962,37 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     run_tests_flag = not args.no_run
+    own_files = (args.submissions, args.rubric, args.tests)
 
-    # Create dummy files and folders for demonstration if they don't exist
-    Path(args.submissions).mkdir(exist_ok=True)
-    Path(args.output).mkdir(exist_ok=True)
-
-    if not list(Path(args.submissions).glob("*")):
-        (Path(args.submissions) / "student1_assignment.py").write_text(
-            "def add(a, b):\n    return a + b\n"
+    if any(own_files):
+        # Grading your own files: the submissions need their rubric, and
+        # running them needs the tests they run against.
+        if not args.submissions:
+            parser.error(
+                "--rubric and --tests grade your own files: give --submissions too"
+            )
+        if not args.rubric:
+            parser.error("--submissions needs --rubric")
+        if run_tests_flag and not args.tests:
+            parser.error("--submissions needs --tests unless --no-run is given")
+        if not Path(args.submissions).is_dir():
+            parser.error(f"--submissions {args.submissions} is not a directory")
+        for flag, path in (("--rubric", args.rubric), ("--tests", args.tests)):
+            if path and not Path(path).is_file():
+                parser.error(f"{flag} {path} is not a file")
+        asyncio.run(
+            main(args.submissions, args.rubric, args.output, args.tests, run_tests_flag)
         )
-
-    if run_tests_flag and args.tests and not Path(args.tests).exists():
-        (Path(args.tests)).write_text(
-            "from student_code import add\n\ndef test_add():\n    assert add(2, 3) == 5\n\ndef test_add_negative():\n    assert add(-1, -1) == -2\n"
-        )
-
-    if not Path(args.rubric).exists():
-        (Path(args.rubric)).write_text(
-            "- Correctness (10 pts): Passes all unit tests.\n- Style (5 pts): Follows PEP 8."
-        )
-
-    asyncio.run(
-        main(args.submissions, args.rubric, args.output, args.tests, run_tests_flag)
-    )
+    else:
+        with tempfile.TemporaryDirectory(prefix="coding_autograder_") as tmp:
+            submissions_dir, rubric_file, tests_file = write_samples(Path(tmp))
+            print(f"No input files given: using the built-in samples written to {tmp}")
+            asyncio.run(
+                main(
+                    str(submissions_dir),
+                    str(rubric_file),
+                    args.output,
+                    str(tests_file),
+                    run_tests_flag,
+                )
+            )

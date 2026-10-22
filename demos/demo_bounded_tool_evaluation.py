@@ -11,11 +11,7 @@ agent answers under the bounds. Question 2 is an integral SymPy cannot finish
 in that time: the child is killed at its bound, the tool boundary reports it
 as a typed ResourceExhaustedError whose observation names the bound and says
 the same call reaches it again, and the model reacts, with a different action
-or a final answer that says the computation did not finish. Question 3 has
-the model run the shipped sandbox selftest tool, which also declares
-IsolationLevel.BOUNDED, with tick:30: the child writes a progress line each
-second until the CPU bound stops it, and the observation the model reads
-carries that partial output, so the model can say how far the run got. Each run's
+or a final answer that says the computation did not finish. Each run's
 BoundedRunEvent and each dispatch's ToolCallPostEvent (with the tool_input
 the model sent) print in one stream from the agent's bus, so the outcome is
 read from typed events, not inferred.
@@ -39,6 +35,7 @@ import asyncio
 import os
 
 from fairlib import (
+    AdvancedCalculusTool,
     AgentEventBus,
     BasicSecurityManager,
     BoundedRunEvent,
@@ -47,17 +44,15 @@ from fairlib import (
     HuggingFaceAdapter,
     LoopGuardTrippedEvent,
     MaxStepsExceeded,
+    ReActPlanner,
     RoleDefinition,
     SimpleAgent,
-    SimpleReActPlanner,
     ToolCallPostEvent,
     ToolExecutor,
     ToolInvocationError,
     ToolRegistry,
     WorkingMemory,
 )
-from fairlib.modules.action.tools.advanced_calculus_tool import AdvancedCalculusTool
-from fairlib.modules.security.sandbox_selftest import SelftestTool
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
 
@@ -67,28 +62,19 @@ MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
 # so under load either may be the bound that shows.
 BOUNDS = ComputeBounds(wall_seconds=10, cpu_seconds=8)
 
-# A role definition, set the way the calculus demo sets its own. The tool's
-# description shows whole commands such as integral(sin(x), x), each written
-# into its one expression field; without this line a model can read such a
-# command as a tool name, so the tool is never dispatched.
+# A role definition, set the way the calculus demo sets its own.
 ROLE = RoleDefinition(
     "You are a symbolic mathematics assistant. You compute every derivative "
     "and integral with the calculus tool listed under Available Tools, never "
-    "by hand. In the Action block, tool_name is that tool's listed name, "
-    "exactly as listed; the calculus command itself, in the form the tool's "
-    "description shows, is the tool_input. Every number you report comes "
-    "from a tool observation: when the tool returns an error, correct the "
-    "call and try again, and when it cannot finish, say that no value was "
-    "computed rather than estimating one. When asked to run the sandbox "
-    "selftest tool, pass the command you are given as its input, unchanged."
+    "by hand. Every number you report comes from a tool observation: when "
+    "the tool returns an error, correct the call and try again, and when it "
+    "cannot finish, say that no value was computed rather than estimating one."
 )
 
 QUESTIONS = (
     "Compute the integral of sin(x) with respect to x.",
     "Compute the definite integral of 1/(x**200 + 1) from 0 to 1. "
     "If the tool cannot finish, say so and explain what you would try instead.",
-    "Run the sandbox selftest tool with the input tick:30. If it is stopped, "
-    "report the last progress line it printed before it stopped.",
 )
 
 
@@ -146,7 +132,6 @@ async def main() -> None:
     tool = AdvancedCalculusTool()
     registry = ToolRegistry()
     registry.register_tool(tool)
-    registry.register_tool(SelftestTool())
     executor = ToolExecutor(registry, manager)
     print(
         f"tool declares:    isolation={tool.isolation.value if tool.isolation else None}"
@@ -158,7 +143,7 @@ async def main() -> None:
     print("(0 = unlimited; effective = the manager's bounds clamped to limits.compute)")
 
     llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512)
-    planner = SimpleReActPlanner(llm, registry)
+    planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = ROLE
     agent = SimpleAgent(
         llm=llm,

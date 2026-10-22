@@ -13,7 +13,8 @@ What it shows:
   - The planner's tool catalog states each tool's declared effect and one
     generated sentence saying which adjacent calls run at the same time; the
     planner's own text states only how many actions a turn may hold.
-  - MultiActionReActPlanner turns one completion into one OR several actions.
+  - A ReActPlanner built with max_actions_per_turn=4 turns one completion
+    into one OR several actions, up to four.
   - SimpleAgent runs a ToolCallBatch through aexecute_batch (parallel reads),
     and a single action through aexecute - the LLM chooses which, not the demo.
   - One shared event bus carries the executor's ToolBatchScheduledEvent and
@@ -37,22 +38,21 @@ import re
 import time
 
 from fairlib import (
+    AbstractTool,
     AgentEventBus,
     HuggingFaceAdapter,
-    MultiActionReActPlanner,
-    SimpleAgent,
-    ToolExecutor,
-    ToolInvocationError,
-    ToolRegistry,
-    WorkingMemory,
-)
-from fairlib.core.events import ToolBatchScheduledEvent, ToolCallPostEvent
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
+    ReActPlanner,
     SideEffect,
+    SimpleAgent,
     StringInput,
     TextResult,
+    ToolBatchScheduledEvent,
+    ToolCallPostEvent,
+    ToolExecutor,
+    ToolInvocationError,
     ToolOutput,
+    ToolRegistry,
+    WorkingMemory,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct")
@@ -138,7 +138,7 @@ async def show_scheduling_contract() -> None:
     results come back in original call order, the read-only calls overlap,
     and the mutating call runs as a barrier with no read in flight.
     """
-    from fairlib.core.message import Action
+    from fairlib import Action
 
     _in_flight["now"] = 0
     _in_flight["max"] = 0
@@ -227,7 +227,8 @@ async def main() -> None:
     )
     llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512)
     executor = ToolExecutor(registry, events=bus)
-    planner = MultiActionReActPlanner(llm, registry)
+    # max_actions_per_turn=4: one reply may hold up to four tool calls.
+    planner = ReActPlanner(llm, registry, max_actions_per_turn=4)
     catalog = planner.capture_prompt_configuration().tool_instructions
     print("\nThe tool catalog the model reads (each entry states its declared effect):")
     print(catalog)

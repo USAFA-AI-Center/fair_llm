@@ -6,7 +6,7 @@ api_keys: {}
 models:
   default:
     provider: huggingface
-    model_name: qwen25-7b
+    model_name: qwen25-14b
 default_model: default
 
 limits:

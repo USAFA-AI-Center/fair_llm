@@ -28,12 +28,12 @@ from fairlib.core.events import (
     ModelStreamChunkEvent,
     ModelStreamEndEvent,
     ModelStreamStartEvent,
-    ReplyFormat,
     StreamFinishReason,
     StreamSource,
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.planner import ReplyFormat
 from fairlib.core.message import Message, Usage
 from fairlib.core.model_invocation import (
     DIGEST_UNAVAILABLE,

@@ -34,22 +34,24 @@ import tempfile
 from pathlib import Path
 
 from fairlib import (
+    RE_GROUND_MARKER_KEY,
+    SUMMARY_MARKER_KEY,
     AgentEventBus,
     HuggingFaceAdapter,
     MaxStepsExceeded,
     MemorySummarizedEvent,
     PathArtifactReGrounder,
     PlannerParseError,
+    ReActPlanner,
     ReadFileTool,
     RoleDefinition,
     SimpleAgent,
-    SimpleReActPlanner,
     SummarizingMemory,
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
+    has_marker,
 )
-from fairlib.core.message import RE_GROUND_MARKER_KEY, SUMMARY_MARKER_KEY
 
 # qwen25-14b by default: after compaction the 7B model sometimes answers the
 # summarized earlier question instead of the one just asked.
@@ -96,7 +98,7 @@ def on_compaction(event: MemorySummarizedEvent) -> None:
             print(f"           snipped observation now:\n{message.content}")
     print(f"           summary:\n{event.summary.content}")
     for message in event.kept:
-        if message.metadata.get(RE_GROUND_MARKER_KEY):
+        if has_marker(message, RE_GROUND_MARKER_KEY):
             print(
                 f"           re-grounded ({message.role}, pinned):\n{message.content}"
             )
@@ -125,9 +127,9 @@ async def show_layout(memory: SummarizingMemory, overhead: int) -> None:
         tags = []
         if message.importance == "pinned":
             tags.append("pinned")
-        if message.metadata.get(RE_GROUND_MARKER_KEY):
+        if has_marker(message, RE_GROUND_MARKER_KEY):
             tags.append("re-ground")
-        if message.metadata.get(SUMMARY_MARKER_KEY):
+        if has_marker(message, SUMMARY_MARKER_KEY):
             tags.append("summary")
         label = f" [{', '.join(tags)}]" if tags else ""
         print(f"    {message.role:9s}{label}:\n{message.content}")
@@ -145,7 +147,7 @@ async def main() -> None:
 
         registry = ToolRegistry()
         registry.register_tool(ReadFileTool(root))
-        planner = SimpleReActPlanner(llm, registry)
+        planner = ReActPlanner(llm, registry)
         planner.prompt_builder.role_definition = RoleDefinition(
             "You are a build assistant. Use read_file to read the files the user "
             "names. Then answer in one short plain sentence. "

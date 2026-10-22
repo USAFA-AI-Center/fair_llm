@@ -29,27 +29,26 @@ import os
 from pydantic import BaseModel, Field
 
 from fairlib import (
+    OBSERVATION_MARKER_KEY,
+    AbstractTool,
     CallableLifecycleHooks,
     HookResult,
     HuggingFaceAdapter,
     LifecycleHookEvent,
     PostToolHookContext,
     PreToolHookContext,
+    ReActPlanner,
     RoleDefinition,
     SafeCalculatorTool,
+    SideEffect,
     SimpleAgent,
-    SimpleReActPlanner,
+    TextResult,
     ToolExecutor,
+    ToolOutput,
     ToolRegistry,
     WorkingMemory,
+    has_marker,
 )
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    TextResult,
-    ToolOutput,
-)
-from fairlib.core.message import OBSERVATION_MARKER_KEY, has_marker
 
 # Default matches demos/demo_single_agent_calculator.py; override with
 # FAIR_LLM_DEMO_MODEL for a stronger instruct model if needed.
@@ -108,7 +107,7 @@ async def main() -> None:
     tool_registry.register_tool(SafeCalculatorTool())
     tool_registry.register_tool(WeatherLookupTool())
 
-    planner = SimpleReActPlanner(llm, tool_registry)
+    planner = ReActPlanner(llm, tool_registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are an expert mathematical calculator. Your job is to perform "
         "mathematical calculations.\n"

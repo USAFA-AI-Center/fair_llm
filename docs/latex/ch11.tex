@@ -156,7 +156,7 @@ output directory. It is intentionally simple, but it illustrates the main ideas.
 \begin{lstlisting}[language=Python]
 import json
 from pathlib import Path
-from fairlib.core.interfaces.tools import AbstractTool
+from fairlib import AbstractTool
 
 class FileWriterTool(AbstractTool):
     name = "file_writer"
@@ -431,9 +431,9 @@ The simplest path uses \texttt{create\_mcp\_enhanced\_registry}:
 
 \begin{lstlisting}
 from fairlib import (
-    ToolRegistry, SafeCalculatorTool, MCPServerConfig
+    ToolRegistry, SafeCalculatorTool, MCPServerConfig,
+    create_mcp_enhanced_registry, ReActPlanner, ReplyFormat
 )
-from fairlib.modules.mcp import create_mcp_enhanced_registry
 
 local_registry = ToolRegistry()
 local_registry.register_tool(SafeCalculatorTool())
@@ -442,7 +442,7 @@ mcp_config = MCPServerConfig(
     name="filesystem",
     transport="stdio",
     command="python",
-    args=["demos/mcp/mcp_filesystem_server.py"]
+    args=["your_mcp_server.py"]
 )
 
 # Returns a CompositeToolRegistry containing both local and MCP tools
@@ -452,7 +452,9 @@ combined_registry = await create_mcp_enhanced_registry(
 )
 
 executor = ToolExecutor(combined_registry)
-planner = SimpleReActPlanner(llm, combined_registry)
+planner = ReActPlanner(
+    llm, combined_registry, reply_format=ReplyFormat.KEY_VALUE
+)
 \end{lstlisting}
 
 \paragraph{Pattern 2: Explicit registry composition.}
@@ -460,9 +462,8 @@ For tighter control, build the registries separately and combine them manually:
 
 \begin{lstlisting}
 from fairlib import (
-    MCPServerConfig, CompositeToolRegistry, ToolRegistry
+    MCPServerConfig, CompositeToolRegistry, ToolRegistry, MCPToolRegistry
 )
-from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
 
 local_registry = ToolRegistry()
 local_registry.register_tool(SafeCalculatorTool())

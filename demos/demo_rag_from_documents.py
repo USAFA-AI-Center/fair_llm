@@ -43,6 +43,7 @@ except ImportError:
 from fairlib import (
     ChromaDBVectorStore,
     Document,
+    DocumentProcessor,
     HuggingFaceAdapter,
     InMemoryVectorStore,
     LongTermMemory,
@@ -57,7 +58,6 @@ from fairlib import (
     ToolRegistry,
     WorkingMemory,
 )
-from fairlib.utils.document_processor import DocumentProcessor
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"

@@ -13,8 +13,6 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Mapping, Optional, Sequence
 
-from fairlib.core.errors import ConfigurationError
-
 
 class JobStatus(Enum):
     """Lifecycle of one queued job."""
@@ -49,42 +47,6 @@ class JobRecord:
     restart_reason: Optional[str] = None
     restart_backoff_seconds: Optional[float] = None
     result: Optional[str] = None
-
-
-@dataclass(frozen=True)
-class OrchestrationLimits:
-    """Opt-in orchestration caps. 0 on max_attempts means unlimited."""
-
-    claim_lease_seconds: float = 300.0
-    max_attempts: int = 0
-    base_backoff_seconds: float = 0.5
-    max_backoff_seconds: float = 30.0
-
-    def __post_init__(self) -> None:
-        if float(self.claim_lease_seconds) <= 0:
-            raise ConfigurationError("claim_lease_seconds must be > 0.")
-        if int(self.max_attempts) < 0:
-            raise ConfigurationError("max_attempts must be >= 0 (0 = unlimited).")
-        if float(self.base_backoff_seconds) < 0:
-            raise ConfigurationError("base_backoff_seconds must be >= 0.")
-        if float(self.max_backoff_seconds) < 0:
-            raise ConfigurationError("max_backoff_seconds must be >= 0.")
-
-    def backoff_for_attempt(self, attempt: int) -> float:
-        """Exponential backoff for the given attempt number (1-based)."""
-        growth = float(self.base_backoff_seconds)
-        max_backoff = float(self.max_backoff_seconds)
-        if growth <= 0.0 or max_backoff <= 0.0 or attempt < 1:
-            return 0.0
-        doublings = 0
-        while doublings < (attempt - 1) and growth < max_backoff:
-            next_growth = growth * 2.0
-            if next_growth > max_backoff or next_growth == float("inf"):
-                growth = max_backoff
-                break
-            growth = next_growth
-            doublings += 1
-        return min(max_backoff, growth)
 
 
 class AbstractWorkQueue(abc.ABC):

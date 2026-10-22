@@ -1,6 +1,6 @@
 """A SimpleAgent run survives a tool_input the planner or the executor refuses.
 
-Drives a real SimpleAgent with SimpleReActPlanner and a scripted model: the
+Drives a real SimpleAgent with ReActPlanner and a scripted model: the
 first reply carries a tool_input that is refused typed, the second is the
 final answer, and the run ends with that answer without the tool running.
 """
@@ -20,6 +20,7 @@ from fairlib.core.interfaces.llm import (
     ModelCapabilities,
     ModelDescription,
 )
+from fairlib.core.interfaces.planner import ReplyFormat
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -33,9 +34,7 @@ from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellInput
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
-from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
 from fairlib.modules.planning.react_planner import ReActPlanner
-from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
 
 class _ScriptedModel(AbstractChatModel):
@@ -123,7 +122,9 @@ async def test_a_refused_tool_input_never_runs_and_the_run_finishes(first_reply)
     llm = _ScriptedModel([first_reply, _FINAL])
     agent = SimpleAgent(
         llm=llm,
-        planner=SimpleReActPlanner(llm, registry, stream=False),
+        planner=ReActPlanner(
+            llm, registry, reply_format=ReplyFormat.KEY_VALUE, stream=False
+        ),
         tool_executor=ToolExecutor(registry),
         memory=WorkingMemory(),
     )
@@ -135,32 +136,27 @@ async def test_a_refused_tool_input_never_runs_and_the_run_finishes(first_reply)
     assert llm.calls == 2
 
 
-def _json_turn(planner_class: type, tool_name: str, tool_input: str) -> str:
+def _json_turn(tool_name: str, tool_input: str) -> str:
     action = f'{{"tool_name": "{tool_name}", "tool_input": {tool_input}}}'
-    if planner_class is MultiActionReActPlanner:
-        return f'{{"thought": "t", "actions": [{action}]}}'
     return f'{{"thought": "t", "action": {action}}}'
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("planner_class", [ReActPlanner, MultiActionReActPlanner])
 @pytest.mark.parametrize("depth", [1000, 5000])
-async def test_a_json_tool_input_nested_too_deep_never_crashes_the_run(
-    planner_class, depth
-):
+async def test_a_json_tool_input_nested_too_deep_never_crashes_the_run(depth):
     shell = _RecordingShell()
     registry = ToolRegistry()
     registry.register_tool(shell)
     deep = "[" * depth + "]" * depth
     llm = _ScriptedModel(
         [
-            _json_turn(planner_class, "shell", f'{{"command": {deep}}}'),
-            _json_turn(planner_class, "final_answer", '{"text": "finished"}'),
+            _json_turn("shell", f'{{"command": {deep}}}'),
+            _json_turn("final_answer", '{"text": "finished"}'),
         ]
     )
     agent = SimpleAgent(
         llm=llm,
-        planner=planner_class(llm, registry, stream=False),
+        planner=ReActPlanner(llm, registry, stream=False),
         tool_executor=ToolExecutor(registry),
         memory=WorkingMemory(),
     )
@@ -180,10 +176,8 @@ async def test_a_misspelled_key_is_refused_so_grep_never_searches_everything(tmp
     registry.register_tool(GrepTool(str(tmp_path)))
     llm = _ScriptedModel(
         [
-            _json_turn(
-                ReActPlanner, "grep", '{"pattern": "TODO", "file_glob": "*.py"}'
-            ),
-            _json_turn(ReActPlanner, "final_answer", '{"text": "refused"}'),
+            _json_turn("grep", '{"pattern": "TODO", "file_glob": "*.py"}'),
+            _json_turn("final_answer", '{"text": "refused"}'),
         ]
     )
     bus = AgentEventBus()

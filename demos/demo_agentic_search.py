@@ -137,8 +137,9 @@ async def main():
 
         executor = ToolExecutor(registry)
 
-        # The JSON ReActPlanner: the 14B follows the survey rule and reads its
-        # observations more reliably in JSON turns than in key-value ones.
+        # The default JSON reply format: the 14B follows the survey rule and
+        # reads its observations more reliably in JSON turns than in key-value
+        # ones.
         planner = ReActPlanner(llm, registry)
         planner.prompt_builder.role_definition = RoleDefinition(
             "You are a codebase navigator. You answer questions about a project "

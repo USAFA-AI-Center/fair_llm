@@ -3,8 +3,6 @@
 **/__pycache__/
 **/*.egg-info/
 demos/**/outputs/
-demos/**/coding_autograder_files/
-demos/**/essay_autograder_files/
 build/
 dist/
 .mypy_cache/

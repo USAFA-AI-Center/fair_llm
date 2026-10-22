@@ -18,21 +18,22 @@ import os
 from pydantic import BaseModel
 
 from fairlib import (
+    AbstractTool,
     BasicSecurityManager,
     BudgetExceededError,
     BudgetExceededEvent,
     CostBudget,
     CostRates,
     HuggingFaceAdapter,
+    ReActPlanner,
     SideEffect,
     SimpleAgent,
-    SimpleReActPlanner,
     TextResult,
     ToolExecutor,
+    ToolOutput,
     ToolRegistry,
     WorkingMemory,
 )
-from fairlib.core.interfaces.tools import AbstractTool, ToolOutput
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
@@ -65,7 +66,7 @@ async def demo_cost_gate() -> bool:
     registry = ToolRegistry()
     agent = SimpleAgent(
         llm=llm,
-        planner=SimpleReActPlanner(llm, registry),
+        planner=ReActPlanner(llm, registry),
         tool_executor=ToolExecutor(registry, BasicSecurityManager()),
         memory=WorkingMemory(),
         max_steps=2,

@@ -7,33 +7,34 @@ import asyncio
 import pytest
 
 from fairlib.core.errors import PlannerParseError
+from fairlib.core.interfaces.planner import ReplyFormat
 from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
 from fairlib.modules.planning.react_planner import ReActPlanner
-from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 from tests.modules.planning.scripted_model import ReplyModel, SchemaReplyModel
 
 # The JSON escape of a lone high surrogate, as a model can write it.
 _LONE = '{"text": "a \\ud800 b"}'
 
 _REPLIES = {
-    "simple_react": "Thought: t\nAction:\ntool_name: final_answer\ntool_input: "
-    + _LONE,
-    "react": '{"thought": "t", "action": {"tool_name": "final_answer", "tool_input": '
+    "key_value": "Thought: t\nAction:\ntool_name: final_answer\ntool_input: " + _LONE,
+    "json_action": '{"thought": "t", "action": {"tool_name": "final_answer", "tool_input": '
     + _LONE
     + "}}",
-    "multi_action": '{"thought": "t", "actions": [{"tool_name": "final_answer", '
+    "json_action_batch": '{"thought": "t", "actions": [{"tool_name": "final_answer", '
     '"tool_input": ' + _LONE + "}]}",
 }
 
 
+_SETTINGS = {
+    "key_value": {"reply_format": ReplyFormat.KEY_VALUE},
+    "json_action": {},
+    "json_action_batch": {"max_actions_per_turn": 4},
+}
+
+
 def _planner(kind: str, llm: object) -> object:
-    if kind == "simple_react":
-        return SimpleReActPlanner(llm=llm, tool_registry=ToolRegistry(), stream=False)
-    if kind == "react":
-        return ReActPlanner(llm=llm, tool_registry=ToolRegistry(), stream=False)
-    return MultiActionReActPlanner(
-        llm=llm, tool_registry=ToolRegistry(), max_actions_per_turn=4, stream=False
+    return ReActPlanner(
+        llm=llm, tool_registry=ToolRegistry(), stream=False, **_SETTINGS[kind]
     )
 
 
@@ -54,7 +55,7 @@ def test_a_lone_surrogate_final_answer_is_refused_on_the_text_path(kind):
     _assert_names_the_surrogate(caught.value)
 
 
-@pytest.mark.parametrize("kind", ["react", "multi_action"])
+@pytest.mark.parametrize("kind", ["json_action", "json_action_batch"])
 def test_a_lone_surrogate_final_answer_is_refused_on_the_constrained_path(kind):
     model = SchemaReplyModel(_REPLIES[kind])
     planner = _planner(kind, model)
@@ -76,7 +77,7 @@ def test_a_final_answer_of_another_shape_is_refused_without_the_surrogate_cause(
         '{"thought": "t", "action": {"tool_name": "final_answer", '
         f'"tool_input": {tool_input}}}}}'
     )
-    planner = _planner("react", ReplyModel(reply))
+    planner = _planner("json_action", ReplyModel(reply))
     with pytest.raises(PlannerParseError) as caught:
         asyncio.run(planner.aplan([], "go"))
     message = caught.value.args[0]
@@ -100,20 +101,20 @@ def _assert_names_the_field_and_the_surrogate(
     assert "\ud800" not in message
 
 
-def test_a_lone_surrogate_in_a_simple_react_thought_or_tool_name_is_refused():
+def test_a_lone_surrogate_in_a_key_value_thought_or_tool_name_is_refused():
     thought = (
         f"Thought: {_RAW_LONE}\nAction:\ntool_name: lookup\n"
         'tool_input: {"query": "x"}'
     )
     name = 'Thought: t\nAction:\ntool_name: look\ud800up\ntool_input: {"query": "x"}'
     for reply, field in ((thought, "thought"), (name, "tool_name")):
-        planner = _planner("simple_react", ReplyModel(reply))
+        planner = _planner("key_value", ReplyModel(reply))
         with pytest.raises(PlannerParseError) as caught:
             asyncio.run(planner.aplan([], "go"))
         _assert_names_the_field_and_the_surrogate(caught.value, field)
 
 
-def test_a_lone_surrogate_in_a_react_thought_or_tool_name_is_refused():
+def test_a_lone_surrogate_in_a_json_action_thought_or_tool_name_is_refused():
     thought = (
         '{"thought": "a \\ud800 b", "action": {"tool_name": "lookup", '
         '"tool_input": {"query": "x"}}}'
@@ -123,13 +124,13 @@ def test_a_lone_surrogate_in_a_react_thought_or_tool_name_is_refused():
         '"tool_input": {"query": "x"}}}'
     )
     for reply, field in ((thought, "thought"), (name, "tool_name")):
-        planner = _planner("react", ReplyModel(reply))
+        planner = _planner("json_action", ReplyModel(reply))
         with pytest.raises(PlannerParseError) as caught:
             asyncio.run(planner.aplan([], "go"))
         _assert_names_the_field_and_the_surrogate(caught.value, field)
 
 
-def test_a_lone_surrogate_in_a_multi_action_thought_or_tool_name_is_refused():
+def test_a_lone_surrogate_in_a_json_action_batch_thought_or_tool_name_is_refused():
     thought = (
         '{"thought": "a \\ud800 b", "actions": [{"tool_name": "lookup", '
         '"tool_input": {"query": "x"}}]}'
@@ -139,7 +140,7 @@ def test_a_lone_surrogate_in_a_multi_action_thought_or_tool_name_is_refused():
         '{"query": "x"}}, {"tool_name": "look\\ud800up", "tool_input": {}}]}'
     )
     for reply, field in ((thought, "thought"), (name, "tool_name")):
-        planner = _planner("multi_action", ReplyModel(reply))
+        planner = _planner("json_action_batch", ReplyModel(reply))
         with pytest.raises(PlannerParseError) as caught:
             asyncio.run(planner.aplan([], "go"))
         _assert_names_the_field_and_the_surrogate(caught.value, field)

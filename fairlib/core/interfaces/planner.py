@@ -1,5 +1,7 @@
 import abc
-from typing import TYPE_CHECKING, List, Optional, Union
+import string
+from enum import Enum
+from typing import TYPE_CHECKING, List, Optional, Tuple, Union
 
 from fairlib.core.errors import PromptConfigurationUnsupportedError
 from fairlib.core.message import (
@@ -15,6 +17,41 @@ if TYPE_CHECKING:
     from fairlib.core.interfaces.llm import AbstractChatModel
     from fairlib.core.interfaces.tools import AbstractToolRegistry
     from fairlib.core.prompts.models import PromptCapture, PromptContent
+
+
+class ReplyFormat(Enum):
+    """The wire format a planner's model call is asked to write.
+
+    The planner that opens a PLANNER stream states it on the start event,
+    so a consumer chooses the stream filter for that stream from the event
+    (final_answer_stream_filter) and never reads the planner's class.
+    KEY_VALUE: the Thought / Action / tool_name / tool_input lines.
+    JSON_ACTION: one JSON object holding a thought and the action, or the
+    actions, the planner parses.
+    """
+
+    KEY_VALUE = "key_value"
+    JSON_ACTION = "json_action"
+
+
+# The labels of a KEY_VALUE reply, in the order a reply writes them.
+KEY_VALUE_LABELS: Tuple[str, ...] = (
+    "Thought:",
+    "Action:",
+    "tool_name:",
+    "tool_input:",
+)
+
+# The labels are ASCII, so they are matched in any case by folding only the
+# ASCII letters: the fold keeps every offset, where str.lower() can lengthen
+# a character (U+0130 lowers to two code points) and move every offset after
+# it.
+_ASCII_FOLD = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
+def fold_label_case(text: str) -> str:
+    """text with its ASCII letters lowercased, every other character kept, so offsets match text's."""
+    return text.translate(_ASCII_FOLD)
 
 
 class AbstractPlanner(abc.ABC):
@@ -74,6 +111,30 @@ class AbstractPlanner(abc.ABC):
 
         This default is read-only; planners that offer tools override this
         property, adding a setter if their catalog may be swapped.
+        """
+        return None
+
+    @property
+    def max_actions_per_turn(self) -> Optional[int]:
+        """The most tool calls one reply of this planner holds, or None for no bound.
+
+        It is the one place the count is declared. SimpleAgent takes a
+        stated count as its per-turn ceiling, and refuses with
+        ConfigurationError, whenever the planner is installed, a count that
+        is not an exact int of at least 1 or that is above
+        limits.agent.max_actions_per_turn_ceiling when that limit is set.
+        None states no bound: an agent over such a planner bounds its turns
+        only by that limit. SimpleAgent reads it once, when the planner is
+        installed; a count the planner changes afterwards does not reach the
+        agent.
+
+        A planner class that AgentFactory loads takes a stated count back as
+        the constructor keyword max_actions_per_turn, and a reply format its
+        capture reports (PromptCapture.reply_format) as the keyword
+        reply_format.
+
+        This default is read-only and states no bound; a planner that reads
+        several calls from one reply overrides it with that count.
         """
         return None
 

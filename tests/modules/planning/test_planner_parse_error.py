@@ -1,11 +1,18 @@
 # test_planner_parse_error.py
-"""Tests for PlannerParseError behavior at the SimpleReActPlanner boundary."""
+"""Tests for PlannerParseError behavior at the key-value reply boundary."""
 
 import pytest
 
 from fairlib.core.errors import FairlibError, PlannerParseError
-from fairlib.core.message import FinalAnswer
-from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+from fairlib.core.interfaces.planner import ReplyFormat
+from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.modules.planning.react_planner import ReActPlanner
+
+
+def _key_value_planner() -> ReActPlanner:
+    return ReActPlanner(
+        llm=None, tool_registry=ToolRegistry(), reply_format=ReplyFormat.KEY_VALUE
+    )
 
 
 class TestPlannerParseError:
@@ -16,39 +23,6 @@ class TestPlannerParseError:
         assert issubclass(PlannerParseError, FairlibError)
         assert not issubclass(PlannerParseError, ValueError)
 
-    def test_parse_raises_planner_parse_error_on_garbage(self):
-        planner = SimpleReActPlanner.__new__(SimpleReActPlanner)
-        with pytest.raises(PlannerParseError):
-            planner._parse_response("")
-
-    def test_parse_raises_on_conversational_fallback(self):
-        """Conversational text that does not match the contract must raise.
-
-        Pre-strict-parsing this returned a FinalAnswer; that silently
-        laundered a contract violation. Implementors need the signal.
-        """
-        planner = SimpleReActPlanner.__new__(SimpleReActPlanner)
-        raw = "I think you should review the chain rule concept more carefully."
-        with pytest.raises(PlannerParseError) as ei:
-            planner._parse_response(raw)
-        assert ei.value.raw_output == raw
-
-    def test_well_formed_kv_block_returns_thought_action(self):
-        """Sanity: the strict parser still accepts well-formed KV input."""
-        planner = SimpleReActPlanner.__new__(SimpleReActPlanner)
-        text = (
-            "Thought: I will use the calculator.\n"
-            "Action:\n"
-            "tool_name: safe_calculator\n"
-            'tool_input: {"expression": "2+2"}'
-        )
-        result = planner._parse_response(text)
-        assert not isinstance(result, FinalAnswer)
-        thought, action = result.thought, result.actions[0]
-        assert "calculator" in thought.text.lower()
-        assert action.tool_name == "safe_calculator"
-        assert action.tool_input == {"expression": "2+2"}
-
 
 def test_parse_json_degenerate_brace_flood_fails_fast():
     """A brace-heavy degenerate completion (local-model repetition collapse)
@@ -57,30 +31,17 @@ def test_parse_json_degenerate_brace_flood_fails_fast():
     so on a regression this test hangs rather than passes. ReActPlanner
     reads the reply with read_json_strict, which this guards.
     """
-    from fairlib.modules.planning.react_planner import ReActPlanner
-
-    planner = ReActPlanner.__new__(ReActPlanner)
-    planner._provider = "mal"
-    planner._event_bus = None
+    planner = ReActPlanner(llm=None, tool_registry=ToolRegistry())
     with pytest.raises(PlannerParseError):
         planner._parse_response("{" * 1_000_000)
 
 
-def _bare_react_planner():
-    from fairlib.modules.planning.react_planner import ReActPlanner
-
-    planner = ReActPlanner.__new__(ReActPlanner)
-    planner._provider = "mal"
-    planner._event_bus = None
-    return planner
-
-
 def test_react_planner_accepts_empty_thought():
     # Only a MISSING thought is a contract violation; an empty thought
-    # string is a usable turn, matching MultiActionReActPlanner.
+    # string is a usable turn, at one action per turn as in a batch.
     from fairlib.core.message import ToolCallBatch
 
-    planner = _bare_react_planner()
+    planner = ReActPlanner(llm=None, tool_registry=ToolRegistry())
     step = planner._parse_response(
         '{"thought": "", "action": {"tool_name": "calc", "tool_input": {"e": "2+2"}}}'
     )
@@ -95,9 +56,8 @@ def test_sync_plan_inside_running_loop_raises_typed_error():
     import asyncio
 
     from fairlib.core.errors import ConfigurationError
-    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
-    planner = SimpleReActPlanner.__new__(SimpleReActPlanner)
+    planner = _key_value_planner()
 
     async def scenario():
         with pytest.raises(ConfigurationError):
@@ -110,7 +70,7 @@ class TestParseErrorNamesTheMissingLine:
     """A near-miss response is told which required line it omitted."""
 
     def _planner(self):
-        return SimpleReActPlanner.__new__(SimpleReActPlanner)
+        return _key_value_planner()
 
     def test_missing_tool_name_is_named(self):
         raw = (
@@ -147,36 +107,11 @@ class TestParseErrorNamesTheMissingLine:
         )
 
 
-def test_missing_labels_helper_reports_in_contract_order():
-    from fairlib.modules.planning.simple_react_kv import (
-        missing_simple_react_kv_labels,
-    )
-
-    assert (
-        missing_simple_react_kv_labels(
-            "Thought: t\nAction:\ntool_name: x\ntool_input: y"
-        )
-        == ()
-    )
-    assert missing_simple_react_kv_labels("Thought: t\nAction:\ntool_input: y") == (
-        "tool_name:",
-    )
-    assert missing_simple_react_kv_labels("no labels here") == (
-        "Thought:",
-        "Action:",
-        "tool_name:",
-        "tool_input:",
-    )
-    assert missing_simple_react_kv_labels("Thought: t\nAction:\ntool_name: x") == (
-        "tool_input:",
-    )
-
-
 class TestMissingLabelsAsData:
     """The omitted labels ride on the error as data, not only as prose."""
 
     def _planner(self):
-        return SimpleReActPlanner.__new__(SimpleReActPlanner)
+        return _key_value_planner()
 
     def test_the_error_carries_the_omitted_label(self):
         raw = "Thought: t\nAction:\ntool_input: {}\n"
@@ -200,11 +135,11 @@ class TestMissingLabelsAsData:
     def test_a_response_over_the_kv_cap_is_not_searched_again(self):
         from unittest.mock import patch
 
-        import fairlib.modules.planning.simple_react_kv as kv
+        import fairlib.modules.planning.key_value_reply as kv
 
         raw = "x Thought: " * 50_000 + "\nAction:\ntool_input: {}\n"
         with patch.object(kv, "limit", lambda *path: 1000):
-            assert kv.missing_simple_react_kv_labels(raw) == ()
+            assert kv.missing_key_value_labels(raw) == ()
             with pytest.raises(PlannerParseError) as ei:
                 self._planner()._parse_response(raw)
         assert ei.value.missing_labels == ()
@@ -212,10 +147,8 @@ class TestMissingLabelsAsData:
 
     @pytest.mark.parametrize("dropped", range(16))
     def test_dropping_any_lines_reports_exactly_those_lines(self, dropped):
-        from fairlib.modules.planning.simple_react_kv import (
-            SIMPLE_REACT_KV_LABELS,
-            missing_simple_react_kv_labels,
-        )
+        from fairlib.core.interfaces.planner import KEY_VALUE_LABELS
+        from fairlib.modules.planning.key_value_reply import missing_key_value_labels
 
         lines = (
             "Thought: the reasoning runs long here",
@@ -225,11 +158,9 @@ class TestMissingLabelsAsData:
         )
         kept = [line for i, line in enumerate(lines) if not dropped & (1 << i)]
         expected = tuple(
-            label
-            for i, label in enumerate(SIMPLE_REACT_KV_LABELS)
-            if dropped & (1 << i)
+            label for i, label in enumerate(KEY_VALUE_LABELS) if dropped & (1 << i)
         )
-        assert missing_simple_react_kv_labels("\n".join(kept)) == expected
+        assert missing_key_value_labels("\n".join(kept)) == expected
 
     def test_dropping_only_action_reports_only_action(self):
         # With no Action: to follow, tool_name: is found as a line label,

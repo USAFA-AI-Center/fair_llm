@@ -4,25 +4,34 @@ Calls run in the order you list them; adjacent calls to tools whose effect is re
 - pair_tool: Joins two strings (a structured, two-field tool).
     a (string, required): First string.
     b (string, required): Second string.
-    Example call: {"a": "[a]", "b": "[b]"}
+    Example call: {"tool_name": "pair_tool", "tool_input": {"a": "[a]", "b": "[b]"}}
     Effect: read_only; may run at the same time as adjacent calls.
 - echo_tool: Echoes the input string.
     input (string, required): no description
-    Example call: {"input": "[input]"}
+    Example call: {"tool_name": "echo_tool", "tool_input": {"input": "[input]"}}
+    Effect: mutating; runs alone.
+- clock_tool: Returns the current time (a closed tool with no fields).
+    Input: none; send the empty object {} as its tool_input.
+    Example call: {"tool_name": "clock_tool", "tool_input": {}}
+    Effect: read_only; may run at the same time as adjacent calls.
+- note_tool: Records a note (an open tool with no fields).
+    Input: the tool did not define fields.
     Effect: mutating; runs alone.
 - final_answer: Use this as the only action to provide the final answer when the task is complete.
     text (string, required): The complete answer for the user.
-    Example call: {"text": "[text]"}
+    Example call: {"tool_name": "final_answer", "tool_input": {"text": "[text]"}}
 
 # --- Output Format ---
-Your entire response MUST be a single, valid JSON object with exactly two top-level keys: 'thought' and 'actions'.
+Your entire response is exactly one JSON object: its first character is '{' and its last character is '}', with nothing before or after it (no introduction, no explanation, no markdown fence).
+This JSON object MUST have exactly two top-level keys: 'thought' and 'actions'.
 
-1.  thought: a string explaining your reasoning for this turn.
-2.  actions: a non-empty array. Each element is an object with 'tool_name' (string) and 'tool_input': exactly the input that tool's entry in the tool list shows (its 'Example call' object with your values).
+1.  'thought': A string explaining your reasoning for the current step.
+2.  'actions': A non-empty array of the tools you will use, each an object with two keys:
+    -   'tool_name': The string name of the tool to use, exactly as the tool list names it; 'final_answer' ends the task.
+    -   'tool_input': the tool_input of that tool's Example call in the tool list, with your values; a tool listed with no Example call takes one JSON object of the keys you send it.
 
 A turn holds at most 16 actions. An input can use only results you have already seen in an Observation.
 - ALWAYS use double quotes for all keys and string values.
-- Do NOT include any text or markdown (like ```json) outside the JSON object.
 - 'final_answer' must be the only action in the array when you use it.
 === user ===
 What is the capital of France?

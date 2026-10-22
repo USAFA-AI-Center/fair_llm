@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 from datetime import datetime
-from typing import Iterable, List, Optional, Type, Union
+from typing import Callable, Iterable, List, Optional, Type, Union
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.tools import AbstractToolRegistry, scheduling_side_effect
@@ -190,7 +190,11 @@ class PromptBuilder:
             )
 
     def add_tool_registry(
-        self, tool_registry: AbstractToolRegistry, *, show_scheduling: bool = False
+        self,
+        tool_registry: AbstractToolRegistry,
+        *,
+        show_scheduling: bool = False,
+        example_call: Optional[Callable[[str, str], str]] = None,
     ) -> None:
         """Add a ToolCatalogEntry for every registered tool, derived from its input schema.
 
@@ -202,7 +206,19 @@ class PromptBuilder:
         tool_dispatch.parallel_read_only read here; an executor built with an
         explicit parallel_read_only that differs from the setting is not
         described by this catalog.
+
+        example_call is passed to every entry (ToolCatalogEntry): a planner
+        that teaches a call syntax passes the renderer of its examples.
+
+        Raises:
+            ConfigurationError: When example_call is given and is not
+                callable, or as ToolCatalogEntry.
         """
+        if example_call is not None and not callable(example_call):
+            raise ConfigurationError(
+                "add_tool_registry needs a callable example_call; got "
+                f"{type_name(example_call)}."
+            )
         parallel_read_only = False
         if show_scheduling:
             from fairlib.core.config import resolve_setting
@@ -221,6 +237,7 @@ class PromptBuilder:
                         scheduling_side_effect(tool) if show_scheduling else None
                     ),
                     parallel_read_only=parallel_read_only,
+                    example_call=example_call,
                 )
             )
 

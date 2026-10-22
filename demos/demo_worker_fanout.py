@@ -18,8 +18,9 @@ What it shows:
   - WorkerAgentTool adapts any BaseAgent into a typed tool; each worker
     declares its own SideEffect (READ_ONLY here, so the fan-out overlaps;
     the conservative default is EXTERNAL, a sequential barrier).
-  - build_worker_manager is pure wiring: MultiActionReActPlanner plus
-    ToolExecutor over a registry of worker tools, one shared event bus.
+  - build_worker_manager is pure wiring: a ReActPlanner whose reply may
+    hold several delegations, plus a ToolExecutor over a registry of
+    worker tools, one shared event bus.
     A security manager that carries a capability bag needs capability_bag=,
     the bag the workers run under; without it the build is refused.
   - Workers are ordinary stateless SimpleAgents with their own planners
@@ -56,32 +57,28 @@ from typing import List
 from fairlib import (
     OBSERVATION_MARKER_KEY,
     AbstractChatModel,
+    AbstractTool,
     AgentEventBus,
     BasicSecurityManager,
     CapabilityBag,
+    ConfigurationError,
     HuggingFaceAdapter,
     ReActPlanner,
     SafeCalculatorTool,
+    SideEffect,
     SimpleAgent,
+    StringInput,
+    TextResult,
+    ToolBatchScheduledEvent,
+    ToolCallPostEvent,
+    ToolCallPreEvent,
     ToolExecutor,
+    ToolOutput,
     ToolRegistry,
     WorkerAgentTool,
     WorkingMemory,
     build_worker_manager,
     has_marker,
-)
-from fairlib.core.errors import ConfigurationError
-from fairlib.core.events import (
-    ToolBatchScheduledEvent,
-    ToolCallPostEvent,
-    ToolCallPreEvent,
-)
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    StringInput,
-    TextResult,
-    ToolOutput,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct")

@@ -94,39 +94,45 @@ a maximum step limit is reached.
 The Planner (modules/planning/react\_planner.py) is the most critical
 component for shaping an agent's behavior. Its sole
 purpose is to generate the next (Thought, Action) pair by calling a
-Large Language Model. The FAIR framework provides two default planners
-to suit different models:
+Large Language Model. The FAIR framework provides one text planner,
+\texttt{ReActPlanner}, and two settings fit it to different models:
 
 \begin{enumerate}
 \def\labelenumi{\arabic{enumi}.}
 \item
-  ReActPlanner (for powerful models):
+  The reply format, \texttt{reply\_format}:
 
   \begin{itemize}
   \item
-    Uses a sophisticated prompt that requires the LLM to output its
-    decision as a structured JSON object.
-  \item
-    Best For: High-end models like GPT-4, Claude 3 Opus, or other large,
+    \texttt{ReplyFormat.JSON\_ACTION} (the default) requires the LLM to
+    output its decision as one structured JSON object. Best for
+    high-end models like GPT-4, Claude 3 Opus, or other large,
     instruction-following models that reliably adhere to complex
     formatting rules.
+  \item
+    \texttt{ReplyFormat.KEY\_VALUE} asks the LLM for simple
+    \texttt{Thought:}, \texttt{Action:}, \texttt{tool\_name:} and
+    \texttt{tool\_input:} lines in place of a whole JSON reply. Best for
+    smaller, open-source models that may struggle with generating
+    perfect JSON.
   \end{itemize}
 \item
-  SimpleReActPlanner (for smaller/local models):
+  The number of tool calls one reply may hold,
+  \texttt{max\_actions\_per\_turn}:
 
   \begin{itemize}
   \item
-    Uses a simplified prompt that asks the LLM for a basic key-value
-    pair format instead of strict JSON.
+    1 (the default) reads one action per reply.
   \item
-    Best For: Smaller, open-source models that may struggle with
-    generating perfect JSON.
+    A count above 1 lets a JSON reply hold an \texttt{"actions"} array of
+    up to that many independent calls, which the agent dispatches in
+    one turn. A key-value planner takes one action per reply.
   \end{itemize}
 \end{enumerate}
 
-While the planners contain logic for calling the LLM and parsing its
-response, their "personality" and reasoning ability are defined almost
-entirely by their prompts. This brings us to the heart of the
+While the planner contains logic for calling the LLM and parsing its
+response, its "personality" and reasoning ability are defined almost
+entirely by its prompt. This brings us to the heart of the
 framework's "magic."
 
 \section{The Art of Prompt Engineering: PromptBuilder and Prompt Items}\label{the-art-of-prompt-engineering-promptbuilder-and-prompt-items}
@@ -177,50 +183,47 @@ final system prompt that gets sent to the LLM:
 
 \subsection{The "Magic" Revealed: Deconstructing a Default Prompt}\label{the-magic-revealed-deconstructing-a-default-prompt}
 
-Let's look at the default prompt builder for the
-\texttt{SimpleReActPlanner} (\texttt{\_create\_default\_simple\_kv\_builder} in
-\texttt{modules/planning/react\_planner.py}).
+Let's look at the format rules a \texttt{ReActPlanner} with
+\texttt{reply\_format=ReplyFormat.KEY\_VALUE} merges into its prompt
+(\texttt{key\_value\_format\_instructions} in
+\texttt{modules/planning/key\_value\_reply.py}, beside the reader that parses
+the reply; long lines are wrapped here). These rules are the planner's whole
+contribution besides the tool catalog: fairlib ships no other prompt content,
+so the role, the workflow guidance and the worked examples are the
+application's.
 
 
 \begin{lstlisting}[language={}]
-# --- YOUR RESPONSE FORMAT (MANDATORY) ---
-
-On every turn, you MUST provide your reasoning in a
-'Thought' and your action in an 'Action' block.
-
+On every turn, you MUST provide your reasoning in a 'Thought'
+and your action in an 'Action' block.
 Your response must use this exact key-value format:
 
 Thought: [Your analysis and step-by-step reasoning for what to do next.]
-
 Action:
-
 tool_name: [The name of the ONE tool to use, or 'final_answer']
+tool_input: [The tool_input of that tool's Example call, with your
+values; for a tool with no Example call, one JSON object of the keys
+you send it.]
 
-tool_input: [The input for that tool, or the complete final answer for the user.]
+The Action block is the 'tool_name:' line, then the 'tool_input:'
+line. Never write the tool name and its input together on one line.
 
-# --- YOUR REASONING PROCESS ---
-
-1. First, look at the user's request to understand their ultimate goal.
-
-2. Next, look at the most recent 'system' message in the history. This
-   is the 'Observation' from your last action.
-
-3. If this Observation contains the complete answer to the user's goal,
-   your action MUST be to use the 'final_answer' tool.
-
-4. If the Observation is not enough, you MUST choose another tool...
+==> IMPORTANT: Every Action block carries BOTH lines, 'tool_name:'
+and then 'tool_input:'. Your response MUST end immediately after
+that Action block.
 \end{lstlisting}
 
 \emph{Why is this so specific?}
 
 \begin{itemize}
 \item
-  \textbf{Alignment with Code:} The instruction "look at the most recent
-  \textquoteleft{}system\textquoteright{} message" is not arbitrary.
-  It perfectly aligns with the SimpleAgent's code,
-  which, as we saw, wraps tool outputs in Message(role="system", ...).
-  This tight coupling between the prompt's instructions
-  and the framework's implementation is a key design
+  \textbf{Alignment with Code:} The rules name exactly the labels the
+  planner's key-value reader looks for (\texttt{Thought:},
+  \texttt{Action:}, \texttt{tool\_name:} and \texttt{tool\_input:}), and
+  each tool's catalog entry shows its Example call in the same lines. The
+  rules live in the same module as the reader, so the prompt and the
+  parser cannot drift apart. This tight coupling between the prompt's
+  instructions and the framework's implementation is a key design
   principle that dramatically increases reliability.
 \item
   \textbf{Reducing "Hallucination":} By providing a strict format and
@@ -253,8 +256,8 @@ demo\_advanced\_calculator\_calculus.py:
 
 \begin{lstlisting}[language=Python]
 # In demo_advanced_calculator_calculus.py
-# Create the planner with its default prompt
-planner = SimpleReActPlanner(llm, tool_registry)
+# Create the planner with its default prompt: JSON replies, one action per turn
+planner = ReActPlanner(llm, tool_registry)
 # ----> THE OVERRIDE <----
 # Replace the default role with a new, more specific one.
 planner.prompt_builder.role_definition = \

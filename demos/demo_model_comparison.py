@@ -23,6 +23,8 @@ import time
 from typing import Dict
 
 from fairlib import (
+    AbstractChatModel,
+    FairlibError,
     GeminiAdapter,
     HuggingFaceAdapter,
     ReActPlanner,
@@ -32,8 +34,6 @@ from fairlib import (
     ToolRegistry,
     WorkingMemory,
 )
-from fairlib.core.errors import FairlibError
-from fairlib.core.interfaces.llm import AbstractChatModel
 
 LOCAL_MODELS = ("qwen25-7b", "qwen25-14b")
 GEMINI_MODEL = os.environ.get("FAIR_LLM_DEMO_GEMINI", "gemini-3.6-flash")

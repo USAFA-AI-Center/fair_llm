@@ -173,7 +173,7 @@ class TestRoleEdgeCases:
         assert sanitize_history(messages) == messages
 
 
-class TestMultiActionObservationRuns:
+class TestBatchObservationRuns:
     """A batch turn commits one assistant message then N observations in call
     order; every observation in that contiguous run is paired, not orphaned."""
 

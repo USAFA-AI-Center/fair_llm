@@ -26,13 +26,14 @@ from fairlib.core.interfaces.llm import (
     ModelCapabilities,
     ModelDescription,
 )
+from fairlib.core.interfaces.planner import ReplyFormat
 from fairlib.core.message import Message
 from fairlib.core.trace import TraceRecorder
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
-from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner
 
 KV_COMPLETION = (
     "Thought: I know the answer.\n"
@@ -96,7 +97,9 @@ class ScriptedStreamModel(AbstractChatModel):
 
 def make_agent(llm, *, planner_stream=False, agent_stream=None, bus=None):
     registry = ToolRegistry()
-    planner = SimpleReActPlanner(llm, registry, stream=planner_stream)
+    planner = ReActPlanner(
+        llm, registry, reply_format=ReplyFormat.KEY_VALUE, stream=planner_stream
+    )
     return SimpleAgent(
         llm=llm,
         planner=planner,

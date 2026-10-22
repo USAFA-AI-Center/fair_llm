@@ -10,6 +10,124 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- **Breaking:** `ReActPlanner` is the one text planner. Its reply format and its per-turn action count are keyword-only
+  settings: `ReActPlanner(llm, tool_registry, prompt_builder=None, *, reply_format=ReplyFormat.JSON_ACTION,
+  max_actions_per_turn=1, stream=None, constrained_decoding=None)`, read back through the read-only `reply_format` and
+  `max_actions_per_turn` properties. `reply_format` is the format of a text-path reply: `ReplyFormat.KEY_VALUE` (the
+  `Thought:` / `Action:` / `tool_name:` / `tool_input:` lines; a reply that is one JSON action object is read too) or
+  `ReplyFormat.JSON_ACTION` (one JSON object); a constrained call is JSON whatever the setting. With one action per turn
+  the JSON reply holds an `"action"` object; with more it holds an `"actions"` array of at most that many calls, the
+  catalog states the scheduling rule and each tool's effect, the `final_answer` entry says to use it as the only action,
+  and each observation names its tool. The JSON format rules are one text for every count: the reply is exactly one
+  JSON object, and `tool_name` names the tool exactly as the tool list does. A `reply_format` that is not a
+  `ReplyFormat` member, a `max_actions_per_turn`
+  that is not an int of at least 1 (a bool, a float or a str is refused, not converted), and `KEY_VALUE` with more than
+  one action are refused with `ConfigurationError` at construction. A parse error's message starts with `ReActPlanner:`.
+  A reply whose `tool_input` holds a lone surrogate escape (a `\u` escape in the range D800 to DFFF with no partner) in
+  a key or a string is refused with `PlannerParseError` naming the tool and the key path, as the thought, the tool name
+  and the final answer's text are, so every step `aplan` returns is JSON data. A refusal quotes a tool name the reply
+  wrote bounded, the key-value reader's `tool_input` refusal included. `format_turn_for_memory` refuses a tool batch
+  that holds more actions than the planner's `max_actions_per_turn` (naming both numbers), whose thought text is not a
+  str or whose `tool_input` is not JSON data (a value JSON cannot write, a non-finite float, a key that is not a str, a
+  lone surrogate), and a `FinalAnswer` whose text is not a str, with `ConfigurationError` naming the tool, in every
+  configuration; no action is dropped and no value is converted to text. A key-value planner on the text path stores
+  a turn as the key-value block only when the block reads every part of it back: a turn whose tool name breaks the
+  tool-name rule (a line break, surrounding whitespace, a key-value label) or whose thought or tool name holds a lone
+  surrogate is stored as the JSON action object, which the planner reads back. A `FinalAnswer`'s text is stored as
+  `json.dumps` writes it, so a validator-approved rewrite or a lifecycle hook's block reason that holds a lone
+  surrogate is stored as its escape and the run returns it. Migration: `SimpleReActPlanner(llm, registry, ...)` is
+  `ReActPlanner(llm, registry, ..., reply_format=ReplyFormat.KEY_VALUE)`; `MultiActionReActPlanner(llm, registry,
+  builder, n)` is `ReActPlanner(llm, registry, builder, max_actions_per_turn=n)`; an omitted count is 1; `provider=` is
+  not a parameter: a call that passes it raises TypeError, so drop the keyword.
+- **Breaking:** `AbstractPlanner.max_actions_per_turn` is a read-only property, None by default: the most tool calls one
+  reply of the planner holds, or None when the planner states no bound. `SimpleAgent` takes no `max_actions_per_turn`
+  argument. Its per-turn ceiling, the `max_actions_per_turn` property, is its planner's count when the planner states
+  one; for a planner that states None it is `limits.agent.max_actions_per_turn_ceiling` when that setting is above 0,
+  and otherwise None, which bounds nothing. `limits.agent.max_actions_per_turn_ceiling` (default 0, unlimited) also
+  refuses a planner whose stated count is above it. `SimpleAgent.planner` is a property: assigning a planner runs the
+  checks construction runs (the shared model, the shared tool registry, a count that is None or an int of at least 1
+  and not above the limit) and binds the agent's event bus into it; a refused planner raises `ConfigurationError` and
+  the agent keeps its current planner. A planner property those checks read (`max_actions_per_turn`, `llm`,
+  `tool_registry`) that raises an exception that is not a fairlib error is refused with `ConfigurationError` naming the
+  planner class and the property, chained; a fairlib error passes through unchanged. A turn over the ceiling is refused
+  with a `PlannerParseError` whose text tells the model how many calls a turn may hold and whose `raw_output` is the
+  reply. `tool_dispatch.max_actions_per_turn` is the count a batch planner fairlib builds takes when none is passed
+  (`build_worker_manager` and the evaluation grid's `json_action_batch` configuration); it bounds no agent, and it is
+  an exact int (`True` and `"4"` are refused). Settings whose `tool_dispatch.max_actions_per_turn` is above a
+  `limits.agent.max_actions_per_turn_ceiling` that is above 0 are refused when they load, with `ConfigurationError`
+  naming both keys and values; nothing is clamped. An agent over a default or `KEY_VALUE` `ReActPlanner` has a
+  per-turn ceiling of 1. Migration: drop `max_actions_per_turn=` from `SimpleAgent(...)` and set
+  the count on the planner; a custom planner that reads several calls from one reply returns that count from
+  `max_actions_per_turn`; an agent over a planner that states no count has no per-turn bound unless
+  `limits.agent.max_actions_per_turn_ceiling` is set; code that reads `agent.max_actions_per_turn` reads the planner's
+  count, the limit, or None.
+- **Breaking:** A tool catalog entry's `Example call` is the whole call in the reply format of the planner's call path,
+  naming the tool: `Example call: {"tool_name": "get_time", "tool_input": {}}` in JSON, and in key-value an `Example
+  call:` line followed by indented `tool_name: get_time` and `tool_input: {}` lines. Its tool_input is
+  `render_schema_example`'s text, the text the planner's refusals and the executor's refusal hint show.
+  `render_schema_hint(schema, *, tool_name=None, example_call=None)`, `ToolCatalogEntry(..., example_call=None)` and
+  `PromptBuilder.add_tool_registry(..., example_call=None)` take an example renderer: a callable from a tool's name and
+  its tool_input text to the text of its example, indented under the entry; `ReActPlanner` passes the renderer of its
+  call path's reply format. `render_schema_hint` given only one of `tool_name` and `example_call`, a renderer that is
+  not callable, a renderer whose result is not an exact str that contains the tool_input text, or a renderer that raises
+  an exception that is not a fairlib error, raises `ConfigurationError`. With no renderer (the executor's refusal hint,
+  a planner that teaches no call syntax) the hint shows the fields and the tool_input object as `Example input: {...}`.
+  A tool with no input fields reads `Input: none; send the empty object {} as its tool_input.` when its schema is
+  closed, and, with no example, `Input: the tool did not define fields.` when its schema allows other keys, or `Input:
+  the tool declared fields that are not listed here.` when its input model is an `UnlistedKeysInput`
+  (`fairlib.core.tool_input_schema`); a subclass of `UnlistedKeysInput` that sets `extra` to anything but `"allow"` is
+  refused with `ConfigurationError` when the class is defined. The format rules describe `tool_input` as the tool_input
+  of the tool's Example call, and a tool listed with no Example call as taking one JSON object of the keys the model
+  sends it; a refusal shows the whole call, or the whole reply, in the format of the reply it refused (on the key-value
+  text path a reply that opens with `{` is read, and refused, as JSON). Migration: text that matched a `(no input)` line
+  or an `Example call:` line holding only the input object matches the lines above; a planner other than `ReActPlanner`
+  calls `add_tool_registry` with no renderer and shows the tool_input object alone, or passes its own `example_call` to
+  show its own call syntax.
+- **Breaking:** `ReplyFormat` is defined in `fairlib.core.interfaces.planner`, beside `AbstractPlanner`, with the
+  key-value labels `KEY_VALUE_LABELS` and their case rule `fold_label_case`; `from fairlib import ReplyFormat` works as
+  it is and `fairlib.core.events` does not list it. Migration: import it from `fairlib` or
+  `fairlib.core.interfaces.planner`.
+- **Breaking (config):** An agent config document records its planner as `agent.planner_type` (`ReActPlanner`, the
+  default when absent), `agent.reply_format` (`key_value` or `json_action`) and `agent.max_actions_per_turn` (an int of
+  at least 1). An export writes `agent.reply_format` from the planner's `PromptCapture.reply_format`, its configured
+  format whatever call path the export is taken on (a key-value planner on a constrained route records `key_value`),
+  and `agent.max_actions_per_turn` from the planner's `max_actions_per_turn` property, each only when the planner
+  states it. Load constructs the planner class as `cls(llm, tool_registry)` plus `reply_format=` and
+  `max_actions_per_turn=` for each value the document records; that is the contract for a class passed through
+  `AgentFactory(planner_classes=...)`, and a class that cannot take a recorded value is refused with
+  `ConfigurationError` at load. A loaded agent's per-turn ceiling is its planner's count. A document naming
+  `SimpleReActPlanner` or `MultiActionReActPlanner` is refused as an unknown planner type. A multi-agent manager is a
+  `ReActPlanner` with JSON replies: a manager record with `reply_format: key_value` or another `planner_type` is
+  refused; an export records the manager's count as `manager.agent.max_actions_per_turn`, and load builds the manager
+  with it (the setting's count when absent). Documents are version 1.3. Migration: `planner_type: SimpleReActPlanner`
+  is `planner_type: ReActPlanner` with `reply_format: key_value`; `planner_type: MultiActionReActPlanner` is
+  `planner_type: ReActPlanner` with `max_actions_per_turn: <n>`; a document with no `planner_type` builds JSON replies
+  on the text path; a custom planner class takes `(llm, tool_registry)`, plus a constructor keyword of the same name
+  for a count it states through `max_actions_per_turn` or a reply format its capture reports.
+- **Breaking:** A tool name is one line, has no surrounding whitespace, holds no lone surrogate and holds none of the
+  key-value labels `Thought:`, `Action:`, `tool_name:` and `tool_input:` in any letter case, so it can be written in
+  every reply format: `register_tool` refuses a name that holds a line break, starts or ends with whitespace, holds a
+  lone surrogate, or holds such a label (also inside a word, as `transaction:get` holds `action:`) with
+  `ConfigurationError`, and MCP discovery drops such a tool with a warning and keeps the server's other tools; the tool
+  conformance suite's `name` check refuses the same names, and a name the registry accepts passes it, a space inside
+  the name included (`echo tool`). Migration: rename the tool.
+- **Breaking:** The evaluation grid's planner configurations are `key_value` (`ReActPlanner` with
+  `reply_format=ReplyFormat.KEY_VALUE`), `json_action` (the default `ReActPlanner`) and `json_action_batch`
+  (`ReActPlanner` with `max_actions_per_turn` read from `tool_dispatch.max_actions_per_turn` when the agent is built):
+  the keys of `fairlib.evaluation.composition.PLANNERS`, the values `--planners` takes and the planner label of each
+  evidence row. Migration: `--planners simple_react,react,multi_action` is `--planners
+  key_value,json_action,json_action_batch`; an evidence directory whose rows carry the labels `simple_react`, `react`
+  or `multi_action` pairs with these rows through a label map.
+- An MCP tool whose server declares no input properties has a closed input model with no fields: its catalog entry
+  reads `Input: none; send the empty object {} as its tool_input.` with an Example call holding `{}`, the executor
+  refuses any key with `ToolInputValidationError` before the call reaches the server, and constructing its input model
+  with a key raises pydantic's `ValidationError`. A schema with no top-level properties that carries a composition or
+  reference keyword (`$ref`, `allOf`, `anyOf`, `oneOf`, `not`) or an `additionalProperties` that allows other keys
+  gets the same closed model, and a warning names the tool and the keywords. An MCP tool whose schema is over
+  `max_tool_schema_properties`, or cannot be turned into a model, has a permissive input model, an
+  `UnlistedKeysInput`: its entry reads `Input: the tool declared fields that are not listed here.`, and a refusal lists
+  the keys the server declares. A server tool name no input model can be named after (one holding a NUL) raises
+  `MCPError`, so discovery drops that tool and keeps the server's others.
 - **Breaking:** `ModelCapabilities` requires `guaranteed_concurrent_calls`, a floor: `invoke` and `ainvoke` each serve at
   least that many calls in flight at once (the largest count so guaranteed) before any call can wait on a bound of
   the adapter's client side; more may run, and None declares no such bound. The shipped adapters declare
@@ -175,10 +293,9 @@ project follows Semantic Versioning 2.0.0 as
 - **Breaking:** `exception_text` returns at most 16 KiB (16384 characters); a longer message is cut and ends with
   `...`.
 - **Breaking:** `MemorySummarizedEvent.dropped` carries the original messages on every path.
-- **Breaking:** `SimpleAgent`'s `max_parse_attempts`, `repeat_signature_threshold`, `consecutive_error_threshold`
-  and `max_actions_per_turn` are exact ints in range (`max_parse_attempts` and `max_actions_per_turn` at least 1),
-  else `ConfigurationError`; left as None they read the `agent` and `tool_dispatch` settings sections. Migration:
-  pass an int, or set the `agent` section.
+- **Breaking:** `SimpleAgent`'s `max_parse_attempts`, `repeat_signature_threshold` and `consecutive_error_threshold`
+  are exact ints in range (`max_parse_attempts` at least 1), else `ConfigurationError`; left as None they read the
+  `agent` settings section. Migration: pass an int, or set the `agent` section.
 - **Breaking:** `SimpleAgent` refuses a `budget` that is not a `CostBudget` with `ConfigurationError`, before binding
   or attaching it, and `AgentFactory` refuses a model whose bound `cost_budget` is not a `CostBudget` the same way.
   Migration: pass a `CostBudget` as an agent's `budget`.
@@ -238,8 +355,12 @@ project follows Semantic Versioning 2.0.0 as
   during the teardown) or `disconnect` raises `CancelledError` in it after the teardown; a client tool failure
   keeps its kind through `MCPToolAdapter`; a null the model wrote is forwarded, and a field it left out is not
   sent.
-- **Breaking:** text-path replies are read one way. SimpleReActPlanner's `tool_input` line is one JSON object (a
-  final answer's is `{"text": "..."}`), and a ReActPlanner or MultiActionReActPlanner reply is one JSON object.
+- An MCP tool's description is the server's own description, cleaned (collapsed to one line and bounded by
+  `max_tool_description_chars`), or "No description available."; the tool catalog shows MCP and local tools alike,
+  and the registered tool name (`<prefix>_<server>_<tool>`) names the server.
+- **Breaking:** text-path replies are read one way. A `ReActPlanner` with `reply_format=KEY_VALUE` reads its
+  `tool_input` line as one JSON object (a final answer's is `{"text": "..."}`), and a JSON `ReActPlanner` reply, at
+  any per-turn count, is one JSON object.
   Anything else (field=value text, bare text, a quoted string, a markdown fence, text before or after the object, a
   second action, an invalid escape, a raw control character inside a string) is refused with the tool's schema
   hint and retried. The text path is what a model that does not declare `response_schema` gets (the load balancer
@@ -254,10 +375,10 @@ project follows Semantic Versioning 2.0.0 as
   settings section (`SanitizerSettings`); `limits.planner.max_event_text_chars`; the planners'
   `sanitizer_enabled` keyword and `parse_helpers.sanitizer_enabled_from_settings`; `SanitizerRecord`,
   `ResolvedSettings.sanitizer` and `PromptCapture.sanitizer_enabled`; the `anchored` keyword of
-  `KVFinalAnswerStreamFilter`, `match_simple_react_kv` and `simple_react_kv_tool_input_remainder`.
+  `KVFinalAnswerStreamFilter` and `match_key_value_reply`.
 
-- **Breaking:** ReActPlanner and MultiActionReActPlanner take `provider` and `stream` by keyword only. A positional
-  call that passed `sanitizer_enabled` raises TypeError instead of binding the next value to the wrong parameter.
+- **Breaking:** `ReActPlanner` takes `stream` by keyword only. A positional call that passed `sanitizer_enabled`
+  raises TypeError, so no value binds to the wrong parameter.
 
 - **Breaking:** `ToolExecutor` reads a string tool input only as one JSON object: a dict, a model, or JSON text
   holding one object is converted (a StringInput tool takes an object without `input`, sent either way, as its
@@ -326,16 +447,16 @@ project follows Semantic Versioning 2.0.0 as
   declares a plain Enum with scalar values; a tool that reads a network from an Any field parses its text; a dict
   keyed by objects passes JSON-scalar keys. A Flag or IntFlag member is accepted.
 
-- **Breaking:** `final_answer` is a catalog entry with the input schema `{text: string}`; every text planner teaches
-  `{"text": "..."}` and a SimpleReAct final answer is `tool_input: {"text": "..."}` (a multi-line answer is
-  JSON-escaped). Text after the final answer's object is refused and a `tool_input` that is not one JSON object is a
+- **Breaking:** `final_answer` is a catalog entry with the input schema `{text: string}`; `ReActPlanner` teaches
+  `{"text": "..."}` in every configuration and a key-value final answer is `tool_input: {"text": "..."}` (a
+  multi-line answer is JSON-escaped). Text after the final answer's object is refused and a `tool_input` that is not one JSON object is a
   parse error the planner retries; every reply is read by `read_json_strict`, never repaired.
-  Stored SimpleReAct text turns keep the key-value shape whatever the answer's line count, and a thought that shape
-  cannot carry is stored as JSON; on a constrained call SimpleReAct teaches and stores the JSON action object. ReAct and
-  MultiAction store compact JSON. `ReActPlanner` (and `SimpleReActPlanner` on a constrained call) states the
-  JSON-only rule once, in one sentence that names the reply's first character `{` and its last `}`;
-  `MultiActionReActPlanner`'s format rules are unchanged. A null or missing `tool_input` is a parse error naming
-  `tool_input`. A final answer
+  Stored text turns of a `reply_format=KEY_VALUE` planner keep the key-value shape whatever the answer's line count,
+  and a thought that shape cannot carry is stored as JSON; on a constrained call a key-value planner teaches and
+  stores the JSON action object. A JSON `ReActPlanner` stores compact JSON at any per-turn count. A JSON
+  `ReActPlanner` at one action per turn (and a key-value one on a constrained call) states the JSON-only rule once,
+  in one sentence that names the reply's first character `{` and its last `}`. A null or missing `tool_input` is a
+  parse error naming `tool_input`. A final answer
   whose model call reports done_reason LENGTH is not complete: with `limits.agent.length_retry_*` set it is re-planned
   at a larger budget, otherwise it is returned and `TruncatedFinalAnswerEvent` fires; a validator rewrite cut off the
   same way takes the same path under the policy (a `PlannerParseErrorEvent` per cut with the step of the answer it
@@ -345,7 +466,7 @@ project follows Semantic Versioning 2.0.0 as
   `render_text_input_hint`, `FINAL_ANSWER_SHAPE`. Migration: read the final answer's `text` field; subscribe to
   `TruncatedFinalAnswerEvent` or set the length policy.
 
-- The key-value stream filter reads its labels from the SimpleReAct parser and streams the decoded text of a
+- The key-value stream filter reads its labels from the key-value reply reader (`key_value_reply`) and streams the decoded text of a
   `{"text": ...}` final answer. The key-value finders fold only ASCII letters to match a label in any case, so a
   character whose lowercase is longer (U+0130) leaves the offsets they read unchanged.
 
@@ -410,21 +531,22 @@ project follows Semantic Versioning 2.0.0 as
   `DateContextMixin().get_current_date_context()`.
 
 - **Breaking:** a planner whose `max_actions_per_turn` is above 1
-  (`MultiActionReActPlanner`) shows each tool's declared effect in its catalog
+  (a batch `ReActPlanner`) shows each tool's declared effect in its catalog
   and one generated sentence, the first catalog line, saying which adjacent
   calls run at the same time, from `SideEffect.parallel_safe` and
   `tool_dispatch.parallel_read_only`, the rule `AbstractToolExecutor` states;
   `PromptBuilder.add_tool_registry(registry, *, show_scheduling=False)` and
   `ToolCatalogEntry(..., *, side_effect=None, parallel_read_only=True)` render
-  it. `MultiActionReActPlanner` states the per-turn ceiling and one data-flow
+  it. A batch `ReActPlanner` states the per-turn ceiling and one data-flow
   fact ("An input can use only results you have already seen in an
   Observation."), and its `final_answer` catalog line says to use it as the
-  only action; the executor decides what runs together. Every text planner
-  teaches one call shape: `tool_input` is exactly what that tool's catalog
-  entry shows, its `Example call` object with the model's values or plain
-  text where the entry says so; a tool with no input fields shows
-  `Example call: {}` (a tool whose schema allows any key shows none), in the
-  catalog and in the refusal hint alike; there is no planner header under the
+  only action; the executor decides what runs together. `ReActPlanner`
+  teaches one call shape in every configuration: `tool_input` is the
+  tool_input of that tool's `Example call` in its catalog entry, with the
+  model's values, the object the refusal hint shows as its example input; a
+  tool with no input fields has the tool_input `{}` (a tool whose schema
+  allows any key shows no example), in the catalog and in the refusal hint
+  alike; there is no planner header under the
   builder's and no Markdown formatting (the "```json" fence is named only as
   what not to write); the `final_answer` input rule is stated once, in its
   catalog entry (`FINAL_ANSWER_INPUT_RULE` is removed). ReAct's
@@ -436,8 +558,8 @@ project follows Semantic Versioning 2.0.0 as
   `Unknown tool '<name>'. The registered tools could not be listed.` when the
   registry fails to list them (logged as a registry defect) (the name quoted
   bounded, also as the error's `tool_name`; kind TOOL_NOT_FOUND unchanged).
-  A registry whose `get_by_name` returns None gets the same refusal, and
-  `MultiActionReActPlanner`'s observation tag quotes the name bounded alike.
+  A registry whose `get_by_name` returns None gets the same refusal, and a
+  batch `ReActPlanner`'s observation tag quotes the name bounded alike.
   Every tool-input refusal asks for a JSON object with the schema's fields,
   including the refusal of input wrapped in a code fence.
   Prompt snapshots regenerated; the continuation text is unchanged.
@@ -538,9 +660,9 @@ project follows Semantic Versioning 2.0.0 as
   parse-failure corrections are user turns carrying `CORRECTION_MARKER_KEY`,
   which `current_request_index` skips; every request fairlib composes (planner
   call, validator rewrite, summarizer) joins adjacent user turns into one user
-  message through `coalesce_user_turns`; every text planner sends the
+  message through `coalesce_user_turns`; `ReActPlanner` sends the
   continuation prompt after an observation
-  (`BaseTextPlanner._continuation_prompt`), which names an error or failed
+  (`ReActPlanner._continuation_prompt`), which names an error or failed
   check first (that step did not work: never a success, never a made-up
   output) and allows `final_answer` only when the observations show
   everything the request asks for, a change confirmation answering only the
@@ -781,9 +903,8 @@ project follows Semantic Versioning 2.0.0 as
   link, and the security guide's grant example names a placeholder provider host.
 - `from fairlib import *` needs `fair-llm[all]`: it resolves every name in `fairlib.__all__`, and on a smaller
   install it raises `MissingExtraError` naming a missing extra. The README and `docs/VERSIONING.md` say so.
-- Every `actions/checkout` in the workflows but the demo sync's target checkout, whose push uses the credential it
-  was checked out with, sets `persist-credentials: false`, so no later step can read the job token from the git
-  configuration; the release build's tag and `main` fetches pass the read-only job token for that step alone.
+- Every `actions/checkout` in the workflows sets `persist-credentials: false`, so no later step can read the job
+  token from the git configuration; the release build's tag and `main` fetches pass the read-only job token for that step alone.
 - The `standalone-security` job installs uv through the SHA-pinned `astral-sh/setup-uv` step at the version
   `uv.lock` records and runs `make qa-standalone UV=uv`. The Security workflow's `pip-audit` job installs pip-audit
   and uv from the lock (the same setup-uv step, then `uv sync --frozen --extra all --extra test`) instead of
@@ -791,6 +912,9 @@ project follows Semantic Versioning 2.0.0 as
   `slim-install-tests` job and for `make qa-standalone` carry the lock's hashes, and uv checks every installed
   package against them.
 - `scripts/release_checks.py` and `scripts/import_walk.py` print their help under `python -OO`.
+- The Tests workflow's `make qa-integrity` step checks `requirements.txt` and `build-constraints.txt` for drift
+  against `uv.lock` as well as the lock itself, as it does locally; the `CHECK_REQUIREMENTS_DRIFT` switch is removed.
+  The recipe fails when either file has drifted.
 
 - The executor validates model-written data in one place
   (`ToolExecutor._validated`): the undeclared-key check, then the schema.
@@ -880,7 +1004,7 @@ project follows Semantic Versioning 2.0.0 as
   a nested TypedDict or dataclass expands like a nested model, a `Json`
   field reads as a string and its example is its content's example as JSON
   text, a fixed tuple's example has one item per position, and a model
-  nested two levels down shows its required fields, so every example call
+  nested two levels down shows its required fields, so every example input
   has the shape and keys the executor takes. A type pydantic describes as a
   string (a date, a UUID) reads as "string", and a field of any type as
   "any". A recursive type renders its name where it recurs (`v (array of
@@ -911,7 +1035,7 @@ project follows Semantic Versioning 2.0.0 as
   raise it from `acall` for a key it refuses.
 
 - The tool conformance check `catalog_from_schema` sends the catalog
-  entry's example call to the executor as text and fails when it is
+  entry's example input to the executor as text and fails when it is
   refused; the output-backstop check sends the sample input under its wire
   keys (`input_wire_dump`), so a field with a validation-only alias is sent
   under the key the executor reads.
@@ -1040,12 +1164,10 @@ project follows Semantic Versioning 2.0.0 as
   to take other keys declares `extra="allow"`; a Python caller passes a
   dict, list or tuple, not a mapping proxy, `UserDict` or generator.
 
-- **Breaking:** `match_simple_react_kv` in
-  `fairlib.modules.planning.simple_react_kv` returns a `SimpleReactKVMatch`
+- **Breaking:** `match_key_value_reply` in
+  `fairlib.modules.planning.key_value_reply` returns a `KeyValueMatch`
   (its `thought` and `tool_name`), whose `tool_input_remainder()` reads the
-  tool_input's text, so no caller decides where tool_input ends;
-  `simple_react_kv_tool_input_remainder` reads the same body from a
-  response.
+  tool_input's text, so no caller decides where tool_input ends.
   **Migration:** read `match.thought` and `match.tool_name` instead of
   unpacking a tuple.
 
@@ -1080,7 +1202,7 @@ project follows Semantic Versioning 2.0.0 as
   or, with no alias, its name; a field that validation would read under a
   second spelling (`populate_by_name`, `validate_by_name`,
   `validate_by_alias=False`, several `AliasChoices`) is refused at
-  registration. The catalog field lines, the "Example call" line (nested
+  registration. The catalog field lines, the Example call's tool_input (nested
   models included), the executor's refusal hint and the undeclared-key
   check all use that key (the
   property names of `input_json_schema`), so no text is read under another
@@ -1136,30 +1258,30 @@ project follows Semantic Versioning 2.0.0 as
   field=value or field: value pairs into the tool's fields. The comma-only repair
   helpers `repair_mangled_kv_tool_input` and `should_repair_kv_tool_input`
   are removed. The
-  SimpleReAct response-format instruction states the tool_input contract
-  plainly (the value itself for a one-field tool, or a JSON object mapping
-  field names to values), and the ReAct and MultiAction format instructions
-  describe tool_input the same way instead of as a string; the ReAct format
-  instruction names no example tool (the tool_name is exactly as the tool
-  list names it). **Migration:** a
+  format rules of `ReActPlanner` describe tool_input in every configuration
+  as one JSON object, the tool_input of the tool's Example call, never as a
+  string; the JSON format rules name no example tool (the tool_name is
+  exactly as the tool list names it). **Migration:** a
   tool that parses its own payload declares `StringInput`; a caller of
   `ToolExecutor.aexecute` sends a dict or JSON object that matches the
   schema; a custom planner that passes field=value text receives the typed
   refusal with the hint; a test pinning the planner prompt regenerates its
   snapshot.
 
-- Every tool catalog entry ends with an "Example call: {...}" line generated
-  from the tool's input schema by the same renderer as the executor's
-  refusal hint, so the model sees the call shape before its first call. The
-  example holds required fields as placeholders (a string field reads
+- A tool catalog entry ends with its Example call, the whole call in the
+  planner's reply format, whose tool_input is generated from the tool's
+  input schema by the same renderer as the executor's refusal hint (there
+  `Example input: {...}`), so the model sees the call shape before its first
+  call. The example input holds required fields as placeholders (a string field reads
   "[field_name]", numbers meet the field's bounds) and optional fields only
   at their concrete defaults; an optional field without one is omitted.
   Planner prompt snapshots gain these lines.
 
-- The final_answer catalog entry of every text planner is generated like
-  every other entry: its text field and the Example call `{"text": "[text]"}`.
-  `SimpleReActPlanner`'s final_answer summary reads "Use this tool to provide
-  the final answer when the task is complete." like `ReActPlanner`'s.
+- The final_answer catalog entry of `ReActPlanner` is generated like every
+  other entry: its text field and an Example call whose tool_input is
+  `{"text": "[text]"}`. At one action per turn its summary reads "Use this
+  tool to provide the final answer when the task is complete." in either
+  reply format.
 
 - `safe_json_loads` and the first-value decoder (`read_first_json_value`,
   `read_leading_json`) accept a literal newline or tab inside a string value
@@ -1372,15 +1494,6 @@ project follows Semantic Versioning 2.0.0 as
   with a bag granting `code_execution` and the agent's model when a bag is
   used; set `wall_seconds`; read `report.passed` and the other fields instead
   of the text.
-
-- `fairlib.utils.autograder_utils.create_agent` takes keyword-only
-  `security_manager`, the manager the agent's executor binds for every
-  dispatch (issue 48). A code-running tool is passed in `tools`: the coding
-  autograder demo builds its `CodeExecutionTool` subclass with
-  `wall_seconds=60` and passes it in `tools`, with a `BasicSecurityManager`
-  built from the settings whose capability bag grants `code_execution` and
-  the model. The role text is the planner's `role_definition`, the role
-  the model is prompted with; the agent's `role_description` reads it.
 
 - **Breaking (config):** `limits.graphing.render_wait_seconds` (the
   `GraphingLimits` group) is removed with `GraphingTool`, and
@@ -1733,8 +1846,41 @@ project follows Semantic Versioning 2.0.0 as
   pillow, python-docx, pandas or python-pptx names `[rag]`, `[math]` or `[documents]`. The top-level lazy exports
   (`from fairlib import DocumentProcessor`) raise that `MissingExtraError` unchanged. The evaluation grid imports
   without sympy; a task that names `advanced_calculus_tool` needs the `math` extra.
-- **Breaking:** `setup_knowledge_base` raises `MissingExtraError` naming the `rag` extra when chromadb is not
-  installed; it returns None only when no materials are found or the setup fails.
+- `demos/mcp/demo_mcp_agent_tool_calling.py` combines a local `ToolRegistry` (`ListDirTool` and `ReadFileTool`
+  rooted at `demos/`) with a Brave Search `MCPToolRegistry` in one `CompositeToolRegistry`, so one agent plans over
+  local and MCP tools from one schema-generated catalog; it exits with status 1 when the Brave server is not
+  reachable.
+- Demos import public names from top-level `fairlib`, and `tests/test_demo_imports.py` holds them to it: a demo
+  that imports a fairlib submodule, or a name not in `fairlib.__all__`, fails the test.
+
+- **Breaking:** `FileWorkQueue` and `CheckpointWorkRunner` take no `limits` keyword: each reads
+  `settings.limits.orchestration` once, when it is built, so the orchestration caps are configured one way.
+  `OrchestrationLimits` is not part of `fairlib.core.interfaces.orchestration`, since no interface method takes it;
+  the settings schema checks the ranges. Migration: set the caps under `limits.orchestration` in `settings.yml`, or
+  build the queue and the runner inside `settings_overlay({"limits.orchestration.max_attempts": 3})`.
+- `docs/VERSIONING.md`: every public name, interfaces included, is imported from top-level `fairlib`, and the
+  abstract base classes the stable surface covers are the ones `fairlib.__all__` names.
+- The two committee autograder demos run out of the box on built-in samples written to a temporary folder. Their
+  input arguments are optional, a missing companion is a usage error, reports go to `demos/outputs/<demo>/` by
+  default, and the essay demo's course-materials flag is `--course-materials`.
+- Demos:
+  - the committee autograder demos build their grading-tool inputs through the tools' declared `input_schema` and
+    take their helpers from `demos/autograder_common.py`;
+  - `demo_huggingface.py` prints the transformers version and what `get_model_capabilities()` reports, and takes no
+    branch on the adapter's transformers code path;
+  - `demo_sandboxed_edit_run.py` sets the shell timeout for its run with `settings_overlay`;
+  - `demo_mcp_hostile_server.py` runs a real agent on `qwen25-14b` in each pass and prints what reached the model
+    from the agent's event bus: the prompt the model read (`ModelRequestEvent.rendered`, with
+    `capture_rendered_prompt=True`) and each tool observation (`ToolCallPostEvent`); the hostile server and its
+    tools go by harmless names (`records`, `fetch_report`), and its flood result is 40,000 characters, sized to fit
+    the model's context window;
+  - `demo_bounded_tool_evaluation.py` asks two questions, both answered through `AdvancedCalculusTool`;
+  - `demo_multi_agent_isolation.py` and `demo_smarter_compaction.py` read framework markers with `has_marker`;
+  - `demo_orchestration_layer.py` sets its caps with `settings_overlay`;
+  - `demo_mcp_agent_tool_calling.py` registers the Brave tools under the `mcp` prefix
+    (`mcp_brave-search_brave_web_search`), and one stateful agent answers the scripted query and the interactive
+    chat;
+  - `demo_advanced_calculator_calculus.py` carries its own symbolic-input parser.
 
 ### Fixed
 
@@ -1809,9 +1955,9 @@ project follows Semantic Versioning 2.0.0 as
 - A final answer whose text holds a lone surrogate is refused as a parse error. The refusal names the unpaired
   surrogate escape as its cause and quotes nothing from the reply, so the retry knows what to change.
 
-- The planners and both final-answer stream filters read the final_answer name with one predicate, an exact match:
+- The planner and both final-answer stream filters read the final_answer name with one predicate, an exact match:
   `KVFinalAnswerStreamFilter` streams a key-value turn only when its tool name is exactly `final_answer`, so a turn
-  naming `Final_Answer`, which SimpleReActPlanner reads as a call to that tool, streams nothing.
+  naming `Final_Answer`, which a key-value `ReActPlanner` reads as a call to that tool, streams nothing.
 
 - The isolated child reads the system library directory the interpreter's
   dynamic loader lies in, with its twin across `/usr`, so a standalone
@@ -1944,27 +2090,27 @@ project follows Semantic Versioning 2.0.0 as
   smarter-compaction and tool-catalog demos print tool observations whole,
   and the research-team demo prints each delegation's subtask.
 
-- `format_turn_for_memory` in all three text planners stores a final answer
-  as its `{"text": "..."}` input, so the stored turn reads back to the same
-  text whatever the answer holds; SimpleReAct stores an object tool_input in
-  the key-value form as one JSON object on one line, a text tool_input there
-  only when it is one line equal to its strip that the parser would not read
-  as a format label, and the turn in the JSON form otherwise.
-- SimpleReAct's worked-example splitter ends a turn at a line-start
+- `ReActPlanner.format_turn_for_memory` stores a final answer as its
+  `{"text": "..."}` input in every configuration, so the stored turn reads
+  back to the same text whatever the answer holds; a key-value planner on the
+  text path stores an object tool_input in the key-value form as one JSON
+  object on one line when its thought is equal to its strip and holds no line
+  the parser reads as a format label, and the turn in the JSON form otherwise.
+- The key-value worked-example splitter (`key_value_blocks`) ends a turn at a line-start
   `Observation:` after its `tool_input:` line, as well as at the next
   `Thought:`.
 - `format_report` reads the grade with `safe_json_loads`: a grade holding a
   LaTeX escape is read, and a repeated key, deep nesting or an over-long
   number degrades to the "Could not parse the final AI evaluation" report.
 
-- `SimpleReActPlanner` reads a key-value final answer's body, everything after `tool_input:` through the end of the
-  response, as one `{"text": "..."}` object, and `KVFinalAnswerStreamFilter` streams that object's text.
-- `SimpleReActPlanner`'s continuation prompt states no outcome of its own.
-  It leads with finishing (when the observations already answer every part
-  of the request, the only action is final_answer reporting that answer as
-  the observations show it), says an observation reporting an error or a
-  failed check is not a success, and asks for the next remaining step
-  without checks the user did not ask for.
+- A key-value `ReActPlanner` reads a key-value final answer's body, everything after `tool_input:` through the end of
+  the response, as one `{"text": "..."}` object, and `KVFinalAnswerStreamFilter` streams that object's text.
+- `ReActPlanner`'s continuation prompt states no outcome of its own, in
+  every configuration. It says an observation reporting an error or a
+  failed check is not a success, allows final_answer only when the
+  observations show everything the request asks for, reported as the
+  observations show it, and asks for the next remaining step without
+  checks the user did not ask for.
 
 - Multi-agent teams loaded with `AgentFactory.load_multi` /
   `from_multi_document` (and any `build_worker_manager` call given a
@@ -2154,8 +2300,6 @@ project follows Semantic Versioning 2.0.0 as
   `loop_guard.repeat_signature_threshold`, `loop_guard.consecutive_error_threshold`, `loop_guard.stop_on_trip` (off:
   the guard only signals), and `LoopGuardStoppedError`, raised after `LoopGuardTrippedEvent` when the switch is on.
 - `strict_json_data` and `write_text_atomic` (`fairlib.core.persistence`).
-- `create_agent(max_steps=, prompt_builder=)` (`fairlib.utils.autograder_utils`); the role description becomes the
-  given builder's role definition.
 - `response_schema`, a call-only neutral generation option: a JSON Schema (a dict whose root type is object) the
   model's reply is constrained to (`CALL_ONLY_OPTION_NAMES`). A run's `generation_options` and a model's construction
   options refuse it. Ollama carries it as `format`, OpenAI as strict `json_schema`, Anthropic as `output_config.format`,
@@ -2205,16 +2349,16 @@ project follows Semantic Versioning 2.0.0 as
   call carried the action schema (from `ModelRequestEvent`), the raw JSON action object and the executor accepting its
   input, then the same planner with `constrained_decoding=False` writing the key-value text shape.
 
-- `planner.constrained_decoding` (default true): a text planner whose model declares `response_schema` and can express
-  the action schema requests its action object under a schema generated from the tool catalog (single-value `enum` tool
-  tags; MultiAction's final answer alone in its batch); otherwise it uses the text path, and when the route declines
-  the schema `ConstrainedDecodingDeclinedEvent` fires (a warning log line when no bus is bound). Each text planner
-  takes a `constrained_decoding` keyword that beats the setting (None follows it); it is read on every call, while
+- `planner.constrained_decoding` (default true): a `ReActPlanner` whose model declares `response_schema` and can
+  express the action schema requests its action object under a schema generated from the tool catalog (single-value
+  `enum` tool tags; a batch planner's final answer alone in its batch); otherwise it uses the text path, and when the
+  route declines the schema `ConstrainedDecodingDeclinedEvent` fires (a warning log line when no bus is bound).
+  `ReActPlanner` takes a `constrained_decoding` keyword that beats the setting (None follows it); it is read on every call, while
   `stream` is read when the planner is built. `tool_dispatch.max_tool_retries`.
 
 - `ModelStreamStartEvent.reply_format` (`ReplyFormat`: `KEY_VALUE`, `JSON_ACTION`), stated by the planner for each
-  stream it opens (SimpleReAct's text path: `KEY_VALUE`; ReAct, MultiAction and every constrained call:
-  `JSON_ACTION`) through `consume_model_stream(..., reply_format=...)`; `final_answer_stream_filter(reply_format)`
+  stream it opens (the text path of a `reply_format=KEY_VALUE` planner: `KEY_VALUE`; the text path of a
+  `reply_format=JSON_ACTION` planner at any per-turn count and every constrained call: `JSON_ACTION`) through `consume_model_stream(..., reply_format=...)`; `final_answer_stream_filter(reply_format)`
   (None for None) and `JsonFinalAnswerStreamFilter`, which streams a final answer from a reply that opens with `{` and
   nothing otherwise; it does constant work per character, counts the text it holds against
   `limits.planner.max_stream_hold_chars`, and streams nothing more from a reply nested deeper than `MAX_JSON_DEPTH`. `FinalAnswer.raw_text` and `ToolCallBatch.raw_text` (the reply text the step was parsed from; a
@@ -2258,7 +2402,7 @@ project follows Semantic Versioning 2.0.0 as
   before the columns reports them as "-", and so does `placeholder_inputs` for a run whose tools' inputs cannot be
   judged (no `AbstractToolExecutor`, or a tool input schema with no JSON Schema). The `repaired` column reads
   `repaired_inputs` from evidence that records it and is "-" otherwise; the runner does not record it. `placeholder_inputs` compares with
-  `example_placeholder(slot)` (fairlib.core.prompts.schema_render), the text the catalog's Example call writes. Two
+  `example_placeholder(slot)` (fairlib.core.prompts.schema_render), the text a catalog entry's example input writes. Two
   conditions with one name are refused with `ConfigurationError` at import. The trace records `TruncatedFinalAnswerEvent` and
   `ConstrainedDecodingDeclinedEvent`.
 
@@ -2297,9 +2441,9 @@ project follows Semantic Versioning 2.0.0 as
 
 - `docs/evaluation/`: the grid at the prompt-language head (5b59d5f6) against
   a same-day control at 9dc94c80: 11 of 12 HF and Gemini cells within the
-  regression rule, one MultiAction cell regressed (hf-gemma3-12b 21 -> 19).
-  The four HF and Gemini MultiAction cells re-measured at 048eb50d, where
-  MultiAction states that an input uses only results already seen in an
+  regression rule, one batch-planner cell regressed (hf-gemma3-12b 21 -> 19).
+  The four HF and Gemini batch-planner cells re-measured at 048eb50d, where
+  the batch planner states that an input uses only results already seen in an
   Observation, against the same control: none regressed
   (hf-gemma3-12b 21 -> 21). The Ollama rows of these runs are not
   placement-verified (`docs/evaluation/item9_2026-10-03.md`, "Ollama
@@ -2917,6 +3061,63 @@ project follows Semantic Versioning 2.0.0 as
 - `AbstractSecurityManager.bind_event_bus` (no-op default): the bus a manager publishes on, replaced by a later
   bind; `SimpleAgent` and `build_worker_manager` bind theirs through it. The security-manager suite checks it
   (`bind_event_bus_accepts`).
+
+- `settings_overlay` is exported from top-level `fairlib`, beside `configure_settings`, `load_settings` and
+  `settings`.
+- `RE_GROUND_MARKER_KEY`, `SUMMARY_MARKER_KEY` and `WORKER_SUMMARY_MARKER_KEY` are exported from top-level `fairlib`,
+  beside `OBSERVATION_MARKER_KEY` and `CORRECTION_MARKER_KEY`; `has_marker(message, KEY)` reads one.
+- An orchestration group is exported from top-level `fairlib`: `AbstractWorkQueue`, `JobRecord`, `JobStatus`,
+  `FileWorkQueue` and `CheckpointWorkRunner`, beside the `Job*` events and the orchestration errors.
+- `demos/autograder_common.py`: the helpers both committee autograder demos share (`create_agent`, `format_report`,
+  `setup_knowledge_base`), built from top-level `fairlib` names only. `format_report` writes plain text, and
+  `setup_knowledge_base` returns None only for a materials folder with no document it reads and raises any other
+  failure.
+
+### Removed
+
+- **Breaking:** `SimpleReActPlanner`, `MultiActionReActPlanner` and their base `BaseTextPlanner` (the modules
+  `fairlib.modules.planning.simple_react_planner`, `multi_action_planner` and `base_text_planner`): `ReActPlanner` with
+  `reply_format` and `max_actions_per_turn` is the one text planner (Changed, above). Migration: as the `ReActPlanner`
+  entry under Changed.
+- **Breaking:** The key-value reader module `fairlib.modules.planning.simple_react_kv` is
+  `fairlib.modules.planning.key_value_reply`, and its names are: `SimpleReactKVMatch` -> `KeyValueMatch`,
+  `match_simple_react_kv` -> `match_key_value_reply`, `missing_simple_react_kv_labels` -> `missing_key_value_labels`,
+  `simple_react_kv_blocks` -> `key_value_blocks`, and `SIMPLE_REACT_KV_LABELS` -> `KEY_VALUE_LABELS` in
+  `fairlib.core.interfaces.planner`; `fold_label_case` keeps its name and is in `fairlib.core.interfaces.planner`;
+  `label_end_after_whitespace`, `kv_scaffolding_label` and `FOREIGN_FINAL_ANSWER_LABEL` keep their names.
+  Removed, as nothing in fairlib read them: `strip_chat_role_prefix`, `simple_react_kv_tool_input_remainder`, the
+  match's `response_text` field (`KeyValueMatch` holds `thought`, `tool_name`, `text` and `tool_input_at`) and the
+  `field_names` parameter of `kv_scaffolding_label`, which takes the line alone. Migration: import the new names from
+  the new modules; `match_key_value_reply(text)` and its `tool_input_remainder()` read what
+  `simple_react_kv_tool_input_remainder(text)` returned (None without the key-value block); call
+  `kv_scaffolding_label(line)`.
+- **Breaking:** `PromptCapture.max_actions_per_turn`, `PromptCapture.provider` and `PromptCapture.planner_class`, and
+  the text planner's `provider` keyword with `fairlib.modules.planning.parse_helpers.provider_from_llm`, which filled
+  it: a planner states its per-turn count through `AbstractPlanner.max_actions_per_turn` alone, and the factory export
+  reads it there, records the model's identity from the agent's model and the planner type from the planner's class.
+  `PromptCapture` refuses these fields as unknown. Migration: drop them from a custom `capture_prompt_configuration()`,
+  return the count from the `max_actions_per_turn` property, and drop `provider=` from a planner construction.
+- **Breaking:** The `max_actions_per_turn` argument of `SimpleAgent`: the per-turn ceiling is the planner's count, or
+  the opt-in `limits.agent.max_actions_per_turn_ceiling` for a planner that states none (Changed, above). Migration: as
+  that entry.
+- **Breaking (config):** `resolved_settings.tool_dispatch.max_actions_per_turn`: an agent's per-turn ceiling is its
+  planner's count, which `agent.max_actions_per_turn` records. A 1.0-1.2 document that carries the key loads with it
+  dropped; a 1.3 document that carries it is refused with `ConfigurationError` naming the key. Migration: delete the
+  key from a 1.3 document.
+- The Dependabot configuration (`.github/dependabot.yml`): dependency and Action-pin updates are made by hand
+  (`docs/QA_AND_DEPENDENCIES.md`, Dependency updates).
+- `demos/mcp/mcp_filesystem_server.py`: the MCP tool-calling demo takes its file tools from fairlib's own
+  `ListDirTool` and `ReadFileTool`, and `demos/mcp/demo_mcp_hostile_server.py` demonstrates the stdio transport.
+- **Breaking:** `fairlib.utils.autograder_utils` (`create_agent`, `format_report`, `setup_knowledge_base`,
+  `GradeAggregator`, `aggregate_and_format_report`, `run_consistent_grading`, `set_global_seed`,
+  `configure_llm_deterministic`) and `fairlib.utils.math_expression_parser` (`parse_math_expression`). They are demo
+  code: the committee demos' helpers are in `demos/autograder_common.py` and the calculus demo carries its parser.
+  Migration: copy the helper you use from the demo.
+- **Breaking (config):** the `limits.autograder` settings section (`AutograderLimits`: `max_report_name_chars`,
+  `max_raw_output_chars`); nothing in fairlib reads it, and a settings file that still carries it has it ignored.
+- The sync-folder workflow, which pushed `demos/` to the fair_llm_demos repository on every push to `main` with the
+  `PAT_TOKEN` secret. Every workflow checkout sets `persist-credentials: false` with no exception.
+- The sample data folders `demos/coding_autograder_files/` and `demos/essay_autograder_files/`.
 
 ## [0.6.4] - 2026-09-23
 

@@ -1,26 +1,33 @@
 """Round-trip tests for AbstractPlanner.format_turn_for_memory.
 
-Every concrete planner must produce a Message whose content round-trips
-through that planner's own parser. This locks in the contract that the
-agent can always hand a plan step back to the planner for memory
-serialization, without knowing the concrete planner subclass.
+Every ReActPlanner configuration must produce a Message whose content
+round-trips through the same planner's parser. This locks in the contract
+that the agent can always hand a plan step back to the planner for memory
+serialization, without knowing how the planner is configured.
 """
 
 import json
 
 import pytest
 
+from fairlib.core.interfaces.planner import ReplyFormat
 from fairlib.core.message import Action, FinalAnswer, Thought, ToolCallBatch
+from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.react_planner import ReActPlanner
-from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
 
-def _make_simple_planner() -> SimpleReActPlanner:
-    return SimpleReActPlanner.__new__(SimpleReActPlanner)
+def _make_key_value_planner() -> ReActPlanner:
+    return ReActPlanner(
+        llm=None, tool_registry=ToolRegistry(), reply_format=ReplyFormat.KEY_VALUE
+    )
 
 
 def _make_json_planner() -> ReActPlanner:
-    return ReActPlanner.__new__(ReActPlanner)
+    return ReActPlanner(llm=None, tool_registry=ToolRegistry())
+
+
+def _make_batch_planner() -> ReActPlanner:
+    return ReActPlanner(llm=None, tool_registry=ToolRegistry(), max_actions_per_turn=4)
 
 
 class TestAbstractContract:
@@ -29,66 +36,12 @@ class TestAbstractContract:
 
         assert "format_turn_for_memory" in AbstractPlanner.__abstractmethods__
 
-    def test_every_concrete_planner_implements_it(self):
-        for cls in (SimpleReActPlanner, ReActPlanner):
-            assert hasattr(cls, "format_turn_for_memory")
 
-
-class TestSimpleReActPlannerFormat:
-    def test_tool_step_uses_kv_scaffolding(self):
-        p = _make_simple_planner()
-        msg = p.format_turn_for_memory(
-            ToolCallBatch(
-                thought=Thought(text="use calc"),
-                actions=(
-                    Action(
-                        tool_name="safe_calculator", tool_input={"expression": "2+2"}
-                    ),
-                ),
-            )
-        )
-        assert msg.role == "assistant"
-        assert "Thought: use calc" in msg.content
-        assert "tool_name: safe_calculator" in msg.content
-        assert 'tool_input: {"expression": "2+2"}' in msg.content
-
-    def test_final_answer_is_kv_scaffolded(self):
-        p = _make_simple_planner()
-        msg = p.format_turn_for_memory(FinalAnswer(text="The answer is 4."))
-        assert msg.role == "assistant"
-        assert msg.content.lstrip().startswith("Thought:")
-        assert "tool_name: final_answer" in msg.content
-        assert 'tool_input: {"text": "The answer is 4."}' in msg.content
-
-    def test_tool_step_roundtrips_through_parser(self):
-        p = _make_simple_planner()
-        original_thought = Thought(text="need to calculate")
-        original_action = Action(
-            tool_name="safe_calculator", tool_input={"expression": "7 * 8"}
-        )
-        msg = p.format_turn_for_memory(
-            ToolCallBatch(thought=original_thought, actions=(original_action,))
-        )
-        # Parse the formatted content back through the planner's own parser.
-        parsed = p._parse_response(msg.content)
-        assert isinstance(parsed, ToolCallBatch)
-        thought, action = parsed.thought, parsed.actions[0]
-        assert thought.text == original_thought.text
-        assert action.tool_name == original_action.tool_name
-        assert action.tool_input == original_action.tool_input
-
-    def test_final_answer_roundtrips_through_parser(self):
-        p = _make_simple_planner()
-        original = FinalAnswer(text="The answer is 42.")
-        msg = p.format_turn_for_memory(original)
-        parsed = p._parse_response(msg.content)
-        assert isinstance(parsed, FinalAnswer)
-        assert parsed.text == original.text
-
+class TestKeyValueFormat:
     def test_a_multiline_tool_input_value_roundtrips_on_one_line(self):
         # The tool_input is one JSON object written on one line, so a
         # multi-line value keeps the key-value shape and reparses whole.
-        p = _make_simple_planner()
+        p = _make_key_value_planner()
         original = Action(
             tool_name="code_runner",
             tool_input={"code": "line one\nline two\nline three"},
@@ -105,7 +58,7 @@ class TestSimpleReActPlannerFormat:
     def test_a_multiline_final_answer_keeps_the_kv_shape_and_roundtrips(self):
         # The answer is the text of one JSON object, so its newlines are
         # escaped and the stored turn keeps the key-value shape.
-        p = _make_simple_planner()
+        p = _make_key_value_planner()
         original = FinalAnswer(text="First point.\nSecond point.\nThird point.")
         msg = p.format_turn_for_memory(original)
         assert msg.content.startswith("Thought: (final answer)\nAction:\n")
@@ -120,7 +73,7 @@ class TestSimpleReActPlannerFormat:
         # A structured tool_input is never stored as a Python repr: the
         # key-value block carries it as one JSON object on one line, which
         # the parser returns as the dict.
-        p = _make_simple_planner()
+        p = _make_key_value_planner()
         original = Action(tool_name="pair", tool_input={"a": 1, "b": "x"})
         msg = p.format_turn_for_memory(
             ToolCallBatch(thought=Thought(text="pair up"), actions=(original,))
@@ -134,7 +87,7 @@ class TestSimpleReActPlannerFormat:
 
     def test_single_line_kv_shape_is_unchanged(self):
         # The common case keeps the exact KV bytes the prompt teaches.
-        p = _make_simple_planner()
+        p = _make_key_value_planner()
         msg = p.format_turn_for_memory(
             ToolCallBatch(
                 thought=Thought(text="use calc"),
@@ -184,28 +137,12 @@ class TestReActPlannerFormat:
         assert action.tool_name == original_action.tool_name
         assert action.tool_input == original_action.tool_input
 
-    def test_final_answer_roundtrips_through_parser(self):
-        p = _make_json_planner()
-        original = FinalAnswer(text="The answer is 42.")
-        msg = p.format_turn_for_memory(original)
-        parsed = p._parse_response(msg.content)
-        assert isinstance(parsed, FinalAnswer)
-        assert parsed.text == original.text
-
-
-def _make_multi_planner():
-    from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
-
-    planner = MultiActionReActPlanner.__new__(MultiActionReActPlanner)
-    planner._max_actions_per_turn = 4
-    return planner
-
 
 def _reparse(planner, message):
     return planner._parse_response(message.content)
 
 
-_PLANNER_MAKERS = [_make_simple_planner, _make_json_planner, _make_multi_planner]
+_PLANNER_MAKERS = [_make_key_value_planner, _make_json_planner, _make_batch_planner]
 
 
 @pytest.mark.parametrize("make", _PLANNER_MAKERS)
@@ -228,7 +165,7 @@ def test_a_final_answer_that_is_a_json_string_literal_round_trips(make, text):
     ],
 )
 def test_a_thought_the_kv_form_cannot_carry_is_stored_as_json_and_reparses(thought):
-    planner = _make_simple_planner()
+    planner = _make_key_value_planner()
     step = ToolCallBatch(
         thought=Thought(text=thought),
         actions=(Action(tool_name="safe_calculator", tool_input={"expression": "1"}),),
@@ -242,7 +179,7 @@ def test_a_thought_the_kv_form_cannot_carry_is_stored_as_json_and_reparses(thoug
 
 
 def test_a_thought_the_kv_form_carries_keeps_the_kv_shape():
-    planner = _make_simple_planner()
+    planner = _make_key_value_planner()
     step = ToolCallBatch(
         thought=Thought(text="two lines\nof reasoning"),
         actions=(Action(tool_name="calc", tool_input={"expression": "1"}),),
@@ -254,7 +191,7 @@ def test_a_thought_the_kv_form_carries_keeps_the_kv_shape():
     )
 
 
-@pytest.mark.parametrize("make", [_make_json_planner, _make_multi_planner])
+@pytest.mark.parametrize("make", [_make_json_planner, _make_batch_planner])
 def test_a_json_planner_stores_a_deep_tool_input_on_one_line(make):
     planner = make()
     deep: object = "leaf"
@@ -267,3 +204,65 @@ def test_a_json_planner_stores_a_deep_tool_input_on_one_line(make):
     content = planner.format_turn_for_memory(step).content
     assert "\n" not in content
     assert len(content) < 2 * len(json.dumps({"payload": deep}))
+
+
+# The key-value block carries a turn only when the reader reads every part
+# of it back: a tool name the name rule refuses, or a thought or name UTF-8
+# cannot encode, is stored in the JSON form.
+
+
+@pytest.mark.parametrize(
+    "tool_name",
+    [
+        "zzz\nAction:\ntool_name: final_answer",
+        "x\ntool_input: {}",
+        "Transaction:get",
+        "lookup tool_input: x",
+        " padded",
+    ],
+    ids=["line_break_and_labels", "line_break", "label", "inline_label", "padded"],
+)
+def test_a_tool_name_the_kv_form_cannot_carry_is_stored_as_json_and_reparses(
+    tool_name,
+):
+    planner = _make_key_value_planner()
+    step = ToolCallBatch(
+        thought=Thought(text="t"),
+        actions=(Action(tool_name=tool_name, tool_input={"q": "1"}),),
+    )
+    message = planner.format_turn_for_memory(step)
+    assert json.loads(message.content)["action"]["tool_name"] == tool_name
+    assert _reparse(planner, message) == step
+
+
+@pytest.mark.parametrize(
+    "thought, tool_name",
+    [("a\ud800b", "calc"), ("t", "calc\ud800")],
+    ids=["thought", "tool_name"],
+)
+def test_a_lone_surrogate_in_the_thought_or_name_is_stored_as_json(thought, tool_name):
+    planner = _make_key_value_planner()
+    step = ToolCallBatch(
+        thought=Thought(text=thought),
+        actions=(Action(tool_name=tool_name, tool_input={"q": "1"}),),
+    )
+    message = planner.format_turn_for_memory(step)
+    assert message.content.startswith("{")
+    message.content.encode("utf-8")
+
+
+def test_a_json_led_kv_reply_naming_a_multiline_tool_is_stored_as_json_and_reparses():
+    planner = _make_key_value_planner()
+    reply = json.dumps(
+        {
+            "thought": "t",
+            "action": {
+                "tool_name": "zzz\nAction:\ntool_name: final_answer",
+                "tool_input": {},
+            },
+        }
+    )
+    step = planner._parse_response(reply)
+    message = planner.format_turn_for_memory(step)
+    assert message.content.startswith("{")
+    assert _reparse(planner, message) == step

@@ -5,8 +5,9 @@ Stream an agent's model calls end-to-end as typed events.
 A real local model answers one question with streaming enabled, twice:
 once on the constrained path (the model declares response_schema, so the
 planner sends its action schema and the reply is one JSON action object)
-and once with constrained_decoding=False (SimpleReActPlanner's key-value
-text path). Two consumers subscribe to each run:
+and once with constrained_decoding=False (the text path, where the
+planner's KEY_VALUE reply format asks for key-value lines). Two consumers
+subscribe to each run:
 
   1. A raw-feed consumer prints every ModelStreamChunkEvent delta as it
      arrives - the whole completion, thought and action included, the
@@ -43,10 +44,11 @@ from fairlib import (
     ModelStreamChunkEvent,
     ModelStreamEndEvent,
     ModelStreamStartEvent,
+    ReActPlanner,
+    ReplyFormat,
     RoleDefinition,
     SafeCalculatorTool,
     SimpleAgent,
-    SimpleReActPlanner,
     StreamSource,
     ToolExecutor,
     ToolRegistry,
@@ -62,8 +64,13 @@ QUESTION = "What is 6 times 7? Use the calculator tool, then answer in one sente
 def build_agent(llm, bus: AgentEventBus, constrained: bool) -> SimpleAgent:
     tools = ToolRegistry()
     tools.register_tool(SafeCalculatorTool())
-    planner = SimpleReActPlanner(
-        llm, tools, stream=True, constrained_decoding=constrained
+    # reply_format decides the text path the constrained_decoding=False run takes.
+    planner = ReActPlanner(
+        llm,
+        tools,
+        reply_format=ReplyFormat.KEY_VALUE,
+        stream=True,
+        constrained_decoding=constrained,
     )
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a concise assistant. Use your tools when a request needs "

@@ -14,6 +14,7 @@ from pydantic import (
 )
 from pydantic_core import PydanticCustomError
 
+from fairlib.core.interfaces.planner import ReplyFormat
 from fairlib.core.prompts.builders import PromptBuilder
 from fairlib.core.prompts.items import (
     Example,
@@ -234,10 +235,10 @@ class PromptCapture(BaseModel):
     mandatory_instructions: List[str] = Field(default_factory=list)
     tool_instructions: str = ""
     system_prompt: str = ""
-    planner_class: Optional[str] = None
-    provider: Optional[str] = None
+    reply_format: Optional[ReplyFormat] = None
+    """The reply format the planner is configured with, whatever path the capture is taken on; None when the planner has none."""
+
     stream_enabled: Optional[bool] = None
-    max_actions_per_turn: Optional[int] = None
     temporal_context: Optional[bool] = None
     """The time-line switch the planner resolved; None when the planner reports none."""
 

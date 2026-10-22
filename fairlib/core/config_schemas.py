@@ -366,8 +366,8 @@ class ToolDispatchSettings(BaseModel):
     max_parallel_tools: int = Field(default=8, ge=1, le=_COUNT_CEILING)
     """Maximum parallel-safe tool calls to run at once within a parallel group."""
 
-    max_actions_per_turn: int = Field(default=16, ge=1, le=_COUNT_CEILING)
-    """Upper bound on actions per planner turn; an oversized turn raises PlannerParseError before dispatch."""
+    max_actions_per_turn: StrictInt = Field(default=16, ge=1, le=_COUNT_CEILING)
+    """The batch builders' default per-turn count (a batch planner fairlib builds with no count passed); not a dispatch limit, it bounds no agent."""
 
     max_tool_retries: StrictInt = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Re-dispatch budget for retryable read-only tool failures within one turn; 0 disables. SimpleAgent's max_tool_retries None reads it."""
@@ -417,7 +417,7 @@ class BreakerSettings(BaseModel):
 
 
 class PlannerSettings(BaseModel):
-    """How a text planner asks its model for the next action.
+    """How the ReAct planner asks its model for the next action.
 
     The switch is read on every planner call, so a settings change reaches
     a planner already built; a planner keyword given at construction beats
@@ -427,7 +427,7 @@ class PlannerSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     constrained_decoding: StrictBool = True
-    """If True, a call on a model that declares response_schema and can express the planner's action schema is constrained to it; otherwise the call takes the text path, which reads the reply as exactly one JSON action object."""
+    """If True, a call on a model that declares response_schema and can express the planner's action schema is constrained to it; otherwise the call takes the text path, which reads the reply in the planner's reply format."""
 
 
 class StreamingSettings(BaseModel):
@@ -465,7 +465,7 @@ class PlannerLimits(BaseModel):
     """Characters the streaming parser may buffer while waiting for a delimiter."""
 
     max_kv_response_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
-    """Characters of a completion the key-value planner will parse."""
+    """Characters of a key-value reply the planner will parse."""
 
 
 class AgentLimits(BaseModel):
@@ -482,6 +482,9 @@ class AgentLimits(BaseModel):
 
     max_steps_ceiling: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Largest max_steps the agent factory accepts."""
+
+    max_actions_per_turn_ceiling: StrictInt = Field(default=0, ge=0, le=_COUNT_CEILING)
+    """Largest per-turn count an agent accepts; 0 = unlimited. It is the ceiling of an agent whose planner states no count, and a planner stating a larger count is refused."""
 
     max_worker_raw_output_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Characters of a worker's rejected answer kept as raw_output on the error."""
@@ -544,16 +547,6 @@ class DocumentLimits(BaseModel):
 
     max_upload_mb: float = Field(default=0.0, ge=0)
     """Megabytes of one uploaded file's content."""
-
-
-class AutograderLimits(BaseModel):
-    """Caps on autograder report text. 0 = unlimited."""
-
-    max_report_name_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
-    """Characters of a student or assignment name in a report."""
-
-    max_raw_output_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
-    """Characters of raw grader output kept in a report."""
 
 
 class FileLimits(BaseModel):
@@ -786,7 +779,6 @@ class LimitsSettings(BaseModel):
     mcp: MCPLimits = Field(default_factory=MCPLimits)
     mal: MalLimits = Field(default_factory=MalLimits)
     documents: DocumentLimits = Field(default_factory=DocumentLimits)
-    autograder: AutograderLimits = Field(default_factory=AutograderLimits)
     files: FileLimits = Field(default_factory=FileLimits)
     shell: ShellLimits = Field(default_factory=ShellLimits)
     compute: ComputeLimits = Field(default_factory=ComputeLimits)
@@ -865,7 +857,7 @@ class AppSettings(BaseModel):
     """Streaming model calls through the agent loop as typed events (opt-in)."""
 
     planner: PlannerSettings = Field(default_factory=PlannerSettings)
-    """How a text planner asks for the next action (constrained decoding)."""
+    """How the ReAct planner asks for the next action (constrained decoding)."""
 
     limits: LimitsSettings = Field(default_factory=LimitsSettings)
     """Every cap, grouped by component; 0 means unlimited (opt-in hardening)."""
@@ -903,6 +895,29 @@ class AppSettings(BaseModel):
                 {},
             )
         return {key: value for key, value in data.items() if key != "sanitizer"}
+
+    @model_validator(mode="after")
+    def _batch_count_within_the_agent_ceiling(self) -> "AppSettings":
+        """Refuse a batch builders' count above a set agent per-turn ceiling.
+
+        A batch planner fairlib builds with tool_dispatch.max_actions_per_turn
+        states that count, and an agent refuses a planner stating more than
+        limits.agent.max_actions_per_turn_ceiling when it is above 0, so the
+        pair is refused when the settings load; nothing is clamped.
+        """
+        count = self.tool_dispatch.max_actions_per_turn
+        ceiling = self.limits.agent.max_actions_per_turn_ceiling
+        if ceiling and count > ceiling:
+            raise PydanticCustomError(
+                "batch_count_above_agent_ceiling",
+                "'tool_dispatch.max_actions_per_turn' is {count} and "
+                "'limits.agent.max_actions_per_turn_ceiling' is {ceiling}: "
+                "every agent refuses a batch planner built with a count above "
+                "the ceiling. Lower the count to at most the ceiling, or raise "
+                "the ceiling.",
+                {"count": count, "ceiling": ceiling},
+            )
+        return self
 
     @model_validator(mode="after")
     def _default_model_names_a_configured_model(self) -> "AppSettings":

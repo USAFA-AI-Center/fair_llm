@@ -76,6 +76,7 @@ class _ScriptedPlanner:
 
     tool_registry = None
     llm = None
+    max_actions_per_turn = None
 
     def __init__(self):
         self._call = 0

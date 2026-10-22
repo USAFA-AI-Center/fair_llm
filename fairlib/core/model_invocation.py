@@ -128,16 +128,17 @@ ModelIdentity = Tuple[str, str]
 def resolve_model_identity(describe: Callable[[], "ModelDescription"]) -> ModelIdentity:
     """Resolve (model_name, provider) from an adapter's describe_config.
 
-    The one place the model identity is resolved: the planner's provider
-    label and the accounting event's identity both come through here, so
-    both consumers validate a description the same way.
+    The one place the model identity is resolved: the accounting identity
+    a model takes when its event bus is bound, a stream's start event and
+    the constrained-decoding decline event all come through here, so every
+    consumer validates a description the same way.
 
     Raises:
         ConfigurationError: When describe_config raises something that is
             not a fairlib error or returns a description whose fields are
             not non-empty strings; an adapter that cannot describe itself
-            has a defect of its own, surfaced where the planner is built or
-            the bus is bound rather than in the middle of a model call.
+            has a defect of its own, surfaced where the bus is bound or the
+            event is built rather than in the middle of a model call.
     """
     try:
         described = describe()
