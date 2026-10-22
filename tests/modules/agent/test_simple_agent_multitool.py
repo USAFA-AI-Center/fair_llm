@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Tests for SimpleAgent's multi-tool turn (ToolCallBatch) dispatch.
 
 Covers the multi-tool loop branch:
@@ -311,6 +310,7 @@ def test_constructor_accepts_none_planner_tool_registry(mock_components, build_a
     class _NoRegistryPlanner:
         tool_registry = None
         llm = None
+        max_actions_per_turn = None
 
         def bind_event_bus(self, bus):
             pass
@@ -341,6 +341,7 @@ def test_constructor_accepts_none_planner_llm(mock_components, build_agent):
     class _NoLlmPlanner:
         llm = None
         tool_registry = None
+        max_actions_per_turn = None
 
         def bind_event_bus(self, bus):
             pass
@@ -606,7 +607,8 @@ def test_oversized_batch_takes_corrective_reprompt_path(mock_components, build_a
     bus = AgentEventBus()
     parse_events = []
     bus.subscribe(PlannerParseErrorEvent, parse_events.append)
-    agent = build_agent(mock_components, events=bus, max_actions_per_turn=2)
+    mock_components["planner"].max_actions_per_turn = 2
+    agent = build_agent(mock_components, events=bus)
     oversized = ToolCallBatch(
         thought=Thought(text="t"),
         actions=(
@@ -630,7 +632,7 @@ def test_oversized_batch_takes_corrective_reprompt_path(mock_components, build_a
     assert corrective, "the corrective system message must be committed"
     # Self-correction requires the model to be TOLD the ceiling - the
     # corrective message must carry the parse error's own wording.
-    assert "max_actions_per_turn=2" in corrective[0], corrective[0]
+    assert "a turn may hold at most 2" in corrective[0], corrective[0]
 
 
 def test_malformed_plan_result_takes_corrective_reprompt_path(
@@ -858,7 +860,8 @@ def test_corrective_reprompt_wording_is_bounded_by_setting(
     import fairlib.core.config as config_mod
 
     config_mod.settings.limits.agent.max_correction_chars = 24
-    agent = build_agent(mock_components, events=AgentEventBus(), max_actions_per_turn=2)
+    mock_components["planner"].max_actions_per_turn = 2
+    agent = build_agent(mock_components, events=AgentEventBus())
     oversized = ToolCallBatch(
         thought=Thought(text="t"),
         actions=(

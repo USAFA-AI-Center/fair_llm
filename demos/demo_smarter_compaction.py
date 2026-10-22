@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """
 Demo: smarter SummarizingMemory compaction, live.
 
@@ -43,10 +42,10 @@ from fairlib import (
     MemorySummarizedEvent,
     PathArtifactReGrounder,
     PlannerParseError,
+    ReActPlanner,
     ReadFileTool,
     RoleDefinition,
     SimpleAgent,
-    SimpleReActPlanner,
     SummarizingMemory,
     ToolCallPostEvent,
     ToolExecutor,
@@ -148,7 +147,7 @@ async def main() -> None:
 
         registry = ToolRegistry()
         registry.register_tool(ReadFileTool(root))
-        planner = SimpleReActPlanner(llm, registry)
+        planner = ReActPlanner(llm, registry)
         planner.prompt_builder.role_definition = RoleDefinition(
             "You are a build assistant. Use read_file to read the files the user "
             "names. Then answer in one short plain sentence. "

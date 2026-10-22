@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # test_mcp_client.py
 """
 Tests for the MCP client module.
@@ -683,21 +682,30 @@ class TestMCPToolAdapter:
 
     def test_acall_survives_hostile_schema_shapes(self):
         """A schema shape that registration deliberately tolerates must not
-        crash at call time with an untyped built-in error: the fallback
-        allowlist reads only a dict properties block, and a schemaless
-        tool given arguments is refused with the typed error."""
+        crash at call time with an untyped built-in error: a schema with no
+        dict properties block is a closed input model with no fields, so its
+        model refuses a key at construction, the executor refuses it with
+        the typed error, and the no-argument call reaches the server."""
         try:
-            from fairlib.core.errors import ToolInvocationError
+            from pydantic import ValidationError
+
+            from fairlib.core.errors import ToolInputValidationError
+            from fairlib.modules.action.executor import ToolExecutor
+            from fairlib.modules.action.tools.registry import ToolRegistry
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
             from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
 
             if not MCP_INSTALLED:
                 pytest.skip("MCP library not installed")
 
+            calls = []
+
             async def fake_call_tool(name, arguments):
+                calls.append(arguments)
                 return "ok"
 
             for schema in (True, {"properties": [["x"]]}, {"properties": None}):
+                calls.clear()
                 mock_client = MagicMock()
                 mock_client.name = "srv"
                 mock_client.call_tool = fake_call_tool
@@ -708,10 +716,19 @@ class TestMCPToolAdapter:
                 # No declared fields, no arguments: the call goes through.
                 output = asyncio.run(adapter.acall(adapter.input_schema()))
                 assert output.result == "ok"
-                # Undeclared arguments on a schemaless tool are refused
-                # with the typed error, never an AttributeError/TypeError.
-                with pytest.raises(ToolInvocationError):
-                    asyncio.run(adapter.acall(adapter.input_schema(smuggled="x")))
+                # The closed model refuses a key at construction.
+                with pytest.raises(ValidationError):
+                    adapter.input_schema(smuggled="x")
+                # The executor refuses it with the typed error, before the
+                # call reaches the server.
+                registry = ToolRegistry()
+                registry.register_tool(adapter)
+                executor = ToolExecutor(registry)
+                with pytest.raises(ToolInputValidationError):
+                    asyncio.run(executor.aexecute("t", {"smuggled": "x"}))
+                assert calls == [{}]
+                asyncio.run(executor.aexecute("t", {}))
+                assert calls == [{}, {}]
 
         except ImportError:
             pytest.skip("MCP library not installed")
@@ -2104,3 +2121,52 @@ def test_an_mcp_tool_without_a_description_gets_the_plain_fallback(
     adapter = _adapter_on_server("records", description, 0)
 
     assert adapter.description == "No description available."
+
+
+@pytest.fixture
+def hygiene_off(restore_settings_singleton):
+    """The shipped text_hygiene state, stated: a server-declared name reaches the registry as written."""
+    import fairlib.core.config as config_mod
+
+    config_mod.settings.text_hygiene.strip_invisible = False
+    config_mod.settings.text_hygiene.collapse_untrusted = False
+    yield
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raw_name",
+    ["get\ntime", "x\ud800y", "lookup tool_input: {}", "a\x00b"],
+    ids=["line_break", "lone_surrogate", "key_value_label", "nul"],
+)
+async def test_discovery_drops_a_name_a_reply_format_cannot_write(
+    hygiene_off, caplog, raw_name
+):
+    """The registry's tool-name rule drops the tool with a warning and keeps the server's others."""
+    import logging
+
+    from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+    from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
+
+    if not MCP_INSTALLED:
+        pytest.skip("MCP library not installed")
+    client = MagicMock()
+    client.name = "srv"
+    tool_defs = [
+        {"name": "alpha", "description": "d", "inputSchema": {}},
+        {"name": raw_name, "description": "d", "inputSchema": {}},
+        {"name": "beta", "description": "d", "inputSchema": {}},
+    ]
+
+    async def fake_list_tools():
+        return tool_defs
+
+    client.list_tools = fake_list_tools
+    registry = MCPToolRegistry(tool_prefix="mcp")
+    with caplog.at_level(logging.WARNING, logger="fairlib.modules.mcp"):
+        await registry._discover_server_tools(client)
+
+    assert set(registry.get_all_tools()) == {"mcp_srv_alpha", "mcp_srv_beta"}
+    assert any(
+        "dropping it and keeping the rest" in r.getMessage() for r in caplog.records
+    )

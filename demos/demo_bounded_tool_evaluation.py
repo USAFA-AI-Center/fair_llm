@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Demo: a tool runs bounded by declaration, and the model reacts to a tripped bound.
 
 The adopter's path is three lines. A BasicSecurityManager is built with
@@ -45,9 +44,9 @@ from fairlib import (
     HuggingFaceAdapter,
     LoopGuardTrippedEvent,
     MaxStepsExceeded,
+    ReActPlanner,
     RoleDefinition,
     SimpleAgent,
-    SimpleReActPlanner,
     ToolCallPostEvent,
     ToolExecutor,
     ToolInvocationError,
@@ -63,19 +62,13 @@ MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
 # so under load either may be the bound that shows.
 BOUNDS = ComputeBounds(wall_seconds=10, cpu_seconds=8)
 
-# A role definition, set the way the calculus demo sets its own. The tool's
-# description shows whole commands such as integral(sin(x), x), each written
-# into its one expression field; without this line a model can read such a
-# command as a tool name, so the tool is never dispatched.
+# A role definition, set the way the calculus demo sets its own.
 ROLE = RoleDefinition(
     "You are a symbolic mathematics assistant. You compute every derivative "
     "and integral with the calculus tool listed under Available Tools, never "
-    "by hand. In the Action block, tool_name is that tool's listed name, "
-    "exactly as listed; the calculus command itself, in the form the tool's "
-    "description shows, is the tool_input. Every number you report comes "
-    "from a tool observation: when the tool returns an error, correct the "
-    "call and try again, and when it cannot finish, say that no value was "
-    "computed rather than estimating one."
+    "by hand. Every number you report comes from a tool observation: when "
+    "the tool returns an error, correct the call and try again, and when it "
+    "cannot finish, say that no value was computed rather than estimating one."
 )
 
 QUESTIONS = (
@@ -150,7 +143,7 @@ async def main() -> None:
     print("(0 = unlimited; effective = the manager's bounds clamped to limits.compute)")
 
     llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512)
-    planner = SimpleReActPlanner(llm, registry)
+    planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = ROLE
     agent = SimpleAgent(
         llm=llm,

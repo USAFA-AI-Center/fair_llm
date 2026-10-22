@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # -----------------------------------------------------------------------------
 # FAIR-LLM Framework Configuration
 # -----------------------------------------------------------------------------
@@ -145,8 +144,11 @@ llm:
 tool_dispatch:
   parallel_read_only: true
   max_parallel_tools: 8
-  # Upper bound on tool calls one planner turn may issue; an oversized turn
-  # is rejected as a malformed plan before any call dispatches.
+  # The per-turn count a batch planner fairlib builds takes when none is
+  # passed. It bounds no agent: an agent's per-turn ceiling is its planner's
+  # count, or, for a planner that states none,
+  # limits.agent.max_actions_per_turn_ceiling. It may not exceed that
+  # ceiling when the ceiling is above 0.
   max_actions_per_turn: 16
   # Re-dispatch budget for retryable READ_ONLY / EXTERNAL_READ tool failures
   # (timeout, connection, rate limit) within one turn; 0 disables. An agent's
@@ -189,12 +191,12 @@ streaming:
   enabled: false
 
 # --- Planner ---
-# How a text planner asks its model for the next action. The switch is read
+# How the ReAct planner asks its model for the next action. The switch is read
 # on every planner call; a planner keyword given at construction beats it.
 # constrained_decoding: a model that declares response_schema and can express
 # the planner's action schema is constrained to that schema (a route that
 # cannot fires ConstrainedDecodingDeclinedEvent and takes the text path). The
-# text path reads the reply as exactly one JSON action object and refuses
+# text path reads the reply in the planner's reply format and refuses
 # anything else, which the agent retries.
 planner:
   constrained_decoding: true
@@ -211,12 +213,13 @@ limits:
   planner:
     max_raw_output_chars: 0      # raw model output kept on PlannerParseError
     max_stream_hold_chars: 0     # streaming parser buffer while waiting for a delimiter
-    max_kv_response_chars: 0     # completion length the key-value planner will parse
+    max_kv_response_chars: 0     # key-value reply length the planner will parse
   agent:
     max_event_raw_output_chars: 0        # raw output carried on agent events
     max_verification_feedback_chars: 0   # verifier feedback appended to an observation
     max_tool_retry_after_seconds: 0      # ceiling on a tool-supplied retry_after
     max_steps_ceiling: 0                 # largest max_steps the agent factory accepts
+    max_actions_per_turn_ceiling: 0      # largest per-turn count an agent accepts; 0 = unlimited. It is the ceiling of an agent whose planner states no count, and a planner stating a larger count is refused
     max_worker_raw_output_chars: 0       # a worker's rejected answer kept on the error
     max_correction_chars: 0              # parse-error wording quoted in the correction
     length_retry_max_tokens_step: 0      # added to max_tokens when a LENGTH-cut planner turn is retried; 0 = keep the budget

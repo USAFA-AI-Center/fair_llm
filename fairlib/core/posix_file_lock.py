@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """POSIX flock helper shared by CostBudget day ledger and FileWorkQueue."""
 
 from __future__ import annotations

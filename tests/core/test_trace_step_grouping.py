@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Grouped trace steps hold every recorded event, step-less ones included.
 
 AgentStepEvent opens a step when the loop starts it, and nothing closes a
@@ -146,7 +145,9 @@ def test_the_saved_trace_carries_the_grouping(tmp_path):
 @pytest.mark.asyncio
 async def test_a_failed_run_trace_groups_each_model_call_under_its_step():
     """A failed run's trace shows every model call under the step that made it."""
-    planner = MagicMock(spec=AbstractPlanner, tool_registry=None, llm=None)
+    planner = MagicMock(
+        spec=AbstractPlanner, tool_registry=None, llm=None, max_actions_per_turn=None
+    )
     registry = ToolRegistry()
     executor = ToolExecutor(registry)
     llm = MagicMock(spec=AbstractChatModel)

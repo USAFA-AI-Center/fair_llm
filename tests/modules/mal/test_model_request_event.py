@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Every shipped adapter publishes one ModelRequestEvent per call it sends.
 
 The event carries the role sequence as the provider receives it, in

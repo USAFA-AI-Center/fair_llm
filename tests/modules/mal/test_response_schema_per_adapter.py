@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """response_schema on every shipped adapter: its wire field, its dialect and its refusals.
 
 Each adapter that declares response_schema sends a call's schema in its

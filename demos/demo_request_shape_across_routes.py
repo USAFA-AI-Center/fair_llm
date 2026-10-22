@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demo_request_shape_across_routes.py
 """
 One agent, three providers, one request shape.
@@ -58,10 +57,10 @@ from fairlib import (
     Message,
     ModelRequestEvent,
     OllamaAdapter,
+    ReActPlanner,
     RoleDefinition,
     SafeCalculatorTool,
     SimpleAgent,
-    SimpleReActPlanner,
     ToolBatchScheduledEvent,
     ToolExecutor,
     ToolRegistry,
@@ -103,7 +102,7 @@ def build_routes() -> List[Tuple[str, AbstractChatModel]]:
 def build_agent(llm: AbstractChatModel) -> SimpleAgent:
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
-    planner = SimpleReActPlanner(llm, registry)
+    planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a careful calculator assistant. Use the safe_calculator tool "
         "for arithmetic, then give the result as your final answer."

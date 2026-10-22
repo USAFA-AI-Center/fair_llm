@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 import os
 import pickle
 import sys

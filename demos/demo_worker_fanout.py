@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demo_worker_fanout.py
 
 """
@@ -19,8 +18,9 @@ What it shows:
   - WorkerAgentTool adapts any BaseAgent into a typed tool; each worker
     declares its own SideEffect (READ_ONLY here, so the fan-out overlaps;
     the conservative default is EXTERNAL, a sequential barrier).
-  - build_worker_manager is pure wiring: MultiActionReActPlanner plus
-    ToolExecutor over a registry of worker tools, one shared event bus.
+  - build_worker_manager is pure wiring: a ReActPlanner whose reply may
+    hold several delegations, plus a ToolExecutor over a registry of
+    worker tools, one shared event bus.
     A security manager that carries a capability bag needs capability_bag=,
     the bag the workers run under; without it the build is refused.
   - Workers are ordinary stateless SimpleAgents with their own planners

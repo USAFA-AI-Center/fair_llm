@@ -1,29 +1,22 @@
-# <NOT_REVIEWED>
-"""Linear Thought/Action/tool_name/tool_input matching for SimpleReAct."""
+"""The key-value reply format: its rules, its linear reader, and its stored turn.
+
+A key-value reply writes the Thought:, Action:, tool_name: and tool_input:
+lines (ReplyFormat.KEY_VALUE). This module holds the format rules a
+key-value ReActPlanner merges into its prompt, the linear label walk that
+reads a reply, the text of a stored turn and of a refusal, and the
+composer of an Example call in this format, which ReActPlanner passes to
+its catalog.
+"""
 
 from __future__ import annotations
 
-import re
-import string
-from collections.abc import Collection
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
+from fairlib.core.interfaces.planner import KEY_VALUE_LABELS, fold_label_case
 from fairlib.core.limits import limit
 from fairlib.core.message import OBSERVATION_PREFIX
-
-_CHAT_ROLE_PREFIX_RE = re.compile(r"(?is)^(?:\s|assistant|user|system|tool|:|\*)+\n+")
-
-# The labels are ASCII, so they are matched in any case by folding only the
-# ASCII letters: the fold keeps every offset, where str.lower() can lengthen
-# a character (U+0130 lowers to two code points) and move every offset after
-# it.
-_ASCII_FOLD = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
-
-
-def fold_label_case(text: str) -> str:
-    """text with its ASCII letters lowercased, every other character kept, so offsets match text's."""
-    return text.translate(_ASCII_FOLD)
+from fairlib.core.prompts import FormatInstruction
 
 
 def label_end_after_whitespace(text: str, label: str) -> int:
@@ -33,19 +26,6 @@ def label_end_after_whitespace(text: str, label: str) -> int:
     if fold_label_case(text[start:end]) == fold_label_case(label):
         return end
     return -1
-
-
-def strip_chat_role_prefix(text: str) -> str:
-    """Drop leading chat role labels some local adapters echo into content.
-
-    Only a prefix made of role tokens and whitespace is removed, so
-    mid-response prose is left alone.
-    """
-    stripped = text.lstrip()
-    match = _CHAT_ROLE_PREFIX_RE.match(stripped)
-    if match is None:
-        return text
-    return stripped[match.end() :]
 
 
 def _only_whitespace_to_line_start(text: str, idx: int) -> bool:
@@ -209,13 +189,6 @@ def _kv_label_offsets(
     return thought_at, action_at, tool_name_at, tool_input_at
 
 
-SIMPLE_REACT_KV_LABELS: Tuple[str, ...] = (
-    "Thought:",
-    "Action:",
-    "tool_name:",
-    "tool_input:",
-)
-
 # The label other ReAct formats write a final answer under. It is not this
 # format's: here a final answer is an Action whose tool_name is final_answer.
 FOREIGN_FINAL_ANSWER_LABEL = "Final Answer:"
@@ -224,30 +197,26 @@ FOREIGN_FINAL_ANSWER_LABEL = "Final Answer:"
 # Observation: line the framework writes after a tool call, and the foreign
 # Final Answer: line.
 _OBSERVATION_LABEL = OBSERVATION_PREFIX.strip()
-_SCAFFOLDING_LABELS: Tuple[str, ...] = SIMPLE_REACT_KV_LABELS + (
+_SCAFFOLDING_LABELS: Tuple[str, ...] = KEY_VALUE_LABELS + (
     _OBSERVATION_LABEL,
     FOREIGN_FINAL_ANSWER_LABEL,
 )
 
 
-def kv_scaffolding_label(line: str, field_names: Collection[str]) -> Optional[str]:
+def kv_scaffolding_label(line: str) -> Optional[str]:
     """The format label line begins with (after whitespace, in any case), or None.
 
     The labels are Thought:, Action:, tool_name:, tool_input:,
-    Observation: and the foreign Final Answer:. A label whose name, as the line writes it, is one of
-    field_names is the tool's own field line, not scaffolding.
+    Observation: and the foreign Final Answer:.
     """
-    stripped = line.lstrip()
-    lowered = fold_label_case(stripped)
+    lowered = fold_label_case(line.lstrip())
     for label in _SCAFFOLDING_LABELS:
         if lowered.startswith(fold_label_case(label)):
-            if stripped[: len(label) - 1] in field_names:
-                return None
             return label
     return None
 
 
-def missing_simple_react_kv_labels(response_text: str) -> Tuple[str, ...]:
+def missing_key_value_labels(response_text: str) -> Tuple[str, ...]:
     """Return the wire-format labels a response omits, in contract order.
 
     The labels are found by the same walk the matcher uses, so a response
@@ -257,15 +226,15 @@ def missing_simple_react_kv_labels(response_text: str) -> Tuple[str, ...]:
     none, the same bound under which the matcher declines it.
     """
     if not isinstance(response_text, str):
-        return SIMPLE_REACT_KV_LABELS
+        return KEY_VALUE_LABELS
     if not _within_kv_cap(response_text):
         return ()
     offsets = _kv_label_offsets(response_text)
-    return tuple(label for label, at in zip(SIMPLE_REACT_KV_LABELS, offsets) if at < 0)
+    return tuple(label for label, at in zip(KEY_VALUE_LABELS, offsets) if at < 0)
 
 
-def simple_react_kv_blocks(text: str) -> List[str]:
-    """Split text into the response turns a SimpleReAct transcript demonstrates.
+def key_value_blocks(text: str) -> List[str]:
+    """Split text into the response turns a key-value transcript demonstrates.
 
     Each turn starts at a line that begins with Thought: and is read with
     the matcher's own walk, so its Action:, tool_name:, and tool_input:
@@ -306,7 +275,7 @@ def simple_react_kv_blocks(text: str) -> List[str]:
 
 
 @dataclass(frozen=True)
-class SimpleReactKVMatch:
+class KeyValueMatch:
     """A key-value Action block found in a response, and the reader of its tool_input.
 
     thought and tool_name are the matched lines' text. tool_input is
@@ -316,9 +285,7 @@ class SimpleReactKVMatch:
 
     thought: str
     tool_name: str
-    # The response, the text the labels were found in, and where
-    # tool_input: starts in it.
-    response_text: str
+    # The text the labels were found in, and where tool_input: starts in it.
     text: str
     tool_input_at: int
 
@@ -330,7 +297,7 @@ class SimpleReactKVMatch:
         end the response right after the Action block), so every line after
         tool_input: belongs to it. One space after the label and one newline
         before a body that starts on the next line are dropped, and trailing
-        newlines are removed; each planner applies its own whitespace rule to
+        newlines are removed; the planner applies its own whitespace rule to
         the rest. KVFinalAnswerStreamFilter streams only the decoded text of
         the {"text": "..."} object it opens with.
         """
@@ -342,10 +309,10 @@ class SimpleReactKVMatch:
         return rest.rstrip("\n")
 
 
-def match_simple_react_kv(response_text: str) -> Optional[SimpleReactKVMatch]:
+def match_key_value_reply(response_text: str) -> Optional[KeyValueMatch]:
     """Match Thought/Action/tool_name/tool_input KV lines via linear finds.
 
-    Returns the match when the SimpleReAct wire format is present, else
+    Returns the match when the key-value reply format is present, else
     None. Thought: and Action: must begin a line; tool_name: may follow
     Action: across whitespace; tool_input: follows the tool name on the
     same or the next line.
@@ -354,16 +321,115 @@ def match_simple_react_kv(response_text: str) -> Optional[SimpleReactKVMatch]:
     if located is None:
         return None
     text, after_thought, action_at, after_tool_name, tool_input_at = located
-    return SimpleReactKVMatch(
+    return KeyValueMatch(
         thought=text[after_thought:action_at].strip(),
         tool_name=text[after_tool_name:tool_input_at].strip(),
-        response_text=response_text,
         text=text,
         tool_input_at=tool_input_at,
     )
 
 
-def simple_react_kv_tool_input_remainder(response_text: str) -> Optional[str]:
-    """The tool_input's text (SimpleReactKVMatch.tool_input_remainder), or None without the KV shape."""
-    match = match_simple_react_kv(response_text)
-    return None if match is None else match.tool_input_remainder()
+def key_value_example_call(tool_name: str, input_text: str) -> str:
+    """A catalog entry's Example call in the key-value reply format.
+
+    The label line, then the tool_name: and tool_input: lines of an Action
+    block, indented under it. The name is written as the reader reads it
+    back, the text after tool_name: on its line, and input_text is the
+    entry's tool_input text as given, never rendered again here.
+    """
+    return (
+        "Example call:\n    tool_name: " + tool_name + "\n    tool_input: " + input_text
+    )
+
+
+def key_value_format_instructions() -> List[FormatInstruction]:
+    """The key-value format rules a text-path call's prompt carries; the reader depends on them."""
+    return [
+        FormatInstruction(
+            "On every turn, you MUST provide your reasoning in a 'Thought' and your action in an 'Action' block.\n"
+            "Your response must use this exact key-value format:\n\n"
+            "Thought: [Your analysis and step-by-step reasoning for what to do next.]\n"
+            "Action:\n"
+            "tool_name: [The name of the ONE tool to use, or 'final_answer']\n"
+            "tool_input: [The tool_input of that tool's Example call, with your "
+            "values; for a tool with no Example call, one JSON object of the keys "
+            "you send it.]\n\n"
+            "The Action block is the 'tool_name:' line, then the 'tool_input:' "
+            "line. Never write the tool name and its input together on one line.\n\n"
+            "==> IMPORTANT: Every Action block carries BOTH lines, 'tool_name:' "
+            "and then 'tool_input:'. Your response MUST end immediately after "
+            "that Action block.",
+            name="response_format",
+        )
+    ]
+
+
+def key_value_turn_text(thought: str, tool_name: str, input_text: str) -> str:
+    """A stored turn in the key-value format: the Thought line, then the Action block."""
+    return (
+        f"Thought: {thought}\nAction:\ntool_name: {tool_name}\ntool_input: {input_text}"
+    )
+
+
+def key_value_thought_carries(thought: str) -> bool:
+    """Whether a thought reparses unchanged from the key-value block.
+
+    It does when it equals its strip and no line of it is read as a
+    format label (a line opening with Action:, for one, would end the
+    thought there and start an Action block of the model's own).
+    """
+    return thought == thought.strip() and all(
+        kv_scaffolding_label(line) is None for line in thought.split("\n")
+    )
+
+
+def _quoted_list(labels: Tuple[str, ...]) -> str:
+    """Join quoted labels as an English list, with a serial comma for three."""
+    quoted = [f"'{label}'" for label in labels]
+    if len(quoted) <= 2:
+        return " and ".join(quoted)
+    return ", ".join(quoted[:-1]) + ", and " + quoted[-1]
+
+
+# The whole key-value reply a refusal shows; each tool's Example call in the
+# catalog shows its tool_input.
+KEY_VALUE_REPLY_SHAPE = (
+    "Thought: [your reasoning]\n"
+    "Action:\n"
+    "tool_name: [tool name]\n"
+    "tool_input: [the tool_input of its Example call]"
+)
+
+
+def key_value_shape_error_text(
+    planner_name: str, missing: Tuple[str, ...], reply_shape: str
+) -> str:
+    """The refusal of a reply that is not the key-value block, naming the lines a near-miss omitted.
+
+    The agent's corrective retry message carries this text back to the
+    model, so a response that had every line but one is told which one
+    and does not re-read the whole contract. The refusal ends with
+    reply_shape, the whole reply (KEY_VALUE_REPLY_SHAPE as the planner
+    states it).
+    """
+    base = (
+        f"{planner_name}: LLM response did not match the required "
+        "key-value format and was not parsable as JSON. The planner "
+        "contract requires 'Thought:', 'Action:', 'tool_name:', and "
+        "'tool_input:' lines, or a JSON object with 'thought' and "
+        "'action' keys."
+    )
+    shape = f" The reply is this block, and nothing after it:\n{reply_shape}"
+    if not missing or len(missing) == len(KEY_VALUE_LABELS):
+        return base + shape
+    present = [label for label in KEY_VALUE_LABELS if label not in missing]
+    return (
+        f"{base} The response omitted the "
+        + _quoted_list(missing)
+        + " line"
+        + ("s" if len(missing) > 1 else "")
+        + " (present: "
+        + ", ".join(f"'{label}'" for label in present)
+        + ")."
+        + shape
+    )

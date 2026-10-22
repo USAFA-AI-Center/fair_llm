@@ -1,4 +1,3 @@
-<!-- <NOT_REVIEWED> -->
 # Agent threat model
 
 This page describes the capability-enforcement boundary for the 1.0 contract.
@@ -71,6 +70,7 @@ empty bag when the intent is to deny everything.
 | Attempt | Check | Refusal evidence |
 | --- | --- | --- |
 | Model proposes an ungranted registered tool | Executor checks tool name or required capability before dispatch | `ToolInvocationError(CAPABILITY_DENIED)` caused by `CapabilityDeniedError(TOOL)` |
+| A tool name that would read as reply syntax | Registry refuses a name that is not one line, has surrounding whitespace, holds a lone surrogate or holds a `KEY_VALUE` label | `ConfigurationError` at `register_tool`; MCP discovery drops the tool with a warning |
 | Granted rooted tool requests an ungranted path | Resolved path checked before file access | Same wrapper caused by `CapabilityDeniedError(PATH)` |
 | Granted tool declares an ungranted host, or a cooperating tool checks a runtime target | Security manager checks host and port | `CapabilityDeniedError(HOST)`; dispatch preserves it as the cause of a typed tool error |
 | Planner or another cooperating caller invokes an ungranted model | Adapter checks the ambient bag before the provider call | `CapabilityDeniedError(MODEL)` |

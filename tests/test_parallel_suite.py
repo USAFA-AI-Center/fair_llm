@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """The suite runs in parallel workers and keeps its wall-clock tests serial."""
 
 from __future__ import annotations

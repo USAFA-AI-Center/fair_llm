@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/modules/agent/hooks.py
 """The three lifecycle hook points the SimpleAgent loop runs.
 

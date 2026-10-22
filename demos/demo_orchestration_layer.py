@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Demo: leased queue crash/resume with a real model and CostBudget.
 
 Shows CheckpointWorkRunner claiming a job inside run_one, crashing mid-run
@@ -35,10 +34,10 @@ from fairlib import (
     JobRestartEvent,
     JsonSessionStore,
     Message,
+    ReActPlanner,
     RoleDefinition,
     SafeCalculatorTool,
     SimpleAgent,
-    SimpleReActPlanner,
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
@@ -86,7 +85,7 @@ def _build_agent(budget: CostBudget, *, crash_once: bool = False) -> SimpleAgent
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
     executor = ToolExecutor(registry)
-    planner = SimpleReActPlanner(llm, registry)
+    planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a concise calculator assistant. Prefer the calculator tool."
     )

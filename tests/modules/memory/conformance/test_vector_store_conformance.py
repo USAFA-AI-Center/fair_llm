@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """The shipped vector stores through the shared vector-store conformance suite.
 
 Chroma runs on an in-process EphemeralClient with telemetry off, FAISS on

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # memory/vector_chroma.py
 
 """ChromaDB-backed implementation of the AbstractVectorStore interface.

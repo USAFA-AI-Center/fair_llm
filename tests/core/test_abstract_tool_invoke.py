@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """AbstractTool.invoke matches executor wrap contract."""
 
 import asyncio

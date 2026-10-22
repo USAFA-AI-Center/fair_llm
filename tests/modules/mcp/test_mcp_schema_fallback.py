@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """An MCP tool whose input schema cannot be synthesized is an open bag the executor passes on."""
 
 from __future__ import annotations
@@ -7,9 +6,15 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from pydantic import ValidationError
 
 from fairlib.core.errors import ToolInputValidationError
-from fairlib.core.tool_input_schema import input_json_schema
+from fairlib.core.prompts import ToolCatalogEntry
+from fairlib.core.prompts.schema_render import (
+    NO_FIELDS_CLOSED_LINE,
+    NO_FIELDS_UNLISTED_LINE,
+)
+from fairlib.core.tool_input_schema import UnlistedKeysInput, input_json_schema
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
@@ -128,16 +133,17 @@ def test_a_schema_property_and_a_field_0_property_each_reach_their_own_key():
     client.call_tool.assert_awaited_once_with("odd", {"field_0": "X"})
 
 
-def test_an_open_bag_refusal_quotes_a_long_key_bounded_with_the_hint():
+def test_a_no_property_tool_refusal_quotes_a_long_key_bounded_with_the_hint():
     from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
     from fairlib.modules.mcp.client import mcp_tool_adapter
 
     adapter, client = _adapter({"properties": {}})
     assert adapter.input_schema.model_fields == {}
     long_key = "k" * 500
-    tool_input = adapter.input_schema.model_validate({long_key: 1})
+    registry = ToolRegistry()
+    registry.register_tool(adapter)
     with pytest.raises(ToolInputValidationError) as caught:
-        asyncio.run(adapter.acall(tool_input))
+        asyncio.run(ToolExecutor(registry).aexecute("odd", {long_key: 1}))
     message = str(caught.value)
     assert "k" * (MAX_QUOTED_KEY_CHARS + 1) not in message
     assert "k" * (MAX_QUOTED_KEY_CHARS // 2) in message
@@ -177,7 +183,179 @@ def test_an_open_bag_refusal_hint_lists_the_keys_the_server_declares(monkeypatch
     with pytest.raises(ToolInputValidationError, match="'colour'") as caught:
         asyncio.run(adapter.acall(tool_input))
     hint = caught.value.schema_hint
-    assert "(no input)" not in hint
+    assert NO_FIELDS_CLOSED_LINE not in hint
     for key in ("path", "mode", "depth"):
         assert f"    {key} (declared by the server)" in hint
     assert client.call_tool.await_count == 0
+
+
+# A server that declares no input properties: a closed input model with no
+# fields, so the tool takes exactly the empty object.
+
+_NO_PROPERTY_SCHEMAS = [
+    {"properties": {}},
+    {},
+    {"type": "object"},
+    True,
+    {"properties": None},
+]
+
+
+@pytest.mark.parametrize("schema", _NO_PROPERTY_SCHEMAS, ids=repr)
+def test_a_server_that_declares_no_properties_gets_a_closed_input_model(schema):
+    adapter, _ = _adapter(schema)
+    model = adapter.input_schema
+    assert model.model_fields == {}
+    assert input_json_schema(model)["additionalProperties"] is False
+    entry = ToolCatalogEntry(adapter.name, adapter.description, model).render()
+    assert entry == (
+        f"- odd: An odd tool.\n{NO_FIELDS_CLOSED_LINE}\n    Example input: {{}}"
+    )
+    with pytest.raises(ValidationError):
+        model(smuggled="x")
+
+
+def test_the_executor_refuses_a_key_to_a_no_property_tool_and_sends_the_empty_object():
+    adapter, client = _adapter({"properties": {}})
+    registry = ToolRegistry()
+    registry.register_tool(adapter)
+    executor = ToolExecutor(registry)
+    with pytest.raises(ToolInputValidationError) as caught:
+        asyncio.run(executor.aexecute("odd", {"query": "x"}))
+    assert (
+        caught.value.schema_hint == f"{NO_FIELDS_CLOSED_LINE}\n    Example input: {{}}"
+    )
+    assert client.call_tool.await_count == 0
+    asyncio.run(executor.aexecute("odd", {}))
+    client.call_tool.assert_awaited_once_with("odd", {})
+
+
+def _over_cap(monkeypatch) -> tuple:
+    from fairlib.modules.mcp.client import mcp_tool_adapter
+
+    def property_cap(config, field):
+        return 2 if field == "max_tool_schema_properties" else 0
+
+    monkeypatch.setattr(mcp_tool_adapter, "_config_cap", property_cap)
+    return _adapter(
+        {
+            "properties": {
+                "path": {"type": "string"},
+                "mode": {"type": "string"},
+                "depth": {"type": "integer"},
+            }
+        }
+    )
+
+
+def _unbuildable(monkeypatch) -> tuple:
+    from fairlib.modules.mcp.client import mcp_tool_adapter
+
+    real_create_model = mcp_tool_adapter.create_model
+
+    def refusing_create_model(name, **kwargs):
+        if any(not key.startswith("__") for key in kwargs):
+            raise TypeError("cannot build this model")
+        return real_create_model(name, **kwargs)
+
+    monkeypatch.setattr(mcp_tool_adapter, "create_model", refusing_create_model)
+    return _adapter(
+        {
+            "properties": {
+                "path": {"type": "string"},
+                "mode": {"type": "string"},
+                "depth": {"type": "integer"},
+            }
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "build", [_over_cap, _unbuildable], ids=["over-cap", "unbuildable"]
+)
+def test_a_permissive_tool_says_declared_in_its_catalog_and_its_refusal(
+    build, monkeypatch
+):
+    adapter, client = build(monkeypatch)
+    assert issubclass(adapter.input_schema, UnlistedKeysInput)
+    entry = ToolCatalogEntry(adapter.name, adapter.description, adapter.input_schema)
+    assert entry.render() == f"- odd: An odd tool.\n{NO_FIELDS_UNLISTED_LINE}"
+    tool_input = adapter.input_schema.model_validate({"path": "x", "colour": "red"})
+    with pytest.raises(ToolInputValidationError, match="'colour'") as caught:
+        asyncio.run(adapter.acall(tool_input))
+    hint = caught.value.schema_hint
+    for key in ("path", "mode", "depth"):
+        assert f"    {key} (declared by the server)" in hint
+    assert client.call_tool.await_count == 0
+
+
+def test_a_permissive_tool_refusal_quotes_a_long_key_bounded(monkeypatch):
+    from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
+
+    adapter, client = _over_cap(monkeypatch)
+    long_key = "k" * 500
+    tool_input = adapter.input_schema.model_validate({long_key: 1})
+    with pytest.raises(ToolInputValidationError) as caught:
+        asyncio.run(adapter.acall(tool_input))
+    message = str(caught.value)
+    assert "k" * (MAX_QUOTED_KEY_CHARS + 1) not in message
+    assert "k" * (MAX_QUOTED_KEY_CHARS // 2) in message
+    assert "    path (declared by the server)" in caught.value.schema_hint
+    assert client.call_tool.await_count == 0
+
+
+def test_the_declared_keys_hint_with_no_keys_is_the_closed_line():
+    from fairlib.modules.mcp.client.mcp_tool_adapter import _declared_keys_hint
+
+    assert _declared_keys_hint(frozenset()) == NO_FIELDS_CLOSED_LINE
+
+
+@pytest.mark.parametrize("schema", [{}, {"properties": {"q": {"type": "string"}}}])
+def test_a_tool_name_no_input_model_can_be_named_after_is_an_mcp_error(schema):
+    from fairlib.core.errors import MCPError
+
+    client = MagicMock()
+    client.name = "server"
+    with pytest.raises(MCPError) as caught:
+        MCPToolAdapter(client, {"name": "a\x00b", "inputSchema": schema})
+    assert str(caught.value) == (
+        "MCP server 'server' declared a tool name no input model can be named "
+        "after (ValueError: type name must not contain null characters)."
+    )
+    assert type(caught.value.__cause__) is ValueError
+
+
+# A no-property schema that carries a composition or reference keyword, or
+# allows other keys, is closed like any no-property schema: acall forwards
+# no key it cannot read from top-level properties. The adapter says so.
+
+_COMPOSED_NO_PROPERTY_SCHEMAS = [
+    {"type": "object", "additionalProperties": True},
+    {"$ref": "#/$defs/Input"},
+    {"oneOf": [{"properties": {"a": {"type": "string"}}}]},
+    {"anyOf": [{"type": "object"}]},
+    {"allOf": [{"type": "object"}]},
+    {"not": {"type": "string"}},
+    {"properties": {}, "additionalProperties": True},
+]
+
+
+@pytest.mark.parametrize("schema", _COMPOSED_NO_PROPERTY_SCHEMAS, ids=repr)
+def test_a_composed_or_open_no_property_schema_is_closed_with_a_warning(schema, caplog):
+    with caplog.at_level("WARNING", logger="fairlib.modules.mcp"):
+        adapter, _ = _adapter(schema)
+    model = adapter.input_schema
+    assert model.model_fields == {}
+    assert input_json_schema(model)["additionalProperties"] is False
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(
+        "MCPInput_odd" in message and "takes only the empty object" in message
+        for message in messages
+    ), messages
+
+
+@pytest.mark.parametrize("schema", _NO_PROPERTY_SCHEMAS, ids=repr)
+def test_a_plain_no_property_schema_is_closed_with_no_warning(schema, caplog):
+    with caplog.at_level("WARNING", logger="fairlib.modules.mcp"):
+        _adapter(schema)
+    assert caplog.records == []

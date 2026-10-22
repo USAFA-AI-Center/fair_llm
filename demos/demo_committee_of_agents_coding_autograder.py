@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demo_committee_of_agents_coding_autograder.py
 """
 Multi-Agent AI Programming Assignment Autograder
@@ -487,7 +486,7 @@ class RunCaseTestsTool(CodeExecutionTool):
     description = (
         CodeExecutionTool.description
         + " It runs the submission under review against the assignment's "
-        "tests, both taken from the case file, so it needs no input."
+        "tests, both taken from the case file."
     )
 
     def __init__(self, case: CaseFile, wall_seconds: float) -> None:
@@ -516,8 +515,7 @@ class GradeCaseTool(GradeCodeFromRubricTool):
     description = (
         "Fills the rubric for the submission under review as a structured "
         "JSON grade, from the rubric, the code, the test results and every "
-        "committee report on file. Call it once every review is in; it needs "
-        "no input."
+        "committee report on file. Call it once every review is in."
     )
 
     def __init__(

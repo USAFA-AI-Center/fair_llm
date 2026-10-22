@@ -1,4 +1,3 @@
-% <NOT_REVIEWED>
 \chapter{The Agent's Toolkit: Building and Integrating Tools}\label{chapter-11-the-agents-toolkit-building-and-integrating-tools}
 
 
@@ -433,7 +432,7 @@ The simplest path uses \texttt{create\_mcp\_enhanced\_registry}:
 \begin{lstlisting}
 from fairlib import (
     ToolRegistry, SafeCalculatorTool, MCPServerConfig,
-    create_mcp_enhanced_registry
+    create_mcp_enhanced_registry, ReActPlanner, ReplyFormat
 )
 
 local_registry = ToolRegistry()
@@ -453,7 +452,9 @@ combined_registry = await create_mcp_enhanced_registry(
 )
 
 executor = ToolExecutor(combined_registry)
-planner = SimpleReActPlanner(llm, combined_registry)
+planner = ReActPlanner(
+    llm, combined_registry, reply_format=ReplyFormat.KEY_VALUE
+)
 \end{lstlisting}
 
 \paragraph{Pattern 2: Explicit registry composition.}

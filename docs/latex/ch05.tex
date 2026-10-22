@@ -1,4 +1,3 @@
-% <NOT_REVIEWED>
 \chapter{Core Framework Modules (A Deep Dive)}\label{chapter-5-core-framework-modules-a-deep-dive}
 
 
@@ -136,18 +135,20 @@ underlying language model.
 
 \begin{itemize}
 \item
-  \textbf{modules/planning/react\_planner.py}: This file contains the
-  concrete implementations of the AbstractPlanner interface.
+  \textbf{modules/planning/react\_planner.py}: This file contains
+  \texttt{ReActPlanner}, the concrete text planner that implements the
+  AbstractPlanner interface.
 
   \begin{itemize}
   \item
-    ReActPlanner and SimpleReActPlanner are the default reasoning
-    engines. Their core responsibility is to take the conversation
-    history and generate the next (Thought, Action) pair or a
-    FinalAnswer. The key difference between them lies in the complexity
-    of the output format they expect from the LLM (structured JSON vs.
-    simple key-value pairs), which makes them suitable for different
-    classes of models.
+    ReActPlanner is the default reasoning engine. Its core
+    responsibility is to take the conversation history and generate the
+    next (Thought, Action) pair or a FinalAnswer. Two settings fit it to
+    different classes of models: \texttt{reply\_format} chooses the
+    output format it expects from the LLM (structured JSON by default,
+    or simple key-value lines with \texttt{ReplyFormat.KEY\_VALUE}),
+    and \texttt{max\_actions\_per\_turn} sets how many tool calls one
+    reply may hold (1 by default).
   \end{itemize}
 \item
   \texttt{core/prompts.py}: The complete prompt engineering system lives in a single

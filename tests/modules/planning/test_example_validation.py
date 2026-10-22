@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Every worked example must parse through its planner's own parser.
 
 An example that teaches a shape the parser rejects costs a failed parse
@@ -11,8 +10,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 from pydantic import BaseModel, Field
 
-import fairlib.modules.planning.simple_react_kv as kv
+import fairlib.modules.planning.key_value_reply as kv
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.interfaces.planner import ReplyFormat
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -27,9 +27,7 @@ from fairlib.modules.planning.example_turns import (
     json_example_turns,
     strip_assistant_labels,
 )
-from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
 from fairlib.modules.planning.react_planner import ReActPlanner
-from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
 
 class _PairInput(BaseModel):
@@ -110,41 +108,49 @@ SIMPLE_TRANSCRIPT = (
 )
 
 
-def _planner(cls, *examples, builder=None):
+# The configurations: name -> the ReActPlanner keywords that select it.
+CONFIGS = {
+    "json_action": {},
+    "key_value": {"reply_format": ReplyFormat.KEY_VALUE},
+    "json_action_batch": {"max_actions_per_turn": 16},
+}
+
+
+def _planner(config, *examples, builder=None, planner_class=ReActPlanner):
     builder = builder if builder is not None else PromptBuilder()
     builder.examples.extend(examples)
-    kwargs = {"max_actions_per_turn": 16} if cls is MultiActionReActPlanner else {}
-    return cls(llm=None, tool_registry=_registry(), prompt_builder=builder, **kwargs)
+    return planner_class(
+        llm=None, tool_registry=_registry(), prompt_builder=builder, **CONFIGS[config]
+    )
 
 
 @pytest.mark.parametrize(
-    "cls, text",
+    "config, text",
     [
-        (ReActPlanner, REACT_TRANSCRIPT),
-        (ReActPlanner, REACT_MULTILINE),
-        (MultiActionReActPlanner, MULTI_TRANSCRIPT),
-        (SimpleReActPlanner, SIMPLE_TRANSCRIPT),
-        (SimpleReActPlanner, REACT_TRANSCRIPT),
+        ("json_action", REACT_TRANSCRIPT),
+        ("json_action", REACT_MULTILINE),
+        ("json_action_batch", MULTI_TRANSCRIPT),
+        ("key_value", SIMPLE_TRANSCRIPT),
+        ("key_value", REACT_TRANSCRIPT),
     ],
 )
-def test_an_example_its_parser_accepts_passes(cls, text):
-    planner = _planner(cls, Example(text))
+def test_an_example_its_parser_accepts_passes(config, text):
+    planner = _planner(config, Example(text))
     planner.validate_examples()
     assert "--- Example 1 ---" in planner.render_system_prompt()
 
 
 @pytest.mark.parametrize(
-    "cls, text, reason",
+    "config, text, reason",
     [
-        (ReActPlanner, MULTI_TRANSCRIPT, "does not parse"),
-        (MultiActionReActPlanner, REACT_TRANSCRIPT, "does not parse"),
-        (SimpleReActPlanner, MULTI_TRANSCRIPT, "does not parse"),
-        (ReActPlanner, SIMPLE_TRANSCRIPT, "demonstrates no response turn"),
-        (MultiActionReActPlanner, "User: hi\nAssistant: hello", "no response turn"),
+        ("json_action", MULTI_TRANSCRIPT, "does not parse"),
+        ("json_action_batch", REACT_TRANSCRIPT, "does not parse"),
+        ("key_value", MULTI_TRANSCRIPT, "does not parse"),
+        ("json_action", SIMPLE_TRANSCRIPT, "demonstrates no response turn"),
     ],
 )
-def test_an_example_its_parser_rejects_is_refused_at_preparation(cls, text, reason):
-    planner = _planner(cls, Example(text))
+def test_an_example_its_parser_rejects_is_refused_at_preparation(config, text, reason):
+    planner = _planner(config, Example(text))
     with pytest.raises(ConfigurationError, match=reason):
         planner.render_system_prompt()
 
@@ -155,7 +161,7 @@ def test_the_refusal_names_the_turn_and_the_example():
         "lookup",
         REACT_TRANSCRIPT.replace('"action": {"tool_name": "final_answer"', '"act": {'),
     )
-    planner = _planner(ReActPlanner, builder=builder)
+    planner = _planner("json_action", builder=builder)
     with pytest.raises(
         ConfigurationError, match=r"ReActPlanner: turn 2 of example 1 \('lookup'\)"
     ):
@@ -164,7 +170,7 @@ def test_the_refusal_names_the_turn_and_the_example():
 
 def test_a_malformed_line_start_object_is_reported_not_skipped():
     text = REACT_TRANSCRIPT + '\n{"thought": "unterminated'
-    planner = _planner(ReActPlanner, Example(text))
+    planner = _planner("json_action", Example(text))
     with pytest.raises(ConfigurationError, match="turn 3 of example 1"):
         planner.validate_examples()
 
@@ -181,7 +187,7 @@ def test_assistant_labels_are_stripped_only_at_line_start():
 
 def test_checking_an_example_emits_no_events():
     text = 'Thought: join them\nAction:\ntool_name: pair_tool\ntool_input: {"a": "x", "b": "y"}\n'
-    planner = _planner(SimpleReActPlanner, Example(text))
+    planner = _planner("key_value", Example(text))
     bus = MagicMock()
     planner.bind_event_bus(bus)
     planner.validate_examples()
@@ -198,7 +204,9 @@ def test_the_check_runs_once_per_prepared_prompt():
             type(self).splits += 1
             return super()._example_turns(text)
 
-    planner = _planner(_Counting, Example(REACT_TRANSCRIPT))
+    planner = _planner(
+        "json_action", Example(REACT_TRANSCRIPT), planner_class=_Counting
+    )
     planner.render_system_prompt()
     planner.render_system_prompt()
     assert _Counting.splits == 1
@@ -208,7 +216,7 @@ def test_the_check_runs_once_per_prepared_prompt():
 
 
 def test_an_in_place_edit_is_checked_once_the_cache_is_invalidated():
-    planner = _planner(ReActPlanner, Example(REACT_TRANSCRIPT))
+    planner = _planner("json_action", Example(REACT_TRANSCRIPT))
     planner.render_system_prompt()
     planner.prompt_builder.examples.append(Example(SIMPLE_TRANSCRIPT))
     planner.invalidate_prompt_cache()
@@ -217,29 +225,25 @@ def test_an_in_place_edit_is_checked_once_the_cache_is_invalidated():
 
 
 def test_loaded_prompt_content_is_checked_on_the_next_preparation():
-    planner = _planner(ReActPlanner)
+    planner = _planner("json_action")
     planner.render_system_prompt()
     planner.apply_prompt_configuration(PromptContent(examples=[MULTI_TRANSCRIPT]))
     with pytest.raises(ConfigurationError, match="does not parse"):
         planner.render_system_prompt()
 
 
-@pytest.mark.parametrize(
-    "cls", [ReActPlanner, SimpleReActPlanner, MultiActionReActPlanner]
-)
-def test_a_builder_entry_cannot_take_a_mandatory_instruction_name(cls):
+@pytest.mark.parametrize("config", ["json_action", "key_value", "json_action_batch"])
+def test_a_builder_entry_cannot_take_a_mandatory_instruction_name(config):
     builder = PromptBuilder()
     builder.set_format_instruction("response_format", "Answer in haiku.")
-    planner = _planner(cls, builder=builder)
+    planner = _planner(config, builder=builder)
     with pytest.raises(ConfigurationError, match="mandatory format rules"):
         planner.render_system_prompt()
 
 
-@pytest.mark.parametrize(
-    "cls", [ReActPlanner, SimpleReActPlanner, MultiActionReActPlanner]
-)
-def test_every_mandatory_instruction_carries_a_distinct_name(cls):
-    planner = _planner(cls)
+@pytest.mark.parametrize("config", ["json_action", "key_value", "json_action_batch"])
+def test_every_mandatory_instruction_carries_a_distinct_name(config):
+    planner = _planner(config)
     names = [instruction.name for instruction in planner._mandatory_instructions()]
     assert all(names) and len(set(names)) == len(names)
 
@@ -249,7 +253,7 @@ def test_a_repeated_example_name_is_refused_at_preparation():
     builder.examples.extend(
         [Example(REACT_TRANSCRIPT, name="add"), Example(REACT_TRANSCRIPT, name="add")]
     )
-    planner = _planner(ReActPlanner, builder=builder)
+    planner = _planner("json_action", builder=builder)
     with pytest.raises(ConfigurationError, match="More than one example is named"):
         planner.render_system_prompt()
 
@@ -262,14 +266,14 @@ TWO_KV_TURNS = (
 
 
 def test_a_two_turn_key_value_transcript_splits_into_two_turns():
-    blocks = kv.simple_react_kv_blocks(TWO_KV_TURNS)
+    blocks = kv.key_value_blocks(TWO_KV_TURNS)
     assert len(blocks) == 2
     assert blocks[1].startswith("Thought: second")
-    _planner(SimpleReActPlanner, Example(TWO_KV_TURNS)).validate_examples()
+    _planner("key_value", Example(TWO_KV_TURNS)).validate_examples()
 
 
 def test_a_turn_ends_at_the_observation_line_after_its_tool_input():
-    blocks = kv.simple_react_kv_blocks(TWO_KV_TURNS)
+    blocks = kv.key_value_blocks(TWO_KV_TURNS)
     assert (
         blocks[0]
         == 'Thought: first\nAction:\ntool_name: calc\ntool_input: {"input": "1"}\n'
@@ -283,10 +287,10 @@ def test_a_multi_line_tool_input_turn_followed_by_its_observation_validates():
         "  Observation: 2\n"
         'Thought: second\nAction:\ntool_name: final_answer\ntool_input: {"text": "2"}\n'
     )
-    blocks = kv.simple_react_kv_blocks(text)
+    blocks = kv.key_value_blocks(text)
     assert len(blocks) == 2
     assert "Observation" not in blocks[0]
-    _planner(SimpleReActPlanner, Example(text)).validate_examples()
+    _planner("key_value", Example(text)).validate_examples()
 
 
 def test_a_second_thought_line_before_the_action_stays_in_the_turn():
@@ -297,20 +301,20 @@ def test_a_second_thought_line_before_the_action_stays_in_the_turn():
         "Thought: actually I should search instead.\n"
         'Action:\ntool_name: calc\ntool_input: {"input": "weather today"}\n'
     )
-    assert len(kv.simple_react_kv_blocks(text)) == 1
-    _planner(SimpleReActPlanner, Example(text)).validate_examples()
+    assert len(kv.key_value_blocks(text)) == 1
+    _planner("key_value", Example(text)).validate_examples()
 
 
 def test_an_incomplete_last_key_value_turn_is_reported():
     text = TWO_KV_TURNS.split("Action:\ntool_name: final_answer")[0]
     with pytest.raises(ConfigurationError, match="turn 2 of example 1"):
-        _planner(SimpleReActPlanner, Example(text)).validate_examples()
+        _planner("key_value", Example(text)).validate_examples()
 
 
 def test_key_value_splitting_stays_within_the_kv_cap():
-    assert len(kv.simple_react_kv_blocks(TWO_KV_TURNS)) == 2
+    assert len(kv.key_value_blocks(TWO_KV_TURNS)) == 2
     with patch.object(kv, "limit", lambda *path: 50):
-        assert kv.simple_react_kv_blocks(TWO_KV_TURNS) == [TWO_KV_TURNS]
+        assert kv.key_value_blocks(TWO_KV_TURNS) == [TWO_KV_TURNS]
 
 
 PRETTY_BATCH = (
@@ -351,7 +355,7 @@ def test_an_unclosed_object_is_reported_by_its_first_line():
 
 
 def test_a_stray_brace_line_before_a_valid_turn_is_still_refused():
-    planner = _planner(ReActPlanner, Example("{\n" + REACT_TRANSCRIPT))
+    planner = _planner("json_action", Example("{\n" + REACT_TRANSCRIPT))
     with pytest.raises(ConfigurationError, match="turn 1 of example 1"):
         planner.validate_examples()
 
@@ -382,7 +386,7 @@ def test_splitting_a_many_turn_key_value_transcript_is_linear():
     # Every turn is walked against the same text, so a per-call cost that
     # scales with the whole text would make this quadratic.
     turn = 'Thought: t\nAction:\ntool_name: calc\ntool_input: {"input": "1"}\nObservation: 1\n'
-    assert _within(2.0, kv.simple_react_kv_blocks, turn * 16_000)
+    assert _within(2.0, kv.key_value_blocks, turn * 16_000)
 
 
 class _HostileText(str):
@@ -396,11 +400,11 @@ class _HostileText(str):
 
 
 @pytest.mark.parametrize(
-    "cls, text",
-    [(ReActPlanner, REACT_TRANSCRIPT), (SimpleReActPlanner, SIMPLE_TRANSCRIPT)],
+    "config, text",
+    [("json_action", REACT_TRANSCRIPT), ("key_value", SIMPLE_TRANSCRIPT)],
 )
-def test_a_str_subclass_example_is_read_as_plain_text(cls, text):
-    _planner(cls, Example(_HostileText(text))).validate_examples()
+def test_a_str_subclass_example_is_read_as_plain_text(config, text):
+    _planner(config, Example(_HostileText(text))).validate_examples()
 
 
 def _reference_line_label(text, label, start=0):
@@ -479,17 +483,17 @@ class _HostileName(str):
 
 
 @pytest.mark.parametrize(
-    "cls, text",
-    [(ReActPlanner, REACT_TRANSCRIPT), (SimpleReActPlanner, SIMPLE_TRANSCRIPT)],
+    "config, text",
+    [("json_action", REACT_TRANSCRIPT), ("key_value", SIMPLE_TRANSCRIPT)],
 )
-def test_a_str_subclass_example_name_is_read_as_plain_text(cls, text):
-    planner = _planner(cls, Example(text, name=_HostileName("worked")))
+def test_a_str_subclass_example_name_is_read_as_plain_text(config, text):
+    planner = _planner(config, Example(text, name=_HostileName("worked")))
     planner.validate_examples()
     planner.render_system_prompt()
 
 
 def test_a_refused_example_is_reported_by_its_plain_name():
-    planner = _planner(ReActPlanner, Example("no turn here", name=_HostileName("bad")))
+    planner = _planner("json_action", Example("no turn here", name=_HostileName("bad")))
     with pytest.raises(ConfigurationError, match=r"example 1 \('bad'\)"):
         planner.validate_examples()
 
@@ -501,13 +505,13 @@ def test_a_turn_without_an_observation_before_one_with_it_splits_cleanly():
         "Observation: 2\n"
         'Thought: c\nAction:\ntool_name: final_answer\ntool_input: {"text": "done"}\n'
     )
-    blocks = kv.simple_react_kv_blocks(text)
+    blocks = kv.key_value_blocks(text)
     assert blocks == [
         'Thought: a\nAction:\ntool_name: calc\ntool_input: {"input": "1"}\n',
         'Thought: b\nAction:\ntool_name: calc\ntool_input: {"input": "2"}\n',
         'Thought: c\nAction:\ntool_name: final_answer\ntool_input: {"text": "done"}\n',
     ]
-    _planner(SimpleReActPlanner, Example(text)).validate_examples()
+    _planner("key_value", Example(text)).validate_examples()
 
 
 def test_the_observation_search_scans_each_turn_once(monkeypatch):
@@ -524,7 +528,7 @@ def test_the_observation_search_scans_each_turn_once(monkeypatch):
         return real(text_, label, start, lower=lower, end=end)
 
     monkeypatch.setattr(kv, "_find_line_label", counting)
-    assert len(kv.simple_react_kv_blocks(text)) == 500
+    assert len(kv.key_value_blocks(text)) == 500
     assert scanned <= len(text)
 
 
@@ -559,26 +563,32 @@ _BARE_TEXT_MULTI_TURN = (
 
 
 @pytest.mark.parametrize(
-    ("cls", "text"),
+    ("config", "text"),
     [
-        (ReActPlanner, _BARE_TEXT_JSON_TURNS),
-        (ReActPlanner, _STRING_FINAL_ANSWER),
-        (SimpleReActPlanner, _BARE_TEXT_KV_TURN),
-        (MultiActionReActPlanner, _BARE_TEXT_MULTI_TURN),
+        ("json_action", _BARE_TEXT_JSON_TURNS),
+        ("json_action", _STRING_FINAL_ANSWER),
+        ("key_value", _BARE_TEXT_KV_TURN),
+        ("json_action_batch", _BARE_TEXT_MULTI_TURN),
     ],
     ids=[
         "bare_text_tool_input",
         "string_final_answer",
         "key_value_bare_text",
-        "multi_action_bare_text",
+        "json_action_batch_bare_text",
     ],
 )
-def test_an_example_in_a_shape_the_text_reader_refuses_fails_at_preparation(cls, text):
+def test_an_example_in_a_shape_the_text_reader_refuses_fails_at_preparation(
+    config, text
+):
     registry = ToolRegistry()
     registry.register_tool(_CalcTool())
     builder = PromptBuilder()
     builder.examples.append(Example(text))
-    kwargs = {"max_actions_per_turn": 4} if cls is MultiActionReActPlanner else {}
-    planner = cls(llm=None, tool_registry=registry, prompt_builder=builder, **kwargs)
+    kwargs = CONFIGS[config]
+    if config == "json_action_batch":
+        kwargs = {"max_actions_per_turn": 4}
+    planner = ReActPlanner(
+        llm=None, tool_registry=registry, prompt_builder=builder, **kwargs
+    )
     with pytest.raises(ConfigurationError, match="does not parse"):
         planner.validate_examples()

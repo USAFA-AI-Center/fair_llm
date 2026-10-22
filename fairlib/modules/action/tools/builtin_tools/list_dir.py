@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # action/tools/builtin_tools/list_dir.py
 
 """

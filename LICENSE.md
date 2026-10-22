@@ -1,4 +1,3 @@
-<!-- <NOT_REVIEWED> -->
 MIT License
 
 Copyright 2025 United States Air Force Academy Falcon AI Research Lab

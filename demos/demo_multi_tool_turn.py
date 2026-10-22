@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demo_multi_tool_turn.py
 
 """
@@ -14,7 +13,8 @@ What it shows:
   - The planner's tool catalog states each tool's declared effect and one
     generated sentence saying which adjacent calls run at the same time; the
     planner's own text states only how many actions a turn may hold.
-  - MultiActionReActPlanner turns one completion into one OR several actions.
+  - A ReActPlanner built with max_actions_per_turn=4 turns one completion
+    into one OR several actions, up to four.
   - SimpleAgent runs a ToolCallBatch through aexecute_batch (parallel reads),
     and a single action through aexecute - the LLM chooses which, not the demo.
   - One shared event bus carries the executor's ToolBatchScheduledEvent and
@@ -41,7 +41,7 @@ from fairlib import (
     AbstractTool,
     AgentEventBus,
     HuggingFaceAdapter,
-    MultiActionReActPlanner,
+    ReActPlanner,
     SideEffect,
     SimpleAgent,
     StringInput,
@@ -227,7 +227,8 @@ async def main() -> None:
     )
     llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512)
     executor = ToolExecutor(registry, events=bus)
-    planner = MultiActionReActPlanner(llm, registry)
+    # max_actions_per_turn=4: one reply may hold up to four tool calls.
+    planner = ReActPlanner(llm, registry, max_actions_per_turn=4)
     catalog = planner.capture_prompt_configuration().tool_instructions
     print("\nThe tool catalog the model reads (each entry states its declared effect):")
     print(catalog)

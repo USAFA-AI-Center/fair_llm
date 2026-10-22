@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demo_advanced_calculator_calculus.py
 r"""
 This script demonstrates how to assemble a single intelligent agent that can reason,
@@ -27,10 +26,10 @@ import sys
 from fairlib import (
     AdvancedCalculusTool,
     HuggingFaceAdapter,
+    ReActPlanner,
     RoleDefinition,
     SafeCalculatorTool,
     SimpleAgent,
-    SimpleReActPlanner,
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
@@ -143,10 +142,10 @@ async def main():
     memory = WorkingMemory()
 
     # === (e) Mind: Reasoning Engine ===
-    # planner = ReActPlanner(llm, tool_registry)
-    # For use with simple, local models
-
-    planner = SimpleReActPlanner(llm, tool_registry)
+    # The ReActPlanner turns the request and the conversation so far into the
+    # next step. The model replies in the default JSON reply format, one
+    # action per turn.
+    planner = ReActPlanner(llm, tool_registry)
 
     # modify the default role a bit:
     planner.prompt_builder.role_definition = RoleDefinition(

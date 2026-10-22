@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demo_committee_of_agents_essay_autograder.py
 
 """
@@ -504,7 +503,7 @@ class GradeCaseTool(GradeEssayFromRubricTool):
     description = (
         "Fills the rubric for the essay under review as a structured JSON "
         "grade, from the rubric, the essay and every committee report on "
-        "file. Call it once every report is in; it needs no input."
+        "file. Call it once every report is in."
     )
 
     def __init__(

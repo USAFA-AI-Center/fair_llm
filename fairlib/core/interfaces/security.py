@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """
 Abstract interface for a Security Manager: the contract for components that
 sandbox code execution and validate potentially malicious input on behalf of

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Abstracts for single-node orchestration.
 
 Concrete implementations live under fairlib.modules.orchestration. A runner

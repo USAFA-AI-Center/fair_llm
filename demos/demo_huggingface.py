@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demo_huggingface.py
 """
 This script demonstrates the HuggingFace adapter.
@@ -22,10 +21,10 @@ from fairlib import (
     FairlibError,
     HuggingFaceAdapter,
     Message,
+    ReActPlanner,
     RoleDefinition,
     SafeCalculatorTool,
     SimpleAgent,
-    SimpleReActPlanner,
     ToolExecutor,
     ToolRegistry,
     WorkingMemory,
@@ -153,7 +152,7 @@ async def main():
 
     tool_registry = ToolRegistry()
     tool_registry.register_tool(SafeCalculatorTool())
-    planner = SimpleReActPlanner(llm, tool_registry)
+    planner = ReActPlanner(llm, tool_registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a friendly assistant. Use the calculator for any arithmetic "
         "and keep answers short."

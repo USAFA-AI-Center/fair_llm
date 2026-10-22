@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # test_worker_manager_fanout.py
 """Integration tests for build_worker_manager - parallel worker fan-out
 (task 9.8).
@@ -323,7 +322,7 @@ def test_security_manager_forwarded_to_worker_executors():
 
     llm = _mock_llm()
     security = BasicSecurityManager(allowed_egress=[("mgr.local", 443)])
-    planner = MagicMock(tool_registry=None, llm=None)
+    planner = MagicMock(tool_registry=None, llm=None, max_actions_per_turn=None)
     worker = SimpleAgent(
         llm=llm,
         planner=planner,
@@ -368,7 +367,7 @@ def test_propagate_security_manager_skips_existing_manager() -> None:
     leaf_executor = ToolExecutor(leaf_registry, security_manager=restrictive)
     leaf = SimpleAgent(
         llm=_mock_llm(),
-        planner=MagicMock(tool_registry=None, llm=None),
+        planner=MagicMock(tool_registry=None, llm=None, max_actions_per_turn=None),
         tool_executor=leaf_executor,
         memory=WorkingMemory(),
         stateless=True,
@@ -385,7 +384,7 @@ def _leaf_tool_with_own_manager(parent_bag=None):
     leaf_executor = ToolExecutor(ToolRegistry(), security_manager=own)
     leaf = SimpleAgent(
         llm=_mock_llm(),
-        planner=MagicMock(tool_registry=None, llm=None),
+        planner=MagicMock(tool_registry=None, llm=None, max_actions_per_turn=None),
         tool_executor=leaf_executor,
         memory=WorkingMemory(),
         stateless=True,
@@ -448,14 +447,14 @@ def test_propagate_security_manager_cycle_guard() -> None:
     reg_b = ToolRegistry()
     worker_a = SimpleAgent(
         llm=_mock_llm(),
-        planner=MagicMock(tool_registry=reg_a, llm=None),
+        planner=MagicMock(tool_registry=reg_a, llm=None, max_actions_per_turn=None),
         tool_executor=ToolExecutor(reg_a),
         memory=WorkingMemory(),
         stateless=True,
     )
     worker_b = SimpleAgent(
         llm=_mock_llm(),
-        planner=MagicMock(tool_registry=reg_b, llm=None),
+        planner=MagicMock(tool_registry=reg_b, llm=None, max_actions_per_turn=None),
         tool_executor=ToolExecutor(reg_b),
         memory=WorkingMemory(),
         stateless=True,

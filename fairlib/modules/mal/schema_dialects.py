@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """The JSON Schema dialects of the providers that constrain a reply to a schema.
 
 A model that declares response_schema sends the call's JSON Schema to its

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """ConcurrencyGate: holders on threads and on several event loops share one bounded gate."""
 
 import asyncio

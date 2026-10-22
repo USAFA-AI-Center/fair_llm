@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Grid conditions are named settings overlays applied and restored around a run."""
 
 from __future__ import annotations

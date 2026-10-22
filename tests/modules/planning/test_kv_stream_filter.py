@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Contract tests for KVFinalAnswerStreamFilter.
 
 The filter must produce exactly the final-answer text regardless of
@@ -292,10 +291,13 @@ _STRICT_HEAD = "Thought: done\nAction:\ntool_name: final_answer\ntool_input: "
 
 
 def _strict_parse(text: str):
+    from fairlib.core.interfaces.planner import ReplyFormat
     from fairlib.modules.action.tools.registry import ToolRegistry
-    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+    from fairlib.modules.planning.react_planner import ReActPlanner
 
-    planner = SimpleReActPlanner(llm=None, tool_registry=ToolRegistry())
+    planner = ReActPlanner(
+        llm=None, tool_registry=ToolRegistry(), reply_format=ReplyFormat.KEY_VALUE
+    )
     return planner._parse_response(text)
 
 

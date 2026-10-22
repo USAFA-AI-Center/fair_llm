@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Settings-driven registry and factory for MAL model adapters.
 
 ModelManager is the concrete AbstractModelManager: application code asks for a

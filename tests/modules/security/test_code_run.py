@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """sandbox_code_execution: model-written code runs only in an isolated child.
 
 The unit cases pin the ABC's contract with doubles and spawn nothing. The

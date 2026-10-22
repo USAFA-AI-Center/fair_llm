@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Run the task set as one grid cell and record every call's evidence as JSONL.
 
 A cell is one route (a chat model), one planner and one condition over a set

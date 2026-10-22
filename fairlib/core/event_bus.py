@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Default AgentEventBus: synchronous, exact-type dispatch, one bus per agent instance."""
 
 import itertools

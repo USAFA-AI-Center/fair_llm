@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """The vector-store conformance suite.
 
 Every check is written against the metadata_filter vocabulary that

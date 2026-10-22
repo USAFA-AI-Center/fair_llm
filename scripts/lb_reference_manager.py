@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """A reference load manager for the load balancer's live load test.
 
 It speaks the wire LoadBalancerAdapter talks to (GET /supported_models,

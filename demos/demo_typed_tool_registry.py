@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demo_typed_tool_registry.py
 
 """
@@ -34,11 +33,11 @@ from fairlib import (
     GrepTool,
     HuggingFaceAdapter,
     ListDirTool,
+    ReActPlanner,
     ReadFileTool,
     RoleDefinition,
     SafeCalculatorTool,
     SimpleAgent,
-    SimpleReActPlanner,
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
@@ -131,7 +130,7 @@ async def main() -> None:
         print(f"Search root: {root}\n")
 
         executor = ToolExecutor(toolset)
-        planner = SimpleReActPlanner(llm, toolset)
+        planner = ReActPlanner(llm, toolset)
         planner.prompt_builder.role_definition = RoleDefinition(
             "You are a codebase navigator. You answer questions about a project "
             "by searching its files. Work one step at a time: glob to find "

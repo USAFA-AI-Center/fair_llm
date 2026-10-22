@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """The release workflow builds and checks the distribution once, on a tag.
 
 It holds no publish job: nothing in it can reach PyPI. Its guards refuse a

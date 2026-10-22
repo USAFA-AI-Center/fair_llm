@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demo_response_pool_template_cycling.py
 
 """
@@ -34,11 +33,11 @@ from fairlib import (
     LoopGuardStoppedError,
     LoopGuardTrippedEvent,
     MaxStepsExceeded,
+    ReActPlanner,
     ResponsePool,
     RoleDefinition,
     SideEffect,
     SimpleAgent,
-    SimpleReActPlanner,
     TextResult,
     ToolCallPostEvent,
     ToolExecutor,
@@ -122,7 +121,7 @@ async def demo_pool_in_agent(pool: ResponsePool) -> None:
     registry = ToolRegistry()
     registry.register_tool(TutorRedirectTool(pool))
     executor = ToolExecutor(registry)
-    planner = SimpleReActPlanner(llm, registry)
+    planner = ReActPlanner(llm, registry)
     # The role names the two steps of a request (call the tool once, then
     # answer with its result word for word), so the model answers after one
     # tool call.

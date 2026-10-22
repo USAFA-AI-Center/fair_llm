@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """render_system_prompt: the one-call transparency view of the full prompt.
 
 The builder holds only application content; this method shows everything
@@ -7,6 +6,9 @@ instructions, and the rendered catalog - so a reader never has to
 reassemble the prompt from code and content by hand.
 """
 
+import pytest
+
+from fairlib.core.interfaces.planner import ReplyFormat
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -85,27 +87,30 @@ def test_render_matches_what_plan_sends():
     assert rendered == system_msg.content
 
 
-def _rendered(planner_class) -> str:
+def _rendered(**settings) -> str:
+    """The system prompt of a ReActPlanner configured by settings."""
     registry = ToolRegistry()
     registry.register_tool(_EchoTool())
-    return planner_class(llm=None, tool_registry=registry).render_system_prompt()
+    return ReActPlanner(
+        llm=None, tool_registry=registry, **settings
+    ).render_system_prompt()
 
 
-# The one taught call shape: tool_input is what that tool's catalog entry shows.
+# The one taught call shape: tool_input is the tool_input of that tool's
+# Example call, and a tool listed with no Example call takes one JSON object.
 _JSON_SHAPE = (
-    "'tool_input': exactly the input that tool's entry in the tool list shows "
-    "(its 'Example call' object with your values)."
+    "'tool_input': the tool_input of that tool's Example call in the tool list, "
+    "with your values; a tool listed with no Example call takes one JSON object "
+    "of the keys you send it."
 )
 _KV_SHAPE = (
-    "tool_input: [Exactly the input that tool's entry shows: its 'Example call' "
-    "object with your values.]"
+    "tool_input: [The tool_input of that tool's Example call, with your values; "
+    "for a tool with no Example call, one JSON object of the keys you send it.]"
 )
 
 
-def test_simple_react_format_states_the_tool_input_contract_plainly():
-    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
-
-    rendered = _rendered(SimpleReActPlanner)
+def test_key_value_format_states_the_tool_input_contract_plainly():
+    rendered = _rendered(reply_format=ReplyFormat.KEY_VALUE)
     for coaching in ("EXACTLY two lines", "WRONG", "packed", "scalar value"):
         assert coaching not in rendered
     assert rendered.count(_KV_SHAPE) == 1
@@ -114,10 +119,8 @@ def test_simple_react_format_states_the_tool_input_contract_plainly():
 
 
 def test_json_planners_describe_tool_input_as_the_entry_shows_it():
-    from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
-
-    for planner_class in (ReActPlanner, MultiActionReActPlanner):
-        rendered = _rendered(planner_class)
+    for settings in ({}, {"max_actions_per_turn": 16}):
+        rendered = _rendered(**settings)
         assert "The string input for that tool" not in rendered
         assert "'tool_input' (string)" not in rendered
         assert rendered.count(_JSON_SHAPE) == 1
@@ -126,7 +129,7 @@ def test_json_planners_describe_tool_input_as_the_entry_shows_it():
 
 
 def test_react_json_rules_state_the_json_only_rule_once():
-    rendered = _rendered(ReActPlanner)
+    rendered = _rendered()
     assert rendered.count(_JSON_ONLY_RULE) == 1
     for restatement in (
         "MUST be a single, valid JSON object",
@@ -139,7 +142,7 @@ def test_react_json_rules_state_the_json_only_rule_once():
     assert "non-negotiable" not in rendered
 
 
-# ReAct's one statement of the JSON-only rule, its first and last characters named.
+# The JSON rules' one statement of the JSON-only rule, its first and last characters named.
 _JSON_ONLY_RULE = (
     "Your entire response is exactly one JSON object: its first character is "
     "'{' and its last character is '}', with nothing before or after it (no "
@@ -160,37 +163,78 @@ def _assert_states_the_rule_once(rendered: str) -> None:
 
 
 def test_react_states_the_first_and_last_character_rule_once():
-    _assert_states_the_rule_once(_rendered(ReActPlanner))
+    _assert_states_the_rule_once(_rendered())
 
 
-def test_a_constrained_simple_react_call_states_the_rule_once():
-    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+def test_a_constrained_key_value_call_states_the_rule_once():
     from tests.modules.planning.scripted_model import SchemaReplyModel
 
     registry = ToolRegistry()
     registry.register_tool(_EchoTool())
-    planner = SimpleReActPlanner(llm=SchemaReplyModel("{}"), tool_registry=registry)
+    planner = ReActPlanner(
+        llm=SchemaReplyModel("{}"),
+        tool_registry=registry,
+        reply_format=ReplyFormat.KEY_VALUE,
+    )
     assert planner._call_path().constrained
     rendered = planner._prepare_and_build_messages([], "hi")[0].content
     _assert_states_the_rule_once(rendered)
 
 
-def test_multi_action_keeps_its_own_json_only_statements():
-    from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
+def test_a_batch_planner_states_the_first_and_last_character_rule_once():
+    _assert_states_the_rule_once(_rendered(max_actions_per_turn=16))
 
-    rendered = _rendered(MultiActionReActPlanner)
-    assert _JSON_ONLY_RULE not in rendered
-    assert "first character" not in rendered
-    assert (
-        rendered.count(
-            "Your entire response MUST be a single, valid JSON object with exactly "
-            "two top-level keys: 'thought' and 'actions'."
-        )
-        == 1
+
+# The JSON rule lines every count shares.
+_SHARED_JSON_LINES = (
+    "1.  'thought': A string explaining your reasoning for the current step.",
+    "    -   'tool_name': The string name of the tool to use, exactly as the tool "
+    "list names it; 'final_answer' ends the task.",
+    "    -   " + _JSON_SHAPE,
+    "- ALWAYS use double quotes for all keys and string values.",
+)
+
+
+@pytest.mark.parametrize("count", [1, 4])
+def test_the_json_rules_are_one_text_for_every_count(count):
+    rendered = _rendered(max_actions_per_turn=count)
+    lines = rendered.split("\n")
+    assert lines.count(_JSON_ONLY_RULE) == 1
+    key = "action" if count == 1 else "actions"
+    assert lines[lines.index(_JSON_ONLY_RULE) + 1] == (
+        f"This JSON object MUST have exactly two top-level keys: 'thought' and '{key}'."
     )
-    assert (
-        rendered.count(
-            "- Do NOT include any text or markdown (like ```json) outside the JSON object."
+    for line in _SHARED_JSON_LINES:
+        assert lines.count(line) == 1, line
+    if count == 1:
+        assert (
+            lines.count(
+                "2.  'action': An object containing the tool you will use, with two keys:"
+            )
+            == 1
         )
-        == 1
-    )
+        assert "A turn holds at most" not in rendered
+    else:
+        assert (
+            lines.count(
+                "2.  'actions': A non-empty array of the tools you will use, each an "
+                "object with two keys:"
+            )
+            == 1
+        )
+        assert (
+            lines.count(
+                f"A turn holds at most {count} actions. An input can use only results "
+                "you have already seen in an Observation."
+            )
+            == 1
+        )
+        assert (
+            lines.count(
+                "- 'final_answer' must be the only action in the array when you use it."
+            )
+            == 1
+        )
+    assert "`" not in rendered
+    assert "'tool_name' (string)" not in rendered
+    assert "MUST be a single, valid JSON object" not in rendered

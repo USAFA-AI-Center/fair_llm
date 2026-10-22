@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demo_sandboxed_edit_run.py
 
 """
@@ -42,11 +41,11 @@ from fairlib import (
     HuggingFaceAdapter,
     IsolationLevel,
     ListDirTool,
+    ReActPlanner,
     ReadFileTool,
     RoleDefinition,
     ShellTool,
     SimpleAgent,
-    SimpleReActPlanner,
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
@@ -181,7 +180,7 @@ async def main():
 
         executor = ToolExecutor(registry, security.with_capability_bag(bag))
 
-        planner = SimpleReActPlanner(llm, registry)
+        planner = ReActPlanner(llm, registry)
         planner.prompt_builder.role_definition = RoleDefinition(
             "You are a software-fixing agent working inside one project directory. "
             "You answer by navigating and changing files, then running the project "

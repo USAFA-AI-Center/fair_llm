@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """
 A subscriber cannot rewrite an agent's memory.
 
@@ -33,10 +32,10 @@ from fairlib import (
     HuggingFaceAdapter,
     MemorySummarizedEvent,
     Message,
+    ReActPlanner,
     RoleDefinition,
     SafeCalculatorTool,
     SimpleAgent,
-    SimpleReActPlanner,
     SummarizingMemory,
     ToolCallPostEvent,
     ToolExecutor,
@@ -84,7 +83,7 @@ def build_agent(llm, memory: SummarizingMemory, bus: AgentEventBus) -> SimpleAge
     """A calculator agent whose memory compacts every few turns."""
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
-    planner = SimpleReActPlanner(llm, registry)
+    planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a budget-aware trip planner. The only costs on this trip are "
         "the prices the user states: never add a cost the user did not "

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Google Gemini adapter implementing AbstractChatModel.
 
 Reaches the public Gemini API through the google-genai SDK. The leading run

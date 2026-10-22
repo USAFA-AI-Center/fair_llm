@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Concurrent load against a chat model: throughput, latency, and the exact invariants.
 
 run_load drives one AbstractChatModel at a fixed concurrency on one call

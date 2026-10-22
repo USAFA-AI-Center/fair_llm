@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """The entry point that runs any tool inside the bounded child.
 
 A tool that declares an isolation level (IsolationLevel.BOUNDED or

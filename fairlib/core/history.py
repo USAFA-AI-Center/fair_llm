@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Conversation history rendering utilities."""
 
 from __future__ import annotations

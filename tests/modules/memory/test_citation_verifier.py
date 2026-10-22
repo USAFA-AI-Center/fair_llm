@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Tests for CitationVerifier and citation extraction."""
 
 import pytest

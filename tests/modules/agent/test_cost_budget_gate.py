@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Regression locks for cost-budget gate and factory wiring."""
 
 from __future__ import annotations
@@ -20,7 +19,7 @@ from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
-from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 
@@ -95,7 +94,7 @@ def _build_agent(
     registry = ToolRegistry()
     agent = SimpleAgent(
         llm=model,
-        planner=SimpleReActPlanner(model, registry),
+        planner=ReActPlanner(model, registry),
         tool_executor=ToolExecutor(registry, mgr),
         memory=WorkingMemory(),
         budget=budget,
@@ -206,7 +205,7 @@ async def test_simple_agent_caller_budget_on_agent_bus_emits_event():
     registry = ToolRegistry()
     agent = SimpleAgent(
         llm=model,
-        planner=SimpleReActPlanner(model, registry),
+        planner=ReActPlanner(model, registry),
         tool_executor=ToolExecutor(registry, mgr),
         memory=WorkingMemory(),
         budget=budget,
@@ -284,7 +283,7 @@ def test_a_budget_that_is_not_a_cost_budget_is_refused_before_it_is_bound_or_att
     with pytest.raises(ConfigurationError, match="CostBudget"):
         SimpleAgent(
             llm,
-            SimpleReActPlanner(llm, registry),
+            ReActPlanner(llm, registry),
             ToolExecutor(registry),
             WorkingMemory(),
             budget=duck,  # type: ignore[arg-type]

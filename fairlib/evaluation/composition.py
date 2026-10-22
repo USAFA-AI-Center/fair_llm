@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """The evaluation grid's composition root: every concrete class the grid runs is built here.
 
 The runner and the report are typed against fairlib's contracts; this module
@@ -26,7 +25,7 @@ from fairlib.core.config_schemas import AppSettings
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.interfaces.planner import AbstractPlanner, ReplyFormat
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
 from fairlib.evaluation.runner import cell_directory
 from fairlib.evaluation.tasks import TaskSpec
@@ -46,9 +45,7 @@ from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.mal.model_manager import ModelManager
 from fairlib.modules.memory.base import WorkingMemory
-from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
 from fairlib.modules.planning.react_planner import ReActPlanner
-from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 __all__ = [
@@ -77,14 +74,37 @@ FAIR_LLM_SETTINGS or the packaged settings.yml.
 
 PlannerFactory = Callable[[AbstractChatModel, AbstractToolRegistry], AbstractPlanner]
 
+
+def _key_value(llm: AbstractChatModel, registry: AbstractToolRegistry) -> ReActPlanner:
+    """Key-value replies, one action per turn."""
+    return ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE)
+
+
+def _json_action_batch(
+    llm: AbstractChatModel, registry: AbstractToolRegistry
+) -> ReActPlanner:
+    """JSON replies at the count tool_dispatch.max_actions_per_turn sets.
+
+    The live settings singleton is read when the agent is built, so a
+    condition's overlay applies.
+    """
+    count = config_mod.settings.tool_dispatch.max_actions_per_turn
+    return ReActPlanner(llm, registry, max_actions_per_turn=count)
+
+
 PLANNERS: Mapping[str, PlannerFactory] = MappingProxyType(
     {
-        "simple_react": SimpleReActPlanner,
-        "react": ReActPlanner,
-        "multi_action": MultiActionReActPlanner,
+        "key_value": _key_value,
+        "json_action": ReActPlanner,
+        "json_action_batch": _json_action_batch,
     }
 )
-"""The planners the grid compares, by the name reports use."""
+"""The planner configurations the grid compares, by the name reports use.
+
+key_value: key-value replies, one action per turn. json_action: JSON
+replies, one action per turn. json_action_batch: JSON replies at the count
+tool_dispatch.max_actions_per_turn sets.
+"""
 
 
 def _calculus_tool(root: Path) -> AbstractTool:
@@ -147,7 +167,7 @@ class GridComposition:
             )
         for name in routes.models:
             # A route alias names its evidence directory.
-            cell_directory(Path("."), "C0", name, "react", 1)
+            cell_directory(Path("."), "C0", name, "json_action", 1)
         self._routes = routes
         self._manager = ModelManager(routes)
 
@@ -189,8 +209,8 @@ class GridComposition:
             MissingExtraError: When a tool's package is not installed (the
                 calculus tool needs the math extra).
         """
-        planner_class = PLANNERS.get(planner_name)
-        if planner_class is None:
+        build_planner = PLANNERS.get(planner_name)
+        if build_planner is None:
             raise ConfigurationError(
                 f"Unknown planner {planner_name!r}; the planners are "
                 f"{', '.join(PLANNERS)}."
@@ -217,7 +237,7 @@ class GridComposition:
             config_mod.settings
         ).with_capability_bag(bag)
         executor = ToolExecutor(registry, security)
-        planner = planner_class(llm, registry)
+        planner = build_planner(llm, registry)
         return SimpleAgent(
             llm=llm,
             planner=planner,

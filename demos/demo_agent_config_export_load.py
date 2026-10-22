@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demo_agent_config_export_load.py
 """
 This demo shows how to save a FAIR-LLM agent's complete configuration

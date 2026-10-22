@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # test_openai_conformance.py
 
 """The OpenAIAdapter through the shared chat-model conformance suite."""

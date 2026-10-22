@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# <NOT_REVIEWED>
 """Import every fairlib module and check each optional-dependency refusal.
 
 An extra counts as installed when every requirement pyproject declares for

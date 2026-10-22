@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Consumer-owned settings path and configure_settings seam."""
 
 from pathlib import Path

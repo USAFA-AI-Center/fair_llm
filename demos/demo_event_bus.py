@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """
 This demo builds a miniature application on the agent event bus: a live
 console monitor for a running agent, in the style of a flight recorder.
@@ -44,10 +43,10 @@ from fairlib import (
     LoopGuardTrippedEvent,
     MemorySummarizedEvent,
     PlannerParseErrorEvent,
+    ReActPlanner,
     RoleDefinition,
     SafeCalculatorTool,
     SimpleAgent,
-    SimpleReActPlanner,
     SummarizingMemory,
     ToolCallPostEvent,
     ToolCallPreEvent,
@@ -208,7 +207,7 @@ async def main() -> None:
 
     tool_registry = ToolRegistry()
     tool_registry.register_tool(SafeCalculatorTool())
-    planner = SimpleReActPlanner(llm, tool_registry)
+    planner = ReActPlanner(llm, tool_registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a precise assistant. Use the calculator for any arithmetic."
     )

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Contract tests for the planner's streaming consumption path.
 
 The streaming path is opt-in: aplan consumes the model via astream,
@@ -29,9 +28,10 @@ from fairlib.core.interfaces.llm import (
     ModelCapabilities,
     ModelDescription,
 )
+from fairlib.core.interfaces.planner import ReplyFormat
 from fairlib.core.message import FinalAnswer, Message
 from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner
 
 KV_COMPLETION = (
     "Thought: I know the answer.\n"
@@ -121,7 +121,9 @@ class StreamStubModel(AbstractChatModel):
 
 
 def make_planner(llm, *, stream=True, bus=None):
-    planner = SimpleReActPlanner(llm, ToolRegistry(), stream=stream)
+    planner = ReActPlanner(
+        llm, ToolRegistry(), reply_format=ReplyFormat.KEY_VALUE, stream=stream
+    )
     if bus is not None:
         planner.bind_event_bus(bus)
     return planner

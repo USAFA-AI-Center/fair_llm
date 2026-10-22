@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Keyed tool_result observations, end to end below the MAL.
 
 The optional call id threads Action -> ToolCallResult -> the planner's
@@ -10,7 +9,7 @@ set a call id are byte-unaffected.
 
 import pytest
 
-from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.interfaces.planner import AbstractPlanner, ReplyFormat
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -27,7 +26,7 @@ from fairlib.core.message import (
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.memory.summarization import _is_observation, _sanitize_history
-from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner
 
 
 class _MinimalPlanner(AbstractPlanner):
@@ -105,13 +104,33 @@ def test_default_observation_ignores_call_id_on_the_user_shape():
     assert msg.metadata[OBSERVATION_MARKER_KEY] is True
 
 
-def test_multi_action_override_keeps_tag_and_marker_no_id_leak():
-    planner = MultiActionReActPlanner(llm=None, tool_registry=_registry())
+def test_a_batch_planner_tags_the_observation_keeps_the_marker_and_no_id():
+    planner = ReActPlanner(llm=None, tool_registry=_registry(), max_actions_per_turn=16)
     msg = planner.format_observation_for_memory("echo_tool", "42", call_id="c1")
     assert msg.content == f"{OBSERVATION_PREFIX}[echo_tool] 42"
     assert msg.role == "user"
     assert msg.tool_call_id is None  # the user-role shape carries no call id
     assert msg.metadata[OBSERVATION_MARKER_KEY] is True
+
+
+@pytest.mark.parametrize(
+    "reply_format", [ReplyFormat.JSON_ACTION, ReplyFormat.KEY_VALUE], ids=str
+)
+def test_a_one_action_planner_takes_the_interface_observation(reply_format):
+    planner = ReActPlanner(
+        llm=None, tool_registry=_registry(), reply_format=reply_format
+    )
+    msg = planner.format_observation_for_memory("echo_tool", "42", call_id="c1")
+    expected = _MinimalPlanner().format_observation_for_memory(
+        "echo_tool", "42", call_id="c1"
+    )
+    assert msg.content == f"{OBSERVATION_PREFIX}42"
+    assert (msg.role, msg.content, msg.metadata) == (
+        expected.role,
+        expected.content,
+        expected.metadata,
+    )
+    assert msg.tool_call_id is None
 
 
 # --- Executor threading -------------------------------------------------------

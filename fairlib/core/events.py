@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Typed event payloads emitted on the agent event bus.
 
 Events are frozen dataclasses subclassing FairlibEvent, so a subscriber
@@ -12,6 +11,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Awaitable, Callable, Optional
 
 from fairlib.core.errors import FairlibError
+from fairlib.core.interfaces.planner import ReplyFormat
 from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.limits import type_name
 from fairlib.core.message import Message, Role, Usage
@@ -54,7 +54,6 @@ __all__ = [
     "ScheduledGroup",
     "StreamFinishReason",
     "StreamSource",
-    "ReplyFormat",
     "ConstrainedDecodingDeclinedEvent",
     "AddedNullsRemovedEvent",
     "SummarizationReason",
@@ -336,21 +335,6 @@ class StreamSource(Enum):
 
     PLANNER = "planner"
     VALIDATOR_REWRITE = "validator_rewrite"
-
-
-class ReplyFormat(Enum):
-    """The wire format a planner's model call is asked to write.
-
-    The planner that opens a PLANNER stream states it on the start event,
-    so a consumer chooses the stream filter for that stream from the event
-    (final_answer_stream_filter) rather than from the planner's class.
-    KEY_VALUE: the Thought / Action / tool_name / tool_input lines.
-    JSON_ACTION: one JSON object holding a thought and the action, or the
-    actions, the planner parses.
-    """
-
-    KEY_VALUE = "key_value"
-    JSON_ACTION = "json_action"
 
 
 class StreamFinishReason(Enum):

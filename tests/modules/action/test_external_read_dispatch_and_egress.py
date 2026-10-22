@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """EXTERNAL_READ grouping and network egress enforcement."""
 
 import asyncio

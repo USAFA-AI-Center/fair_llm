@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """A stream that fails after its first chunk with a billed reply is charged once."""
 
 import asyncio

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Packaging declares what the typed public API needs to ship and to be checked."""
 
 from __future__ import annotations

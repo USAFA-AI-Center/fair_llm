@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/memory/test_base.py
 from unittest.mock import MagicMock
 

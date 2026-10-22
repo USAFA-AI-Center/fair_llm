@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
@@ -72,7 +71,9 @@ class _ListMemory:
 
 @pytest.mark.asyncio
 async def test_arun_with_trace_returns_append_only_event_trace():
-    planner = MagicMock(spec=AbstractPlanner, tool_registry=None, llm=None)
+    planner = MagicMock(
+        spec=AbstractPlanner, tool_registry=None, llm=None, max_actions_per_turn=None
+    )
     # A real executor wired only to the agent: the executor owns tool-event
     # emission, so the trace observes ToolCallPre/PostEvent from a genuine
     # dispatch rather than a mock that emits nothing.
@@ -139,7 +140,9 @@ async def test_batch_turn_tool_events_bucket_under_the_agent_step():
     from fairlib.core.interfaces.tools import StringInput
     from fairlib.core.message import ToolCallBatch
 
-    planner = MagicMock(spec=AbstractPlanner, tool_registry=None, llm=None)
+    planner = MagicMock(
+        spec=AbstractPlanner, tool_registry=None, llm=None, max_actions_per_turn=None
+    )
     tool_executor = _real_executor(
         _fixed_output_tool("a", StringInput, "obs-a"),
         _fixed_output_tool("b", StringInput, "obs-b"),

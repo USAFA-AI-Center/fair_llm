@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demo_multi_agent_load_balancer.py
 """
 ================================================================================
@@ -54,10 +53,11 @@ import time
 
 from fairlib import (
     LoadBalancerAdapter,
+    ReActPlanner,
+    ReplyFormat,
     RoleDefinition,
     SafeCalculatorTool,
     SimpleAgent,
-    SimpleReActPlanner,
     ToolExecutor,
     ToolRegistry,
     WorkingMemory,
@@ -81,7 +81,10 @@ def create_calculator_agent(llm, agent_id: int) -> SimpleAgent:
     executor = ToolExecutor(tool_registry)
     memory = WorkingMemory()
 
-    planner = SimpleReActPlanner(llm, tool_registry)
+    # reply_format decides the text path a call takes when the balancer
+    # deployment declares no response_schema; a declaring deployment takes the
+    # constrained JSON path.
+    planner = ReActPlanner(llm, tool_registry, reply_format=ReplyFormat.KEY_VALUE)
     planner.prompt_builder.role_definition = RoleDefinition(
         f"You are Calculator Agent #{agent_id}. Perform mathematical calculations. "
         "Use the safe_calculator tool to compute results."

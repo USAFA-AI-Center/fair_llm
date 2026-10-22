@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Contract tests: malformed LLM outputs raise PlannerParseError.
 
 Every item in MALFORMED_RESPONSES simulates a real scaffolding leak that
@@ -16,8 +15,9 @@ failure.
 import pytest
 
 from fairlib.core.errors import PlannerParseError
+from fairlib.core.interfaces.planner import ReplyFormat
+from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.react_planner import ReActPlanner
-from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
 MALFORMED_RESPONSES = [
     # Leading Thought: prefix followed by usable prose.
@@ -57,17 +57,21 @@ GARBAGE_RESPONSES = [
 ]
 
 
-class TestSimpleReActPlannerHygiene:
+class TestKeyValueHygiene:
     @pytest.mark.parametrize("raw", MALFORMED_RESPONSES)
     def test_malformed_raises_with_raw_output_preserved(self, raw):
-        planner = SimpleReActPlanner.__new__(SimpleReActPlanner)
+        planner = ReActPlanner(
+            llm=None, tool_registry=ToolRegistry(), reply_format=ReplyFormat.KEY_VALUE
+        )
         with pytest.raises(PlannerParseError) as ei:
             planner._parse_response(raw)
         assert ei.value.raw_output == raw
 
     @pytest.mark.parametrize("raw", GARBAGE_RESPONSES)
     def test_garbage_raises_with_raw_output_preserved(self, raw):
-        planner = SimpleReActPlanner.__new__(SimpleReActPlanner)
+        planner = ReActPlanner(
+            llm=None, tool_registry=ToolRegistry(), reply_format=ReplyFormat.KEY_VALUE
+        )
         with pytest.raises(PlannerParseError) as ei:
             planner._parse_response(raw)
         assert ei.value.raw_output == raw
@@ -76,14 +80,14 @@ class TestSimpleReActPlannerHygiene:
 class TestReActPlannerHygiene:
     @pytest.mark.parametrize("raw", MALFORMED_RESPONSES)
     def test_malformed_raises_with_raw_output_preserved(self, raw):
-        planner = ReActPlanner.__new__(ReActPlanner)
+        planner = ReActPlanner(llm=None, tool_registry=ToolRegistry())
         with pytest.raises(PlannerParseError) as ei:
             planner._parse_response(raw)
         assert ei.value.raw_output == raw
 
     @pytest.mark.parametrize("raw", GARBAGE_RESPONSES)
     def test_garbage_raises_with_raw_output_preserved(self, raw):
-        planner = ReActPlanner.__new__(ReActPlanner)
+        planner = ReActPlanner(llm=None, tool_registry=ToolRegistry())
         with pytest.raises(PlannerParseError) as ei:
             planner._parse_response(raw)
         assert ei.value.raw_output == raw

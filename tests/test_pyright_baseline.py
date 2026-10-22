@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """The pyright type gate compares a run against a committed, ratcheting baseline.
 
 The tests feed saved pyright JSON reports and baseline files to the script, so

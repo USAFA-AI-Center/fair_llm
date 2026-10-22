@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Session registry and JSON session store.
 
 The store persists the actual messages for a named session so a fresh agent

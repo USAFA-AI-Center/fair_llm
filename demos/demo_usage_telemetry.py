@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demo_usage_telemetry.py
 """
 Read the per-call telemetry a fairlib adapter attaches to every reply.

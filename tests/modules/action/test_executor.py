@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Tests for ToolExecutor's security-validation seam.
 
 Guards the regression where widening tool_input to `object` let structured (dict / model) input
@@ -149,10 +148,10 @@ def test_validation_error_carries_schema_hint() -> None:
     assert hint is not None
     assert "a (string, required)" in hint
     assert "b (string, required)" in hint
-    # The hint also carries a concrete example call, so a weak model that did not
+    # The hint also carries a concrete example input, so a weak model that did not
     # realize it must emit JSON is shown the literal shape.
-    assert "Example call:" in hint
-    example_json = hint.split("Example call:", 1)[1].strip()
+    assert "Example input:" in hint
+    example_json = hint.split("Example input:", 1)[1].strip()
     parsed = json.loads(example_json)
     assert set(parsed) == {"a", "b"}
 

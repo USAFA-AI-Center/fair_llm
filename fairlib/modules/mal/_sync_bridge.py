@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Running an HTTP adapter's one async call path from every call entry.
 
 The MAL's httpx-based adapters implement each call once, as a coroutine

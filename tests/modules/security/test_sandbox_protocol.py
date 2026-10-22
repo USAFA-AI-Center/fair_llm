@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """In-process tests of the bounded child's wire protocol helpers.
 
 The child runs under an isolated interpreter that coverage cannot see, so

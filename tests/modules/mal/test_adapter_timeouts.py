@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # test_adapter_timeouts.py
 
 """

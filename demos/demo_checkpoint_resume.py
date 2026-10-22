@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demo_checkpoint_resume.py
 
 """
@@ -25,10 +24,10 @@ from pathlib import Path
 
 from fairlib import (
     HuggingFaceAdapter,
+    ReActPlanner,
     RoleDefinition,
     SafeCalculatorTool,
     SimpleAgent,
-    SimpleReActPlanner,
     ToolExecutor,
     ToolRegistry,
     WeatherTool,
@@ -53,7 +52,7 @@ async def main() -> None:
     registry.register_tool(SafeCalculatorTool())
     registry.register_tool(WeatherTool())
     executor = ToolExecutor(registry)
-    planner = SimpleReActPlanner(llm, registry)
+    planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a helpful assistant with a calculator and a weather tool. "
         "Use the right tool for each request, then answer concisely."

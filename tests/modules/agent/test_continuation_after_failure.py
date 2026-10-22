@@ -1,7 +1,6 @@
-# <NOT_REVIEWED>
 """After a failed tool call, the agent loop's next prompt claims no success.
 
-Drives a real SimpleAgent with SimpleReActPlanner through a succeeding call,
+Drives a real SimpleAgent with a key-value ReActPlanner through a succeeding call,
 a failing call, and a final answer, and reads the continuation turn the
 model received on each follow-up step.
 """
@@ -20,6 +19,7 @@ from fairlib.core.interfaces.llm import (
     ModelCapabilities,
     ModelDescription,
 )
+from fairlib.core.interfaces.planner import ReplyFormat
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -32,7 +32,7 @@ from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
-from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner
 
 
 def _turn(tool_name: str, tool_input: dict) -> str:
@@ -111,7 +111,9 @@ async def test_follow_up_prompts_claim_no_success_after_a_failed_call():
             _turn("final_answer", {"text": "The check still fails."}),
         ]
     )
-    planner = SimpleReActPlanner(llm, registry, stream=False)
+    planner = ReActPlanner(
+        llm, registry, reply_format=ReplyFormat.KEY_VALUE, stream=False
+    )
     agent = SimpleAgent(
         llm=llm,
         planner=planner,

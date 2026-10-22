@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Conformance suites shipped with fairlib.
 
 A conformance suite is a fixed set of named checks written against a

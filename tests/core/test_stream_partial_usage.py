@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """A stream that fails after the provider reported usage is charged that usage once.
 
 A streaming adapter yields the usage it has read so far on content-less

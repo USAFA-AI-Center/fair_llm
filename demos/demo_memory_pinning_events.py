@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """
 This demo builds a miniature application on fairlib's memory surfaces: a
 trip-planning assistant that never forgets your non-negotiables.
@@ -38,10 +37,10 @@ from fairlib import (
     HuggingFaceAdapter,
     MemorySummarizedEvent,
     Message,
+    ReActPlanner,
     RoleDefinition,
     SafeCalculatorTool,
     SimpleAgent,
-    SimpleReActPlanner,
     SummarizingMemory,
     ToolCallPostEvent,
     ToolExecutor,
@@ -110,7 +109,7 @@ async def main() -> None:
 
     tool_registry = ToolRegistry()
     tool_registry.register_tool(SafeCalculatorTool())
-    planner = SimpleReActPlanner(llm, tool_registry)
+    planner = ReActPlanner(llm, tool_registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a budget-aware trip planner. The only costs on this trip are "
         "the prices the user states: never add a cost for a stop or item the "

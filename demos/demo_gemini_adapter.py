@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demo_gemini_adapter.py
 """
 Talk to Google Gemini through fairlib's Model Abstraction Layer.

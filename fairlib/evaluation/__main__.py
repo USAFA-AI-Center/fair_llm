@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Command line for the evaluation grid and the load instrument: python -m fairlib.evaluation.
 
 run executes grid cells (route x planner x condition over the task set) and

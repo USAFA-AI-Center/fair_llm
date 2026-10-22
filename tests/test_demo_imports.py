@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/test_demo_imports.py
 """Demos import fairlib's public names from the package root.
 

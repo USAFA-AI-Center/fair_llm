@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """The one walk behind the record ABCs' checked_read_members.
 
 A record ABC declares its read members as annotated attributes. This module

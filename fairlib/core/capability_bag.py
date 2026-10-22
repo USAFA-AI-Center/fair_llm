@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Default-deny capability bags and privilege attenuation on spawn.
 
 A CapabilityBag is the security grant set for an agent: which tools (by

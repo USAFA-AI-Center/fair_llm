@@ -1,4 +1,3 @@
-# <REVIEWED_APPROVED>
 # demo_mcp_agent_tool_calling.py
 """
 Local tools and MCP tools in one agent.
@@ -66,10 +65,10 @@ from fairlib import (
     MCPError,
     MCPServerConfig,
     MCPToolRegistry,
+    ReActPlanner,
     ReadFileTool,
     RoleDefinition,
     SimpleAgent,
-    SimpleReActPlanner,
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
@@ -125,7 +124,7 @@ def build_agent(
     The agent is stateful, so its WorkingMemory keeps every query, tool call,
     and answer from one run to the next.
     """
-    planner = SimpleReActPlanner(llm, registry)
+    planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a research assistant with local file tools and a web search "
         "tool. Use the tools to answer, one step at a time, and report what "

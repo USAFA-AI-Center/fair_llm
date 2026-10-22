@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """CI and security policy: the workflows, the Makefile gates, the pip-audit
 baseline, the Semgrep rules and the Action pins hold the shape they are
 reviewed in."""

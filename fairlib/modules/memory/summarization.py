@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib.modules.memory/summarization.py
 """
 Memory implementation that compresses long conversations via LLM summarization

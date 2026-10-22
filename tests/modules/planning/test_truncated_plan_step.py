@@ -1,9 +1,9 @@
-# <NOT_REVIEWED>
 """A plan step whose model call stopped on LENGTH is refused, never dispatched as a tool call."""
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 from typing import Any, AsyncIterator, Iterator, List, Optional
 
@@ -19,6 +19,7 @@ from fairlib.core.interfaces.llm import (
     ModelCapabilities,
     ModelDescription,
 )
+from fairlib.core.interfaces.planner import ReplyFormat
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -31,9 +32,7 @@ from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileInput
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
-from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
 from fairlib.modules.planning.react_planner import ReActPlanner
-from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
 _CUT = Usage(prompt_tokens=20, completion_tokens=8, done_reason=DoneReason.LENGTH)
 _STOP = Usage(prompt_tokens=20, completion_tokens=8, done_reason=DoneReason.STOP)
@@ -120,21 +119,22 @@ _KV_CUT_CALL = (
 
 
 def _call(kind: str, tool_name: str, tool_input: Any) -> str:
-    if kind == "simple":
+    if kind == "key_value":
         return (
             f"Thought: t\nAction:\ntool_name: {tool_name}\n"
             f"tool_input: {tool_input if isinstance(tool_input, str) else json.dumps(tool_input)}"
         )
     action = {"tool_name": tool_name, "tool_input": tool_input}
-    if kind == "multi":
+    if kind == "json_action_batch":
         return json.dumps({"thought": "t", "actions": [action]})
     return json.dumps({"thought": "t", "action": action})
 
 
+# The configurations: name -> a ReActPlanner constructor that selects it.
 _PLANNERS = {
-    "simple": SimpleReActPlanner,
-    "react": ReActPlanner,
-    "multi": MultiActionReActPlanner,
+    "key_value": functools.partial(ReActPlanner, reply_format=ReplyFormat.KEY_VALUE),
+    "json_action": ReActPlanner,
+    "json_action_batch": functools.partial(ReActPlanner, max_actions_per_turn=16),
 }
 
 _WRITE = {"path": "a.py", "content": "def f():\n    return 1\n"}
@@ -145,7 +145,6 @@ def _plan(kind: str, text: str, usage: Optional[Usage], stream: bool):
     planner = _PLANNERS[kind](
         llm=_UsageModel([(text, usage)]),
         tool_registry=registry,
-        provider="test",
         stream=stream,
     )
     return asyncio.run(planner.aplan([], "go"))
@@ -161,7 +160,7 @@ def test_a_tool_call_cut_off_on_length_carries_its_usage(kind, stream):
 
 
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("kind", ["simple"])
+@pytest.mark.parametrize("kind", ["key_value"])
 def test_a_kv_tool_call_with_cut_content_is_refused_carrying_its_usage(kind, stream):
     with pytest.raises(PlannerParseError) as caught:
         _plan(kind, _KV_CUT_CALL, _CUT, stream)
@@ -215,7 +214,7 @@ def test_a_final_answer_cut_off_on_length_is_still_returned(kind, stream):
 
 
 @pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("kind", ["simple", "react"])
+@pytest.mark.parametrize("kind", ["key_value", "json_action"])
 def test_a_simple_agent_never_writes_the_cut_content(kind, stream):
     registry, tool = _registry()
     final = _call(kind, "final_answer", {"text": "done"})
@@ -244,13 +243,13 @@ def test_a_json_tool_call_cut_off_through_a_simple_agent_is_retried():
     registry, tool = _registry()
     llm = _UsageModel(
         [
-            (_call("multi", "write_file", _WRITE), _CUT),
-            (_call("multi", "final_answer", {"text": "done"}), _STOP),
+            (_call("json_action_batch", "write_file", _WRITE), _CUT),
+            (_call("json_action_batch", "final_answer", {"text": "done"}), _STOP),
         ]
     )
     agent = SimpleAgent(
         llm=llm,
-        planner=MultiActionReActPlanner(llm, registry, stream=False),
+        planner=ReActPlanner(llm, registry, max_actions_per_turn=16, stream=False),
         tool_executor=ToolExecutor(registry),
         memory=WorkingMemory(),
     )

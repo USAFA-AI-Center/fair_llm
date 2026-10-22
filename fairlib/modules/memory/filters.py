@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Metadata filtering helpers for vector-store retrieval."""
 
 from __future__ import annotations

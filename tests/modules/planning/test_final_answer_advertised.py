@@ -1,18 +1,17 @@
-# <NOT_REVIEWED>
-"""Every shipped planner's prepared prompt advertises the final_answer sentinel.
+"""Every ReActPlanner configuration's prepared prompt advertises the final_answer sentinel.
 
-The invariant (documented on BaseTextPlanner._final_answer_instruction): a
+The invariant (documented on ReActPlanner._final_answer_instruction): a
 prompt that never mentions final_answer produces a model that never emits it,
-and the agent loop runs to max_steps instead of terminating. A planner may
-advertise the sentinel as a catalog line (the base default) or inline in its
-mandatory instructions - but it must advertise it somewhere,
-and this test pins that for every planner fairlib ships.
+and the agent loop runs to max_steps and never ends on an answer. The planner
+advertises the sentinel as a catalog entry, and these tests pin that entry
+for every configuration.
 """
 
 import re
 
 import pytest
 
+from fairlib.core.interfaces.planner import ReplyFormat
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -22,9 +21,7 @@ from fairlib.core.interfaces.tools import (
 )
 from fairlib.core.message import FINAL_ANSWER_TOOL
 from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
 from fairlib.modules.planning.react_planner import ReActPlanner
-from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
 
 class _EchoTool(AbstractTool):
@@ -53,41 +50,38 @@ def _system_prompt(planner) -> str:
     return "\n".join(m.content for m in messages if m.role == "system")
 
 
-def test_react_planner_advertises_final_answer():
-    planner = ReActPlanner(llm=None, tool_registry=_registry())
-    assert FINAL_ANSWER_TOOL in _system_prompt(planner)
-
-
-def test_simple_react_planner_advertises_final_answer():
-    planner = SimpleReActPlanner(llm=None, tool_registry=_registry())
-    assert FINAL_ANSWER_TOOL in _system_prompt(planner)
-
-
-def test_multi_action_planner_advertises_final_answer():
-    planner = MultiActionReActPlanner(
-        llm=None, tool_registry=_registry(), max_actions_per_turn=4
-    )
-    assert FINAL_ANSWER_TOOL in _system_prompt(planner)
-
-
 # The call shape of the final_answer sentinel, stated once, in its catalog
 # entry, generated from FinalAnswerInput like every other entry: the text
-# field and the Example call {"text": "[text]"}.
+# field and the whole Example call in the planner's reply format.
 _FIELD_LINE = "    text (string, required): The complete answer for the user."
-_EXAMPLE_LINE = '    Example call: {"text": "[text]"}'
+_JSON_EXAMPLE_LINES = [
+    '    Example call: {"tool_name": "final_answer", "tool_input": {"text": "[text]"}}'
+]
+_KEY_VALUE_EXAMPLE_LINES = [
+    "    Example call:",
+    "        tool_name: final_answer",
+    '        tool_input: {"text": "[text]"}',
+]
+
+
+def _example_lines(planner) -> list:
+    """The final_answer Example call lines of planner's text-path catalog."""
+    if planner.reply_format is ReplyFormat.KEY_VALUE:
+        return _KEY_VALUE_EXAMPLE_LINES
+    return _JSON_EXAMPLE_LINES
 
 
 def _planners():
     return [
-        SimpleReActPlanner(llm=None, tool_registry=_registry()),
-        ReActPlanner(llm=None, tool_registry=_registry()),
-        MultiActionReActPlanner(
-            llm=None, tool_registry=_registry(), max_actions_per_turn=4
+        ReActPlanner(
+            llm=None, tool_registry=_registry(), reply_format=ReplyFormat.KEY_VALUE
         ),
+        ReActPlanner(llm=None, tool_registry=_registry()),
+        ReActPlanner(llm=None, tool_registry=_registry(), max_actions_per_turn=4),
     ]
 
 
-_PLANNER_IDS = ["simple_react", "react", "multi_action"]
+_PLANNER_IDS = ["key_value", "json_action", "json_action_batch"]
 
 
 def _response_format(planner) -> str:
@@ -106,7 +100,8 @@ def test_final_answer_catalog_entry_shows_the_text_field_and_its_example_call(
     lines = _system_prompt(planner).splitlines()
     (index,) = [i for i, line in enumerate(lines) if line.startswith("- final_answer:")]
     assert lines[index + 1] == _FIELD_LINE
-    assert lines[index + 2] == _EXAMPLE_LINE
+    expected = _example_lines(planner)
+    assert lines[index + 2 : index + 2 + len(expected)] == expected
 
 
 @pytest.mark.parametrize("planner", _planners(), ids=_PLANNER_IDS)
@@ -114,11 +109,16 @@ def test_final_answer_shape_renders_through_the_tool_catalog(planner) -> None:
     from fairlib.core.prompts import render_schema_hint
     from fairlib.core.tool_input_schema import FinalAnswerInput
 
-    entry = planner._final_answer_instruction()
+    entry = planner._final_answer_instruction(planner.reply_format)
     assert entry is not None
     head, _, body = entry.render().partition("\n")
     assert head == f"- {FINAL_ANSWER_TOOL}: {entry.description}"
-    assert body == render_schema_hint(FinalAnswerInput)
+    assert body == render_schema_hint(
+        FinalAnswerInput,
+        tool_name=FINAL_ANSWER_TOOL,
+        example_call=planner._example_call(planner.reply_format),
+    )
+    assert body.split("\n")[1:] == _example_lines(planner)
     assert "\n" not in entry.description
 
 
@@ -136,7 +136,7 @@ def test_format_instruction_leaves_the_final_answer_shape_to_the_catalog(
 def test_every_system_prompt_states_the_final_answer_shape_once() -> None:
     for planner in _planners():
         system_prompt = _system_prompt(planner)
-        assert system_prompt.count(_EXAMPLE_LINE) == 1, type(planner).__name__
+        assert system_prompt.count("\n".join(_example_lines(planner))) == 1
         assert system_prompt.count(_FIELD_LINE) == 1, type(planner).__name__
         assert "plain text" not in system_prompt, type(planner).__name__
 
@@ -173,7 +173,7 @@ def test_format_instructions_name_no_shipped_tool(planner) -> None:
     shipped = _shipped_tool_names()
     assert shipped, "the shipped tool scan found nothing"
     text = "\n".join(item.render() for item in planner._mandatory_instructions())
-    entry = planner._final_answer_instruction()
+    entry = planner._final_answer_instruction(planner.reply_format)
     assert entry is not None
     text += "\n" + entry.render()
     named = sorted(

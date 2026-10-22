@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib.modules.memory/_compaction_text.py
 """Banner vocabulary and cleaning for text compaction writes back into memory.
 

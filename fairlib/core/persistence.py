@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """The one read and write rule for the files fairlib persists.
 
 Session, checkpoint, trace, budget-ledger, work-queue, agent-config and

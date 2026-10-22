@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demo_single_agent_calculator.py
 """
 This script serves as a foundational tutorial for the FAIR-LLM framework.
@@ -21,10 +20,10 @@ import asyncio
 # We import everything needed to build a single agent from the ground up.
 from fairlib import (
     HuggingFaceAdapter,
+    ReActPlanner,
     RoleDefinition,
     SafeCalculatorTool,
     SimpleAgent,
-    SimpleReActPlanner,
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
@@ -73,11 +72,10 @@ async def main():
     memory = WorkingMemory()
 
     # e) The "Mind": The Planner
-    # The SimpleReActPlanner is responsible for the agent's reasoning process. It takes
+    # The ReActPlanner is responsible for the agent's reasoning process. It takes
     # the user's request and the conversation history and decides what to do next.
-
-    # For use with simple, local models
-    planner = SimpleReActPlanner(llm, tool_registry)
+    # The model replies in the default JSON reply format, one action per turn.
+    planner = ReActPlanner(llm, tool_registry)
 
     # modify the default role a bit:
     planner.prompt_builder.role_definition = RoleDefinition(

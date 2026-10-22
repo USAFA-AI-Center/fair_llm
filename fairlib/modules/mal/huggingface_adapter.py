@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Adapter for running local Hugging Face transformer models as chat agents.
 
 Supports full-precision and 4-bit quantized loading (via bitsandbytes),

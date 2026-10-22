@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """The files of the load command line: cells, baselines, the merge and the report.
 
 python -m fairlib.evaluation load writes each run of a cell as

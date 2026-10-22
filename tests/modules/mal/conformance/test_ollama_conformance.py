@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # test_ollama_conformance.py
 
 """The OllamaAdapter through the shared chat-model conformance suite."""

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """The turn a planner stores in memory carries the usage of the call that produced it."""
 
 import asyncio
@@ -18,13 +17,12 @@ from fairlib.core.interfaces.llm import (
     ModelCapabilities,
     ModelDescription,
 )
+from fairlib.core.interfaces.planner import ReplyFormat
 from fairlib.core.message import DoneReason, FinalAnswer, Message, ToolCallBatch, Usage
 from fairlib.core.model_invocation import StreamBudgetHold
 from fairlib.core.streaming import StreamResult, consume_model_stream
 from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
 from fairlib.modules.planning.react_planner import ReActPlanner
-from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 
 _USAGE = Usage(
     prompt_tokens=11,
@@ -96,15 +94,18 @@ _MULTI_FINAL = json.dumps(
 
 
 @pytest.mark.parametrize(
-    "planner_cls, reply",
+    "settings, reply",
     [
-        (ReActPlanner, _JSON_FINAL),
-        (SimpleReActPlanner, _KV_FINAL),
-        (MultiActionReActPlanner, _MULTI_FINAL),
+        ({}, _JSON_FINAL),
+        ({"reply_format": ReplyFormat.KEY_VALUE}, _KV_FINAL),
+        ({"max_actions_per_turn": 16}, _MULTI_FINAL),
     ],
+    ids=["json_action", "key_value", "json_action_batch"],
 )
-def test_aplan_attaches_usage_and_the_stored_turn_carries_it(planner_cls, reply):
-    planner = planner_cls(llm=_ReplyModel(reply), tool_registry=ToolRegistry())
+def test_aplan_attaches_usage_and_the_stored_turn_carries_it(settings, reply):
+    planner = ReActPlanner(
+        llm=_ReplyModel(reply), tool_registry=ToolRegistry(), **settings
+    )
     step = asyncio.run(planner.aplan([], "question"))
     assert isinstance(step, FinalAnswer)
     assert step.usage == _USAGE

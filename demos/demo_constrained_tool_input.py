@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demo_constrained_tool_input.py
 """
 Constrained decoding: the model writes the action object the schema allows.
@@ -51,10 +50,11 @@ from fairlib import (
     Message,
     ModelRequestEvent,
     OllamaAdapter,
+    ReActPlanner,
+    ReplyFormat,
     RoleDefinition,
     SideEffect,
     SimpleAgent,
-    SimpleReActPlanner,
     TextResult,
     ToolCallPreEvent,
     ToolExecutor,
@@ -110,10 +110,16 @@ def build_routes() -> List[Tuple[str, AbstractChatModel]]:
 
 def build_parts(
     llm: AbstractChatModel, constrained: bool
-) -> Tuple[SimpleReActPlanner, ToolExecutor]:
+) -> Tuple[ReActPlanner, ToolExecutor]:
     registry = ToolRegistry()
     registry.register_tool(ConvertTemperatureTool())
-    planner = SimpleReActPlanner(llm, registry, constrained_decoding=constrained)
+    # reply_format decides the text path the constrained_decoding=False run takes.
+    planner = ReActPlanner(
+        llm,
+        registry,
+        reply_format=ReplyFormat.KEY_VALUE,
+        constrained_decoding=constrained,
+    )
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a careful assistant. Use the convert_temperature tool for "
         "conversions, then give the result as your final answer."

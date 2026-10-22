@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Tests for side-effect-aware batch dispatch (ToolExecutor.aexecute_batch).
 
 These cover the scheduling contract: contiguous READ_ONLY calls run

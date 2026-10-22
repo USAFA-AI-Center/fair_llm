@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Usage telemetry as an agent author sees it: cost and truncation by subscription.
 
 A fairlib user defines agents; they do not talk to adapters. This demo
@@ -38,8 +37,8 @@ from fairlib import (
     OllamaAdapter,
     PlannerParseError,
     PlannerParseErrorEvent,
+    ReActPlanner,
     SimpleAgent,
-    SimpleReActPlanner,
     ToolExecutor,
     ToolRegistry,
     WorkingMemory,
@@ -54,7 +53,7 @@ BUDGET = 6
 def build_agent(llm: AbstractChatModel) -> SimpleAgent:
     """Assemble the smallest working agent around an interface-typed model."""
     tool_registry = ToolRegistry()
-    planner = SimpleReActPlanner(llm, tool_registry)
+    planner = ReActPlanner(llm, tool_registry)
     return SimpleAgent(
         llm=llm,
         planner=planner,

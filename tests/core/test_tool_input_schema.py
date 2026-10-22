@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """The input JSON Schema of a tool: what it names, what it refuses, and what validation refuses against it."""
 
 from __future__ import annotations
@@ -1130,3 +1129,53 @@ def test_a_literal_of_a_mixin_member_registers_and_validates_json(member, text):
     assert input_json_schema(schema)
     model = validate_tool_input(schema, '{"v": ' + text + "}", tool_name="mixin")
     assert model.v == member  # type: ignore[attr-defined]
+
+
+# UnlistedKeysInput: the input model of a tool that declared keys the model
+# does not list.
+
+
+def test_unlisted_keys_input_has_no_fields_and_takes_any_key():
+    from fairlib.core import tool_input_schema
+    from fairlib.core.tool_input_schema import UnlistedKeysInput
+
+    assert UnlistedKeysInput.model_fields == {}
+    assert UnlistedKeysInput(a=1, b="x").model_extra == {"a": 1, "b": "x"}
+    assert input_json_schema(UnlistedKeysInput).get("additionalProperties") is not False
+    assert "UnlistedKeysInput" in tool_input_schema.__all__
+
+
+def test_unlisted_keys_input_renders_the_declared_line_and_is_no_top_level_export():
+    import fairlib
+    from fairlib.core.prompts.schema_render import (
+        NO_FIELDS_UNLISTED_LINE,
+        render_schema_fields,
+    )
+    from fairlib.core.tool_input_schema import UnlistedKeysInput
+
+    class _Subclass(UnlistedKeysInput):
+        pass
+
+    assert render_schema_fields(UnlistedKeysInput) == NO_FIELDS_UNLISTED_LINE
+    assert render_schema_fields(_Subclass) == NO_FIELDS_UNLISTED_LINE
+    assert _Subclass(k=2).model_extra == {"k": 2}
+    assert not hasattr(fairlib, "UnlistedKeysInput")
+
+
+@pytest.mark.parametrize("extra", ["ignore", "forbid"])
+def test_an_unlisted_keys_subclass_that_does_not_allow_extra_keys_is_refused(extra):
+    from pydantic import ConfigDict
+
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.core.tool_input_schema import UnlistedKeysInput
+
+    with pytest.raises(ConfigurationError) as caught:
+
+        class _Dropping(UnlistedKeysInput):
+            model_config = ConfigDict(extra=extra)
+
+    assert str(caught.value) == (
+        f"_Dropping subclasses UnlistedKeysInput with extra={extra!r}; an "
+        "UnlistedKeysInput passes every key to its tool, so its extra stays "
+        "'allow'."
+    )

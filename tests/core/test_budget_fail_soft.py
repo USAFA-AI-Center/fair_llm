@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """CostBudget.ledger_fail_soft: the one fail-soft policy for post-call ledger steps."""
 
 import ast

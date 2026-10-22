@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Tests for fairlib.core.events — the typed event payloads.
 
 The MemorySummarizedEvent dataclass is the canonical observability hook for

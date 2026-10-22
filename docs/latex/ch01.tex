@@ -1,4 +1,3 @@
-% <NOT_REVIEWED>
 \chapter{The FAIR Agentic Framework Explained}
 
 
@@ -145,7 +144,7 @@ major modules.
 \item
   \textbf{The brain: planning and prompting.}
   The planner decides the next step. In the default setup, that means a
-  \texttt{ReActPlanner} or \texttt{SimpleReActPlanner} calling an LLM and turning
+  \texttt{ReActPlanner}, set to JSON or key-value replies, calling an LLM and turning
   the result into either a \texttt{(Thought, Action)} pair or a
   \texttt{FinalAnswer}. Prompt construction is handled by the prompting layer,
   especially \texttt{PromptBuilder} and the reusable prompt items defined in
@@ -335,7 +334,8 @@ from fairlib import (
     ToolExecutor,
     WorkingMemory,
     SimpleAgent,
-    SimpleReActPlanner,
+    ReActPlanner,
+    ReplyFormat,
     SafeCalculatorTool,
 )
 
@@ -346,7 +346,7 @@ registry.register_tool(SafeCalculatorTool())
 
 executor = ToolExecutor(registry)
 memory = WorkingMemory()
-planner = SimpleReActPlanner(llm, registry)
+planner = ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE)
 
 agent = SimpleAgent(
     llm=llm,

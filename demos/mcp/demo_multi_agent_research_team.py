@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demo_multi_agent_research_team_showcase.py
 """
 FAIR-LLM Showcase: Multi-Agent Research Team (with MCP Integration).
@@ -38,9 +37,9 @@ What it shows:
   - WorkerAgentTool adapts any BaseAgent into a typed tool; the tool
     description is what the manager model reads, and the declared
     SideEffect (READ_ONLY here) is what permits concurrent fan-out.
-  - build_worker_manager is pure wiring: MultiActionReActPlanner plus
-    ToolExecutor over a registry of worker tools, one shared event bus,
-    returning an ordinary SimpleAgent.
+  - build_worker_manager is pure wiring: a ReActPlanner whose reply may
+    hold several delegations, plus a ToolExecutor over a registry of
+    worker tools, one shared event bus, returning an ordinary SimpleAgent.
   - Workers are ordinary stateless SimpleAgents with their own planners
     and tools - the same agents you would build standalone.
   - Instrumentation rides the shared AgentEventBus: the scheduler's
@@ -90,9 +89,10 @@ from typing import Dict, List, Optional, Tuple
 #   SimpleAgent               - the ReAct agent: think, act, observe, repeat
 #   WorkerAgentTool           - wraps any agent as a typed tool a manager calls
 #   build_worker_manager      - wires a fan-out manager (a plain SimpleAgent over
-#                               MultiActionReActPlanner) from worker tools
-#   ReActPlanner              - JSON-format planner for capable models
-#   SimpleReActPlanner        - key-value planner for small local models
+#                               a ReActPlanner whose reply may hold several
+#                               delegations) from worker tools
+#   ReActPlanner              - reads the model's reply in its reply format
+#                               (JSON by default) and returns the next step
 #   WorkingMemory             - short-term, in-context memory
 #   HuggingFaceAdapter        - one MAL adapter; every adapter implements
 #                               AbstractChatModel, so the provider is swappable
@@ -123,7 +123,6 @@ from fairlib import (
     SafeCalculatorTool,
     SideEffect,
     SimpleAgent,
-    SimpleReActPlanner,
     ToolBatchScheduledEvent,
     ToolCallPostEvent,
     ToolCallPreEvent,
@@ -199,7 +198,6 @@ async def setup_brave_search_mcp(url: Optional[str] = None):
 def create_worker_agent(
     llm,
     tools,
-    use_simple_planner: bool = False,
     mcp_registry=None,
     max_steps: int = 5,
     role: Optional[str] = None,
@@ -224,7 +222,6 @@ def create_worker_agent(
     Args:
         llm:                The language model adapter (any MAL adapter works)
         tools:              List of local tool instances
-        use_simple_planner: If True, use SimpleReActPlanner (better for small models)
         mcp_registry:       Optional MCPToolRegistry to merge with local tools
         max_steps:          Max reasoning steps before the agent gives up
         role:               Optional role definition for the worker's planner
@@ -241,10 +238,7 @@ def create_worker_agent(
         registry = local_registry
 
     # Step 3: Create the planner
-    if use_simple_planner:
-        planner = SimpleReActPlanner(llm, registry)
-    else:
-        planner = ReActPlanner(llm, registry)
+    planner = ReActPlanner(llm, registry)
     if role is not None:
         planner.prompt_builder.role_definition = RoleDefinition(role)
 
@@ -519,8 +513,8 @@ async def build_research_team(llm):
     # ------------------------------------------------------------------
     # Step 6: Assemble the manager (build_worker_manager)
     # ------------------------------------------------------------------
-    # build_worker_manager is pure wiring: a batch-capable planner
-    # (MultiActionReActPlanner) plus a ToolExecutor over the worker tools,
+    # build_worker_manager is pure wiring: a ReActPlanner whose reply may
+    # hold several delegations, plus a ToolExecutor over the worker tools,
     # sharing one event bus, assembled into an ordinary SimpleAgent. There
     # is no orchestrator class: delegation IS the agent's normal tool
     # loop, so a turn that delegates to several READ_ONLY workers at once
@@ -680,8 +674,8 @@ async def main():
     Prompts:   PromptBuilder, RoleDefinition (the worker tool catalog is
                auto-generated from the WorkerAgentTool schemas)
     Agents:    SimpleAgent, WorkerAgentTool, build_worker_manager
-    Planners:  ReActPlanner, SimpleReActPlanner (workers);
-               MultiActionReActPlanner (wired inside build_worker_manager)
+    Planners:  ReActPlanner (workers, one action per turn; the manager's,
+               several actions per turn, wired inside build_worker_manager)
     Memory:    WorkingMemory
     Events:    AgentEventBus, ToolBatchScheduledEvent, ToolCallPreEvent,
                ToolCallPostEvent

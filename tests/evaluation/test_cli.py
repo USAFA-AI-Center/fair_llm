@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """python -m fairlib.evaluation: help, a dry run that builds no model, report."""
 
 from __future__ import annotations
@@ -44,7 +43,7 @@ def test_a_dry_run_validates_the_selection_and_builds_no_model(tmp_path: Path) -
             "--routes-file",
             str(routes),
             "--planners",
-            "react,simple_react",
+            "json_action,key_value",
             "--tasks",
             "T01,T24",
             "--out",
@@ -56,7 +55,7 @@ def test_a_dry_run_validates_the_selection_and_builds_no_model(tmp_path: Path) -
     (plan_file,) = out.glob("plan_*.json")
     plan = json.loads(plan_file.read_text())
     assert plan["routes"] == ["fake-route"]
-    assert plan["planners"] == ["react", "simple_react"]
+    assert plan["planners"] == ["json_action", "key_value"]
     assert plan["tasks"] == ["T01", "T24"]
     assert plan["condition"] == "C0"
 
@@ -66,6 +65,7 @@ def test_a_dry_run_validates_the_selection_and_builds_no_model(tmp_path: Path) -
     [
         ["--routes", "missing"],
         ["--planners", "nope"],
+        ["--planners", "simple_react"],
         ["--tasks", "T99"],
         ["--condition", "C9"],
         ["--repeat", "0"],

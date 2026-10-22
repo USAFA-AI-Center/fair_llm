@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """The response_schema call option on the AbstractChatModel option channel.
 
 response_schema is a call-only neutral option: a model declares it, a call

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Demo: a hard wall-clock timeout bounds a hung provider call.
 
 Drives the real OllamaAdapter with a fake transport that never answers.
@@ -16,8 +15,8 @@ from fairlib import (
     DegradedResponseEvent,
     Message,
     OllamaAdapter,
+    ReActPlanner,
     SimpleAgent,
-    SimpleReActPlanner,
     ToolExecutor,
     ToolRegistry,
     WorkingMemory,
@@ -66,7 +65,7 @@ def part2_agent() -> None:
     tool_registry = ToolRegistry()  # a toolless agent still needs an executor
     agent = SimpleAgent(
         llm=llm,
-        planner=SimpleReActPlanner(llm, tool_registry),
+        planner=ReActPlanner(llm, tool_registry),
         tool_executor=ToolExecutor(tool_registry),
         memory=WorkingMemory(),
         max_steps=3,

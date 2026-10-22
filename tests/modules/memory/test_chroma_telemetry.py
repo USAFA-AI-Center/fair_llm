@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """A Chroma store with telemetry off logs no telemetry failure.
 
 chromadb before 1.5 calls posthog with a signature posthog 6 removed, so

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # action/tools/builtin_tools/weather.py
 """
 A simulated weather tool, used in examples and tests.

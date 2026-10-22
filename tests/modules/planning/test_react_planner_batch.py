@@ -1,10 +1,10 @@
-# <NOT_REVIEWED>
-# test_multi_action_planner.py
-"""Tests for MultiActionReActPlanner - the JSON multi-action producer.
+# test_react_planner_batch.py
+"""Tests for a ReActPlanner that issues several actions per turn.
 
-Covers the parse contract (one action -> tuple, several -> ToolCallBatch,
-final_answer -> FinalAnswer, malformed -> PlannerParseError), the memory
-round-trip, and the full aplan path over a mock LLM.
+Covers the parse contract of the "actions" array (one action -> a batch of
+one, several -> ToolCallBatch, final_answer -> FinalAnswer, malformed ->
+PlannerParseError), the memory round-trip, the tagged observations, and the
+full aplan path over a mock LLM.
 """
 
 import asyncio
@@ -16,17 +16,16 @@ from fairlib.core.errors import PlannerParseError
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
 from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner
 
 
-def _parser(max_actions_per_turn: int = 16):
-    # Bypass __init__: _parse_response needs no llm or registry, only the
-    # per-turn ceiling normally resolved from config.
-    planner = MultiActionReActPlanner.__new__(MultiActionReActPlanner)
-    planner._max_actions_per_turn = max_actions_per_turn
-    planner._provider = "mal"
-    planner._event_bus = None
-    return planner
+def _parser(max_actions_per_turn: int = 16) -> ReActPlanner:
+    # _parse_response needs no llm and no registered tool, only the count.
+    return ReActPlanner(
+        llm=None,
+        tool_registry=ToolRegistry(),
+        max_actions_per_turn=max_actions_per_turn,
+    )
 
 
 def test_single_action_returns_batch_of_one():
@@ -80,16 +79,6 @@ def test_missing_thought_raises():
         )
 
 
-def test_invalid_json_raises():
-    with pytest.raises(PlannerParseError):
-        _parser()._parse_response("not json at all")
-
-
-def test_action_missing_tool_input_raises():
-    with pytest.raises(PlannerParseError):
-        _parser()._parse_response('{"thought": "t", "actions": [{"tool_name": "a"}]}')
-
-
 @pytest.mark.parametrize(
     "step",
     [
@@ -107,15 +96,7 @@ def test_format_turn_for_memory_round_trips(step):
     planner = _parser()
     message = planner.format_turn_for_memory(step)
     assert message.role == "assistant"
-    again = planner._parse_response(message.content)
-    # Each arm parses back to the same kind it serialized from.
-    assert type(again) is type(step)
-    if isinstance(step, ToolCallBatch):
-        assert [a.tool_name for a in again.actions] == [
-            a.tool_name for a in step.actions
-        ]
-    else:
-        assert again.text == step.text
+    assert planner._parse_response(message.content) == step
 
 
 def test_aplan_over_mock_llm_returns_batch():
@@ -131,7 +112,9 @@ def test_aplan_over_mock_llm_returns_batch():
             '{"tool_name": "get_weather", "tool_input": {"q": "Tokyo"}}]}',
         )
     )
-    planner = MultiActionReActPlanner(llm=llm, tool_registry=ToolRegistry())
+    planner = ReActPlanner(
+        llm=llm, tool_registry=ToolRegistry(), max_actions_per_turn=16
+    )
 
     result = asyncio.run(planner.aplan([], "weather in Paris and Tokyo"))
 
@@ -141,9 +124,8 @@ def test_aplan_over_mock_llm_returns_batch():
 
 
 # Parser hardening.
-# A None/non-string completion is rejected by the base parse preamble on the
-# plan path; that policy is covered for every planner in
-# tests/modules/planning/test_base_text_planner.py.
+# A None/non-string completion is rejected by the parse preamble on the plan
+# path; that policy is covered in tests/modules/planning/test_react_planner_core.py.
 
 
 def test_actions_exceeding_cap_raises_planner_parse_error():
@@ -169,25 +151,6 @@ def test_non_string_tool_name_raises_planner_parse_error():
         _parser()._parse_response(
             '{"thought": "t", "actions": [{"tool_name": 123, "tool_input": {"q": "x"}}]}'
         )
-
-
-def test_format_observation_prefix_matches_sanitation_marker():
-    from fairlib import OBSERVATION_PREFIX
-
-    msg = _parser().format_observation_for_memory("calc", "42")
-    assert msg.role == "user"
-    assert msg.content.startswith(OBSERVATION_PREFIX)
-    assert "[calc]" in msg.content
-
-
-def test_a_multi_action_observation_is_a_marked_user_turn_without_a_tool_call_id():
-    from fairlib.core.message import OBSERVATION_MARKER_KEY, has_marker
-
-    msg = _parser().format_observation_for_memory("calc", "42", call_id="c1")
-    assert msg.role == "user"
-    assert has_marker(msg, OBSERVATION_MARKER_KEY)
-    assert msg.tool_call_id is None
-    assert msg.content.endswith("[calc] 42")
 
 
 def test_an_unresolved_tool_name_is_tagged_bounded_in_memory():

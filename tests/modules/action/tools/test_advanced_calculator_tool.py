@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 import asyncio
 import time
 

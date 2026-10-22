@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demo_structured_output.py
 """Structured output: an agent whose final answer must be valid JSON.
 
@@ -27,9 +26,9 @@ from pydantic import BaseModel, Field, ValidationError
 from fairlib import (
     HuggingFaceAdapter,
     MaxStepsExceeded,
+    ReActPlanner,
     RoleDefinition,
     SimpleAgent,
-    SimpleReActPlanner,
     ToolExecutor,
     ToolRegistry,
     ValidatorRejectedError,
@@ -78,7 +77,7 @@ async def main() -> None:
 
     # --- Step 3: build the agent; the schema goes in the role definition -----
     tool_registry = ToolRegistry()  # no tools: this agent only reads and writes
-    planner = SimpleReActPlanner(llm, tool_registry)
+    planner = ReActPlanner(llm, tool_registry)
     template = json.dumps(
         {
             "name": "Full Name",

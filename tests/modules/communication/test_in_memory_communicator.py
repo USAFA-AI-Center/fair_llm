@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 import pytest
 
 from fairlib.core.message import Message

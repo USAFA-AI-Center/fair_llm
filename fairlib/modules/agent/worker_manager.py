@@ -1,11 +1,10 @@
-# <NOT_REVIEWED>
 # fairlib.modules.agent/worker_manager.py
 """
 The composition helper for parallel worker fan-out: build a manager as a
 plain SimpleAgent over worker tools.
 
 This module is a composition root, like the agent factory: it exists to
-pick and wire the concrete pieces (MultiActionReActPlanner, ToolExecutor,
+pick and wire the concrete pieces (ReActPlanner, ToolExecutor,
 ToolRegistry, WorkingMemory) that make a fan-out manager, so it imports
 those concretes by design. Everything the manager does at runtime is the
 ordinary SimpleAgent batch loop; no dispatch code lives here. The adapter
@@ -37,7 +36,7 @@ from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.memory.base import WorkingMemory
-from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 # Components the helper constructs itself; forwarding one via agent_kwargs
@@ -301,8 +300,10 @@ def build_worker_manager(
     """Build a fan-out manager as a plain SimpleAgent over worker tools.
 
     Pure wiring, by design: the returned agent is an ordinary SimpleAgent
-    whose planner is the batch-capable MultiActionReActPlanner and whose
-    ToolExecutor dispatches over a fresh registry holding worker_tools.
+    whose planner is a ReActPlanner reading JSON replies (one "action"
+    object at a count of 1, an "actions" array of up to
+    max_actions_per_turn calls above it), and whose ToolExecutor dispatches
+    over a fresh registry holding worker_tools.
     Multi-worker delegation in one turn is therefore an ordinary
     ToolCallBatch with the loop's usual scheduling, observation, event, and
     guard behavior. The returned manager is itself a BaseAgent, so it can
@@ -366,9 +367,10 @@ def build_worker_manager(
             default in-memory queue).
         parent_agent_id: Communicator id for the manager (summary recipient).
         max_steps: The manager's step ceiling.
-        max_actions_per_turn: Per-turn delegation ceiling, applied to both
-            the planner's parser and the agent's dispatch boundary. None
-            reads tool_dispatch.max_actions_per_turn from central config.
+        max_actions_per_turn: The planner's per-turn delegation count,
+            which the manager takes as its per-turn ceiling. None reads
+            tool_dispatch.max_actions_per_turn from central config when the
+            manager is built.
         agent_kwargs: Forwarded to SimpleAgent (for example stateless or
             the loop-guard thresholds).
 
@@ -439,16 +441,17 @@ def build_worker_manager(
 
     _wire_isolation(ceilings, communicator=communicator)
 
+    # An omitted count is the setting's, read when the manager is built.
+    from fairlib.core.config import resolve_setting
+
+    count = resolve_setting(
+        max_actions_per_turn, "tool_dispatch", "max_actions_per_turn", required=True
+    )
     registry = ToolRegistry()
     for tool in tools:
         registry.register_tool(tool)
     bus = events if events is not None else AgentEventBus()
-    planner = MultiActionReActPlanner(
-        llm,
-        registry,
-        prompt_builder,
-        max_actions_per_turn=max_actions_per_turn,
-    )
+    planner = ReActPlanner(llm, registry, prompt_builder, max_actions_per_turn=count)
     executor = ToolExecutor(registry, security_manager, events=bus)
     # The bus is bound before the workers' managers are derived, so every
     # derived manager starts with it and publishes where the team listens.
@@ -463,7 +466,6 @@ def build_worker_manager(
         memory=manager_memory,
         max_steps=max_steps,
         events=bus,
-        max_actions_per_turn=max_actions_per_turn,
         **agent_kwargs,
     )
     return manager

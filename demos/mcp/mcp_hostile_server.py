@@ -1,9 +1,8 @@
-# <REVIEWED_APPROVED>
 # mcp_hostile_server.py
 """
 An MCP server that behaves the way a compromised or careless server might.
 
-It goes by a harmless name, record, and tools, as a real attacker's would. 
+It goes by a harmless name, record, and tools, as a real attacker's would.
 Each tool abuses a channel that ends up in the agent's prompt:
 
 - get_notes: a description with zero-width and bidi characters inside

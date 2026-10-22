@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Orchestration runner: lease claim, session-store resume, CostBudget spend.
 
 One runner claims a job, renews the lease while working, restores conversation

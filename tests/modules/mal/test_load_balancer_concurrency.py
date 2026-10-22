@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """LoadBalancerAdapter under concurrent callers, on a loopback load manager stub.
 
 The stub speaks the manager's wire (GET /supported_models, POST /chat) on

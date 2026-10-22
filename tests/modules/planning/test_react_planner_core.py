@@ -1,17 +1,16 @@
-# <NOT_REVIEWED>
-"""Tests for BaseTextPlanner - the shared planner shell.
+"""Tests for ReActPlanner's core, shared by every configuration.
 
-Covers what the base owns: the prepared-prompt cache and its invalidation
-triggers, the per-turn cost drop the cache exists for, the parse preamble,
-and the one documented final_answer sentinel policy.
+Covers the prepared-prompt cache and its invalidation triggers, the per-turn
+cost drop the cache exists for, the parse preamble, the required registry,
+the generation options a call forwards, and the action boundary stop.
 """
 
 import asyncio
 
 import pytest
-from pydantic import BaseModel, Field
 
 from fairlib.core.errors import ConfigurationError, PlannerParseError
+from fairlib.core.interfaces.planner import ReplyFormat
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -22,35 +21,18 @@ from fairlib.core.message import Message
 from fairlib.core.prompts import PromptBuilder
 from fairlib.core.prompts.items import ToolInstruction
 from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
 from fairlib.modules.planning.react_planner import ReActPlanner
-from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+from tests.modules.planning.scripted_model import (
+    HISTORY,
+    _FieldyInput,
+    _make_tool,
+    _registry,
+)
 
 
-class _FieldyInput(BaseModel):
-    query: str = Field(description="What to look for.")
-    limit: int = Field(default=3, description="How many results.")
-
-
-def _make_tool(tool_name: str):
-    class _Tool(AbstractTool):
-        name = tool_name
-        description = f"Test tool {tool_name}."
-        input_schema = _FieldyInput
-        output_schema = TextResult
-        side_effect = SideEffect.READ_ONLY
-
-        async def acall(self, tool_input) -> ToolOutput:
-            return TextResult(result=tool_name)
-
-    return _Tool()
-
-
-def _registry(n: int = 12) -> ToolRegistry:
-    registry = ToolRegistry()
-    for i in range(n):
-        registry.register_tool(_make_tool(f"tool_{i:02d}"))
-    return registry
+def _key_value(llm, registry) -> ReActPlanner:
+    """A key-value ReActPlanner."""
+    return ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE)
 
 
 class _EchoLLM:
@@ -94,8 +76,6 @@ class _EchoLLM:
 
 BOUNDARY = "\nObservation:"
 
-HISTORY = [Message(role="user", content="hello")]
-
 
 # The prepared-prompt cache and its invalidation triggers.
 
@@ -118,9 +98,9 @@ def test_ten_step_run_prepares_the_builder_once(monkeypatch):
     schema_renders = {"n": 0}
     original_render = items_mod.render_schema_hint
 
-    def counting_render(schema):
+    def counting_render(schema, **kwargs):
         schema_renders["n"] += 1
-        return original_render(schema)
+        return original_render(schema, **kwargs)
 
     monkeypatch.setattr(items_mod, "render_schema_hint", counting_render)
 
@@ -198,22 +178,11 @@ def test_prepared_builder_is_not_mutated_by_repeat_builds():
     assert again.count("- tool_00:") == 1
 
 
-# The parse preamble the base owns.
+# The parse preamble every call runs.
 
 
-@pytest.mark.parametrize(
-    "make_planner",
-    [
-        lambda: ReActPlanner(llm=_EchoLLM(None), tool_registry=_registry(1)),
-        lambda: SimpleReActPlanner(llm=_EchoLLM(None), tool_registry=_registry(1)),
-        lambda: MultiActionReActPlanner(
-            llm=_EchoLLM(None), tool_registry=_registry(1), max_actions_per_turn=4
-        ),
-    ],
-)
-def test_non_string_completion_raises_typed_error_for_every_planner(make_planner):
-    planner = make_planner()
-    planner.llm.content = None
+def test_a_non_string_completion_raises_typed_error():
+    planner = ReActPlanner(llm=_EchoLLM(None), tool_registry=_registry(1))
     with pytest.raises(PlannerParseError):
         asyncio.run(planner.aplan(HISTORY, "go"))
 
@@ -258,21 +227,15 @@ def test_cache_invalidates_on_same_name_replacement_after_gc():
     assert "Replacement registered after the original was freed." in prompt
 
 
-def test_tool_calling_planners_reject_missing_registry():
-    """The registry is required wherever the planner exists to call tools,
-    enforced by the base setter at construction AND on later re-assignment
-    (a tool-less prompt is a silent failure mode, not a configuration)."""
-    from fairlib.core.errors import ConfigurationError
-
-    with pytest.raises(ConfigurationError):
+def test_the_planner_rejects_a_missing_registry():
+    """The registry is required, enforced by the setter at construction AND
+    on later re-assignment (a tool-less prompt is a silent failure mode, not
+    a configuration)."""
+    with pytest.raises(ConfigurationError, match="requires a tool registry"):
         ReActPlanner(llm=None, tool_registry=None)
-    with pytest.raises(ConfigurationError):
-        SimpleReActPlanner(llm=None, tool_registry=None)
-    with pytest.raises(ConfigurationError):
-        MultiActionReActPlanner(llm=None, tool_registry=None, max_actions_per_turn=4)
 
     planner = ReActPlanner(llm=None, tool_registry=_registry(1))
-    with pytest.raises(ConfigurationError):
+    with pytest.raises(ConfigurationError, match="requires a tool registry"):
         planner.tool_registry = None
 
 
@@ -312,14 +275,11 @@ def test_valid_json_wrong_shape_raises_typed_error(degenerate):
 
 
 def test_direct_parser_call_with_none_raises_typed_error():
-    """The base preamble guards the plan path; a direct parser call with a
+    """The plan preamble guards the plan path; a direct parser call with a
     non-string must still fail TYPED at the parser boundary."""
     planners = [
         ReActPlanner(llm=None, tool_registry=_registry(1)),
-        SimpleReActPlanner(llm=None, tool_registry=_registry(1)),
-        MultiActionReActPlanner(
-            llm=None, tool_registry=_registry(1), max_actions_per_turn=4
-        ),
+        _key_value(None, _registry(1)),
     ]
     for planner in planners:
         with pytest.raises(PlannerParseError):
@@ -347,7 +307,7 @@ def test_generation_options_are_forwarded_to_the_model_call():
     llm = _RecordingLLM(
         'Thought: t\nAction:\ntool_name: final_answer\ntool_input: {"text": "done"}'
     )
-    planner = SimpleReActPlanner(llm, _registry(1))
+    planner = _key_value(llm, _registry(1))
     asyncio.run(
         planner.aplan(HISTORY, "q", generation_options={"max_tokens": 32, "seed": 3})
     )
@@ -358,7 +318,7 @@ def test_no_generation_options_means_a_bare_model_call():
     llm = _RecordingLLM(
         'Thought: t\nAction:\ntool_name: final_answer\ntool_input: {"text": "d"}'
     )
-    planner = SimpleReActPlanner(llm, _registry(1))
+    planner = _key_value(llm, _registry(1))
     asyncio.run(planner.aplan(HISTORY, "q"))
     # Only the planner's own action boundary: the model declares stop.
     assert llm.kwargs_seen == [{"stop": [BOUNDARY]}]
@@ -369,7 +329,7 @@ def test_a_parse_failure_carries_the_usage_of_the_call():
 
     usage = Usage(prompt_tokens=9, completion_tokens=4, done_reason=DoneReason.LENGTH)
     llm = _RecordingLLM("Thought: I was cut", usage=usage)
-    planner = SimpleReActPlanner(llm, _registry(1))
+    planner = _key_value(llm, _registry(1))
     with pytest.raises(PlannerParseError) as info:
         asyncio.run(planner.aplan(HISTORY, "q"))
     assert info.value.usage == usage
@@ -380,7 +340,7 @@ def test_the_planner_refuses_transport_options_before_the_model_call():
     llm = _RecordingLLM(
         'Thought: t\nAction:\ntool_name: final_answer\ntool_input: {"text": "d"}'
     )
-    planner = SimpleReActPlanner(llm, _registry(1))
+    planner = _key_value(llm, _registry(1))
     with pytest.raises(ConfigurationError, match="refused: 'extra_body'"):
         asyncio.run(
             planner.aplan(HISTORY, "q", generation_options={"extra_body": {"a": 1}})
@@ -389,25 +349,25 @@ def test_the_planner_refuses_transport_options_before_the_model_call():
 
 
 class TestActionBoundaryStop:
-    """A text planner's own call stops at the observation label when the model declares stop."""
+    """The planner's own call stops at the observation label when the model declares stop."""
 
     _FINAL = 'Thought: t\nAction:\ntool_name: final_answer\ntool_input: {"text": "d"}'
 
     def test_a_model_that_does_not_declare_stop_gets_none(self):
         llm = _RecordingLLM(self._FINAL)
         llm.declared = frozenset({"max_tokens"})
-        asyncio.run(SimpleReActPlanner(llm, _registry(1)).aplan(HISTORY, "q"))
+        asyncio.run(_key_value(llm, _registry(1)).aplan(HISTORY, "q"))
         assert llm.kwargs_seen == [{}]
 
     def test_a_caller_stop_is_kept_and_the_boundary_appended(self):
         llm = _RecordingLLM(self._FINAL)
-        planner = SimpleReActPlanner(llm, _registry(1))
+        planner = _key_value(llm, _registry(1))
         asyncio.run(planner.aplan(HISTORY, "q", generation_options={"stop": "END"}))
         assert llm.kwargs_seen == [{"stop": ["END", BOUNDARY]}]
 
     def test_the_boundary_is_not_doubled(self):
         llm = _RecordingLLM(self._FINAL)
-        planner = SimpleReActPlanner(llm, _registry(1))
+        planner = _key_value(llm, _registry(1))
         asyncio.run(
             planner.aplan(HISTORY, "q", generation_options={"stop": [BOUNDARY]})
         )
@@ -416,7 +376,7 @@ class TestActionBoundaryStop:
     def test_the_boundary_fits_a_limit_with_room(self):
         llm = _RecordingLLM(self._FINAL)
         llm.max_stop = 4
-        planner = SimpleReActPlanner(llm, _registry(1))
+        planner = _key_value(llm, _registry(1))
         asyncio.run(
             planner.aplan(HISTORY, "q", generation_options={"stop": ["A", "B", "C"]})
         )
@@ -428,7 +388,7 @@ class TestActionBoundaryStop:
     def test_a_boundary_past_the_limit_is_refused_before_the_model_call(self, stop):
         llm = _RecordingLLM(self._FINAL)
         llm.max_stop = 4
-        planner = SimpleReActPlanner(llm, _registry(1))
+        planner = _key_value(llm, _registry(1))
         with pytest.raises(ConfigurationError) as info:
             asyncio.run(planner.aplan(HISTORY, "q", generation_options={"stop": stop}))
         text = str(info.value)
@@ -442,7 +402,7 @@ class TestActionBoundaryStop:
 
         llm = _RecordingLLM(self._FINAL)
         llm.max_stop = 1
-        planner = SimpleReActPlanner(llm, _registry(1))
+        planner = _key_value(llm, _registry(1))
         with generation_options_scope({"stop": "END"}):
             with pytest.raises(ConfigurationError, match="at most 1 stop sequence"):
                 asyncio.run(planner.aplan(HISTORY, "q"))
@@ -451,7 +411,7 @@ class TestActionBoundaryStop:
     def test_a_limit_of_one_still_carries_the_boundary_alone(self):
         llm = _RecordingLLM(self._FINAL)
         llm.max_stop = 1
-        asyncio.run(SimpleReActPlanner(llm, _registry(1)).aplan(HISTORY, "q"))
+        asyncio.run(_key_value(llm, _registry(1)).aplan(HISTORY, "q"))
         assert llm.kwargs_seen == [{"stop": [BOUNDARY]}]
 
     def test_the_run_s_stop_is_the_effective_stop_and_is_not_changed(self):
@@ -461,7 +421,7 @@ class TestActionBoundaryStop:
         )
 
         llm = _RecordingLLM(self._FINAL)
-        planner = SimpleReActPlanner(llm, _registry(1))
+        planner = _key_value(llm, _registry(1))
         with generation_options_scope({"stop": ["END"]}):
             asyncio.run(planner.aplan(HISTORY, "q"))
             assert dict(current_generation_options()) == {"stop": ["END"]}
@@ -489,7 +449,7 @@ class TestActionBoundaryStop:
         registry = _registry(1)
         agent = SimpleAgent(
             llm=llm,
-            planner=SimpleReActPlanner(llm, registry),
+            planner=_key_value(llm, registry),
             tool_executor=ToolExecutor(registry),
             memory=WorkingMemory(),
         )
@@ -504,7 +464,7 @@ def test_the_boundary_limit_counts_the_run_s_and_the_call_s_stops_together():
 
     llm = _RecordingLLM(TestActionBoundaryStop._FINAL)
     llm.max_stop = 2
-    planner = SimpleReActPlanner(llm, _registry(1))
+    planner = _key_value(llm, _registry(1))
     with generation_options_scope({"stop": ["RUN"]}):
         with pytest.raises(ConfigurationError) as info:
             asyncio.run(
@@ -518,7 +478,7 @@ def test_the_boundary_rides_the_run_s_and_the_call_s_stops_in_layer_order():
     from fairlib.core.generation_options import generation_options_scope
 
     llm = _RecordingLLM(TestActionBoundaryStop._FINAL)
-    planner = SimpleReActPlanner(llm, _registry(1))
+    planner = _key_value(llm, _registry(1))
     with generation_options_scope({"stop": ["RUN", "BOTH"]}):
         asyncio.run(
             planner.aplan(HISTORY, "q", generation_options={"stop": ["BOTH", "CALL"]})

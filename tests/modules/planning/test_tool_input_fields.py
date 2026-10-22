@@ -1,15 +1,16 @@
-# <NOT_REVIEWED>
 """Text-path tool_input through aplan: one JSON object, passed to the executor with every key."""
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 
 import pytest
 from pydantic import BaseModel, Field
 
 from fairlib.core.errors import ToolInputValidationError
+from fairlib.core.interfaces.planner import ReplyFormat
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -25,10 +26,7 @@ from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileInput
 from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellInput
 from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileInput
 from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.planning.base_text_planner import BaseTextPlanner
-from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
 from fairlib.modules.planning.react_planner import ReActPlanner
-from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
 from tests.modules.planning.scripted_model import ReplyModel
 
 
@@ -70,16 +68,17 @@ def _registry() -> ToolRegistry:
     return registry
 
 
+# The configurations: name -> a ReActPlanner constructor that selects it.
 _PLANNERS = {
-    "simple": SimpleReActPlanner,
-    "react": ReActPlanner,
-    "multi": MultiActionReActPlanner,
+    "key_value": functools.partial(ReActPlanner, reply_format=ReplyFormat.KEY_VALUE),
+    "json_action": ReActPlanner,
+    "json_action_batch": functools.partial(ReActPlanner, max_actions_per_turn=16),
 }
 
 
-def _plan(kind: str, text: str) -> tuple[FinalAnswer | ToolCallBatch, BaseTextPlanner]:
+def _plan(kind: str, text: str) -> tuple[FinalAnswer | ToolCallBatch, ReActPlanner]:
     planner = _PLANNERS[kind](
-        llm=ReplyModel(text), tool_registry=_registry(), provider="test", stream=False
+        llm=ReplyModel(text), tool_registry=_registry(), stream=False
     )
     step = asyncio.run(planner.aplan([], "go"))
     return step, planner
@@ -91,11 +90,7 @@ def _only_input(step: FinalAnswer | ToolCallBatch) -> object:
     return step.actions[0].tool_input
 
 
-def _kv_turn(tool_name: str, tool_input: str) -> str:
-    return f"Thought: fix\nAction:\ntool_name: {tool_name}\ntool_input: {tool_input}"
-
-
-@pytest.mark.parametrize("kind", ["simple"])
+@pytest.mark.parametrize("kind", ["key_value"])
 @pytest.mark.parametrize(
     ("tool_input", "expected"),
     [
@@ -114,7 +109,7 @@ class _AliasOnlyInput(BaseModel):
     path: str = Field(alias="file")
 
 
-@pytest.mark.parametrize("kind", ["simple", "react", "multi"])
+@pytest.mark.parametrize("kind", ["key_value", "json_action", "json_action_batch"])
 def test_a_json_planner_passes_every_key_and_the_executor_refuses_an_undeclared_one(
     kind,
 ):
@@ -122,12 +117,12 @@ def test_a_json_planner_passes_every_key_and_the_executor_refuses_an_undeclared_
     registry.register_tool(_tool("open", _AliasOnlyInput))
     tool_input = {"file": "a.txt", "extra": 1}
     action = {"tool_name": "open", "tool_input": tool_input}
-    if kind == "multi":
+    if kind == "json_action_batch":
         text = json.dumps({"thought": "t", "actions": [action]})
     else:
         text = json.dumps({"thought": "t", "action": action})
     planner = _PLANNERS[kind](
-        llm=ReplyModel(text), tool_registry=registry, provider="test", stream=False
+        llm=ReplyModel(text), tool_registry=registry, stream=False
     )
     step = asyncio.run(planner.aplan([], "go"))
     assert _only_input(step) == tool_input
@@ -138,12 +133,3 @@ def test_a_json_planner_passes_every_key_and_the_executor_refuses_an_undeclared_
     assert getattr(registry.get_all_tools()["open"], "received") == [
         _AliasOnlyInput(file="a.txt")
     ]
-
-
-def test_the_remainder_reader_answers_none_without_a_key_value_block():
-    from fairlib.modules.planning.simple_react_kv import (
-        simple_react_kv_tool_input_remainder,
-    )
-
-    assert simple_react_kv_tool_input_remainder("just prose") is None
-    assert simple_react_kv_tool_input_remainder(_kv_turn("x", "y")) == "y"

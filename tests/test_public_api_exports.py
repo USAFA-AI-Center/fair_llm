@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Top-level fairlib re-exports for tool extension primitives and agent config."""
 
 import ast
@@ -269,17 +268,10 @@ def test_a_removed_reader_module_does_not_import(module: str) -> None:
 def test_the_kv_stream_filter_and_kv_matchers_take_no_anchored_keyword() -> None:
     import inspect
 
-    from fairlib.modules.planning.simple_react_kv import (
-        match_simple_react_kv,
-        simple_react_kv_tool_input_remainder,
-    )
+    from fairlib.modules.planning.key_value_reply import match_key_value_reply
     from fairlib.modules.planning.streaming import KVFinalAnswerStreamFilter
 
-    for callable_ in (
-        KVFinalAnswerStreamFilter,
-        match_simple_react_kv,
-        simple_react_kv_tool_input_remainder,
-    ):
+    for callable_ in (KVFinalAnswerStreamFilter, match_key_value_reply):
         assert "anchored" not in inspect.signature(callable_).parameters
 
 
@@ -326,3 +318,75 @@ def test_the_escape_mix_family_and_the_literal_reader_are_removed() -> None:
         "json_string_literal_text",
     ):
         assert not hasattr(json_utils, name), name
+
+
+def test_reply_format_is_defined_beside_the_planner_interface() -> None:
+    import fairlib
+    from fairlib.core.interfaces import planner
+
+    assert fairlib.ReplyFormat is planner.ReplyFormat
+    assert planner.ReplyFormat.__module__ == "fairlib.core.interfaces.planner"
+
+
+def test_core_events_does_not_list_reply_format() -> None:
+    from fairlib.core import events
+
+    assert "ReplyFormat" not in events.__all__
+
+
+def test_the_key_value_labels_are_in_contract_order() -> None:
+    from fairlib.core.interfaces.planner import KEY_VALUE_LABELS
+
+    assert KEY_VALUE_LABELS == ("Thought:", "Action:", "tool_name:", "tool_input:")
+
+
+def test_the_key_value_reader_and_stream_filter_fold_with_the_interface_rule() -> None:
+    from fairlib.core.interfaces import planner
+    from fairlib.modules.planning import key_value_reply, streaming
+
+    assert planner.fold_label_case.__module__ == "fairlib.core.interfaces.planner"
+    assert key_value_reply.fold_label_case is planner.fold_label_case
+    assert streaming.fold_label_case is planner.fold_label_case
+    assert not hasattr(key_value_reply, "SIMPLE_REACT_KV_LABELS")
+    assert not hasattr(key_value_reply, "_ASCII_FOLD")
+
+
+# One ReAct planner: the removed planner classes and their modules.
+_REMOVED_PLANNERS = (
+    "SimpleReActPlanner",
+    "MultiActionReActPlanner",
+    "BaseTextPlanner",
+)
+_REMOVED_PLANNER_MODULES = (
+    "fairlib.modules.planning.base_text_planner",
+    "fairlib.modules.planning.simple_react_planner",
+    "fairlib.modules.planning.multi_action_planner",
+)
+
+
+@pytest.mark.parametrize("name", _REMOVED_PLANNERS)
+def test_a_removed_planner_is_named_nowhere_in_fairlib(name: str) -> None:
+    import fairlib
+
+    assert name not in fairlib.__all__
+    assert name not in fairlib._LAZY_LOAD_MAP
+    assert not hasattr(fairlib, name)
+    root = Path(fairlib.__file__).parent
+    sources = [*root.rglob("*.py"), *root.rglob("*.yml")]
+    naming = [str(path) for path in sources if name in path.read_text("utf-8")]
+    assert naming == []
+
+
+@pytest.mark.parametrize("module", _REMOVED_PLANNER_MODULES)
+def test_a_removed_planner_module_is_gone(module: str) -> None:
+    import importlib.util
+
+    assert importlib.util.find_spec(module) is None
+
+
+def test_the_one_react_planner_is_exported_from_its_module() -> None:
+    import fairlib
+    from fairlib.modules.planning import react_planner
+
+    assert fairlib.ReActPlanner is react_planner.ReActPlanner
+    assert "ReActPlanner" in fairlib.__all__

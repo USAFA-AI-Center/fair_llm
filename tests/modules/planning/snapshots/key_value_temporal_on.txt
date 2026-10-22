@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 === system ===
 # --- Current Time ---
 Current time: 2026-09-29T00:45:10-06:00 (Tuesday)
@@ -7,13 +6,26 @@ Current time: 2026-09-29T00:45:10-06:00 (Tuesday)
 - pair_tool: Joins two strings (a structured, two-field tool).
     a (string, required): First string.
     b (string, required): Second string.
-    Example call: {"a": "[a]", "b": "[b]"}
+    Example call:
+        tool_name: pair_tool
+        tool_input: {"a": "[a]", "b": "[b]"}
 - echo_tool: Echoes the input string.
     input (string, required): no description
-    Example call: {"input": "[input]"}
+    Example call:
+        tool_name: echo_tool
+        tool_input: {"input": "[input]"}
+- clock_tool: Returns the current time (a closed tool with no fields).
+    Input: none; send the empty object {} as its tool_input.
+    Example call:
+        tool_name: clock_tool
+        tool_input: {}
+- note_tool: Records a note (an open tool with no fields).
+    Input: the tool did not define fields.
 - final_answer: Use this tool to provide the final answer when the task is complete.
     text (string, required): The complete answer for the user.
-    Example call: {"text": "[text]"}
+    Example call:
+        tool_name: final_answer
+        tool_input: {"text": "[text]"}
 
 # --- Output Format ---
 On every turn, you MUST provide your reasoning in a 'Thought' and your action in an 'Action' block.
@@ -22,7 +34,7 @@ Your response must use this exact key-value format:
 Thought: [Your analysis and step-by-step reasoning for what to do next.]
 Action:
 tool_name: [The name of the ONE tool to use, or 'final_answer']
-tool_input: [Exactly the input that tool's entry shows: its 'Example call' object with your values.]
+tool_input: [The tool_input of that tool's Example call, with your values; for a tool with no Example call, one JSON object of the keys you send it.]
 
 The Action block is the 'tool_name:' line, then the 'tool_input:' line. Never write the tool name and its input together on one line.
 

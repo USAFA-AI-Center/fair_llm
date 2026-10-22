@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Each shipped adapter declares the concurrency floor its client side guarantees."""
 
 import pytest

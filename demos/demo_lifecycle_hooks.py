@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demo_lifecycle_hooks.py
 
 """
@@ -38,11 +37,11 @@ from fairlib import (
     LifecycleHookEvent,
     PostToolHookContext,
     PreToolHookContext,
+    ReActPlanner,
     RoleDefinition,
     SafeCalculatorTool,
     SideEffect,
     SimpleAgent,
-    SimpleReActPlanner,
     TextResult,
     ToolExecutor,
     ToolOutput,
@@ -108,7 +107,7 @@ async def main() -> None:
     tool_registry.register_tool(SafeCalculatorTool())
     tool_registry.register_tool(WeatherLookupTool())
 
-    planner = SimpleReActPlanner(llm, tool_registry)
+    planner = ReActPlanner(llm, tool_registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are an expert mathematical calculator. Your job is to perform "
         "mathematical calculations.\n"

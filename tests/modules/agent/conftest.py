@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/modules/agent/conftest.py
 """Shared agent-test fixtures.
 
@@ -197,7 +196,12 @@ def _bridge_aexecute_to_batch(executor_mock):
 
 def _make_components(memory):
     components = {
-        "planner": MagicMock(spec=AbstractPlanner, tool_registry=None, llm=None),
+        "planner": MagicMock(
+            spec=AbstractPlanner,
+            tool_registry=None,
+            llm=None,
+            max_actions_per_turn=None,
+        ),
         "tool_executor": MagicMock(spec=AbstractToolExecutor),
         "memory": memory,
         "llm": MagicMock(spec=AbstractChatModel),
@@ -205,8 +209,9 @@ def _make_components(memory):
     if isinstance(memory, MagicMock):
         components["memory"].aget_history = AsyncMock(return_value=[])
     # The spec'd planner mock would return child MagicMocks for the
-    # optional llm / tool_registry defaults; pin both to None so
-    # construction guards stay quiet unless a test overrides them. The
+    # optional llm / tool_registry / max_actions_per_turn defaults; pin
+    # them to None so construction guards stay quiet unless a test
+    # overrides them. The
     # concrete memory formatters below replace child mocks with the real
     # shape. The tagged observation format is the superset the assertion
     # styles share: multitool asserts the "Observation: [tool]" prefix,

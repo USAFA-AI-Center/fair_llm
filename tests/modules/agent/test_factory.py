@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Tests for the agent factory.
 
 Guards the regression where the new duplicate-name guard on ToolRegistry.register_tool made a
@@ -241,7 +240,7 @@ def test_multi_agent_config_round_trips_through_extract(tmp_path) -> None:
 
 def test_unknown_planner_type_raises_typed_error(tmp_path) -> None:
     """A config naming a planner fairlib does not ship ("ManagerPlanner")
-    must fail loudly instead of silently loading SimpleReActPlanner."""
+    must fail loudly and never silently load the default planner."""
     from fairlib.core.agent_config import parse_agent_document
 
     with pytest.raises(ConfigurationError):
@@ -360,28 +359,6 @@ def test_load_agent_accepts_large_max_steps(tmp_path) -> None:
     assert agent.max_steps == 999_999_999
 
 
-def test_load_agent_honors_saved_planner_type(tmp_path) -> None:
-    """load_agent builds the planner the config names, so a saved
-    ReActPlanner agent round-trips as a ReActPlanner - never silently a
-    SimpleReActPlanner."""
-    from fairlib.modules.planning.react_planner import ReActPlanner
-
-    config = tmp_path / "agent.json"
-    config.write_text(
-        json.dumps(
-            {
-                "version": "1.0",
-                "type": "agent",
-                "prompts": {},
-                "agent": {"tools": [], "planner_type": "ReActPlanner"},
-            }
-        )
-    )
-
-    agent = load_agent(str(config), _FakeLLM())
-    assert isinstance(agent.planner, ReActPlanner)
-
-
 def test_load_agent_rejects_unknown_planner_type(tmp_path) -> None:
     """The unknown-planner_type raise covers the file load path too, not
     only the multi-agent worker path."""
@@ -403,3 +380,72 @@ def test_load_agent_rejects_unknown_planner_type(tmp_path) -> None:
 
     with pytest.raises(ConfigurationError):
         load_agent(str(config), _FakeLLM())
+
+
+# The planner record a document carries.
+
+
+@pytest.mark.parametrize("name", ["SimpleReActPlanner", "MultiActionReActPlanner"])
+def test_a_removed_planner_name_is_refused_naming_the_supported_values(name) -> None:
+    from fairlib.core.agent_config import parse_agent_document
+
+    document = parse_agent_document(
+        {"prompts": {}, "agent": {"tools": [], "planner_type": name}}
+    )
+    with pytest.raises(
+        ConfigurationError,
+        match=rf"Unknown planner_type '{name}'; supported values are \['ReActPlanner'\]",
+    ):
+        AgentFactory(_FakeLLM()).from_document(document)
+
+
+def test_a_document_with_no_planner_record_builds_the_default_planner(
+    tmp_path,
+) -> None:
+    from fairlib.core.interfaces.planner import ReplyFormat
+    from fairlib.modules.planning.react_planner import ReActPlanner
+
+    config = tmp_path / "agent.json"
+    config.write_text(
+        json.dumps({"version": "1.3", "type": "agent", "agent": {"tools": []}})
+    )
+
+    agent = load_agent(str(config), _FakeLLM())
+    assert type(agent.planner) is ReActPlanner
+    assert agent.planner.reply_format is ReplyFormat.JSON_ACTION
+    assert agent.planner.max_actions_per_turn == 1
+
+
+def test_a_planner_record_reads_the_reply_format_by_value() -> None:
+    from fairlib.core.agent_config import parse_agent_document
+    from fairlib.core.interfaces.planner import ReplyFormat
+
+    spec = parse_agent_document(
+        {
+            "prompts": {},
+            "agent": {"reply_format": "key_value", "max_actions_per_turn": 1},
+        }
+    ).agent
+    assert spec.reply_format is ReplyFormat.KEY_VALUE
+    assert spec.max_actions_per_turn == 1
+    dumped = spec.model_dump(mode="json")
+    assert dumped["reply_format"] == "key_value"
+
+
+@pytest.mark.parametrize(
+    "record, message",
+    [
+        ({"reply_format": "keyvalue"}, "'key_value' or 'json_action'"),
+        ({"reply_format": 1}, "'key_value' or 'json_action'"),
+        ({"max_actions_per_turn": 0}, "greater than or equal to 1"),
+        ({"max_actions_per_turn": True}, "'max_actions_per_turn' must be an integer"),
+        ({"max_actions_per_turn": "2"}, "'max_actions_per_turn' must be an integer"),
+        ({"max_actions_per_turn": 2.0}, "'max_actions_per_turn' must be an integer"),
+    ],
+    ids=["unknown-format", "int-format", "zero", "bool", "str", "float"],
+)
+def test_a_bad_planner_record_is_refused(record, message) -> None:
+    from fairlib.core.agent_config import parse_agent_document
+
+    with pytest.raises(ConfigurationError, match=message):
+        parse_agent_document({"prompts": {}, "agent": {"tools": [], **record}})

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Adapter for local models served by Ollama.
 
 Requires a running Ollama instance (for example, ollama run llama3) and

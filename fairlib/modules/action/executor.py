@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # action/executor.py
 
 import asyncio

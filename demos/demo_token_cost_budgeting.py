@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Demo: CostBudget settles one real-model call, then refuses the next.
 
 Builds a SimpleAgent on FAIR_LLM_DEMO_MODEL with a session ceiling above one
@@ -26,9 +25,9 @@ from fairlib import (
     CostBudget,
     CostRates,
     HuggingFaceAdapter,
+    ReActPlanner,
     SideEffect,
     SimpleAgent,
-    SimpleReActPlanner,
     TextResult,
     ToolExecutor,
     ToolOutput,
@@ -67,7 +66,7 @@ async def demo_cost_gate() -> bool:
     registry = ToolRegistry()
     agent = SimpleAgent(
         llm=llm,
-        planner=SimpleReActPlanner(llm, registry),
+        planner=ReActPlanner(llm, registry),
         tool_executor=ToolExecutor(registry, BasicSecurityManager()),
         memory=WorkingMemory(),
         max_steps=2,

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """
 Golden test for arun() with validator across a 60-turn adversarial session.
 
@@ -77,6 +76,7 @@ class _ScriptedPlanner:
 
     tool_registry = None
     llm = None
+    max_actions_per_turn = None
 
     def __init__(self):
         self._call = 0

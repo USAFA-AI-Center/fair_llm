@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """The keys a tool's input takes, read from its input JSON Schema, and the one validation of a tool's input.
 
 A tool's input_schema is declared once, as a pydantic model. Its JSON
@@ -79,6 +78,7 @@ from fairlib.core.message import FINAL_ANSWER_TOOL
 
 __all__ = [
     "FinalAnswerInput",
+    "UnlistedKeysInput",
     "action_json_schema",
     "input_json_schema",
     "input_schema_keys",
@@ -302,6 +302,38 @@ class FinalAnswerInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     text: str = Field(description="The complete answer for the user.")
+
+
+class UnlistedKeysInput(BaseModel):
+    """The input model of a tool that declared input keys this model does not list.
+
+    It has no fields and allows extra keys, so validation accepts any keys
+    and passes them to the tool, which checks them against its own
+    declaration and refuses the rest. A tool's input_schema is this class
+    or a subclass that adds no fields of its own, and the tool catalog says
+    the tool declared fields that are not listed. The MCP adapter gives one
+    to a tool whose server schema declares more properties than
+    max_tool_schema_properties, and to one whose schema it cannot turn into
+    a model with fields.
+
+    Raises:
+        ConfigurationError: When a subclass is defined with an extra setting
+            other than "allow", so the declared line never sits over a model
+            that drops keys.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    @classmethod
+    def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
+        super().__pydantic_init_subclass__(**kwargs)
+        extra = cls.model_config.get("extra")
+        if extra != "allow":
+            raise ConfigurationError(
+                f"{cls.__name__} subclasses UnlistedKeysInput with "
+                f"extra={extra!r}; an UnlistedKeysInput passes every key to its "
+                "tool, so its extra stays 'allow'."
+            )
 
 
 # Keywords whose value is one subschema, a name -> subschema map, or a list

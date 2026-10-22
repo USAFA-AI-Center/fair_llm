@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # test_simple_agent.py
 import asyncio
 from unittest.mock import AsyncMock
@@ -70,17 +69,18 @@ def test_agent_calls_aget_history_not_get_history(mock_components):
 
 
 def _real_agent(role_description=None, **overrides):
+    from fairlib.core.interfaces.planner import ReplyFormat
     from fairlib.modules.action.executor import ToolExecutor
     from fairlib.modules.action.tools.registry import ToolRegistry
     from fairlib.modules.memory.base import WorkingMemory
-    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+    from fairlib.modules.planning.react_planner import ReActPlanner
     from tests.modules.planning.scripted_model import ReplyModel
 
     llm = ReplyModel("Thought: t\nAction:\ntool_name: final_answer\ntool_input: done")
     registry = ToolRegistry()
     return SimpleAgent(
         llm=llm,
-        planner=SimpleReActPlanner(llm, registry),
+        planner=ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE),
         tool_executor=ToolExecutor(registry),
         memory=WorkingMemory(),
         role_description=role_description,
@@ -233,7 +233,7 @@ def test_the_agent_binds_its_bus_on_any_abstract_security_manager():
     from fairlib.modules.action.executor import ToolExecutor
     from fairlib.modules.action.tools.registry import ToolRegistry
     from fairlib.modules.memory.base import WorkingMemory
-    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+    from fairlib.modules.planning.react_planner import ReActPlanner
     from tests.modules.planning.scripted_model import ReplyModel
 
     bound: List[Optional[AbstractEventBus]] = []
@@ -251,7 +251,7 @@ def test_the_agent_binds_its_bus_on_any_abstract_security_manager():
     registry = ToolRegistry()
     agent = SimpleAgent(
         llm=llm,
-        planner=SimpleReActPlanner(llm, registry),
+        planner=ReActPlanner(llm, registry),
         tool_executor=ToolExecutor(registry, _BusRecording()),
         memory=WorkingMemory(),
     )
@@ -259,17 +259,18 @@ def test_the_agent_binds_its_bus_on_any_abstract_security_manager():
 
 
 def _gated_agent(llm, *tools, manager=None):
+    from fairlib.core.interfaces.planner import ReplyFormat
     from fairlib.modules.action.executor import ToolExecutor
     from fairlib.modules.action.tools.registry import ToolRegistry
     from fairlib.modules.memory.base import WorkingMemory
-    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
+    from fairlib.modules.planning.react_planner import ReActPlanner
 
     registry = ToolRegistry()
     for tool in tools:
         registry.register_tool(tool)
     return SimpleAgent(
         llm=llm,
-        planner=SimpleReActPlanner(llm, registry),
+        planner=ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE),
         tool_executor=ToolExecutor(registry, manager),
         memory=WorkingMemory(),
         max_steps=3,

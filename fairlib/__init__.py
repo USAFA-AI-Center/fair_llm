@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """The fairlib public API: one import location for the framework's classes and tools.
 
 Core data types, errors, and events are imported eagerly. Everything else is
@@ -114,7 +113,6 @@ from fairlib.core.events import (
     ScheduledGroup,
     StreamFinishReason,
     StreamSource,
-    ReplyFormat,
     ConstrainedDecodingDeclinedEvent,
     AddedNullsRemovedEvent,
     SummarizationReason,
@@ -142,6 +140,7 @@ from fairlib.core.events import (
 from fairlib.core.budget import BudgetScope, CostBudget, CostRates
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.event_bus import AbstractEventBus, SubscriptionHandle
+from fairlib.core.interfaces.planner import ReplyFormat
 # isort: on
 
 # Component name -> module path, used by __getattr__ below.
@@ -258,8 +257,6 @@ _LAZY_LOAD_MAP = {
     "CheckpointWorkRunner": "fairlib.modules.orchestration",
     # Planners
     "ReActPlanner": "fairlib.modules.planning.react_planner",
-    "SimpleReActPlanner": "fairlib.modules.planning.simple_react_planner",
-    "MultiActionReActPlanner": "fairlib.modules.planning.multi_action_planner",
     "KVFinalAnswerStreamFilter": "fairlib.modules.planning.streaming",
     "JsonFinalAnswerStreamFilter": "fairlib.modules.planning.streaming",
     "final_answer_stream_filter": "fairlib.modules.planning.streaming",
@@ -607,8 +604,6 @@ __all__ = [
     "CheckpointWorkRunner",
     # Planners
     "ReActPlanner",
-    "SimpleReActPlanner",
-    "MultiActionReActPlanner",
     "KVFinalAnswerStreamFilter",
     "JsonFinalAnswerStreamFilter",
     "final_answer_stream_filter",
@@ -891,8 +886,6 @@ if TYPE_CHECKING:
 
     # Planners
     from fairlib.modules.planning.react_planner import ReActPlanner
-    from fairlib.modules.planning.simple_react_planner import SimpleReActPlanner
-    from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
     from fairlib.modules.planning.streaming import (
         JsonFinalAnswerStreamFilter,
         KVFinalAnswerStreamFilter,

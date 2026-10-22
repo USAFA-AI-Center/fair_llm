@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demo_mcp_hostile_server.py
 """
 A hostile MCP server: what reaches the model by default, and when hardened.
@@ -48,10 +47,10 @@ from fairlib import (
     MCPServerConfig,
     ModelRequestEvent,
     PlannerParseError,
+    ReActPlanner,
     RoleDefinition,
     SafeCalculatorTool,
     SimpleAgent,
-    SimpleReActPlanner,
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
@@ -121,7 +120,7 @@ def build_agent(
     llm: HuggingFaceAdapter, registry: CompositeToolRegistry, bus: AgentEventBus
 ) -> SimpleAgent:
     """An agent over the given registry that publishes its events on bus."""
-    planner = SimpleReActPlanner(llm, registry)
+    planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a careful assistant. Use the tools you are given, and report "
         "the result in one sentence."

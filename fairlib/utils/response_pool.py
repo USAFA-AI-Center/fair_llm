@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Deterministic response-template cycling utilities.
 
 ResponsePool is a tiny primitive for places that need varied but predictable

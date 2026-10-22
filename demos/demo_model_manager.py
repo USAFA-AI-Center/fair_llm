@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # demo_model_manager.py
 """
 One small app with three model roles, written once - then the deployment changes

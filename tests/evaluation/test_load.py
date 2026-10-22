@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """fairlib.evaluation.load: concurrent load against a chat model, its report, and its baseline.
 
 run_load drives one model at a fixed concurrency on one call entry and

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """ModelInvocation: one accounting event per one-shot model call, never content."""
 
 import dataclasses

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Exercise the documented default-deny configuration through real agent runs."""
 
 from __future__ import annotations

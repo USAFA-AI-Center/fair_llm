@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Provider usage blocks mapped onto the Usage record, in one place.
 
 Each provider reports token counts and a stop reason in its own shape and

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Two-sided RAG grounding: cite-only retrieval, then citation verification.
 
 The agent below has one tool, RAGQueryTool, over a two-document knowledge
@@ -34,9 +33,9 @@ from fairlib import (
     Document,
     HuggingFaceAdapter,
     RAGQueryTool,
+    ReActPlanner,
     RoleDefinition,
     SimpleAgent,
-    SimpleReActPlanner,
     ToolExecutor,
     ToolRegistry,
     WorkingMemory,
@@ -98,7 +97,7 @@ async def main() -> None:
     rag_tool = RAGQueryTool(InMemoryRetriever(KNOWLEDGE_BASE), top_k=2)
     tool_registry = ToolRegistry()
     tool_registry.register_tool(rag_tool)
-    planner = SimpleReActPlanner(llm, tool_registry)
+    planner = ReActPlanner(llm, tool_registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You answer questions about the FAIR-LLM framework. You MUST call the "
         "'search_knowledge_base' tool before answering, and your final answer "

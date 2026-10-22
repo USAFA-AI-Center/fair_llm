@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Render a tool's input schema into model-readable text.
 
 The prompt catalog and the executor's validation-error observation both use
@@ -15,9 +14,9 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
-from fairlib.core.errors import ConfigurationError
+from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.json_utils import (
     MAX_QUOTED_KEY_CHARS,
@@ -26,9 +25,12 @@ from fairlib.core.limits import (
     bounded,
     exact_isinstance,
     exact_str,
+    exception_text,
+    exception_type_name,
     type_name,
 )
 from fairlib.core.tool_input_schema import (
+    UnlistedKeysInput,
     input_json_schema,
     input_schema_keys,
     input_schema_required,
@@ -45,12 +47,25 @@ __all__ = [
     "undeclared_keys_message",
     "input_errors_message",
     "example_placeholder",
+    "NO_FIELDS_CLOSED_LINE",
 ]
 
 # The indent of every hint line under a catalog entry's summary line.
 _HINT_INDENT = "    "
 
-# The deepest nested object an example call spells out below the fields a
+# The field line of a schema with no fields. Closed: the tool takes exactly
+# the empty object. Open: the schema allows other keys and defines none.
+# Unlisted: the input model is an UnlistedKeysInput, so the tool declared
+# keys the model does not list.
+NO_FIELDS_CLOSED_LINE = (
+    f"{_HINT_INDENT}Input: none; send the empty object {{}} as its tool_input."
+)
+NO_FIELDS_OPEN_LINE = f"{_HINT_INDENT}Input: the tool did not define fields."
+NO_FIELDS_UNLISTED_LINE = (
+    f"{_HINT_INDENT}Input: the tool declared fields that are not listed here."
+)
+
+# The deepest nested object an example spells out below the fields a
 # tool's input names directly; a deeper one (a recursive model's) is left
 # out of the example or shown empty.
 _EXAMPLE_DEPTH = 8
@@ -71,6 +86,7 @@ class _Schema:
             properties if isinstance(properties, dict) else {}
         )
         self.required: frozenset[str] = frozenset(input_schema_required(schema))
+        self.closed: bool = root.get("additionalProperties") is False
 
     def resolve(self, node: object) -> tuple[dict[str, Any], Optional[str]]:
         """node with its $ref followed, and the definition's name; a schema that is not an object reads as {} (any value)."""
@@ -177,7 +193,11 @@ def render_schema_fields(schema: object) -> str:
     """Render one indented "key (type, requiredness): description" line per input property.
 
     Each line names the property by its wire key, in declaration order. A
-    schema with no properties renders a single "(no input)" line.
+    schema with no properties renders one directive line instead: the
+    closed line (send the empty object) when its input JSON Schema states
+    additionalProperties false, the unlisted line when it is an
+    UnlistedKeysInput, and the open line (the tool did not define fields)
+    for any other schema that allows other keys.
 
     Raises:
         ConfigurationError: when the schema has no input JSON Schema
@@ -185,7 +205,11 @@ def render_schema_fields(schema: object) -> str:
     """
     read = _Schema(schema)
     if not read.properties:
-        return f"{_HINT_INDENT}(no input)"
+        if read.closed:
+            return NO_FIELDS_CLOSED_LINE
+        if exact_isinstance(schema, type) and issubclass(schema, UnlistedKeysInput):
+            return NO_FIELDS_UNLISTED_LINE
+        return NO_FIELDS_OPEN_LINE
     lines = []
     for key, value in read.properties.items():
         raw = value if isinstance(value, dict) else {}
@@ -323,7 +347,7 @@ def _example_value(
 
 
 def example_placeholder(slot: str) -> str:
-    """The text an Example call writes for a value the model fills in: the slot's key in brackets."""
+    """The text an example writes for a value the model fills in: the slot's key in brackets."""
     return f"[{slot}]"
 
 
@@ -350,26 +374,114 @@ def render_schema_example(schema: object) -> str:
     return json.dumps(example)
 
 
-def render_schema_hint(schema: object) -> str:
-    """The field lines plus an example call, as the tool catalog and the validation-error observation both show them.
+def render_schema_hint(
+    schema: object,
+    *,
+    tool_name: Optional[str] = None,
+    example_call: Optional[Callable[[str, str], str]] = None,
+) -> str:
+    """The field lines plus an example, as the tool catalog and the validation-error observation both show them.
 
-    A schema with no fields shows the empty call {} when it is closed (its
-    input JSON Schema states additionalProperties false), so every tool the
-    model calls has an example to copy. A schema with no fields that allows
-    any key shows no example call: {} would teach it to send nothing.
+    The example's tool_input text is render_schema_example's: the empty
+    object {} for a closed schema with no fields, so every tool the model
+    calls has an example to copy. A schema with no fields that allows other
+    keys shows no example: {} would teach it to send nothing.
+
+    With no example_call the example is the tool_input object alone,
+    labelled "Example input:", the form the executor's refusal shows; the
+    label "Example call:" names a whole call. example_call, given with
+    tool_name, writes the example in a planner's own call syntax: it is
+    called with the tool name and the tool_input text and returns the
+    example's text, which is checked to be an exact str that contains the
+    tool_input text; each of its lines is indented under the entry. It is never called for a schema
+    that shows no example.
 
     Raises:
-        ConfigurationError: as render_schema_fields.
+        ConfigurationError: as render_schema_fields; when only one of
+            tool_name and example_call is given, tool_name is not a str, or
+            example_call is not callable; when example_call returns
+            anything but an exact str that contains the tool_input text,
+            or raises an exception that is not a fairlib error (chained).
+            A fairlib error example_call raises passes through unchanged.
     """
-    if not input_schema_keys(schema):
-        fields = render_schema_fields(schema)
-        if input_json_schema(schema).get("additionalProperties") is False:
-            return f"{fields}\n{_HINT_INDENT}Example call: {{}}"
+    name = _checked_renderer(tool_name, example_call)
+    fields = render_schema_fields(schema)
+    if input_schema_keys(schema):
+        input_text = render_schema_example(schema)
+    elif input_json_schema(schema).get("additionalProperties") is False:
+        input_text = "{}"
+    else:
         return fields
-    return (
-        f"{render_schema_fields(schema)}\n"
-        f"{_HINT_INDENT}Example call: {render_schema_example(schema)}"
-    )
+    if name is None or example_call is None:
+        return f"{fields}\n{_HINT_INDENT}Example input: {input_text}"
+    shown = _rendered_example(name, example_call, input_text)
+    return "\n".join([fields] + [f"{_HINT_INDENT}{line}" for line in shown.split("\n")])
+
+
+def _quoted_tool(name: str) -> str:
+    """A tool name quoted and bounded for a refusal."""
+    return repr(bounded(name, MAX_QUOTED_KEY_CHARS))
+
+
+def _checked_renderer(tool_name: object, example_call: object) -> Optional[str]:
+    """tool_name as an exact str when an example renderer is given with it, None when neither is.
+
+    Raises:
+        ConfigurationError: as render_schema_hint, for the arguments.
+    """
+    if tool_name is None and example_call is None:
+        return None
+    if tool_name is None:
+        raise ConfigurationError(
+            "An example renderer needs the tool name it renders; pass "
+            "tool_name with example_call."
+        )
+    if not exact_isinstance(tool_name, str):
+        raise ConfigurationError(
+            f"A tool name must be a str; got {type_name(tool_name)}."
+        )
+    name = exact_str(tool_name)
+    if example_call is None:
+        raise ConfigurationError(
+            f"The tool name {_quoted_tool(name)} was given with no example "
+            "renderer; pass example_call with tool_name."
+        )
+    if not callable(example_call):
+        raise ConfigurationError(
+            f"The example renderer of {_quoted_tool(name)} must be callable; "
+            f"got {type_name(example_call)}."
+        )
+    return name
+
+
+def _rendered_example(
+    name: str, example_call: Callable[[str, str], str], input_text: str
+) -> str:
+    """The text example_call returns for name and input_text, checked.
+
+    Raises:
+        ConfigurationError: as render_schema_hint, for the renderer's result.
+    """
+    try:
+        shown = example_call(name, input_text)
+    except Exception as exc:  # noqa: BLE001 - a renderer is caller code
+        if exact_isinstance(exc, FairlibError):
+            raise
+        raise ConfigurationError(
+            f"The example renderer of {_quoted_tool(name)} raised "
+            f"{exception_type_name(exc)}: {exception_text(exc)}"
+        ) from exc
+    if type(shown) is not str:
+        raise ConfigurationError(
+            f"The example renderer of {_quoted_tool(name)} must return a str; "
+            f"got {type_name(shown)}."
+        )
+    if input_text not in shown:
+        raise ConfigurationError(
+            f"The example of {_quoted_tool(name)} must hold its tool_input "
+            "text verbatim."
+        )
+    return shown
 
 
 def render_side_effect_hint(side_effect: SideEffect, parallel_read_only: bool) -> str:

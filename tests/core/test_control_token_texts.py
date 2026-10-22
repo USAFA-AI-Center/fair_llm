@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """The control-token declaration on AbstractChatModel and the base neutralizer."""
 
 from __future__ import annotations

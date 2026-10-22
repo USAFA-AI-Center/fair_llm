@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """
 Abstract interface for an agent's Perception system: the stage that takes raw
 input from the environment and turns it into a clean, usable form for the

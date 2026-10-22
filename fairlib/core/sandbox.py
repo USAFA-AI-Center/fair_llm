@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """Public types of the bounded subprocess seam.
 
 A security manager runs a registered entry point in a child process under

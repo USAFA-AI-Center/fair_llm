@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # action/tools/registry.py
 """
 The concrete in-process tool registry.

@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # test_gemini_conformance.py
 
 """The GeminiAdapter through the shared chat-model conformance suite.

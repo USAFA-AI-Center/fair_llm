@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """SimpleAgent must work with ANY AbstractPlanner subclass.
 
 These tests enforce the abstract-design invariant on SimpleAgent: no
@@ -101,8 +100,7 @@ class TestSimpleAgentHasNoConcreteCoupling:
         from fairlib.modules.agent import simple_agent
 
         src = inspect.getsource(simple_agent)
-        assert "SimpleReActPlanner" not in src
-        assert "from fairlib.modules.planning.react_planner" not in src
+        assert "fairlib.modules.planning" not in src
 
     def test_source_has_no_isinstance_on_planner(self):
         from fairlib.modules.agent import simple_agent
@@ -990,3 +988,343 @@ def test_a_tool_observation_check_names_a_model_whose_type_name_raises():
     step = Message(role="assistant", content="")
     with pytest.raises(ConfigurationError, match="does not declare tool_results"):
         SimpleAgent._checked_observation(fake, step, observation)
+
+
+class _CountingPlanner(_FakePlanner):
+    """A fake planner that states a per-turn count and records the bus bound into it."""
+
+    def __init__(self, steps=(), *, count=None, llm=None, registry=None):
+        super().__init__(list(steps))
+        self._count = count
+        self._llm = llm
+        self._registry = registry
+        self.bound_bus = None
+
+    @property
+    def max_actions_per_turn(self):
+        return self._count
+
+    @property
+    def llm(self):
+        return self._llm
+
+    @property
+    def tool_registry(self):
+        return self._registry
+
+    def bind_event_bus(self, bus):
+        self.bound_bus = bus
+
+
+def _echo_batch(size):
+    return ToolCallBatch(
+        thought=Thought(text="call"),
+        actions=tuple(
+            Action(tool_name="echo", tool_input={"input": f"call {index}"})
+            for index in range(size)
+        ),
+        raw_text=f"a reply of {size} calls",
+    )
+
+
+def _counted_agent(planner, registry=None, bus=None, llm=None):
+    return SimpleAgent(
+        llm=llm if llm is not None else _DummyLLM(),
+        planner=planner,
+        tool_executor=ToolExecutor(
+            registry if registry is not None else ToolRegistry()
+        ),
+        memory=WorkingMemory(),
+        events=bus,
+    )
+
+
+def _ceiling_limit(value):
+    from fairlib.core.config import settings_overlay
+
+    return settings_overlay({"limits.agent.max_actions_per_turn_ceiling": value})
+
+
+async def _observations(agent):
+    history = await agent.memory.aget_history()
+    return [m for m in history if m.metadata.get(OBSERVATION_MARKER_KEY)]
+
+
+class TestThePerTurnCeilingIsThePlannersCount:
+    def test_a_planner_states_no_count_by_default(self):
+        assert _FakePlanner([]).max_actions_per_turn is None
+
+    def test_simple_agent_takes_no_max_actions_per_turn_argument(self):
+        assert "max_actions_per_turn" not in inspect.signature(SimpleAgent).parameters
+
+    def test_a_planner_that_states_four_gives_a_ceiling_of_four(self):
+        agent = _counted_agent(_CountingPlanner(count=4))
+        assert agent.max_actions_per_turn == 4
+
+    @pytest.mark.asyncio
+    async def test_a_planner_that_states_none_is_unbounded_under_the_shipped_limit(
+        self,
+    ):
+        from fairlib.core.events import ToolCallPostEvent
+
+        registry = _echo_registry()
+        planner = _CountingPlanner(
+            [_echo_batch(20), FinalAnswer(text="done")], registry=registry
+        )
+        agent = _counted_agent(planner, registry)
+        calls = []
+        agent.events.subscribe(ToolCallPostEvent, calls.append)
+        assert agent.max_actions_per_turn is None
+        assert await agent.arun("hi") == "done"
+        assert [call.succeeded for call in calls] == [True] * 20
+
+    @pytest.mark.asyncio
+    async def test_a_planner_that_states_none_takes_a_set_limit_as_its_ceiling(self):
+        from fairlib.core.event_bus import AgentEventBus
+        from fairlib.core.events import PlannerParseErrorEvent
+
+        bus = AgentEventBus()
+        errors = []
+        bus.subscribe(PlannerParseErrorEvent, errors.append)
+        registry = _echo_registry()
+        planner = _CountingPlanner(
+            [_echo_batch(4), FinalAnswer(text="done")], registry=registry
+        )
+        with _ceiling_limit(3):
+            agent = _counted_agent(planner, registry, bus)
+        assert agent.max_actions_per_turn == 3
+        assert await agent.arun("hi") == "done"
+        assert await _observations(agent) == []
+        assert [e.raw_output for e in errors] == ["a reply of 4 calls"]
+
+    def test_a_stated_count_above_a_set_limit_is_refused_naming_both(self):
+        from fairlib.core.errors import ConfigurationError
+
+        with _ceiling_limit(3):
+            with pytest.raises(ConfigurationError) as caught:
+                _counted_agent(_CountingPlanner(count=5))
+        message = str(caught.value)
+        assert "max_actions_per_turn=5" in message
+        assert "max_actions_per_turn_ceiling=3" in message
+
+    def test_a_stated_count_equal_to_a_set_limit_is_accepted(self):
+        with _ceiling_limit(3):
+            agent = _counted_agent(_CountingPlanner(count=3))
+        assert agent.max_actions_per_turn == 3
+
+    @pytest.mark.parametrize("count", [0, True, 2.0, "2"], ids=repr)
+    def test_a_planner_count_that_is_not_an_int_of_at_least_1_is_refused(self, count):
+        from fairlib.core.errors import ConfigurationError
+
+        planner = _CountingPlanner(count=count)
+        with pytest.raises(ConfigurationError, match="max_actions_per_turn"):
+            _counted_agent(planner)
+        assert planner.bound_bus is None
+
+
+def _refused_assignment(case):
+    """The planner each refused-assignment case assigns, under the limit it runs with."""
+    if case == "a different llm":
+        return _CountingPlanner(llm=_DummyLLM()), None
+    if case == "a foreign registry":
+        return _CountingPlanner(registry=ToolRegistry()), None
+    if case == "a bad count":
+        return _CountingPlanner(count=0), None
+    return _CountingPlanner(count=5), 3
+
+
+class TestAssigningAPlannerRunsTheConstructionChecks:
+    @pytest.mark.parametrize(
+        "case",
+        ["a different llm", "a foreign registry", "a bad count", "above the limit"],
+    )
+    def test_a_refused_planner_leaves_the_current_one_in_place(self, case):
+        from contextlib import nullcontext
+
+        from fairlib.core.errors import ConfigurationError
+
+        llm = _DummyLLM()
+        registry = ToolRegistry()
+        refused, limit = _refused_assignment(case)
+        current = _CountingPlanner(count=2, llm=llm, registry=registry)
+        with _ceiling_limit(limit) if limit is not None else nullcontext():
+            agent = _counted_agent(current, registry, llm=llm)
+            with pytest.raises(ConfigurationError):
+                agent.planner = refused
+        assert agent.planner is current
+        assert agent.max_actions_per_turn == 2
+        assert refused.bound_bus is None
+        assert current.bound_bus is agent.events
+
+    @pytest.mark.asyncio
+    async def test_an_accepted_planner_is_bound_to_the_agents_bus_and_sets_the_ceiling(
+        self,
+    ):
+        from fairlib.core.events import PlannerParseErrorEvent
+
+        registry = _echo_registry()
+        agent = _counted_agent(_CountingPlanner(registry=registry), registry)
+        errors = []
+        agent.events.subscribe(PlannerParseErrorEvent, errors.append)
+        swapped = _CountingPlanner(
+            [_echo_batch(3), FinalAnswer(text="done")], count=2, registry=registry
+        )
+
+        agent.planner = swapped
+
+        assert agent.planner is swapped
+        assert swapped.bound_bus is agent.events
+        assert agent.max_actions_per_turn == 2
+        assert await agent.arun("hi") == "done"
+        assert await _observations(agent) == []
+        assert [e.raw_output for e in errors] == ["a reply of 3 calls"]
+
+
+class _RaisingPlanner(_CountingPlanner):
+    """A planner one of whose members, read by the agent's checks, raises."""
+
+    def __init__(self, member, error, **kwargs):
+        super().__init__(**kwargs)
+        self._raising = member
+        self._error = error
+
+    def _read(self, member, value):
+        if member == self._raising:
+            raise self._error
+        return value
+
+    @property
+    def max_actions_per_turn(self):
+        return self._read("max_actions_per_turn", self._count)
+
+    @property
+    def llm(self):
+        return self._read("llm", self._llm)
+
+    @property
+    def tool_registry(self):
+        return self._read("tool_registry", self._registry)
+
+
+_READ_MEMBERS = ["max_actions_per_turn", "llm", "tool_registry"]
+
+
+class TestAPlannerMemberThatRaisesIsAConfigurationError:
+    @pytest.mark.parametrize("member", _READ_MEMBERS)
+    @pytest.mark.parametrize("when", ["construction", "assignment"])
+    def test_a_foreign_exception_is_refused_naming_the_planner_chained(
+        self, member, when
+    ):
+        from fairlib.core.errors import ConfigurationError
+
+        registry = ToolRegistry()
+        error = RuntimeError("boom")
+        planner = _RaisingPlanner(member, error, registry=registry)
+        with pytest.raises(ConfigurationError) as caught:
+            if when == "construction":
+                _counted_agent(planner, registry)
+            else:
+                agent = _counted_agent(_CountingPlanner(registry=registry), registry)
+                agent.planner = planner
+        assert type(caught.value) is ConfigurationError
+        assert str(caught.value) == (
+            f"SimpleAgent could not read _RaisingPlanner.{member}: RuntimeError: boom"
+        )
+        assert caught.value.__cause__ is error
+        assert planner.bound_bus is None
+
+    @pytest.mark.parametrize("member", _READ_MEMBERS)
+    def test_a_fairlib_error_passes_through_unchanged(self, member):
+        from fairlib.core.errors import PlannerParseError
+
+        registry = ToolRegistry()
+        error = PlannerParseError("planner says no")
+        with pytest.raises(PlannerParseError) as caught:
+            _counted_agent(_RaisingPlanner(member, error, registry=registry), registry)
+        assert caught.value is error
+
+
+@pytest.mark.asyncio
+async def test_a_react_planner_assigned_later_emits_on_the_agents_bus():
+    import json
+
+    from fairlib.core.events import ConstrainedDecodingDeclinedEvent
+    from fairlib.modules.planning.react_planner import ReActPlanner
+    from tests.modules.planning.scripted_model import SchemaReplyModel
+
+    answer = json.dumps(
+        {
+            "thought": "t",
+            "action": {"tool_name": "final_answer", "tool_input": {"text": "done"}},
+        }
+    )
+    llm = SchemaReplyModel(answer, refusal="the schema is not carried")
+    registry = ToolRegistry()
+    agent = _counted_agent(
+        _CountingPlanner(llm=llm, registry=registry), registry, llm=llm
+    )
+    declined = []
+    agent.events.subscribe(ConstrainedDecodingDeclinedEvent, declined.append)
+
+    agent.planner = ReActPlanner(llm, registry, stream=False, constrained_decoding=True)
+
+    assert await agent.arun("hi") == "done"
+    assert [event.reason for event in declined] == ["the schema is not carried"]
+
+
+class TestARefusedConstructionBindsNoPlanner:
+    @pytest.mark.parametrize("check", ["the executor's bus", "the budget"])
+    def test_the_planner_is_not_bound_when_a_later_check_refuses(self, check):
+        from fairlib.core.errors import ConfigurationError
+        from fairlib.core.event_bus import AgentEventBus
+
+        registry = ToolRegistry()
+        planner = _CountingPlanner(registry=registry)
+        if check == "the executor's bus":
+            executor = ToolExecutor(registry, events=AgentEventBus())
+            extra = {}
+        else:
+            executor = ToolExecutor(registry)
+            extra = {"budget": "not a budget"}
+        with pytest.raises(ConfigurationError):
+            SimpleAgent(
+                llm=_DummyLLM(),
+                planner=planner,
+                tool_executor=executor,
+                memory=WorkingMemory(),
+                **extra,
+            )
+        assert planner.bound_bus is None
+
+
+class TestTheOversizedTurnRefusal:
+    def test_the_refusal_tells_the_model_the_count_and_carries_the_reply(self):
+        from fairlib.core.errors import PlannerParseError
+        from fairlib.modules.agent.turn_normalize import normalize_step
+
+        with pytest.raises(PlannerParseError) as caught:
+            normalize_step(_echo_batch(3), max_actions_per_turn=2)
+        assert str(caught.value) == (
+            "This turn holds 3 tool calls; a turn may hold at most 2. "
+            "Issue at most 2 calls in one turn."
+        )
+        assert caught.value.raw_output == "a reply of 3 calls"
+
+    def test_a_batch_with_no_reply_text_refuses_with_no_raw_output(self):
+        from fairlib.core.errors import PlannerParseError
+        from fairlib.modules.agent.turn_normalize import normalize_step
+
+        batch = ToolCallBatch(
+            thought=Thought(text="t"),
+            actions=(Action("echo", "x"), Action("echo", "y")),
+        )
+        with pytest.raises(PlannerParseError) as caught:
+            normalize_step(batch, max_actions_per_turn=1)
+        assert caught.value.raw_output is None
+
+    def test_no_count_bounds_nothing(self):
+        from fairlib.modules.agent.turn_normalize import normalize_step
+
+        thought, actions = normalize_step(_echo_batch(30), max_actions_per_turn=None)
+        assert thought.text == "call"
+        assert len(actions) == 30

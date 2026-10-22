@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 """The enclosing security manager's bag is the ceiling of an agent run and of a dispatch.
 
 An executor with no manager of its own runs under the manager of the
@@ -45,7 +44,6 @@ from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.memory.base import WorkingMemory
-from fairlib.modules.planning.multi_action_planner import MultiActionReActPlanner
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from tests.modules.planning.scripted_model import GatedScriptModel
@@ -175,7 +173,7 @@ def _agent(llm, *tools: AbstractTool, manager=None, **kwargs: Any) -> SimpleAgen
     registry = _registry(*tools)
     return SimpleAgent(
         llm=llm,
-        planner=MultiActionReActPlanner(llm, registry),
+        planner=ReActPlanner(llm, registry, max_actions_per_turn=16),
         tool_executor=ToolExecutor(registry, manager),
         memory=WorkingMemory(),
         max_steps=6,
