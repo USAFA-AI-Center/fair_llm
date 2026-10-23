@@ -906,3 +906,23 @@ def test_every_integer_setting_has_a_ceiling() -> None:
         )
     ]
     assert unbounded == []
+
+
+def test_the_shipped_rag_paths_are_the_schema_defaults() -> None:
+    """settings.yml and the schema carry one value for each RAG path."""
+    import yaml
+
+    from fairlib.core.config_schemas import RAGPathSettings
+
+    shipped = Path(fairlib.__file__).with_name("config") / "settings.yml"
+    paths = yaml.safe_load(shipped.read_text(encoding="utf-8"))["rag_system"]["paths"]
+
+    assert paths == RAGPathSettings().model_dump()
+    assert paths["files_directory"] == "./uploads"
+
+
+def test_the_rag_paths_carry_only_the_folder_fairlib_reads() -> None:
+    """files_directory is the one RAG path fairlib reads, so it is the only one there."""
+    from fairlib.core.config_schemas import RAGPathSettings
+
+    assert set(RAGPathSettings.model_fields) == {"files_directory"}

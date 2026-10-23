@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # autograder_common.py
 """Helpers the two committee autograder demos share.
 
@@ -49,12 +49,6 @@ def create_agent(
 ) -> SimpleAgent:
     """Build a SimpleAgent with a ReActPlanner, a ToolExecutor and WorkingMemory.
 
-    role_description becomes the planner's role definition, the role the
-    model is prompted with. A toolless agent still gets a ToolExecutor over
-    an empty ToolRegistry. stateless suits committee seats that plan every
-    delegation fresh. Passing events shares one bus between the agent and
-    its executor, so tool events reach the caller's subscribers.
-
     Args:
         security_manager: The manager the executor binds for every dispatch.
             A tool that runs code, such as CodeExecutionTool, needs one that
@@ -70,7 +64,6 @@ def create_agent(
     planner = ReActPlanner(llm, registry, prompt_builder)
     planner.prompt_builder.role_definition = RoleDefinition(role_description)
     executor = ToolExecutor(registry, security_manager, events=events)
-    # max_steps is passed only when given, so None keeps SimpleAgent's default.
     options: Dict[str, Any] = {} if max_steps is None else {"max_steps": max_steps}
     return SimpleAgent(
         llm,
@@ -103,7 +96,6 @@ def setup_knowledge_base(materials_path: str) -> Optional[LongTermMemory]:
             "grading without the fact checker."
         )
         return None
-    # Telemetry off: the demo sends no product analytics on a user's behalf.
     client = chromadb.Client(ChromaSettings(anonymized_telemetry=False))
     store = ChromaDBVectorStore(
         embedder=SentenceTransformerEmbedder(),

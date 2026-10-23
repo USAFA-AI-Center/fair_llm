@@ -99,7 +99,8 @@ def print_section(title: str, width: int = 70):
     """Print a formatted section header."""
     print("\n" + "=" * width)
     print(f"  {title}")
-    print("=" * width) 
+    print("=" * width)
+
 
 def create_worker_agent(
     llm,
@@ -376,7 +377,7 @@ async def main() -> int:
     """
     print_section("FAIR-LLM SHOWCASE: Multi-Agent Research Team")
 
-    # configure mcp tool registry 
+    # configure mcp tool registry
     brave = MCPToolRegistry(tool_prefix="mcp")
     sse_url = os.environ.get("BRAVE_MCP_SSE_URL", DEFAULT_BRAVE_SSE_URL)
 

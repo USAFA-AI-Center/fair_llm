@@ -171,11 +171,8 @@ class SecuritySettings(BaseModel):
 class RAGPathSettings(BaseModel):
     """Schema for RAG system paths."""
 
-    files_directory: str = "/app/docs"
-    """Directory for storing uploaded documents"""
-
-    vector_store_dir: str = "/app/vector_store"
-    """Directory for vector store files (e.g., FAISS)"""
+    files_directory: str = "./uploads"
+    """Folder DocumentProcessor saves uploads into and its folder readers default to."""
 
 
 class DocumentProcessingSettings(BaseModel):
@@ -250,7 +247,7 @@ class RAGSystemSettings(BaseModel):
     """Schema for the complete RAG system, usable by any retrieval pipeline."""
 
     paths: RAGPathSettings = Field(default_factory=RAGPathSettings)
-    """File and storage paths"""
+    """The folder DocumentProcessor saves uploads into and reads by default."""
 
     document_processing: DocumentProcessingSettings = Field(
         default_factory=DocumentProcessingSettings

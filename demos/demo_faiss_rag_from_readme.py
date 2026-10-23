@@ -68,10 +68,9 @@ async def main():
 
     rag_cfg = getattr(settings, "rag_system", None)
 
-    # Paths
-    index_dir = Path(
-        getattr(getattr(rag_cfg, "paths", None), "vector_store_dir", "out/vector_store")
-    ).resolve()
+    # The demo's own folder for the FAISS store, under the git-ignored
+    # demos/outputs/; it is removed again at the end of the run.
+    index_dir = Path(__file__).resolve().parent / "outputs" / "faiss_rag_from_readme"
     index_dir.mkdir(parents=True, exist_ok=True)
 
     # Models

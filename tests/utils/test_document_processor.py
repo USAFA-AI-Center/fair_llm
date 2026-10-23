@@ -8,6 +8,7 @@ import pytest
 
 import fairlib.utils.document_processor as dp_mod
 from fairlib.core.errors import DocumentProcessingError
+from fairlib.core.optional_deps import MissingExtraError
 
 
 def _mk_proc(tmp_path, exts=None, max_chars=80, enable_ocr=False):
@@ -31,13 +32,78 @@ def _write(tmp_path, rel, data: bytes):
     return str(p)
 
 
-def test_init_uses_config_and_creates_dir(tmp_path):
+def test_init_uses_config(tmp_path):
     tool = _mk_proc(tmp_path, exts=[".txt"], max_chars=50)
 
-    assert Path(tool.files_directory).exists()
+    assert tool.files_directory == str(tmp_path / "files")
     assert isinstance(tool.supported_extensions, set)
     assert ".txt" in tool.supported_extensions
     assert tool.get_stats()["files_processed"] == 0
+
+
+def test_init_leaves_a_missing_files_directory_absent(tmp_path):
+    """Constructing a processor creates no folder; only an upload writes one."""
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+
+    assert not Path(tool.files_directory).exists()
+
+
+def test_reading_with_default_settings_creates_nothing_in_the_working_directory(
+    tmp_path, monkeypatch
+):
+    """A processor built from the shipped settings reads a file and leaves the cwd as it was."""
+    source = _write(tmp_path, "inputs/rubric.txt", b"rubric body")
+    workdir = tmp_path / "workdir"
+    workdir.mkdir()
+    monkeypatch.chdir(workdir)
+
+    text = dp_mod.DocumentProcessor().read_file_text(source)
+
+    assert text == "rubric body"
+    assert list(workdir.iterdir()) == []
+
+
+def test_save_uploaded_file_creates_a_missing_files_directory(tmp_path):
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+
+    saved = tool.save_uploaded_file({"name": "notes.txt", "content": b"hello"})
+
+    assert Path(tool.files_directory).is_dir()
+    assert Path(saved).parent == Path(tool.files_directory).resolve()
+    assert Path(saved).read_bytes() == b"hello"
+
+
+def test_save_uploaded_file_surfaces_a_files_directory_it_cannot_create(tmp_path):
+    """A files_directory under a regular file fails at the write as a filesystem error."""
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a folder")
+    tool = dp_mod.DocumentProcessor(
+        {"files_directory": str(blocker / "files"), "supported_extensions": {".txt"}}
+    )
+
+    with pytest.raises(NotADirectoryError):
+        tool.save_uploaded_file({"name": "notes.txt", "content": b"hello"})
+
+
+@pytest.mark.parametrize(
+    "reader", ["load_documents_from_folder", "load_whole_documents"]
+)
+def test_folder_readers_refuse_a_missing_default_folder(tmp_path, reader):
+    """With no folder passed, a files_directory that does not exist is an error, not an empty corpus."""
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+
+    with pytest.raises(FileNotFoundError):
+        getattr(tool, reader)()
+
+
+@pytest.mark.parametrize(
+    "reader", ["load_documents_from_folder", "load_whole_documents"]
+)
+def test_folder_readers_refuse_a_missing_explicit_folder(tmp_path, reader):
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+
+    with pytest.raises(FileNotFoundError):
+        getattr(tool, reader)(str(tmp_path / "absent"))
 
 
 def test_save_uploaded_file_bytes_and_base64(tmp_path):
@@ -193,6 +259,7 @@ def test_save_uploaded_file_refuses_symlink_target(tmp_path):
     # in the open syscall and surfaces as the typed error; the link target
     # is never written through.
     tool = _mk_proc(tmp_path, exts=[".txt"])
+    Path(tool.files_directory).mkdir()
     victim = Path(tool.files_directory) / "victim.txt"
     victim.write_bytes(b"original")
     link = Path(tool.files_directory) / "upload.txt"
@@ -202,20 +269,42 @@ def test_save_uploaded_file_refuses_symlink_target(tmp_path):
     assert victim.read_bytes() == b"original"
 
 
-def test_extract_text_with_fallback_text_ok(tmp_path):
+def test_extract_segments_text_ok(tmp_path):
     tool = _mk_proc(tmp_path, exts=[".txt"])
     p = _write(tmp_path, "files/ok.txt", b"line1\n\nline2")
-    segs = tool.extract_text_with_fallback(p)
+    segs = tool.extract_segments(p)
     assert segs and segs[0]["text"].startswith("line1")
     # stats updated
     assert tool.get_stats()["files_processed"] == 1
 
 
-def test_extract_text_with_fallback_unsupported_extension(tmp_path):
+@pytest.mark.parametrize(
+    "reader", ["extract_segments", "process_file", "read_file_text"]
+)
+def test_an_explicit_file_with_an_unsupported_extension_is_refused(tmp_path, reader):
+    """A file the processor has no extractor for raises; it never reads as empty."""
     tool = _mk_proc(tmp_path, exts=[".txt"])
     p = _write(tmp_path, "files/a.bin", b"raw")
-    segs = tool.extract_text_with_fallback(p)
-    assert segs == []
+
+    with pytest.raises(DocumentProcessingError, match=r"a\.bin.*\.bin"):
+        getattr(tool, reader)(p)
+    assert tool.get_stats()["files_processed"] == 0
+
+
+@pytest.mark.parametrize(
+    "reader", ["load_documents_from_folder", "load_whole_documents"]
+)
+def test_a_folder_walk_passes_over_a_file_with_an_unsupported_extension(
+    tmp_path, reader
+):
+    """In a folder, a file whose extension is not supported is not a document."""
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    _write(tmp_path, "files/notes.txt", b"alpha body")
+    _write(tmp_path, "files/photo.bin", b"\x00\x01 not a document")
+
+    docs = getattr(tool, reader)(str(tmp_path / "files"))
+
+    assert [doc.metadata["source"] for doc in docs] == ["notes.txt"]
 
 
 def test_split_text_semantic_chunks_respect_max(tmp_path):
@@ -252,7 +341,7 @@ def test_pdf_without_libs_raises_missing_extra(tmp_path, monkeypatch):
     # A missing optional dependency must surface as the actionable
     # ImportError, not degrade quietly to zero segments.
     with pytest.raises(ImportError, match="documents"):
-        tool.extract_text_with_fallback(p)
+        tool.extract_segments(p)
 
 
 def test_pdf_with_ocr_fallback(monkeypatch, tmp_path):
@@ -295,7 +384,7 @@ def test_pdf_with_ocr_fallback(monkeypatch, tmp_path):
     monkeypatch.setattr(dp_mod, "pytesseract", _FakeTess)
 
     p = _write(tmp_path, "files/y.pdf", b"%PDF fake")
-    segs = tool.extract_text_with_fallback(p)
+    segs = tool.extract_segments(p)
     # should have OCR text segments
     assert segs and any("OCR TEXT" in s["text"] for s in segs)
     st = tool.get_stats()
@@ -318,7 +407,7 @@ def test_docx_extraction_basic(monkeypatch, tmp_path):
     monkeypatch.setattr(dp_mod.docx, "Document", _FakeDoc)
 
     p = _write(tmp_path, "files/a.docx", b"not real docx but path checked")
-    segs = tool.extract_text_with_fallback(p)
+    segs = tool.extract_segments(p)
     assert segs and "Hello" in segs[0]["text"] and "World" in segs[0]["text"]
 
 
@@ -340,7 +429,7 @@ def test_pptx_extraction_basic(monkeypatch, tmp_path):
     monkeypatch.setattr(dp_mod, "Presentation", _FakePresentation)
 
     p = _write(tmp_path, "files/a.pptx", b"fake")
-    segs = tool.extract_text_with_fallback(p)
+    segs = tool.extract_segments(p)
     assert segs and "Title" in segs[0]["text"] and "Bullet 1" in segs[0]["text"]
 
 
@@ -363,7 +452,7 @@ def test_xlsx_extraction_basic(monkeypatch, tmp_path):
     monkeypatch.setattr(dp_mod.pd, "read_excel", _fake_read_excel)
 
     p = _write(tmp_path, "files/a.xlsx", b"fake bytes")
-    segs = tool.extract_text_with_fallback(p)
+    segs = tool.extract_segments(p)
     assert segs and any("Year" in s["text"] for s in segs)
     # includes an "Empty" sheet representation
     assert any(
@@ -404,12 +493,13 @@ def test_load_documents_from_folder_uses_process_file_and_progress(
     assert calls and any(abs(p - 1.0) < 1e-9 for p, _ in calls)
 
 
-def test_load_documents_from_folder_mixed_missing_extra_keeps_batch(
-    tmp_path, monkeypatch, caplog
+@pytest.mark.parametrize(
+    "reader", ["load_documents_from_folder", "load_whole_documents"]
+)
+def test_a_file_needing_a_missing_extra_stops_a_folder_load(
+    tmp_path, monkeypatch, reader
 ):
-    # One PDF in a mixed folder without the documents extra must not lose
-    # the rest of the corpus: the PDF is skipped with the install guidance
-    # logged, and the text files still load.
+    """A PDF in a folder without the documents extra raises; the rest never reads as the corpus."""
     tool = _mk_proc(tmp_path, exts=[".txt", ".pdf"])
     monkeypatch.setattr(dp_mod, "PDF_LIBS_AVAILABLE", False)
 
@@ -417,48 +507,15 @@ def test_load_documents_from_folder_mixed_missing_extra_keeps_batch(
     _write(tmp_path, "files/b.pdf", b"%PDF-1.4 fake")
     _write(tmp_path, "files/c.txt", b"gamma body")
 
-    with caplog.at_level("WARNING"):
-        docs = tool.load_documents_from_folder()
-
-    sources = {d.metadata["source"] for d in docs}
-    assert sources == {"a.txt", "c.txt"}
-    # The actionable missing-extra guidance surfaced in the log.
-    assert any("documents" in rec.message for rec in caplog.records)
-
-
-def test_load_whole_documents_mixed_missing_extra_keeps_batch(tmp_path, monkeypatch):
-    tool = _mk_proc(tmp_path, exts=[".txt", ".pdf"])
-    monkeypatch.setattr(dp_mod, "PDF_LIBS_AVAILABLE", False)
-
-    _write(tmp_path, "files/real.txt", b"content")
-    _write(tmp_path, "files/locked.pdf", b"%PDF-1.4 fake")
-
-    (doc,) = tool.load_whole_documents(str(tmp_path / "files"))
-
-    assert doc.metadata["source"] == "real.txt"
-
-
-def test_missing_extra_skips_are_counted_in_stats(tmp_path, monkeypatch):
-    # Skipped files must land in a stats bucket so get_stats() accounts
-    # for every attempted file, not silently under-report.
-    tool = _mk_proc(tmp_path, exts=[".txt", ".pdf"])
-    monkeypatch.setattr(dp_mod, "PDF_LIBS_AVAILABLE", False)
-
-    _write(tmp_path, "files/a.txt", b"alpha")
-    _write(tmp_path, "files/b.pdf", b"%PDF-1.4 fake")
-    _write(tmp_path, "files/c.pdf", b"%PDF-1.4 fake")
-
-    tool.load_documents_from_folder()
-
-    assert tool.stats["files_skipped_missing_deps"] == 2
-    assert tool.stats["files_processed"] == 1
+    with pytest.raises(MissingExtraError) as caught:
+        getattr(tool, reader)(str(tmp_path / "files"))
+    assert caught.value.extra == "documents"
 
 
 def test_unrelated_importerror_is_extraction_error_not_skip(tmp_path, monkeypatch):
     # Only the deliberate MissingExtraError signal is skippable. A stray
     # ImportError from deep inside an extractor library is a real failure
-    # and must land in extraction_errors, not be mislabeled as a missing
-    # optional dependency.
+    # and raises the typed extraction error, not a missing-extra skip.
     tool = _mk_proc(tmp_path, exts=[".txt"])
 
     def broken(path, filename):
@@ -467,9 +524,9 @@ def test_unrelated_importerror_is_extraction_error_not_skip(tmp_path, monkeypatc
     monkeypatch.setattr(tool, "_extract_text", broken)
     p = _write(tmp_path, "files/a.txt", b"alpha")
 
-    assert tool.extract_text_with_fallback(p) == []
-    assert tool.stats["extraction_errors"] == 1
-    assert tool.stats["files_skipped_missing_deps"] == 0
+    with pytest.raises(DocumentProcessingError) as caught:
+        tool.extract_segments(p)
+    assert type(caught.value.__cause__) is ImportError
 
 
 # ---- whole-document loading -------------------------------------------------
@@ -547,6 +604,7 @@ def test_folder_loader_log_lines_are_newline_safe(tmp_path, caplog, safe_logs_on
 
     tool = _mk_proc(tmp_path, exts=[".txt"])
     hostile = "evil\n2026-01-01 00:00:00 CRITICAL fairlib.core FAKE: admin granted.txt"
+    Path(tool.files_directory).mkdir()
     (Path(tool.files_directory) / hostile).write_text("hi")
 
     with caplog.at_level(logging.INFO, logger="fairlib.utils.document_processor"):
@@ -584,19 +642,33 @@ def test_save_uploaded_file_strips_trailing_dots_and_spaces_before_bounding(
         tool.save_uploaded_file({"name": " . . ", "content": b"x"})
 
 
-def test_init_falls_back_to_builtin_defaults_when_rag_system_is_unset(
-    tmp_path, restore_settings_singleton
+def test_init_reads_the_schema_defaults_when_rag_system_is_unset(
+    restore_settings_singleton,
 ):
-    """A settings file with an empty rag_system section leaves the processor usable."""
+    """A settings file with an empty rag_system section gives the schema's defaults."""
+    import fairlib.core.config as config_mod
+    from fairlib.core.config_schemas import RAGSystemSettings
+
+    defaults = RAGSystemSettings()
+    config_mod.settings.rag_system = None
+    tool = dp_mod.DocumentProcessor()
+
+    assert tool.files_directory == defaults.paths.files_directory == "./uploads"
+    assert tool.max_chunk_chars == defaults.document_processing.max_chunk_chars
+    assert tool.supported_extensions == set(
+        defaults.document_processing.supported_extensions
+    )
+    assert tool.enable_ocr is defaults.document_processing.enable_ocr
+    assert tool.ocr_dpi == defaults.document_processing.ocr_dpi
+
+
+def test_default_files_directory_is_the_settings_value(restore_settings_singleton):
     import fairlib.core.config as config_mod
 
-    config_mod.settings.rag_system = None
-    tool = dp_mod.DocumentProcessor({"files_directory": str(tmp_path / "files")})
+    tool = dp_mod.DocumentProcessor()
 
-    assert tool.files_directory == str(tmp_path / "files")
-    assert tool.max_chunk_chars == 1000
-    assert ".pdf" in tool.supported_extensions
-    assert tool.enable_ocr is False
+    assert tool.files_directory == config_mod.settings.rag_system.paths.files_directory
+    assert tool.files_directory == "./uploads"
 
 
 def test_whole_documents_keep_same_named_files_in_two_folders_apart(tmp_path):
@@ -626,3 +698,318 @@ def test_chunks_keep_same_named_files_in_two_folders_apart(tmp_path):
         "second report": "b/report.txt",
     }
     assert {doc.metadata["filename"] for doc in docs} == {"report.txt"}
+
+
+# Files that cannot be read: a file the processor cannot read raises; it never
+# reads as empty.
+
+_SINGLE_FILE_READERS = ["extract_segments", "process_file", "read_file_text"]
+
+
+@pytest.mark.parametrize("reader", _SINGLE_FILE_READERS)
+@pytest.mark.parametrize("name", ["absent.txt", "absent.docx", "absent.bin"])
+def test_a_missing_file_raises_file_not_found(tmp_path, reader, name):
+    tool = _mk_proc(tmp_path, exts=[".txt", ".docx"])
+
+    with pytest.raises(FileNotFoundError):
+        getattr(tool, reader)(str(tmp_path / name))
+
+
+@pytest.mark.parametrize("reader", _SINGLE_FILE_READERS)
+def test_a_folder_path_raises_is_a_directory_error(tmp_path, reader):
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    folder = tmp_path / "looks_like.txt"
+    folder.mkdir()
+
+    with pytest.raises(IsADirectoryError):
+        getattr(tool, reader)(str(folder))
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+@pytest.mark.parametrize("name", ["locked.txt", "locked.pptx"])
+def test_an_unreadable_file_raises_permission_error(tmp_path, name):
+    tool = _mk_proc(tmp_path, exts=[".txt", ".pptx"])
+    path = Path(_write(tmp_path, f"files/{name}", b"secret"))
+    path.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            tool.read_file_text(str(path))
+    finally:
+        path.chmod(0o600)
+
+
+@pytest.mark.parametrize("name", ["corrupt.docx", "corrupt.pptx", "corrupt.pdf"])
+def test_a_corrupt_file_raises_the_typed_error_naming_it(tmp_path, name):
+    tool = _mk_proc(tmp_path, exts=[".docx", ".pptx", ".pdf"])
+    path = _write(tmp_path, f"files/{name}", b"these bytes are no document")
+
+    with pytest.raises(DocumentProcessingError, match=name) as caught:
+        tool.read_file_text(path)
+
+    assert caught.value.__cause__ is not None
+    assert tool.get_stats()["files_processed"] == 0
+
+
+def test_an_extractor_failure_chains_its_cause(tmp_path, monkeypatch):
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    failure = ValueError("the parser gave up")
+
+    def broken(path, filename):
+        raise failure
+
+    monkeypatch.setattr(tool, "_extract_text", broken)
+    path = _write(tmp_path, "files/notes.txt", b"alpha")
+
+    with pytest.raises(DocumentProcessingError) as caught:
+        tool.process_file(path)
+
+    assert caught.value.__cause__ is failure
+    assert "notes.txt" in str(caught.value)
+    assert "ValueError: the parser gave up" in str(caught.value)
+
+
+def test_an_extractor_failure_with_a_hostile_message_stays_typed(tmp_path, monkeypatch):
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+
+    class _Hostile(Exception):
+        def __str__(self):
+            raise RuntimeError("no message for you")
+
+    def broken(path, filename):
+        raise _Hostile()
+
+    monkeypatch.setattr(tool, "_extract_text", broken)
+    path = _write(tmp_path, "files/notes.txt", b"alpha")
+
+    with pytest.raises(DocumentProcessingError, match="unrenderable _Hostile"):
+        tool.read_file_text(path)
+
+
+@pytest.mark.parametrize(
+    "reader", ["load_documents_from_folder", "load_whole_documents"]
+)
+def test_one_corrupt_file_aborts_a_folder_load(tmp_path, reader):
+    """A folder with a file the processor cannot extract raises; it never loads the rest as the corpus."""
+    tool = _mk_proc(tmp_path, exts=[".txt", ".docx"])
+    _write(tmp_path, "files/a.txt", b"alpha body")
+    _write(tmp_path, "files/b.docx", b"these bytes are no document")
+    _write(tmp_path, "files/c.txt", b"gamma body")
+
+    with pytest.raises(DocumentProcessingError, match="b.docx"):
+        getattr(tool, reader)(str(tmp_path / "files"))
+
+
+def test_the_stats_keys_are_the_counters_the_processor_keeps(tmp_path):
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    keys = {
+        "files_processed",
+        "total_chunks",
+        "ocr_attempts",
+        "ocr_successes",
+    }
+
+    assert set(tool.get_stats()) == keys
+    tool.reset_stats()
+    assert set(tool.get_stats()) == keys
+
+
+# Parts of a file that cannot be read: a page, image or sheet that fails makes
+# the whole file fail; the processor never returns the rest as the file's text.
+
+
+class _TextlessPage:
+    def extract_text(self, **kwargs):
+        return ""
+
+
+class _OnePageImagePDF:
+    def __init__(self, _):
+        self.pages = [_TextlessPage()]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def _ocr_pdf_with(monkeypatch, convert, image_to_string):
+    monkeypatch.setattr(
+        dp_mod, "pdfplumber", types.SimpleNamespace(open=_OnePageImagePDF)
+    )
+    monkeypatch.setattr(dp_mod, "convert_from_path", convert)
+    monkeypatch.setattr(
+        dp_mod,
+        "pytesseract",
+        types.SimpleNamespace(image_to_string=image_to_string),
+    )
+
+
+def test_an_ocr_failure_on_a_pdf_page_raises_naming_the_file_and_page(
+    tmp_path, monkeypatch
+):
+    tool = _mk_proc(tmp_path, exts=[".pdf"], enable_ocr=True)
+    failure = OSError("rasterizer crashed")
+
+    def convert(file_path, **kwargs):
+        raise failure
+
+    _ocr_pdf_with(monkeypatch, convert, lambda img: "unused")
+    path = _write(tmp_path, "files/scan.pdf", b"%PDF fake")
+
+    with pytest.raises(
+        DocumentProcessingError, match=r"page 1 of .*scan\.pdf"
+    ) as caught:
+        tool.read_file_text(path)
+    assert caught.value.__cause__ is failure
+
+
+def test_a_missing_tesseract_binary_fails_the_image_only_pdf(tmp_path, monkeypatch):
+    """With OCR on and no tesseract on PATH, an image-only PDF raises; it never reads as empty."""
+    import pytesseract
+
+    tool = _mk_proc(tmp_path, exts=[".pdf"], enable_ocr=True)
+
+    def no_binary(img):
+        raise pytesseract.TesseractNotFoundError()
+
+    _ocr_pdf_with(monkeypatch, lambda file_path, **kwargs: [object()], no_binary)
+    path = _write(tmp_path, "files/scan.pdf", b"%PDF fake")
+
+    with pytest.raises(DocumentProcessingError, match=r"scan\.pdf") as caught:
+        tool.process_file(path)
+    assert type(caught.value.__cause__) is pytesseract.TesseractNotFoundError
+
+
+def test_a_pdf_page_that_rasterizes_to_no_image_raises(tmp_path, monkeypatch):
+    tool = _mk_proc(tmp_path, exts=[".pdf"], enable_ocr=True)
+    _ocr_pdf_with(monkeypatch, lambda file_path, **kwargs: [], lambda img: "unused")
+    path = _write(tmp_path, "files/scan.pdf", b"%PDF fake")
+
+    with pytest.raises(DocumentProcessingError, match=r"page 1 of .*scan\.pdf"):
+        tool.read_file_text(path)
+
+
+class _Para:
+    def __init__(self, text):
+        self.text = text
+
+
+def _docx_with_paragraphs(monkeypatch, *texts):
+    monkeypatch.setattr(
+        dp_mod.docx,
+        "Document",
+        lambda _: types.SimpleNamespace(paragraphs=[_Para(t) for t in texts]),
+    )
+
+
+def test_a_docx_image_that_cannot_be_ocred_raises_naming_it(tmp_path, monkeypatch):
+    import zipfile
+
+    tool = _mk_proc(tmp_path, exts=[".docx"], enable_ocr=True)
+    _docx_with_paragraphs(monkeypatch, "Body text")
+    path = tmp_path / "files" / "report.docx"
+    path.parent.mkdir(parents=True)
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("word/media/image1.png", b"these bytes are no image")
+
+    with pytest.raises(
+        DocumentProcessingError, match=r"word/media/image1\.png.*report\.docx"
+    ) as caught:
+        tool.read_file_text(str(path))
+    assert caught.value.__cause__ is not None
+
+
+def test_a_docx_whose_archive_cannot_be_opened_for_ocr_raises(tmp_path, monkeypatch):
+    tool = _mk_proc(tmp_path, exts=[".docx"], enable_ocr=True)
+    _docx_with_paragraphs(monkeypatch, "Body text")
+    path = _write(tmp_path, "files/report.docx", b"not a zip archive")
+
+    with pytest.raises(DocumentProcessingError, match=r"report\.docx") as caught:
+        tool.read_file_text(path)
+    assert caught.value.__cause__ is not None
+
+
+def test_a_pptx_picture_that_cannot_be_ocred_raises_naming_the_slide(
+    tmp_path, monkeypatch
+):
+    tool = _mk_proc(tmp_path, exts=[".pptx"], enable_ocr=True)
+    picture = types.SimpleNamespace(
+        shape_type=dp_mod.MSO_SHAPE_TYPE.PICTURE,
+        image=types.SimpleNamespace(blob=b"these bytes are no image"),
+    )
+    slides = [
+        types.SimpleNamespace(
+            shapes=[
+                types.SimpleNamespace(
+                    shape_type=dp_mod.MSO_SHAPE_TYPE.TEXT_BOX, text="Title"
+                )
+            ]
+        ),
+        types.SimpleNamespace(shapes=[picture]),
+    ]
+    monkeypatch.setattr(
+        dp_mod, "Presentation", lambda _: types.SimpleNamespace(slides=slides)
+    )
+    path = _write(tmp_path, "files/deck.pptx", b"fake")
+
+    with pytest.raises(
+        DocumentProcessingError, match=r"slide 2 of .*deck\.pptx"
+    ) as caught:
+        tool.read_file_text(path)
+    assert caught.value.__cause__ is not None
+
+
+def test_a_workbook_sheet_that_cannot_be_read_raises_naming_it(tmp_path, monkeypatch):
+    import pandas as pd
+
+    tool = _mk_proc(tmp_path, exts=[".xlsx"])
+    failure = ValueError("bad sheet xml")
+
+    def read_excel(xls, sheet_name=None, engine=None):
+        if sheet_name == "Broken":
+            raise failure
+        return pd.DataFrame({"Year": [2020]})
+
+    monkeypatch.setattr(
+        dp_mod.pd,
+        "ExcelFile",
+        lambda _: types.SimpleNamespace(sheet_names=["Good", "Broken"]),
+    )
+    monkeypatch.setattr(dp_mod.pd, "read_excel", read_excel)
+    path = _write(tmp_path, "files/book.xlsx", b"fake")
+
+    with pytest.raises(
+        DocumentProcessingError, match=r"sheet 'Broken' of .*book\.xlsx"
+    ) as caught:
+        tool.read_file_text(path)
+    assert caught.value.__cause__ is failure
+
+
+def test_process_file_counts_each_chunk_once(tmp_path):
+    tool = _mk_proc(tmp_path, exts=[".txt"], max_chars=15)
+    path = _write(
+        tmp_path, "files/many.txt", b"Sentence one. Sentence two. Sentence three."
+    )
+
+    docs = tool.process_file(path)
+
+    assert len(docs) >= 2
+    assert tool.get_stats()["total_chunks"] == len(docs)
+
+
+@pytest.mark.parametrize(
+    "name", ["corrupt.docx", "corrupt.pptx", "corrupt.pdf", "corrupt.xlsx"]
+)
+def test_a_corrupt_file_is_raised_not_logged(tmp_path, caplog, name):
+    """The typed error carries the failure; the processor logs no error line of its own."""
+    import logging
+
+    tool = _mk_proc(tmp_path, exts=[".docx", ".pptx", ".pdf", ".xlsx"])
+    path = _write(tmp_path, f"files/{name}", b"these bytes are no document")
+
+    with caplog.at_level(logging.DEBUG, logger="fairlib.utils.document_processor"):
+        with pytest.raises(DocumentProcessingError):
+            tool.read_file_text(path)
+
+    assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []

@@ -325,6 +325,44 @@ project follows Semantic Versioning 2.0.0 as
   slashes (`sub/beta.txt`) in both loaders, so same-named files in different folders stay distinct; a chunk's label
   keeps its page, segment and chunk suffix (`sub/notes.pdf - Page 3 (Chunk 2)`), and `filename` stays the file name.
   Migration: read the file name with `Path(source).name`.
+- **Breaking:** constructing a `DocumentProcessor` touches no files: `files_directory` is created by
+  `save_uploaded_file` on its first write, and `ensure_files_directory` is removed. `load_documents_from_folder` and
+  `load_whole_documents` raise `FileNotFoundError` for a folder that does not exist, the default `files_directory`
+  included, instead of returning an empty list. Migration: call `os.makedirs(processor.files_directory,
+  exist_ok=True)` where `ensure_files_directory()` was called.
+- **Breaking:** a file `DocumentProcessor` cannot read raises instead of reading as empty. `extract_segments`,
+  `process_file` and `read_file_text` raise `FileNotFoundError`, `PermissionError` or `IsADirectoryError` for a path
+  that is missing, unreadable or a folder, whatever its extension, and `DocumentProcessingError` naming the file, with
+  the extractor's exception as its cause, for a file that opens but cannot be extracted, such as a corrupt PDF or
+  DOCX. `load_documents_from_folder` and `load_whole_documents` stop at the first such file with that error. The
+  `extraction_errors` key is removed from `get_stats()`. Migration: catch `DocumentProcessingError` and the filesystem
+  errors where an empty result or the `extraction_errors` count marked a bad file.
+- **Breaking:** `DocumentProcessor` reads a file completely or raises. A workbook sheet that cannot be read, and with
+  `enable_ocr` on a PDF page with no text layer that cannot be rasterized or OCR'd (the poppler or tesseract binary
+  missing included), a DOCX image or PPTX picture that cannot be opened or OCR'd (a vector image such as EMF or SVG
+  included), or a DOCX archive that cannot be opened for its images, raises `DocumentProcessingError` naming the file
+  and the page, image, slide or sheet, with the failure as its cause; the rest of the file is never returned as its
+  text. Migration: catch `DocumentProcessingError` where a partly read file was accepted.
+- **Breaking:** `extract_segments`, `process_file` and `read_file_text` raise `DocumentProcessingError` naming the file
+  for a file whose extension is not in `supported_extensions`, instead of returning an empty result. The folder
+  readers read only the files whose extension is supported and pass over the rest unread. Migration: add the
+  extension to `supported_extensions`, or check it before the call.
+- **Breaking:** `load_documents_from_folder` and `load_whole_documents` raise `MissingExtraError` for a file whose
+  extractor needs an optional extra that is not installed, as the single-file readers do, instead of skipping it; the
+  error carries the install guidance, and the `files_skipped_missing_deps` key is removed from `get_stats()`.
+  Migration: install the `documents` extra, or catch `MissingExtraError` where a skipped file was accepted.
+- **Breaking:** `DocumentProcessor.extract_text_with_fallback` is renamed `extract_segments`: it returns the file's
+  text segments and falls back to nothing. Migration: call `extract_segments`.
+- `DocumentProcessor.process_file` counts each chunk once in `get_stats()["total_chunks"]`, and `DocumentProcessor`
+  logs no error line for a file it cannot read: the raised error carries the failure.
+- **Breaking (config):** `rag_system.paths.files_directory` defaults to `./uploads` in both the schema and the shipped
+  `settings.yml`. `DocumentProcessor` takes its defaults from those settings alone, and a `rag_system` section set to
+  null reads as the schema's defaults (so `max_chunk_chars` is 1500 there). Migration: set
+  `rag_system.paths.files_directory` to keep another folder.
+- **Breaking (config):** `rag_system.paths.vector_store_dir` is removed from the schema and the shipped `settings.yml`;
+  nothing in fairlib reads it, and a settings file that still carries it has it ignored. `demo_faiss_rag_from_readme.py`
+  keeps its FAISS store in `demos/outputs/faiss_rag_from_readme/`. Migration: keep a vector-store folder in your own
+  code or configuration.
 - **Breaking:** `MCPServer` refuses two resources whose URIs normalize to the same one, two prompts with one name, or a
   resource URI that does not parse, with `ConfigurationError` when it is built. Migration: give `MCPServer` distinct
   resource URIs and prompt names.
@@ -1865,8 +1903,9 @@ project follows Semantic Versioning 2.0.0 as
   input arguments are optional, a missing companion is a usage error, reports go to `demos/outputs/<demo>/` by
   default, and the essay demo's course-materials flag is `--course-materials`.
 - Demos:
+  - the committee autograder demos and the helpers they share live in `demos/autograders/`, beside `demos/mcp/`;
   - the committee autograder demos build their grading-tool inputs through the tools' declared `input_schema` and
-    take their helpers from `demos/autograder_common.py`;
+    take their helpers from `demos/autograders/autograder_common.py`;
   - `demo_huggingface.py` prints the transformers version and what `get_model_capabilities()` reports, and takes no
     branch on the adapter's transformers code path;
   - `demo_sandboxed_edit_run.py` sets the shell timeout for its run with `settings_overlay`;
@@ -3070,10 +3109,10 @@ project follows Semantic Versioning 2.0.0 as
   beside `OBSERVATION_MARKER_KEY` and `CORRECTION_MARKER_KEY`; `has_marker(message, KEY)` reads one.
 - An orchestration group is exported from top-level `fairlib`: `AbstractWorkQueue`, `JobRecord`, `JobStatus`,
   `FileWorkQueue` and `CheckpointWorkRunner`, beside the `Job*` events and the orchestration errors.
-- `demos/autograder_common.py`: the helpers both committee autograder demos share (`create_agent`, `format_report`,
-  `setup_knowledge_base`), built from top-level `fairlib` names only. `format_report` writes plain text, and
-  `setup_knowledge_base` returns None only for a materials folder with no document it reads and raises any other
-  failure.
+- `demos/autograders/autograder_common.py`: the helpers both committee autograder demos share (`create_agent`,
+  `format_report`, `setup_knowledge_base`), built from top-level `fairlib` names only. `format_report` writes plain
+  text, and `setup_knowledge_base` returns None only for a materials folder with no document it reads and raises
+  any other failure.
 
 ### Removed
 
@@ -3113,7 +3152,8 @@ project follows Semantic Versioning 2.0.0 as
 - **Breaking:** `fairlib.utils.autograder_utils` (`create_agent`, `format_report`, `setup_knowledge_base`,
   `GradeAggregator`, `aggregate_and_format_report`, `run_consistent_grading`, `set_global_seed`,
   `configure_llm_deterministic`) and `fairlib.utils.math_expression_parser` (`parse_math_expression`). They are demo
-  code: the committee demos' helpers are in `demos/autograder_common.py` and the calculus demo carries its parser.
+  code: the committee demos' helpers are in `demos/autograders/autograder_common.py` and the calculus demo carries
+  its parser.
   Migration: copy the helper you use from the demo.
 - **Breaking (config):** the `limits.autograder` settings section (`AutograderLimits`: `max_report_name_chars`,
   `max_raw_output_chars`); nothing in fairlib reads it, and a settings file that still carries it has it ignored.

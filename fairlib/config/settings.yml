@@ -94,10 +94,9 @@ security:
 
 # --- RAG System Configuration ---
 rag_system:
-  # File and storage paths
+  # The folder DocumentProcessor saves uploads into and reads by default
   paths:
-    files_directory: "./docs"
-    vector_store_dir: "./out/faiss_store"
+    files_directory: "./uploads"
   
   # Document processing
   document_processing:

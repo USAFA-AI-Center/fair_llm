@@ -1,0 +1,12 @@
+GRADE REPORT FOR: student2_average.txt
+========================================
+FINAL SCORE: 77 / 100
+
+Overall feedback:
+The submission successfully implements the basic arithmetic operations but falls short on handling edge cases and error conditions. Improvements are needed in error handling and optimization of the power function.
+
+Rubric breakdown:
+- Correctness (30/40): All unit tests except for the edge case tests passed. Tests for edge cases, including division by zero and negative exponents, did not pass.
+- Code quality (22/25): The code adheres to basic PEP 8 guidelines, but lacks extensive documentation and comments. Function names are clear and meaningful. There is no unnecessary complexity in most functions, but the `power` function can be optimized.
+- Documentation (15/20): Each function has a brief comment explaining its purpose, but proper docstrings detailing parameters and return values are missing.
+- Error handling (10/15): Division by zero is checked, but it returns None instead of raising a ValueError. There is no error handling for invalid input types.

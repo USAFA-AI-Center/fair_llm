@@ -10,18 +10,11 @@ tests), code quality, style, and the logical soundness of the implemented
 solution. A real local model (loaded through the HuggingFaceAdapter) plays
 every seat on the committee.
 
-Who is this for?
-This tool is designed for computer science instructors and TAs who need to
-grade programming assignments and want an AI-assisted workflow to handle the
-repetitive aspects of code review, such as running tests and checking for
-style, while also getting a high-level analysis of the student's approach.
-
 Running student code:
 The code_runner seat runs each submission against the unit tests with a
 CodeExecutionTool bound to the submission, which hands the work to the
-security manager's
-asandbox_code_execution: pytest runs in a child confined at the isolated
-level (Landlock and seccomp), which reads only the interpreter, its
+security manager's asandbox_code_execution: pytest runs in a child confined 
+at the isolated level, which reads only the interpreter, its
 libraries and fairlib's code, writes only its own scratch directory, and
 opens no network socket. That level runs on Linux x86_64 with Landlock ABI 4
 or later; elsewhere the code_runner's calls are refused, typed, and the run
@@ -45,14 +38,7 @@ The seats:
 
 1. The manager (The Senior Developer/Tech Lead):
    - A plain SimpleAgent over the worker tools. It orchestrates the review
-     by delegating subtasks. It never copies the student code: the demo
-     keeps the submission, the tests and the rubric in a case file, each
-     seat's WorkerAgentTool attaches the code to the subtask (the
-     _compose_task extension point), and the committee's reports are filed
-     into the case file off the event bus as each delegation completes.
-     Code, quotes and newlines copied through a JSON tool_input are what a
-     model cannot escape reliably, so none of the case data travels that
-     way.
+     by delegating subtasks.
 
 2. code_runner (The QA Engineer) - OPTIONAL:
    - If enabled, this agent runs the student's code against unit tests in
@@ -73,32 +59,13 @@ The seats:
 5. rubric_aligner (The TA):
    - The grade_code_from_rubric tool itself, bound to the case file: it
      fills the rubric from the rubric, the code, the pytest report and the
-     reviews on file, and refuses, typed, while a review is missing. Every
+     reviews on file, and refuses while a review is missing. Every
      field of its form is case data, so no agent sits between the manager
      and the tool to copy it.
 
-What it shows:
-  - WorkerAgentTool adapts each grader into a typed tool; the tool
-    description is what the manager model reads in its rendered tool
-    catalog.
-  - build_worker_manager is pure wiring: the manager is a plain SimpleAgent
-    with a batch-capable planner over the worker-tool registry.
-  - The read-only reviewers (static_analyzer, logic_reviewer) can be
-    delegated together in one turn and genuinely run concurrently. The
-    ToolBatchScheduledEvent printout makes the scheduler's grouping
-    decision visible.
-  - The code_runner keeps the conservative EXTERNAL default because it
-    mutates state, so the scheduler serializes it.
-  - The code_runner's executor holds a BasicSecurityManager built from the
-    settings, with a capability bag granting the code_execution tool and the
-    model, so the student code runs only in an isolated child.
-  - Each seat has its own event bus, and the demo prints every tool call,
-    every planner parse error (with the raw model output) and every loop
-    guard per seat, so a run shows who did what.
-
 A real model drives every decision, so the delegation flow is best-effort:
 the model may delegate one review per turn instead of batching, and grading
-output can vary between runs. The run still completes either way.
+output can vary between runs.
 
 How to run it
 
@@ -108,7 +75,7 @@ excellent, one average, one poor), a rubric, and the pytest file the
 code_runner runs them against. It writes them to a temporary folder at
 start-up, prints where, and removes them when the run ends:
 
-    python demos/demo_committee_of_agents_coding_autograder.py
+    python demos/autograders/demo_committee_of_agents_coding_autograder.py
 
 The grade reports go to demos/outputs/coding_autograder/ unless --output
 names another folder.
@@ -117,12 +84,12 @@ To grade your own files, give a folder of submissions (one .txt file per
 student), a rubric text file, and a pytest file saved as .txt whose tests
 import the functions under test from the module student_code:
 
-    python demos/demo_committee_of_agents_coding_autograder.py --submissions submissions/ --rubric rubric.txt --tests test_assignment1.txt --output reports/
+    python demos/autograders/demo_committee_of_agents_coding_autograder.py --submissions submissions/ --rubric rubric.txt --tests test_assignment1.txt --output reports/
 
 To skip running the code (static review only), leave out --tests and add
 --no-run:
 
-    python demos/demo_committee_of_agents_coding_autograder.py --submissions submissions/ --rubric rubric.txt --no-run
+    python demos/autograders/demo_committee_of_agents_coding_autograder.py --submissions submissions/ --rubric rubric.txt --no-run
 """
 
 import argparse
@@ -134,11 +101,10 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-
-# The helpers both committee demos share; demos/ is on the import path when
-# a demo runs as a script.
-from autograder_common import create_agent, format_report
 from pydantic import BaseModel, ValidationError
+
+# The helpers both committee demos share.
+from autograder_common import create_agent, format_report
 
 from fairlib import (
     AbstractChatModel,
@@ -187,8 +153,11 @@ GRADING_WALL_SECONDS = 60
 # The committee seats whose reports the manager files into the case file.
 COMMITTEE_SEATS = frozenset({"code_runner", "static_analyzer", "logic_reviewer"})
 
-# The grade reports land here unless --output names another folder.
-DEFAULT_OUTPUT = Path(__file__).resolve().parent / "outputs" / "coding_autograder"
+# The grade reports land in demos/outputs/ unless --output names another
+# folder. This file sits in demos/autograders/, so the demos folder is one
+# level above its own.
+DEMOS_DIR = Path(__file__).resolve().parent.parent
+DEFAULT_OUTPUT = DEMOS_DIR / "autograders" / "outputs" / "coding_autograder"
 
 # The built-in samples the demo grades when it is given no files of its own:
 # a rubric, three submissions of clearly different quality, and the pytest

@@ -5,18 +5,15 @@ import base64
 import errno
 import io
 import os
-import traceback
 import zipfile
 from typing import (
     TYPE_CHECKING,
     Any,
     Callable,
     Dict,
-    Iterator,
     List,
     Optional,
     Protocol,
-    TypeVar,
     runtime_checkable,
 )
 
@@ -37,12 +34,15 @@ else:
         PDF_LIBS_AVAILABLE = False
         pdfplumber, convert_from_path, pytesseract = None, None, None
 
+from fairlib.core.config import settings
+from fairlib.core.config_schemas import RAGSystemSettings
 from fairlib.core.errors import DocumentProcessingError
 from fairlib.core.limits import (
     exact_bytes,
     exact_isinstance,
     exact_str,
     exception_text,
+    exception_type_name,
     limit,
     limit_float,
     type_name,
@@ -80,22 +80,7 @@ except ImportError:
         extra="documents", purpose="DocumentProcessor", package="python-pptx"
     )
 
-_T = TypeVar("_T")
-
 logger = get_logger(__name__)
-
-if TYPE_CHECKING:
-    from fairlib import settings
-
-    CONFIG_AVAILABLE = True
-else:
-    try:
-        from fairlib import settings
-
-        CONFIG_AVAILABLE = True
-    except ImportError:
-        CONFIG_AVAILABLE = False
-        logger.warning("Could not import settings from fairlib!")
 
 
 @runtime_checkable
@@ -109,8 +94,10 @@ class _HasText(Protocol):
 class DocumentProcessor:
     """Extract text from supported file types and split it into Document chunks.
 
-    Defaults come from the rag_system section of the global settings when
-    that import succeeds; an explicit config dict overrides them key by key.
+    Defaults come from the rag_system section of the global settings; an
+    explicit config dict overrides them key by key. Constructing a processor
+    touches no files: files_directory is created by save_uploaded_file on its
+    first write.
     """
 
     def __init__(self, config: Optional[Dict[str, Any]] = None):
@@ -123,60 +110,34 @@ class DocumentProcessor:
         """
         self.config = config or {}
 
-        # Defaults keep the processor usable in tests and lightweight
-        # deployments where the global settings object is unavailable.
-        self.files_directory: str = self.config.get("files_directory", "./files")
-        self.supported_extensions = self.config.get(
-            "supported_extensions",
-            {".pdf", ".docx", ".pptx", ".xlsx", ".txt", ".csv", ".sql"},
+        # A settings file may set rag_system to null; that reads as the
+        # schema's defaults, so the schema stays the one source of each one.
+        rag_config = settings.rag_system or RAGSystemSettings()
+        processing = rag_config.document_processing
+
+        self.files_directory: str = self.config.get(
+            "files_directory", rag_config.paths.files_directory
         )
-        self.max_chunk_chars: int = self.config.get("max_chunk_chars", 1000)
+        self.supported_extensions = self.config.get(
+            "supported_extensions", set(processing.supported_extensions)
+        )
+        self.max_chunk_chars: int = self.config.get(
+            "max_chunk_chars", processing.max_chunk_chars
+        )
         # Upload size cap in megabytes (limits.documents.max_upload_mb); kept
         # in bytes for the comparisons below. 0 means unlimited.
         max_upload_mb = self.config.get(
             "max_upload_mb", limit_float("limits", "documents", "max_upload_mb")
         )
         self.max_upload_bytes = int(float(max_upload_mb) * 1024 * 1024)
-        self.enable_ocr = self.config.get("enable_ocr", False)
-        self.ocr_dpi = self.config.get("ocr_dpi", 200)
+        self.enable_ocr = self.config.get("enable_ocr", processing.enable_ocr)
+        self.ocr_dpi = self.config.get("ocr_dpi", processing.ocr_dpi)
         self.ocr_grayscale = self.config.get("ocr_grayscale", True)
         self.chunking_strategy: ChunkingStrategy = resolve_chunking_strategy(
             self.config.get(
                 "chunking_strategy", self.config.get("chunking", "semantic")
             )
         )
-
-        # rag_system is optional in the settings schema; an empty section
-        # keeps the built-in defaults above.
-        rag_config = (
-            settings.rag_system
-            if CONFIG_AVAILABLE and hasattr(settings, "rag_system")
-            else None
-        )
-        if rag_config is not None:
-            self.files_directory = self.config.get(
-                "files_directory", rag_config.paths.files_directory
-            )
-            self.supported_extensions = self.config.get(
-                "supported_extensions",
-                set(rag_config.document_processing.supported_extensions),
-            )
-            self.max_chunk_chars = self.config.get(
-                "max_chunk_chars", rag_config.document_processing.max_chunk_chars
-            )
-            self.chunking_strategy = resolve_chunking_strategy(
-                self.config.get(
-                    "chunking_strategy", self.config.get("chunking", "semantic")
-                )
-            )
-
-            self.enable_ocr = self.config.get(
-                "enable_ocr", rag_config.document_processing.enable_ocr
-            )
-            self.ocr_dpi = self.config.get(
-                "ocr_dpi", rag_config.document_processing.ocr_dpi
-            )
-            self.ocr_grayscale = self.config.get("ocr_grayscale", True)
 
         # OCR requested without the extra must fail loudly here, not
         # silently disable itself and yield image-only DOCX/PPTX pages
@@ -195,26 +156,17 @@ class DocumentProcessor:
 
         self.stats = {
             "files_processed": 0,
-            "extraction_errors": 0,
-            "files_skipped_missing_deps": 0,
             "total_chunks": 0,
             "ocr_attempts": 0,
             "ocr_successes": 0,
         }
 
-        self.ensure_files_directory()
-
         logger.info(
             f"DocumentProcessor initialized with directory: {self.files_directory}"
         )
 
-    def ensure_files_directory(self) -> None:
-        """Create the files directory if it is missing."""
-        os.makedirs(self.files_directory, exist_ok=True)
-        logger.info(f"Ensured files directory exists: {self.files_directory}")
-
     def save_uploaded_file(self, file_data: Dict[str, Any]) -> str:
-        """Write an uploaded file into the files directory.
+        """Write an uploaded file into the files directory, creating it if missing.
 
         Args:
             file_data: Mapping with a 'name' key and the payload under
@@ -224,8 +176,11 @@ class DocumentProcessor:
             Path to the saved file.
 
         Raises:
-            DocumentProcessingError: If the payload is neither bytes nor
-                valid base64.
+            DocumentProcessingError: If the name is unsafe, or the payload is
+                neither bytes nor valid base64, or it exceeds the upload cap.
+            OSError: A filesystem error such as PermissionError or
+                NotADirectoryError when the files directory cannot be
+                created or the file cannot be written.
         """
         filename = file_data.get("name", "unnamed_file")
         # The name is caller-supplied (an upload's original filename in a
@@ -312,7 +267,9 @@ class DocumentProcessor:
                 f"({self.max_upload_bytes} bytes)."
             )
 
-        os.makedirs(os.path.dirname(file_path), exist_ok=True)
+        # The files directory is created here, on the first write, so a
+        # processor built only to read files leaves the filesystem untouched.
+        os.makedirs(base_dir, exist_ok=True)
 
         # O_NOFOLLOW makes the open itself refuse a symlink at the target,
         # closing the window between the realpath containment check above
@@ -341,25 +298,52 @@ class DocumentProcessor:
         logger.info(f"Saved uploaded file to {file_path}")
         return file_path
 
-    def extract_text_with_fallback(self, file_path: str) -> List[Dict[str, Any]]:
-        """Extract text segments from a file, dispatching on its extension.
+    def extract_segments(self, file_path: str) -> List[Dict[str, Any]]:
+        """Extract a file's text segments, dispatching on its extension.
+
+        A file is read completely or not at all: when any part of it fails,
+        a page whose OCR fails, an embedded image that cannot be OCR'd, or a
+        workbook sheet that cannot be read, the whole file raises and no
+        shortened text is returned.
 
         Args:
             file_path: Path to the file to process.
 
         Returns:
             Dicts with 'text' and 'metadata' keys, one per page, slide,
-            sheet, or whole file. Unsupported extensions and extraction
-            failures yield an empty list and are counted in stats.
+            sheet, or whole file.
+
+        Raises:
+            FileNotFoundError: If the file does not exist.
+            PermissionError: If the file cannot be opened for reading.
+            IsADirectoryError: If the path names a folder.
+            DocumentProcessingError: If the file's extension is not in
+                supported_extensions, or the file opens but it or one of its
+                parts cannot be extracted, as on a corrupt file; it names the
+                file, and the part when one failed, and chains the
+                extractor's exception as its cause.
+            MissingExtraError: If the file's extractor needs an optional
+                extra that is not installed.
         """
         logger.info(f"Extracting text from: {file_path}")
 
         filename = os.path.basename(file_path)
         ext = os.path.splitext(file_path)[1].lower()
 
+        # Opening the file first makes a missing, unreadable or folder path
+        # raise its own filesystem error, whatever the extension; some
+        # extractor libraries would report it in their own terms instead.
+        with open(file_path, "rb"):
+            pass
+
+        # A file named explicitly is one the caller expects text from, so an
+        # extension the processor has no extractor for is a refusal, not an
+        # empty document.
         if ext not in self.supported_extensions:
-            logger.warning(f"Unsupported file extension: {ext}")
-            return []
+            raise DocumentProcessingError(
+                f"Cannot read {file_path!r}: the extension {ext!r} is not one of "
+                f"the supported extensions {sorted(self.supported_extensions)}."
+            )
 
         extraction_methods = {
             ".pdf": self._extract_pdf,
@@ -375,22 +359,24 @@ class DocumentProcessor:
 
         try:
             segments = method(file_path, filename)
-            self.stats["files_processed"] += 1
-            return segments
-        except MissingExtraError:
-            # Missing optional dependency: an install problem, not a bad file.
-            # Silently returning [] here would make the corpus quietly
-            # unknowable, so the missing-extra guidance must reach the caller.
-            # Only the deliberate signal passes; an unrelated ImportError from
-            # inside an extractor library falls through to the generic handler
-            # below and is counted as an extraction error with its traceback.
+        except (MissingExtraError, DocumentProcessingError):
+            # A missing optional dependency is an install problem, not a bad
+            # file, so the missing-extra guidance reaches the caller as it is;
+            # a DocumentProcessingError already names the file and the part
+            # that failed. Only the deliberate missing-extra signal passes; an
+            # unrelated ImportError from inside an extractor library is an
+            # extraction failure below.
             raise
-        except Exception:
-            logger.error(
-                f"Error extracting text from {filename}: {traceback.format_exc()}"
-            )
-            self.stats["extraction_errors"] += 1
-            return []
+        except Exception as e:
+            # The file opened, so whatever the extractor library raised is a
+            # failure to extract this file. Its text is rendered through the
+            # bounded helpers, since a third-party message is not trusted.
+            raise DocumentProcessingError(
+                f"Could not extract text from {file_path!r}: "
+                f"{exception_type_name(e)}: {exception_text(e)}"
+            ) from e
+        self.stats["files_processed"] += 1
+        return segments
 
     def _extract_pdf(self, file_path: str, filename: str) -> List[Dict[str, Any]]:
         """Extract text per PDF page, using OCR on pages that have no text layer."""
@@ -403,34 +389,36 @@ class DocumentProcessor:
 
         segments = []
 
-        try:
-            with pdfplumber.open(file_path) as pdf:
-                for page_index, page in enumerate(pdf.pages):
-                    text = page.extract_text(x_tolerance=1, y_tolerance=3) or ""
+        with pdfplumber.open(file_path) as pdf:
+            for page_index, page in enumerate(pdf.pages):
+                text = page.extract_text(x_tolerance=1, y_tolerance=3) or ""
 
-                    if not text.strip() and self.enable_ocr and pytesseract:
-                        text = self._ocr_pdf_page(file_path, page_index)
+                if not text.strip() and self.enable_ocr and pytesseract:
+                    text = self._ocr_pdf_page(file_path, page_index)
 
-                    if text.strip():
-                        segments.append(
-                            {
-                                "text": text,
-                                "metadata": {
-                                    "filename": filename,
-                                    "page": page_index + 1,
-                                    "type": "pdf",
-                                },
-                            }
-                        )
-        except Exception as e:
-            logger.error(f"PDF processing error for {filename}: {exception_text(e)}")
-            raise
+                if text.strip():
+                    segments.append(
+                        {
+                            "text": text,
+                            "metadata": {
+                                "filename": filename,
+                                "page": page_index + 1,
+                                "type": "pdf",
+                            },
+                        }
+                    )
 
         return segments
 
     def _ocr_pdf_page(self, file_path: str, page_index: int) -> str:
-        """Rasterize one PDF page and run tesseract on it; empty string on failure."""
+        """Rasterize one PDF page and return the text tesseract reads from it.
+
+        A page that cannot be rasterized or OCR'd, including when the poppler
+        or tesseract binary is not installed, raises DocumentProcessingError
+        naming the page and the file, with the failure as its cause.
+        """
         self.stats["ocr_attempts"] += 1
+        part = f"page {page_index + 1} of {file_path!r}"
         try:
             imgs = convert_from_path(
                 file_path,
@@ -439,68 +427,70 @@ class DocumentProcessor:
                 last_page=page_index + 1,
                 grayscale=self.ocr_grayscale,
             )
-            if imgs:
-                text = pytesseract.image_to_string(imgs[0])
-                self.stats["ocr_successes"] += 1
-                return text
-        except Exception as ocr_e:
-            logger.warning(
-                f"OCR failed for page {page_index + 1}: {exception_text(ocr_e)}"
+        except Exception as e:
+            raise _part_error(part, e) from e
+        if not imgs:
+            raise DocumentProcessingError(
+                f"Could not read {part}: the page rasterized to no image."
             )
-        return ""
+        try:
+            text = pytesseract.image_to_string(imgs[0])
+        except Exception as e:
+            raise _part_error(part, e) from e
+        self.stats["ocr_successes"] += 1
+        return text
 
     def _extract_docx(self, file_path: str, filename: str) -> List[Dict[str, Any]]:
         """Extract paragraph text from a DOCX file, plus OCR text from its images when enabled."""
         segments = []
 
-        try:
-            doc = docx.Document(file_path)
-            full_text_parts = [par.text for par in doc.paragraphs if par.text.strip()]
+        doc = docx.Document(file_path)
+        full_text_parts = [par.text for par in doc.paragraphs if par.text.strip()]
 
-            if self.enable_ocr and pytesseract:
-                ocr_texts = self._extract_docx_images(file_path)
-                if ocr_texts:
-                    full_text_parts.append(
-                        "\n--- OCR Text from Images ---\n" + "\n".join(ocr_texts)
-                    )
-
-            if full_text_parts:
-                segments.append(
-                    {
-                        "text": "\n".join(full_text_parts),
-                        "metadata": {"filename": filename, "type": "docx"},
-                    }
+        if self.enable_ocr and pytesseract:
+            ocr_texts = self._extract_docx_images(file_path)
+            if ocr_texts:
+                full_text_parts.append(
+                    "\n--- OCR Text from Images ---\n" + "\n".join(ocr_texts)
                 )
-        except Exception as e:
-            logger.error(f"DOCX processing error for {filename}: {exception_text(e)}")
-            raise
+
+        if full_text_parts:
+            segments.append(
+                {
+                    "text": "\n".join(full_text_parts),
+                    "metadata": {"filename": filename, "type": "docx"},
+                }
+            )
 
         return segments
 
     def _extract_docx_images(self, file_path: str) -> List[str]:
-        """OCR every image under word/media/ in the DOCX archive."""
+        """OCR every member under word/media/ in the DOCX archive.
+
+        Every member there is an image the document shows, so one that
+        cannot be opened or OCR'd, a vector format the image library does not
+        rasterize included, raises DocumentProcessingError naming the member
+        and the file, as does an archive that cannot be opened.
+        """
         ocr_texts = []
 
         try:
-            with zipfile.ZipFile(file_path) as z_docx:
-                for name in z_docx.namelist():
-                    if name.startswith("word/media/"):
-                        self.stats["ocr_attempts"] += 1
-                        try:
-                            img_bytes = z_docx.read(name)
-                            img = Image.open(io.BytesIO(img_bytes))
-                            text = pytesseract.image_to_string(img)
-                            if text.strip():
-                                ocr_texts.append(text)
-                                self.stats["ocr_successes"] += 1
-                        except Exception as img_e:
-                            logger.warning(
-                                f"Could not OCR image {name}: {exception_text(img_e)}"
-                            )
-        except Exception as zip_e:
-            logger.warning(
-                f"Could not process zip for docx images: {exception_text(zip_e)}"
-            )
+            z_docx = zipfile.ZipFile(file_path)
+        except Exception as e:
+            raise _part_error(f"the images of {file_path!r}", e) from e
+        with z_docx:
+            for name in z_docx.namelist():
+                if not name.startswith("word/media/"):
+                    continue
+                self.stats["ocr_attempts"] += 1
+                try:
+                    img = Image.open(io.BytesIO(z_docx.read(name)))
+                    text = pytesseract.image_to_string(img)
+                except Exception as e:
+                    raise _part_error(f"image {name!r} of {file_path!r}", e) from e
+                if text.strip():
+                    ocr_texts.append(text)
+                    self.stats["ocr_successes"] += 1
 
         return ocr_texts
 
@@ -508,55 +498,57 @@ class DocumentProcessor:
         """Extract text per slide from its shapes, plus OCR text from pictures when enabled."""
         segments = []
 
-        try:
-            prs = Presentation(file_path)
-            for slide_index, slide in enumerate(prs.slides):
-                slide_text_parts = []
+        prs = Presentation(file_path)
+        for slide_index, slide in enumerate(prs.slides):
+            slide_text_parts = []
 
-                for shape in slide.shapes:
-                    if isinstance(shape, _HasText) and shape.text:
-                        slide_text_parts.append(shape.text.strip())
+            for shape in slide.shapes:
+                if isinstance(shape, _HasText) and shape.text:
+                    slide_text_parts.append(shape.text.strip())
 
-                if self.enable_ocr and pytesseract:
-                    ocr_texts = self._extract_pptx_slide_images(slide)
-                    if ocr_texts:
-                        slide_text_parts.append(
-                            "\n--- OCR Text from Images ---\n" + "\n".join(ocr_texts)
-                        )
-
-                if slide_text_parts:
-                    segments.append(
-                        {
-                            "text": "\n".join(filter(None, slide_text_parts)),
-                            "metadata": {
-                                "filename": filename,
-                                "slide": slide_index + 1,
-                                "type": "pptx",
-                            },
-                        }
+            if self.enable_ocr and pytesseract:
+                ocr_texts = self._extract_pptx_slide_images(
+                    slide, f"slide {slide_index + 1} of {file_path!r}"
+                )
+                if ocr_texts:
+                    slide_text_parts.append(
+                        "\n--- OCR Text from Images ---\n" + "\n".join(ocr_texts)
                     )
-        except Exception as e:
-            logger.error(f"PPTX processing error for {filename}: {exception_text(e)}")
-            raise
+
+            if slide_text_parts:
+                segments.append(
+                    {
+                        "text": "\n".join(filter(None, slide_text_parts)),
+                        "metadata": {
+                            "filename": filename,
+                            "slide": slide_index + 1,
+                            "type": "pptx",
+                        },
+                    }
+                )
 
         return segments
 
-    def _extract_pptx_slide_images(self, slide) -> List[str]:
-        """OCR the picture shapes on one slide."""
+    def _extract_pptx_slide_images(self, slide, part: str) -> List[str]:
+        """OCR the picture shapes on one slide.
+
+        A picture that cannot be opened or OCR'd raises
+        DocumentProcessingError naming the slide, given as part.
+        """
         ocr_texts = []
 
         for shape in slide.shapes:
-            if shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
-                self.stats["ocr_attempts"] += 1
-                try:
-                    image_bytes = shape.image.blob
-                    img = Image.open(io.BytesIO(image_bytes))
-                    text = pytesseract.image_to_string(img)
-                    if text.strip():
-                        ocr_texts.append(text)
-                        self.stats["ocr_successes"] += 1
-                except Exception as img_e:
-                    logger.warning(f"Could not OCR image: {exception_text(img_e)}")
+            if shape.shape_type != MSO_SHAPE_TYPE.PICTURE:
+                continue
+            self.stats["ocr_attempts"] += 1
+            try:
+                img = Image.open(io.BytesIO(shape.image.blob))
+                text = pytesseract.image_to_string(img)
+            except Exception as e:
+                raise _part_error(f"a picture on {part}", e) from e
+            if text.strip():
+                ocr_texts.append(text)
+                self.stats["ocr_successes"] += 1
 
         return ocr_texts
 
@@ -564,33 +556,27 @@ class DocumentProcessor:
         """Render each sheet of a workbook as a text table, one segment per sheet."""
         segments = []
 
-        try:
-            xls = pd.ExcelFile(file_path)
-            for sheet_name in xls.sheet_names:
-                try:
-                    df = pd.read_excel(xls, sheet_name=sheet_name, engine="openpyxl")
-                    if not df.empty:
-                        sheet_text = df.to_string(index=False, na_rep="NaN")
-                    else:
-                        sheet_text = f"Sheet '{sheet_name}' is empty."
+        xls = pd.ExcelFile(file_path)
+        for sheet_name in xls.sheet_names:
+            try:
+                df = pd.read_excel(xls, sheet_name=sheet_name, engine="openpyxl")
+            except Exception as e:
+                raise _part_error(f"sheet {sheet_name!r} of {file_path!r}", e) from e
+            if not df.empty:
+                sheet_text = df.to_string(index=False, na_rep="NaN")
+            else:
+                sheet_text = f"Sheet '{sheet_name}' is empty."
 
-                    segments.append(
-                        {
-                            "text": sheet_text,
-                            "metadata": {
-                                "filename": filename,
-                                "sheet": sheet_name,
-                                "type": "xlsx",
-                            },
-                        }
-                    )
-                except Exception as sheet_e:
-                    logger.warning(
-                        f"Error reading sheet '{sheet_name}' from {filename}: {exception_text(sheet_e)}"
-                    )
-        except Exception as e:
-            logger.error(f"XLSX processing error for {filename}: {exception_text(e)}")
-            raise
+            segments.append(
+                {
+                    "text": sheet_text,
+                    "metadata": {
+                        "filename": filename,
+                        "sheet": sheet_name,
+                        "type": "xlsx",
+                    },
+                }
+            )
 
         return segments
 
@@ -598,18 +584,8 @@ class DocumentProcessor:
         """Read a plain-text file (txt, csv, sql) as one segment."""
         segments = []
 
-        try:
-            with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-                text = f.read()
-        except Exception:
-            try:
-                with open(file_path, "rb") as f_bin:
-                    text = f_bin.read().decode("latin-1", errors="replace")
-            except Exception as e:
-                logger.error(
-                    f"Text file processing error for {filename}: {exception_text(e)}"
-                )
-                raise
+        with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+            text = f.read()
 
         if text.strip():
             segments.append(
@@ -669,6 +645,15 @@ class DocumentProcessor:
         so same-named files in different folders stay distinct; filename
         stays the plain file name. progress_callback, when given, receives
         (fraction_done, status_text) once per file and once at completion.
+        folder_path defaults to files_directory; a folder that does not exist
+        raises FileNotFoundError rather than reading as an empty corpus.
+
+        The walk reads only files whose extension is in supported_extensions;
+        any other file in the folder is not a document and is passed over
+        unread. A supported file that cannot be read, including one whose
+        extractor needs an optional extra that is not installed, stops the
+        load with the error process_file raises for it, so a partial corpus
+        never reads as a whole one.
         """
 
         folder_path = folder_path or self.files_directory
@@ -694,21 +679,13 @@ class DocumentProcessor:
             f"Found {len(paths)} files to process, total size {total_size_bytes / 1e6:.2f} MB"
         )
 
-        progressed = 0
-
-        def load_one(p: str) -> List[Document]:
-            nonlocal progressed
-            progressed += 1
-            i = progressed
+        for i, p in enumerate(paths, start=1):
             logger.info(f"Processing file {i}/{len(paths)}: {p}")
             if progress_callback:
                 progress_callback(
                     i / len(paths), f"Processing {os.path.basename(p)}..."
                 )
-            return _labelled_from_folder(self.process_file(p), p, folder_path)
-
-        for docs in self._map_files_guarding_missing_extras(paths, load_one):
-            all_docs.extend(docs)
+            all_docs.extend(_labelled_from_folder(self.process_file(p), p, folder_path))
 
         logger.info(f"Loaded {len(all_docs)} chunks as Document objects")
         if progress_callback:
@@ -720,11 +697,16 @@ class DocumentProcessor:
 
         Each Document holds one chunk as page_content, with metadata that
         traces it back to the file, page or slide or sheet, segment, and
-        chunk it came from.
+        chunk it came from. A file that yields no text gives an empty list.
+
+        Raises:
+            FileNotFoundError, PermissionError, IsADirectoryError,
+                DocumentProcessingError, MissingExtraError: As
+                extract_segments raises them.
         """
         documents: List[Document] = []
 
-        segments = self.extract_text_with_fallback(file_path)
+        segments = self.extract_segments(file_path)
         for seg_idx, seg in enumerate(segments):
             txt = seg["text"].strip()
             if not txt:
@@ -749,7 +731,6 @@ class DocumentProcessor:
 
                 documents.append(Document(page_content=chunk, metadata=meta))
 
-        self.stats["total_chunks"] += len(documents)
         return documents
 
     def read_file_text(self, file_path: str) -> str:
@@ -758,12 +739,19 @@ class DocumentProcessor:
         Extraction runs through the same extractor stack as process_file,
         but the segments are joined instead of split into RAG-sized
         chunks; prompt construction wants the file as one plain-text
-        block. Returns an empty string when the file yields no content.
-        Raises MissingExtraError when the file's extractor needs an optional
-        extra that is not installed; callers walking a folder get the
-        skip-and-continue treatment from load_whole_documents instead.
+        block. Returns an empty string when the file yields no text.
+
+        Raises:
+            FileNotFoundError: If the file does not exist.
+            PermissionError: If the file cannot be opened for reading.
+            IsADirectoryError: If the path names a folder.
+            DocumentProcessingError: If the file's extension is not
+                supported, or the file or one of its parts cannot be
+                extracted, as on a corrupt file.
+            MissingExtraError: If the file's extractor needs an optional
+                extra that is not installed.
         """
-        segments = self.extract_text_with_fallback(file_path)
+        segments = self.extract_segments(file_path)
         texts = (seg["text"].strip() for seg in segments)
         return "\n".join(text for text in texts if text)
 
@@ -775,62 +763,43 @@ class DocumentProcessor:
         one Document per file, full text as page_content, and the file's
         path relative to the folder, with forward slashes (sub/beta.txt), as
         the source, so same-named files in different folders stay distinct.
-        Files that yield no content are skipped,
-        as are files whose extractor needs an optional extra that is not
-        installed; distinct install guidance is logged after the walk.
+        A file that yields no text gives no Document. The walk reads only
+        files whose extension is in supported_extensions; any other file in
+        the folder is not a document and is passed over unread. A supported
+        file that cannot be read, including one whose extractor needs an
+        optional extra that is not installed, stops the load with the error
+        read_file_text raises for it, so a partial corpus never reads as a
+        whole one. folder_path defaults to files_directory; a folder that
+        does not exist raises FileNotFoundError rather than reading as an
+        empty corpus.
         """
         folder_path = folder_path or self.files_directory
 
-        def read_one(path: str) -> Optional[Document]:
+        documents: List[Document] = []
+        for path in self._find_supported_files(folder_path):
             text = self.read_file_text(path)
-            if not text:
-                return None
-            return Document(
-                page_content=text,
-                metadata={"source": _folder_relative(path, folder_path)},
-            )
-
-        maybe_docs = self._map_files_guarding_missing_extras(
-            self._find_supported_files(folder_path), read_one
-        )
-        return [doc for doc in maybe_docs if doc is not None]
-
-    def _map_files_guarding_missing_extras(
-        self, paths: List[str], per_file: Callable[[str], _T]
-    ) -> Iterator[_T]:
-        """Yield per_file(path) for each path, skipping files whose extractor
-        raises the deliberate MissingExtraError signal.
-
-        Yields incrementally so a caller can stream results into its own
-        accumulator without a second full copy of the corpus held at once.
-        One file needing a missing extra must not lose the corpus: each
-        skipped file is logged and counted in stats under
-        files_skipped_missing_deps, and every distinct install guidance
-        is logged once after the walk. This is the single home of the
-        skip policy for every folder-walking loader.
-        """
-        skipped = 0
-        guidance: set[str] = set()
-        for path in paths:
-            try:
-                result = per_file(path)
-            except MissingExtraError as e:
-                skipped += 1
-                guidance.add(exception_text(e))
-                self.stats["files_skipped_missing_deps"] += 1
-                logger.warning(f"Skipping {path}: {exception_text(e)}")
-                continue
-            yield result
-        if skipped:
-            logger.warning(
-                f"Skipped {skipped} file(s) because an optional dependency "
-                f"is not installed:"
-            )
-            for message in sorted(guidance):
-                logger.warning(message)
+            if text:
+                documents.append(
+                    Document(
+                        page_content=text,
+                        metadata={"source": _folder_relative(path, folder_path)},
+                    )
+                )
+        return documents
 
     def _find_supported_files(self, folder_path: str) -> List[str]:
-        """Walk a folder and return paths with supported extensions."""
+        """Walk a folder and return the paths whose extension is supported.
+
+        This is the one place a folder walk decides what is a document: a
+        file with any other extension is left out, unread. Raises
+        FileNotFoundError when folder_path is not an existing folder,
+        since os.walk would otherwise yield nothing and the missing folder
+        would read as an empty one.
+        """
+        if not os.path.isdir(folder_path):
+            raise FileNotFoundError(
+                errno.ENOENT, "Document folder not found", folder_path
+            )
         paths: List[str] = []
         for root, _, files in os.walk(folder_path):
             for f_name in files:
@@ -847,12 +816,21 @@ class DocumentProcessor:
         """Reset processing statistics"""
         self.stats = {
             "files_processed": 0,
-            "extraction_errors": 0,
-            "files_skipped_missing_deps": 0,
             "total_chunks": 0,
             "ocr_attempts": 0,
             "ocr_successes": 0,
         }
+
+
+def _part_error(part: str, cause: BaseException) -> DocumentProcessingError:
+    """The error for one part of a file, such as a page or a sheet, that could not be read.
+
+    The cause's text is rendered through the bounded helpers, since a
+    third-party message is not trusted.
+    """
+    return DocumentProcessingError(
+        f"Could not read {part}: {exception_type_name(cause)}: {exception_text(cause)}"
+    )
 
 
 def _folder_relative(path: str, folder_path: str) -> str:

@@ -99,7 +99,7 @@ texts (lecture notes and a textbook excerpt) that the fact checker
 searches through RAG. It writes them to a temporary folder at start-up,
 prints where, and removes them when the run ends:
 
-    python demos/demo_committee_of_agents_essay_autograder.py
+    python demos/autograders/demo_committee_of_agents_essay_autograder.py
 
 The grade reports go to demos/outputs/essay_autograder/ unless --output
 names another folder.
@@ -113,13 +113,13 @@ example:
     - Argument and Evidence (40 points): Arguments must be well-supported
       with specific, relevant evidence. Claims should be factually accurate.
 
-    python demos/demo_committee_of_agents_essay_autograder.py --essays essays_to_grade/ --rubric grading_rubric.txt --output graded_essays/
+    python demos/autograders/demo_committee_of_agents_essay_autograder.py --essays essays_to_grade/ --rubric grading_rubric.txt --output graded_essays/
 
 A folder of course materials (lecture notes, textbook chapters as .txt,
 .pdf and so on) is optional; it adds the RAG-powered fact checker to the
 committee:
 
-    python demos/demo_committee_of_agents_essay_autograder.py --essays essays_to_grade/ --rubric grading_rubric.txt --course-materials course_materials/
+    python demos/autograders/demo_committee_of_agents_essay_autograder.py --essays essays_to_grade/ --rubric grading_rubric.txt --course-materials course_materials/
 
 The demo writes one .txt grade report per essay to the output folder.
 """
@@ -134,8 +134,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-# The helpers both committee demos share; demos/ is on the import path when
-# a demo runs as a script.
+# The helpers both committee demos share. A script's own folder is on the
+# import path, so the demo imports autograder_common.py beside it by name.
 from autograder_common import create_agent, format_report, setup_knowledge_base
 from pydantic import BaseModel, ValidationError
 
@@ -181,8 +181,11 @@ COMMITTEE_SEATS = frozenset(
     {"fact_checker", "clarity_style_checker", "content_analyst"}
 )
 
-# The grade reports land here unless --output names another folder.
-DEFAULT_OUTPUT = Path(__file__).resolve().parent / "outputs" / "essay_autograder"
+# The grade reports land in demos/outputs/ unless --output names another
+# folder. This file sits in demos/autograders/, so the demos folder is one
+# level above its own.
+DEMOS_DIR = Path(__file__).resolve().parent.parent
+DEFAULT_OUTPUT = DEMOS_DIR  / "autograders" / "outputs" / "essay_autograder"
 
 # The built-in samples the demo grades when it is given no files of its own:
 # a rubric, three short essays of clearly different quality, and the two
