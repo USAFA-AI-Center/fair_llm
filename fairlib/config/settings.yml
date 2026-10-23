@@ -103,7 +103,10 @@ rag_system:
     supported_extensions: [".pdf", ".docx", ".txt", ".csv", ".xlsx", ".sql", ".pptx", ".md"]
     max_chunk_chars: 1500
     # Off by default: OCR needs the optional documents extra plus poppler and
-    # tesseract system binaries. Set true only after installing those.
+    # tesseract system binaries. Set true only after installing those. On, OCR
+    # reads PDF pages with no text layer and the raster images in DOCX and PPTX
+    # files, and raster image files (PNG, JPEG, GIF, BMP, TIFF, WebP) become
+    # documents read by OCR, every frame of a multi-page image included.
     enable_ocr: false
     ocr_dpi: 200
   

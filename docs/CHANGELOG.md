@@ -339,10 +339,19 @@ project follows Semantic Versioning 2.0.0 as
   errors where an empty result or the `extraction_errors` count marked a bad file.
 - **Breaking:** `DocumentProcessor` reads a file completely or raises. A workbook sheet that cannot be read, and with
   `enable_ocr` on a PDF page with no text layer that cannot be rasterized or OCR'd (the poppler or tesseract binary
-  missing included), a DOCX image or PPTX picture that cannot be opened or OCR'd (a vector image such as EMF or SVG
-  included), or a DOCX archive that cannot be opened for its images, raises `DocumentProcessingError` naming the file
-  and the page, image, slide or sheet, with the failure as its cause; the rest of the file is never returned as its
-  text. Migration: catch `DocumentProcessingError` where a partly read file was accepted.
+  missing included), a raster DOCX image or PPTX picture that cannot be opened or OCR'd, or a DOCX archive that cannot
+  be opened for its images, raises `DocumentProcessingError` naming the file and the page, image, slide or sheet, with
+  the failure as its cause; the rest of the file is never returned as its text. Which embedded images OCR reads is a
+  rule on the format the image's name carries, applied before anything opens it: PNG, JPEG, GIF, BMP, TIFF and WebP
+  are read, and a vector image such as EMF, WMF or SVG is passed over, not an error. `get_stats()["ocr_attempts"]`
+  counts each image handed to OCR (a PDF page, an embedded image, an image file) and `ocr_successes` each of those
+  OCR read without failing, whether or not it held text. Migration: catch `DocumentProcessingError` where a partly
+  read file was accepted.
+- **Breaking:** `DocumentProcessor` reads plain-text files (`.txt`, `.csv`, `.sql`, `.md`, and any other extension
+  without an extractor of its own) as strict UTF-8 instead of dropping the bytes that do not decode; a leading UTF-8
+  byte-order mark, as Excel writes before a CSV, is dropped. A file that is not UTF-8, such as a Latin-1 or
+  Windows-1252 export, raises `DocumentProcessingError` naming the file and the byte offset of the first byte that
+  does not decode, with the `UnicodeDecodeError` as its cause. Migration: save the file as UTF-8 before reading it.
 - **Breaking:** `extract_segments`, `process_file` and `read_file_text` raise `DocumentProcessingError` naming the file
   for a file whose extension is not in `supported_extensions`, instead of returning an empty result. The folder
   readers read only the files whose extension is supported and pass over the rest unread. Migration: add the
@@ -2262,6 +2271,17 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Added
 
+- `DocumentProcessor` reads raster image files with `enable_ocr` on: a `.png`, `.jpg`, `.jpeg`, `.jpe`, `.jfif`, `.gif`,
+  `.bmp`, `.dib`, `.tif`, `.tiff` or `.webp` file is then a document, its text read by OCR one segment per frame, so a
+  multi-page TIFF or an animated GIF is read completely, in order. Each frame is a page, numbered from 1 in the segment
+  metadata `page` as a PDF page is, and counts as one OCR attempt; the metadata `type` is the format the extension
+  names (`png`, `jpeg`, `gif`, `bmp`, `tiff`, `webp`). A frame OCR reads no text from gives no segment; an image that
+  cannot be opened raises `DocumentProcessingError` naming the file, and a frame that cannot be read or OCR'd raises it
+  naming the page and the file. One extension rule decides both these files and which images embedded in a DOCX or
+  PPTX OCR reads. With `enable_ocr` off an image file is not a document: the folder readers pass over it, and
+  `extract_segments`, `process_file` and `read_file_text` refuse it with `DocumentProcessingError` saying it is an
+  image read only by OCR and naming `enable_ocr`. The image extensions are not added to `supported_extensions`;
+  `enable_ocr` alone decides them.
 - The source distribution carries `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, the `Makefile`,
   `docs/VERSIONING.md`, `docs/QA_AND_DEPENDENCIES.md`, `docs/CHANGELOG.md`, `docs/SECURITY.md`,
   `docs/THREAT_MODEL.md` and `docs/design/0001-capability-enforcement-default.md` (a `MANIFEST.in`), so every

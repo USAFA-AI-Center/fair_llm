@@ -102,6 +102,7 @@ _TRUSTED_ATTRS: Dict[str, Set[str]] = {
     "google.genai.errors.APIError": {"code"},
     "builtins.ImportError": {"name"},
     "builtins.ModuleNotFoundError": {"name"},
+    "builtins.UnicodeDecodeError": {"start"},
 }
 for _name in _OSERROR_FAMILY:
     _TRUSTED_ATTRS.setdefault(_name, set()).add("errno")
