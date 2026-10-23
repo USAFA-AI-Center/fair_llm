@@ -3,10 +3,10 @@
 """
 FAISS RAG with cross-encoder re-ranking and the full ReAct loop.
 
-This mirrors demo_rag_from_documents.py, but chunks README.md with
-DocumentProcessor, stores and retrieves the chunks with FaissVectorStore,
-re-ranks every retrieval with a CrossEncoder, and runs the full ReAct agent
-loop over the re-ranked search tool. Each knowledge-base search the agent
+This mirrors demo_rag_from_documents.py, but chunks the repository's
+README.md with DocumentProcessor, stores and retrieves the chunks with
+FaissVectorStore, re-ranks every retrieval with a CrossEncoder, and runs the
+full ReAct agent loop over the re-ranked search tool. Each knowledge-base search the agent
 makes is printed with its query and the [S#] markers it returned. Before the
 store directory is removed, its listing is printed: index.faiss and
 mapping.json, the store's only files.
@@ -118,12 +118,12 @@ async def main():
         base=base_retriever, cross_encoder=cross_encoder, rerank_k=rerank_k
     )
 
-    # Load, chunk, and ingest README.md using DocumentProcessor (semantic split)
-    readme_path = Path("README.md")
+    # Load, chunk, and ingest the repository's own README.md using
+    # DocumentProcessor (semantic split). The path is built from this file's
+    # location, so the demo reads the same document from any working directory.
+    readme_path = Path(__file__).resolve().parent.parent / "README.md"
     if not readme_path.exists():
-        logger.error(
-            "README.md not found in the current directory. Please add one and re-run this demo."
-        )
+        logger.error(f"{readme_path} not found; this demo answers from that file.")
         return
 
     doc_proc = DocumentProcessor({"files_directory": str(readme_path.parent)})
@@ -202,13 +202,4 @@ async def main():
 
 
 if __name__ == "__main__":
-    # Ensure a dummy README.md exists for the demo to run out-of-the-box.
-    if not Path("README.md").exists():
-        Path("README.md").write_text(
-            "# FAIR-LLM Framework\n"
-            "FAIR-LLM is a Python framework for building modular agentic applications. "
-            "Its fairlib.core.principles are being Flexible, Agnostic, and Interoperable. "
-            "A key feature is the Model Abstraction Layer (MAL), which allows switching LLM providers easily. "
-            "It also supports multi-agent collaboration through workers-as-tools fan-out."
-        )
     asyncio.run(main())
