@@ -20,6 +20,7 @@ from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.tools import (
     AbstractToolRegistry,
     SideEffect,
+    ToolOutput,
     ToolRunContext,
 )
 from fairlib.core.limits import exact_isinstance
@@ -39,9 +40,10 @@ class ToolCallResult:
     ToolInvocationError, so one call's failure cannot abort another and the
     returned list stays aligned 1:1 with the input calls.
 
-    The observation is the rendered string, not the tool's typed output
-    model; ToolCallPostEvent carries the same rendered string. A caller that
-    needs the structured output calls the tool's acall directly.
+    The observation is the rendered string the model reads; output is the
+    typed value it was rendered from. ToolCallPostEvent carries both, so a
+    caller or a subscriber that needs the tool's result reads output and
+    never parses the observation.
 
     Attributes:
         tool_name: The registered name of the tool this result is for.
@@ -58,6 +60,11 @@ class ToolCallResult:
             this result, when the planner supplied one. None for text
             planners; a native tool-calling planner uses it to key the
             observation back to the provider's tool_call_id.
+        output: The ToolOutput the call returned, an instance of the tool's
+            output_schema (validated in the parent when the call ran in a
+            child), from which the observation was rendered; it is whole when
+            the observation is cut to the executor's cap. Set when succeeded
+            is True, None when it is False.
 
     A call refused for security settles like any failed call, with the
     refusal as its error's __cause__; security_refusal reads it. That is a
@@ -75,6 +82,7 @@ class ToolCallResult:
     side_effect: SideEffect
     error: Optional[ToolInvocationError] = None
     call_id: Optional[str] = None
+    output: Optional[ToolOutput] = None
 
     @property
     def security_refusal(self) -> Optional[ConfigurationError]:
@@ -166,7 +174,11 @@ class AbstractToolExecutor(ABC):
     ToolCallPostEvent, or ToolBatchScheduledEvent. An executor that wants
     batch turns observable overrides event_bus and bind_event_bus, as the
     shipped ToolExecutor does. The agent does not emit tool events on the
-    executor's behalf.
+    executor's behalf. An emitting executor puts on each ToolCallPostEvent
+    the outcome its ToolCallResult holds: succeeded, the observation, the
+    error, and, for a call that succeeded, a defensive copy of output (the
+    event refuses a succeeded call without a ToolOutput and a failed call
+    with one).
 
     Network egress enforcement is provided by the concrete ToolExecutor when
     a security_manager is configured; custom executors must replicate that
@@ -292,7 +304,8 @@ class AbstractToolExecutor(ABC):
         read raised: a copy of it, or the result of reading the bag
         directly, is not recognized as a security refusal and would reach
         the model as an observation. Each result
-        copies its call's call_id. An implementer reads each tool's member
+        copies its call's call_id, and a succeeded result carries as output
+        the ToolOutput its observation was rendered from. An implementer reads each tool's member
         through scheduling_side_effect and treats a call whose tool it cannot
         find as MUTATING. Adjacent calls run at the same time only when every
         member's SideEffect.parallel_safe holds and the setting

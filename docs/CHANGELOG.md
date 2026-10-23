@@ -2305,6 +2305,18 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Added
 
+- `ToolCallPostEvent.output` carries the tool's typed result: for a call that succeeded, a defensive copy of the
+  `ToolOutput` the call returned (an instance of the tool's `output_schema`, validated in the parent when the call ran
+  in a child), the value the observation was rendered from, whole even when the observation is cut to the executor's
+  cap; `None` for a failed call. A subscriber that wants a tool's result reads `event.output` (for example
+  `event.output.exit_code` from `run_python`) and never parses the observation text. The event checks the pairing at
+  construction: a succeeded event without a `ToolOutput` and a failed event with an output are refused with
+  `ConfigurationError`, so an executor that emits post events passes `output` on every succeeded call.
+  `ToolCallResult.output` holds the same value (the instance itself, not a copy) for the caller of `aexecute_batch`,
+  on every dispatch path: in-process, a bounded or isolated child, a worker delegation and an MCP tool. A structured
+  trace records the output in the post event's payload as its JSON data, and writes any Pydantic model value (a
+  model `tool_input` included) as its JSON data rather than its `repr`; a model holding a value with no JSON form is
+  written as its `repr`.
 - `DocumentProcessor` reads raster image files with `enable_ocr` on: a `.png`, `.jpg`, `.jpeg`, `.jpe`, `.jfif`, `.gif`,
   `.bmp`, `.dib`, `.tif`, `.tiff` or `.webp` file is then a document, its text read by OCR one segment per frame, so a
   multi-page TIFF or an animated GIF is read completely, in order. Each frame is a page, numbered from 1 in the segment

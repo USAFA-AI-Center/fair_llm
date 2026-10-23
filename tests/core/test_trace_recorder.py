@@ -385,3 +385,68 @@ def test_a_traced_react_run_over_a_key_value_reply_records_its_refusal():
         "AgentStepEvent",
         "PlannerParseErrorEvent",
     ]
+
+
+def test_a_post_events_typed_output_is_traced_as_json_data(tmp_path):
+    import json
+
+    from fairlib.core.events import ToolCallPostEvent
+    from fairlib.core.interfaces.tools import ToolOutput
+
+    class _RunResult(ToolOutput):
+        exit_code: int
+        stdout: str
+        files: list[str]
+
+        def render(self) -> str:
+            return f"exit {self.exit_code}"
+
+    bus = AgentEventBus()
+    with TraceRecorder(bus) as recorder:
+        bus.emit(
+            ToolCallPostEvent(
+                step=0,
+                tool_name="run",
+                tool_input={"code": "print(1)"},
+                succeeded=True,
+                observation="exit 1",
+                call_index=0,
+                output=_RunResult(exit_code=1, stdout="1\n", files=["a.py"]),
+            )
+        )
+        bus.emit(
+            ToolCallPostEvent(
+                step=0,
+                tool_name="run",
+                tool_input={"code": "x"},
+                succeeded=False,
+                observation="failed",
+                call_index=1,
+            )
+        )
+    trace = recorder.finish(input_text="go")
+
+    payloads = [record.payload for record in trace.events]
+    assert payloads[0]["output"] == {
+        "exit_code": 1,
+        "stdout": "1\n",
+        "files": ["a.py"],
+    }
+    assert payloads[1]["output"] is None
+    saved = json.loads(trace.save(tmp_path / "trace.json").read_text())
+    assert saved["events"][0]["payload"]["output"]["exit_code"] == 1
+
+
+def test_a_model_value_is_traced_as_its_json_data():
+    from pydantic import BaseModel
+
+    from fairlib.core.trace import _to_trace_payload
+
+    class _Input(BaseModel):
+        expression: str
+        depth: int = 2
+
+    assert _to_trace_payload(_Input(expression="1+1")) == {
+        "expression": "1+1",
+        "depth": 2,
+    }

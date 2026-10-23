@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any, Iterable, Optional
 from uuid import uuid4
 
+from pydantic import BaseModel
+
 from fairlib.core.events import (
     AddedNullsRemovedEvent,
     AgentStepEvent,
@@ -295,6 +297,16 @@ def _to_trace_payload(value: Any) -> Any:
         }
     if isinstance(value, Message):
         return value.to_dict()
+    if exact_isinstance(value, BaseModel):
+        # A model (a tool's typed output, a model tool input) is written as
+        # its JSON data, the form its fields validate back from; a model
+        # holding a value with no JSON form is written as its repr, like any
+        # other value without one.
+        try:
+            dumped = value.model_dump(mode="json")
+        except Exception:
+            return repr(value)
+        return _to_trace_payload(dumped)
     if is_dataclass(value):
         result: dict[str, Any] = {}
         for item in fields(value):

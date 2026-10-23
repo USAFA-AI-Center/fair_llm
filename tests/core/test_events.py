@@ -330,6 +330,7 @@ class TestToolCallEventStepAndCallIndex:
 
     def test_step_accepts_none_for_direct_drives(self):
         from fairlib.core.events import ToolCallPostEvent, ToolCallPreEvent
+        from fairlib.core.interfaces.tools import TextResult
 
         pre = ToolCallPreEvent(step=None, tool_name="t", tool_input="x", call_index=2)
         post = ToolCallPostEvent(
@@ -339,6 +340,7 @@ class TestToolCallEventStepAndCallIndex:
             succeeded=True,
             observation="obs",
             call_index=2,
+            output=TextResult(result="obs"),
         )
         assert pre.step is None and pre.call_index == 2
         assert post.step is None and post.call_index == 2
@@ -807,3 +809,56 @@ class TestStreamEventIdentityFields:
             )
         names = [f.name for f in dataclasses.fields(ModelStreamEndEvent)]
         assert names[-3:] == ["model_name", "provider", "request_digest"]
+
+
+class TestToolCallPostEventOutput:
+    """The post event carries the call's typed output, paired with succeeded."""
+
+    def _post(self, **overrides):
+        from fairlib.core.events import ToolCallPostEvent
+
+        fields = dict(
+            step=0,
+            tool_name="t",
+            tool_input="x",
+            succeeded=True,
+            observation="obs",
+            call_index=0,
+        )
+        fields.update(overrides)
+        return ToolCallPostEvent(**fields)
+
+    def test_a_succeeded_event_carries_its_tool_output(self) -> None:
+        from fairlib.core.interfaces.tools import TextResult
+
+        output = TextResult(result="obs")
+        assert self._post(output=output).output is output
+
+    def test_a_failed_event_defaults_to_no_output(self) -> None:
+        assert self._post(succeeded=False).output is None
+
+    def test_a_succeeded_event_without_an_output_is_refused(self) -> None:
+        from fairlib.core.errors import ConfigurationError
+
+        with pytest.raises(ConfigurationError, match="succeeded"):
+            self._post()
+
+    def test_a_failed_event_with_an_output_is_refused(self) -> None:
+        from fairlib.core.errors import ConfigurationError
+        from fairlib.core.interfaces.tools import TextResult
+
+        with pytest.raises(ConfigurationError, match="failed"):
+            self._post(succeeded=False, output=TextResult(result="obs"))
+
+    @pytest.mark.parametrize("value", ["obs", {"result": "obs"}, Message("user", "x")])
+    def test_an_output_that_is_not_a_tool_output_is_refused(self, value) -> None:
+        from fairlib.core.errors import ConfigurationError
+
+        with pytest.raises(ConfigurationError, match="ToolOutput"):
+            self._post(output=value)
+
+    def test_the_output_is_the_last_field(self) -> None:
+        from fairlib.core.events import ToolCallPostEvent
+
+        names = [f.name for f in dataclasses.fields(ToolCallPostEvent)]
+        assert names[-1] == "output"

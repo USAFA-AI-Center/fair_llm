@@ -13,8 +13,8 @@ from typing import TYPE_CHECKING, Awaitable, Callable, Optional
 
 from fairlib.core.errors import FairlibError
 from fairlib.core.interfaces.planner import ReplyFormat
-from fairlib.core.interfaces.tools import SideEffect
-from fairlib.core.limits import type_name
+from fairlib.core.interfaces.tools import SideEffect, ToolOutput
+from fairlib.core.limits import exact_isinstance, type_name
 from fairlib.core.message import Message, Role, Usage
 from fairlib.core.prompts.models import PromptContent
 from fairlib.core.sandbox import (
@@ -849,9 +849,9 @@ class ToolCallPreEvent(FairlibEvent):
 class ToolCallPostEvent(FairlibEvent):
     """Fired immediately after a tool dispatch returns or raises; pairs 1:1 with ToolCallPreEvent.
 
-    When a batch dispatch itself fails before per-call results exist, every
-    pre event is closed with a failed post whose observation carries the
-    dispatch failure text and whose error is None.
+    A subscriber that wants a tool's result reads output, the typed value,
+    never the observation text: the observation is what the model reads,
+    and it may be cut to the executor's observation cap.
 
     Attributes:
         step: The agent loop step, matching the paired pre event.
@@ -861,6 +861,12 @@ class ToolCallPostEvent(FairlibEvent):
         observation: The result text the memory commit wraps for the next planner step.
         call_index: The call's position within the turn's batch, matching the pre event.
         error: The typed ToolInvocationError when succeeded is False; None otherwise.
+        output: When succeeded is True, a defensive copy of the ToolOutput the
+            call returned (an instance of the tool's output_schema, validated
+            in the parent when the call ran in a child) that the observation
+            was rendered from, so a subscriber cannot change the value the
+            executor returned; None when succeeded is False. The pairing is
+            checked at construction.
     """
 
     step: Optional[int]
@@ -870,6 +876,22 @@ class ToolCallPostEvent(FairlibEvent):
     observation: str
     call_index: int
     error: Optional[FairlibError] = None
+    output: Optional[ToolOutput] = None
+
+    def __post_init__(self) -> None:
+        from fairlib.core.errors import ConfigurationError
+
+        if self.succeeded:
+            if not exact_isinstance(self.output, ToolOutput):
+                raise ConfigurationError(
+                    "A succeeded ToolCallPostEvent carries the call's ToolOutput "
+                    f"as output, not a {type_name(self.output)}."
+                )
+        elif self.output is not None:
+            raise ConfigurationError(
+                "A failed ToolCallPostEvent carries no output; it carries a "
+                f"{type_name(self.output)}."
+            )
 
 
 @dataclass(frozen=True)

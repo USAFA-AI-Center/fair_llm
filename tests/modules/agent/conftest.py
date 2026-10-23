@@ -28,7 +28,7 @@ from fairlib.core.interfaces.executor import AbstractToolExecutor, ToolCallResul
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.interfaces.tools import SideEffect
+from fairlib.core.interfaces.tools import SideEffect, TextResult
 from fairlib.core.message import OBSERVATION_MARKER_KEY, Message
 from fairlib.core.tool_observations import synthetic_tool_observation
 from fairlib.modules.agent.simple_agent import SimpleAgent
@@ -76,6 +76,7 @@ def emit_batch_tool_events(executor_mock, calls, results, *, step, call_indices)
                 observation=result.observation,
                 call_index=index,
                 error=result.error,
+                output=_copy_best_effort(result.output),
             )
         )
 
@@ -118,7 +119,7 @@ def _bridge_aexecute_to_batch(executor_mock):
 
     Dispatches each call through the (usually stubbed) aexecute and wraps
     the outcome as the real executor would: a returned string becomes a
-    succeeded ToolCallResult, a ToolInvocationError becomes a failed one
+    succeeded ToolCallResult carrying it as a TextResult output, a ToolInvocationError becomes a failed one
     carrying the rendered observation, and an untyped raise is wrapped via
     ToolInvocationError.wrap - mirroring ToolExecutor._arun_one so
     error-injection tests keep their meaning. Accepts and ignores extra
@@ -183,6 +184,7 @@ def _bridge_aexecute_to_batch(executor_mock):
                     succeeded=True,
                     side_effect=SideEffect.READ_ONLY,
                     call_id=call.call_id,
+                    output=TextResult(result=str(observation)),
                 )
             )
         # The executor owns tool-event emission now; emulate it so tests that

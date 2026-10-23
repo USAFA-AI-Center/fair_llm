@@ -15,6 +15,8 @@ from fairlib.core.errors import (
     SandboxWorkerError,
     ToolInvocationError,
 )
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import ToolCallPostEvent
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import (
     VERIFIED_NO_AGENT_SIDE_EGRESS,
@@ -246,6 +248,28 @@ class TestWhatComesBack:
         manager = _RecordingManager(_result(value={"nope": 1}))
         with pytest.raises(ToolInvocationError, match="output_schema refuses"):
             _run(_executor(_Declared(), manager), "declared_tool", "x")
+
+    def test_the_output_validated_in_the_parent_reaches_the_result_and_the_event(
+        self, compute
+    ) -> None:
+        compute(wall_seconds=5.0)
+        manager = _RecordingManager(_result())
+        bus = AgentEventBus()
+        posts: list[ToolCallPostEvent] = []
+        bus.subscribe(ToolCallPostEvent, posts.append)
+        registry = ToolRegistry()
+        registry.register_tool(_Declared())
+        executor = ToolExecutor(registry, manager, events=bus)
+        results = asyncio.run(
+            executor.aexecute_batch(
+                [Action(tool_name="declared_tool", tool_input={"input": "x"})]
+            )
+        )
+        assert len(manager.requests) == 1
+        assert type(results[0].output) is TextResult
+        assert results[0].output.result == "from the child"
+        assert type(posts[0].output) is TextResult
+        assert posts[0].output == results[0].output
 
     def test_the_batch_path_takes_the_same_branch(self, compute) -> None:
         compute(wall_seconds=5.0)
