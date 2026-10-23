@@ -158,7 +158,7 @@ def test_path_capability_enforced_via_rooted_file_resolve(tmp_path):
         reset_security_manager,
         set_security_manager,
     )
-    from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
+    from fairlib.modules.action.tools._rooted import (
         resolve_within_root,
     )
 
@@ -469,7 +469,7 @@ def test_ipv6_one_port_child_does_not_widen_via_bare_collision():
     assert not colliding.is_subset_of(parent)
 
 
-def test_model_capability_blocks_grading_tool_ainvoke():
+def test_model_capability_blocks_grading_tool_ainvoke(tmp_path):
     """Direct adapter calls (grading tools) must hit the shared model seam."""
     import json
 
@@ -540,22 +540,30 @@ def test_model_capability_blocks_grading_tool_ainvoke():
                 adapter_kwargs={},
             )
 
-    tool = GradeEssayFromRubricTool(_StubLLM(), network_egress=[("localhost", 1)])
+    names = ("rubric", "essay", "content", "style", "facts")
+    for name in names:
+        (tmp_path / f"{name}.md").write_text(name, encoding="utf-8")
+    tool = GradeEssayFromRubricTool(
+        _StubLLM(), tmp_path, network_egress=[("localhost", 1)]
+    )
     bag = CapabilityBag.from_grants(
-        models=["other-model"], tools=["grade_essay_from_rubric"]
+        models=["other-model"],
+        tools=["grade_essay_from_rubric"],
+        path_prefixes=[str(tmp_path)],
     )
     security = BasicSecurityManager(capability_bag=bag)
     payload = GradeEssayInput(
-        rubric="r",
-        content_feedback="c",
-        style_feedback="s",
-        fact_check_results="f",
-        essay="e",
+        rubric_file="rubric.md",
+        essay_file="essay.md",
+        content_feedback_file="content.md",
+        style_feedback_file="style.md",
+        fact_check_results_file="facts.md",
     )
     with security_manager_scope(security):
         with pytest.raises(ToolInvocationError) as exc_info:
             asyncio.run(tool.acall(payload))
     assert isinstance(exc_info.value.__cause__, CapabilityDeniedError)
+    assert "denied-model" in str(exc_info.value.__cause__)
 
 
 # A capability-bag clone of a BasicSecurityManager subclass keeps serving

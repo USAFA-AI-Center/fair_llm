@@ -283,10 +283,12 @@ framework and companion demos:
   package footprint. Read them as examples of intended usage patterns, not just
   as a one-to-one map of where every helper must live.
 \item
-  \texttt{CodeExecutionTool} runs each grade in an isolated child through the
-  security manager, so it needs a manager that reaches the isolated level
-  (Linux x86\_64 with Landlock ABI 4 or later) and a \texttt{wall\_seconds}
-  budget; its grade is not tamper-proof.
+  \texttt{CodeExecutionTool} and \texttt{RunPythonTool} run the files of
+  their root in an isolated child through the security manager, so they need
+  a manager that reaches the isolated level (Linux x86\_64 with Landlock ABI
+  4 or later) and a required \texttt{wall\_seconds} budget; the child works
+  on copies of the files and is never granted the root, and the grade is not
+  tamper-proof.
 \end{itemize}
 
 

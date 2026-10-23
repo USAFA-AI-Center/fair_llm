@@ -1478,14 +1478,14 @@ project follows Semantic Versioning 2.0.0 as
   program with `ShellTool(root, executables=(*DEFAULT_SHELL_EXECUTABLES,
   "git"))`.
 
-- **Breaking:** `CodeExecutionTool(wall_seconds=0)` runs the tests with pytest
+- **Breaking:** `CodeExecutionTool(root, wall_seconds)` runs the tests with pytest
   in an isolated child through the security manager's
   `asandbox_code_execution` and returns a `CodeTestReport` (`exit_code`,
   `passed`, `stdout`, `stderr`, `timed_out`, `tests_collected`,
   `tests_passed`, `tests_failed`, `tests_skipped`; in `code_execution_tool`,
   not exported from `fairlib`) (issue 48). The tool itself runs in
-  the agent's process and declares no isolation level; the student code and
-  the tests reach fairlib's fixed pytest driver as bindings, never as source
+  the agent's process and declares no isolation level; the files of its root
+  reach fairlib's fixed pytest driver as bindings, never as source
   text. The driver runs pytest in-process in a subdirectory of the child's
   working directory with the cache plugin off, plugin autoloading off (so
   pytest-asyncio and anyio are not loaded) and its ini file, rootdir and
@@ -1493,22 +1493,19 @@ project follows Semantic Versioning 2.0.0 as
   passes to `pytest.main`, each collected test once by its node id, so a
   test's subtests count as that test and a failing subtest fails it; each of
   stdout and stderr keeps its last 65,536 characters of text, with a truncation note. `wall_seconds` bounds each run, the child's
-  start-up included (0 = `limits.compute`), clamped to `limits.compute`; it is
-  read-only after construction, and a negative or non-finite value is a
-  `ConfigurationError`. There is no fixed
-  timeout: with no bound a hung grade never returns (the agent's run waits on
-  it until a cancel or the process ends). Exactly three outcomes are
+  start-up included, clamped to `limits.compute`; it is required, greater
+  than 0 and read-only after construction (the root entry below). Exactly three outcomes are
   a grade: the driver's report, a raise in the child (`passed` false,
   `exit_code` -1, the raised text in `stderr`) and a run the wall bound ended
   (`timed_out` true, `exit_code` -1). The report is `passed` only when pytest
   exited 0, at least one test was collected, every collected test passed, and
   none failed, errored, was skipped or was an expected failure: a
   `pytest.skip()`, `pytest.xfail()` or `pytest.exit(returncode=0)` in the
-  student code, or a teacher's test whose `pytest.importorskip` skips, is not
+  code under test, or a teacher's test whose `pytest.importorskip` skips, is not
   a pass. `CodeTestReport` holds these invariants on construction. A result of
   any other shape is never a pass. A driver that reports it cannot set the
   run up (pytest not importable in the child, say) raises
-  `ConfigurationError`; the student code can forge that report as it can any
+  `ConfigurationError`; the code under test can forge that report as it can any
   result. A worker failure (`os._exit` in the submission
   included) propagates as `SandboxWorkerError` and is never a grade, and so do
   `SandboxUnavailableError` and every other bound's
@@ -1525,7 +1522,7 @@ project follows Semantic Versioning 2.0.0 as
   Named there, it runs inside a bounded child, and a bounded child does not
   start a bounded child: every call's run is refused with
   `SandboxUnavailableError` naming the setting. The module function `code_execution_tool.sandbox_code_execution(code,
-  tests)` is removed. The grade is not tamper-proof: the student code shares
+  tests)` is removed. The grade is not tamper-proof: the code under test shares
   the driver's interpreter. Anything that uses multiprocessing fails in the
   child.
   **Migration:** run the tool through a `ToolExecutor` whose manager reaches
@@ -1922,6 +1919,43 @@ project follows Semantic Versioning 2.0.0 as
     (`mcp_brave-search_brave_web_search`), and one stateful agent answers the scripted query and the interactive
     chat;
   - `demo_advanced_calculator_calculus.py` carries its own symbolic-input parser.
+- **Breaking:** `CodeExecutionTool(root, wall_seconds)` is confined to one root directory, as the rooted file tools are,
+  and its input is `{"test_file": ...}`: the path of a pytest test module relative to `root`, resolved with the rooted
+  tools' rules (a path out of `root`, by `..`, an absolute path or a link, is refused with `ToolInvocationError`, and
+  so is a missing path, a directory, a file in a `__pycache__` directory, and a path a capability bag does not
+  grant). The tool reads every regular file of `root` in the agent's process, as `RunPythonTool` does (binary files
+  included, the `__pycache__` directories left out, and a link out of `root` or to a directory, a broken link, a
+  special file, a name that is not UTF-8, an unreadable file or directory, and files together past
+  `limits.compute.request_bytes`, counted as the base64 text sent, or 256 MiB when that is 0, each refused with
+  `ToolInvocationError` naming the path). The driver writes them as copies in the child's own run directory and runs
+  pytest on the test file there as `python -m pytest <test_file>` would from `root`: the copy of `root` is the
+  working directory and first on `sys.path`, so the test imports the code under test by its own module name and
+  opens the files of `root` by relative path, and a `conftest.py` of `root` is used; the ini file stays pinned to the
+  driver's own empty one, so an ini file of `root` is not read. The isolated child is never granted `root` (its
+  `path_grants` is empty), so the code under test works on copies and cannot change the test file, the submission or
+  anything else in `root`. The `student_code` module and its `temp_student_code` alias are removed. `wall_seconds` is
+  required and greater than 0 (0, a negative, non-finite or non-numeric value is a `ConfigurationError`), the one
+  exception to limits being off by default: a run with no wall bound never returns from code that loops forever.
+  `bounded_construction()` returns `root` and `wall_seconds`. The name, the `code_execution` capability, the mutating
+  side effect and `CodeTestReport` are unchanged. Migration: write the submission and its tests into a folder and
+  pass it, `CodeExecutionTool(case, wall_seconds=60)`; the model then calls `run_code_with_tests` with
+  `{"test_file": "test_solution.py"}` instead of the code's text, and the tests import the code under test by its
+  module name (`from solution import add`) instead of from `student_code`.
+- **Breaking:** `GradeCodeFromRubricTool(llm, root)` and `GradeEssayFromRubricTool(llm, root)` read every input from a
+  file of `root`, their case folder, and take paths relative to it instead of text: `GradeCodeInput` is `{rubric_file,
+  code_file, test_results_file, static_analysis_file, logic_review_file}` and `GradeEssayInput` is `{rubric_file,
+  essay_file, content_feedback_file, style_feedback_file, fact_check_results_file}`. Each path resolves with the
+  rooted tools' rules, and a missing file (a review not written yet), a path out of `root`, a directory, a binary
+  file, a file that is not UTF-8 text, a path a capability bag does not grant, and files together past
+  `limits.compute.request_bytes` (256 MiB when that is 0) are each refused with `ToolInvocationError` naming the
+  file, before the model is called; the model reads the refusal as an observation. The request the model receives
+  holds the files' text in the same template. Each tool declares `root` as its read path grant; its name,
+  `SideEffect.EXTERNAL`, `required_capability` (none), its egress declaration and `GradeResult` are unchanged. A
+  rooted tool given no root, or one that is not an existing directory, raises `ConfigurationError` naming its class.
+  Migration: write the rubric, the submission and the reviews into the case folder and pass it,
+  `GradeCodeFromRubricTool(llm, case)`; the model then calls `grade_code_from_rubric` with
+  `{"rubric_file": "rubric.md", "code_file": "solution.py", ...}`, and a reviewer agent writes its review to a file of
+  the folder rather than passing its text.
 
 ### Fixed
 
@@ -3113,6 +3147,23 @@ project follows Semantic Versioning 2.0.0 as
   `format_report`, `setup_knowledge_base`), built from top-level `fairlib` names only. `format_report` writes plain
   text, and `setup_knowledge_base` returns None only for a materials folder with no document it reads and raises
   any other failure.
+- `RunPythonTool(root, wall_seconds)` (`run_python`, exported from `fairlib`; its `PythonRunResult` is in
+  `run_python_tool`) runs a Python file of `root` as a script, as `python <file>` would from `root`, in an isolated
+  child through the bound security manager's `asandbox_code_execution`, and returns `exit_code`, `stdout`, `stderr`
+  and `timed_out`. Its input is `{"file": ...}`, a path relative to `root` under the rooted tools' rules. The tool reads
+  every regular file of `root` in the agent's process, binary files included, except the `__pycache__` directories,
+  and a fixed driver writes them as copies in the child's own run directory: the script runs as `__main__` with its
+  own directory first on `sys.path` and the copy of `root` as its working directory, so it imports the modules beside
+  it and reads the data files of `root`, and the child is never granted `root`, so nothing it writes changes them. A
+  link out of `root` or to a directory, a broken link, a special file, a name that is not UTF-8, an unreadable file or
+  directory, and files together past `limits.compute.request_bytes` (counted as the base64 text sent, or 256 MiB when
+  that setting is 0) are refused with `ToolInvocationError` naming the path; nothing is skipped silently. `exit_code`
+  is 0 for a clean end, the code `sys.exit` was given (a message given instead is printed to `stderr` and is 1), and 1
+  for an uncaught exception, whose traceback from the script's first frame is in `stderr`; it is None when the run
+  produced none (the wall bound ended it, with `timed_out` true, or it raised outside the script). Standard input reads
+  as empty, and each of `stdout` and `stderr` keeps its last 65,536 characters with a truncation note. `wall_seconds`
+  is required and greater than 0, as for `CodeExecutionTool`; with no security manager bound the call raises
+  `SandboxUnavailableError`.
 
 ### Removed
 

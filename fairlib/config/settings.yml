@@ -281,7 +281,7 @@ limits:
     file_bytes: 0                # size each file the child writes may reach; per file, not a total
     max_tasks: 0                 # processes and threads of the child's tree; needs a user systemd session
     reply_bytes: 0               # child reply the parent reads; 0 = up to the protocol ceiling of 64 MiB
-    request_bytes: 0             # one request sent to the child
+    request_bytes: 0             # one request sent to the child; also the file bytes one call of a code or grading tool sends
     kill_grace_seconds: 0        # SIGTERM to SIGKILL; 0 = SIGKILL at once, the strictest value, not unlimited
     # Tools that run in the bounded child by name, each with its own bounds
     # beneath the ceiling above (0 on a field inherits the ceiling). A tool
@@ -290,11 +290,12 @@ limits:
     # own. The bounded child holds no egress allowlist, so a tool that
     # reaches the network is refused; a manager's capability bag travels
     # to the child and is enforced there. Do not name run_code_with_tests
-    # (CodeExecutionTool) here: it already runs its work in a child of its
-    # own through the dispatch's manager. Named here, it runs inside a
-    # bounded child, and a bounded child does not start another: its own run
-    # is refused there with SandboxUnavailableError naming this setting,
-    # reported as the tool's failure.
+    # (CodeExecutionTool) or run_python (RunPythonTool) here: each already
+    # runs its work in a child of its own through the dispatch's manager.
+    # Named here, it runs inside a bounded child, and a bounded child does
+    # not start another: its own run is refused there with
+    # SandboxUnavailableError naming this setting, reported as the tool's
+    # failure.
     # Example:
     #   tools:
     #     advanced_calculus_tool: {cpu_seconds: 8, wall_seconds: 10}

@@ -327,6 +327,7 @@ _LAZY_LOAD_MAP = {
     "GradeEssayFromRubricTool": "fairlib.modules.action.tools.grading_tool",
     "GradeCodeFromRubricTool": "fairlib.modules.action.tools.grading_tool",
     "CodeExecutionTool": "fairlib.modules.action.tools.code_execution_tool",
+    "RunPythonTool": "fairlib.modules.action.tools.run_python_tool",
     # Perception & Security
     "TextParser": "fairlib.modules.perception.text_parser",
     "EchoPreprocessor": "fairlib.modules.perception.echo_preprocessor",
@@ -666,6 +667,7 @@ __all__ = [
     "GradeEssayFromRubricTool",
     "GradeCodeFromRubricTool",
     "CodeExecutionTool",
+    "RunPythonTool",
     # Perception & Security
     "TextParser",
     "EchoPreprocessor",
@@ -932,6 +934,7 @@ if TYPE_CHECKING:
     from fairlib.modules.action.tools.advanced_calculus_tool import AdvancedCalculusTool
     from fairlib.modules.action.tools.builtin_tools.weather import WeatherTool
     from fairlib.modules.action.tools.code_execution_tool import CodeExecutionTool
+    from fairlib.modules.action.tools.run_python_tool import RunPythonTool
     from fairlib.modules.action.tools.grading_tool import (
         GradeCodeFromRubricTool,
         GradeEssayFromRubricTool,

@@ -9,10 +9,14 @@ validated grade in a GradeResult.
 
 import asyncio
 import json
+import os
+from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
-from fairlib.core.errors import AdapterError, ToolInvocationError
+from fairlib.core.capability_bag import CapabilityBag
+from fairlib.core.errors import AdapterError, ConfigurationError, ToolInvocationError
 from fairlib.core.interfaces.llm import (
     AbstractChatModel,
     ModelCapabilities,
@@ -58,29 +62,53 @@ class _RecordingLLM:
         return self._response
 
 
+# The files of a case folder both tools grade from, by their relative paths.
+_CASE_FILES = {
+    "rubric.md": "rubric",
+    "essay.txt": "the essay",
+    "reviews/content.md": "content",
+    "reviews/style.md": "style",
+    "reviews/facts.md": "facts",
+    "solution.py": "the code",
+    "reviews/tests.txt": "tests",
+    "reviews/static.md": "static",
+    "reviews/logic.md": "logic",
+}
+
+
+@pytest.fixture
+def case(tmp_path: Path) -> Path:
+    """A case folder holding the rubric, both submissions and every review."""
+    folder = tmp_path / "case"
+    for name, text in _CASE_FILES.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(text, encoding="utf-8")
+    return folder
+
+
 def _essay_input() -> GradeEssayInput:
     return GradeEssayInput(
-        rubric="rubric",
-        content_feedback="content",
-        style_feedback="style",
-        fact_check_results="facts",
-        essay="the essay",
+        rubric_file="rubric.md",
+        essay_file="essay.txt",
+        content_feedback_file="reviews/content.md",
+        style_feedback_file="reviews/style.md",
+        fact_check_results_file="reviews/facts.md",
     )
 
 
 def _code_input() -> GradeCodeInput:
     return GradeCodeInput(
-        rubric="rubric",
-        test_results="tests",
-        static_analysis="static",
-        logic_review="logic",
-        code="the code",
+        rubric_file="rubric.md",
+        code_file="solution.py",
+        test_results_file="reviews/tests.txt",
+        static_analysis_file="reviews/static.md",
+        logic_review_file="reviews/logic.md",
     )
 
 
-def test_essay_tool_passes_message_objects_to_chat():
+def test_essay_tool_passes_message_objects_to_chat(case):
     llm = _RecordingLLM()
-    tool = GradeEssayFromRubricTool(llm)
+    tool = GradeEssayFromRubricTool(llm, case)
 
     result = asyncio.run(tool.acall(_essay_input()))
 
@@ -90,9 +118,9 @@ def test_essay_tool_passes_message_objects_to_chat():
     assert messages[0].role == "system"
 
 
-def test_code_tool_passes_message_objects_to_chat():
+def test_code_tool_passes_message_objects_to_chat(case):
     llm = _RecordingLLM()
-    tool = GradeCodeFromRubricTool(llm)
+    tool = GradeCodeFromRubricTool(llm, case)
 
     result = asyncio.run(tool.acall(_code_input()))
 
@@ -101,9 +129,9 @@ def test_code_tool_passes_message_objects_to_chat():
     assert all(isinstance(m, Message) for m in messages)
 
 
-def test_essay_tool_raises_typed_error_after_retry_budget():
+def test_essay_tool_raises_typed_error_after_retry_budget(case):
     llm = _RecordingLLM(response="not json")
-    tool = GradeEssayFromRubricTool(llm)
+    tool = GradeEssayFromRubricTool(llm, case)
 
     with pytest.raises(ToolInvocationError):
         asyncio.run(tool.acall(_essay_input()))
@@ -155,11 +183,11 @@ class _SequenceLLM:
     ],
 )
 def test_grading_tool_regenerates_a_grade_that_breaks_its_invariants(
-    tool_cls, tool_input, drifting
+    case, tool_cls, tool_input, drifting
 ):
     """A grade whose scores break the FinalGrade invariants is regenerated."""
     llm = _SequenceLLM([drifting, _GRADE_JSON])
-    tool = tool_cls(llm)
+    tool = tool_cls(llm, case)
 
     result = asyncio.run(tool.acall(tool_input()))
 
@@ -168,11 +196,11 @@ def test_grading_tool_regenerates_a_grade_that_breaks_its_invariants(
     assert result.grade.graded_criteria[0].score == 9
 
 
-def test_grading_tool_refuses_a_grade_that_keeps_breaking_its_invariants():
+def test_grading_tool_refuses_a_grade_that_keeps_breaking_its_invariants(case):
     """Three drifting grades exhaust the budget and raise the typed error."""
     drifting = _grade_json(score=9, max_score=10, final_score=8)
     llm = _SequenceLLM([drifting, drifting, drifting])
-    tool = GradeEssayFromRubricTool(llm)
+    tool = GradeEssayFromRubricTool(llm, case)
 
     with pytest.raises(ToolInvocationError) as caught:
         asyncio.run(tool.acall(_essay_input()))
@@ -199,10 +227,10 @@ def _criterion_json(score: int, max_score: int, justification: str) -> dict:
 
 
 @_TOOLS
-def test_the_prompt_never_asks_the_model_for_the_total(tool_cls, tool_input):
+def test_the_prompt_never_asks_the_model_for_the_total(case, tool_cls, tool_input):
     """The schema shown to the model has no final_score to fill."""
     llm = _RecordingLLM()
-    asyncio.run(tool_cls(llm).acall(tool_input()))
+    asyncio.run(tool_cls(llm, case).acall(tool_input()))
 
     prompt = llm.calls[0][0].content
     assert '"final_score"' not in prompt
@@ -210,7 +238,7 @@ def test_the_prompt_never_asks_the_model_for_the_total(tool_cls, tool_input):
 
 
 @_TOOLS
-def test_a_grade_without_a_total_gets_the_criteria_sum(tool_cls, tool_input):
+def test_a_grade_without_a_total_gets_the_criteria_sum(case, tool_cls, tool_input):
     """The model writes the criteria; the tool reports their sum."""
     response = json.dumps(
         {
@@ -223,14 +251,14 @@ def test_a_grade_without_a_total_gets_the_criteria_sum(tool_cls, tool_input):
     )
     llm = _SequenceLLM([response])
 
-    result = asyncio.run(tool_cls(llm).acall(tool_input()))
+    result = asyncio.run(tool_cls(llm, case).acall(tool_input()))
 
     assert len(llm.calls) == 1
     assert result.grade.final_score == 11
 
 
 @_TOOLS
-def test_a_raw_newline_in_a_justification_is_read(tool_cls, tool_input):
+def test_a_raw_newline_in_a_justification_is_read(case, tool_cls, tool_input):
     """A multi-paragraph justification with literal newlines parses."""
     literal = (
         '{"graded_criteria": [{"criterion": "Correctness", "score": 6,'
@@ -240,7 +268,7 @@ def test_a_raw_newline_in_a_justification_is_read(tool_cls, tool_input):
     assert "\n" in literal
     llm = _SequenceLLM([literal])
 
-    result = asyncio.run(tool_cls(llm).acall(tool_input()))
+    result = asyncio.run(tool_cls(llm, case).acall(tool_input()))
 
     assert len(llm.calls) == 1
     assert result.grade.graded_criteria[0].justification.startswith("First")
@@ -248,21 +276,21 @@ def test_a_raw_newline_in_a_justification_is_read(tool_cls, tool_input):
 
 
 @_TOOLS
-def test_a_fenced_grade_with_trailing_prose_is_read(tool_cls, tool_input):
+def test_a_fenced_grade_with_trailing_prose_is_read(case, tool_cls, tool_input):
     """A markdown fence around the JSON and prose after it are tolerated."""
     body = json.dumps(
         {"graded_criteria": [_criterion_json(3, 5, "Ok.")], "overall_feedback": "f"}
     )
     llm = _SequenceLLM([f"```json\n{body}\n```\nI hope this helps."])
 
-    result = asyncio.run(tool_cls(llm).acall(tool_input()))
+    result = asyncio.run(tool_cls(llm, case).acall(tool_input()))
 
     assert len(llm.calls) == 1
     assert result.grade.final_score == 3
 
 
 @_TOOLS
-def test_the_retry_carries_the_refusal_back_to_the_model(tool_cls, tool_input):
+def test_the_retry_carries_the_refusal_back_to_the_model(case, tool_cls, tool_input):
     """The second attempt sees the refused response and why it was refused."""
     over = json.dumps(
         {
@@ -272,7 +300,7 @@ def test_the_retry_carries_the_refusal_back_to_the_model(tool_cls, tool_input):
     )
     llm = _SequenceLLM([over, _GRADE_JSON])
 
-    result = asyncio.run(tool_cls(llm).acall(tool_input()))
+    result = asyncio.run(tool_cls(llm, case).acall(tool_input()))
 
     assert result.grade.final_score == 9
     first, second = llm.calls
@@ -286,11 +314,11 @@ def test_the_retry_carries_the_refusal_back_to_the_model(tool_cls, tool_input):
 
 
 @_TOOLS
-def test_the_retry_carries_a_parse_error_back_to_the_model(tool_cls, tool_input):
+def test_the_retry_carries_a_parse_error_back_to_the_model(case, tool_cls, tool_input):
     """Text that is not a JSON object is refused with the reason, then retried."""
     llm = _SequenceLLM(["Here is my grade: 9/10", _GRADE_JSON])
 
-    result = asyncio.run(tool_cls(llm).acall(tool_input()))
+    result = asyncio.run(tool_cls(llm, case).acall(tool_input()))
 
     assert result.grade.final_score == 9
     feedback = llm.calls[1][3].content
@@ -311,12 +339,12 @@ class _FailingLLM:
 
 @_TOOLS
 def test_a_model_call_that_fails_is_a_typed_failure_without_a_retry(
-    tool_cls, tool_input
+    case, tool_cls, tool_input
 ):
     """The model's own failure is the tool's typed error, carrying it; never retried."""
     error = AdapterError("the provider is unreachable", provider="stub")
     llm = _FailingLLM(error)
-    tool = tool_cls(llm)
+    tool = tool_cls(llm, case)
 
     with pytest.raises(ToolInvocationError) as caught:
         asyncio.run(tool.acall(tool_input()))
@@ -328,7 +356,7 @@ def test_a_model_call_that_fails_is_a_typed_failure_without_a_retry(
 
 
 @_TOOLS
-def test_a_latex_escape_before_trailing_prose_is_read(tool_cls, tool_input):
+def test_a_latex_escape_before_trailing_prose_is_read(case, tool_cls, tool_input):
     """A LaTeX escape in a justification and an unfenced closing sentence both pass."""
     body = (
         '{"graded_criteria": [{"criterion": "Correctness", "score": 4,'
@@ -337,7 +365,7 @@ def test_a_latex_escape_before_trailing_prose_is_read(tool_cls, tool_input):
     )
     llm = _SequenceLLM([f"{body}\nI hope this helps."])
 
-    result = asyncio.run(tool_cls(llm).acall(tool_input()))
+    result = asyncio.run(tool_cls(llm, case).acall(tool_input()))
 
     assert len(llm.calls) == 1
     assert result.grade.final_score == 4
@@ -362,12 +390,12 @@ def test_a_latex_escape_before_trailing_prose_is_read(tool_cls, tool_input):
     ],
 )
 def test_json_the_decoder_refuses_goes_back_to_the_model(
-    tool_cls, tool_input, refused, reason
+    case, tool_cls, tool_input, refused, reason
 ):
     """A reply the core decoder refuses is fed back like any other refusal."""
     llm = _SequenceLLM([refused, _GRADE_JSON])
 
-    result = asyncio.run(tool_cls(llm).acall(tool_input()))
+    result = asyncio.run(tool_cls(llm, case).acall(tool_input()))
 
     assert result.grade.final_score == 9
     assert len(llm.calls) == 2
@@ -375,12 +403,12 @@ def test_json_the_decoder_refuses_goes_back_to_the_model(
 
 
 @_TOOLS
-def test_a_grade_with_no_criteria_goes_back_to_the_model(tool_cls, tool_input):
+def test_a_grade_with_no_criteria_goes_back_to_the_model(case, tool_cls, tool_input):
     """A reply that grades no criterion is refused and retried, never a 0/0 grade."""
     empty = json.dumps({"graded_criteria": [], "overall_feedback": "I cannot grade."})
     llm = _SequenceLLM([empty, _GRADE_JSON])
 
-    result = asyncio.run(tool_cls(llm).acall(tool_input()))
+    result = asyncio.run(tool_cls(llm, case).acall(tool_input()))
 
     assert result.grade.final_score == 9
     assert len(llm.calls) == 2
@@ -390,19 +418,21 @@ def test_a_grade_with_no_criteria_goes_back_to_the_model(tool_cls, tool_input):
 
 @_TOOLS
 def test_a_grade_that_keeps_grading_no_criteria_is_a_typed_failure(
-    tool_cls, tool_input
+    case, tool_cls, tool_input
 ):
     """Empty grades to the end of the budget produce no grade."""
     empty = json.dumps({"graded_criteria": [], "overall_feedback": "none"})
     llm = _SequenceLLM([empty, empty, empty])
 
     with pytest.raises(ToolInvocationError, match="No grade was produced"):
-        asyncio.run(tool_cls(llm).acall(tool_input()))
+        asyncio.run(tool_cls(llm, case).acall(tool_input()))
     assert len(llm.calls) == 3
 
 
 @_TOOLS
-def test_a_grade_that_repeats_a_criterion_goes_back_to_the_model(tool_cls, tool_input):
+def test_a_grade_that_repeats_a_criterion_goes_back_to_the_model(
+    case, tool_cls, tool_input
+):
     """A criterion graded twice is refused with its name, then retried."""
     repeated = json.dumps(
         {
@@ -415,7 +445,7 @@ def test_a_grade_that_repeats_a_criterion_goes_back_to_the_model(tool_cls, tool_
     )
     llm = _SequenceLLM([repeated, _GRADE_JSON])
 
-    result = asyncio.run(tool_cls(llm).acall(tool_input()))
+    result = asyncio.run(tool_cls(llm, case).acall(tool_input()))
 
     assert result.grade.final_score == 9
     feedback = llm.calls[1][3].content
@@ -425,30 +455,32 @@ def test_a_grade_that_repeats_a_criterion_goes_back_to_the_model(tool_cls, tool_
 
 
 @pytest.mark.parametrize(
-    ("tool_cls", "tool_input", "submission_field"),
+    ("tool_cls", "tool_input", "submission"),
     [
-        (GradeEssayFromRubricTool, _essay_input, "essay"),
-        (GradeCodeFromRubricTool, _code_input, "code"),
+        (GradeEssayFromRubricTool, _essay_input, "essay.txt"),
+        (GradeCodeFromRubricTool, _code_input, "solution.py"),
     ],
 )
 def test_the_system_turn_holds_only_the_instruction_and_schema(
-    tool_cls, tool_input, submission_field
+    case, tool_cls, tool_input, submission
 ):
     from fairlib.modules.action.tools.grading_tool import _grade_schema_text
 
-    given = tool_input().model_copy(
-        update={"rubric": "Rubric-Q7X", submission_field: "Submission-Q7X"}
-    )
+    (case / "rubric.md").write_text("Rubric-Q7X", encoding="utf-8")
+    (case / submission).write_text("Submission-Q7X", encoding="utf-8")
+    given = tool_input()
     llm = _RecordingLLM()
-    asyncio.run(tool_cls(llm).acall(given))
+    asyncio.run(tool_cls(llm, case).acall(given))
     system, request = llm.calls[0]
     assert (system.role, request.role) == ("system", "user")
     assert system.content == tool_cls.GRADER_INSTRUCTIONS_TEMPLATE.format(
         schema=_grade_schema_text()
     )
-    assert request.content == tool_cls.GRADING_REQUEST_TEMPLATE.format(
-        **given.model_dump()
-    )
+    contents = {
+        field.removesuffix("_file"): (case / path).read_text(encoding="utf-8")
+        for field, path in given.model_dump().items()
+    }
+    assert request.content == tool_cls.GRADING_REQUEST_TEMPLATE.format(**contents)
     for caller_text in ("Rubric-Q7X", "Submission-Q7X"):
         assert caller_text in request.content
         assert caller_text not in system.content
@@ -460,12 +492,12 @@ def test_the_system_turn_holds_only_the_instruction_and_schema(
     [(GradeEssayFromRubricTool, _essay_input), (GradeCodeFromRubricTool, _code_input)],
 )
 def test_a_refused_grade_continues_with_an_assistant_turn_and_a_user_correction(
-    tool_cls, tool_input
+    case, tool_cls, tool_input
 ):
     llm = _RecordingLLM()
     responses = iter(["not json at all", _GRADE_JSON])
     llm.chat = lambda messages: (llm.calls.append(messages), next(responses))[1]
-    asyncio.run(tool_cls(llm).acall(tool_input()))
+    asyncio.run(tool_cls(llm, case).acall(tool_input()))
     second = llm.calls[1]
     assert [m.role for m in second] == ["system", "user", "assistant", "user"]
     assert second[2].content == "not json at all"
@@ -522,18 +554,18 @@ class _OptionModel(AbstractChatModel):
         yield
 
 
-def test_a_grading_call_sends_no_sampling_option_of_its_own():
+def test_a_grading_call_sends_no_sampling_option_of_its_own(case):
     """The grading call carries no option, so the model's configured sampling applies."""
     llm = _OptionModel(temperature=True)
 
-    result = asyncio.run(GradeEssayFromRubricTool(llm).acall(_essay_input()))
+    result = asyncio.run(GradeEssayFromRubricTool(llm, case).acall(_essay_input()))
 
     assert result.grade.final_score == 9
     assert llm.raw_kwargs == [{}]
     assert llm.resolved == [{}]
 
 
-def test_the_run_generation_options_reach_the_grading_call():
+def test_the_run_generation_options_reach_the_grading_call(case):
     """The run scope's options are the grading call's options."""
     from fairlib.core.generation_options import generation_options_scope
 
@@ -541,24 +573,24 @@ def test_the_run_generation_options_reach_the_grading_call():
 
     async def _graded():
         with generation_options_scope({"temperature": 0.2}):
-            return await GradeCodeFromRubricTool(llm).acall(_code_input())
+            return await GradeCodeFromRubricTool(llm, case).acall(_code_input())
 
     asyncio.run(_graded())
 
     assert llm.resolved == [{"temperature": 0.2}]
 
 
-def test_a_model_that_carries_no_temperature_grades():
+def test_a_model_that_carries_no_temperature_grades(case):
     """A model that declares no temperature option is never sent one."""
     llm = _OptionModel(temperature=False)
 
-    result = asyncio.run(GradeEssayFromRubricTool(llm).acall(_essay_input()))
+    result = asyncio.run(GradeEssayFromRubricTool(llm, case).acall(_essay_input()))
 
     assert result.grade.final_score == 9
     assert llm.resolved == [{}]
 
 
-def test_a_rate_limited_model_call_keeps_its_kind_and_retryability():
+def test_a_rate_limited_model_call_keeps_its_kind_and_retryability(case):
     """A typed model failure surfaces from the tool with its kind and back-off."""
     from fairlib.core.errors import DegradedResponse
 
@@ -569,7 +601,7 @@ def test_a_rate_limited_model_call_keeps_its_kind_and_retryability():
         retry_after=3.0,
     )
     llm = _FailingLLM(error)
-    tool = GradeEssayFromRubricTool(llm)
+    tool = GradeEssayFromRubricTool(llm, case)
 
     with pytest.raises(ToolInvocationError) as caught:
         asyncio.run(tool.acall(_essay_input()))
@@ -580,3 +612,150 @@ def test_a_rate_limited_model_call_keeps_its_kind_and_retryability():
     assert caught.value.tool_name == tool.name
     assert caught.value.__cause__ is error
     assert len(llm.calls) == 1
+
+
+# The case folder: every input is a file of the tool's root, read by its path.
+
+
+@_TOOLS
+def test_the_tools_declare_their_root_and_its_read_grant(case, tool_cls, tool_input):
+    """A grading tool reads its root and only its root; its contract is unchanged."""
+    from fairlib.core.interfaces.tools import SideEffect
+    from fairlib.core.sandbox import PathGrants
+
+    tool = tool_cls(_RecordingLLM(), case)
+    assert tool.root == case.resolve()
+    assert tool.path_grants == PathGrants(read=(str(case.resolve()),))
+    assert tool.side_effect is SideEffect.EXTERNAL
+    assert tool.required_capability is None
+    assert tool.reaches_network is True
+    assert tool.output_schema.__name__ == "GradeResult"
+    assert not hasattr(tool, "wall_seconds")
+
+
+@_TOOLS
+def test_the_root_is_required(case, tool_cls, tool_input):
+    with pytest.raises(ConfigurationError, match=f"{tool_cls.__name__} requires"):
+        tool_cls(_RecordingLLM(), None)
+    with pytest.raises(ConfigurationError, match="not an existing directory"):
+        tool_cls(_RecordingLLM(), case / "nowhere")
+
+
+@_TOOLS
+def test_every_file_s_text_reaches_the_request(case, tool_cls, tool_input):
+    """The request carries the text each named file holds, read from the root."""
+    llm = _RecordingLLM()
+    asyncio.run(tool_cls(llm, case).acall(tool_input()))
+    _, request = llm.calls[0]
+    for path in tool_input().model_dump().values():
+        assert _CASE_FILES[path] in request.content
+
+
+@pytest.mark.parametrize(
+    ("tool_cls", "tool_input", "field"),
+    [
+        (GradeEssayFromRubricTool, _essay_input, "content_feedback_file"),
+        (GradeCodeFromRubricTool, _code_input, "logic_review_file"),
+    ],
+)
+def test_a_missing_file_is_refused_naming_it_before_any_model_call(
+    case, tool_cls, tool_input, field
+):
+    """A review not written yet is an observation naming it, and the model is not asked."""
+    llm = _RecordingLLM()
+    given = tool_input().model_copy(update={field: "reviews/not_yet.md"})
+    with pytest.raises(ToolInvocationError) as caught:
+        asyncio.run(tool_cls(llm, case).acall(given))
+    assert "'reviews/not_yet.md' does not exist" in str(caught.value)
+    assert caught.value.tool_name == tool_cls.name
+    assert llm.calls == []
+
+
+@_TOOLS
+def test_a_path_out_of_the_root_is_refused(case, tool_cls, tool_input, tmp_path):
+    outside = tmp_path / "outside.md"
+    outside.write_text("outside", encoding="utf-8")
+    os.symlink(outside, case / "link.md")
+    llm = _RecordingLLM()
+    for candidate in (str(outside), "../outside.md", "link.md"):
+        given = tool_input().model_copy(update={"rubric_file": candidate})
+        with pytest.raises(ToolInvocationError, match="outside the tool's permitted"):
+            asyncio.run(tool_cls(llm, case).acall(given))
+    assert llm.calls == []
+
+
+@_TOOLS
+def test_a_directory_is_refused(case, tool_cls, tool_input):
+    given = tool_input().model_copy(update={"rubric_file": "reviews"})
+    with pytest.raises(ToolInvocationError, match="is not a file"):
+        asyncio.run(tool_cls(_RecordingLLM(), case).acall(given))
+
+
+@_TOOLS
+def test_a_file_that_is_not_utf8_is_refused_never_mangled(case, tool_cls, tool_input):
+    (case / "rubric.md").write_bytes("caf\u00e9".encode("latin-1"))
+    llm = _RecordingLLM()
+    with pytest.raises(ToolInvocationError, match="'rubric.md' is not UTF-8 text"):
+        asyncio.run(tool_cls(llm, case).acall(tool_input()))
+    assert llm.calls == []
+
+
+@_TOOLS
+def test_a_binary_file_is_refused(case, tool_cls, tool_input):
+    (case / "rubric.md").write_bytes(b"rubric\x00\x01")
+    with pytest.raises(ToolInvocationError, match="appears to be binary"):
+        asyncio.run(tool_cls(_RecordingLLM(), case).acall(tool_input()))
+
+
+@_TOOLS
+def test_files_past_the_send_budget_are_refused(case, tool_cls, tool_input, compute):
+    compute(request_bytes=len("rubric") + 2)
+    llm = _RecordingLLM()
+    with pytest.raises(ToolInvocationError, match="limits.compute.request_bytes"):
+        asyncio.run(tool_cls(llm, case).acall(tool_input()))
+    assert llm.calls == []
+
+
+@_TOOLS
+def test_a_path_the_capability_bag_does_not_grant_is_refused(
+    case, tool_cls, tool_input, tmp_path
+):
+    from fairlib.core.security_context import security_manager_scope
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+    bag = CapabilityBag.from_grants(
+        tools=[tool_cls.name], path_prefixes=[str(tmp_path / "elsewhere")]
+    )
+    llm = _RecordingLLM()
+
+    async def graded():
+        with security_manager_scope(BasicSecurityManager().with_capability_bag(bag)):
+            return await tool_cls(llm, case).acall(tool_input())
+
+    with pytest.raises(ToolInvocationError) as caught:
+        asyncio.run(graded())
+    assert caught.value.kind is ToolInvocationError.Kind.CAPABILITY_DENIED
+    assert llm.calls == []
+
+
+@_TOOLS
+def test_a_nul_in_a_path_is_refused_by_the_schema(case, tool_cls, tool_input):
+    with pytest.raises(ValidationError):
+        tool_cls.input_schema(**{**tool_input().model_dump(), "rubric_file": "a\0b"})
+
+
+def test_the_old_text_inputs_are_gone():
+    assert set(GradeEssayInput.model_fields) == {
+        "rubric_file",
+        "essay_file",
+        "content_feedback_file",
+        "style_feedback_file",
+        "fact_check_results_file",
+    }
+    assert set(GradeCodeInput.model_fields) == {
+        "rubric_file",
+        "code_file",
+        "test_results_file",
+        "static_analysis_file",
+        "logic_review_file",
+    }

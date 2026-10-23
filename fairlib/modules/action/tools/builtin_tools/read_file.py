@@ -18,7 +18,7 @@ from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import ToolOutput
 from fairlib.core.limits import exact_int
 from fairlib.core.sandbox import JsonValue
-from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
+from fairlib.modules.action.tools._rooted import (
     RootedFileTool,
     checked_relative_path,
     looks_binary,

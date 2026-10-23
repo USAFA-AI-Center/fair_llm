@@ -186,11 +186,12 @@ What stays open:
   `IsolationLevel.ISOLATED` (Landlock and seccomp, Linux x86_64 with Landlock
   ABI 4 or later), and refuse with `SandboxUnavailableError` on any other
   host; nothing runs model-written code in the agent's process.
-  `CodeExecutionTool` runs student code and its tests through
-  `asandbox_code_execution`, and `ShellTool` declares `ISOLATED` and runs
-  every command in its isolated child, refusing anywhere else. Where a
-  stronger boundary than one kernel's Landlock and seccomp is required, use
-  container or microVM isolation around the agent.
+  `CodeExecutionTool` runs a pytest test file against the code beside it, and
+  `RunPythonTool` a script, through `asandbox_code_execution` on copies of the files of the
+  tool's root, which the child is never granted, and `ShellTool` declares
+  `ISOLATED` and runs every command in its isolated child, refusing anywhere
+  else. Where a stronger boundary than one kernel's Landlock and seccomp is
+  required, use container or microVM isolation around the agent.
 - A tool's `executables` is a read and execute grant of named host programs,
   not an allowlist of what its isolated child runs. The child can run what it
   writes (a script in its working directory or a granted path), and that
@@ -282,17 +283,16 @@ What stays open:
   command must read the `command` field from the JSON. Screening is not the
   shell's boundary; the confinement is.
 - `CodeExecutionTool`'s grade is what the confined run reports, not a
-  tamper-proof one: the student code shares the interpreter with pytest and
+  tamper-proof one: the code under test shares the interpreter with pytest and
   can change what pytest reports, and can forge the driver's setup-failure
   report, so a tampered run can also end as a `ConfigurationError` that
   names a setup cause. A result of any shape but the driver's is never a
   pass, and a worker failure is never a grade. A `MemoryError` raised in a
   test or during collection ends the run, as the memory bound under one and
-  as a not-passed raise with none; student code can raise one itself to end
-  the run that way, never as a pass. With its
-  `wall_seconds` and `limits.compute.wall_seconds` both 0, the default, a
-  grade that hangs never returns: the agent's run waits on it until a cancel
-  or the end of the process. Set `wall_seconds` per assignment.
+  as a not-passed raise with none; the code under test can raise one itself
+  to end the run that way, never as a pass. Its `wall_seconds` is required
+  and greater than 0, so a grade that hangs ends at that bound as a
+  timed-out report; set it per assignment.
 - A custom `AbstractSecurityManager` that holds capability bags implements
   `get_capability_bag`, `set_capability_bag` and `with_capability_bag`; the
   inherited `check_*` methods enforce the bag it returns and the inherited

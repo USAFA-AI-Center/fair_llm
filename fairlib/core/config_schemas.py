@@ -678,7 +678,11 @@ class ComputeLimits(BaseModel):
     fixed ceiling of 64 MiB, which also holds any larger value."""
 
     request_bytes: int = Field(default=0, ge=0, le=_COUNT_CEILING)
-    """Bytes of one request the parent sends to the child; 0 = unlimited."""
+    """Bytes of one request the parent sends to the child; 0 = unlimited.
+
+    It also bounds the file content one call of a code-running or grading
+    tool reads from its root and sends on; at 0 that is the longest request
+    an isolated child reads."""
 
     kill_grace_seconds: float = Field(
         default=0.0, ge=0, allow_inf_nan=False, le=_SECONDS_CEILING
