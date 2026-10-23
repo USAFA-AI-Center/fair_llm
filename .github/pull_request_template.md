@@ -1,4 +1,4 @@
-<!-- <NOT_REVIEWED> -->
+<!-- <REVIEWED_APPROVED> -->
 ## What this pull request does
 
 What changes and why: the limitation it answers, and whether it is a fix or a

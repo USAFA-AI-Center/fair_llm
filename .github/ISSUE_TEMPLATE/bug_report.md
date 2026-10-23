@@ -5,9 +5,9 @@ title: ""
 labels: bug
 assignees: ""
 ---
-<!-- <NOT_REVIEWED> -->
+<!-- <REVIEWED_APPROVED> -->
 
-Do not report a security vulnerability here: follow SECURITY.md instead.
+### Do not report a security vulnerability here: follow SECURITY.md instead.
 
 ## What happened
 
