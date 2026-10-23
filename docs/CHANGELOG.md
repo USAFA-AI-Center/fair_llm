@@ -1910,8 +1910,13 @@ project follows Semantic Versioning 2.0.0 as
   default, and the essay demo's course-materials flag is `--course-materials`.
 - Demos:
   - the committee autograder demos and the helpers they share live in `demos/autograders/`, beside `demos/mcp/`;
-  - the committee autograder demos build their grading-tool inputs through the tools' declared `input_schema` and
-    take their helpers from `demos/autograders/autograder_common.py`;
+  - the committee autograder demos give each submission a case folder (the submission, the tests, the rubric and a
+    `reviews/` folder): reviewers read it with `ReadFileTool` under plain `WorkerAgentTool` wrappers, the code runner
+    runs the tests with `CodeExecutionTool(case, wall_seconds)`, the manager calls `GradeCodeFromRubricTool` /
+    `GradeEssayFromRubricTool` with file paths, and each review, test report and grade is read from
+    `ToolCallPostEvent.output`; no demo subclasses a fairlib class. The coding demo's tests import the code under
+    test from `solution`, reports default to `demos/outputs/<name>_autograder/`, and the helpers both demos share
+    live in `demos/autograders/autograder_common.py`;
   - `demo_huggingface.py` prints the transformers version and what `get_model_capabilities()` reports, and takes no
     branch on the adapter's transformers code path;
   - `demo_sandboxed_edit_run.py` sets the shell timeout for its run with `settings_overlay`;
@@ -2330,11 +2335,13 @@ project follows Semantic Versioning 2.0.0 as
 - `PythonRunResult`, `CodeTestReport` and `GradeResult`, the outputs of `run_python`, `run_code_with_tests` and the
   rubric grading tools, are exported from top-level `fairlib`, so a subscriber checks `ToolCallPostEvent.output`
   against them (`isinstance(event.output, PythonRunResult)`) with a public import.
-- `demos/demo_write_run_fix.py`: an agent with `WriteFileTool`, `ReadFileTool` and `RunPythonTool`, rooted at a case
-  folder and run through `BasicSecurityManager.from_settings(settings)`, writes `parse_duration` from a spec and runs
-  the application's `check.py` (one PASS or FAIL line per case, exit 1 on any failure) until it exits 0; every result
-  is read off the bus as a typed `PythonRunResult`, and the verdict is the exit code of the last run of `check.py`
-  (`qwen25-14b`, `FAIR_LLM_DEMO_MODEL`).
+- `demos/demo_write_run_fix.py`: an agent with `WriteFileTool`, `EditFileTool`, `ReadFileTool` and `RunPythonTool`,
+  rooted at a case folder and run through `BasicSecurityManager.from_settings(settings)`, creates `parse_duration` from
+  a spec with `write_file`, changes it with `edit_file` (read the file, replace one exact substring), and runs the
+  application's `check.py` (one PASS or FAIL line per case, exit 1 on any failure) after every change until it exits 0;
+  the console shows each write as its code and each edit as its old and new text, every run is read off the bus as a
+  typed `PythonRunResult`, and the verdict is the exit code of the last run of `check.py` (`qwen25-14b`,
+  `FAIR_LLM_DEMO_MODEL`).
 - `DocumentProcessor` reads raster image files with `enable_ocr` on: a `.png`, `.jpg`, `.jpeg`, `.jpe`, `.jfif`, `.gif`,
   `.bmp`, `.dib`, `.tif`, `.tiff` or `.webp` file is then a document, its text read by OCR one segment per frame, so a
   multi-page TIFF or an animated GIF is read completely, in order. Each frame is a page, numbered from 1 in the segment

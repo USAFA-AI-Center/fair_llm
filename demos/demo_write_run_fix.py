@@ -10,27 +10,31 @@ it. check.py imports solution, runs a fixed set of cases (empty input,
 invalid input that must raise ValueError, boundary values, units out of
 order or repeated), prints one PASS or FAIL line per case with the expected
 and the actual value, and exits 1 if any case fails and 0 when every case
-passes. The agent writes solution.py, runs check.py, reads what failed,
-writes solution.py again whole, and runs the check again, until check.py
-exits 0. Whether the code works is decided by that exit code, never by the
-model's own claim.
+passes. The agent creates solution.py, runs check.py, reads what failed,
+reads solution.py and edits the exact text that is wrong, and runs the check
+again, until check.py exits 0. Whether the code works is decided by that
+exit code, never by the model's own claim.
 
-The agent's tools are all rooted at the case folder: write_file, read_file
-and run_python (RunPythonTool), which runs a file of the folder as a script
-in an isolated child on copies of the folder's files. The executor holds
-BasicSecurityManager.from_settings(settings), so every run is confined, and
-each run's wall-clock bound stops code that never ends.
+The agent's tools are all rooted at the case folder: write_file, which
+creates a new file and refuses one that exists; edit_file, which changes an
+existing file by replacing one exact, unique piece of its text with new
+text, and whose refusal shows the file's own lines where the edit was likely
+meant; read_file; and run_python (RunPythonTool), which runs a file of the
+folder as a script in an isolated child on copies of the folder's files.
+The executor holds BasicSecurityManager.from_settings(settings), so every
+run is confined, and each run's wall-clock bound stops code that never ends.
 
 Everything the demo prints about the run comes off the agent's event bus,
 read as typed objects: each ToolCallPostEvent carries the call's input and,
 when the call succeeded, its typed output, so a run of a script is a
 PythonRunResult whose exit_code, stdout, stderr and timed_out the demo reads
-directly. The console shows each file the agent writes, with the code, and
-each run, numbered, with its exit status and its output as the model read
-it, plus a BoundedRunEvent per run naming the isolation level the child
-reached. At the end it prints the verdict, the exit code of the last run of
-check.py, and solution.py as it is on disk. A first draft that passes at
-once is a legitimate run; the fix loop shows when it misses a case.
+directly. The console shows each file the agent writes, with the code, each
+edit, as the old text and the new text, and each run, numbered, with its
+exit status and its output as the model read it, plus a BoundedRunEvent per
+run naming the isolation level the child reached. At the end it prints the
+verdict, the exit code of the last run of check.py, and solution.py as it is
+on disk. A first draft that passes at once is a legitimate run; the fix loop
+shows when it misses a case.
 
 Prerequisites:
     pip install "fair-llm[local]"
@@ -51,6 +55,7 @@ from pathlib import Path
 from fairlib import (
     BasicSecurityManager,
     BoundedRunEvent,
+    EditFileTool,
     FairlibError,
     HuggingFaceAdapter,
     PythonRunResult,
@@ -172,11 +177,16 @@ class CaseLog:
         self.sandbox_line = ""
 
     def on_tool_call(self, event: ToolCallPostEvent) -> None:
-        """Print one returned tool call: the code written, or the run's outcome."""
+        """Print one returned tool call: a write, an edit, or a run's outcome."""
         tool_input = event.tool_input if isinstance(event.tool_input, dict) else {}
         if event.tool_name == "write_file":
             print(f"\n[write_file {tool_input.get('path')}]")
             print(indented(str(tool_input.get("content", ""))))
+        elif event.tool_name == "edit_file":
+            print(f"\n[edit_file {tool_input.get('path')}] old text:")
+            print(indented(str(tool_input.get("old_string", ""))))
+            print("  new text:")
+            print(indented(str(tool_input.get("new_string", ""))))
         elif event.tool_name == "run_python":
             self.runs += 1
             file = os.path.normpath(str(tool_input.get("file")))
@@ -212,9 +222,10 @@ class CaseLog:
 
 
 def build_agent(llm: HuggingFaceAdapter, case: Path) -> SimpleAgent:
-    """An agent whose tools write, read and run files of the case folder."""
+    """An agent whose tools create, edit, read and run files of the case folder."""
     registry = ToolRegistry()
     registry.register_tool(WriteFileTool(case))
+    registry.register_tool(EditFileTool(case))
     registry.register_tool(ReadFileTool(case))
     registry.register_tool(RunPythonTool(case, wall_seconds=RUN_WALL_SECONDS))
 
@@ -229,12 +240,17 @@ def build_agent(llm: HuggingFaceAdapter, case: Path) -> SimpleAgent:
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a programming agent working in one case folder. check.py is "
         "the application's check of the code you write, and only its exit code "
-        "says whether the code works. Work in a loop: write solution.py with "
-        "write_file; run check.py with run_python; read every FAIL line and "
-        "any traceback in its output; write the whole corrected solution.py "
-        "with write_file; then run check.py again. Repeat until run_python "
-        "reports exit 0 for check.py, and only then give your final answer, "
-        "saying what you had to fix. Never change check.py."
+        "says whether the code works. write_file creates a new file and "
+        "refuses one that exists, so create solution.py with it once. To "
+        "change solution.py after that, read it with read_file, then use "
+        "edit_file with old_string copied exactly from the file's current "
+        "text and new_string the text to put there. If edit_file refuses, its "
+        "message shows the file's lines where the edit was likely meant: copy "
+        "old_string from those lines and edit again. Run check.py with "
+        "run_python after every change, and read every FAIL line and any "
+        "traceback in its output. Repeat until run_python reports exit 0 for "
+        "check.py, and only then give your final answer, saying what you had "
+        "to fix. Never change check.py."
     )
 
     return SimpleAgent(

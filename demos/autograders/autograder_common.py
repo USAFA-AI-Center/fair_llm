@@ -2,9 +2,11 @@
 # autograder_common.py
 """Helpers the two committee autograder demos share.
 
-create_agent builds one committee seat, setup_knowledge_base indexes the
-course materials the essay demo's fact checker searches, and format_report
-renders a grade as a plain-text report. Every fairlib name here comes from
+create_agent builds one committee seat, CaseClerk files the committee's
+reviews into a submission's case folder and keeps its grade, assistant_turn
+writes one turn of the manager's prompt examples, watch_seat and
+show_schedule print what a seat and the manager's scheduler do, and
+format_report and score_line render a grade as plain text. Every fairlib name here comes from
 the fairlib package root. The demos run as scripts, so this folder is on
 the import path and they import this file by its module name.
 """
@@ -12,26 +14,27 @@ the import path and they import this file by its module name.
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, List, Optional
-
-from pydantic import ValidationError
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
 
 from fairlib import (
     AbstractChatModel,
     AbstractSecurityManager,
     AbstractTool,
     AgentEventBus,
-    ChromaDBVectorStore,
-    DocumentProcessor,
     FinalGrade,
-    LongTermMemory,
-    PromptBuilder,
+    GradeResult,
+    LoopGuardTrippedEvent,
+    PlannerParseErrorEvent,
     ReActPlanner,
     RoleDefinition,
-    SentenceTransformerEmbedder,
     SimpleAgent,
+    ToolBatchScheduledEvent,
+    ToolCallPostEvent,
+    ToolCallPreEvent,
     ToolExecutor,
     ToolRegistry,
+    WorkerSummaryResult,
     WorkingMemory,
 )
 
@@ -39,117 +42,138 @@ from fairlib import (
 def create_agent(
     llm: AbstractChatModel,
     role_description: str,
-    tools: Optional[List[AbstractTool]] = None,
-    stateless: bool = False,
-    events: Optional[AgentEventBus] = None,
+    tools: List[AbstractTool],
+    events: AgentEventBus,
     *,
     security_manager: Optional[AbstractSecurityManager] = None,
-    max_steps: Optional[int] = None,
-    prompt_builder: Optional[PromptBuilder] = None,
 ) -> SimpleAgent:
-    """Build a SimpleAgent with a ReActPlanner, a ToolExecutor and WorkingMemory.
+    """Build one committee seat: a stateless SimpleAgent over the given tools.
+
+    The seat is stateless, so every delegation is planned fresh instead of
+    against the history of the previous submissions' reviews.
 
     Args:
         security_manager: The manager the executor binds for every dispatch.
             A tool that runs code, such as CodeExecutionTool, needs one that
             reaches IsolationLevel.ISOLATED.
-        max_steps: The agent's step ceiling per run; None keeps SimpleAgent's
-            default.
-        prompt_builder: The planner's PromptBuilder; None gives the planner
-            its default one.
     """
     registry = ToolRegistry()
-    for tool in tools or []:
+    for tool in tools:
         registry.register_tool(tool)
-    planner = ReActPlanner(llm, registry, prompt_builder)
+    planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(role_description)
     executor = ToolExecutor(registry, security_manager, events=events)
-    options: Dict[str, Any] = {} if max_steps is None else {"max_steps": max_steps}
     return SimpleAgent(
-        llm,
-        planner,
-        executor,
-        WorkingMemory(),
-        stateless=stateless,
-        events=events,
-        **options,
+        llm, planner, executor, WorkingMemory(), stateless=True, events=events
     )
 
 
-def setup_knowledge_base(materials_path: str) -> Optional[LongTermMemory]:
-    """Index the course materials under materials_path for the fact checker.
+def assistant_turn(thought: str, *actions: Tuple[str, Dict[str, object]]) -> str:
+    """One manager turn of a prompt example: its thought and its tool calls.
 
-    The folder is chunked with DocumentProcessor and embedded into an
-    in-memory ChromaDB collection (the rag extra). A folder that holds no
-    document DocumentProcessor reads gives None, said on stdout, and the
-    essay demo then grades without its fact checker. Any other failure, such
-    as a missing extra or an embedder that cannot load, is raised.
+    Each action is a tool name and its input. The turn is written with
+    json.dumps, so an example is always the JSON the planner expects.
     """
-    import chromadb
-    from chromadb.config import Settings as ChromaSettings
+    calls = [{"tool_name": name, "tool_input": args} for name, args in actions]
+    return "Assistant: " + json.dumps({"thought": thought, "actions": calls})
 
-    print(f"Building the course knowledge base from {materials_path}")
-    documents = DocumentProcessor().load_documents_from_folder(materials_path)
-    if not documents:
+
+def watch_seat(bus: AgentEventBus, seat: str) -> AgentEventBus:
+    """Print one seat's tool calls, parse errors and loop guards, labelled."""
+
+    def _pre(event: ToolCallPreEvent) -> None:
+        print(f"[{seat}] call {event.tool_name}: {event.tool_input}")
+
+    def _post(event: ToolCallPostEvent) -> None:
+        status = "ok" if event.succeeded else "FAILED"
+        print(f"[{seat}] {event.tool_name} {status}:\n{event.observation}")
+
+    def _parse_error(event: PlannerParseErrorEvent) -> None:
+        raw = event.raw_output or ""
         print(
-            f"No course materials found in {materials_path}; "
-            "grading without the fact checker."
+            f"[{seat}] planner parse error (attempt {event.attempt}, "
+            f"retry={event.will_retry}, truncated={event.truncated}, "
+            f"{len(raw)} chars):\n{raw}"
         )
-        return None
-    client = chromadb.Client(ChromaSettings(anonymized_telemetry=False))
-    store = ChromaDBVectorStore(
-        embedder=SentenceTransformerEmbedder(),
-        client=client,
-        collection_name="course_kb",
-    )
-    store.add_documents(documents)
-    print(f"Knowledge base ready: {len(documents)} chunks.")
-    return LongTermMemory(store)
+
+    def _guard(event: LoopGuardTrippedEvent) -> None:
+        print(
+            f"[{seat}] loop guard {event.guard_type.value} tripped at step {event.step}"
+        )
+
+    bus.subscribe(ToolCallPreEvent, _pre)
+    bus.subscribe(ToolCallPostEvent, _post)
+    bus.subscribe(PlannerParseErrorEvent, _parse_error)
+    bus.subscribe(LoopGuardTrippedEvent, _guard)
+    return bus
 
 
-def _error_report(name: str, problem: str, raw: str) -> str:
-    """A report that says why there is no grade and shows the raw output."""
-    return f"GRADE REPORT FOR: {name}\n\n[ERROR]\n{problem}\n\nRaw output:\n{raw}"
+def show_schedule(event: ToolBatchScheduledEvent) -> None:
+    """Show how the executor grouped the manager's calls of one turn."""
+    print(f"[scheduler] {event.batch_size} call(s) in this turn:")
+    for i, group in enumerate(event.groups, start=1):
+        how = "PARALLEL" if group.parallel else "sequential"
+        print(
+            f"  group {i}: {how:11} [{group.side_effect.value}] "
+            f"{', '.join(group.tool_names)}"
+        )
 
 
-def format_report(grade_json: str, filename: str) -> str:
-    """Render the committee's final grade as a plain-text report.
+class CaseClerk:
+    """Files what the committee returns into one case folder, off the event bus.
 
-    grade_json is a FinalGrade, the grading tool's result that nests one
-    under a single "grade" key, or the {"error": ...} object a demo writes
-    when a run fails. Output that is not JSON, or JSON that is not a valid
-    grade, is reported as an error with the raw output below it, so the
-    reader sees what the model wrote.
+    Each review a seat returns is saved as a file of the case folder, named
+    for the seat, so the grading tool reads it by path; the grading tool's
+    typed result is kept as the grade. Both are read from the typed output
+    each ToolCallPostEvent carries, never parsed out of the text the model
+    read.
+    """
+
+    def __init__(self, case: Path, review_files: Dict[str, str]) -> None:
+        self.case = case
+        self.review_files = review_files
+        self.grade: Optional[FinalGrade] = None
+
+    def save(self, relative: str, text: str) -> None:
+        """Write text to a file of the case folder and say so."""
+        path = self.case / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        print(f"[case folder] filed {relative}")
+
+    def file_result(self, event: ToolCallPostEvent) -> None:
+        """Save a returned review under its seat's file, or keep a returned grade."""
+        if isinstance(event.output, WorkerSummaryResult):
+            if event.tool_name in self.review_files:
+                self.save(self.review_files[event.tool_name], event.output.summary)
+        elif isinstance(event.output, GradeResult):
+            self.grade = event.output.grade
+
+
+def score_line(grade: Optional[FinalGrade]) -> str:
+    """The grade's final score out of the rubric's total, or a no-grade line."""
+    if grade is None:
+        return "NO GRADE, see the report"
+    out_of = sum(item.max_score for item in grade.graded_criteria)
+    return f"FINAL SCORE: {grade.final_score} / {out_of}"
+
+
+def format_report(name: str, grade: Optional[FinalGrade], final_answer: str) -> str:
+    """Render the committee's grade as a plain-text report.
+
+    grade is the grading tool's result. With none, the report says so and
+    shows the manager's final answer, which says why.
     """
     # The file name is collapsed to one line so it cannot break the frame.
-    name = " ".join(filename.split())
-    try:
-        data = json.loads(grade_json, strict=False)
-    except json.JSONDecodeError as exc:
-        return _error_report(
-            name, f"The final evaluation is not JSON: {exc.msg}.", grade_json
-        )
-    if not isinstance(data, dict):
-        return _error_report(
-            name, "The final evaluation is not a JSON object.", grade_json
-        )
-    if "error" in data:
-        return f"GRADE REPORT FOR: {name}\n\n[ERROR]\n{data['error']}"
-    if set(data) == {"grade"} and isinstance(data["grade"], dict):
-        data = data["grade"]
-    try:
-        grade = FinalGrade.model_validate(data)
-    except ValidationError as exc:
-        return _error_report(
-            name, f"The final evaluation is not a valid grade:\n{exc}", grade_json
-        )
-
-    out_of = sum(item.max_score for item in grade.graded_criteria)
-    lines = [
-        f"GRADE REPORT FOR: {name}",
-        "=" * 40,
-        f"FINAL SCORE: {grade.final_score} / {out_of}",
-        "",
+    name = " ".join(name.split())
+    lines = [f"GRADE REPORT FOR: {name}", "=" * 40, score_line(grade), ""]
+    if grade is None:
+        lines += [
+            "The grading tool returned no grade. The manager's answer:",
+            final_answer,
+        ]
+        return "\n".join(lines)
+    lines += [
         "Overall feedback:",
         grade.overall_feedback.strip(),
         "",

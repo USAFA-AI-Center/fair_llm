@@ -22,60 +22,65 @@ This script uses a multi-agent system to mimic the collaborative process of a
 human grading committee. Instead of one AI trying to do everything, we have a
 team of specialists, each with a distinct role. The team wiring is the
 workers-as-tools pattern: every specialist is an ordinary stateless
-SimpleAgent wrapped in a WorkerAgentTool, and the manager is a plain
+SimpleAgent wrapped in a plain WorkerAgentTool, and the manager is a plain
 SimpleAgent built by build_worker_manager whose tools ARE the committee. The
 manager model reads each worker's job from its tool description in the
 rendered tool catalog and decides the delegation order itself, guided by the
 workflow in its prompt. A delegation turn is an ordinary ToolCallBatch, so
-the side-effect-aware executor applies: every grader here is declared
-READ_ONLY (they analyze and retrieve; nothing mutates state), which means
-independent delegations issued in one turn - the fact check and the style
-check, for example - can run concurrently instead of strictly one after
-another.
+the side-effect-aware executor applies: every reviewer here is declared
+READ_ONLY (they read, analyze and retrieve; nothing mutates state), which
+means independent delegations issued in one turn - the fact check and the
+style check, for example - can run concurrently instead of strictly one
+after another.
+
+The case folder:
+Each essay is graded in a case folder of its own, a temporary directory the
+demo fills before the committee starts: essay.txt (the essay's text, from a
+.docx, .pdf or .txt file) and rubric.txt. Every tool of the committee is
+rooted at that folder and names its files by relative path, so no model
+ever copies the essay or a review into a tool input. Each review a seat
+returns is filed into reviews/ as soon as its delegation returns, read off
+the event bus from the typed result the call carried, and the grading tool
+reads the rubric, the essay and the reviews from those files.
 
 The committee:
 
 1. The grading manager (the lead instructor):
-   - A plain SimpleAgent over the worker tools; no special orchestrator
-     class. It delegates subtasks and calls the grading tool. It never
-     copies the essay: the demo keeps the essay and the rubric in a case
-     file, each seat's WorkerAgentTool attaches the essay to the subtask
-     (the _compose_task extension point), and the committee's reports are
-     filed into the case file off the event bus as each delegation
-     completes. A long essay copied through a JSON tool_input is what a
-     model cannot reproduce or escape reliably, so none of the case data
-     travels that way.
+   - A plain SimpleAgent over the committee tools; no special orchestrator
+     class. Its subtasks name the files of the case folder a seat reads.
 
 2. content_analyst (the subject matter expert):
-   - Focuses exclusively on the essay's content, analyzing the strength of
-     arguments, the quality of evidence, and the depth of analysis. Its
-     subtask also carries the committee reports already on file.
+   - Reads the essay, the rubric and the reviews filed before it, and
+     analyzes the strength of arguments, the quality of evidence, and the
+     depth of analysis. Filed as reviews/content.txt.
 
 3. fact_checker (the research assistant - RAG powered):
    - When provided with course materials (lecture notes, textbooks), this
      agent uses Retrieval-Augmented Generation (RAG) to verify the factual
      accuracy of claims made in the essay against the provided context.
-     This ensures the grading is grounded in the course's specific knowledge.
+     This ensures the grading is grounded in the course's specific
+     knowledge. Filed as reviews/fact_check.txt; with no course materials
+     the demo files that no claims were checked.
 
 4. clarity_style_checker (the writing tutor):
    - Evaluates the mechanics of the writing: grammar, spelling, sentence
      structure, clarity, and overall style. It ignores the content's
-     accuracy to focus purely on communication quality.
+     accuracy to focus purely on communication quality. Filed as
+     reviews/style.txt.
 
 5. rubric_aligner (the detail-oriented TA):
    - This is the key to fair and consistent grading: the
-     grade_essay_from_rubric tool itself, bound to the case file. It fills
-     out a structured JSON form from the instructor's rubric, the essay and
-     every committee report on file, which forces the AI to justify every
-     point awarded, and it refuses, typed, while a report is missing. Every
-     field of its form is case data, so no agent sits between the manager
-     and the tool to copy it.
+     grade_essay_from_rubric tool itself, rooted at the case folder and
+     registered with the manager directly. It fills out a structured JSON
+     form from the files the manager names (the rubric, the essay and every
+     review), which forces the AI to justify every point awarded, and a
+     review not filed yet is refused, typed, so the manager delegates it.
 
 What it shows:
-  - WorkerAgentTool adapts each grader into a typed tool; the tool
-    description is what the manager model reads to choose a worker.
+  - A plain WorkerAgentTool adapts each reviewer into a typed tool; the
+    tool description is what the manager model reads to choose a worker.
   - build_worker_manager is pure wiring: the manager is an ordinary
-    SimpleAgent with a batch-capable planner over the worker tools.
+    SimpleAgent with a batch-capable planner over the committee tools.
   - READ_ONLY side-effect declarations let independent analyses
     (fact-checking and style-checking) overlap when the manager delegates
     them together in one turn; a mutating worker would keep the
@@ -127,65 +132,73 @@ The demo writes one .txt grade report per essay to the output folder.
 import argparse
 import asyncio
 import json
-import logging
 import os
 import tempfile
-from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
 # The helpers both committee demos share. A script's own folder is on the
 # import path, so the demo imports autograder_common.py beside it by name.
-from autograder_common import create_agent, format_report, setup_knowledge_base
-from pydantic import BaseModel, ValidationError
+from autograder_common import (
+    CaseClerk,
+    assistant_turn,
+    create_agent,
+    format_report,
+    score_line,
+    show_schedule,
+    watch_seat,
+)
 
 from fairlib import (
     AbstractChatModel,
     AbstractTool,
     AgentEventBus,
+    ChromaDBVectorStore,
     DocumentProcessor,
     Example,
-    FinalGrade,
+    FairlibError,
     GradeEssayFromRubricTool,
     HuggingFaceAdapter,
-    LoopGuardTrippedEvent,
-    PlannerParseErrorEvent,
+    LongTermMemory,
     PromptBuilder,
     RAGQueryTool,
+    ReadFileTool,
     RoleDefinition,
+    SentenceTransformerEmbedder,
     SideEffect,
     SimpleAgent,
     SimpleRetriever,
     ToolBatchScheduledEvent,
     ToolCallPostEvent,
-    ToolCallPreEvent,
-    ToolInvocationError,
-    ToolOutput,
     WorkerAgentTool,
     build_worker_manager,
 )
 
+# The files of one essay's case folder.
+ESSAY_FILE = "essay.txt"
+RUBRIC_FILE = "rubric.txt"
 
-def _delegation_text(tool_input: object) -> str:
-    """A delegation's input as the model wrote it: the subtask alone, or its JSON object."""
-    if isinstance(tool_input, dict) and set(tool_input) == {"subtask"}:
-        return str(tool_input["subtask"])
-    return json.dumps(tool_input, default=str)
+# Each reviewer's report is filed under the name of the seat that wrote it.
+REVIEW_FILES = {
+    "fact_checker": "reviews/fact_check.txt",
+    "clarity_style_checker": "reviews/style.txt",
+    "content_analyst": "reviews/content.txt",
+}
 
+# The grading tool's input: the five files it grades from.
+GRADE_INPUT = {
+    "rubric_file": RUBRIC_FILE,
+    "essay_file": ESSAY_FILE,
+    "content_feedback_file": REVIEW_FILES["content_analyst"],
+    "style_feedback_file": REVIEW_FILES["clarity_style_checker"],
+    "fact_check_results_file": REVIEW_FILES["fact_checker"],
+}
 
-# Configure logger for this specific module
-logger = logging.getLogger(__name__)
-
-# The committee seats whose reports the manager files into the case file.
-COMMITTEE_SEATS = frozenset(
-    {"fact_checker", "clarity_style_checker", "content_analyst"}
-)
-
-# The grade reports land in demos/outputs/ unless --output names another
-# folder. This file sits in demos/autograders/, so the demos folder is one
-# level above its own.
+# The grade reports land in demos/outputs/essay_autograder/ unless --output
+# names another folder. This file sits in demos/autograders/, so the demos
+# folder is one level above its own.
 DEMOS_DIR = Path(__file__).resolve().parent.parent
-DEFAULT_OUTPUT = DEMOS_DIR  / "autograders" / "outputs" / "essay_autograder"
+DEFAULT_OUTPUT = DEMOS_DIR / "outputs" / "essay_autograder"
 
 # The built-in samples the demo grades when it is given no files of its own:
 # a rubric, three short essays of clearly different quality, and the two
@@ -367,488 +380,317 @@ def write_samples(folder: Path) -> Tuple[Path, Path, Path]:
     return essays, rubric, materials
 
 
-# Step 2: Committee construction. Each grader is an ordinary stateless
-# SimpleAgent from the shared autograder factory; nothing about a grader is
-# committee-specific until WorkerAgentTool wraps it. Stateless matters: each
-# delegation must be planned fresh, not against the history of the previous
-# essay's delegations. The manager model learns what each grader is for from
-# the WorkerAgentTool description in its rendered tool catalog, so the
-# role_description is the grader's own role definition, the role its model is
-# prompted with.
-def create_grader(
-    llm: AbstractChatModel,
-    role_description: str,
-    tools: Optional[List[AbstractTool]] = None,
-    events: Optional[AgentEventBus] = None,
-) -> SimpleAgent:
-    """Build one stateless committee grader via the shared agent factory."""
-    return create_agent(llm, role_description, tools, stateless=True, events=events)
+def setup_knowledge_base(materials_path: str) -> Optional[LongTermMemory]:
+    """Index the course materials under materials_path for the fact checker.
 
-
-def _watch_seat(bus: AgentEventBus, seat: str) -> AgentEventBus:
-    """Print one seat's tool calls, parse errors and loop guards, labelled."""
-
-    def _pre(event: ToolCallPreEvent) -> None:
-        print(f"[{seat}] call {event.tool_name}:\n{_delegation_text(event.tool_input)}")
-
-    def _post(event: ToolCallPostEvent) -> None:
-        status = "ok" if event.succeeded else "FAILED"
-        print(f"[{seat}] {event.tool_name} {status}:\n{event.observation}")
-
-    def _parse_error(event: PlannerParseErrorEvent) -> None:
-        raw = event.raw_output or ""
-        print(
-            f"[{seat}] planner parse error (attempt {event.attempt}, "
-            f"retry={event.will_retry}, truncated={event.truncated}, "
-            f"{len(raw)} chars):\n{raw}"
-        )
-
-    def _guard(event: LoopGuardTrippedEvent) -> None:
-        print(
-            f"[{seat}] loop guard {event.guard_type.value} tripped at step {event.step}"
-        )
-
-    bus.subscribe(ToolCallPreEvent, _pre)
-    bus.subscribe(ToolCallPostEvent, _post)
-    bus.subscribe(PlannerParseErrorEvent, _parse_error)
-    bus.subscribe(LoopGuardTrippedEvent, _guard)
-    return bus
-
-
-def _on_schedule(event: ToolBatchScheduledEvent) -> None:
-    """Show how the executor grouped the turn's delegations."""
-    print(f"[scheduler] {event.batch_size} delegation(s) in this turn:")
-    for i, group in enumerate(event.groups, start=1):
-        how = "PARALLEL" if group.parallel else "sequential"
-        print(
-            f"  group {i}: {how:11} [{group.side_effect.value}] {', '.join(group.tool_names)}"
-        )
-
-
-# Step 3: The case file and the case-bound committee pieces
-@dataclass
-class CaseFile:
-    """Everything the demo knows about one essay, held outside any model.
-
-    The essay and the rubric are data the demo already has, so no model
-    ever copies them into a JSON tool_input: the committee seats receive the
-    essay from here with each delegation, and the grading tool reads the
-    rubric, the essay and the reports from here. The committee's reports
-    land here off the event bus as each delegation completes.
+    The folder is chunked with DocumentProcessor and embedded into an
+    in-memory ChromaDB collection (the rag extra). A folder that holds no
+    document DocumentProcessor reads gives None, said on stdout, and the
+    essay demo then grades without its fact checker. Any other failure, such
+    as a missing extra or an embedder that cannot load, is raised.
     """
+    import chromadb
+    from chromadb.config import Settings as ChromaSettings
 
-    name: str
-    essay: str
-    rubric: str
-    reports: Dict[str, str] = field(default_factory=dict)
-
-    def brief(
-        self, subtask: str, *, with_rubric: bool = False, with_reports: bool = False
-    ) -> str:
-        """The manager's subtask with the essay (and the rubric or reports) attached."""
-        parts = [subtask, f"Essay under review ({self.name}):\n{self.essay}"]
-        if with_rubric:
-            parts.append(f"Grading rubric:\n{self.rubric}")
-        if with_reports:
-            filed = "\n\n".join(
-                f"Report from {seat}:\n{text}" for seat, text in self.reports.items()
-            )
-            parts.append(
-                "Committee reports on file so far:\n" + (filed or "(none yet)")
-            )
-        return "\n\n".join(parts)
-
-
-class CaseSeat(WorkerAgentTool):
-    """A committee seat whose every delegation carries the essay.
-
-    _compose_task is WorkerAgentTool's extension point for the task text:
-    the manager writes only what to do, and the case file supplies the essay
-    (and, for a seat that judges against the rubric or builds on the others,
-    the rubric and their reports).
-    """
-
-    def __init__(
-        self,
-        worker: SimpleAgent,
-        case: CaseFile,
-        *,
-        with_rubric: bool = False,
-        with_reports: bool = False,
-        **kwargs: Any,
-    ) -> None:
-        super().__init__(worker, **kwargs)
-        self._case = case
-        self._with_rubric = with_rubric
-        self._with_reports = with_reports
-
-    def _compose_task(self, tool_input: BaseModel) -> str:
-        return self._case.brief(
-            super()._compose_task(tool_input),
-            with_rubric=self._with_rubric,
-            with_reports=self._with_reports,
+    print(f"Building the course knowledge base from {materials_path}")
+    documents = DocumentProcessor().load_documents_from_folder(materials_path)
+    if not documents:
+        print(
+            f"No course materials found in {materials_path}; "
+            "grading without the fact checker."
         )
-
-
-class CaseToolInput(BaseModel):
-    """A case-bound tool takes no input: the case file holds all it reads."""
-
-
-class GradeCaseTool(GradeEssayFromRubricTool):
-    """GradeEssayFromRubricTool bound to the case file: the rubric aligner's seat.
-
-    Every input of the grading form is case data (the rubric, the essay and
-    the committee reports), so the tool reads them itself. It refuses,
-    typed, while a report is missing, so the manager learns what to
-    delegate.
-    """
-
-    input_schema = CaseToolInput
-    description = (
-        "Fills the rubric for the essay under review as a structured JSON "
-        "grade, from the rubric, the essay and every committee report on "
-        "file. Call it once every report is in."
+        return None
+    client = chromadb.Client(ChromaSettings(anonymized_telemetry=False))
+    store = ChromaDBVectorStore(
+        embedder=SentenceTransformerEmbedder(),
+        client=client,
+        collection_name="course_kb",
     )
+    store.add_documents(documents)
+    print(f"Knowledge base ready: {len(documents)} chunks.")
+    return LongTermMemory(store)
 
-    def __init__(
-        self, llm: AbstractChatModel, case: CaseFile, required: List[str]
-    ) -> None:
-        super().__init__(llm)
-        self._case = case
-        self._required = required
 
-    async def acall(self, tool_input: CaseToolInput) -> ToolOutput:
-        missing = [seat for seat in self._required if seat not in self._case.reports]
-        if missing:
-            raise ToolInvocationError(
-                f"The case file has no report yet from {', '.join(missing)}; "
-                "delegate to them before grading.",
-                tool_name=self.name,
-            )
-        reports = self._case.reports
-        # The parent tool's declared schema builds its input; this class
-        # overrides input_schema, so the parent is named, not self.
-        return await super().acall(
-            GradeEssayFromRubricTool.input_schema(
-                rubric=self._case.rubric,
-                content_feedback=reports["content_analyst"],
-                style_feedback=reports["clarity_style_checker"],
-                fact_check_results=reports.get(
-                    "fact_checker", "No course materials were provided."
-                ),
-                essay=self._case.essay,
-            )
+def write_case_folder(case: Path, essay: str, rubric: str, fact_checked: bool) -> None:
+    """Fill one essay's case folder with the files the committee reads.
+
+    Without course materials there is no fact checker, so its review file
+    is written now, saying no claims were checked.
+    """
+    (case / ESSAY_FILE).write_text(essay, encoding="utf-8")
+    (case / RUBRIC_FILE).write_text(rubric, encoding="utf-8")
+    if not fact_checked:
+        (case / "reviews").mkdir()
+        (case / REVIEW_FILES["fact_checker"]).write_text(
+            "No course materials were provided, so no claims were checked.",
+            encoding="utf-8",
         )
 
 
-# Step 4: Main Essay Grading Orchestration
-async def grade_single_essay(
-    llm: AbstractChatModel, essay_doc, rubric, knowledge_base, label: str
-):
-    """
-    Orchestrates the entire multi-agent grading process for one essay.
-    This function sets up the agent committee and the manager prompt.
+def build_committee(
+    llm: AbstractChatModel,
+    case: Path,
+    clerk: CaseClerk,
+    knowledge_base: Optional[LongTermMemory],
+) -> SimpleAgent:
+    """Build the manager over the committee, every tool rooted at the case folder."""
+    # Each reviewer is an ordinary stateless SimpleAgent that reads the case
+    # folder with read_file; wrapping one in a WorkerAgentTool puts it on
+    # the manager's roster, and the manager model reads the description.
+    # Every reviewer is READ_ONLY - they read, retrieve and analyze, but
+    # mutate nothing - which is the declaration that lets independent
+    # delegations issued in one manager turn run concurrently. A reviewer
+    # that wrote files or updated a gradebook would keep WorkerAgentTool's
+    # conservative EXTERNAL default and run as a sequential barrier instead.
+    committee: List[AbstractTool] = []
 
-    The committee sees the essay only under its anonymous label (for
-    example "Essay 1"), never its file name, so a name such as
-    student1_excellent cannot reach a reviewer and bias the grade.
-    """
-    essay_filename = Path(essay_doc.metadata.get("source", "unknown_essay")).name
-    print(f"\n=== Grading {label} ({essay_filename}) ===")
-    case = CaseFile(name=label, essay=essay_doc.page_content, rubric=rubric)
-
-    # One bus per seat, each printing its seat's tool calls and parse
-    # errors. The manager's bus also files every completed report into the
-    # case file and captures the grading tool's typed result, so the demo
-    # takes the structured grade at its source instead of trusting the
-    # manager model to echo JSON verbatim (consumers subscribe to typed
-    # events; they do not parse them back out of model text).
-    bus = _watch_seat(AgentEventBus(), "manager")
-    bus.subscribe(ToolBatchScheduledEvent, _on_schedule)
-    structured_grades: List[str] = []
-
-    def _file_report(event: ToolCallPostEvent) -> None:
-        if not event.succeeded:
-            return
-        if event.tool_name == GradeCaseTool.name:
-            structured_grades.append(event.observation)
-        elif event.tool_name in COMMITTEE_SEATS:
-            case.reports[event.tool_name] = event.observation
-
-    bus.subscribe(ToolCallPostEvent, _file_report)
-
-    # Create the Grading Committee: each specialist is a stateless
-    # SimpleAgent wrapped as a typed tool. Every grader is READ_ONLY - they
-    # retrieve, analyze, and compute, but mutate nothing - which is the
-    # declaration that lets independent delegations issued in one manager
-    # turn run concurrently. A grader that wrote files or updated a
-    # gradebook would keep WorkerAgentTool's conservative EXTERNAL default
-    # and run as a sequential barrier instead.
-    worker_tools: List[AbstractTool] = []
-    required_reports = ["clarity_style_checker", "content_analyst"]
-
-    # Conditionally create the fact checker only if materials were provided.
+    # The fact checker sits on the committee only when course materials
+    # were given.
     if knowledge_base:
-        fact_checker = create_grader(
+        fact_checker = create_agent(
             llm,
-            "A research assistant. Pick the essay's three to five central "
-            "factual claims and verify each with one 'search_knowledge_base' "
-            "query against the course materials. Then give, as your final "
-            "answer, a verdict per claim: supported, contradicted, or not "
-            "covered by the materials.",
-            [RAGQueryTool(SimpleRetriever(knowledge_base.vector_store))],
-            events=_watch_seat(AgentEventBus(), "fact_checker"),
+            "A research assistant. Read the essay the subtask names with "
+            "read_file, pick its three to five central factual claims and "
+            "verify each with one 'search_knowledge_base' query against the "
+            "course materials. Then give, as your final answer, a verdict per "
+            "claim: supported, contradicted, or not covered by the materials.",
+            [
+                ReadFileTool(case),
+                RAGQueryTool(SimpleRetriever(knowledge_base.vector_store)),
+            ],
+            watch_seat(AgentEventBus(), "fact_checker"),
         )
-        worker_tools.append(
-            CaseSeat(
+        committee.append(
+            WorkerAgentTool(
                 fact_checker,
-                case,
                 name="fact_checker",
                 description=(
-                    "Delegate fact-checking to a research assistant who "
-                    "verifies the essay's claims against the course "
-                    "materials via RAG retrieval. The essay is attached to "
-                    "the subtask for you."
+                    "Delegate fact-checking to a research assistant who reads "
+                    "an essay of the case folder and verifies its claims "
+                    "against the course materials via RAG retrieval. Name the "
+                    "essay in the subtask. The review is filed as "
+                    f"{REVIEW_FILES['fact_checker']}."
                 ),
                 side_effect=SideEffect.READ_ONLY,
             )
         )
-        required_reports.insert(0, "fact_checker")
 
-    content_analyst = create_grader(
+    content_analyst = create_agent(
         llm,
-        "A university professor. Judge the essay's content critically "
-        "against the rubric you are given: the strength of the argument, the "
-        "quality and specificity of the evidence, the use of course concepts "
-        "and IPCC findings, the depth across environmental, social and "
-        "economic dimensions and equity, and the solutions it discusses. "
-        "Take any committee reports you are given into account. Name concrete "
+        "A university professor. Read the files the subtask names with "
+        "read_file: the essay, the rubric and any committee reviews. Judge the "
+        "essay's content critically against the rubric: the strength of the "
+        "argument, the quality and specificity of the evidence, the use of "
+        "course concepts and IPCC findings, the depth across environmental, "
+        "social and economic dimensions and equity, and the solutions it "
+        "discusses. Take the committee reviews into account. Name concrete "
         "strengths and concrete weaknesses, and say how well the essay meets "
         "each content criterion, as your final answer.",
-        events=_watch_seat(AgentEventBus(), "content_analyst"),
+        [ReadFileTool(case)],
+        watch_seat(AgentEventBus(), "content_analyst"),
     )
-    clarity_checker = create_grader(
+    clarity_checker = create_agent(
         llm,
-        "A university writing tutor. Judge the essay's grammar, spelling, "
-        "sentence structure, paragraphing, academic tone and citations "
-        "critically, quoting concrete errors, and say how well it meets the "
-        "rubric's writing and citation criteria, as your final answer.",
-        events=_watch_seat(AgentEventBus(), "clarity_style_checker"),
+        "A university writing tutor. Read the files the subtask names with "
+        "read_file: the essay and the rubric. Judge the essay's grammar, "
+        "spelling, sentence structure, paragraphing, academic tone and "
+        "citations critically, quoting concrete errors, and say how well it "
+        "meets the rubric's writing and citation criteria, as your final answer.",
+        [ReadFileTool(case)],
+        watch_seat(AgentEventBus(), "clarity_style_checker"),
     )
-    worker_tools.extend(
-        [
-            CaseSeat(
-                content_analyst,
-                case,
-                with_rubric=True,
-                with_reports=True,
-                name="content_analyst",
-                description=(
-                    "Delegate content analysis to a professor who evaluates "
-                    "argument strength, evidence, and depth. The essay, the "
-                    "rubric and the committee reports on file are attached "
-                    "to the subtask for you."
-                ),
-                side_effect=SideEffect.READ_ONLY,
+    committee += [
+        WorkerAgentTool(
+            content_analyst,
+            name="content_analyst",
+            description=(
+                "Delegate content analysis to a professor who reads an essay, "
+                "the rubric and the committee reviews of the case folder, and "
+                "evaluates argument strength, evidence, and depth. Name the "
+                "files in the subtask. The review is filed as "
+                f"{REVIEW_FILES['content_analyst']}."
             ),
-            CaseSeat(
-                clarity_checker,
-                case,
-                with_rubric=True,
-                name="clarity_style_checker",
-                description=(
-                    "Delegate a writing-quality review to a writing tutor who "
-                    "reports on grammar, clarity, and style only, ignoring "
-                    "content accuracy. The essay and the rubric are attached "
-                    "to the subtask for you."
-                ),
-                side_effect=SideEffect.READ_ONLY,
+            side_effect=SideEffect.READ_ONLY,
+        ),
+        WorkerAgentTool(
+            clarity_checker,
+            name="clarity_style_checker",
+            description=(
+                "Delegate a writing-quality review to a writing tutor who reads "
+                "an essay and the rubric of the case folder and reports on "
+                "grammar, clarity, and style only, ignoring content accuracy. "
+                "Name the files in the subtask. The review is filed as "
+                f"{REVIEW_FILES['clarity_style_checker']}."
             ),
-            # The rubric aligner's seat is the grading tool itself, bound to
-            # the case file: every field of its form is case data, so no
-            # model has to copy the rubric, the essay or the reports.
-            GradeCaseTool(llm, case, required_reports),
-        ]
-    )
+            side_effect=SideEffect.READ_ONLY,
+        ),
+        # The rubric aligner's seat is the grading tool itself, rooted at
+        # the case folder: the manager names the files, and the tool reads
+        # them.
+        GradeEssayFromRubricTool(llm, case),
+    ]
 
     # Application prompt content for the manager: fairlib ships only the
-    # mandatory JSON format rules, and a small local model needs a role and
-    # a worked example of the multi-action turn shape to hit the contract
-    # reliably. Three example turns teach delegation, grading and the final
-    # answer.
-    manager_builder = PromptBuilder()
-    manager_builder.role_definition = RoleDefinition(
-        "You are the lead instructor coordinating an essay grading committee. "
-        "You grade an essay by delegating subtasks to your committee tools "
-        "and then calling the grading tool. The essay is on file: every tool "
-        "receives it automatically, so a subtask says only what to do and "
-        "never contains essay text."
+    # mandatory JSON format rules, and a local model needs a role and worked
+    # examples of the turn shapes to hit the contract reliably. The examples
+    # teach delegation, grading, recovering from a review not filed yet,
+    # the final answer and a grading tool that keeps failing.
+    grade = ("grade_essay_from_rubric", GRADE_INPUT)
+    review_content = (
+        "content_analyst",
+        {"subtask": content_subtask()},
     )
-    # The first example delegates the checks that need no other report, and
+    # The first example delegates the checks that need no other review, and
     # names only seats that are registered: the fact checker exists only
     # when course materials were given.
     first_subtasks = {
-        "fact_checker": "Verify the central factual claims of the essay.",
-        "clarity_style_checker": "Review the grammar, clarity and style of the essay.",
+        "fact_checker": f"Verify the central factual claims of {ESSAY_FILE}.",
+        "clarity_style_checker": (
+            f"Review the grammar, clarity and style of {ESSAY_FILE} against "
+            f"{RUBRIC_FILE}."
+        ),
     }
     first_calls = [
-        {"tool_name": tool.name, "tool_input": {"subtask": first_subtasks[tool.name]}}
-        for tool in worker_tools
+        (tool.name, {"subtask": first_subtasks[tool.name]})
+        for tool in committee
         if tool.name in first_subtasks
     ]
     first_thought = (
         "The two checks are independent, so I delegate both in one turn."
         if len(first_calls) > 1
-        else "The writing review needs no other report, so I delegate it first."
+        else "The writing review needs no other review, so I delegate it first."
     )
-    manager_builder.examples.append(
+    builder = PromptBuilder()
+    builder.role_definition = RoleDefinition(
+        "You are the lead instructor coordinating an essay grading committee. "
+        f"The essay is {ESSAY_FILE} in the case folder, beside its rubric "
+        f"({RUBRIC_FILE}). Every tool reads the case folder by relative path, "
+        "so a subtask names the files to work on and never contains essay "
+        "text. Each review is filed into reviews/ when its delegation returns."
+    )
+    builder.examples.append(
         Example(
-            "User: Grade the essay on file.\n"
-            "Assistant: "
-            + json.dumps({"thought": first_thought, "actions": first_calls})
+            "User: Grade the essay in the case folder.\n"
+            + assistant_turn(first_thought, *first_calls)
         )
     )
-    manager_builder.examples.append(
+    builder.examples.append(
         Example(
-            "Observation: [content_analyst] <the last report>\n"
-            'Assistant: {"thought": "Every report is in, so I grade.", '
-            '"actions": [{"tool_name": "grade_essay_from_rubric", "tool_input": {}}]}'
+            "Observation: [content_analyst] <the last review>\n"
+            + assistant_turn("Every review is filed, so I grade.", grade)
         )
     )
-    manager_builder.examples.append(
+    builder.examples.append(
+        Example(
+            "Observation: [grade_essay_from_rubric] Error in tool "
+            f"'grade_essay_from_rubric': File '{REVIEW_FILES['content_analyst']}' "
+            "does not exist. ...\n"
+            + assistant_turn(
+                "The content review is not filed yet, so I delegate it.",
+                review_content,
+            )
+        )
+    )
+    builder.examples.append(
         Example(
             'Observation: [grade_essay_from_rubric] {"graded_criteria": [...], '
             '"overall_feedback": "...", "final_score": 72}\n'
-            'Assistant: {"thought": "The grade is on file, so I finish.", '
-            '"actions": [{"tool_name": "final_answer", "tool_input": '
-            '{"text": "Graded: final score 72."}}]}'
+            + assistant_turn(
+                "The grade is in, so I finish.",
+                ("final_answer", {"text": "Graded: final score 72."}),
+            )
         )
     )
-    manager_builder.examples.append(
+    builder.examples.append(
         Example(
-            "Observation: [grade_essay_from_rubric] Error in tool 'grade_essay_from_rubric': No grade "
-            "was produced ...\n"
-            'Assistant: {"thought": "Grading failed once, so I call it once '
-            'more.", "actions": [{"tool_name": "grade_essay_from_rubric", '
-            '"tool_input": {}}]}\n'
-            "Observation: [grade_essay_from_rubric] Error in tool 'grade_essay_from_rubric': No grade "
-            "was produced ...\n"
-            'Assistant: {"thought": "Grading failed twice, so there is no '
-            'grade to report.", "actions": [{"tool_name": "final_answer", '
-            '"tool_input": {"text": "No grade was produced: the grading '
-            'tool failed twice."}}]}'
+            "Observation: [grade_essay_from_rubric] Error in tool "
+            "'grade_essay_from_rubric': No grade was produced ...\n"
+            + assistant_turn("Grading failed once, so I call it once more.", grade)
+            + "\nObservation: [grade_essay_from_rubric] Error in tool "
+            "'grade_essay_from_rubric': No grade was produced ...\n"
+            + assistant_turn(
+                "Grading failed twice, so there is no grade to report.",
+                (
+                    "final_answer",
+                    {"text": "No grade was produced: the grading tool failed twice."},
+                ),
+            )
         )
     )
 
-    # The manager is a plain SimpleAgent over the worker tools and the
-    # grading tool: no special orchestrator class, no separate roster.
-    manager_agent = build_worker_manager(
-        llm, worker_tools, prompt_builder=manager_builder, max_steps=10, events=bus
+    manager_bus = watch_seat(AgentEventBus(), "manager")
+    manager_bus.subscribe(ToolBatchScheduledEvent, show_schedule)
+    manager_bus.subscribe(ToolCallPostEvent, clerk.file_result)
+    return build_worker_manager(
+        llm, committee, prompt_builder=builder, events=manager_bus, max_steps=10
     )
 
-    # The delegation workflow in the manager's prompt. Independent analyses
-    # may be delegated together in one turn; because the graders are
-    # READ_ONLY, such a batch runs concurrently.
-    workflow_steps = [
-        "Delegate to the `clarity_style_checker` tool to get a report on "
-        "writing quality."
+
+def content_subtask() -> str:
+    """The content analyst's subtask: the files it reads, the reviews among them."""
+    return (
+        f"Review the content of {ESSAY_FILE} against {RUBRIC_FILE}, taking "
+        f"{REVIEW_FILES['fact_checker']} and {REVIEW_FILES['clarity_style_checker']} "
+        "into account."
+    )
+
+
+def manager_task(label: str, fact_checked: bool) -> str:
+    """The manager's task: the workflow, which names files and never holds the essay."""
+    steps = [
+        "Delegate to clarity_style_checker for a review of the writing "
+        f"quality of {ESSAY_FILE} against {RUBRIC_FILE}."
     ]
-    # Conditionally add the fact-checking step if it's available.
-    if knowledge_base:
-        workflow_steps.insert(
-            0,
-            "Delegate to the `fact_checker` tool to verify the essay's factual claims.",
+    if fact_checked:
+        steps.insert(
+            0, f"Delegate to fact_checker to verify the factual claims of {ESSAY_FILE}."
         )
-        workflow_steps.insert(
-            2,
-            "The fact-checking and writing-quality delegations are "
-            "independent of each other; issue both in the same turn and "
-            "they will run concurrently.",
+        steps.append(
+            "The fact-checking and writing-quality delegations are independent "
+            "of each other; issue both in the same turn and they will run "
+            "concurrently."
         )
-
-    workflow_steps.extend(
-        [
-            "After those reports are in, delegate to the `content_analyst` "
-            "tool; it receives the essay and the reports on file.",
-            "Once every report is in, call `grade_essay_from_rubric`.",
-            "STOP CONDITION: once grade_essay_from_rubric returns a grade, "
-            "do NOT delegate again; your next turn is the single final_answer "
-            "action stating that grade's final_score. If "
-            "grade_essay_from_rubric reports an error, call it once more; if "
-            "it fails again, your final_answer says "
-            "that no grade was produced and states no score.",
-        ]
-    )
-
-    workflow_text = "".join(
-        f"{i + 1}. {step}\n" for i, step in enumerate(workflow_steps)
-    )
-    # The manager's prompt carries the workflow, never the essay: the essay
-    # reaches each seat from the case file.
-    manager_prompt = (
+    steps += [
+        "After those reviews are filed, delegate to content_analyst with this "
+        f"subtask: {content_subtask()}",
+        "Once every review is filed, call grade_essay_from_rubric with exactly "
+        f"this input: {json.dumps(GRADE_INPUT)}. If it reports that a file does "
+        "not exist, delegate the review that files it, then call it again.",
+        "STOP CONDITION: once grade_essay_from_rubric returns a grade, do NOT "
+        "delegate again; your next turn is the single final_answer action "
+        "stating that grade's final_score. If grade_essay_from_rubric fails "
+        "for any other reason, call it once more; if it fails again, your "
+        "final_answer says that no grade was produced and states no score.",
+    ]
+    workflow = "".join(f"{i}. {step}\n" for i, step in enumerate(steps, start=1))
+    return (
         f"Coordinate your committee to grade the student essay {label} "
-        "on climate change and food security.\n\n"
-        f"Workflow Steps:\n{workflow_text}"
+        f"on climate change and food security.\n\nWorkflow Steps:\n{workflow}"
     )
 
-    try:
-        final_evaluation = await manager_agent.arun(manager_prompt)
-        logger.info(f"Successfully completed agent run for {essay_filename}")
-        print(f"[manager] final answer:\n{final_evaluation}")
-        # The grading tool's typed GradeResult, captured off the event bus
-        # at its source, is the authoritative structured grade; the
-        # manager's final text is presentation on top of it. Fall back to
-        # the raw text only when the grading tool never produced a
-        # validated grade.
-        if structured_grades:
-            return structured_grades[-1]
-        return final_evaluation
-    except Exception as e:
-        logger.error(
-            f"The multi-agent run failed for {essay_filename}: {e}", exc_info=True
-        )
-        return json.dumps(
-            {
-                "error": f"A critical error occurred during the agent execution for this essay. Details: {e}"
-            }
-        )
 
-
-def _score_line(grade_json: str) -> str:
-    """The typed grade's final score, or an error line when there is no grade."""
-    try:
-        grade = FinalGrade.model_validate_json(grade_json)
-    except ValidationError:
-        return "[ERROR] no grade, see the report"
-    out_of = sum(item.max_score for item in grade.graded_criteria)
-    return f"FINAL SCORE: {grade.final_score} / {out_of}"
-
-
-# Main execution block
-async def main(essays_dir, rubric_path, output_dir, materials_dir):
-    """Main function to run the batch grading process."""
-    output_path = Path(output_dir)
-    output_path.mkdir(parents=True, exist_ok=True)
-
+async def main(
+    essays_dir: str, rubric_path: str, output_dir: str, materials_dir: Optional[str]
+) -> None:
+    """Grade every essay in essays_dir and write one report each."""
+    # The rubric and each essay are read whole, as text. A file that is
+    # missing, unreadable, not UTF-8 text or needs an extra that is not
+    # installed is a typed error, said here.
     doc_proc = DocumentProcessor()
-    # The prompt needs the rubric as one plain-text block, and grading
-    # judges each essay whole with one report per student, so both loads
-    # use the processor's whole-file surface rather than its RAG chunking.
     try:
-        rubric_content = doc_proc.read_file_text(str(Path(rubric_path)))
-    except ImportError as e:
-        logger.critical(f"Could not load rubric from '{rubric_path}': {e}. Exiting.")
+        rubric = doc_proc.read_file_text(rubric_path)
+        essays = doc_proc.load_whole_documents(essays_dir)
+    except (OSError, ImportError, FairlibError) as exc:
+        print(f"Could not read the input files: {type(exc).__name__}: {exc}")
         return
-    if not rubric_content:
-        logger.critical(f"Could not load rubric from '{rubric_path}'. Exiting.")
+    if not rubric:
+        print(f"The rubric {rubric_path} holds no text.")
+        return
+    if not essays:
+        print(f"No essays found in {essays_dir}.")
         return
 
     knowledge_base = setup_knowledge_base(materials_dir) if materials_dir else None
-    student_essays = doc_proc.load_whole_documents(essays_dir)
-
-    if not student_essays:
-        logger.warning(f"No essays found in '{essays_dir}'. Exiting.")
-        return
 
     # One model plays every seat for the whole batch. The grade must tell an
     # excellent submission from an average one, and a 7B grader scores them
@@ -859,54 +701,51 @@ async def main(essays_dir, rubric_path, output_dir, materials_dir):
         max_new_tokens=2048,
     )
 
-    # Process each essay, wrapping the main call in error handling
-    # This ensures that one failed essay does not stop the entire batch.
-    # The committee grades anonymous labels; the mapping back to file names
-    # stays with the demo and is printed here and in the summary.
-    # Each essay is labelled by its position in the batch, so two files that
-    # share a name get their own labels.
-    labels = [f"Essay {i}" for i in range(1, len(student_essays) + 1)]
+    # The committee grades anonymous labels and a case folder that holds the
+    # essay as essay.txt, so a file name such as student1_excellent cannot
+    # reach a reviewer and bias the grade. Each essay is labelled by its
+    # position in the batch.
+    labels = [f"Essay {i}" for i in range(1, len(essays) + 1)]
     print("\nThe committee sees anonymous labels only:")
-    for label, essay in zip(labels, student_essays):
-        print(f"  {label} = {essay.metadata.get('source', 'unknown')}")
+    for label, essay in zip(labels, essays):
+        print(f"  {label} = {essay.metadata['source']}")
 
+    output_path = Path(output_dir)
+    output_path.mkdir(parents=True, exist_ok=True)
     summary: List[str] = []
-    for i, (label, essay) in enumerate(zip(labels, student_essays)):
-        name = Path(essay.metadata.get("source", f"essay {i}")).name
-        try:
-            grade_json = await grade_single_essay(
-                llm, essay, rubric_content, knowledge_base, label
+    for label, essay in zip(labels, essays):
+        filename = Path(essay.metadata["source"]).name
+        print(f"\n=== Grading {label} ({filename}) ===")
+        with tempfile.TemporaryDirectory(prefix="case_") as tmp:
+            case = Path(tmp).resolve()
+            write_case_folder(
+                case, essay.page_content, rubric, knowledge_base is not None
             )
-            original_filename = Path(essay.metadata["source"]).stem
-            report_filepath = output_path / f"{original_filename}_grade_report.txt"
-            report_content = format_report(grade_json, name)
-            report_filepath.write_text(report_content, encoding="utf-8")
-            logger.info(f"Grade report saved to: {report_filepath}")
-            summary.append(f"{label} ({name}): {_score_line(grade_json)}")
-        except Exception as e:
-            logger.error(
-                f"A critical error occurred while processing {name}. Skipping. Error: {e}",
-                exc_info=True,
-            )
-            # Optionally, write an error report for the failed essay
-            error_report_path = (
-                output_path
-                / f"{Path(essay.metadata.get('source', 'failed_essay')).stem}_error_report.txt"
-            )
-            error_report_path.write_text(
-                f"Failed to grade this essay due to a critical error:\n{e}"
-            )
-            summary.append(f"{label} ({name}): [ERROR] {e}")
+            clerk = CaseClerk(case, REVIEW_FILES)
+            manager = build_committee(llm, case, clerk, knowledge_base)
+            try:
+                answer = await manager.arun(
+                    manager_task(label, knowledge_base is not None)
+                )
+            except FairlibError as exc:
+                answer = f"The manager stopped without an answer: {type(exc).__name__}: {exc}"
+            print(f"[manager] final answer:\n{answer}")
+
+        # The grade is the grading tool's typed result, kept by the clerk;
+        # the manager's final answer is its own summary of it.
+        report = output_path / f"{Path(filename).stem}_grade_report.txt"
+        report.write_text(
+            format_report(filename, clerk.grade, answer), encoding="utf-8"
+        )
+        summary.append(f"{label} ({filename}): {score_line(clerk.grade)}")
 
     print("\n=== Grades ===")
     for line in summary:
         print(f"  {line}")
     print(f"\nGrade reports written to {output_path.resolve()}")
-    logger.info("\n--- Essay Grading Batch Complete ---")
 
 
 if __name__ == "__main__":
-    # Setup command-line argument parsing
     parser = argparse.ArgumentParser(
         description=(
             "Multi-Agent AI Essay Autograder. With no input files it grades "
