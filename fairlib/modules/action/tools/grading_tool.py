@@ -13,7 +13,7 @@ assignments.
 
 import json
 from pathlib import Path
-from typing import Annotated, Any, Optional, Sequence, Tuple
+from typing import Annotated, Any, List, Optional, Sequence, Tuple
 
 from pydantic import AfterValidator, BaseModel, Field, ValidationError
 
@@ -27,16 +27,19 @@ from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import SideEffect, ToolOutput
 from fairlib.core.json_utils import read_leading_json
 from fairlib.core.limits import (
+    exact_int,
     exact_isinstance,
     exact_str,
     exception_text,
     exception_type_name,
+    type_name,
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.modules.action.tools._rooted import (
     RootedContentTool,
     checked_relative_path,
+    looks_binary,
 )
 from fairlib.modules.mal.egress_targets import (
     declared_egress_for_llm,
@@ -212,7 +215,11 @@ class _RubricGradingTool(RootedContentTool):
 
     Each input field names a file of the tool's root; the field's name
     without its _file suffix is the placeholder the request template fills
-    with that file's text.
+    with that file's text. Each file is read under the read tool's own
+    limit, limits.files.max_read_bytes (0 reads whole files), as ReadFileTool
+    reads one, since its text goes into the model's prompt as a read file's
+    does; a file past it is refused, typed and naming it, rather than graded
+    cut short.
     """
 
     output_schema = GradeResult
@@ -235,9 +242,49 @@ class _RubricGradingTool(RootedContentTool):
         Raises:
             ConfigurationError: root is missing or not a directory.
         """
+        from fairlib.core.config import resolve_setting
+
         super().__init__(root)
+        cap = resolve_setting(None, "limits", "files", "max_read_bytes")
+        self._max_read_bytes = exact_int(
+            0 if cap is None else cap, f"{type_name(self)} max_read_bytes"
+        )
         self.llm = llm
         _wire_grading_network_egress(self, llm, network_egress=network_egress)
+
+    def _read_texts(self, *candidates: str) -> List[str]:
+        """The UTF-8 text of each file, each within the read limit.
+
+        A file past limits.files.max_read_bytes is refused rather than cut,
+        so the grade never rests on part of a file. A binary file is refused
+        as the read tool refuses one, and a file that is not UTF-8 text is
+        refused rather than decoded into replacement characters, so nothing
+        mangled reaches the model.
+        """
+        cap = self._max_read_bytes or None
+        texts: List[str] = []
+        for candidate in candidates:
+            data = self._read_bytes(candidate, cap)
+            if cap is not None and len(data) > cap:
+                raise ToolInvocationError(
+                    f"File '{candidate}' is larger than the {cap} bytes a file "
+                    "read may hold (limits.files.max_read_bytes).",
+                    tool_name=self.name,
+                    retryable=False,
+                )
+            if looks_binary(data):
+                raise ToolInvocationError(
+                    f"File '{candidate}' appears to be binary; refusing to read.",
+                    tool_name=self.name,
+                )
+            try:
+                texts.append(data.decode("utf-8"))
+            except UnicodeDecodeError as exc:
+                raise ToolInvocationError(
+                    f"File '{candidate}' is not UTF-8 text; save it as UTF-8.",
+                    tool_name=self.name,
+                ) from exc
+        return texts
 
     async def _grade_from_files(self, tool_input: BaseModel) -> ToolOutput:
         """Read the case files tool_input names, then generate the grade.
@@ -246,8 +293,8 @@ class _RubricGradingTool(RootedContentTool):
 
         Raises:
             ToolInvocationError: when a file is missing, outside the root, not
-                a regular file, binary, not UTF-8 text or past what one call
-                may send; when no valid grade was produced within the attempt
+                a regular file, binary, not UTF-8 text or past the read
+                limit; when no valid grade was produced within the attempt
                 budget; or on an unexpected failure.
         """
         paths = tool_input.model_dump()
@@ -271,9 +318,9 @@ class GradeEssayFromRubricTool(_RubricGradingTool):
     It reads the rubric, the essay and each analysis from a file of its root,
     the case folder, named by a path relative to it, under the rules of the
     rooted file tools: a path out of the root is refused, and so is a missing
-    file (an analysis not written yet), a binary file and one that is not
-    UTF-8 text, each as a ToolInvocationError naming it, before the model is
-    called.
+    file (an analysis not written yet), a binary file, one that is not
+    UTF-8 text and one past limits.files.max_read_bytes, each as a
+    ToolInvocationError naming it, before the model is called.
 
     The grading call samples as the model is configured, under the run's
     generation options: to grade greedily, configure the grading model
@@ -304,8 +351,8 @@ class GradeEssayFromRubricTool(_RubricGradingTool):
 
         Raises:
             ToolInvocationError: when a file is missing, outside the root, not
-                a regular file, binary, not UTF-8 text or past what one call
-                may send; when no valid grade was produced within the attempt
+                a regular file, binary, not UTF-8 text or past the read
+                limit; when no valid grade was produced within the attempt
                 budget; or on an unexpected failure.
         """
         return await self._grade_from_files(tool_input)
@@ -368,8 +415,8 @@ class GradeCodeFromRubricTool(_RubricGradingTool):
 
         Raises:
             ToolInvocationError: when a file is missing, outside the root, not
-                a regular file, binary, not UTF-8 text or past what one call
-                may send; when no valid grade was produced within the attempt
+                a regular file, binary, not UTF-8 text or past the read
+                limit; when no valid grade was produced within the attempt
                 budget; or on an unexpected failure.
         """
         return await self._grade_from_files(tool_input)

@@ -25,6 +25,7 @@ from fairlib.core.limits import bounded
 from fairlib.core.sandbox import Bound, BoundedResult
 from fairlib.modules.action.tools._rooted import (
     COPY_SOURCE,
+    RELATIVE_SOURCE,
     TAIL_SOURCE,
     RootedCodeTool,
     checked_relative_path,
@@ -47,6 +48,7 @@ import traceback
 """
     + TAIL_SOURCE
     + COPY_SOURCE
+    + RELATIVE_SOURCE
     + """
 
 _fairlib_run_dir = os.path.join(os.getcwd(), "run")
@@ -89,8 +91,12 @@ with contextlib.redirect_stdout(_fairlib_out), contextlib.redirect_stderr(
 
 result = {
     "exit_code": _fairlib_code,
-    "stdout": _fairlib_tail(_fairlib_out.getvalue()),
-    "stderr": _fairlib_tail(_fairlib_err.getvalue()),
+    "stdout": _fairlib_tail(
+        _fairlib_relative(_fairlib_out.getvalue(), _fairlib_run_dir)
+    ),
+    "stderr": _fairlib_tail(
+        _fairlib_relative(_fairlib_err.getvalue(), _fairlib_run_dir)
+    ),
 }
 """
 )
@@ -104,8 +110,10 @@ subdirectory of the child's working directory, keeping the relative paths
 and runs the entry there as python <entry> would: as __main__, with the run
 directory as the working directory, the entry's own directory first on
 sys.path, sys.argv holding the entry's path, and an empty standard input.
-The entry's standard output and error are captured in-process and their
-tails kept. A SystemExit sets the exit code as the interpreter would (None
+The entry's standard output and error are captured in-process, the
+absolute path of the run directory in them rewritten as RELATIVE_SOURCE
+does (a traceback names solution.py, as the root has it), and their tails
+kept. A SystemExit sets the exit code as the interpreter would (None
 is 0, an int is itself, anything else is printed to standard error and is
 1), and any other exception prints its traceback, from the entry's first
 frame on, and is 1. A MemoryError is not caught, so the run's memory bound,
@@ -239,6 +247,9 @@ class RunPythonTool(RootedCodeTool):
 
     The output is what the interpreter's sys.stdout and sys.stderr received;
     output a program writes to the process's own descriptors is not in it.
+    In both streams the files read by their paths relative to the root, as
+    the model names them to its tools: the driver rewrites the absolute
+    path of the child's own run directory out of them, and nothing else.
     The result is what the confined run reports, not a tamper-proof one: the
     file shares the driver's interpreter. Anything that uses multiprocessing
     fails in the child.

@@ -184,12 +184,13 @@ def test_the_root_and_the_wall_rebuild_the_tool(case):
     assert (rebuilt.root, rebuilt.wall_seconds) == (tool.root, tool.wall_seconds)
 
 
-def test_the_tool_is_exported_and_its_result_is_not():
+def test_the_tool_and_its_result_are_exported():
     import fairlib
 
     assert "RunPythonTool" in fairlib.__all__
     assert fairlib.RunPythonTool is RunPythonTool
-    assert "PythonRunResult" not in fairlib.__all__
+    assert "PythonRunResult" in fairlib.__all__
+    assert fairlib.PythonRunResult is PythonRunResult
 
 
 def test_the_root_is_required():
@@ -616,3 +617,46 @@ class TestInTheIsolatedChild:
         assert "original denied True" in text
         assert original.read_text() == "original\n"
         assert sorted(p.name for p in case.iterdir()) == ["data.txt", "main.py"]
+
+    def test_a_traceback_names_each_file_by_its_path_in_the_root(self, case):
+        (case / "solution.py").write_text(
+            "def check(x):\n    if x < 0:\n        raise ValueError('negative')\n"
+        )
+        (case / "main.py").write_text("from solution import check\n\ncheck(-1)\n")
+        status, text = _run(case)
+        assert status == "exit 1", text
+        assert 'File "main.py", line 3, in <module>' in text
+        assert 'File "solution.py", line 3, in check' in text
+        assert "fairlib-bounded" not in text
+        assert "/run/" not in text
+
+    def test_a_syntax_error_in_an_imported_module_names_its_path_in_the_root(
+        self, case
+    ):
+        (case / "pkg").mkdir()
+        (case / "pkg" / "broken.py").write_text("def f(:\n    pass\n")
+        (case / "main.py").write_text("import pkg.broken\n")
+        status, text = _run(case)
+        assert status == "exit 1", text
+        assert 'File "pkg/broken.py", line 1' in text
+        assert "fairlib-bounded" not in text
+
+    def test_the_run_directory_reads_as_the_root_in_both_streams(self, case):
+        (case / "main.py").write_text(
+            "import os\nimport warnings\n"
+            "print(__file__, os.getcwd())\n"
+            "warnings.warn('careful')\n"
+        )
+        status, text = _run(case)
+        assert status == "exit 0", text
+        assert "STDOUT:\nmain.py .\n" in text
+        assert "main.py:4: UserWarning: careful" in text
+        assert "fairlib-bounded" not in text
+
+    def test_text_that_only_looks_like_a_run_path_is_kept(self, case):
+        (case / "main.py").write_text(
+            "print('/tmp/run/solution.py and run/solution.py')\n"
+        )
+        status, text = _run(case)
+        assert status == "exit 0", text
+        assert "STDOUT:\n/tmp/run/solution.py and run/solution.py\n" in text

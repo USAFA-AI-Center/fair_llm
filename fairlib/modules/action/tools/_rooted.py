@@ -334,9 +334,9 @@ class RootedWriteTool(_RootedTool):
             )
 
 
-# The most bytes of file content a rooted tool sends on in one call when
-# limits.compute.request_bytes is 0: the longest request an isolated child
-# reads. Files past it could never reach the child, so they are refused
+# The most bytes of file content a code tool sends to its child in one run
+# when limits.compute.request_bytes is 0: the longest request an isolated
+# child reads. Files past it could never reach the child, so they are refused
 # before more of them is read into memory.
 SEND_CEILING_BYTES = 1 << 28
 
@@ -390,9 +390,25 @@ It writes each file of a files mapping (a root-relative path to the file's
 bytes as base64 text) under directory, keeping the relative paths. The
 driver imports base64 and os before it."""
 
+RELATIVE_SOURCE = """
+def _fairlib_relative(text, directory):
+    return text.replace(directory + os.sep, "").replace(directory, ".")
+"""
+"""The path step of the code tools' drivers, fairlib's own source text.
+
+It rewrites the captured output of a run so the files read by their paths
+relative to the root: every occurrence of the absolute path of the
+directory the copies were written to, followed by a separator, is removed,
+so a traceback's /tmp/.../run/solution.py reads solution.py, and the bare
+directory reads as '.'. The model can pass those paths back to its tools;
+the child's own directory is a path no tool of the agent's can reach. Only
+that exact directory, a temporary path of the child's own, is rewritten,
+so other text that resembles a path is left as the run wrote it. The
+driver imports os before it."""
+
 
 def send_budget() -> int:
-    """The bytes of file content one call of a rooted tool may send on.
+    """The bytes of file content one run of a code tool may send to its child.
 
     limits.compute.request_bytes when it is set, never more than
     SEND_CEILING_BYTES; that ceiling when it is 0.
@@ -410,22 +426,11 @@ class RootedContentTool(_RootedTool):
     """Base for a tool that reads files of its root and sends their content on.
 
     The tool runs in the agent's process and reads the files a call names
-    there, under the containment rules of every rooted tool. The files one
-    call sends may hold at most limits.compute.request_bytes together, or
-    SEND_CEILING_BYTES when that is 0; past it the call is refused, typed
-    and naming the file, before more is read. It declares no side effect or
-    capability; its subclasses name those.
+    there, under the containment rules of every rooted tool. How much one
+    call may read is the subclass's limit: the code tools' send budget, the
+    grading tools' read limit. It declares no side effect or capability;
+    its subclasses name those.
     """
-
-    def _too_large(self, candidate: str) -> ToolInvocationError:
-        """The refusal of a file that does not fit what one call may send."""
-        return ToolInvocationError(
-            f"'{candidate}' does not fit in one call: the files one call sends "
-            f"may hold at most {send_budget()} bytes together "
-            "(limits.compute.request_bytes).",
-            tool_name=self.name,
-            retryable=False,
-        )
 
     def _regular_file(self, candidate: str) -> Path:
         """Resolve a caller path to a regular file under the root, or refuse it.
@@ -444,16 +449,18 @@ class RootedContentTool(_RootedTool):
             )
         return target
 
-    def _read_bytes(self, candidate: str, allowance: int) -> bytes:
-        """Read one regular file under the root, refusing it past allowance bytes.
+    def _read_bytes(self, candidate: str, allowance: "int | None") -> bytes:
+        """Read one regular file under the root: at most allowance + 1 bytes of it.
 
-        The path is checked as _regular_file checks it; a file the system
-        cannot read is refused, typed and naming it.
+        The extra byte lets the caller tell a file past allowance without
+        reading the rest of it; None reads the whole file. The path is
+        checked as _regular_file checks it; a file the system cannot read is
+        refused, typed and naming it.
         """
         target = self._regular_file(candidate)
         try:
             with target.open("rb") as handle:
-                data = handle.read(max(allowance, 0) + 1)
+                return handle.read(-1 if allowance is None else max(allowance, 0) + 1)
         except OSError as exc:
             reason = os_failure_text(exc)
             raise ToolInvocationError(
@@ -461,35 +468,6 @@ class RootedContentTool(_RootedTool):
                 tool_name=self.name,
                 raw_output=reason,
             ) from exc
-        if len(data) > allowance:
-            raise self._too_large(candidate)
-        return data
-
-    def _read_texts(self, *candidates: str) -> List[str]:
-        """The UTF-8 text of each file, together within the send budget.
-
-        A binary file is refused as the read tool refuses one, and a file
-        that is not UTF-8 text is refused rather than decoded into
-        replacement characters, so nothing mangled is sent on.
-        """
-        left = send_budget()
-        texts: List[str] = []
-        for candidate in candidates:
-            data = self._read_bytes(candidate, left)
-            left -= len(data)
-            if looks_binary(data):
-                raise ToolInvocationError(
-                    f"File '{candidate}' appears to be binary; refusing to read.",
-                    tool_name=self.name,
-                )
-            try:
-                texts.append(data.decode("utf-8"))
-            except UnicodeDecodeError as exc:
-                raise ToolInvocationError(
-                    f"File '{candidate}' is not UTF-8 text; save it as UTF-8.",
-                    tool_name=self.name,
-                ) from exc
-        return texts
 
 
 class RootedCodeTool(RootedContentTool):
@@ -549,6 +527,16 @@ class RootedCodeTool(RootedContentTool):
     def bounded_construction(self) -> Mapping[str, JsonValue]:
         """Return the root and the wall bound that rebuild this tool."""
         return {**super().bounded_construction(), "wall_seconds": self.wall_seconds}
+
+    def _too_large(self, candidate: str) -> ToolInvocationError:
+        """The refusal of a file that does not fit what one call may send."""
+        return ToolInvocationError(
+            f"'{candidate}' does not fit in one call: the files one call sends "
+            f"may hold at most {send_budget()} bytes together "
+            "(limits.compute.request_bytes).",
+            tool_name=self.name,
+            retryable=False,
+        )
 
     def _bound_manager(self) -> "AbstractSecurityManager":
         """The security manager bound for this dispatch, or SandboxUnavailableError."""
@@ -626,7 +614,10 @@ class RootedCodeTool(RootedContentTool):
                 cost = len(relative.encode("utf-8"))
                 if cost > left:
                     raise self._too_large(relative)
-                data = self._read_bytes(relative, (left - cost) * 3 // 4)
+                allowance = (left - cost) * 3 // 4
+                data = self._read_bytes(relative, allowance)
+                if len(data) > allowance:
+                    raise self._too_large(relative)
                 left -= cost + _encoded_bytes(len(data))
                 files[relative] = data
         return files

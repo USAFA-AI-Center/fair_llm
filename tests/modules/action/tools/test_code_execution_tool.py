@@ -238,10 +238,11 @@ def test_the_module_function_is_gone():
     assert not hasattr(cet, "sandbox_code_execution")
 
 
-def test_the_report_is_not_exported_from_fairlib():
+def test_the_tool_and_its_report_are_exported_from_fairlib():
     import fairlib
 
-    assert "CodeTestReport" not in fairlib.__all__
+    assert "CodeTestReport" in fairlib.__all__
+    assert fairlib.CodeTestReport is CodeTestReport
     assert "CodeExecutionTool" in fairlib.__all__
 
 
@@ -805,6 +806,13 @@ class TestInTheIsolatedChild:
         assert status == "exit 2, not passed"
         assert "SyntaxError" in text
 
+    def test_a_syntax_error_names_the_file_by_its_path_in_the_root(self, case):
+        status, text = _grade(case, "def add(a, b)\n    return a + b\n")
+        assert status == "exit 2, not passed"
+        assert 'File "solution.py", line 1' in text
+        assert "fairlib-bounded" not in text
+        assert "/run/case/" not in text
+
     def test_an_infinite_loop_times_out_at_the_wall(self, case):
         executor = _executor(case, wall_seconds=3)
         status, text = _grade(case, "while True:\n    pass\n", executor=executor)
@@ -1159,6 +1167,41 @@ class TestTheDriverAroundPytest:
         assert len(report) == len(TRUNCATED) + REPORT_CAP_CHARS
         stderr = scope["result"]["stderr"]
         assert stderr == TRUNCATED + "E" * REPORT_CAP_CHARS
+
+    def test_paths_in_the_case_directory_read_relative_to_the_root(
+        self, tmp_path, monkeypatch
+    ):
+        def scenario(counter: Any) -> int:
+            import os
+            import sys
+
+            here = os.getcwd()
+            print(f'File "{os.path.join(here, "solution.py")}", line 1')
+            print(f"cwd {here}")
+            print("/elsewhere/run/case/solution.py stays")
+            sys.stderr.write(os.path.join(here, "test_solution.py") + ":4: Error\n")
+            return 1
+
+        scope = _drive(tmp_path, monkeypatch, _StubPytest(scenario))
+        assert scope["result"]["report"] == (
+            'File "solution.py", line 1\ncwd .\n/elsewhere/run/case/solution.py stays\n'
+        )
+        assert scope["result"]["stderr"] == "test_solution.py:4: Error\n"
+
+    def test_a_memory_error_report_reads_relative_to_the_root(
+        self, tmp_path, monkeypatch
+    ):
+        def scenario(counter: Any) -> int:
+            import os
+
+            print(os.path.join(os.getcwd(), "solution.py") + ":5: MemoryError")
+            counter.memory_error = True
+            return 1
+
+        with pytest.raises(MemoryError) as caught:
+            _drive(tmp_path, monkeypatch, _StubPytest(scenario))
+        assert "report:\nsolution.py:5: MemoryError" in str(caught.value)
+        assert str(tmp_path) not in str(caught.value)
 
     def test_a_memory_error_pytest_noted_is_raised_after_it_returns(
         self, tmp_path, monkeypatch

@@ -547,7 +547,8 @@ class FileLimits(BaseModel):
     """Caps on the built-in file tools. 0 = unlimited."""
 
     max_read_bytes: int = Field(default=0, ge=0, le=_COUNT_CEILING)
-    """Bytes a file read tool returns."""
+    """Bytes a file read tool returns, and of each file a grading tool reads
+    into its prompt; a grading tool refuses a larger file rather than cut it."""
 
     max_write_bytes: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Bytes a file write tool accepts."""
@@ -684,11 +685,7 @@ class ComputeLimits(BaseModel):
     fixed ceiling of 64 MiB, which also holds any larger value."""
 
     request_bytes: int = Field(default=0, ge=0, le=_COUNT_CEILING)
-    """Bytes of one request the parent sends to the child; 0 = unlimited.
-
-    It also bounds the file content one call of a code-running or grading
-    tool reads from its root and sends on; at 0 that is the longest request
-    an isolated child reads."""
+    """Bytes of one request the parent sends to the child; 0 = unlimited."""
 
     kill_grace_seconds: float = Field(
         default=0.0, ge=0, allow_inf_nan=False, le=_SECONDS_CEILING

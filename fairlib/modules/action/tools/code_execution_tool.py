@@ -27,6 +27,7 @@ from fairlib.core.limits import bounded
 from fairlib.core.sandbox import Bound, BoundedResult
 from fairlib.modules.action.tools._rooted import (
     COPY_SOURCE,
+    RELATIVE_SOURCE,
     TAIL_SOURCE,
     TRUNCATED,
     RootedCodeTool,
@@ -119,6 +120,7 @@ _DRIVER = (
     _COUNTER_SOURCE
     + TAIL_SOURCE
     + COPY_SOURCE
+    + RELATIVE_SOURCE
     + f"""
 
 _fairlib_setup_error = None
@@ -167,12 +169,19 @@ else:
     if _fairlib_counter.memory_error:
         raise MemoryError(
             {_MEMORY_ERROR_LEAD!r}
-            + _fairlib_tail(_fairlib_out.getvalue(), {_MEMORY_REPORT_CHARS})
+            + _fairlib_tail(
+                _fairlib_relative(_fairlib_out.getvalue(), _fairlib_case_dir),
+                {_MEMORY_REPORT_CHARS},
+            )
         )
     result = {{
         "exit_code": int(_fairlib_code),
-        "report": _fairlib_tail(_fairlib_out.getvalue()),
-        "stderr": _fairlib_tail(_fairlib_err.getvalue()),
+        "report": _fairlib_tail(
+            _fairlib_relative(_fairlib_out.getvalue(), _fairlib_case_dir)
+        ),
+        "stderr": _fairlib_tail(
+            _fairlib_relative(_fairlib_err.getvalue(), _fairlib_case_dir)
+        ),
         **_fairlib_counter.counts(),
     }}
 """
@@ -197,7 +206,10 @@ and the conftest cutoff pinned to the case directory, so no ini file of
 the root or above it can redirect the run. The counting plugin of
 _COUNTER_SOURCE, passed to pytest.main, counts the collected test items
 and how many of them passed, failed or were skipped, each item once.
-pytest's output is captured in-process and its tail kept. When a test, the
+pytest's output is captured in-process, the absolute path of the case
+directory in it rewritten as RELATIVE_SOURCE does (a traceback or a
+collection error names solution.py, as the root has it), and its tail
+kept. When a test, the
 collection or pytest itself raised MemoryError, the driver raises
 MemoryError after pytest.main returns instead of leaving a result, its
 message carrying the tail of pytest's report that fits _RAISED_TEXT_CHARS;
@@ -427,6 +439,11 @@ class CodeExecutionTool(RootedCodeTool):
     raised while pytest ran, carries the tail of pytest's report, where its
     summary is. The code under test can raise MemoryError itself, with the
     same outcome; neither is a pass.
+
+    In the report and its stderr the files read by their paths relative to
+    the root, as the model names them to its tools: the driver rewrites the
+    absolute path of the child's own case directory out of pytest's output,
+    a traceback's and a collection error's included, and nothing else.
 
     The grade is what the confined run reports, not a tamper-proof one:
     the code under test shares the driver's interpreter. pytest plugins are

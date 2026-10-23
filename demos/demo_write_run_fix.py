@@ -6,27 +6,31 @@ Write, run, fix: an agent works until a check the application wrote passes.
 
 The application makes a case folder and puts two files in it: task.md, the
 spec of one small function, and check.py, the application's own check of
-it. check.py imports solution, runs a fixed set of cases (edge cases among
-them), prints one line per case with the expected and the actual value, and
-exits 1 if any case fails and 0 when every case passes. The agent writes
-solution.py, runs check.py, reads what failed, changes the code, and runs
-the check again, until check.py exits 0. Whether the code works is decided
-by that exit code, never by the model's own claim.
+it. check.py imports solution, runs a fixed set of cases (empty input,
+invalid input that must raise ValueError, boundary values, units out of
+order or repeated), prints one PASS or FAIL line per case with the expected
+and the actual value, and exits 1 if any case fails and 0 when every case
+passes. The agent writes solution.py, runs check.py, reads what failed,
+writes solution.py again whole, and runs the check again, until check.py
+exits 0. Whether the code works is decided by that exit code, never by the
+model's own claim.
 
-The agent's tools are all rooted at the case folder: write_file, edit_file
-and read_file, and run_python (RunPythonTool), which runs a file of the
-folder as a script in an isolated child on copies of the folder's files.
-The executor holds BasicSecurityManager.from_settings(settings), so every
-run is confined, and each run's wall-clock bound stops code that never ends.
+The agent's tools are all rooted at the case folder: write_file, read_file
+and run_python (RunPythonTool), which runs a file of the folder as a script
+in an isolated child on copies of the folder's files. The executor holds
+BasicSecurityManager.from_settings(settings), so every run is confined, and
+each run's wall-clock bound stops code that never ends.
 
-Everything the demo prints about the run comes off the agent's event bus:
-each file the agent writes or edits, with the code; each run of a script,
-numbered, with its exit status and the tail of its output, as the model
-read it; and a BoundedRunEvent per run naming the isolation level the child
-reached. At the end it prints the verdict, taken from the last run of
-check.py on the bus, and solution.py as it is on disk. A first draft that
-passes at once is a legitimate run; the fix loop shows when it misses a
-case.
+Everything the demo prints about the run comes off the agent's event bus,
+read as typed objects: each ToolCallPostEvent carries the call's input and,
+when the call succeeded, its typed output, so a run of a script is a
+PythonRunResult whose exit_code, stdout, stderr and timed_out the demo reads
+directly. The console shows each file the agent writes, with the code, and
+each run, numbered, with its exit status and its output as the model read
+it, plus a BoundedRunEvent per run naming the isolation level the child
+reached. At the end it prints the verdict, the exit code of the last run of
+check.py, and solution.py as it is on disk. A first draft that passes at
+once is a legitimate run; the fix loop shows when it misses a case.
 
 Prerequisites:
     pip install "fair-llm[local]"
@@ -41,16 +45,15 @@ Run:
 
 import asyncio
 import os
-import re
 import tempfile
 from pathlib import Path
 
 from fairlib import (
     BasicSecurityManager,
     BoundedRunEvent,
-    EditFileTool,
     FairlibError,
     HuggingFaceAdapter,
+    PythonRunResult,
     ReActPlanner,
     ReadFileTool,
     RoleDefinition,
@@ -72,21 +75,24 @@ RUN_WALL_SECONDS = 30
 # Enough agent steps for several write-run-fix rounds.
 MAX_STEPS = 20
 
-# How many lines of a run's output the console shows.
-OUTPUT_TAIL_LINES = 16
+# How many lines of each output stream of a run the console shows.
+OUTPUT_TAIL_LINES = 20
 
 TASK_MD = """\
-# average_grade
+# parse_duration
 
-Write solution.py defining average_grade(scores).
+Write solution.py defining parse_duration(text), which returns the number of
+seconds a duration string stands for, as an int.
 
-- scores is a list of numbers.
-- Return the mean of the scores as a float rounded to one decimal place,
-  rounding halves up as the number is written in decimal: a mean of 84.25
-  is 84.3.
-- Every score must be from 0 to 100 inclusive; any other score raises
-  ValueError.
-- An empty list raises ValueError.
+- A duration is one or more parts written together, each a whole number
+  followed by a unit: h (hours), m (minutes) or s (seconds). "1h30m" is
+  5400 and "45s" is 45.
+- The units appear in the order h, m, s, each at most once, and any of them
+  may be left out: "2h5s" is 7205. A number may be 0, and it may be more
+  than 59: "90m" is 5400.
+- Anything else raises ValueError: an empty string, a unit out of order or
+  repeated, a number without a unit, a unit without a number, a space, a
+  sign, or a decimal point.
 """
 
 # The application's check. The agent may read it and run it; its exit code
@@ -94,32 +100,34 @@ Write solution.py defining average_grade(scores).
 CHECK_PY = """\
 import sys
 
-from solution import average_grade
+from solution import parse_duration
 
 CASES = [
-    ([90, 80], 85.0),
-    ([100], 100.0),
-    ([0, 100], 50.0),
-    ([70, 71, 71], 70.7),
-    ([84, 84.5], 84.3),
-    ([0, 0.5], 0.3),
-    ([1.15], 1.2),
-    ([84.21], 84.2),
-    ([84, 84, 84.14], 84.0),
-    ([], ValueError),
-    ([50, 101], ValueError),
-    ([-1, 80], ValueError),
+    ("1h30m", 5400),
+    ("45s", 45),
+    ("2h5s", 7205),
+    ("90m", 5400),
+    ("0s", 0),
+    ("1h0m0s", 3600),
+    ("", ValueError),
+    ("30m1h", ValueError),
+    ("1h1h", ValueError),
+    ("5", ValueError),
+    ("h", ValueError),
+    ("1h 30m", ValueError),
+    ("-5s", ValueError),
+    ("1.5h", ValueError),
 ]
 
 failures = 0
-for scores, expected in CASES:
+for text, expected in CASES:
     wanted = "ValueError" if expected is ValueError else repr(expected)
     try:
-        actual = average_grade(list(scores))
+        actual = parse_duration(text)
         got = repr(actual)
         passed = (
             expected is not ValueError
-            and type(actual) is float
+            and type(actual) is int
             and actual == expected
         )
     except Exception as exc:
@@ -128,7 +136,7 @@ for scores, expected in CASES:
     if not passed:
         failures += 1
     verdict = "PASS" if passed else "FAIL"
-    print(f"{verdict}  average_grade({scores!r}): expected {wanted}, got {got}")
+    print(f"{verdict}  parse_duration({text!r}): expected {wanted}, got {got}")
 
 print(f"{len(CASES) - failures} of {len(CASES)} cases pass")
 sys.exit(1 if failures else 0)
@@ -142,29 +150,15 @@ QUESTION = (
     "exits 0."
 )
 
-# A run_python observation opens with its status line, such as
-# "Python run (exit 1):".
-STATUS_LINE = re.compile(r"^Python run \((?P<status>[^)]*)\):")
-
-
-def input_field(event: ToolCallPostEvent, name: str) -> str:
-    """One field of a call's input, as the planner sent it."""
-    if isinstance(event.tool_input, dict):
-        return str(event.tool_input.get(name, ""))
-    return str(event.tool_input)
-
-
-def run_status(event: ToolCallPostEvent) -> str:
-    """The status of one run_python call: "exit 0", "exit 1", "timed out", ..."""
-    match = STATUS_LINE.match(event.observation)
-    if not event.succeeded or match is None:
-        return "failed: " + event.observation.splitlines()[0]
-    return match.group("status")
-
 
 def indented(text: str) -> str:
-    """text with every line indented, so code stands apart from the log."""
+    """text with every line indented, so code and output stand apart from the log."""
     return "\n".join("    " + line for line in text.splitlines())
+
+
+def last_lines(text: str) -> str:
+    """The last OUTPUT_TAIL_LINES lines of text."""
+    return "\n".join(text.splitlines()[-OUTPUT_TAIL_LINES:])
 
 
 class CaseLog:
@@ -172,38 +166,40 @@ class CaseLog:
 
     def __init__(self) -> None:
         self.runs = 0
-        self.check_runs: list[ToolCallPostEvent] = []
+        self.check_results: list[PythonRunResult] = []
         # A run's BoundedRunEvent arrives before its ToolCallPostEvent; its
         # line is held here and printed under the run it belongs to.
         self.sandbox_line = ""
 
     def on_tool_call(self, event: ToolCallPostEvent) -> None:
         """Print one returned tool call: the code written, or the run's outcome."""
-        path = input_field(event, "path")
+        tool_input = event.tool_input if isinstance(event.tool_input, dict) else {}
         if event.tool_name == "write_file":
-            print(f"\n[write_file {path}]")
-            print(indented(input_field(event, "content")))
-        elif event.tool_name == "edit_file":
-            print(f"\n[edit_file {path}] replace:")
-            print(indented(input_field(event, "old_string")))
-            print("  with:")
-            print(indented(input_field(event, "new_string")))
+            print(f"\n[write_file {tool_input.get('path')}]")
+            print(indented(str(tool_input.get("content", ""))))
         elif event.tool_name == "run_python":
             self.runs += 1
-            file = os.path.normpath(input_field(event, "file"))
-            if file == "check.py":
-                self.check_runs.append(event)
-            print(f"\n[run_python {file}] run {self.runs}: {run_status(event)}")
-            tail = event.observation.splitlines()[1:][-OUTPUT_TAIL_LINES:]
-            print(indented("\n".join(tail)))
+            file = os.path.normpath(str(tool_input.get("file")))
+            print(f"\n[run_python {file}] run {self.runs}:")
+            if isinstance(event.output, PythonRunResult):
+                result = event.output
+                if file == "check.py":
+                    self.check_results.append(result)
+                if result.timed_out:
+                    print("  timed out")
+                else:
+                    print(f"  exit code {result.exit_code}")
+                if result.stdout:
+                    print(f"  stdout:\n{indented(last_lines(result.stdout))}")
+                if result.stderr:
+                    print(f"  stderr:\n{indented(last_lines(result.stderr))}")
             if self.sandbox_line:
                 print(self.sandbox_line)
                 self.sandbox_line = ""
-            return
         else:
-            print(f"\n[{event.tool_name} {path}]")
+            print(f"\n[{event.tool_name} {tool_input.get('path')}]")
         if not event.succeeded:
-            print(f"  failed: {event.observation}")
+            print(f"  failed, and the model read:\n{indented(event.observation)}")
 
     def on_bounded_run(self, event: BoundedRunEvent) -> None:
         """Keep the isolation level one sandboxed run reached and how it ended."""
@@ -216,10 +212,9 @@ class CaseLog:
 
 
 def build_agent(llm: HuggingFaceAdapter, case: Path) -> SimpleAgent:
-    """An agent whose tools write, edit, read and run files of the case folder."""
+    """An agent whose tools write, read and run files of the case folder."""
     registry = ToolRegistry()
     registry.register_tool(WriteFileTool(case))
-    registry.register_tool(EditFileTool(case))
     registry.register_tool(ReadFileTool(case))
     registry.register_tool(RunPythonTool(case, wall_seconds=RUN_WALL_SECONDS))
 
@@ -234,16 +229,12 @@ def build_agent(llm: HuggingFaceAdapter, case: Path) -> SimpleAgent:
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a programming agent working in one case folder. check.py is "
         "the application's check of the code you write, and only its exit code "
-        "says whether the code works. Work in a loop: create solution.py with "
-        "write_file; run check.py with run_python; read every FAIL line and any "
-        "traceback in its output; change solution.py with edit_file; then run "
-        "check.py again. edit_file replaces old_string, which must match the "
-        "file's current text exactly once, indentation included: before an "
-        "edit, read solution.py with read_file and copy old_string from what "
-        "it shows, since your earlier edits have changed the file. Prefer "
-        "replacing the whole function at once. Repeat until run_python reports "
-        "exit 0 for check.py, and only then give your final answer, saying what "
-        "you had to fix. Never change check.py."
+        "says whether the code works. Work in a loop: write solution.py with "
+        "write_file; run check.py with run_python; read every FAIL line and "
+        "any traceback in its output; write the whole corrected solution.py "
+        "with write_file; then run check.py again. Repeat until run_python "
+        "reports exit 0 for check.py, and only then give your final answer, "
+        "saying what you had to fix. Never change check.py."
     )
 
     return SimpleAgent(
@@ -282,20 +273,23 @@ async def main() -> None:
             print(f"The agent stopped without an answer: {type(exc).__name__}: {exc}")
         print("=" * 60)
 
-        print(f"\nScript runs: {log.runs}. Runs of check.py: {len(log.check_runs)}.")
+        exit_codes = [result.exit_code for result in log.check_results]
+        print(
+            f"\nScript runs: {log.runs}. Exit codes of check.py, in order: {exit_codes}"
+        )
         if (case / "check.py").read_text() != CHECK_PY:
             print(
                 "Verdict: undecided. check.py on disk is not the application's "
                 "copy, so its runs decide nothing."
             )
-        elif not log.check_runs:
+        elif not log.check_results:
             print("Verdict: not shown to work. The agent never ran check.py.")
+        elif log.check_results[-1].exit_code == 0:
+            print("Verdict: working. The last run of check.py exited 0.")
         else:
-            status = run_status(log.check_runs[-1])
-            if status == "exit 0":
-                print("Verdict: working. The last run of check.py exited 0.")
-            else:
-                print(f"Verdict: not working. The last run of check.py: {status}.")
+            last = log.check_results[-1]
+            ending = "timed out" if last.timed_out else f"exited {last.exit_code}"
+            print(f"Verdict: not working. The last run of check.py {ending}.")
 
         solution = case / "solution.py"
         if solution.is_file():

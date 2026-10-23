@@ -243,7 +243,7 @@ limits:
     max_upload_name_chars: 0     # stored upload filename
     max_upload_mb: 0             # one uploaded file's content, in megabytes
   files:
-    max_read_bytes: 0            # file read tool result
+    max_read_bytes: 0            # file read tool result, and each file a grading tool reads
     max_write_bytes: 0           # file write tool input
   shell:
     default_timeout_seconds: 0   # applied when a call passes no timeout; 0 = none
@@ -284,7 +284,7 @@ limits:
     file_bytes: 0                # size each file the child writes may reach; per file, not a total
     max_tasks: 0                 # processes and threads of the child's tree; needs a user systemd session
     reply_bytes: 0               # child reply the parent reads; 0 = up to the protocol ceiling of 64 MiB
-    request_bytes: 0             # one request sent to the child; also the file bytes one call of a code or grading tool sends
+    request_bytes: 0             # one request sent to the child
     kill_grace_seconds: 0        # SIGTERM to SIGKILL; 0 = SIGKILL at once, the strictest value, not unlimited
     # Tools that run in the bounded child by name, each with its own bounds
     # beneath the ceiling above (0 on a field inherits the ceiling). A tool

@@ -707,13 +707,48 @@ def test_a_binary_file_is_refused(case, tool_cls, tool_input):
         asyncio.run(tool_cls(_RecordingLLM(), case).acall(tool_input()))
 
 
+@pytest.fixture
+def max_read_bytes(monkeypatch):
+    """Set limits.files.max_read_bytes, the read tool's limit, for one test."""
+    import fairlib.core.config as config_mod
+
+    def configure(value: int) -> None:
+        monkeypatch.setattr(config_mod.settings.limits.files, "max_read_bytes", value)
+
+    return configure
+
+
 @_TOOLS
-def test_files_past_the_send_budget_are_refused(case, tool_cls, tool_input, compute):
+def test_a_file_past_the_read_limit_is_refused(
+    case, tool_cls, tool_input, max_read_bytes
+):
+    max_read_bytes(len("rubric") - 1)
+    llm = _RecordingLLM()
+    with pytest.raises(ToolInvocationError) as caught:
+        asyncio.run(tool_cls(llm, case).acall(tool_input()))
+    assert "'rubric.md'" in str(caught.value)
+    assert "limits.files.max_read_bytes" in str(caught.value)
+    assert llm.calls == []
+
+
+@_TOOLS
+def test_the_read_limit_bounds_each_file_not_their_total(
+    case, tool_cls, tool_input, max_read_bytes
+):
+    max_read_bytes(max(len(text) for text in _CASE_FILES.values()))
+    llm = _RecordingLLM()
+    result = asyncio.run(tool_cls(llm, case).acall(tool_input()))
+    assert result.grade.final_score == 9
+
+
+@_TOOLS
+def test_the_child_request_limit_does_not_bound_the_reads(
+    case, tool_cls, tool_input, compute
+):
     compute(request_bytes=len("rubric") + 2)
     llm = _RecordingLLM()
-    with pytest.raises(ToolInvocationError, match="limits.compute.request_bytes"):
-        asyncio.run(tool_cls(llm, case).acall(tool_input()))
-    assert llm.calls == []
+    result = asyncio.run(tool_cls(llm, case).acall(tool_input()))
+    assert result.grade.final_score == 9
 
 
 @_TOOLS

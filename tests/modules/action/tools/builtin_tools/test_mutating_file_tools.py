@@ -105,6 +105,103 @@ async def test_edit_not_found_errors(tree):
     assert (tree / "notes.txt").read_text() == "hello world\n"
 
 
+_SOURCE = (
+    "def grade(score):\n"
+    "    if score >= 90:\n"
+    "        return 'A'\n"
+    "    if score >= 80:\n"
+    "        return 'B'\n"
+    "    return 'C'\n"
+)
+
+
+async def _refusal(tree: Path, old_string: str) -> str:
+    """The text of the refusal of an edit whose old_string the file lacks."""
+    (tree / "grade.py").write_text(_SOURCE)
+    with pytest.raises(ToolInvocationError) as caught:
+        await EditFileTool(tree).acall(
+            EditFileInput(path="grade.py", old_string=old_string, new_string="x")
+        )
+    assert (tree / "grade.py").read_text() == _SOURCE
+    return str(caught.value)
+
+
+@pytest.mark.asyncio
+async def test_edit_not_found_shows_the_lines_a_whitespace_slip_matches(tree):
+    text = await _refusal(tree, "if score >= 80:\n    return 'B'")
+    assert "old_string was not found in 'grade.py'" in text
+    assert "lines 4-5 when whitespace is ignored" in text
+    assert (
+        "--- lines 4-5 ---\n    if score >= 80:\n        return 'B'\n--- end ---"
+        in text
+    )
+
+
+@pytest.mark.asyncio
+async def test_edit_not_found_matches_part_of_a_line_with_whitespace_ignored(tree):
+    text = await _refusal(tree, "return  'B'")
+    assert "line 5 when whitespace is ignored" in text
+    assert "--- line 5 ---\n        return 'B'\n--- end ---" in text
+
+
+@pytest.mark.asyncio
+async def test_edit_not_found_counts_every_place_whitespace_matches(tree):
+    text = await _refusal(tree, "if score >=  90:")
+    assert "line 2 when whitespace is ignored" in text
+    text = await _refusal(tree, "return  'C'")
+    assert "line 6 when whitespace is ignored" in text
+    (tree / "twice.py").write_text("x = 1\nx = 1\n")
+    with pytest.raises(ToolInvocationError) as caught:
+        await EditFileTool(tree).acall(
+            EditFileInput(path="twice.py", old_string="x  = 1", new_string="y")
+        )
+    assert "line 1 when whitespace is ignored" in str(caught.value)
+    assert "2 places" in str(caught.value)
+
+
+@pytest.mark.asyncio
+async def test_edit_not_found_shows_the_closest_lines(tree):
+    text = await _refusal(tree, "if score > 80:\n    return 'b'\n")
+    assert "The closest text in the file is at lines 4-5" in text
+    assert (
+        "--- lines 4-5 ---\n    if score >= 80:\n        return 'B'\n--- end ---"
+        in text
+    )
+
+
+@pytest.mark.asyncio
+async def test_edit_not_found_with_nothing_close_says_so(tree):
+    text = await _refusal(tree, "import itertools")
+    assert "No line of the file resembles its first line" in text
+    assert "--- " not in text
+
+
+@pytest.mark.asyncio
+async def test_edit_not_found_hint_is_bounded(tree):
+    long_line = "value = '" + "v" * 5000 + "'"
+    body = "\n".join(f"line_{n} = {n}" for n in range(40))
+    (tree / "big.py").write_text(long_line + "\n" + body + "\n")
+    old = long_line.replace("value", "valeu") + "\n" + body.replace(" = ", "=")
+    with pytest.raises(ToolInvocationError) as caught:
+        await EditFileTool(tree).acall(
+            EditFileInput(path="big.py", old_string=old, new_string="x")
+        )
+    text = str(caught.value)
+    assert "The closest text in the file is at lines 1-41" in text
+    assert "[29 more lines]" in text
+    assert len(text) < 3000
+
+
+@pytest.mark.asyncio
+async def test_edit_not_found_hint_picks_the_first_of_equal_matches(tree):
+    (tree / "same.py").write_text("total = 1\nother = 2\ntotal = 1\n")
+    with pytest.raises(ToolInvocationError) as caught:
+        await EditFileTool(tree).acall(
+            EditFileInput(path="same.py", old_string="totl = 1", new_string="x")
+        )
+    assert "at line 1, which reads" in str(caught.value)
+
+
 @pytest.mark.asyncio
 async def test_edit_ambiguous_errors(tree):
     with pytest.raises(ToolInvocationError, match="unique"):
