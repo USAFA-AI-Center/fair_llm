@@ -1,6 +1,15 @@
 # <NOT_REVIEWED>
 import os
-from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
+from typing import (
+    Annotated,
+    Any,
+    Dict,
+    List,
+    Literal,
+    LiteralString,
+    Optional,
+    Tuple,
+)
 
 from pydantic import (
     AwareDatetime,
@@ -320,9 +329,6 @@ class MCPServerConfig(BaseModel):
     timeout: int = Field(default=30, ge=1, le=_COUNT_CEILING)
     """Timeout in seconds for MCP operations."""
 
-    enabled: bool = True
-    """Whether this server is enabled."""
-
     max_tool_description_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Characters of this server's tool descriptions kept in the catalog. 0 = unlimited."""
 
@@ -332,22 +338,6 @@ class MCPServerConfig(BaseModel):
 
     max_tools_per_server: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Tools registered from this server; the overflow is dropped with a warning. 0 = unlimited."""
-
-
-class MCPSettings(BaseModel):
-    """Model Context Protocol configuration: external tool servers and the tool prefix."""
-
-    enabled: bool = False
-    """Master switch for MCP support."""
-
-    servers: List[MCPServerConfig] = Field(default_factory=list)
-    """MCP servers to connect to."""
-
-    tool_prefix: str = "mcp"
-    """Prefix for MCP tool names, to avoid collisions with local tools."""
-
-    auto_discover: bool = True
-    """Discover tools from connected servers at startup."""
 
 
 # Main application settings
@@ -842,9 +832,6 @@ class AppSettings(BaseModel):
     llm: LLMSettings = Field(default_factory=LLMSettings)
     """LLM-specific settings."""
 
-    mcp: MCPSettings = Field(default_factory=MCPSettings)
-    """MCP (Model Context Protocol) configuration for external tool servers."""
-
     tool_dispatch: ToolDispatchSettings = Field(default_factory=ToolDispatchSettings)
     """How a turn's batch of tool calls is scheduled (parallelism for read-only calls)."""
 
@@ -874,28 +861,48 @@ class AppSettings(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _drop_or_refuse_the_retired_sanitizer(cls, data: Any) -> Any:
-        """Drop a sanitizer section that turns nothing on; refuse one that enables it.
+    def _drop_or_refuse_the_retired_sections(cls, data: Any) -> Any:
+        """Drop a retired section that turns nothing on; refuse one that enables it.
 
-        The degenerate-output recovery the section switched on is removed. A
-        file recording sanitizer.enabled false (or no value) still loads, the
+        The sanitizer section switched on the degenerate-output recovery,
+        which is removed. The mcp section listed MCP servers to connect from
+        settings; MCP servers are configured in code. A file recording
+        enabled false (or no value) in either section still loads, the
         section dropped; one recording any other value is refused naming the
         key. A limits.planner.max_event_text_chars cap bounded only the
         removed recovery events' text and is ignored like any key the planner
         limits do not declare.
         """
-        if not isinstance(data, dict) or "sanitizer" not in data:
+        if not isinstance(data, dict):
             return data
-        section = data["sanitizer"]
-        enabled = section.get("enabled") if isinstance(section, dict) else section
-        if enabled is not None and enabled is not False:
-            raise PydanticCustomError(
+        retired: Tuple[Tuple[str, LiteralString, str], ...] = (
+            (
+                "sanitizer",
                 "sanitizer_removed",
-                "'sanitizer.enabled' turns on the degenerate-output recovery, "
-                "which fairlib does not have; remove the sanitizer section.",
-                {},
-            )
-        return {key: value for key, value in data.items() if key != "sanitizer"}
+                "turns on the degenerate-output recovery, which fairlib does not have",
+            ),
+            (
+                "mcp",
+                "mcp_removed",
+                "connects the MCP servers the section lists, which fairlib "
+                "does not read from settings; pass each MCPServerConfig to "
+                "MCPToolRegistry.add_server and combine the registries with "
+                "CompositeToolRegistry",
+            ),
+        )
+        for key, error_type, effect in retired:
+            if key not in data:
+                continue
+            section = data[key]
+            enabled = section.get("enabled") if isinstance(section, dict) else section
+            if enabled is not None and enabled is not False:
+                raise PydanticCustomError(
+                    error_type,
+                    "'{key}.enabled' {effect}; remove the {key} section.",
+                    {"key": key, "effect": effect},
+                )
+        retired_keys = {key for key, _, _ in retired}
+        return {key: value for key, value in data.items() if key not in retired_keys}
 
     @model_validator(mode="after")
     def _batch_count_within_the_agent_ceiling(self) -> "AppSettings":

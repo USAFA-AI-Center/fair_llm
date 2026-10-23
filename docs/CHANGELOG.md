@@ -1874,7 +1874,8 @@ project follows Semantic Versioning 2.0.0 as
     from the agent's event bus: the prompt the model read (`ModelRequestEvent.rendered`, with
     `capture_rendered_prompt=True`) and each tool observation (`ToolCallPostEvent`); the hostile server and its
     tools go by harmless names (`records`, `fetch_report`), and its flood result is 40,000 characters, sized to fit
-    the model's context window;
+    the model's context window; its hardened pass sets the caps and hygiene with `settings_overlay`, and
+    `demos/mcp/hostile_demo_settings.yml` is removed;
   - `demo_bounded_tool_evaluation.py` asks two questions, both answered through `AdvancedCalculusTool`;
   - `demo_multi_agent_isolation.py` and `demo_smarter_compaction.py` read framework markers with `has_marker`;
   - `demo_orchestration_layer.py` sets its caps with `settings_overlay`;
@@ -3119,6 +3120,15 @@ project follows Semantic Versioning 2.0.0 as
 - The sync-folder workflow, which pushed `demos/` to the fair_llm_demos repository on every push to `main` with the
   `PAT_TOKEN` secret. Every workflow checkout sets `persist-credentials: false` with no exception.
 - The sample data folders `demos/coding_autograder_files/` and `demos/essay_autograder_files/`.
+- **Breaking:** `create_mcp_enhanced_registry` (`fairlib`, `fairlib.modules.mcp`), which connected MCP servers and
+  logged and skipped one that failed to connect. Removed with it, as nothing else read them: the `mcp` settings section
+  (`MCPSettings`: `enabled`, `servers`, `tool_prefix`, `auto_discover`; the `AppSettings.mcp` field) and
+  `MCPServerConfig.enabled`. A settings file whose `mcp` section records `enabled: false` (or no value) loads with the
+  section dropped; one recording any other value is refused with `ConfigurationError` naming `mcp.enabled`. Migration:
+  configure each MCP server in code with `MCPServerConfig`, build `mcp_registry = MCPToolRegistry(tool_prefix="mcp")`,
+  connect each server with `await mcp_registry.add_server(config)` (a server that cannot be reached raises `MCPError`),
+  combine the registries with `CompositeToolRegistry([local_registry, mcp_registry])`, and call
+  `await mcp_registry.close_all()` when the agent is done; drop `enabled=` from an `MCPServerConfig`.
 
 ## [0.6.4] - 2026-09-23
 

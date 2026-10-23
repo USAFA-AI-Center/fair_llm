@@ -412,76 +412,46 @@ All MCP components are importable from \texttt{fairlib}:
   \texttt{ToolExecutor} and the planner sees a unified tool list regardless of
   whether each tool comes from a local class or a remote MCP server.
 \item
-  \textbf{\texttt{create\_mcp\_enhanced\_registry}} --- a convenience coroutine in
-  \texttt{fairlib.modules.mcp} that accepts a local registry and a list of
-  \texttt{MCPServerConfig} objects, connects to each server, and returns a ready-to-use
-  \texttt{CompositeToolRegistry}.
-\item
   \textbf{\texttt{MCPServer}} --- allows a FAIR agent or tool to be \emph{served} as
   an MCP server so that other MCP clients (including Claude Desktop) can call it.
 \end{itemize}
 
-\texttt{MCPSettings} in \texttt{settings.yml} holds a list of server configs to
-connect at startup, making it easy to wire up MCP servers through configuration
-rather than code.
+\subsection{Composing Local and MCP Tools}\label{two-mcp-integration-patterns}
 
-\subsection{Two Integration Patterns}\label{two-mcp-integration-patterns}
-
-\paragraph{Pattern 1: Helper-driven combined registry.}
-The simplest path uses \texttt{create\_mcp\_enhanced\_registry}:
+Build each registry yourself and combine them with
+\texttt{CompositeToolRegistry}. \texttt{add\_server} connects to one server and
+registers its tools; it raises \texttt{MCPError} when the server cannot be
+reached. \texttt{close\_all} closes every connection, which also ends a stdio
+server's child process, so it runs in a \texttt{finally} block once the agent
+is done:
 
 \begin{lstlisting}
 from fairlib import (
-    ToolRegistry, SafeCalculatorTool, MCPServerConfig,
-    create_mcp_enhanced_registry, ReActPlanner, ReplyFormat
+    CompositeToolRegistry, MCPServerConfig, MCPToolRegistry,
+    ReActPlanner, SafeCalculatorTool, ToolExecutor, ToolRegistry
 )
 
 local_registry = ToolRegistry()
 local_registry.register_tool(SafeCalculatorTool())
 
-mcp_config = MCPServerConfig(
-    name="filesystem",
-    transport="stdio",
-    command="python",
-    args=["your_mcp_server.py"]
-)
-
-# Returns a CompositeToolRegistry containing both local and MCP tools
-combined_registry = await create_mcp_enhanced_registry(
-    local_registry=local_registry,
-    server_configs=[mcp_config]
-)
-
-executor = ToolExecutor(combined_registry)
-planner = ReActPlanner(
-    llm, combined_registry, reply_format=ReplyFormat.KEY_VALUE
-)
+# Every MCP tool is named mcp_<server>_<tool>
+mcp_registry = MCPToolRegistry(tool_prefix="mcp")
+try:
+    await mcp_registry.add_server(MCPServerConfig(
+        name="filesystem",
+        transport="stdio",
+        command="python",
+        args=["your_mcp_server.py"]
+    ))
+    combined = CompositeToolRegistry([local_registry, mcp_registry])
+    planner = ReActPlanner(llm, combined)
+    executor = ToolExecutor(combined)
+    # ... build the agent and run it
+finally:
+    await mcp_registry.close_all()
 \end{lstlisting}
 
-\paragraph{Pattern 2: Explicit registry composition.}
-For tighter control, build the registries separately and combine them manually:
-
-\begin{lstlisting}
-from fairlib import (
-    MCPServerConfig, CompositeToolRegistry, ToolRegistry, MCPToolRegistry
-)
-
-local_registry = ToolRegistry()
-local_registry.register_tool(SafeCalculatorTool())
-
-mcp_registry = MCPToolRegistry(tool_prefix="brave")
-brave_config = MCPServerConfig(
-    name="brave-search",
-    transport="sse",
-    url="http://localhost:3000/sse"
-)
-await mcp_registry.add_server(brave_config)
-
-combined = CompositeToolRegistry([local_registry, mcp_registry])
-executor = ToolExecutor(combined)
-\end{lstlisting}
-
-Both patterns result in a registry the planner and executor use identically to a
+The combined registry is one the planner and executor use identically to a
 plain \texttt{ToolRegistry}. The MCP complexity is entirely encapsulated behind
 the \texttt{AbstractToolRegistry} interface.
 

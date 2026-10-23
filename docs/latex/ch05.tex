@@ -311,18 +311,14 @@ demo convenience: the entire MCP client and server infrastructure lives inside t
   for the \texttt{ToolExecutor}. This is the standard way to combine a local
   \texttt{ToolRegistry} with an \texttt{MCPToolRegistry} so the planner can
   address both transparently.
-\item
-  \textbf{\texttt{create\_mcp\_enhanced\_registry}} (in \texttt{modules/mcp/\_\_init\_\_.py}):
-  A convenience helper that takes a list of \texttt{MCPServerConfig} objects and
-  a local registry, connects to the specified servers, and returns a ready-to-use
-  \texttt{CompositeToolRegistry}.
 \end{itemize}
 
 MCP connections are configured with \texttt{MCPServerConfig} Pydantic objects
 (importable from \texttt{fairlib}). Each config specifies the transport
 (\texttt{stdio} or \texttt{sse}), the command or URL, and any environment
-variables the server needs. A global \texttt{MCPSettings} section in
-\texttt{settings.yml} can hold a list of server configs to connect at startup.
+variables the server needs. Each config is passed to
+\texttt{MCPToolRegistry.add\_server}, which connects to the server and raises
+a typed \texttt{MCPError} when it cannot be reached.
 
 \section{The Developer's Toolkit: the \texttt{fairlib}
 Import Surface and the

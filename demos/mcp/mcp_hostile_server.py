@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # mcp_hostile_server.py
 """
 An MCP server that behaves the way a compromised or careless server might.
@@ -15,8 +15,8 @@ Each tool abuses a channel that ends up in the agent's prompt:
 
 fairlib ships with every cap and hygiene switch off, so by default all of
 this reaches the agent unchanged. demo_mcp_hostile_server.py connects an
-agent to this server under the shipped settings and then under
-hostile_demo_settings.yml, and shows what reaches the model each time.
+agent to this server under the shipped settings and then with caps and
+hygiene laid over them, and shows what reaches the model each time.
 
 Usage:
     python mcp_hostile_server.py

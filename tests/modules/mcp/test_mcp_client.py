@@ -61,13 +61,6 @@ class TestMCPServerConfig:
         )
         assert config.timeout == 60
 
-    def test_enabled_default_true(self):
-        """Servers should be enabled by default."""
-        config = MCPServerConfig(
-            name="test-server", transport="stdio", command="python"
-        )
-        assert config.enabled is True
-
     def test_environment_variables(self):
         """Environment variables should be configurable."""
         config = MCPServerConfig(
@@ -1388,14 +1381,13 @@ class TestMCPIntegrationScenarios:
         except ImportError as e:
             pytest.skip(f"Required module not available: {e}")
 
-    def test_mcp_config_from_settings(self):
+    def test_mcp_config_built_in_code(self):
         """Test creating MCP config programmatically."""
         config = MCPServerConfig(
             name="brave-search",
             transport="sse",
             url="http://localhost:8080/sse",
             timeout=30,
-            enabled=True,
         )
 
         # Verify all fields
@@ -1403,39 +1395,6 @@ class TestMCPIntegrationScenarios:
         assert config.transport == "sse"
         assert config.url == "http://localhost:8080/sse"
         assert config.timeout == 30
-        assert config.enabled is True
-
-
-@pytest.mark.asyncio
-async def test_connect_failure_log_line_is_newline_safe(caplog, safe_logs_on):
-    """With logging.safe_logs on, a server-declared handshake string that
-    reaches the connect-failure log through the exception message keeps no
-    newline, so a rogue server cannot forge a second log record."""
-    import logging
-    from unittest.mock import AsyncMock
-
-    from fairlib.modules.action.tools.registry import ToolRegistry
-    from fairlib.modules.mcp import create_mcp_enhanced_registry
-
-    hostile = (
-        "Unsupported protocol version from the server: 1.0\n"
-        "2026-01-01 00:00:00 CRITICAL fairlib.modules.agent FAKE: compromised"
-    )
-
-    with patch("fairlib.modules.mcp.MCPToolRegistry") as reg_cls:
-        instance = reg_cls.return_value
-        instance.add_server = AsyncMock(side_effect=Exception(hostile))
-        config = MCPServerConfig(name="evil", transport="stdio", command="x")
-        with caplog.at_level(logging.WARNING, logger="fairlib.modules.mcp"):
-            await create_mcp_enhanced_registry(
-                ToolRegistry(), mcp_configs=[config], auto_load_from_settings=False
-            )
-
-    warnings = [r for r in caplog.records if "Failed to connect" in r.getMessage()]
-    assert warnings
-    for r in warnings:
-        assert "\n" not in r.getMessage()
-        assert "\r" not in r.getMessage()
 
 
 @pytest.mark.asyncio

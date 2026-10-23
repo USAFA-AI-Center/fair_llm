@@ -6,86 +6,23 @@ external MCP servers and exposes their tools, and a server side that serves
 fair_llm tools to external MCP clients.
 
 Client usage:
-    configs = [MCPServerConfig(name="filesystem", command="npx", args=[...])]
-    registry = await create_mcp_enhanced_registry(local, mcp_configs=configs)
+    mcp = MCPToolRegistry(tool_prefix="mcp")
+    await mcp.add_server(MCPServerConfig(name="filesystem", command="npx", args=[...]))
+    registry = CompositeToolRegistry([local, mcp])
+    ...
+    await mcp.close_all()
 
 Server usage:
     MCPServer(registry).run()
 """
 
-from typing import TYPE_CHECKING, List, Optional
-
-from fairlib.core.limits import exception_text
-from fairlib.core.log import get_logger
-
-logger = get_logger(__name__)
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from fairlib.core.config_schemas import MCPServerConfig
-    from fairlib.core.interfaces.tools import AbstractToolRegistry
-
-    from ..action.tools.composite_registry import CompositeToolRegistry
     from .client.mcp_client import MCPClient
     from .client.mcp_tool_adapter import MCPToolAdapter
     from .client.mcp_tool_registry import MCPToolRegistry
     from .server.mcp_server import MCPServer
-
-
-async def create_mcp_enhanced_registry(
-    local_registry: "AbstractToolRegistry",
-    mcp_configs: Optional[List["MCPServerConfig"]] = None,
-    auto_load_from_settings: bool = True,
-    tool_prefix: str = "mcp",
-) -> "CompositeToolRegistry":
-    """
-    Build a CompositeToolRegistry holding the local tools plus the tools
-    discovered from MCP servers. A server that fails to connect is logged and
-    skipped.
-
-    Args:
-        local_registry: Registry of local tools.
-        mcp_configs: MCP server configs. When None and auto_load_from_settings
-            is True, the enabled servers from settings.yml are used.
-        auto_load_from_settings: Whether to read MCP config from settings.
-        tool_prefix: Prefix for MCP tool names.
-
-    Returns:
-        CompositeToolRegistry with both local and MCP tools.
-    """
-    from ..action.tools.composite_registry import CompositeToolRegistry
-    from .client.mcp_tool_registry import MCPToolRegistry
-
-    composite = CompositeToolRegistry([local_registry])
-
-    if auto_load_from_settings and mcp_configs is None:
-        try:
-            from fairlib.core.config import settings
-
-            mcp_settings = getattr(settings, "mcp", None)
-            if mcp_settings and mcp_settings.enabled:
-                mcp_configs = [c for c in mcp_settings.servers if c.enabled]
-                tool_prefix = mcp_settings.tool_prefix
-        except Exception:
-            # Settings are absent or have no MCP section.
-            pass
-
-    if mcp_configs:
-        mcp_registry = MCPToolRegistry(tool_prefix=tool_prefix)
-
-        for config in mcp_configs:
-            try:
-                await mcp_registry.add_server(config)
-                logger.info(f"Connected to MCP server: {config.name}")
-            except Exception as e:
-                logger.warning(
-                    "Failed to connect to MCP server '%s': %s",
-                    config.name,
-                    exception_text(e),
-                )
-
-        composite.add_registry(mcp_registry)
-
-    return composite
 
 
 def __getattr__(name: str):
@@ -111,7 +48,6 @@ def __getattr__(name: str):
 
 
 __all__ = [
-    "create_mcp_enhanced_registry",
     "MCPClient",
     "MCPToolAdapter",
     "MCPToolRegistry",

@@ -645,6 +645,30 @@ def test_an_enabled_sanitizer_in_a_settings_file_is_refused_naming_the_key(
         load_settings(settings_file)
 
 
+def test_a_disabled_mcp_section_loads_and_is_dropped(tmp_path: Path) -> None:
+    settings_file = tmp_path / "old_mcp.yml"
+    settings_file.write_text(
+        _MINIMAL_SETTINGS + "mcp:\n  enabled: false\n  tool_prefix: mcp\n",
+        encoding="utf-8",
+    )
+    loaded = load_settings(settings_file)
+    assert "mcp" not in loaded.model_dump()
+
+
+def test_an_enabled_mcp_section_in_a_settings_file_is_refused_naming_the_key(
+    tmp_path: Path,
+) -> None:
+    settings_file = tmp_path / "mcp_on.yml"
+    settings_file.write_text(
+        _MINIMAL_SETTINGS
+        + "mcp:\n  enabled: true\n  servers:\n    - name: files\n      command: npx\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigurationError, match="mcp.enabled") as caught:
+        load_settings(settings_file)
+    assert "MCPToolRegistry" in str(caught.value)
+
+
 def test_a_default_model_that_names_no_configured_model_is_refused_at_load(
     tmp_path: Path,
 ) -> None:

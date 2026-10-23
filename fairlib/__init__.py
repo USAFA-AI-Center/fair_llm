@@ -339,10 +339,8 @@ _LAZY_LOAD_MAP = {
     "CompositeToolRegistry": "fairlib.modules.action.tools.composite_registry",
     # MCP Configuration Schemas
     "MCPServerConfig": "fairlib.core.config_schemas",
-    "MCPSettings": "fairlib.core.config_schemas",
-    # Document ingestion and MCP registry assembly
+    # Document ingestion
     "DocumentProcessor": "fairlib.utils.document_processor",
-    "create_mcp_enhanced_registry": "fairlib.modules.mcp",
     # Conformance suites
     "ChatModelConformanceCase": "fairlib.conformance",
     "ConcurrencyGate": "fairlib.conformance",
@@ -680,10 +678,8 @@ __all__ = [
     "CompositeToolRegistry",
     # MCP Configuration Schemas
     "MCPServerConfig",
-    "MCPSettings",
-    # Document ingestion and MCP registry assembly
+    # Document ingestion
     "DocumentProcessor",
-    "create_mcp_enhanced_registry",
     # Conformance suites
     "ChatModelConformanceCase",
     "ConcurrencyGate",
@@ -966,11 +962,10 @@ if TYPE_CHECKING:
     from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
 
     # MCP Configuration Schemas
-    from fairlib.core.config_schemas import MCPServerConfig, MCPSettings
+    from fairlib.core.config_schemas import MCPServerConfig
 
-    # Document ingestion and MCP registry assembly
+    # Document ingestion
     from fairlib.utils.document_processor import DocumentProcessor
-    from fairlib.modules.mcp import create_mcp_enhanced_registry
 
     # Conformance suites
     from fairlib.conformance import (

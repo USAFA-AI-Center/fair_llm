@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demo_mcp_agent_tool_calling.py
 """
 Local tools and MCP tools in one agent.
@@ -15,8 +15,7 @@ the web with an MCP tool. Every tool call is printed as it returns, so the
 answer can be checked against what each tool sent back.
 
 The agent is built once. The scripted query and every query typed after it
-go to that one agent, whose memory holds the whole conversation, so a typed
-follow-up can refer to an earlier answer.
+go to that one agent, whose memory holds the whole conversation.
 
 Architecture:
 
@@ -63,8 +62,6 @@ from fairlib import (
     FairlibError,
     HuggingFaceAdapter,
     ListDirTool,
-    MCPError,
-    MCPServerConfig,
     MCPToolRegistry,
     ReActPlanner,
     ReadFileTool,
@@ -120,11 +117,7 @@ def print_tools_by_source(
 def build_agent(
     llm: HuggingFaceAdapter, registry: CompositeToolRegistry, bus: AgentEventBus
 ) -> SimpleAgent:
-    """One conversational agent over the combined registry.
-
-    The agent is stateful, so its WorkingMemory keeps every query, tool call,
-    and answer from one run to the next.
-    """
+    """One conversational agent over the combined registry."""
     planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a research assistant with local file tools and a web search "
@@ -153,23 +146,7 @@ async def main() -> int:
     brave = MCPToolRegistry(tool_prefix="mcp")
     sse_url = os.environ.get("BRAVE_MCP_SSE_URL", DEFAULT_BRAVE_SSE_URL)
 
-    # Connect to the Brave Search server. MCPError means it is not reachable.
-    try:
-        await brave.add_server(
-            MCPServerConfig(
-                name="brave-search", transport="sse", url=sse_url, timeout=30
-            )
-        )
-    except MCPError as exc:
-        print(f"\nBrave Search MCP server not reachable at {sse_url}: {exc}")
-        print("This demo combines local and MCP tools, so it needs the server:")
-        print(
-            '  docker run -d -p 8080:8080 -e BRAVE_API_KEY="YOUR_KEY" '
-            "--name brave-search-mcp shoofio/brave-search-mcp-sse:latest"
-        )
-        await brave.close_all()
-        return 1
-    print(f"\nBrave Search connected at {sse_url}")
+
 
     # From here on the MCP connection is open, finally closes it
     try:
