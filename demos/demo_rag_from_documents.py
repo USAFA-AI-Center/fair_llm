@@ -13,9 +13,10 @@ retrieves relevant passages when the user asks a question.
 
 The workflow covers chunking strategies through DocumentProcessor (sentence,
 fixed-size, semantic), metadata filters on SimpleRetriever, incremental
-add_documents on vector stores, loading README.md, embedding with
-SentenceTransformerEmbedder, storing in ChromaDBVectorStore, retrieving with
-RAGQueryTool, and generating answers with a local HuggingFace model.
+add_documents on vector stores, loading the repository's README.md,
+embedding with SentenceTransformerEmbedder, storing in ChromaDBVectorStore,
+retrieving with RAGQueryTool, and generating answers with a local HuggingFace
+model.
 
 Run: PYTHONPATH=. python demos/demo_rag_from_documents.py
 Requires the rag, documents and local extras
@@ -160,9 +161,11 @@ async def demo_chroma_rag_agent() -> None:
         logger.critical(f"Failed to initialize RAG components: {exc}", exc_info=True)
         return
 
-    readme_path = Path("README.md")
+    # The repository's own README.md, found from this file's location so the
+    # demo reads the same document from any working directory.
+    readme_path = Path(__file__).resolve().parent.parent / "README.md"
     if not readme_path.exists():
-        logger.error("README.md not found in the current directory.")
+        logger.error(f"{readme_path} not found; this demo answers from that file.")
         return
 
     doc_proc = DocumentProcessor({"files_directory": str(readme_path.parent)})
@@ -226,12 +229,4 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    if not Path("README.md").exists():
-        Path("README.md").write_text(
-            "# FAIR-LLM Framework\n"
-            "FAIR-LLM is a Python framework for building modular agentic applications. "
-            "Its core principles are being Flexible, Agnostic, and Interoperable. "
-            "A key feature is the Model Abstraction Layer (MAL), which allows switching LLM providers easily. "
-            "It also supports multi-agent collaboration through workers-as-tools fan-out."
-        )
     asyncio.run(main())

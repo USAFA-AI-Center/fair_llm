@@ -212,6 +212,8 @@ cython_debug/
 ~$Guid to the FAIR Agentic Framework.docx
 
 # demo run artifacts
+# Every outputs/ folder at the repo root or anywhere under demos/ holds run
+# output (grade reports, FAISS stores), never source.
 /outputs/
-/demos/outputs/
+/demos/**/outputs/
 .local-review/

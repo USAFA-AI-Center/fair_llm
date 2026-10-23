@@ -2,6 +2,7 @@
 """Text extraction, optional OCR, and chunking for files fed into RAG ingestion."""
 
 import base64
+import codecs
 import errno
 import io
 import os
@@ -12,8 +13,10 @@ from typing import (
     Callable,
     Dict,
     List,
+    Mapping,
     Optional,
     Protocol,
+    Set,
     runtime_checkable,
 )
 
@@ -82,6 +85,27 @@ except ImportError:
 
 logger = get_logger(__name__)
 
+# The raster image formats OCR reads: each file extension and the format it
+# names. This rule decides which images are OCR candidates from the format
+# their name carries, before anything opens them, the way a folder walk
+# decides what is a document by extension. It serves both the images embedded
+# in DOCX and PPTX files and the image files read as documents when enable_ocr
+# is on. A vector image (EMF, WMF, SVG) or any other format is not an OCR
+# candidate and is passed over.
+_RASTER_IMAGE_FORMATS: Mapping[str, str] = {
+    ".bmp": "bmp",
+    ".dib": "bmp",
+    ".gif": "gif",
+    ".jfif": "jpeg",
+    ".jpe": "jpeg",
+    ".jpeg": "jpeg",
+    ".jpg": "jpeg",
+    ".png": "png",
+    ".tif": "tiff",
+    ".tiff": "tiff",
+    ".webp": "webp",
+}
+
 
 @runtime_checkable
 class _HasText(Protocol):
@@ -98,6 +122,24 @@ class DocumentProcessor:
     explicit config dict overrides them key by key. Constructing a processor
     touches no files: files_directory is created by save_uploaded_file on its
     first write.
+
+    The documents are the files whose extension is in supported_extensions.
+    Plain-text files (txt, csv, sql, md, and any other extension without an
+    extractor of its own) are read as strict UTF-8, a leading byte-order mark
+    dropped; a file that is not UTF-8 raises.
+
+    With enable_ocr on, OCR reads the text of images: a PDF page with no text
+    layer, the images embedded in a DOCX or PPTX, and an image file, which is
+    then a document whatever supported_extensions says (with OCR off it is
+    not one), every frame of a multi-page TIFF or animated GIF read as its
+    own page. An image is an OCR candidate when its name carries a raster
+    format (PNG, JPEG, GIF, BMP, TIFF or WebP), decided before anything opens
+    it; a vector image such as EMF, WMF or SVG is passed over, not an error.
+    A candidate that cannot be opened or OCR'd raises, and one OCR reads no
+    text from is an empty image, not a failure. get_stats counts each image
+    handed to OCR (a PDF page, an embedded image, an image file) in
+    ocr_attempts, and each of those OCR read without failing, text or none,
+    in ocr_successes.
     """
 
     def __init__(self, config: Optional[Dict[str, Any]] = None):
@@ -317,11 +359,12 @@ class DocumentProcessor:
             FileNotFoundError: If the file does not exist.
             PermissionError: If the file cannot be opened for reading.
             IsADirectoryError: If the path names a folder.
-            DocumentProcessingError: If the file's extension is not in
-                supported_extensions, or the file opens but it or one of its
-                parts cannot be extracted, as on a corrupt file; it names the
-                file, and the part when one failed, and chains the
-                extractor's exception as its cause.
+            DocumentProcessingError: If the file's extension is not a document
+                extension (one in supported_extensions, or an image file with
+                enable_ocr on), or the file opens but it or one of its parts
+                cannot be extracted, as on a corrupt file or a text file that
+                is not UTF-8; it names the file, and the part when one failed,
+                and chains the extractor's exception as its cause.
             MissingExtraError: If the file's extractor needs an optional
                 extra that is not installed.
         """
@@ -337,12 +380,17 @@ class DocumentProcessor:
             pass
 
         # A file named explicitly is one the caller expects text from, so an
-        # extension the processor has no extractor for is a refusal, not an
-        # empty document.
-        if ext not in self.supported_extensions:
+        # extension that is not a document is a refusal, not an empty document.
+        document_extensions = self._document_extensions()
+        if ext not in document_extensions:
+            if ext in _RASTER_IMAGE_FORMATS:
+                raise DocumentProcessingError(
+                    f"Cannot read {file_path!r}: it is an image file, whose text "
+                    f"is read only by OCR, and enable_ocr is off."
+                )
             raise DocumentProcessingError(
                 f"Cannot read {file_path!r}: the extension {ext!r} is not one of "
-                f"the supported extensions {sorted(self.supported_extensions)}."
+                f"the supported extensions {sorted(document_extensions)}."
             )
 
         extraction_methods = {
@@ -354,6 +402,8 @@ class DocumentProcessor:
             ".csv": self._extract_text,
             ".sql": self._extract_text,
         }
+        for image_ext in _RASTER_IMAGE_FORMATS:
+            extraction_methods[image_ext] = self._extract_image
 
         method = extraction_methods.get(ext, self._extract_text)
 
@@ -376,6 +426,68 @@ class DocumentProcessor:
                 f"{exception_type_name(e)}: {exception_text(e)}"
             ) from e
         self.stats["files_processed"] += 1
+        return segments
+
+    def _document_extensions(self) -> Set[str]:
+        """The extensions read as documents, decided here for every reader.
+
+        They are supported_extensions, with the image files added when
+        enable_ocr is on. An image file's text is read only by OCR, so with
+        OCR off it is not a document even when supported_extensions lists it.
+        """
+        extensions = set(self.supported_extensions) - _RASTER_IMAGE_FORMATS.keys()
+        if self.enable_ocr:
+            extensions |= _RASTER_IMAGE_FORMATS.keys()
+        return extensions
+
+    def _extract_image(self, file_path: str, filename: str) -> List[Dict[str, Any]]:
+        """Read the text of an image file by OCR, one segment per frame.
+
+        Every frame is read, in order, so a multi-page TIFF or an animated GIF
+        is read completely. Each frame is a page, numbered from 1 in the
+        segment metadata as a PDF page is, and counts as one OCR attempt. The
+        segment type is the format the file's extension names, such as jpeg
+        for a .jpg file. A frame that cannot be read or OCR'd, including when
+        the tesseract binary is not installed, raises DocumentProcessingError
+        naming the page and the file; a frame OCR reads no text from gives no
+        segment.
+        """
+        if not PDF_LIBS_AVAILABLE:
+            missing_extra_error(
+                extra="documents",
+                purpose="image OCR (DocumentProcessor)",
+                package="pdfplumber, pdf2image, pytesseract",
+            )
+        image_type = _RASTER_IMAGE_FORMATS[os.path.splitext(filename)[1].lower()]
+        segments = []
+
+        with Image.open(file_path) as img:
+            # Pillow gives an image of several frames an n_frames count; a
+            # format that holds one image has none.
+            frame_count = getattr(img, "n_frames", 1)
+            for frame_index in range(frame_count):
+                self.stats["ocr_attempts"] += 1
+                try:
+                    img.seek(frame_index)
+                    text = pytesseract.image_to_string(img)
+                except Exception as e:
+                    raise _part_error(
+                        f"page {frame_index + 1} of {file_path!r}", e
+                    ) from e
+                self.stats["ocr_successes"] += 1
+
+                if text.strip():
+                    segments.append(
+                        {
+                            "text": text,
+                            "metadata": {
+                                "filename": filename,
+                                "page": frame_index + 1,
+                                "type": image_type,
+                            },
+                        }
+                    )
+
         return segments
 
     def _extract_pdf(self, file_path: str, filename: str) -> List[Dict[str, Any]]:
@@ -465,12 +577,13 @@ class DocumentProcessor:
         return segments
 
     def _extract_docx_images(self, file_path: str) -> List[str]:
-        """OCR every member under word/media/ in the DOCX archive.
+        """OCR the raster images under word/media/ in the DOCX archive.
 
-        Every member there is an image the document shows, so one that
-        cannot be opened or OCR'd, a vector format the image library does not
-        rasterize included, raises DocumentProcessingError naming the member
-        and the file, as does an archive that cannot be opened.
+        A member is an OCR candidate when its name carries a raster format,
+        decided before it is opened; a vector image such as EMF, WMF or SVG
+        is passed over. A candidate that cannot be opened or OCR'd raises
+        DocumentProcessingError naming the member and the file, as does an
+        archive that cannot be opened.
         """
         ocr_texts = []
 
@@ -482,15 +595,17 @@ class DocumentProcessor:
             for name in z_docx.namelist():
                 if not name.startswith("word/media/"):
                     continue
+                if not _is_raster_image(name):
+                    continue
                 self.stats["ocr_attempts"] += 1
                 try:
                     img = Image.open(io.BytesIO(z_docx.read(name)))
                     text = pytesseract.image_to_string(img)
                 except Exception as e:
                     raise _part_error(f"image {name!r} of {file_path!r}", e) from e
+                self.stats["ocr_successes"] += 1
                 if text.strip():
                     ocr_texts.append(text)
-                    self.stats["ocr_successes"] += 1
 
         return ocr_texts
 
@@ -530,9 +645,11 @@ class DocumentProcessor:
         return segments
 
     def _extract_pptx_slide_images(self, slide, part: str) -> List[str]:
-        """OCR the picture shapes on one slide.
+        """OCR the raster picture shapes on one slide.
 
-        A picture that cannot be opened or OCR'd raises
+        A picture is an OCR candidate when its name carries a raster format,
+        decided before it is opened; a vector picture such as EMF or WMF is
+        passed over. A candidate that cannot be opened or OCR'd raises
         DocumentProcessingError naming the slide, given as part.
         """
         ocr_texts = []
@@ -540,15 +657,24 @@ class DocumentProcessor:
         for shape in slide.shapes:
             if shape.shape_type != MSO_SHAPE_TYPE.PICTURE:
                 continue
+            try:
+                image = shape.image
+            except Exception as e:
+                raise _part_error(f"a picture on {part}", e) from e
+            # A picture read from a presentation file is named after the
+            # media part that stores it, such as image.emf, so its name
+            # carries its format.
+            if not _is_raster_image(image.filename or ""):
+                continue
             self.stats["ocr_attempts"] += 1
             try:
-                img = Image.open(io.BytesIO(shape.image.blob))
+                img = Image.open(io.BytesIO(image.blob))
                 text = pytesseract.image_to_string(img)
             except Exception as e:
                 raise _part_error(f"a picture on {part}", e) from e
+            self.stats["ocr_successes"] += 1
             if text.strip():
                 ocr_texts.append(text)
-                self.stats["ocr_successes"] += 1
 
         return ocr_texts
 
@@ -581,11 +707,30 @@ class DocumentProcessor:
         return segments
 
     def _extract_text(self, file_path: str, filename: str) -> List[Dict[str, Any]]:
-        """Read a plain-text file (txt, csv, sql) as one segment."""
+        """Read a plain-text file (txt, csv, sql, md) as one segment of strict UTF-8.
+
+        A leading byte-order mark, as Excel writes before a CSV, is dropped,
+        and line endings read as newlines. A file that is not UTF-8 raises
+        DocumentProcessingError naming the file and the byte offset of the
+        first byte that does not decode, with the decode error as its cause.
+        """
         segments = []
 
-        with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-            text = f.read()
+        with open(file_path, "rb") as f:
+            raw = f.read()
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError as e:
+            # The codec counts from after a byte-order mark, so the offset in
+            # the file adds the mark back.
+            bom = len(codecs.BOM_UTF8) if raw.startswith(codecs.BOM_UTF8) else 0
+            raise DocumentProcessingError(
+                f"Could not read {file_path!r}: it is not UTF-8 text; the first "
+                f"byte that does not decode is at offset {bom + e.start}. Save "
+                f"the file as UTF-8 to read it. "
+                f"{exception_type_name(e)}: {exception_text(e)}"
+            ) from e
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
 
         if text.strip():
             segments.append(
@@ -648,8 +793,9 @@ class DocumentProcessor:
         folder_path defaults to files_directory; a folder that does not exist
         raises FileNotFoundError rather than reading as an empty corpus.
 
-        The walk reads only files whose extension is in supported_extensions;
-        any other file in the folder is not a document and is passed over
+        The walk reads only files with a document extension (one in
+        supported_extensions, or an image file with enable_ocr on); any
+        other file in the folder is not a document and is passed over
         unread. A supported file that cannot be read, including one whose
         extractor needs an optional extra that is not installed, stops the
         load with the error process_file raises for it, so a partial corpus
@@ -745,9 +891,10 @@ class DocumentProcessor:
             FileNotFoundError: If the file does not exist.
             PermissionError: If the file cannot be opened for reading.
             IsADirectoryError: If the path names a folder.
-            DocumentProcessingError: If the file's extension is not
-                supported, or the file or one of its parts cannot be
-                extracted, as on a corrupt file.
+            DocumentProcessingError: If the file's extension is not a
+                document extension, or the file or one of its parts cannot be
+                extracted, as on a corrupt file or a text file that is not
+                UTF-8.
             MissingExtraError: If the file's extractor needs an optional
                 extra that is not installed.
         """
@@ -764,8 +911,9 @@ class DocumentProcessor:
         path relative to the folder, with forward slashes (sub/beta.txt), as
         the source, so same-named files in different folders stay distinct.
         A file that yields no text gives no Document. The walk reads only
-        files whose extension is in supported_extensions; any other file in
-        the folder is not a document and is passed over unread. A supported
+        files with a document extension (one in supported_extensions, or an
+        image file with enable_ocr on); any other file in the folder is not
+        a document and is passed over unread. A supported
         file that cannot be read, including one whose extractor needs an
         optional extra that is not installed, stops the load with the error
         read_file_text raises for it, so a partial corpus never reads as a
@@ -788,10 +936,10 @@ class DocumentProcessor:
         return documents
 
     def _find_supported_files(self, folder_path: str) -> List[str]:
-        """Walk a folder and return the paths whose extension is supported.
+        """Walk a folder and return the paths with a document extension.
 
-        This is the one place a folder walk decides what is a document: a
-        file with any other extension is left out, unread. Raises
+        The walk keeps the files whose extension _document_extensions
+        returns; a file with any other extension is left out, unread. Raises
         FileNotFoundError when folder_path is not an existing folder,
         since os.walk would otherwise yield nothing and the missing folder
         would read as an empty one.
@@ -800,11 +948,12 @@ class DocumentProcessor:
             raise FileNotFoundError(
                 errno.ENOENT, "Document folder not found", folder_path
             )
+        document_extensions = self._document_extensions()
         paths: List[str] = []
         for root, _, files in os.walk(folder_path):
             for f_name in files:
                 ext = os.path.splitext(f_name)[1].lower()
-                if ext in self.supported_extensions:
+                if ext in document_extensions:
                     paths.append(os.path.join(root, f_name))
         return paths
 
@@ -831,6 +980,11 @@ def _part_error(part: str, cause: BaseException) -> DocumentProcessingError:
     return DocumentProcessingError(
         f"Could not read {part}: {exception_type_name(cause)}: {exception_text(cause)}"
     )
+
+
+def _is_raster_image(name: str) -> bool:
+    """Whether an image's name carries a raster format, which makes it an OCR candidate."""
+    return os.path.splitext(name)[1].lower() in _RASTER_IMAGE_FORMATS
 
 
 def _folder_relative(path: str, folder_path: str) -> str:

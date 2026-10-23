@@ -1,6 +1,8 @@
 # <NOT_REVIEWED>
 import base64
+import io
 import os
+import shutil
 import types
 from pathlib import Path
 
@@ -936,7 +938,9 @@ def test_a_pptx_picture_that_cannot_be_ocred_raises_naming_the_slide(
     tool = _mk_proc(tmp_path, exts=[".pptx"], enable_ocr=True)
     picture = types.SimpleNamespace(
         shape_type=dp_mod.MSO_SHAPE_TYPE.PICTURE,
-        image=types.SimpleNamespace(blob=b"these bytes are no image"),
+        image=types.SimpleNamespace(
+            filename="image1.png", blob=b"these bytes are no image"
+        ),
     )
     slides = [
         types.SimpleNamespace(
@@ -1013,3 +1017,480 @@ def test_a_corrupt_file_is_raised_not_logged(tmp_path, caplog, name):
             tool.read_file_text(path)
 
     assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
+
+
+# Which images OCR reads: raster formats are OCR candidates, decided by the
+# format named in the image's name before anything opens it; a vector image
+# is passed over.
+
+
+def _png_bytes(text=None):
+    from PIL import Image, ImageDraw, ImageFont
+
+    image = Image.new("L", (640, 160), 255)
+    if text:
+        ImageDraw.Draw(image).text(
+            (20, 40), text, fill=0, font=ImageFont.load_default(size=48)
+        )
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _docx_archive(tmp_path, members):
+    import zipfile
+
+    path = tmp_path / "files" / "report.docx"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, data in members.items():
+            archive.writestr(name, data)
+    return str(path)
+
+
+@pytest.mark.parametrize(
+    "member", ["word/media/image1.emf", "word/media/image2.wmf", "word/media/logo.svg"]
+)
+def test_a_docx_vector_image_is_not_an_ocr_candidate(tmp_path, monkeypatch, member):
+    """A vector image in a DOCX is passed over by the raster rule; nothing opens it."""
+    tool = _mk_proc(tmp_path, exts=[".docx"], enable_ocr=True)
+    _docx_with_paragraphs(monkeypatch, "Body text")
+    path = _docx_archive(tmp_path, {member: b"vector drawing bytes"})
+
+    assert tool.read_file_text(path) == "Body text"
+    assert tool.get_stats()["ocr_attempts"] == 0
+
+
+def test_a_docx_raster_image_beside_a_vector_one_is_still_ocred(tmp_path, monkeypatch):
+    tool = _mk_proc(tmp_path, exts=[".docx"], enable_ocr=True)
+    _docx_with_paragraphs(monkeypatch, "Body text")
+    monkeypatch.setattr(
+        dp_mod,
+        "pytesseract",
+        types.SimpleNamespace(image_to_string=lambda img: "Chart caption"),
+    )
+    path = _docx_archive(
+        tmp_path,
+        {
+            "word/media/image1.emf": b"vector drawing bytes",
+            "word/media/image2.PNG": _png_bytes(),
+        },
+    )
+
+    text = tool.read_file_text(path)
+
+    assert "Body text" in text and "Chart caption" in text
+    assert tool.get_stats()["ocr_attempts"] == 1
+
+
+def _pptx_with_one_picture(monkeypatch, filename, blob):
+    picture = types.SimpleNamespace(
+        shape_type=dp_mod.MSO_SHAPE_TYPE.PICTURE,
+        image=types.SimpleNamespace(filename=filename, blob=blob),
+    )
+    title = types.SimpleNamespace(
+        shape_type=dp_mod.MSO_SHAPE_TYPE.TEXT_BOX, text="Title"
+    )
+    slides = [types.SimpleNamespace(shapes=[title, picture])]
+    monkeypatch.setattr(
+        dp_mod, "Presentation", lambda _: types.SimpleNamespace(slides=slides)
+    )
+
+
+@pytest.mark.parametrize("filename", ["image.emf", "image.wmf", "image.svg"])
+def test_a_pptx_vector_picture_is_not_an_ocr_candidate(tmp_path, monkeypatch, filename):
+    tool = _mk_proc(tmp_path, exts=[".pptx"], enable_ocr=True)
+    _pptx_with_one_picture(monkeypatch, filename, b"vector drawing bytes")
+    path = _write(tmp_path, "files/deck.pptx", b"fake")
+
+    assert tool.read_file_text(path) == "Title"
+    assert tool.get_stats()["ocr_attempts"] == 0
+
+
+def test_an_embedded_image_with_no_text_is_a_successful_ocr(tmp_path, monkeypatch):
+    """ocr_successes counts every image OCR read without failing, text or none."""
+    tool = _mk_proc(tmp_path, exts=[".docx", ".pptx"], enable_ocr=True)
+    _docx_with_paragraphs(monkeypatch, "Body text")
+    _pptx_with_one_picture(monkeypatch, "image.png", _png_bytes())
+    monkeypatch.setattr(
+        dp_mod, "pytesseract", types.SimpleNamespace(image_to_string=lambda img: "")
+    )
+    docx_path = _docx_archive(tmp_path, {"word/media/image1.png": _png_bytes()})
+    pptx_path = _write(tmp_path, "files/deck.pptx", b"fake")
+
+    tool.read_file_text(docx_path)
+    tool.read_file_text(pptx_path)
+
+    stats = tool.get_stats()
+    assert (stats["ocr_attempts"], stats["ocr_successes"]) == (2, 2)
+
+
+# Plain-text files are read as strict UTF-8.
+
+
+@pytest.mark.parametrize("name", ["menu.txt", "menu.csv", "menu.sql", "menu.md"])
+def test_a_text_file_that_is_not_utf8_raises_naming_the_bad_byte(tmp_path, name):
+    """A latin-1 byte is refused, never dropped from the text."""
+    tool = _mk_proc(tmp_path, exts=[".txt", ".csv", ".sql", ".md"])
+    path = _write(tmp_path, f"files/{name}", b"caf\xe9 au lait")
+
+    with pytest.raises(
+        DocumentProcessingError, match=rf"{name.replace('.', '[.]')}.*offset 3"
+    ) as caught:
+        tool.read_file_text(path)
+    assert type(caught.value.__cause__) is UnicodeDecodeError
+
+
+def test_a_utf8_byte_order_mark_is_not_part_of_the_text(tmp_path):
+    """A UTF-8 file that starts with a byte-order mark, as Excel writes, reads cleanly."""
+    tool = _mk_proc(tmp_path, exts=[".csv"])
+    path = _write(tmp_path, "files/export.csv", b"\xef\xbb\xbfName,Age\nAda,36\n")
+
+    assert tool.read_file_text(path) == "Name,Age\nAda,36"
+
+
+def test_the_bad_byte_offset_counts_the_byte_order_mark(tmp_path):
+    tool = _mk_proc(tmp_path, exts=[".csv"])
+    path = _write(tmp_path, "files/export.csv", b"\xef\xbb\xbfab\xff")
+
+    with pytest.raises(DocumentProcessingError, match=r"offset 5"):
+        tool.read_file_text(path)
+
+
+def test_text_line_endings_read_as_newlines(tmp_path):
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    path = _write(tmp_path, "files/dos.txt", b"one\r\ntwo\rthree\n")
+
+    assert tool.read_file_text(path) == "one\ntwo\nthree"
+
+
+# PNG files are documents read by OCR when enable_ocr is on.
+
+_TESSERACT_MISSING = not dp_mod.PDF_LIBS_AVAILABLE or shutil.which("tesseract") is None
+
+
+@pytest.mark.skipif(_TESSERACT_MISSING, reason="needs pytesseract and tesseract")
+def test_a_png_file_is_read_by_ocr_when_ocr_is_on(tmp_path):
+    tool = _mk_proc(tmp_path, exts=[".txt"], enable_ocr=True)
+    path = _write(tmp_path, "files/scan.png", _png_bytes("QUARTERLY REPORT"))
+
+    segments = tool.extract_segments(path)
+
+    assert len(segments) == 1
+    assert "QUARTERLY REPORT" in segments[0]["text"]
+    assert segments[0]["metadata"] == {"filename": "scan.png", "page": 1, "type": "png"}
+
+
+@pytest.mark.parametrize(
+    "reader", ["extract_segments", "process_file", "read_file_text"]
+)
+@pytest.mark.parametrize("exts", [[".txt"], [".txt", ".png"]])
+def test_a_png_file_is_refused_when_ocr_is_off(tmp_path, reader, exts):
+    """With OCR off an image file is no document, even when its extension is listed."""
+    tool = _mk_proc(tmp_path, exts=exts)
+    path = _write(tmp_path, "files/scan.png", _png_bytes())
+
+    with pytest.raises(
+        DocumentProcessingError, match=r"scan\.png.*image.*OCR.*enable_ocr"
+    ):
+        getattr(tool, reader)(path)
+
+
+@pytest.mark.parametrize(
+    "reader", ["load_documents_from_folder", "load_whole_documents"]
+)
+def test_a_folder_walk_reads_a_png_file_only_with_ocr_on(tmp_path, monkeypatch, reader):
+    folder = tmp_path / "files"
+    _write(tmp_path, "files/notes.txt", b"plain notes")
+    _write(tmp_path, "files/scan.png", _png_bytes())
+    monkeypatch.setattr(
+        dp_mod,
+        "pytesseract",
+        types.SimpleNamespace(image_to_string=lambda img: "scanned words"),
+    )
+
+    def texts(enable_ocr):
+        tool = _mk_proc(tmp_path, exts=[".txt"], enable_ocr=enable_ocr)
+        return sorted(d.page_content for d in getattr(tool, reader)(str(folder)))
+
+    assert texts(False) == ["plain notes"]
+    assert texts(True) == ["plain notes", "scanned words"]
+
+
+def test_a_corrupt_png_file_raises_naming_it(tmp_path):
+    tool = _mk_proc(tmp_path, exts=[".txt"], enable_ocr=True)
+    path = _write(tmp_path, "files/scan.png", b"these bytes are no image")
+
+    with pytest.raises(DocumentProcessingError, match=r"scan\.png") as caught:
+        tool.read_file_text(path)
+    assert caught.value.__cause__ is not None
+
+
+def test_a_missing_tesseract_binary_fails_the_png_file(tmp_path, monkeypatch):
+    import pytesseract
+
+    tool = _mk_proc(tmp_path, exts=[".txt"], enable_ocr=True)
+
+    def no_binary(img):
+        raise pytesseract.TesseractNotFoundError()
+
+    monkeypatch.setattr(
+        dp_mod, "pytesseract", types.SimpleNamespace(image_to_string=no_binary)
+    )
+    path = _write(tmp_path, "files/scan.png", _png_bytes())
+
+    with pytest.raises(DocumentProcessingError, match=r"scan\.png") as caught:
+        tool.read_file_text(path)
+    assert type(caught.value.__cause__) is pytesseract.TesseractNotFoundError
+
+
+def test_a_png_file_counts_as_one_ocr_attempt_and_success(tmp_path, monkeypatch):
+    """A blank image is a real empty image: counted as read, no text, no error."""
+    tool = _mk_proc(tmp_path, exts=[".txt"], enable_ocr=True)
+    monkeypatch.setattr(
+        dp_mod, "pytesseract", types.SimpleNamespace(image_to_string=lambda img: "")
+    )
+    path = _write(tmp_path, "files/blank.png", _png_bytes())
+
+    assert tool.read_file_text(path) == ""
+    stats = tool.get_stats()
+    assert (stats["ocr_attempts"], stats["ocr_successes"]) == (1, 1)
+
+
+_DIAGRAM = Path(__file__).parent / "fixtures" / "architecture_diagram.png"
+
+
+@pytest.mark.skipif(_TESSERACT_MISSING, reason="needs pytesseract and tesseract")
+def test_a_real_diagram_png_is_read_by_ocr(tmp_path):
+    """A rendered architecture diagram's labels come back through real OCR."""
+    tool = _mk_proc(tmp_path, exts=[".txt"], enable_ocr=True)
+
+    text = " ".join(tool.read_file_text(str(_DIAGRAM)).lower().split())
+
+    for label in [
+        "core processing unit",
+        "promptbuilder",
+        "simpleagent",
+        "initiate pipeline",
+        "return raw output",
+        "delegate data transformation",
+    ]:
+        assert label in text
+    assert tool.get_stats()["ocr_attempts"] == 1
+
+
+# Image files of every raster format are documents read by OCR when
+# enable_ocr is on, every frame of a multi-frame image included.
+
+_IMAGE_FILE_FORMATS = [
+    (".jpg", "JPEG", "jpeg"),
+    (".jpeg", "JPEG", "jpeg"),
+    (".jpe", "JPEG", "jpeg"),
+    (".jfif", "JPEG", "jpeg"),
+    (".tif", "TIFF", "tiff"),
+    (".tiff", "TIFF", "tiff"),
+    (".webp", "WEBP", "webp"),
+    (".bmp", "BMP", "bmp"),
+    (".dib", "BMP", "bmp"),
+    (".gif", "GIF", "gif"),
+]
+
+_DIAGRAM_LABELS = ["core processing unit", "promptbuilder", "simpleagent"]
+
+
+def _diagram_on_white():
+    """The diagram fixture flattened onto white, for formats with no alpha."""
+    from PIL import Image
+
+    with Image.open(_DIAGRAM) as diagram:
+        page = Image.new("RGB", diagram.size, (255, 255, 255))
+        page.paste(diagram, (0, 0), diagram.getchannel("A"))
+    return page
+
+
+def _text_page(text, size):
+    from PIL import Image, ImageDraw, ImageFont
+
+    page = Image.new("RGB", size, (255, 255, 255))
+    ImageDraw.Draw(page).text(
+        (60, 200), text, fill=(0, 0, 0), font=ImageFont.load_default(size=72)
+    )
+    return page
+
+
+def _image_bytes(image, pillow_format, **save_args):
+    buffer = io.BytesIO()
+    image.save(buffer, format=pillow_format, **save_args)
+    return buffer.getvalue()
+
+
+def _ocr_by_frame(monkeypatch):
+    """A fake OCR that reads each frame as its frame number."""
+    monkeypatch.setattr(
+        dp_mod,
+        "pytesseract",
+        types.SimpleNamespace(image_to_string=lambda img: f"frame {img.tell()}"),
+    )
+
+
+@pytest.mark.skipif(_TESSERACT_MISSING, reason="needs pytesseract and tesseract")
+@pytest.mark.parametrize(
+    ("ext", "pillow_format", "image_type"),
+    [(".jpg", "JPEG", "jpeg"), (".webp", "WEBP", "webp")],
+)
+def test_a_real_diagram_in_another_raster_format_is_read_by_ocr(
+    tmp_path, ext, pillow_format, image_type
+):
+    tool = _mk_proc(tmp_path, exts=[".txt"], enable_ocr=True)
+    data = _image_bytes(_diagram_on_white(), pillow_format, quality=95)
+    path = _write(tmp_path, f"files/diagram{ext}", data)
+
+    segments = tool.extract_segments(path)
+
+    assert len(segments) == 1
+    text = " ".join(segments[0]["text"].lower().split())
+    for label in _DIAGRAM_LABELS:
+        assert label in text
+    assert segments[0]["metadata"] == {
+        "filename": f"diagram{ext}",
+        "page": 1,
+        "type": image_type,
+    }
+
+
+@pytest.mark.skipif(_TESSERACT_MISSING, reason="needs pytesseract and tesseract")
+def test_a_two_page_tiff_is_read_completely_one_segment_per_page(tmp_path):
+    """Both pages are OCR'd, in order, each a segment numbered like a PDF page."""
+    tool = _mk_proc(tmp_path, exts=[".txt"], enable_ocr=True)
+    diagram = _diagram_on_white()
+    second = _text_page("SECOND PAGE FINDINGS", diagram.size)
+    data = _image_bytes(diagram, "TIFF", save_all=True, append_images=[second])
+    path = _write(tmp_path, "files/scan.tiff", data)
+
+    segments = tool.extract_segments(path)
+
+    assert [s["metadata"] for s in segments] == [
+        {"filename": "scan.tiff", "page": 1, "type": "tiff"},
+        {"filename": "scan.tiff", "page": 2, "type": "tiff"},
+    ]
+    first_text = " ".join(segments[0]["text"].lower().split())
+    for label in _DIAGRAM_LABELS:
+        assert label in first_text
+    assert "second page findings" not in first_text
+    assert "SECOND PAGE FINDINGS" in segments[1]["text"]
+    stats = tool.get_stats()
+    assert (stats["ocr_attempts"], stats["ocr_successes"]) == (2, 2)
+
+
+def test_every_frame_of_an_animated_gif_is_ocred(tmp_path, monkeypatch):
+    tool = _mk_proc(tmp_path, exts=[".txt"], enable_ocr=True)
+    _ocr_by_frame(monkeypatch)
+    frames = [_text_page(word, (400, 300)) for word in ("ONE", "TWO", "THREE")]
+    data = _image_bytes(frames[0], "GIF", save_all=True, append_images=frames[1:])
+    path = _write(tmp_path, "files/clip.gif", data)
+
+    segments = tool.extract_segments(path)
+
+    assert [(s["text"], s["metadata"]["page"]) for s in segments] == [
+        ("frame 0", 1),
+        ("frame 1", 2),
+        ("frame 2", 3),
+    ]
+    assert tool.get_stats()["ocr_attempts"] == 3
+
+
+def test_a_frame_that_cannot_be_ocred_raises_naming_the_file_and_frame(
+    tmp_path, monkeypatch
+):
+    tool = _mk_proc(tmp_path, exts=[".txt"], enable_ocr=True)
+
+    def fail_on_the_second_frame(img):
+        if img.tell() == 1:
+            raise OSError("tesseract crashed")
+        return "first page words"
+
+    monkeypatch.setattr(
+        dp_mod,
+        "pytesseract",
+        types.SimpleNamespace(image_to_string=fail_on_the_second_frame),
+    )
+    pages = [_text_page(word, (400, 300)) for word in ("ONE", "TWO")]
+    data = _image_bytes(pages[0], "TIFF", save_all=True, append_images=pages[1:])
+    path = _write(tmp_path, "files/scan.tiff", data)
+
+    with pytest.raises(
+        DocumentProcessingError, match=r"page 2 of .*scan\.tiff.*tesseract crashed"
+    ) as caught:
+        tool.extract_segments(path)
+    assert type(caught.value.__cause__) is OSError
+    stats = tool.get_stats()
+    assert (stats["ocr_attempts"], stats["ocr_successes"]) == (2, 1)
+
+
+@pytest.mark.parametrize(("ext", "pillow_format", "image_type"), _IMAGE_FILE_FORMATS)
+def test_each_raster_image_file_is_a_document_with_ocr_on(
+    tmp_path, monkeypatch, ext, pillow_format, image_type
+):
+    """The segment type is the format the file's extension names."""
+    tool = _mk_proc(tmp_path, exts=[".txt"], enable_ocr=True)
+    _ocr_by_frame(monkeypatch)
+    data = _image_bytes(_text_page("WORDS", (400, 300)), pillow_format)
+    path = _write(tmp_path, f"files/scan{ext}", data)
+
+    segments = tool.extract_segments(path)
+
+    assert segments == [
+        {
+            "text": "frame 0",
+            "metadata": {"filename": f"scan{ext}", "page": 1, "type": image_type},
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "reader", ["extract_segments", "process_file", "read_file_text"]
+)
+@pytest.mark.parametrize(("ext", "pillow_format", "image_type"), _IMAGE_FILE_FORMATS)
+def test_each_raster_image_file_is_refused_when_ocr_is_off(
+    tmp_path, reader, ext, pillow_format, image_type
+):
+    tool = _mk_proc(tmp_path, exts=[".txt", ext])
+    data = _image_bytes(_text_page("WORDS", (400, 300)), pillow_format)
+    path = _write(tmp_path, f"files/scan{ext}", data)
+
+    with pytest.raises(
+        DocumentProcessingError, match=rf"scan\{ext}.*image.*OCR.*enable_ocr"
+    ):
+        getattr(tool, reader)(path)
+
+
+@pytest.mark.parametrize(
+    "reader", ["load_documents_from_folder", "load_whole_documents"]
+)
+def test_a_folder_walk_passes_over_every_image_file_with_ocr_off(
+    tmp_path, monkeypatch, reader
+):
+    folder = tmp_path / "files"
+    _write(tmp_path, "files/notes.txt", b"plain notes")
+    for ext, pillow_format, _ in _IMAGE_FILE_FORMATS:
+        data = _image_bytes(_text_page("WORDS", (400, 300)), pillow_format)
+        _write(tmp_path, f"files/scan{ext}", data)
+    _ocr_by_frame(monkeypatch)
+
+    def texts(enable_ocr):
+        tool = _mk_proc(tmp_path, exts=[".txt"], enable_ocr=enable_ocr)
+        return [d.page_content for d in getattr(tool, reader)(str(folder))]
+
+    assert texts(False) == ["plain notes"]
+    assert sorted(texts(True)) == ["frame 0"] * len(_IMAGE_FILE_FORMATS) + [
+        "plain notes"
+    ]
+
+
+def test_a_corrupt_jpg_file_raises_naming_it(tmp_path):
+    tool = _mk_proc(tmp_path, exts=[".txt"], enable_ocr=True)
+    path = _write(tmp_path, "files/photo.jpg", b"these bytes are no image")
+
+    with pytest.raises(DocumentProcessingError, match=r"photo\.jpg") as caught:
+        tool.read_file_text(path)
+    assert caught.value.__cause__ is not None

@@ -195,7 +195,13 @@ class DocumentProcessingSettings(BaseModel):
     """Maximum characters per chunk when splitting documents"""
 
     enable_ocr: bool = False
-    """Enable OCR for image-based PDFs; needs the documents extra plus poppler and tesseract."""
+    """Enable OCR; needs the documents extra plus poppler and tesseract.
+
+    On, OCR reads PDF pages with no text layer and the raster images embedded
+    in DOCX and PPTX files, and raster image files (PNG, JPEG, GIF, BMP,
+    TIFF, WebP) are documents whose text OCR reads, every frame of a
+    multi-page image included; off, an image file is not a document.
+    """
 
     ocr_dpi: int = Field(default=200, ge=72, le=600)
     """DPI setting for OCR processing"""
