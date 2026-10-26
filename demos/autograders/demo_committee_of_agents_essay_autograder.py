@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demo_committee_of_agents_essay_autograder.py
 
 """
@@ -10,16 +10,10 @@ designed to save educators time and increase grading consistency. It can
 process a batch of essays in .docx, .pdf, or .txt format, evaluating
 each one against a custom, user-provided rubric.
 
-Who is this for?
-This tool is for college-level educators, teaching assistants, or any instructor
-who needs to grade a large number of subjective papers and wants to leverage
-AI to streamline the process while maintaining high standards of fairness and
-transparency.
-
 How It Works: A Grading Committee of AI Agents
 
 This script uses a multi-agent system to mimic the collaborative process of a
-human grading committee. Instead of one AI trying to do everything, we have a
+human grading committee. Instead of one model trying to do everything, we have a
 team of specialists, each with a distinct role. The team wiring is the
 workers-as-tools pattern: every specialist is an ordinary stateless
 SimpleAgent wrapped in a plain WorkerAgentTool, and the manager is a plain
@@ -76,21 +70,6 @@ The committee:
      review), which forces the AI to justify every point awarded, and a
      review not filed yet is refused, typed, so the manager delegates it.
 
-What it shows:
-  - A plain WorkerAgentTool adapts each reviewer into a typed tool; the
-    tool description is what the manager model reads to choose a worker.
-  - build_worker_manager is pure wiring: the manager is an ordinary
-    SimpleAgent with a batch-capable planner over the committee tools.
-  - READ_ONLY side-effect declarations let independent analyses
-    (fact-checking and style-checking) overlap when the manager delegates
-    them together in one turn; a mutating worker would keep the
-    conservative EXTERNAL default and act as a sequential barrier.
-  - Workers stay ordinary stateless SimpleAgents with their own planners
-    and tools - the same agents you would build standalone.
-  - Each seat has its own event bus, and the demo prints every tool call,
-    every planner parse error (with the raw model output) and every loop
-    guard per seat, so a run shows who did what.
-
 The manager is driven by a real local model, so the delegation order is the
 model's own decision each run; the workflow in the prompt guides it, and an
 imperfect run still produces a report.
@@ -137,8 +116,7 @@ import tempfile
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-# The helpers both committee demos share. A script's own folder is on the
-# import path, so the demo imports autograder_common.py beside it by name.
+# The helpers both committee demos share.
 from autograder_common import (
     CaseClerk,
     assistant_turn,
@@ -434,14 +412,6 @@ def build_committee(
     knowledge_base: Optional[LongTermMemory],
 ) -> SimpleAgent:
     """Build the manager over the committee, every tool rooted at the case folder."""
-    # Each reviewer is an ordinary stateless SimpleAgent that reads the case
-    # folder with read_file; wrapping one in a WorkerAgentTool puts it on
-    # the manager's roster, and the manager model reads the description.
-    # Every reviewer is READ_ONLY - they read, retrieve and analyze, but
-    # mutate nothing - which is the declaration that lets independent
-    # delegations issued in one manager turn run concurrently. A reviewer
-    # that wrote files or updated a gradebook would keep WorkerAgentTool's
-    # conservative EXTERNAL default and run as a sequential barrier instead.
     committee: List[AbstractTool] = []
 
     # The fact checker sits on the committee only when course materials
@@ -530,11 +500,7 @@ def build_committee(
         GradeEssayFromRubricTool(llm, case),
     ]
 
-    # Application prompt content for the manager: fairlib ships only the
-    # mandatory JSON format rules, and a local model needs a role and worked
-    # examples of the turn shapes to hit the contract reliably. The examples
-    # teach delegation, grading, recovering from a review not filed yet,
-    # the final answer and a grading tool that keeps failing.
+    # Application prompt content for the manager
     grade = ("grade_essay_from_rubric", GRADE_INPUT)
     review_content = (
         "content_analyst",
@@ -673,9 +639,6 @@ async def main(
     essays_dir: str, rubric_path: str, output_dir: str, materials_dir: Optional[str]
 ) -> None:
     """Grade every essay in essays_dir and write one report each."""
-    # The rubric and each essay are read whole, as text. A file that is
-    # missing, unreadable, not UTF-8 text or needs an extra that is not
-    # installed is a typed error, said here.
     doc_proc = DocumentProcessor()
     try:
         rubric = doc_proc.read_file_text(rubric_path)

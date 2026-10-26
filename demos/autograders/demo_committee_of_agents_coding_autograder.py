@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demo_committee_of_agents_coding_autograder.py
 """
 Multi-Agent AI Programming Assignment Autograder
@@ -34,19 +34,7 @@ GRADING_WALL_SECONDS wall clock, so a submission that loops forever is
 reported as timed out. The grade is what the confined run reports, not a
 tamper-proof one: the submission runs in the same interpreter as pytest.
 
-How It Works: A Code Review Committee of AI Agents
-
-The committee is wired on the workers-as-tools pattern: each reviewer is an
-ordinary stateless SimpleAgent wrapped in a plain WorkerAgentTool, and the
-manager is a plain SimpleAgent built by build_worker_manager whose tools ARE
-the committee. The manager model learns who is on the committee from each
-tool's description in its rendered tool catalog, and a turn that delegates
-to several reviewers at once is an ordinary ToolCallBatch: the side-effect-
-aware executor runs READ_ONLY delegations concurrently and treats the
-default EXTERNAL classification as a sequential barrier.
-
 The seats:
-
 1. The manager (The Senior Developer/Tech Lead):
    - A plain SimpleAgent over the committee tools. Its subtasks name the
      files of the case folder a seat works on.
@@ -80,10 +68,7 @@ output can vary between runs.
 How to run it
 
 The demo runs out of the box. With no arguments it grades its built-in
-samples: three submissions of a small calculator assignment (one
-excellent, one average, one poor), a rubric, and the pytest file the
-code_runner runs them against. It writes them to a temporary folder at
-start-up, prints where, and removes them when the run ends:
+samples: 
 
     python demos/autograders/demo_committee_of_agents_coding_autograder.py
 
@@ -173,16 +158,11 @@ GRADE_INPUT = {
     "logic_review_file": REVIEW_FILES["logic_reviewer"],
 }
 
-# The grade reports land in demos/outputs/coding_autograder/ unless --output
-# names another folder. This file sits in demos/autograders/, so the demos
-# folder is one level above its own.
+
 DEMOS_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_OUTPUT = DEMOS_DIR / "outputs" / "coding_autograder"
 
-# The built-in samples the demo grades when it is given no files of its own:
-# a rubric, three submissions of clearly different quality, and the pytest
-# file they run against. The excellent submission passes every test, the
-# average one fails two and the poor one fails three.
+# The built-in samples the demo grades
 SAMPLE_RUBRIC = """Programming Assignment 1: Calculator Functions
 
 Implement add, subtract, multiply, divide and power for any numbers.
