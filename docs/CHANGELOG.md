@@ -3280,6 +3280,14 @@ project follows Semantic Versioning 2.0.0 as
   connect each server with `await mcp_registry.add_server(config)` (a server that cannot be reached raises `MCPError`),
   combine the registries with `CompositeToolRegistry([local_registry, mcp_registry])`, and call
   `await mcp_registry.close_all()` when the agent is done; drop `enabled=` from an `MCPServerConfig`.
+- **Breaking:** `AbstractActionVerifier`, `CallableActionVerifier` (`fairlib`, `fairlib.core.interfaces.action_verifier`)
+  and the `VerificationContext.succeeded` field, which was always True because only a successful outcome is verified.
+  An action verifier is an async callable from `VerificationContext` to `VerificationResult` (`ActionVerifier`), passed
+  as `action_verifier=` to `SimpleAgent` or to `arun`; a verifier that keeps state is an object with an
+  `async def __call__`. A result whose real type is not `VerificationResult` is refused with `ActionVerificationError`,
+  whatever its `__class__` reports. Migration: pass the function directly instead of wrapping it in
+  `CallableActionVerifier`; a subclass of `AbstractActionVerifier` becomes an object with `async def __call__`, or pass
+  its bound `averify` method; drop `succeeded=` from a `VerificationContext(...)`.
 
 ## [0.6.4] - 2026-09-23
 

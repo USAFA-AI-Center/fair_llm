@@ -1,6 +1,5 @@
 # <NOT_REVIEWED>
 # demo_action_verifier.py
-
 """
 Post-action verification in the SimpleAgent ReAct loop.
 
@@ -130,9 +129,9 @@ async def main() -> None:
     )
     for question in questions:
         print(f"\nYou: {question}")
-        print("Running gather -> act -> verify...")
         answer = await agent.arun(question)
         print(f"Agent: {answer}")
+        
     print("\nPost-action verification demo complete.")
 
 

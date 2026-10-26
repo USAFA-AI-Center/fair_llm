@@ -147,11 +147,9 @@ from fairlib.core.interfaces.planner import ReplyFormat
 # Component name -> module path, used by __getattr__ below.
 _LAZY_LOAD_MAP = {
     # Action verification
-    "AbstractActionVerifier": "fairlib.core.interfaces.action_verifier",
     "ActionVerifier": "fairlib.core.interfaces.action_verifier",
     "VerificationContext": "fairlib.core.interfaces.action_verifier",
     "VerificationResult": "fairlib.core.interfaces.action_verifier",
-    "CallableActionVerifier": "fairlib.core.interfaces.action_verifier",
     # Two-sided RAG grounding
     "AbstractGroundedContextBuilder": "fairlib.core.interfaces.grounding",
     "AbstractCitationVerifier": "fairlib.core.interfaces.grounding",
@@ -496,11 +494,9 @@ __all__ = [
     "BreakerStateChangeEvent",
     "Validator",
     "Verdict",
-    "AbstractActionVerifier",
     "ActionVerifier",
     "VerificationContext",
     "VerificationResult",
-    "CallableActionVerifier",
     "AbstractGroundedContextBuilder",
     "AbstractCitationVerifier",
     "AbstractSourceLookup",
@@ -814,9 +810,7 @@ if TYPE_CHECKING:
         AbstractTraceStepRecord,
     )
     from fairlib.core.interfaces.action_verifier import (
-        AbstractActionVerifier,
         ActionVerifier,
-        CallableActionVerifier,
         VerificationContext,
         VerificationResult,
     )

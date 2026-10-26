@@ -63,10 +63,7 @@ from fairlib.core.events import (
     Verdict,
 )
 from fairlib.core.generation_options import checked_generation_options
-from fairlib.core.interfaces.action_verifier import (
-    AbstractActionVerifier,
-    ActionVerifier,
-)
+from fairlib.core.interfaces.action_verifier import ActionVerifier
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.executor import (
     AbstractToolExecutor,
@@ -124,10 +121,7 @@ from fairlib.modules.agent.hooks import (
 from fairlib.modules.agent.screening import ToolCallScreeningOutcome, feedback_cap
 from fairlib.modules.agent.tool_retry import retry_retryable_tool_failures
 from fairlib.modules.agent.turn_normalize import normalize_step, normalize_user_input
-from fairlib.modules.agent.verification import (
-    coerce_action_verifier,
-    verify_observation,
-)
+from fairlib.modules.agent.verification import verify_observation
 
 logger = get_logger(__name__)
 
@@ -271,7 +265,7 @@ class SimpleAgent(BaseAgent):
         consecutive_error_threshold: Optional[int] = None,
         max_parse_attempts: Optional[int] = None,
         max_tool_retries: Optional[int] = None,
-        action_verifier: Optional[Union[AbstractActionVerifier, ActionVerifier]] = None,
+        action_verifier: Optional[ActionVerifier] = None,
         lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
         stream: Optional[bool] = None,
         budget: Optional[CostBudget] = None,
@@ -332,8 +326,8 @@ class SimpleAgent(BaseAgent):
                 is either. Retries emit ToolCallRetryEvent and skip pre-tool
                 hooks.
             action_verifier: Post-action check on each successful
-                observation, an AbstractActionVerifier or an async callable
-                from VerificationContext to VerificationResult. Rejections
+                observation, an async callable from VerificationContext to
+                VerificationResult. Rejections
                 append feedback to the observation and emit
                 ActionVerificationEvent. Runs after the post-tool hook.
             lifecycle_hooks: Intercept, rewrite, or veto at the pre-model,
@@ -436,7 +430,7 @@ class SimpleAgent(BaseAgent):
         self._stream = bool(
             resolve_setting(stream, "streaming", "enabled", required=True)
         )
-        self._action_verifier = coerce_action_verifier(action_verifier)
+        self._action_verifier = action_verifier
         warn_if_hooks_register_no_points(lifecycle_hooks)
         self._lifecycle_hooks = lifecycle_hooks
 
@@ -575,7 +569,7 @@ class SimpleAgent(BaseAgent):
         *,
         resume: bool = False,
         validator: Optional[Validator] = None,
-        action_verifier: Optional[Union[AbstractActionVerifier, ActionVerifier]] = None,
+        action_verifier: Optional[ActionVerifier] = None,
         lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
         max_retries: int = 2,
         similarity_threshold: float = 0.95,
@@ -613,8 +607,9 @@ class SimpleAgent(BaseAgent):
                 closure. A validator that raises is treated as a
                 consumer bug and surfaces as ValidatorError. Default
                 None means no validation and no retries.
-            action_verifier: Optional post-action check for this call.
-                Same type as the constructor argument. When None (the
+            action_verifier: Optional post-action check for this call, an
+                async callable from VerificationContext to
+                VerificationResult. When None (the
                 default), falls back to the verifier configured on the
                 constructor - it does NOT disable a ctor-configured
                 verifier. To skip verification for one call when a
@@ -757,14 +752,14 @@ class SimpleAgent(BaseAgent):
         *,
         resume: bool = False,
         validator: Optional[Validator] = None,
-        action_verifier: Optional[Union[AbstractActionVerifier, ActionVerifier]] = None,
+        action_verifier: Optional[ActionVerifier] = None,
         lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
         max_retries: int = 2,
         similarity_threshold: float = 0.95,
         generation_options: Optional[Mapping[str, Any]] = None,
     ) -> str:
         # The run's generation options are a provider-neutral contract of the
-        # agent channel; a name outside it is refused here, before any call.
+        # agent channel; a name outside it is refused here. 
         generation_options = checked_generation_options(generation_options)
         # The executor's own manager begins the run (its per-run EXTERNAL
         # counter), read by the strict reader: a begin_run held as a value,
@@ -782,9 +777,9 @@ class SimpleAgent(BaseAgent):
             self.memory.clear()
 
         user_msg, current_request = normalize_user_input(user_input)
-        active_verifier = coerce_action_verifier(action_verifier)
-        if active_verifier is None:
-            active_verifier = self._action_verifier
+        active_verifier = (
+            action_verifier if action_verifier is not None else self._action_verifier
+        )
         active_hooks = lifecycle_hooks
         if active_hooks is None:
             active_hooks = self._lifecycle_hooks
@@ -887,7 +882,7 @@ class SimpleAgent(BaseAgent):
         initial_request: str,
         commit_final_answer: bool,
         generation_options: Optional[Mapping[str, Any]] = None,
-        action_verifier: Optional[AbstractActionVerifier] = None,
+        action_verifier: Optional[ActionVerifier] = None,
         lifecycle_hooks: Optional[AbstractLifecycleHooks] = None,
     ) -> _TurnEnd:
         """Core ReAct loop. Used by both arun() entry paths internally.

@@ -2,39 +2,31 @@
 # fairlib/modules/agent/verification.py
 """Post-action verification of one tool observation."""
 
-from typing import Optional, Tuple, Union
+from typing import Tuple
 
 from fairlib.core.errors import ActionVerificationError, FairlibError
 from fairlib.core.events import ActionVerificationEvent, defensive_copy
 from fairlib.core.interfaces.action_verifier import (
-    AbstractActionVerifier,
     ActionVerifier,
-    CallableActionVerifier,
     VerificationContext,
     VerificationResult,
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
-from fairlib.core.limits import exception_text, exception_type_name
+from fairlib.core.limits import (
+    exact_isinstance,
+    exception_text,
+    exception_type_name,
+    type_name,
+)
 from fairlib.modules.agent.screening import ToolCallScreeningOutcome, bound_feedback
 
-__all__ = ["coerce_action_verifier", "safe_action_verify", "verify_observation"]
-
-
-def coerce_action_verifier(
-    verifier: Optional[Union[AbstractActionVerifier, ActionVerifier]],
-) -> Optional[AbstractActionVerifier]:
-    """Wrap a bare async callable as a verifier; pass None and verifiers through."""
-    if verifier is None:
-        return None
-    if isinstance(verifier, AbstractActionVerifier):
-        return verifier
-    return CallableActionVerifier(verifier)
+__all__ = ["verify_observation"]
 
 
 async def verify_observation(
     *,
     events: AbstractEventBus,
-    action_verifier: AbstractActionVerifier,
+    action_verifier: ActionVerifier,
     step: int,
     outcome: ToolCallScreeningOutcome,
 ) -> Tuple[str, bool]:
@@ -54,11 +46,10 @@ async def verify_observation(
         tool_name=outcome.tool_name,
         tool_input=defensive_copy(outcome.tool_input),
         observation=observation,
-        succeeded=True,
         call_id=outcome.call_id,
     )
     try:
-        result = await safe_action_verify(action_verifier, context, step=step)
+        result = await _safe_action_verify(action_verifier, context, step=step)
     except Exception as exc:
         events.emit(
             ActionVerificationEvent(
@@ -85,8 +76,8 @@ async def verify_observation(
     return observation, False
 
 
-async def safe_action_verify(
-    verifier: AbstractActionVerifier,
+async def _safe_action_verify(
+    verifier: ActionVerifier,
     context: VerificationContext,
     *,
     step: int,
@@ -98,19 +89,19 @@ async def safe_action_verify(
     feedback, is a consumer bug.
     """
     try:
-        result = await verifier.averify(context)
-        if not isinstance(result, VerificationResult):
+        result = await verifier(context)
+        if not exact_isinstance(result, VerificationResult):
             raise ActionVerificationError(
-                f"Action verifier returned {type(result).__name__} on "
+                f"Action verifier returned {type_name(result)} on "
                 f"step {step} for tool '{context.tool_name}'; "
                 f"expected VerificationResult.",
                 step=step,
                 tool_name=context.tool_name,
             )
-        if not isinstance(result.feedback, str):
+        if not exact_isinstance(result.feedback, str):
             raise ActionVerificationError(
                 f"Action verifier returned non-str feedback "
-                f"({type(result.feedback).__name__}) on step {step} "
+                f"({type_name(result.feedback)}) on step {step} "
                 f"for tool '{context.tool_name}'.",
                 step=step,
                 tool_name=context.tool_name,

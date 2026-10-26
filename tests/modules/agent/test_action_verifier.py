@@ -1,5 +1,4 @@
 # <NOT_REVIEWED>
-import asyncio
 from typing import List
 from unittest.mock import AsyncMock, MagicMock
 
@@ -14,8 +13,6 @@ from fairlib.core.events import (
     UnverifiedCompletionEvent,
 )
 from fairlib.core.interfaces.action_verifier import (
-    AbstractActionVerifier,
-    CallableActionVerifier,
     VerificationContext,
     VerificationResult,
 )
@@ -38,36 +35,6 @@ def test_verification_result_factories():
     rejected = VerificationResult.reject("fix the output")
     assert rejected.passed is False
     assert rejected.feedback == "fix the output"
-
-
-@pytest.mark.asyncio
-async def test_callable_action_verifier_wraps_async_callable():
-    async def rule(ctx: VerificationContext) -> VerificationResult:
-        if any(ch.isdigit() for ch in ctx.observation):
-            return VerificationResult.approve()
-        return VerificationResult.reject("observation must contain a digit")
-
-    verifier = CallableActionVerifier(rule)
-    approved = await verifier.averify(
-        VerificationContext(
-            step=0,
-            tool_name="calc",
-            tool_input={"x": 1},
-            observation="result is 42",
-            succeeded=True,
-        )
-    )
-    rejected = await verifier.averify(
-        VerificationContext(
-            step=0,
-            tool_name="calc",
-            tool_input={"x": 1},
-            observation="no numbers here",
-            succeeded=True,
-        )
-    )
-    assert approved.passed is True
-    assert rejected.passed is False
 
 
 @pytest.fixture
@@ -300,26 +267,73 @@ async def test_verifier_cannot_mutate_tool_input_used_by_loop_guard(
     assert captured["tool_input"]["expr"] == "mutated"
 
 
-class _StubActionVerifier(AbstractActionVerifier):
-    async def averify(self, context: VerificationContext) -> VerificationResult:
+class _CountingVerifier:
+    """A stateful verifier: an object whose async __call__ keeps a record."""
+
+    def __init__(self) -> None:
+        self.seen: List[str] = []
+
+    async def __call__(self, ctx: VerificationContext) -> VerificationResult:
+        self.seen.append(ctx.observation)
         return VerificationResult.approve()
 
 
-def test_stub_action_verifier_satisfies_abstract_contract():
-    verifier = _StubActionVerifier()
-    result = asyncio.run(
-        verifier.averify(
-            VerificationContext(
-                step=0,
-                tool_name="demo",
-                tool_input={},
-                observation="ok",
-                succeeded=True,
-            )
+@pytest.mark.asyncio
+async def test_a_stateful_verifier_object_is_called_once_per_successful_outcome(
+    agent_components,
+):
+    """An object with an async __call__ is a verifier as it stands; a failed
+    outcome in the same batch is not verified."""
+    verifier = _CountingVerifier()
+    agent_components["tool_executor"].event_bus = None
+    agent = _build_agent(agent_components, action_verifier=verifier)
+
+    batch = ToolCallBatch(
+        thought=Thought(text="two reads"),
+        actions=(
+            Action(tool_name="read_a", tool_input="x"),
+            Action(tool_name="read_b", tool_input="y"),
+            Action(tool_name="read_c", tool_input="z"),
+        ),
+    )
+    agent_components["planner"].aplan = AsyncMock(
+        side_effect=[batch, FinalAnswer(text="done")]
+    )
+    agent_components["planner"].format_turn_for_memory = MagicMock(
+        return_value=Message(role="assistant", content="turn")
+    )
+    agent_components["planner"].format_observation_for_memory = MagicMock(
+        side_effect=lambda tool_name, observation, call_id=None: Message(
+            role="user",
+            content=observation,
+            metadata={OBSERVATION_MARKER_KEY: True},
         )
     )
-    assert isinstance(verifier, AbstractActionVerifier)
-    assert result.passed is True
+    agent_components["tool_executor"].aexecute_batch = AsyncMock(
+        return_value=[
+            ToolCallResult(
+                tool_name="read_a",
+                observation="value 1",
+                succeeded=True,
+                side_effect=SideEffect.READ_ONLY,
+            ),
+            ToolCallResult(
+                tool_name="read_b",
+                observation="Error in tool 'read_b': boom",
+                succeeded=False,
+                side_effect=SideEffect.READ_ONLY,
+            ),
+            ToolCallResult(
+                tool_name="read_c",
+                observation="value 3",
+                succeeded=True,
+                side_effect=SideEffect.READ_ONLY,
+            ),
+        ]
+    )
+
+    assert await agent.arun("go") == "done"
+    assert verifier.seen == ["value 1", "value 3"]
 
 
 @pytest.mark.asyncio
@@ -583,9 +597,8 @@ class _HostileReprException(Exception):
         raise RuntimeError("hostile __repr__")
 
 
-class _RaisingHostileVerifier(AbstractActionVerifier):
-    async def averify(self, context: VerificationContext) -> VerificationResult:
-        raise _HostileReprException("payload")
+async def _raise_hostile(_ctx: VerificationContext) -> VerificationResult:
+    raise _HostileReprException("payload")
 
 
 @pytest.mark.asyncio
@@ -601,11 +614,46 @@ async def test_verifier_raising_a_hostile_exception_is_a_typed_error():
     with pytest.raises(ActionVerificationError) as info:
         await verify_observation(
             events=AgentEventBus(),
-            action_verifier=_RaisingHostileVerifier(),
+            action_verifier=_raise_hostile,
             step=1,
             outcome=outcome,
         )
     assert "_HostileReprException: payload" in str(info.value)
+
+
+class _SpoofedResult:
+    """Claims to be a VerificationResult through a __class__ property."""
+
+    passed = True
+    feedback = ""
+
+    @property
+    def __class__(self):  # type: ignore[override]
+        return VerificationResult
+
+
+async def _return_spoofed(_ctx: VerificationContext) -> VerificationResult:
+    return _SpoofedResult()  # type: ignore[return-value]
+
+
+@pytest.mark.asyncio
+async def test_a_result_that_spoofs_its_class_is_a_typed_error():
+    """The result check reads the real type, so an object that claims to be
+    a VerificationResult through __class__ is refused by its real name."""
+    from fairlib.modules.agent.screening import ToolCallScreeningOutcome
+    from fairlib.modules.agent.verification import verify_observation
+
+    outcome = ToolCallScreeningOutcome(
+        tool_name="t", observation="obs", succeeded=True, tool_input={}
+    )
+    with pytest.raises(ActionVerificationError) as info:
+        await verify_observation(
+            events=AgentEventBus(),
+            action_verifier=_return_spoofed,
+            step=1,
+            outcome=outcome,
+        )
+    assert "returned _SpoofedResult" in str(info.value)
 
 
 @pytest.mark.asyncio

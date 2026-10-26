@@ -3,11 +3,18 @@
 
 from __future__ import annotations
 
-import abc
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Optional
 
 ActionVerifier = Callable[["VerificationContext"], Awaitable["VerificationResult"]]
+"""An async callable from VerificationContext to VerificationResult.
+
+The agent awaits it once for each successful tool outcome, before the
+observation is committed to memory. A verifier that raises, or returns
+anything other than a VerificationResult with str feedback, becomes an
+ActionVerificationError; a FairlibError it raises propagates as raised. A
+verifier that keeps state is an object with an async __call__.
+"""
 
 
 @dataclass(frozen=True)
@@ -18,7 +25,6 @@ class VerificationContext:
     tool_name: str
     tool_input: Any
     observation: str
-    succeeded: bool
     call_id: Optional[str] = None
 
 
@@ -31,26 +37,10 @@ class VerificationResult:
 
     @classmethod
     def approve(cls) -> "VerificationResult":
+        """Return a passing result with no feedback."""
         return cls(passed=True, feedback="")
 
     @classmethod
     def reject(cls, feedback: str = "") -> "VerificationResult":
+        """Return a failing result carrying feedback for the model."""
         return cls(passed=False, feedback=feedback)
-
-
-class AbstractActionVerifier(abc.ABC):
-    """Verify tool work after dispatch and before the observation is committed."""
-
-    @abc.abstractmethod
-    async def averify(self, context: VerificationContext) -> VerificationResult:
-        """Run one verification check against a succeeded tool observation."""
-
-
-class CallableActionVerifier(AbstractActionVerifier):
-    """Adapter that wraps an async callable as an AbstractActionVerifier."""
-
-    def __init__(self, verify_fn: ActionVerifier) -> None:
-        self._verify_fn = verify_fn
-
-    async def averify(self, context: VerificationContext) -> VerificationResult:
-        return await self._verify_fn(context)
