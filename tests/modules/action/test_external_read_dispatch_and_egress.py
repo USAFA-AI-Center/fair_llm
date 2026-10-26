@@ -581,7 +581,9 @@ def test_duck_manager_missing_validate_network_egress_denies_declared() -> None:
     assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
 
 
-def test_grading_tool_unrecognized_remote_adapter_denied_under_allowlist() -> None:
+def test_grading_tool_unrecognized_remote_adapter_denied_under_allowlist(
+    tmp_path,
+) -> None:
     from fairlib.modules.action.tools.grading_tool import GradeEssayFromRubricTool
 
     class _UnknownRemoteLLM:
@@ -589,7 +591,7 @@ def test_grading_tool_unrecognized_remote_adapter_denied_under_allowlist() -> No
             return "{}"
 
     registry = ToolRegistry()
-    tool = GradeEssayFromRubricTool(_UnknownRemoteLLM())
+    tool = GradeEssayFromRubricTool(_UnknownRemoteLLM(), tmp_path)
     registry.register_tool(tool)
     mgr = BasicSecurityManager(allowed_egress=[("api.openai.com", 443)])
     ex = ToolExecutor(registry, security_manager=mgr)
@@ -598,14 +600,14 @@ def test_grading_tool_unrecognized_remote_adapter_denied_under_allowlist() -> No
     assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
 
 
-def test_grading_tool_huggingface_adapter_allowed_under_allowlist() -> None:
+def test_grading_tool_huggingface_adapter_allowed_under_allowlist(tmp_path) -> None:
     from fairlib.core.interfaces.tools import VERIFIED_NO_AGENT_SIDE_EGRESS
     from fairlib.modules.action.tools.grading_tool import GradeEssayFromRubricTool
     from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
 
     llm = object.__new__(HuggingFaceAdapter)
     registry = ToolRegistry()
-    tool = GradeEssayFromRubricTool(llm)
+    tool = GradeEssayFromRubricTool(llm, tmp_path)
     assert tool.network_egress == VERIFIED_NO_AGENT_SIDE_EGRESS
     registry.register_tool(tool)
     mgr = BasicSecurityManager(allowed_egress=[("api.openai.com", 443)])

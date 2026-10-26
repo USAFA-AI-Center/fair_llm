@@ -15,7 +15,7 @@ from pydantic import AfterValidator, BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import ToolOutput
-from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
+from fairlib.modules.action.tools._rooted import (
     RootedWriteTool,
     checked_relative_path,
     os_failure_text,

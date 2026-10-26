@@ -867,25 +867,28 @@ _SHIPPED_HINTS = {
         '    Example input: {"path": "[path]", "content": "[content]"}'
     ),
     ("fairlib.modules.action.tools.code_execution_tool", "CodeExecutionInput"): (
-        "    student_code (string, required): The student's Python source under test.\n"
-        "    test_code (string, required): The pytest test module to run against the student code. It imports the code under test from the module student_code. Async tests are not supported.\n"
-        '    Example input: {"student_code": "[student_code]", "test_code": "[test_code]"}'
+        "    test_file (string, required): Path of the pytest test module, relative to the tool's root directory. It runs from a copy of the root, as python -m pytest <test_file> would, so it imports the code under test by its module name: from solution import add for solution.py. Async tests are not supported.\n"
+        '    Example input: {"test_file": "[test_file]"}'
     ),
     ("fairlib.modules.action.tools.grading_tool", "GradeCodeInput"): (
-        "    rubric (string, required): The grading rubric.\n"
-        "    test_results (string, required): The unit-test results for the submission.\n"
-        "    static_analysis (string, required): The static-analysis findings for the submission.\n"
-        "    logic_review (string, required): The logic and efficiency review of the submission.\n"
-        "    code (string, required): The full code submission to grade.\n"
-        '    Example input: {"rubric": "[rubric]", "test_results": "[test_results]", "static_analysis": "[static_analysis]", "logic_review": "[logic_review]", "code": "[code]"}'
+        "    rubric_file (string, required): Path of the file holding the grading rubric, relative to the tool's root directory.\n"
+        "    code_file (string, required): Path of the file holding the full code submission to grade, relative to the tool's root directory.\n"
+        "    test_results_file (string, required): Path of the file holding the unit-test results for the submission, relative to the tool's root directory.\n"
+        "    static_analysis_file (string, required): Path of the file holding the static-analysis findings for the submission, relative to the tool's root directory.\n"
+        "    logic_review_file (string, required): Path of the file holding the logic and efficiency review of the submission, relative to the tool's root directory.\n"
+        '    Example input: {"rubric_file": "[rubric_file]", "code_file": "[code_file]", "test_results_file": "[test_results_file]", "static_analysis_file": "[static_analysis_file]", "logic_review_file": "[logic_review_file]"}'
     ),
     ("fairlib.modules.action.tools.grading_tool", "GradeEssayInput"): (
-        "    rubric (string, required): The grading rubric.\n"
-        "    content_feedback (string, required): The content analysis of the essay.\n"
-        "    style_feedback (string, required): The writing-style analysis of the essay.\n"
-        "    fact_check_results (string, required): The fact-checking results for the essay.\n"
-        "    essay (string, required): The full essay to grade.\n"
-        '    Example input: {"rubric": "[rubric]", "content_feedback": "[content_feedback]", "style_feedback": "[style_feedback]", "fact_check_results": "[fact_check_results]", "essay": "[essay]"}'
+        "    rubric_file (string, required): Path of the file holding the grading rubric, relative to the tool's root directory.\n"
+        "    essay_file (string, required): Path of the file holding the full essay to grade, relative to the tool's root directory.\n"
+        "    content_feedback_file (string, required): Path of the file holding the content analysis of the essay, relative to the tool's root directory.\n"
+        "    style_feedback_file (string, required): Path of the file holding the writing-style analysis of the essay, relative to the tool's root directory.\n"
+        "    fact_check_results_file (string, required): Path of the file holding the fact-checking results for the essay, relative to the tool's root directory.\n"
+        '    Example input: {"rubric_file": "[rubric_file]", "essay_file": "[essay_file]", "content_feedback_file": "[content_feedback_file]", "style_feedback_file": "[style_feedback_file]", "fact_check_results_file": "[fact_check_results_file]"}'
+    ),
+    ("fairlib.modules.action.tools.run_python_tool", "RunPythonInput"): (
+        "    file (string, required): Path of the Python file to run, relative to the tool's root directory. It runs as a script from the root, so it can import the modules beside it and open the root's files by relative path.\n"
+        '    Example input: {"file": "[file]"}'
     ),
     ("fairlib.modules.action.tools.rag_tool", "RAGQueryInput"): (
         "    query (string, required): A natural language query or claim to look up in the knowledge base.\n"

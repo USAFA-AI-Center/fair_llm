@@ -418,14 +418,16 @@ class ToolExecutor(AbstractToolExecutor):
             raise result.error
         return result.observation
 
-    async def _run_to_observation(
+    async def _run_to_output(
         self, action: Action, manager: Optional[AbstractSecurityManager]
-    ) -> str:
+    ) -> tuple[ToolOutput, str]:
         """The single-call path: find, normalize, validate, run, render.
 
-        Raises ToolInvocationError on any failure. The batch path runs this
-        inside _arun_one, which captures the typed failure into a
-        ToolCallResult instead of letting it cross the batch boundary.
+        Returns the ToolOutput the tool returned and the capped observation
+        rendered from it. Raises ToolInvocationError on any failure. The
+        batch path runs this inside _arun_one, which captures the typed
+        failure into a ToolCallResult instead of letting it cross the batch
+        boundary.
         """
         tool_name = action.tool_name
         tool_input = action.tool_input
@@ -629,7 +631,7 @@ class ToolExecutor(AbstractToolExecutor):
                 tool_name=tool_name,
                 raw_output=type_name(result),
             )
-        return self._cap_observation(rendered)
+        return result, self._cap_observation(rendered)
 
     def _refuse_lookup(self, tool_name: str, exc: Exception) -> NoReturn:
         """Raise the typed failure for a call whose tool lookup did not succeed.
@@ -887,13 +889,14 @@ class ToolExecutor(AbstractToolExecutor):
         try:
             if security.refusal is not None:
                 raise security.fresh_refusal()
-            observation = await self._run_to_observation(action, security.manager)
+            output, observation = await self._run_to_output(action, security.manager)
             return ToolCallResult(
                 tool_name=action.tool_name,
                 observation=observation,
                 succeeded=True,
                 side_effect=side_effect,
                 call_id=action.call_id,
+                output=output,
             )
         except BudgetExceededError as exc:
             wrapped = ToolInvocationError(
@@ -1266,9 +1269,20 @@ class ToolExecutor(AbstractToolExecutor):
         result: ToolCallResult,
         step: Optional[int],
     ) -> None:
-        """Emit a ToolCallPostEvent for one batch member, if a bus is set."""
+        """Emit a ToolCallPostEvent for one batch member, if a bus is set.
+
+        The input and the output are deep copies, so a subscriber cannot
+        mutate the value being dispatched or the output the result returns.
+        """
         if self._events is None:
             return
+        output = result.output
+        if output is not None:
+            # A copy that is not a ToolOutput (a deepcopy hook of the tool's
+            # own) leaves the original on the event, as an uncopyable value is.
+            copied = defensive_copy(output)
+            if exact_isinstance(copied, ToolOutput):
+                output = cast(ToolOutput, copied)
         self._events.emit(
             ToolCallPostEvent(
                 step=step,
@@ -1278,6 +1292,7 @@ class ToolExecutor(AbstractToolExecutor):
                 observation=result.observation,
                 call_index=index,
                 error=result.error,
+                output=output,
             )
         )
 

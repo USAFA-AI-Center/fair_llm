@@ -294,8 +294,8 @@ good beginner pattern because it scales naturally:
 \item
   a file writer may need \texttt{filename} plus \texttt{content};
 \item
-  a grader may need submission text, rubric information, and additional
-  instructions; and
+  a grader may need the paths of a submission file, a rubric file, and the
+  reviews written about the submission; and
 \item
   a code-execution tool may need source code, language, and execution metadata.
 \end{itemize}
@@ -346,11 +346,17 @@ should study:
 \item
   \textbf{\texttt{GradeEssayFromRubricTool}} and
   \textbf{\texttt{GradeCodeFromRubricTool}:} examples of tools that wrap more
-  involved evaluation logic.
+  involved evaluation logic; each reads the rubric, the submission and the
+  reviews from files of its root, a case folder, named by the model as
+  relative paths.
 \item
-  \textbf{\texttt{CodeExecutionTool}:} runs code against pytest tests in an
-  isolated child; an important example for discussing risk, validation, and
-  sandboxing requirements.
+  \textbf{\texttt{CodeExecutionTool}:} runs a pytest test file of its root in
+  an isolated child, against the code it imports by module name from the
+  same root; an important example for discussing
+  risk, validation, and sandboxing requirements.
+\item
+  \textbf{\texttt{RunPythonTool}:} runs a script of its root in an isolated
+  child on copies of the root's files.
 \item
   \textbf{\texttt{ShellTool}:} runs shell commands in an isolated child that
   writes only the paths its capability bag grants.
@@ -506,7 +512,7 @@ is where risks become concrete.
   arguments, and avoid broad privileges.
 \item
   \textbf{Execution tools run confined, and the confinement has limits.}
-  \texttt{CodeExecutionTool} and \texttt{ShellTool} run in a child confined by
+  \texttt{CodeExecutionTool}, \texttt{RunPythonTool} and \texttt{ShellTool} run in a child confined by
   Landlock and seccomp on Linux; the grants you give them decide what that child
   reaches, and one kernel's confinement is the whole boundary. If execution
   matters in a higher-trust environment, add isolation such as containers or

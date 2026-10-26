@@ -106,8 +106,8 @@ def test_a_string_input_object_with_a_non_text_input_is_refused():
     _refused(StringInput, {"input": {"series": [1, 2]}})
 
 
-def test_a_raw_code_string_for_a_two_field_schema_is_refused():
-    _refused(CodeExecutionInput, "def add(a, b):\n    return a + b\n")
+def test_code_text_where_a_test_file_path_is_asked_for_is_refused():
+    _refused(CodeExecutionInput, {"test_code": "def test_add():\n    assert True\n"})
 
 
 def test_a_json_string_for_a_multi_required_schema_keeps_pydantics_message():
@@ -863,6 +863,7 @@ def test_every_schema_accepts_its_own_example_input_as_text():
         ("fairlib.modules.action.tools.builtin_tools.weather", "WeatherInput"),
         ("fairlib.modules.action.tools.builtin_tools.list_dir", "ListDirInput"),
         ("fairlib.modules.action.tools.advanced_calculus_tool", "CalculusInput"),
+        ("fairlib.modules.action.tools.run_python_tool", "RunPythonInput"),
     ):
         shipped.append(getattr(importlib.import_module(module), name))
     schemas = shipped + _fixture_schemas()

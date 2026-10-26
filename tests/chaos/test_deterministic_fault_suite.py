@@ -170,6 +170,7 @@ def test_event_bus_subscriber_fault_does_not_stop_dispatch() -> None:
         succeeded=True,
         observation="ok",
         call_index=0,
+        output=TextResult(result="ok"),
     )
     bus.emit(event)
 
@@ -455,6 +456,7 @@ def test_drop_event_suppresses_scheduled_emit() -> None:
             succeeded=True,
             observation="gone",
             call_index=0,
+            output=TextResult(result="gone"),
         )
     )
     bus.emit(
@@ -465,6 +467,7 @@ def test_drop_event_suppresses_scheduled_emit() -> None:
             succeeded=True,
             observation="ok",
             call_index=1,
+            output=TextResult(result="ok"),
         )
     )
 
@@ -488,6 +491,7 @@ def test_chaos_event_bus_rejects_malformed_emit_when_armed() -> None:
             succeeded=True,
             observation="ok",
             call_index=0,
+            output=TextResult(result="ok"),
         )
     )
     assert seen == ["kept"]

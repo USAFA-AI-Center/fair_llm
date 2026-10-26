@@ -547,7 +547,8 @@ class FileLimits(BaseModel):
     """Caps on the built-in file tools. 0 = unlimited."""
 
     max_read_bytes: int = Field(default=0, ge=0, le=_COUNT_CEILING)
-    """Bytes a file read tool returns."""
+    """Bytes a file read tool returns, and of each file a grading tool reads
+    into its prompt; a grading tool refuses a larger file rather than cut it."""
 
     max_write_bytes: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Bytes a file write tool accepts."""

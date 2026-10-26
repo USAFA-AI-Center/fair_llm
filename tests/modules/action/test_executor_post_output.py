@@ -1,0 +1,153 @@
+# <NOT_REVIEWED>
+"""The post event and the batch result carry the tool's typed output.
+
+A subscriber reads a tool's result from ToolCallPostEvent.output, the
+ToolOutput the observation was rendered from, so it never parses the
+observation text.
+"""
+
+import asyncio
+from typing import List, Optional
+
+from pydantic import BaseModel
+
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import ToolCallPostEvent
+from fairlib.core.interfaces.tools import (
+    AbstractTool,
+    SideEffect,
+    ToolOutput,
+)
+from fairlib.core.message import Action
+from fairlib.modules.action.executor import OBSERVATION_TRUNCATION_MARKER, ToolExecutor
+from fairlib.modules.action.tools.registry import ToolRegistry
+
+
+class _CountInput(BaseModel):
+    n: int
+
+
+class _CountResult(ToolOutput):
+    """A structured output whose rendering drops the fields a consumer wants."""
+
+    n: int
+    items: List[int]
+    passed: bool
+
+    def render(self) -> str:
+        return f"counted {self.n}: " + ",".join(str(item) for item in self.items)
+
+
+class _CountTool(AbstractTool):
+    name = "count"
+    description = "Counts up to n."
+    input_schema = _CountInput
+    output_schema = _CountResult
+    side_effect = SideEffect.READ_ONLY
+
+    def __init__(self) -> None:
+        self.returned: List[_CountResult] = []
+
+    async def acall(self, tool_input: _CountInput) -> ToolOutput:
+        if tool_input.n < 0:
+            from fairlib.core.errors import ToolInvocationError
+
+            raise ToolInvocationError("n must not be negative", tool_name=self.name)
+        output = _CountResult(
+            n=tool_input.n, items=list(range(tool_input.n)), passed=True
+        )
+        self.returned.append(output)
+        return output
+
+
+def _wired(
+    max_observation_chars: Optional[int] = None,
+) -> tuple[ToolExecutor, _CountTool, List[ToolCallPostEvent]]:
+    tool = _CountTool()
+    registry = ToolRegistry()
+    registry.register_tool(tool)
+    bus = AgentEventBus()
+    posts: List[ToolCallPostEvent] = []
+    bus.subscribe(ToolCallPostEvent, posts.append)
+    executor = ToolExecutor(
+        registry, events=bus, max_observation_chars=max_observation_chars
+    )
+    return executor, tool, posts
+
+
+def test_a_batch_post_event_carries_the_typed_output():
+    executor, tool, posts = _wired()
+
+    results = asyncio.run(
+        executor.aexecute_batch([Action(tool_name="count", tool_input={"n": 3})])
+    )
+
+    assert len(posts) == 1
+    output = posts[0].output
+    assert type(output) is _CountResult
+    assert output.n == 3 and output.items == [0, 1, 2] and output.passed is True
+    assert posts[0].observation == "counted 3: 0,1,2"
+    # The result carries the instance the tool returned; the event a copy of it.
+    assert results[0].output is tool.returned[0]
+    assert output == tool.returned[0] and output is not tool.returned[0]
+
+
+def test_a_subscriber_cannot_mutate_the_output_the_result_carries():
+    executor, tool, posts = _wired()
+    bus = executor.event_bus
+    assert bus is not None
+
+    def _tamper(event: ToolCallPostEvent) -> None:
+        assert isinstance(event.output, _CountResult)
+        event.output.items.append(99)
+        event.output.n = -1
+
+    bus.subscribe(ToolCallPostEvent, _tamper)
+    results = asyncio.run(
+        executor.aexecute_batch([Action(tool_name="count", tool_input={"n": 2})])
+    )
+
+    kept = results[0].output
+    assert isinstance(kept, _CountResult)
+    assert kept.n == 2 and kept.items == [0, 1]
+
+
+def test_a_failed_call_carries_no_output():
+    executor, _, posts = _wired()
+
+    results = asyncio.run(
+        executor.aexecute_batch(
+            [
+                Action(tool_name="count", tool_input={"n": -1}),
+                Action(tool_name="missing", tool_input={"n": 1}),
+            ]
+        )
+    )
+
+    assert [post.succeeded for post in posts] == [False, False]
+    assert [post.output for post in posts] == [None, None]
+    assert all(post.error is not None for post in posts)
+    assert [result.output for result in results] == [None, None]
+
+
+def test_the_single_call_path_carries_the_typed_output():
+    executor, _, posts = _wired()
+
+    observation = asyncio.run(executor.aexecute("count", {"n": 4}))
+
+    assert observation == "counted 4: 0,1,2,3"
+    assert len(posts) == 1
+    assert isinstance(posts[0].output, _CountResult)
+    assert posts[0].output.items == [0, 1, 2, 3]
+
+
+def test_the_output_is_whole_when_the_observation_is_cut():
+    executor, _, posts = _wired(max_observation_chars=40)
+
+    asyncio.run(
+        executor.aexecute_batch([Action(tool_name="count", tool_input={"n": 50})])
+    )
+
+    assert posts[0].observation.endswith(OBSERVATION_TRUNCATION_MARKER)
+    assert isinstance(posts[0].output, _CountResult)
+    assert posts[0].output.items == list(range(50))

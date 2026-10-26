@@ -37,6 +37,9 @@ PROMOTED_NAMES = [
     "JobStatus",
     "FileWorkQueue",
     "CheckpointWorkRunner",
+    "PythonRunResult",
+    "CodeTestReport",
+    "GradeResult",
 ]
 
 
@@ -77,3 +80,17 @@ def test_the_orchestration_group_is_exported_from_the_root():
     assert fairlib.JobRecord(job_id="j", payload={}).status is fairlib.JobStatus.PENDING
     assert callable(fairlib.CheckpointWorkRunner)
     assert callable(fairlib.settings_overlay)
+
+
+def test_the_code_and_grading_results_are_exported_from_the_root():
+    """A subscriber reads a tool's typed output against the root's own classes."""
+    from fairlib.modules.action.tools.code_execution_tool import CodeTestReport
+    from fairlib.modules.action.tools.grading_tool import GradeResult
+    from fairlib.modules.action.tools.run_python_tool import PythonRunResult
+
+    assert fairlib.PythonRunResult is PythonRunResult
+    assert fairlib.CodeTestReport is CodeTestReport
+    assert fairlib.GradeResult is GradeResult
+    assert fairlib.RunPythonTool.output_schema is fairlib.PythonRunResult
+    assert fairlib.CodeExecutionTool.output_schema is fairlib.CodeTestReport
+    assert fairlib.GradeCodeFromRubricTool.output_schema is fairlib.GradeResult

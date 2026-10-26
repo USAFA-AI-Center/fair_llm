@@ -426,9 +426,14 @@ component of the agent's design.
   the code runs. Data reaches the code as JSON bindings, never by
   formatting it into the source; the value the code leaves in a global
   named result, and the files it writes, come back to the agent. The
-  CodeExecutionTool runs student code against its pytest
-  tests the same way, in an isolated child, and returns a
-  \texttt{CodeTestReport} (exit code, passed, output, timed out).
+  CodeExecutionTool runs a pytest test file the same way, in an isolated
+  child, against the code beside it, which the test imports by its module
+  name, and returns a \texttt{CodeTestReport} (exit code, passed, output,
+  timed out); RunPythonTool runs a script and returns its exit code and
+  output. The model names the file to run as a path relative to the tool's
+  root; both tools read every file of the root in the agent's process and
+  send their contents to the child, which is never granted the root, so the
+  run cannot change them.
 \item
   \textbf{Shell commands:} The ShellTool declares the isolated level and
   runs every command as \texttt{sh -c} in its isolated child, refusing
@@ -467,9 +472,9 @@ What is still the adopter's responsibility:
   later run unconfined on the host.
 \item
   The CodeExecutionTool's grade is what the confined run reports, not a
-  tamper-proof one, because the student code shares the interpreter with
-  pytest. Set its \texttt{wall\_seconds}: with no wall clock at all, a
-  grade that hangs never returns.
+  tamper-proof one, because the code under test shares the interpreter with
+  pytest. Each code tool requires a \texttt{wall\_seconds} greater than 0,
+  so a run that hangs always returns.
 \item
   The task bound (\texttt{limits.compute.max\_tasks}) counts threads as
   well as processes and needs a user systemd session; without one a run

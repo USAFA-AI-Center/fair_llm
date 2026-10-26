@@ -6,23 +6,147 @@ The edit tool: replace one exact substring in an existing text file.
 
 old_string must occur exactly once; zero or several matches are refused, so
 an edit either lands on the intended spot or does not happen. A binary file
-is refused.
+is refused. The refusal of an old_string the file lacks shows the file's own
+text where the edit was likely meant, so the model can copy it.
 """
 
 import asyncio
+import difflib
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, List, Tuple
 
 from pydantic import AfterValidator, BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import ToolOutput
-from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
+from fairlib.core.limits import bounded
+from fairlib.modules.action.tools._rooted import (
     RootedWriteTool,
     checked_relative_path,
     is_binary_file,
     os_failure_text,
 )
+
+_HINT_MAX_LINES = 12
+"""The most lines of the file a not-found refusal shows."""
+
+_HINT_LINE_CHARS = 200
+"""The most characters of each line a not-found refusal shows."""
+
+_COMPARE_CHARS = 400
+"""The most characters of a line the closeness search compares, so its cost
+stays bounded on a file of very long lines."""
+
+_CLOSE_RATIO = 0.6
+"""How alike, by difflib's ratio, a line of the file must be to the first
+line of old_string to be shown as the closest text."""
+
+
+def _squeezed(line: str) -> str:
+    """line with its leading and trailing whitespace dropped and each inner run one space."""
+    return " ".join(line.split())
+
+
+def _whitespace_matches(lines: List[str], wanted: List[str]) -> List[int]:
+    """The indexes of the lines where wanted starts when whitespace is ignored.
+
+    lines and wanted are squeezed. A single wanted line matches inside a
+    line; several match when the first ends a line, the last starts the
+    line after the middle ones, and each middle one equals its line.
+    """
+    count = len(wanted)
+    if count == 1:
+        return [i for i, line in enumerate(lines) if wanted[0] in line]
+    starts = []
+    for i in range(len(lines) - count + 1):
+        if (
+            lines[i].endswith(wanted[0])
+            and lines[i + 1 : i + count - 1] == wanted[1:-1]
+            and lines[i + count - 1].startswith(wanted[-1])
+        ):
+            starts.append(i)
+    return starts
+
+
+def _closest_line(lines: List[str], anchor: str) -> int:
+    """The index of the first line most like anchor, or -1 when none is close.
+
+    Both are compared squeezed and cut to _COMPARE_CHARS; a line counts as
+    close at difflib's ratio _CLOSE_RATIO or more.
+    """
+    matcher = difflib.SequenceMatcher(None, autojunk=False)
+    matcher.set_seq2(anchor[:_COMPARE_CHARS])
+    best, best_ratio = -1, _CLOSE_RATIO
+    for i, line in enumerate(lines):
+        matcher.set_seq1(line[:_COMPARE_CHARS])
+        if matcher.real_quick_ratio() < best_ratio:
+            continue
+        if matcher.quick_ratio() < best_ratio:
+            continue
+        ratio = matcher.ratio()
+        if ratio > best_ratio or (best < 0 and ratio >= best_ratio):
+            best, best_ratio = i, ratio
+    return best
+
+
+def _shown(lines: List[str], start: int, count: int) -> Tuple[str, str]:
+    """The span name of count lines from start and those lines as the file has them.
+
+    At most _HINT_MAX_LINES lines are shown, each cut to _HINT_LINE_CHARS
+    characters, between marker lines, so the text itself is unmistakable.
+    """
+    end = min(start + count, len(lines))
+    span = f"line {start + 1}" if end - start == 1 else f"lines {start + 1}-{end}"
+    shown = [
+        bounded(line, _HINT_LINE_CHARS)
+        for line in lines[start : min(end, start + _HINT_MAX_LINES)]
+    ]
+    rest = end - start - len(shown)
+    if rest:
+        shown.append(f"[{rest} more lines]")
+    return span, "\n".join([f"--- {span} ---", *shown, "--- end ---"])
+
+
+def _not_found_hint(text: str, old_string: str) -> str:
+    """Where in text an old_string that does not occur in it was likely meant.
+
+    When old_string matches with whitespace ignored (indentation, spacing,
+    line ends), the hint names those lines and shows them as the file has
+    them; otherwise it shows the lines from the one closest to old_string's
+    first line, by difflib's ratio, or says that none is close. Only lines
+    are shown, nothing is applied, and the hint is bounded and deterministic.
+    """
+    lines = text.splitlines()
+    wanted = [_squeezed(line) for line in old_string.splitlines()]
+    while wanted and not wanted[0]:
+        wanted.pop(0)
+    while wanted and not wanted[-1]:
+        wanted.pop()
+    retry = "Read the file again and copy old_string from its current text."
+    if not wanted:
+        return f"old_string holds only whitespace. {retry}"
+    squeezed = [_squeezed(line) for line in lines]
+    matches = _whitespace_matches(squeezed, wanted)
+    if matches:
+        span, block = _shown(lines, matches[0], len(wanted))
+        places = (
+            f" It matches {len(matches)} places that way; the first is shown."
+            if len(matches) > 1
+            else ""
+        )
+        return (
+            f"It matches {span} when whitespace is ignored, so its indentation "
+            f"or spacing differs from the file's.{places} The file's text there "
+            f"reads exactly:\n{block}\nCopy old_string from that text."
+        )
+    closest = _closest_line(squeezed, wanted[0])
+    if closest < 0:
+        return f"No line of the file resembles its first line. {retry}"
+    span, block = _shown(lines, closest, len(wanted))
+    return (
+        f"The closest text in the file is at {span}, which reads exactly:\n"
+        f"{block}\n{retry}"
+    )
 
 
 class EditFileInput(BaseModel):
@@ -88,8 +212,10 @@ class EditFileTool(RootedWriteTool):
 
         occurrences = text.count(tool_input.old_string)
         if occurrences == 0:
+            hint = _not_found_hint(text, tool_input.old_string)
             raise ToolInvocationError(
-                f"old_string was not found in '{tool_input.path}'.", tool_name=self.name
+                f"old_string was not found in '{tool_input.path}'. {hint}",
+                tool_name=self.name,
             )
         if occurrences > 1:
             raise ToolInvocationError(

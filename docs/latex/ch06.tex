@@ -82,9 +82,9 @@ The implementation looks like this:
   placeholders for dynamic data.
 \item
   \textbf{Dynamic Data Injection}: Before calling the LLM, the
-  application populates this template with the specific rubric,
-  content\_feedback, style\_feedback, and essay for the current grading
-  task.
+  grading tool reads the rubric, the essay, and the content and style
+  feedback from files of its case folder and populates this template with
+  their text for the current grading task.
 \end{enumerate}
 
 This hybrid approach provides the best of both worlds: the PromptBuilder

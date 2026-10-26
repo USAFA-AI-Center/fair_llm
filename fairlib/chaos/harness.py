@@ -18,6 +18,7 @@ from fairlib.chaos.event_bus import ChaosEventBus
 from fairlib.core.errors import ConfigurationError, DegradedResponse, FairlibError
 from fairlib.core.events import BreakerStateChangeEvent, FairlibEvent, ToolCallPostEvent
 from fairlib.core.interfaces.event_bus import AbstractEventBus
+from fairlib.core.interfaces.tools import TextResult
 from fairlib.core.message import Message
 from fairlib.modules.mal.circuit_breaker import CircuitBreakerRegistry
 from fairlib.modules.mal.resilience import Resilience
@@ -313,6 +314,7 @@ class ChaosScenario:
                         succeeded=True,
                         observation="gone",
                         call_index=0,
+                        output=TextResult(result="gone"),
                     )
                 )
                 bus.emit(
@@ -323,6 +325,7 @@ class ChaosScenario:
                         succeeded=True,
                         observation="ok",
                         call_index=1,
+                        output=TextResult(result="ok"),
                     )
                 )
                 outcome = f"dropped:{len(bus.dropped_events)}:seen:{','.join(seen)}"

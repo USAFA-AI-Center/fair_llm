@@ -57,7 +57,7 @@ from fairlib.core.limits import (
 )
 from fairlib.core.sandbox import IsolationLevel, JsonValue
 from fairlib.core.security_context import current_isolation
-from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import _RootedTool
+from fairlib.modules.action.tools._rooted import _RootedTool
 
 DEFAULT_SHELL_EXECUTABLES: Tuple[str, ...] = (
     "sh",

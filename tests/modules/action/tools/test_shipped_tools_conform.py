@@ -70,6 +70,7 @@ from fairlib.modules.action.tools.grading_tool import (
     GradeEssayInput,
 )
 from fairlib.modules.action.tools.rag_tool import RAGQueryInput, RAGQueryTool
+from fairlib.modules.action.tools.run_python_tool import RunPythonInput, RunPythonTool
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
@@ -192,6 +193,40 @@ def _file_root(tmp_path):
     return root
 
 
+def _code_root(tmp_path):
+    """A case folder holding a submission, its tests and a script that prints."""
+    root = tmp_path / "code"
+    root.mkdir(exist_ok=True)
+    (root / "solution.py").write_text("def add(a, b):\n    return a + b\n")
+    (root / "test_solution.py").write_text(
+        "from solution import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n"
+    )
+    (root / "main.py").write_text(
+        "from solution import add\n\nprint('conformance suite output', add(1, 2))\n"
+    )
+    return root
+
+
+def _grading_root(tmp):
+    """A case folder holding a rubric, both submissions and their reviews."""
+    root = tmp / "grading"
+    root.mkdir(exist_ok=True)
+    for name, text in {
+        "rubric.md": "clarity 5",
+        "essay.txt": "An essay.",
+        "explode.txt": "EXPLODE",
+        "content.md": "fine",
+        "style.md": "fine",
+        "facts.md": "none",
+        "solution.py": "print(1)",
+        "tests.txt": "all passed",
+        "static.md": "clean",
+        "logic.md": "sound",
+    }.items():
+        (root / name).write_text(text)
+    return root
+
+
 def _rag_case(tmp) -> ToolConformanceCase:
     # The tool numbers sources per run; the suite starts a run before every
     # behavioral call, so identical queries render identically.
@@ -289,48 +324,53 @@ CASES: Dict[str, Callable] = {
         WeatherTool(), WeatherInput(query="What is the weather in Denver?"), "Denver"
     ),
     "code_execution": lambda tmp: ToolConformanceCase(
-        CodeExecutionTool(),
-        CodeExecutionInput(
-            student_code="def add(a, b):\n    return a + b\n",
-            test_code="from student_code import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n",
-        ),
+        CodeExecutionTool(_code_root(tmp), wall_seconds=60),
+        CodeExecutionInput(test_file="test_solution.py"),
         "passed",
+        failing_input=CodeExecutionInput(test_file="test_missing.py"),
+        security_manager=BasicSecurityManager(),
+    ),
+    "run_python": lambda tmp: ToolConformanceCase(
+        RunPythonTool(_code_root(tmp), wall_seconds=60),
+        RunPythonInput(file="main.py"),
+        "conformance suite output 3",
+        failing_input=RunPythonInput(file="missing.py"),
         security_manager=BasicSecurityManager(),
     ),
     "grade_essay": lambda tmp: ToolConformanceCase(
-        GradeEssayFromRubricTool(FakeLLM(_GRADE_JSON)),
+        GradeEssayFromRubricTool(FakeLLM(_GRADE_JSON), _grading_root(tmp)),
         GradeEssayInput(
-            rubric="clarity 5",
-            content_feedback="fine",
-            style_feedback="fine",
-            fact_check_results="none",
-            essay="An essay.",
+            rubric_file="rubric.md",
+            essay_file="essay.txt",
+            content_feedback_file="content.md",
+            style_feedback_file="style.md",
+            fact_check_results_file="facts.md",
         ),
         "final_score",
         failing_input=GradeEssayInput(
-            rubric="clarity 5",
-            content_feedback="fine",
-            style_feedback="fine",
-            fact_check_results="none",
-            essay="EXPLODE",
+            rubric_file="rubric.md",
+            essay_file="explode.txt",
+            content_feedback_file="content.md",
+            style_feedback_file="style.md",
+            fact_check_results_file="facts.md",
         ),
     ),
     "grade_code": lambda tmp: ToolConformanceCase(
-        GradeCodeFromRubricTool(FakeLLM(_GRADE_JSON)),
+        GradeCodeFromRubricTool(FakeLLM(_GRADE_JSON), _grading_root(tmp)),
         GradeCodeInput(
-            rubric="clarity 5",
-            test_results="all passed",
-            static_analysis="clean",
-            logic_review="sound",
-            code="print(1)",
+            rubric_file="rubric.md",
+            code_file="solution.py",
+            test_results_file="tests.txt",
+            static_analysis_file="static.md",
+            logic_review_file="logic.md",
         ),
         "final_score",
         failing_input=GradeCodeInput(
-            rubric="clarity 5",
-            test_results="all passed",
-            static_analysis="clean",
-            logic_review="sound",
-            code="EXPLODE",
+            rubric_file="rubric.md",
+            code_file="solution.py",
+            test_results_file="tests.txt",
+            static_analysis_file="static.md",
+            logic_review_file="not_written_yet.md",
         ),
     ),
     "rag_query": _rag_case,
@@ -365,12 +405,8 @@ def _with_sample_from_schema(
 
 
 # Tools with no input that refuses on the typed channel: the weather tool
-# has no failure path at all, and the code runner grades every
-# run of the tests (a failing, crashing or timed-out run is a CodeTestReport
-# with passed false) while the failures that are not a grade, a dead child
-# or a refused level, pass through as the seam's own typed errors for the
-# executor to classify.
-NO_FAILING_INPUT = {"weather", "code_execution"}
+# has no failure path at all.
+NO_FAILING_INPUT = {"weather"}
 
 # Tools whose every dispatch runs in an isolated child.
 ISOLATED_CASES = {"shell"}
@@ -378,7 +414,7 @@ ISOLATED_CASES = {"shell"}
 # Tools that run in the parent and hand model text to an isolated child
 # through the manager: on a host that cannot confine a child they refuse,
 # typed, and their case has nothing to check.
-ISOLATED_CHILD_CALLERS = {"code_execution"}
+ISOLATED_CHILD_CALLERS = {"code_execution", "run_python"}
 
 
 @pytest.mark.parametrize("key", sorted(CASES))

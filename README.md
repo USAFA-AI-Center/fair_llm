@@ -22,7 +22,7 @@ The FAIR framework is built on four core principles that guide its architecture 
   * **Prompt Engineering System**: A first-class prompt engineering system lives in `core/prompts/`, providing composable building blocks: `PromptBuilder`, `RoleDefinition`, `FormatInstruction`, `Example`, `ToolInstruction`, `WorkerInstruction`, and more. Planners merge their own mandatory format instructions with the application content these blocks provide, so prompt content and parse format cannot drift apart.
   * **MCP (Model Context Protocol) Integration**: A full `modules/mcp/` package provides first-class support for MCP tool servers. Agents can combine local FAIR tools with tools from any MCP-compatible server (stdio or SSE transport) by connecting an `MCPToolRegistry` to each server with `add_server(MCPServerConfig(...))` and combining it with a local `ToolRegistry` in a `CompositeToolRegistry`. MCP connections are configured in code through `MCPServerConfig`.
   * **Streaming Responses**: Opt-in end-to-end token streaming through the agent loop. Enable `streaming.enabled` (or pass `stream=True` to a planner or `SimpleAgent`) and every model call is consumed incrementally and published as typed events (`ModelStreamStartEvent`, `ModelStreamChunkEvent`, `ModelStreamEndEvent`) on the agent event bus, and the planner states each stream's wire format on `ModelStreamStartEvent.reply_format`. A chat surface builds one filter per planner stream with `final_answer_stream_filter(event.reply_format)` (`KVFinalAnswerStreamFilter` for the text path of a `reply_format=KEY_VALUE` planner, `JsonFinalAnswerStreamFilter` for the text path of a `reply_format=JSON_ACTION` planner at any per-turn count and for every constrained call) to extract just the final-answer text; a stream that states no format gets no filter and the surface prints the returned answer. The run's return value is unchanged. See `demos/demo_streaming_agent.py`.
-  * **Secure by Design**: The `BasicSecurityManager` screens input, enforces opt-in capability grants and an egress allowlist, and runs tools and model-written code in child processes: a tool declares `IsolationLevel.BOUNDED` to run under compute bounds, or `IsolationLevel.ISOLATED` to run in a child confined by Landlock and seccomp on Linux, and `asandbox_code_execution` runs model-written code only in an isolated child. `ShellTool` runs every command, and `CodeExecutionTool` every test run, in an isolated child. See [Security](#security).
+  * **Secure by Design**: The `BasicSecurityManager` screens input, enforces opt-in capability grants and an egress allowlist, and runs tools and model-written code in child processes: a tool declares `IsolationLevel.BOUNDED` to run under compute bounds, or `IsolationLevel.ISOLATED` to run in a child confined by Landlock and seccomp on Linux, and `asandbox_code_execution` runs model-written code only in an isolated child. `ShellTool` runs every command, and `CodeExecutionTool` and `RunPythonTool` every run of a file, in an isolated child. See [Security](#security).
   * **Reliable Structured Output**: Comes with patterns and demos (see `demo_structured_output.py`) for compelling LLMs to return clean, Pydantic-validated JSON, which is essential for reliable data extraction and tool integration.
   * **Agent Configuration Persistence**: Save and reload complete agent configurations - including prompt definitions, tool setup, and model settings - via utilities in `fairlib.modules.agent.factory`. Enables reproducible agent setups, team sharing, and prompt optimization workflows.
 
@@ -355,16 +355,45 @@ answer = result.value if result.completed else result.raised.text
   the partial output marked timed out; `kill 0`, and the `timeout` command
   when declared and it fires, end the whole call. Commands that change file
   metadata (touch, chmod, cp -p) fail in the child.
-- `CodeExecutionTool(wall_seconds=0)` runs the tests with pytest in an
-  isolated child through the manager's `asandbox_code_execution` and returns
-  a `CodeTestReport` (`exit_code`, `passed`, `stdout`, `stderr`,
-  `timed_out` and the counts `tests_collected`, `tests_passed`,
-  `tests_failed`, `tests_skipped`). It is `passed` only when pytest exited 0
-  and every collected test ran and passed; a skipped or expected-failure
-  test is not a pass. Set `wall_seconds`: with it and
-  `limits.compute.wall_seconds` both 0 a grade that hangs never returns. The grade is what the confined run
-  reports, not a tamper-proof one, because the student code shares the
+- `CodeExecutionTool(root, wall_seconds=...)` runs a pytest test file of
+  `root`, named by the model as a path relative to `root`, as
+  `python -m pytest <test_file>` would from `root`, in an isolated child
+  through the manager's `asandbox_code_execution`. The test imports the code
+  under test by its own module name (`from solution import add` for
+  `solution.py`). It returns a `CodeTestReport` (`exit_code`, `passed`,
+  `stdout`, `stderr`, `timed_out` and the counts `tests_collected`,
+  `tests_passed`, `tests_failed`, `tests_skipped`). It is `passed` only when
+  pytest exited 0 and every collected test ran and passed; a skipped or
+  expected-failure test is not a pass. The grade is what the confined run
+  reports, not a tamper-proof one, because the code under test shares the
   interpreter with pytest.
+- `RunPythonTool(root, wall_seconds=...)` runs a file of `root` as a script,
+  as `python <file>` would from `root`, in an isolated child and returns its
+  exit code, its output and whether it timed out. The script can import the
+  modules beside it and read the files of `root`.
+- Both code tools read every file of `root` in the agent's process and send
+  their contents to the child, which is never granted `root`: the run works on
+  copies and cannot change the files there. `wall_seconds` is required and
+  greater than 0, so a run that loops forever always returns. Under a
+  capability bag, the bag grants `root`'s paths, as it does for the file
+  tools.
+- `GradeCodeFromRubricTool(llm, root)` and `GradeEssayFromRubricTool(llm, root)`
+  read the rubric, the submission and each review from files of `root`, named
+  by the model as paths relative to it (`rubric_file`, `code_file` or
+  `essay_file`, and one field per review), and grade with `llm`. A file that
+  does not exist yet, such as a review not written, is a typed failure naming
+  it that the model reads as an observation.
+- The application fills `root` (a case folder of a submission, its tests, a
+  rubric and the reviews other agents write, for example) and the model names
+  files in it:
+
+  ```python
+  case = Path(tmp)  # the application writes solution.py, test_solution.py here
+  registry.register_tool(RunPythonTool(case, wall_seconds=30))
+  registry.register_tool(CodeExecutionTool(case, wall_seconds=60))
+  registry.register_tool(GradeCodeFromRubricTool(llm, case))
+  executor = ToolExecutor(registry, BasicSecurityManager.from_settings(settings))
+  ```
 
 See docs/SECURITY.md and docs/THREAT_MODEL.md in the source distribution for
 the full boundary.
@@ -386,6 +415,7 @@ The `demos/` directory contains executable scripts that are the best way to lear
   * `demo_bounded_tool_evaluation.py`: A security manager with `ComputeBounds` is handed to the executor and `AdvancedCalculusTool`, which declares `IsolationLevel.BOUNDED`, runs in a bounded child; the child that overruns is killed, the typed `RESOURCE_EXHAUSTED` observation reaches the model, and the model reacts (`FAIR_LLM_DEMO_MODEL`).
   * `demo_secure_configuration.py`: Default-deny capability grants on a local model: an empty `CapabilityBag` refuses the model, a narrow bag lets the agent read a granted file and refuses an ungranted one as `CAPABILITY_DENIED`, the same grants written as `security.grants` build the manager through `BasicSecurityManager.from_settings`, then the same `ReadFileTool` declared `IsolationLevel.ISOLATED` on its instance runs every read in a confined child that reaches only the granted paths, reported through `BoundedRunEvent` and `CapabilityDeniedEvent`; a host without the isolated level (`available_levels()`) refuses the tool with a typed `SandboxUnavailableError` (`FAIR_LLM_DEMO_MODEL`).
   * `demo_sandboxed_edit_run.py`: An agent with the rooted read and edit tools and `ShellTool` fixes a failing check script under one granted project root: every shell command runs in an isolated child that writes only that root and its scratch directory, under a per-call timeout, reported through `BoundedRunEvent`; with no bag an isolated `read_file` reads its declared root and refuses a path outside it (Qwen2.5-14B-Instruct through the `HuggingFaceAdapter`).
+  * `demo_write_run_fix.py`: An agent with `WriteFileTool` (creates a new file), `EditFileTool` (changes an existing one by an exact, unique substring), `ReadFileTool` and `RunPythonTool` rooted at a case folder creates a small parser from a spec, edits it, and runs the application's `check.py` in an isolated child until it exits 0; every run is read off the event bus as a typed `PythonRunResult` (`ToolCallPostEvent.output`), and the verdict is the exit code of the last run of `check.py` (`FAIR_LLM_DEMO_MODEL`).
   * `demo_rag_from_documents.py`: A deep dive into Retrieval-Augmented Generation using ChromaDB.
   * `demo_two_sided_grounding.py`: Cite-only source injection plus post-generation citation verification with a local HuggingFace model (`FAIR_LLM_DEMO_MODEL`).
   * `demo_agent_usage_telemetry.py`: A `SimpleAgent` reports token usage and a forced `LENGTH` truncation through `ModelInvocationEvent` on its own bus, under Ollama and HuggingFace with no provider-specific code (`FAIR_LLM_DEMO_MODEL`, `FAIR_LLM_DEMO_HF_MODEL`).
@@ -396,7 +426,7 @@ The `demos/` directory contains executable scripts that are the best way to lear
   * `demo_request_shape_across_routes.py`: One calculator agent on a HuggingFace, an Ollama and a Gemini model, printing each request's role sequence from `ModelRequestEvent` (the same on all three) and whether the call carried the planner's action schema, and the exact prompt the local models read, with the observation a user turn in position (`FAIR_LLM_DEMO_MODEL`, `FAIR_LLM_DEMO_OLLAMA`, `FAIR_LLM_DEMO_GEMINI`, `GEMINI_API_KEY`).
   * `demo_constrained_tool_input.py`: Constrained decoding on an Ollama and a HuggingFace model (`fair-llm[grammar]`): one planner step printing whether the call carried the action schema (`ModelRequestEvent.response_schema_digest`), the raw JSON action object and the executor accepting its input, then a contrast run with `constrained_decoding=False` on the strict key-value text path (`FAIR_LLM_DEMO_MODEL`, `FAIR_LLM_DEMO_OLLAMA`).
   * `mcp/demo_multi_agent_research_team.py`: The most advanced agent demo. A manager delegates to researcher, analyst and writer workers through `WorkerAgentTool` and `build_worker_manager`; the researcher's web search comes from a Brave Search MCP server merged in through `CompositeToolRegistry`.
-  * `autograders/demo_committee_of_agents_*.py`: Practical examples of the multi-agent architecture applied to autograding essays and code; the helpers both share live in `demos/autograders/autograder_common.py`.
+  * `autograders/demo_committee_of_agents_*.py`: Practical examples of the multi-agent architecture applied to autograding essays and code, each submission graded from its own case folder; the helpers both share (the agent factory, the case-folder clerk and the console printers) live in `demos/autograders/autograder_common.py`.
   * `demo_orchestration_layer.py`: Leased durable work queue with `CheckpointWorkRunner` crash/resume via session store and `CostBudget`, its caps set through `limits.orchestration` with `settings_overlay` (`FAIR_LLM_DEMO_MODEL`).
 
 ## Learn with Our Developer's Guide
@@ -419,7 +449,7 @@ The FAIR Agentic Framework is organized into a modular architecture. Below is an
       * `agent/`: Agent definitions (`SimpleAgent`), the workers-as-tools fan-out path (`WorkerAgentTool`, `build_worker_manager`), and the agent factory (`factory` - build agents from config files, save them back).
       * `planning/`: Reasoning engines - `ReActPlanner`, the one text planner, whose `reply_format` (`ReplyFormat.JSON_ACTION` by default, or `ReplyFormat.KEY_VALUE` for smaller/local models) and `max_actions_per_turn` (several tool calls per turn above 1) are settings, and the key-value reply reader (`key_value_reply`). Planners contribute only their mandatory format rules and the live tool/worker catalog to the prompt - all other content (role, examples) is supplied by your application.
       * `mcp/`: Full **Model Context Protocol** support - `MCPClient`, `MCPToolAdapter`, `MCPToolRegistry`, and `MCPServer`. Supports both `stdio` and `SSE` transports.
-      * `action/`: The `ToolExecutor`, `ToolRegistry`, `CompositeToolRegistry` (merges multiple registries for hybrid local+MCP setups), and the tool library - built-in tools (`SafeCalculatorTool`, `WeatherTool`, the rooted file tools, and `ShellTool`, which runs every command in an isolated child) and domain tools (`RAGQueryTool`, `GradeEssayFromRubricTool`, `GradeCodeFromRubricTool`, `CodeExecutionTool`, `AdvancedCalculusTool`). Web search, plotting and web data extraction come from an MCP server's tools, configured with `MCPServerConfig` and merged in through `CompositeToolRegistry`.
+      * `action/`: The `ToolExecutor`, `ToolRegistry`, `CompositeToolRegistry` (merges multiple registries for hybrid local+MCP setups), and the tool library - built-in tools (`SafeCalculatorTool`, `WeatherTool`, the rooted file tools, and `ShellTool`, which runs every command in an isolated child) and domain tools (`RAGQueryTool`, `GradeEssayFromRubricTool`, `GradeCodeFromRubricTool`, `CodeExecutionTool`, `RunPythonTool`, `AdvancedCalculusTool`). Web search, plotting and web data extraction come from an MCP server's tools, configured with `MCPServerConfig` and merged in through `CompositeToolRegistry`.
       * `memory/`: Short-term (`WorkingMemory`, `SummarizingMemory`) and long-term/RAG memory components (`FaissVectorStore`, `ChromaDBVectorStore`, `InMemoryVectorStore`, `SentenceTransformerEmbedder`, `SimpleRetriever`, `CrossEncoderRerankingRetriever`), all importable from `fairlib`.
       * `perception/`: Input preprocessing components (`TextParser`, `EchoPreprocessor`).
       * `communication/`: Agent-to-agent communication (`InMemoryCommunicator`).
@@ -467,7 +497,8 @@ fair_llm/
 |   |   |   |   |-- composite_registry.py  (CompositeToolRegistry)
 |   |   |   |   |-- grading_tool.py
 |   |   |   |   |-- rag_tool.py
-|   |   |   |   `-- registry.py
+|   |   |   |   |-- registry.py
+|   |   |   |   `-- run_python_tool.py     (RunPythonTool, PythonRunResult)
 |   |   |   `-- executor.py
 |   |   |-- agent/
 |   |   |   |-- factory.py                 (save_agent_config, load_agent)

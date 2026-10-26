@@ -243,7 +243,7 @@ limits:
     max_upload_name_chars: 0     # stored upload filename
     max_upload_mb: 0             # one uploaded file's content, in megabytes
   files:
-    max_read_bytes: 0            # file read tool result
+    max_read_bytes: 0            # file read tool result, and each file a grading tool reads
     max_write_bytes: 0           # file write tool input
   shell:
     default_timeout_seconds: 0   # applied when a call passes no timeout; 0 = none
@@ -293,11 +293,12 @@ limits:
     # own. The bounded child holds no egress allowlist, so a tool that
     # reaches the network is refused; a manager's capability bag travels
     # to the child and is enforced there. Do not name run_code_with_tests
-    # (CodeExecutionTool) here: it already runs its work in a child of its
-    # own through the dispatch's manager. Named here, it runs inside a
-    # bounded child, and a bounded child does not start another: its own run
-    # is refused there with SandboxUnavailableError naming this setting,
-    # reported as the tool's failure.
+    # (CodeExecutionTool) or run_python (RunPythonTool) here: each already
+    # runs its work in a child of its own through the dispatch's manager.
+    # Named here, it runs inside a bounded child, and a bounded child does
+    # not start another: its own run is refused there with
+    # SandboxUnavailableError naming this setting, reported as the tool's
+    # failure.
     # Example:
     #   tools:
     #     advanced_calculus_tool: {cpu_seconds: 8, wall_seconds: 10}

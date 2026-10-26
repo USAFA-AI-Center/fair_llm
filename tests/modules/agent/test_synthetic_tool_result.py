@@ -175,12 +175,14 @@ async def test_agent_batch_applies_synthetic_when_observation_is_none(
         observation=None,  # type: ignore[arg-type]
         succeeded=True,
         side_effect=SideEffect.READ_ONLY,
+        output=TextResult(result=""),
     )
     ok_result = ToolCallResult(
         tool_name="calc_b",
         observation="ok",
         succeeded=True,
         side_effect=SideEffect.READ_ONLY,
+        output=TextResult(result="ok"),
     )
 
     async def _emitting_batch(calls, *, step=None, call_indices=None, **_kw):
@@ -207,6 +209,7 @@ async def test_agent_batch_applies_synthetic_when_observation_is_none(
                     observation=res.observation,
                     call_index=i,
                     error=res.error,
+                    output=res.output,
                 )
             )
         return results

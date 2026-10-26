@@ -1237,6 +1237,7 @@ class SimpleAgent(BaseAgent):
                         observation=error.render_observation(),
                         succeeded=False,
                         error=error,
+                        output=None,
                     )
                 elif not isinstance(result.observation, str):
                     result = dataclasses.replace(
