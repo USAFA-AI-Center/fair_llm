@@ -43,12 +43,6 @@ is on disk. Where a file must never be invalid, check it before the write
 with a pre-tool hook. That works only when the tool input holds the whole
 new content, as write_file's does, and not a substring, as edit_file's does.
 
-Watch the console for each tool call, each check that passes or fails with
-its feedback, the agent's answer, and settings.json as the agent left it,
-with whether it validates. A run that reaches its step limit prints that
-it stopped there, then the file as the agent left it. The folder is
-removed when the demo exits.
-
 Requirements: a local HuggingFace model (transformers; a GPU is
 recommended). The default model is qwen25-14b. The first run may download
 weights. Set FAIR_LLM_DEMO_MODEL to override the default (a
@@ -216,7 +210,7 @@ async def main() -> None:
             tool_executor=ToolExecutor(tool_registry),
             memory=WorkingMemory(max_size=30),
             max_steps=12,
-            action_verifier=check.verify,
+            action_verifier=check.verify, # here we pass the callable verifing all tool outputs
         )
         agent.events.subscribe(ToolCallPostEvent, _on_tool_call)
         agent.events.subscribe(ActionVerificationEvent, _on_verification)
