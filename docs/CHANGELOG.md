@@ -2012,8 +2012,8 @@ project follows Semantic Versioning 2.0.0 as
   an expression that used `True` or `False` as 1 or 0 writes the number.
 - The observation of a tool call the action verifier rejects is the tool's observation followed by: `Verification
   failed: tool '<tool_name>' ran, and any change it made stands, but the application rejected its result.`, then
-  `Reason: <feedback>` (the bounded feedback), then `Correct it with another tool call before you answer; the rejected
-  result is not an answer.` It is built by `rejected_tool_observation` in `fairlib.core.tool_observations`.
+  `Reason: <feedback>` (the bounded feedback), then `Undo or correct it with another tool call before you answer; the
+  rejected result is not an answer.` It is built by `rejected_tool_observation` in `fairlib.core.tool_observations`.
 - A failed tool call's observation, `ToolInvocationError.render_observation()`, is `Error in tool '<name>': <message>
   The call did not work, and there is no result from it.` `ToolInputValidationError` and `ResourceExhaustedError`
   add their guidance (the expected input, the partial output and the bound) after that sentence. A message whose last

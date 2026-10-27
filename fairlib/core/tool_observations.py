@@ -24,16 +24,17 @@ def rejected_tool_observation(tool_name: str, observation: str, feedback: str) -
 
     The tool's own observation comes first, then text saying the tool ran
     and any change it made stands, that the application rejected its
-    result and why, and that the model corrects it with another tool call
-    before it answers, because the rejected result is not an answer. A
-    model reading it neither redoes a change that took effect nor reports
-    the rejected result. The caller bounds feedback; the rest is fixed text.
+    result and why, and that the model undoes or corrects it with another
+    tool call before it answers, because the rejected result is not an
+    answer. A model reading it neither redoes a change that took effect nor
+    reports the rejected result. The caller bounds feedback; the rest is
+    fixed text.
     """
     return (
         f"{observation}\n\n"
         f"Verification failed: tool '{tool_name}' ran, and any change it made "
         "stands, but the application rejected its result.\n"
         f"Reason: {feedback}\n"
-        "Correct it with another tool call before you answer; the rejected "
-        "result is not an answer."
+        "Undo or correct it with another tool call before you answer; the "
+        "rejected result is not an answer."
     )

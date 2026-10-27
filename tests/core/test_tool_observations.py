@@ -31,6 +31,6 @@ def test_a_rejection_keeps_the_observation_and_says_the_change_stands():
         "Verification failed: tool 'edit_file' ran, and any change it made "
         "stands, but the application rejected its result.\n"
         "Reason: the port must be 80\n"
-        "Correct it with another tool call before you answer; the rejected "
-        "result is not an answer."
+        "Undo or correct it with another tool call before you answer; the "
+        "rejected result is not an answer."
     )

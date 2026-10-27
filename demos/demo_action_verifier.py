@@ -8,9 +8,9 @@ agent commits the observation to memory. A failed check emits
 ActionVerificationEvent and appends three lines to the observation, which
 the agent reads on its next step: "Verification failed: tool '<name>' ran,
 and any change it made stands, but the application rejected its result.",
-then the reason, the verifier's feedback, and then what to do: correct it
-with another tool call before answering, since the rejected result is not
-an answer.
+then the reason, the verifier's feedback, and then what to do: undo or
+correct it with another tool call before answering, since the rejected
+result is not an answer.
 
 The demo writes settings.json for an inventory service into a temporary
 folder. The application's rules for that file are a Pydantic model,
