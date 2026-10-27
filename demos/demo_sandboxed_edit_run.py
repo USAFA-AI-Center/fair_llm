@@ -1,29 +1,32 @@
 # <NOT_REVIEWED>
-# demo_sandboxed_edit_run.py
-
 """
-Sandboxed read-edit-run loop with the mutating standard tools.
+An agent fixes a bug with the file tools and checks the fix in a sandboxed shell.
 
-This demo extends the agentic-search demo from a read-only navigator into an
-agent that can change the project and run it. It is given the read tools
-(list_dir, glob, grep, read_file) plus the mutating ones (edit_file, write_file)
-and the shell tool, all confined to one directory, and asked to fix a bug: a
-check script fails, and the agent must find the cause, edit the source, and run
-the check through the shell to confirm the fix.
+Overview:
+    A tiny project's check script fails. A SimpleAgent with the read, edit and
+    shell tools, all confined to the project directory, finds the bug, edits the
+    source and reruns the check. Last, an isolated read_file with no capability
+    bag reads inside its root and is refused outside it.
 
-Two containment boundaries are on display. Every file tool is confined to the
-granted root, so an edit cannot land outside the project. The shell tool runs
-every command in an isolated child process: the executor's security manager
-(BasicSecurityManager) carries a capability bag that grants the tools, the
-agent's model and the project root, and the kernel confines the child to the
-shell's declared path grant (its root, written) cut to that bag. Each shell
-call runs under a timeout, after which the command and everything it started
-are ended. The demo prints every tool call with its input as it returns, a
-BoundedRunEvent for every shell call naming the level the child reached, and
-at the end the shell output of the last check the agent ran. Last, with no bag
-at all, an isolated read_file reads the fixed source from its declared root
-alone, its child run and call printed as events, and a read of a file
-outside that root is refused typed.
+Teaches:
+    - ShellTool, EditFileTool, ReadFileTool: tools confined to one root directory
+    - CapabilityBag, BasicSecurityManager: the grants every tool call is held to
+    - IsolationLevel.ISOLATED: set on a tool to run each call in a confined child
+    - BoundedRunEvent: one event per child run, with the level it reached
+
+You will see:
+    Each tool call with its input and result, a BoundedRunEvent per shell call,
+    the agent's answer and the fixed calculator.py on disk; last, the read
+    outside the root refused with a typed error.
+
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 30 GB
+    - Sandbox: Linux x86_64 with Landlock ABI 4 or later and seccomp
+    - Model: Qwen/Qwen2.5-14B-Instruct
+
+Run:
+    python demos/demo_sandboxed_edit_run.py
 """
 
 import asyncio

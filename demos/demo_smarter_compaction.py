@@ -1,30 +1,31 @@
 # <NOT_REVIEWED>
 """
-Demo: smarter SummarizingMemory compaction, live.
+SummarizingMemory keeps a live agent's history inside a token budget.
 
-A real model drives a SimpleAgent that reads files, and its memory is a
-SummarizingMemory configured with every smarter-compaction feature:
+Overview:
+    A file-reading agent answers four questions under a tight budget. A huge
+    build.log observation is snipped without the model, the conversation is
+    later summarized by the model, and after each compaction config.py is
+    re-read and pinned into history, so the last question about it is
+    answerable though the agent never read it.
 
-  (a) Token-budget trigger: max_context_tokens bounds the history, and
-      overhead_token_count adds the system prompt and tool catalog that
-      sit outside memory (measured from the planner's own prompt below).
-  (b) Cheap deterministic snip: when one huge tool observation blows the
-      budget, the memory first cuts the middle out of long observations
-      (head and tail kept) and skips the LLM when that alone is enough.
-      The event reason is cheap_pass_sufficient.
-  (c) LLM summarization with role-faithful reinjection: when the message
-      limit is exceeded, the real model summarizes the middle of the
-      conversation and the summary comes back as a user/assistant
-      exchange, so role alternation holds.
-  (d) Re-grounding: after every compaction a PathArtifactReGrounder
-      re-reads a ground-truth file (config.py here) and pins its fresh
-      text into history. The agent never reads config.py itself, yet the
-      last question about it is answerable, because the re-grounded copy
-      is in context.
+Teaches:
+    - SummarizingMemory: compacts by token budget and message count, snipping
+        long observations before it summarizes
+    - PathArtifactReGrounder: re-reads files after each compaction and pins them
+    - MemorySummarizedEvent: one event per compaction, with reason and summary
 
-Every MemorySummarizedEvent is printed as it arrives on the agent's bus,
-with the history layout after each turn, so each feature is visible as the
-live agent trips it. Set FAIR_LLM_DEMO_MODEL to override the default model.
+You will see:
+    Each MemorySummarizedEvent and the history after each turn; the point is the
+    last answer, which gives MAX_RETRIES from the re-grounded config.py.
+
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 30 GB
+    - Model: qwen25-14b; set FAIR_LLM_DEMO_MODEL to override
+
+Run:
+    python demos/demo_smarter_compaction.py
 """
 
 from __future__ import annotations

@@ -1,47 +1,36 @@
 # <NOT_REVIEWED>
-# demo_request_shape_across_routes.py
 """
-One agent, three providers, one request shape.
+Show that every provider receives the same request shape.
 
-fairlib sends every model the same portable conversation: one leading system
-message, then user and assistant turns in order, with a tool's observation
-reaching the model as a user turn in position and joined with the
-continuation prompt into one turn. No adapter moves, folds or drops a turn,
-and a system message after the conversation begins is refused rather than
-sent. This demo shows that from the outside.
+Overview:
+    The same calculator agent runs on a Hugging Face model, an Ollama model and
+    Gemini. The demo prints the role sequence each provider received per call,
+    the prompt the two local models read, and how user text that spells chat
+    control tokens reaches a local model.
 
-It builds the same calculator agent (the same planner class, the same one
-tool, the same question) on three routes: a Hugging Face model loaded with
-transformers, a model served by Ollama, and Google Gemini. It subscribes to
-each agent's event bus and prints, for every model call, the role sequence
-the provider received (ModelRequestEvent). It then prints the three
-second-call sequences side by side with a word saying whether they are
-identical, and the exact prompt text the two local models read for their
-second call (the adapters are built with capture_rendered_prompt=True): the
-observation sits in a user turn after the assistant turn, the continuation
-follows it in the same turn, and the only system turn is the first.
+Teaches:
+    - ModelRequestEvent: per model call, the roles sent, whether the action
+        schema was carried, and the rendered prompt
+    - capture_rendered_prompt=True: makes a local adapter publish the rendered
+        prompt
+    - control_token_texts: the control-token texts a local model declares
 
-Every call line also states whether the call carried the planner's action
-schema (ModelRequestEvent.response_schema_digest is set): each of the three
-models declares response_schema, so the planner constrains its reply to one
-JSON action object on every route, under each provider's own request field.
+You will see:
+    The second-call role sequences, identical across the three routes: one
+    leading system turn, and the tool observation in a user turn. The forged
+    control text "opened no turn".
 
-Last, the demo sends each local model one request whose user text spells
-the chat template's own control strings (an end-of-turn, a system turn, a
-tool-call tag) and one clean request, and prints how often each of the
-model's declared control-token texts (control_token_texts) appears in the
-prompt the model read for each. The counts are equal: the forged text
-reaches the model as text and opens no turn. On the Ollama route the
-vocabulary comes from the server's /api/show reply, read on the first
-request whose text holds < or [.
+Prerequisites:
+    - Packages: pip install "fair-llm[gemini,local]"
+    - Hardware: a GPU with about 16 GB (for the Hugging Face model)
+    - Services: Ollama on localhost:11434
+    - Keys: GEMINI_API_KEY (or GOOGLE_API_KEY)
+    - Models: qwen25-7b (Hugging Face), qwen2.5:14b (Ollama) and
+        gemini-3.6-flash; set FAIR_LLM_DEMO_MODEL, FAIR_LLM_DEMO_OLLAMA and
+        FAIR_LLM_DEMO_GEMINI to override
 
-Set FAIR_LLM_DEMO_MODEL for the Hugging Face model (default qwen25-7b),
-FAIR_LLM_DEMO_OLLAMA for the Ollama model (default qwen2.5:14b, served at
-localhost:11434) and FAIR_LLM_DEMO_GEMINI for the Gemini model (default
-gemini-3.6-flash). GEMINI_API_KEY must be set; without it the demo prints
-the adapter's typed refusal and exits non-zero.
-
-Run: PYTHONPATH=. python demos/demo_request_shape_across_routes.py
+Run:
+    python demos/demo_request_shape_across_routes.py
 """
 
 import asyncio

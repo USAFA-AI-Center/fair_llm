@@ -1,23 +1,33 @@
 # <NOT_REVIEWED>
-# demo_advanced_calculator_calculus.py
-r"""
-This script demonstrates how to assemble a single intelligent agent that can reason,
-respond, and use tools in a mathematically rich environment.
+"""
+An agent does arithmetic and calculus with two tools.
 
-The agent supports:
-    1. Basic arithmetic calculations using SafeCalculatorTool
-    2. Symbolic calculus operations (derivatives and integrals) using AdvancedCalculusTool
+Overview:
+    A SimpleAgent answers the math questions you type, choosing
+    SafeCalculatorTool for arithmetic and AdvancedCalculusTool for
+    derivatives and integrals. Symbolic input (d/dx, the integral sign) is
+    rewritten into the calculus tool's call syntax before the agent sees it,
+    and every question starts from a clean history.
 
-This serves as a practical tutorial for combining multiple tools under the FAIR-LLM framework.
-Every tool call is printed as it happens (tool name, the input the agent chose,
-and the result), so you can see which tool answered each question. When a
-symbolic form (the integral sign, "d/dx") is typed, the line the parser
-rewrote it to is printed before the agent runs.
+Teaches:
+    - SafeCalculatorTool and AdvancedCalculusTool: arithmetic and symbolic
+        calculus tools
+    - ToolRegistry: one agent with several tools; the model picks one per
+        question
+    - ToolCallPostEvent: each tool call as it happens
 
-The session reads questions from stdin, so a scripted run can feed the
-symbolic forms too, for example:
-    printf 'What is (50 + 25) / 5?\nd/dx x**2 + sin(x)\n∫0 to 1 (1 / (1 + x**2)) dx\nexit\n' \
-        | PYTHONPATH=. python demos/demo_advanced_calculator_calculus.py
+You will see:
+    For each question, the rewritten form when the input was symbolic, one
+    [tool] line per call with its input and result, and the agent's answer.
+    Type exit or quit to end.
+
+Prerequisites:
+    - Packages: pip install "fair-llm[local,math]"
+    - Hardware: a GPU with about 30 GB
+    - Model: qwen25-14b
+
+Run:
+    python demos/demo_advanced_calculator_calculus.py
 """
 
 import asyncio

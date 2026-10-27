@@ -1,20 +1,28 @@
 # <NOT_REVIEWED>
-# demo_multi_agent_isolation.py
 """
-Multi-agent isolation with capability attenuation.
+Isolate a worker agent and narrow what it may do with a capability bag.
 
-A real local model (HuggingFaceAdapter) drives a manager and an isolated
-worker under a parent CapabilityBag. Shows:
+Overview:
+    A manager delegates an arithmetic subtask to a calculator worker under a
+    parent CapabilityBag. The worker starts each delegation with fresh memory,
+    is denied a tool the bag does not grant, and cannot be given a wider bag.
 
-  - Fresh memory each delegation (prior history does not leak)
-  - Provenance-tagged WorkerSummaryResult (not a transcript)
-  - Opt-in communicator handoff of the summary only
-  - Child bag attenuates tools; ungranted tools are denied
-  - Model axis: parent must grant the worker model id for spawn to succeed
-  - A manager that carries a bag must be told the bag its workers run under
+Teaches:
+    - build_worker_manager and WorkerAgentTool: a manager that delegates to a
+        worker wrapped as a tool
+    - CapabilityBag: the tools and models a run is granted; a worker bag may
+        only narrow it, or the spawn raises CapabilityAttenuationError
+    - InMemoryCommunicator: receives the worker's summary, not its transcript
 
-Requirements: a local HuggingFace model (transformers; GPU recommended).
-The first run downloads the weights. Set FAIR_LLM_DEMO_MODEL to override.
+You will see:
+    The refusal of a bagged manager built without capability_bag, the
+    manager's answer, the summary with its provenance, "prior history leaked
+    into worker: False", the denied shell call, and the blocked widening.
+
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 16 GB
+    - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/demo_multi_agent_isolation.py

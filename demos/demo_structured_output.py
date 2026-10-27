@@ -1,20 +1,28 @@
 # <NOT_REVIEWED>
-# demo_structured_output.py
-"""Structured output: an agent whose final answer must be valid JSON.
+"""
+An agent whose final answer must be JSON matching a Pydantic schema.
 
-Many applications need a form filled in, not prose: parse a resume into
-skills, turn an email into a calendar event, pull a rating out of a review.
-The pattern here is a Pydantic schema plus the agent's validator surface:
+Overview:
+    An agent with no tools extracts a user profile from a paragraph. A validator
+    parses each final answer as the UserProfile schema and rejects one that does
+    not fit, with the error as feedback, so the agent rewrites it.
 
-    response = await agent.arun(text, validator=conforms_to_schema, max_retries=3)
+Teaches:
+    - SimpleAgent.arun(validator=, max_retries=): checks the final answer and
+        retries the rewrite
+    - Verdict: what a validator returns, approve() or reject(feedback)
+    - ValidatorRejectedError: raised when no answer passes within max_retries
 
-The agent runs once, then hands its final answer to the validator. A reply
-that does not parse as the schema is rejected with the validation error as
-feedback, and only the wrap-up is rewritten; after max_retries the framework
-raises a typed ValidatorRejectedError instead of returning a broken reply.
+You will see:
+    Each rejected draft, then the extracted profile as indented JSON.
 
-Requires a local model; defaults to HuggingFaceAdapter("qwen25-7b").
-Set FAIR_LLM_DEMO_MODEL to override.
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 16 GB
+    - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
+
+Run:
+    python demos/demo_structured_output.py
 """
 
 import asyncio

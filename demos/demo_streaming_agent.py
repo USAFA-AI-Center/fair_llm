@@ -1,31 +1,28 @@
 # <NOT_REVIEWED>
-# demos/demo_streaming_agent.py
 """
-Stream an agent's model calls end-to-end as typed events.
+Stream an agent's model calls as typed events and pick out the final answer.
 
-A real local model answers one question with streaming enabled, twice:
-once on the constrained path (the model declares response_schema, so the
-planner sends its action schema and the reply is one JSON action object)
-and once with constrained_decoding=False (the text path, where the
-planner's KEY_VALUE reply format asks for key-value lines). Two consumers
-subscribe to each run:
+Overview:
+    A calculator agent answers one question with streaming on, twice: with
+    constrained decoding (the reply is a JSON action) and without (key-value
+    text lines). One consumer prints every chunk; another prints only the
+    final-answer text.
 
-  1. A raw-feed consumer prints every ModelStreamChunkEvent delta as it
-     arrives - the whole completion, thought and action included, the
-     way a trace or debugging surface would watch it.
-  2. A chat-surface consumer builds one filter per planner stream from
-     the reply_format the planner states on ModelStreamStartEvent
-     (final_answer_stream_filter) and prints only the final-answer text -
-     the way a chat UI or an avatar app would speak it. It never asks
-     which planner or which path produced the stream.
+Teaches:
+    - ModelStreamStartEvent, ModelStreamChunkEvent, ModelStreamEndEvent: a
+        stream's start (with its reply_format), text deltas and end
+    - final_answer_stream_filter: a filter for a reply_format that passes only
+        the final-answer text
+    - SimpleAgent(stream=True), ReActPlanner(stream=True): turn streaming on
 
-The run's return value is identical to a non-streaming run; streaming
-changes how the model call is consumed and observed, not the result.
+You will see:
+    Each stream's raw feed, then the filtered final-answer text beside the
+    returned answer; the point is that the two match.
 
-Requirements: a local HuggingFace model (transformers; a GPU is
-recommended) and the grammar extra (pip install "fair-llm[grammar]"), so
-the adapter declares response_schema. The first run downloads the
-weights. Set FAIR_LLM_DEMO_MODEL to override the default.
+Prerequisites:
+    - Packages: pip install "fair-llm[grammar]"
+    - Hardware: a GPU with about 16 GB
+    - Model: Qwen/Qwen2.5-7B-Instruct; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/demo_streaming_agent.py

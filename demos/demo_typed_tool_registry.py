@@ -1,27 +1,28 @@
 # <NOT_REVIEWED>
-# demo_typed_tool_registry.py
-
 """
-Scoping an agent's toolset with a typed registry and tool groups.
+Scope an agent's tools to one group of a larger registry.
 
-A registry can hold every tool an application owns, but a single agent should
-only see the tools its job needs - least privilege, the same principle that
-keeps a tool that touches the filesystem on a short leash. This demo builds one
-broad registry (a calculator plus the four file tools), bundles just the
-read-only search tools into a "file_search" group, and hands that group - and
-nothing else - to an agent as its complete toolset. The agent then answers a
-question about a small project tree it has to navigate, proving the scoped
-toolset is enough to do the job and that the agent never had reach to anything
-outside the group. Every tool call the agent makes is printed from the event
-bus, so the run shows it only ever calls tools from the group.
+Overview:
+    A registry holds a calculator and four file tools rooted at a small
+    project tree. Three read-only search tools are grouped as file_search, and
+    an agent whose only tools are that group answers a question about the tree.
 
-Two parts of the registry contract carry this:
-- get(ToolType) assembles the group with type-safe lookups, so the wiring is
-  checked at the call site rather than keyed on fragile strings.
-- get_group(name) returns a registry view holding just the group's tools, which
-  drops straight into a ToolExecutor and a planner exactly like any registry.
+Teaches:
+    - ToolRegistry.get: looks a registered tool up by its class
+    - ToolRegistry.register_group and get_group: name a set of tools, then get a
+        registry holding only them
+    - ToolCallPostEvent: one event per tool call, read from the agent's event bus
 
-This is an end-to-end agent run on a local model. Run:
+You will see:
+    The full registry, the agent's smaller toolset, each tool call the agent
+    makes (every one from the group), and the agent's answer.
+
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 30 GB
+    - Model: Qwen/Qwen2.5-14B-Instruct
+
+Run:
     python demos/demo_typed_tool_registry.py
 """
 

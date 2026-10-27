@@ -1,22 +1,27 @@
 # <NOT_REVIEWED>
-# demo_usage_telemetry.py
 """
-Read the per-call telemetry a fairlib adapter attaches to every reply.
+Read the token counts, duration and stop reason an adapter attaches to a reply.
 
-An adapter surfaces the provider's usage block on every reply. The Message
-it returns carries a Usage record: prompt and completion token counts,
-the call's duration, the model, and why generation stopped - a normalized
-DoneReason plus the raw provider string. The caller reads it off the
-reply, the same object it already holds; nothing touches a provider
-payload shape.
+Overview:
+    The demo makes one ordinary call through OllamaAdapter, then repeats it
+    with a two-token output budget so the model is cut off mid-answer.
 
-The demo makes one ordinary call and prints what it cost, then forces a
-truncation (a tiny output budget) so the model stops mid-answer. That
-second call is the point: a length cutoff arrives as done_reason LENGTH,
-an observable typed signal, instead of a 200 response with quietly
-truncated content that a pipeline would mistake for a complete answer.
+Teaches:
+    - Message.usage: the Usage record on every reply (tokens, duration, model,
+        stop reason)
+    - DoneReason: the normalized stop reason; LENGTH means the output budget ran out
 
-Set FAIR_LLM_DEMO_MODEL to pick the local model served by Ollama.
+You will see:
+    Each reply with its usage fields. The point is the second call, whose
+    done_reason is length.
+
+Prerequisites:
+    - Packages: pip install fair-llm
+    - Services: Ollama on localhost:11434
+    - Model: qwen3-vl-instruct-16k; set FAIR_LLM_DEMO_MODEL to override
+
+Run:
+    python demos/demo_usage_telemetry.py
 """
 
 import os

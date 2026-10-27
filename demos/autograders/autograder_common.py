@@ -1,14 +1,21 @@
 # <REVIEWED_APPROVED>
-# autograder_common.py
-"""Helpers the two committee autograder demos share.
+"""
+Helpers the two committee autograder demos share.
 
-create_agent builds one committee seat, CaseClerk files the committee's
-reviews into a submission's case folder and keeps its grade, assistant_turn
-writes one turn of the manager's prompt examples, watch_seat and
-show_schedule print what a seat and the manager's scheduler do, and
-format_report and score_line render a grade as plain text. Every fairlib name here comes from
-the fairlib package root. The demos run as scripts, so this folder is on
-the import path and they import this file by its module name.
+Overview:
+    create_agent builds one committee seat, a stateless SimpleAgent over its
+    tools. CaseClerk files each review a seat returns into the case folder
+    and keeps the grade, both taken from the typed output a
+    ToolCallPostEvent carries. watch_seat and show_schedule print what a
+    seat and the manager's scheduler do, assistant_turn writes one turn of
+    the manager's prompt examples, and format_report and score_line render
+    a grade as text.
+
+Used by:
+    - demos/autograders/demo_committee_of_agents_coding_autograder.py
+    - demos/autograders/demo_committee_of_agents_essay_autograder.py
+    They run as scripts, so this folder is on the import path and they
+    import it as autograder_common.
 """
 
 from __future__ import annotations

@@ -1,40 +1,33 @@
 # <NOT_REVIEWED>
-"""Default-deny agent configuration against a real local model.
+"""
+Default-deny security: an agent uses only what its capability bag grants.
 
-Loads HuggingFaceAdapter (FAIR_LLM_DEMO_MODEL, default
-Qwen/Qwen2.5-7B-Instruct) and shows three halves with the same builder the
-docs pin, the same grants read from settings, then the same grants with the
-file tool isolated:
+Overview:
+    A SimpleAgent with read_file runs in five parts: an empty bag refuses the
+    model itself (a), a narrow bag lets it read a granted file (b) and refuses
+    an ungranted one (c), the same grants come from settings (d), and the read
+    runs in a confined child process (e).
 
-  (a) empty bag refuses the model before any generation
-  (b) a narrow bag lets the agent read a granted file and answer
-  (c) the same bag refuses an ungranted path as CAPABILITY_DENIED
-  (d) the same grants written as settings.security.grants: the manager
-      BasicSecurityManager.from_settings builds carries that bag, and the
-      granted read completes under it
-  (e) the read tool declared IsolationLevel.ISOLATED on its instance: the
-      manager runs every read in a confined child that reaches only the
-      granted paths, the granted read completes there, and the ungranted
-      read comes back from the child as CAPABILITY_DENIED
+Teaches:
+    - CapabilityBag: the tools, paths and models an agent may use; empty is none
+    - BasicSecurityManager: enforces the bag; from_settings reads security.grants
+    - CapabilityDeniedError, CapabilityDeniedEvent: the typed refusal and its event
+    - IsolationLevel.ISOLATED: set on a tool to run each call in a confined child
 
-Every refusal publishes one CapabilityDeniedEvent, printed as a denial
-event line. Part (d) is configuration only: the grants block a deployment
-writes in settings.yml (here applied with settings_overlay), and the manager
-built from the settings.
+You will see:
+    Each part's answer, tool calls and denial events; the point is the ungranted
+    read refused as CAPABILITY_DENIED with no secret text in it. The run ends
+    with "demo_secure_configuration: OK".
 
-Part (e) is the adopter's path and nothing more: declare the isolation
-level on the tool and pass the manager that holds the bag to the executor.
-The agent binds that manager to its own bus, so each child run prints as a
-BoundedRunEvent subscribed on the agent's events. A host that does not offer the isolated level (the manager's
-available_levels() says which levels it reaches) refuses the declared tool
-with a typed SandboxUnavailableError rather than run it in-process; the demo
-prints that refusal and still exits 0.
-
-Requirements: fair-llm[local] (transformers; GPU recommended). The first run
-may download weights. Set FAIR_LLM_DEMO_MODEL to override the default alias.
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 16 GB
+    - Sandbox: Linux x86_64 with Landlock ABI 4 or later and seccomp; elsewhere
+        part (e) prints a SandboxUnavailableError refusal
+    - Model: Qwen/Qwen2.5-7B-Instruct; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
-    python -m demos.demo_secure_configuration
+    python demos/demo_secure_configuration.py
 """
 
 from __future__ import annotations

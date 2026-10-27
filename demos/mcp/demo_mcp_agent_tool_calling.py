@@ -1,54 +1,35 @@
 # <REVIEWED_APPROVED>
-# demo_mcp_agent_tool_calling.py
 """
 Local tools and MCP tools in one agent.
 
-A ToolRegistry holds two local file tools rooted at the demos folder. An
-MCPToolRegistry holds the tools a Brave Search MCP server declares. A
-CompositeToolRegistry combines the two, and one agent plans over the result.
-The planner, the executor, and the tool catalog the model reads treat every
-tool alike: each description is generated from the tool's schema, local and
-MCP alike, so the agent needs no hand-written examples for either source.
+Overview:
+    Two local file tools rooted at the demos folder and the tools of a Brave
+    Search MCP server are combined into one registry. One agent answers a
+    scripted query that needs both, then takes typed queries in the same
+    conversation.
 
-One query needs both sources: list a folder with a local tool, then search
-the web with an MCP tool. Every tool call is printed as it returns, so the
-answer can be checked against what each tool sent back.
+Teaches:
+    - MCPToolRegistry and MCPServerConfig: connect to an MCP server and register
+        its tools
+    - CompositeToolRegistry: combines registries into the one an agent plans over
+    - MCPError: raised when the server cannot be reached
 
-The agent is built once. The scripted query and every query typed after it
-go to that one agent, whose memory holds the whole conversation.
-
-Architecture:
-
-    +---------------------------+     +----------------------------+
-    | ToolRegistry (local)      |     | MCPToolRegistry (brave)    |
-    |   list_dir, read_file     |     |   Brave Search over SSE    |
-    |   rooted at demos/        |     |   (Docker container)       |
-    +-------------+-------------+     +-------------+--------------+
-                  |                                 |
-                  +----------------+----------------+
-                                   |
-                     +-------------v--------------+
-                     |   CompositeToolRegistry    |
-                     +-------------+--------------+
-                                   |
-                     +-------------v--------------+
-                     |  SimpleAgent (ReAct loop)  |
-                     |  planner + executor        |
-                     +-------------+--------------+
-                                   |
-                     +-------------v--------------+
-                     |        Final answer        |
-                     +----------------------------+
+You will see:
+    Each source's tools, every tool call with its full result, and the final
+    answer, then a Query prompt ('q' quits).
 
 Prerequisites:
+    - Packages: pip install "fair-llm[local,mcp]"
+    - Hardware: a GPU with about 16 GB
+    - Services: the Brave Search MCP server at http://localhost:8080/sse (set
+        BRAVE_MCP_SSE_URL for another address), started with:
+        docker run -d -p 8080:8080 -e BRAVE_API_KEY="YOUR_KEY" \\
+          --name brave-search-mcp shoofio/brave-search-mcp-sse:latest
+    - Keys: a Brave Search API key, given to the server as BRAVE_API_KEY
+    - Model: qwen25-7b
 
-1. pip install "fair-llm[mcp,local]"
-2. Start the Brave Search MCP server:
-   docker run -d -p 8080:8080 -e BRAVE_API_KEY="YOUR_KEY" \\
-     --name brave-search-mcp shoofio/brave-search-mcp-sse:latest
-
-Set BRAVE_MCP_SSE_URL to reach the server somewhere other than
-http://localhost:8080/sse.
+Run:
+    python demos/mcp/demo_mcp_agent_tool_calling.py
 """
 
 import asyncio

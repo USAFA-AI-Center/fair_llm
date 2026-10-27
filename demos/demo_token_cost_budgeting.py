@@ -1,14 +1,30 @@
 # <NOT_REVIEWED>
-"""Demo: CostBudget settles one real-model call, then refuses the next.
+"""
+CostBudget lets one model call through, then refuses the next.
 
-Builds a SimpleAgent on FAIR_LLM_DEMO_MODEL with a session ceiling above one
-call's estimate and below two, so step 1 runs and settles from reported
-Usage, then a later call is refused. Also shows the EXTERNAL tool-call
-ceiling on BasicSecurityManager.
+Overview:
+    A SimpleAgent runs under a session cost ceiling above one call's estimate and
+    below two, so the first call runs and its spend is settled from the reported
+    token usage, and the next is refused. Then a security manager allows one
+    EXTERNAL tool call and refuses the second.
 
-Requires the local extra (pip install 'fair-llm[local]') and a local model;
-defaults to HuggingFaceAdapter("qwen25-7b"). Set FAIR_LLM_DEMO_MODEL
-to override.
+Teaches:
+    - CostBudget, CostRates: a session USD ceiling and the per-token prices
+    - BudgetExceededError, BudgetExceededEvent: the typed refusal and its event
+    - BasicSecurityManager(external_call_ceiling=): caps calls to tools declared
+        SideEffect.EXTERNAL
+
+You will see:
+    The settled spend after the first call, the second call refused with its
+    limit and estimate, then the second EXTERNAL tool call refused.
+
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 16 GB
+    - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
+
+Run:
+    python demos/demo_token_cost_budgeting.py
 """
 
 from __future__ import annotations

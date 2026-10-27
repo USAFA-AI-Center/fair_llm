@@ -1,17 +1,31 @@
 # <NOT_REVIEWED>
-"""Demo: leased queue crash/resume with a real model and CostBudget.
+"""
+Resume a crashed job from a work queue, with spend tracked by a cost budget.
 
-Shows CheckpointWorkRunner claiming a job inside run_one, crashing mid-run
-(unexpected exception -> release + JobRestartEvent), then a second runner
-restoring the conversation from JsonSessionStore and finishing. The answer
-the resumed run returns is read from the finished job record and from the
-JobCompletedEvent the queue emits. Prints settled spend from the bound
-CostBudget.
+Overview:
+    A calculator job is queued. The first runner claims it and its agent
+    crashes mid-run, so the job is released for a restart. A second runner
+    claims it again, restores the saved conversation and finishes it.
 
-Requires FAIR_LLM_DEMO_MODEL (default qwen25-7b) and
-pip install 'fair-llm[local]' for HuggingFaceAdapter / torch.
+Teaches:
+    - FileWorkQueue and CheckpointWorkRunner: run_one claims a job, releases
+        it when the agent crashes, and resumes it on the next claim
+    - JsonSessionStore: holds the conversation the resumed run restores
+    - CostBudget: bound to the model, it totals the session's spend
+    - JobRestartEvent and JobCompletedEvent: the queue's record of the restart
+        and of the answer
 
-Run: PYTHONPATH=. python demos/demo_orchestration_layer.py
+You will see:
+    The released job and its restart event, the resumed run's calculator call,
+    the answer from both the job record and JobCompletedEvent, and the spend.
+
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 32 GB (the model is loaded twice)
+    - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
+
+Run:
+    python demos/demo_orchestration_layer.py
 """
 
 from __future__ import annotations

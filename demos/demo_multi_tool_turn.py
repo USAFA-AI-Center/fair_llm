@@ -1,33 +1,31 @@
 # <NOT_REVIEWED>
-# demo_multi_tool_turn.py
-
 """
-A real local model driving a multi-tool turn.
+Let a model issue several tool calls in one turn and run them in parallel.
 
-A real local model (loaded through the HuggingFaceAdapter) decides, on its
-own, that a turn needs two independent tool calls and emits them together; the
-agent loop dispatches that batch through the side-effect-aware executor (the
-two read-only lookups run in parallel), then the model synthesizes a single
-final answer in a follow-up turn that takes the ordinary one-call path.
+Overview:
+    A model asked for the capital and the population of France may emit both
+    lookups in one reply. The agent runs that batch through the executor,
+    which runs read-only calls in parallel. A closing pass sends the executor a
+    read, read, write, read batch directly.
 
-What it shows:
-  - The planner's tool catalog states each tool's declared effect and one
-    generated sentence saying which adjacent calls run at the same time; the
-    planner's own text states only how many actions a turn may hold.
-  - A ReActPlanner built with max_actions_per_turn=4 turns one completion
-    into one OR several actions, up to four.
-  - SimpleAgent runs a ToolCallBatch through aexecute_batch (parallel reads),
-    and a single action through aexecute - the LLM chooses which, not the demo.
-  - One shared event bus carries the executor's ToolBatchScheduledEvent and
-    per-call ToolCallPostEvent, so the scheduling decision is observable.
-  - A closing pass drives the executor directly with a mixed read/mutate
-    batch and prints what the scheduler did: result order, how many reads
-    overlapped, and where the mutating call ran.
+Teaches:
+    - ReActPlanner(max_actions_per_turn=4): one reply may hold up to four
+        actions
+    - SideEffect: read-only calls in a batch run in parallel; a mutating call
+        runs alone, after the reads before it finish
+    - ToolBatchScheduledEvent: the executor's scheduling decision, on the
+        AgentEventBus
 
-Requirements: a local HuggingFace model (transformers; a GPU is recommended).
-The first run downloads the weights. Set FAIR_LLM_DEMO_MODEL to override the
-default. The model-driven part depends on the model emitting clean
-multi-action JSON on a given run.
+You will see:
+    The tool catalog the model reads, the scheduler's groups, the final answer
+    and the peak number of concurrent calls (2 when the model batched the
+    lookups; it varies by run). The closing pass prints the results in call
+    order and 0 reads in flight at the write.
+
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 16 GB
+    - Model: Qwen/Qwen2.5-7B-Instruct; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/demo_multi_tool_turn.py

@@ -1,30 +1,33 @@
 # <NOT_REVIEWED>
-# demo_gemini_adapter.py
 """
-Talk to Google Gemini through fairlib's Model Abstraction Layer.
+Talk to Google Gemini through GeminiAdapter, an AbstractChatModel like any other.
 
-The GeminiAdapter is one more implementation of AbstractChatModel: the
-same Message list in, the same Message out, the same Usage record and
-ModelInvocationEvent every other adapter produces. Nothing in this demo
-names a Gemini payload shape; it sets messages, asks, and reads what the
-framework hands back.
+Overview:
+    The demo asks one question, asks it again under an 8-token output
+    budget, streams an answer, sends a small generated JPEG, prints the
+    events the bus saw, and runs the conformance suite against the live API.
 
-The demo asks the model one question and prints the reply with the
-provider's token counts and stop reason, then repeats the question under
-a tiny generation budget so the model stops on LENGTH and the typed stop
-reason (not the prose) says so. It streams a third answer chunk by
-chunk, hands the model a small generated JPEG and asks what it sees (the
-adapter types the image from its own bytes), and finally runs the shared
-conformance suite on the live wire so the adapter's contract reads as a
-tested one rather than a claim.
+Teaches:
+    - GeminiAdapter: invoke, stream and image input with plain Messages
+    - Message.usage: token counts and the typed stop reason on every reply
+    - ModelInvocationEvent: one per call on a bound AgentEventBus
+    - check_chat_model_conformance: the shared contract checks, live
 
-Set GEMINI_API_KEY (or GOOGLE_API_KEY) to your key. FAIR_LLM_DEMO_GEMINI
-picks the model; it defaults to gemini-3.6-flash. The conformance section
-sends twenty-one requests to the API in about a minute (the adapter refuses
-thirty-six more before any request: the role, tool-turn, option and gating
-refusals the suite checks on every entry), which a free-tier key (five
-requests per minute, twenty per day, per model) cannot carry; run the demo
-with a key on a paid tier.
+You will see:
+    Each reply with its usage line (the budgeted call stops on LENGTH), the
+    stream's chunks, one event line per call, and the conformance report.
+
+Prerequisites:
+    - Packages: pip install "fair-llm[documents,gemini]" (documents brings
+        pillow, which draws the test image)
+    - Services: the Gemini API over the network
+    - Keys: GEMINI_API_KEY (or GOOGLE_API_KEY), on a paid tier; the
+        conformance section sends about twenty requests in a minute, more
+        than a free-tier key allows
+    - Model: gemini-3.6-flash; set FAIR_LLM_DEMO_GEMINI to override
+
+Run:
+    python demos/demo_gemini_adapter.py
 """
 
 import io

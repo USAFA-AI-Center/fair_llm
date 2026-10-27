@@ -1,13 +1,29 @@
 # <NOT_REVIEWED>
-# demo_huggingface.py
 """
-This script demonstrates the HuggingFace adapter.
+Use a local Hugging Face model through HuggingFaceAdapter, then as an agent's model.
 
-It prints the installed transformers version and what the adapter reports
-through get_model_capabilities(), walks through the adapter's methods
-(invoke, ainvoke, stream, astream, chat), then drops you into an
-interactive chat loop. Which transformers code path the adapter takes is
-the adapter's own business; the demo reads only what the adapter reports.
+Overview:
+    The demo loads one model and calls each adapter method in turn, then
+    builds a calculator agent on the same adapter, asks it one question,
+    and opens an interactive chat when run in a terminal.
+
+Teaches:
+    - HuggingFaceAdapter: invoke, ainvoke, stream, astream and chat, with
+        generation options per call
+    - get_model_capabilities: what the adapter reports the model can do
+    - DegradedResponse: what a stream raises on a provider failure
+
+You will see:
+    The transformers version, the capability fields, one reply per method,
+    and the agent's answer to 123 * 45. Type exit to leave the chat.
+
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 16 GB
+    - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
+
+Run:
+    python demos/demo_huggingface.py
 """
 
 # --- Step 1: Import the necessary components ---

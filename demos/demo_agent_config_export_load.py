@@ -1,36 +1,35 @@
 # <NOT_REVIEWED>
-# demo_agent_config_export_load.py
 """
-This demo shows how to save a FAIR-LLM agent's complete configuration
-to JSON and load it back as a fully functional agent. This enables:
+Save an agent's configuration to a file and load it back as a working agent.
 
-- Saving agent setups for reuse
-- Sharing configurations with teammates
-- Preparing agents for prompt optimization with fair_prompt_optimizer
-- Version controlling agent configurations
+Overview:
+    A calculator agent built from a PromptBuilder is saved to JSON and YAML,
+    loaded back, and asked the same questions. The demo then saves and loads
+    a manager with two workers, and swaps a running agent's prompts and
+    toolset through the planner.prompt_builder and planner.tool_registry
+    setters.
 
-Covers: save_agent_config, load_agent, load_prompts_into_agent,
-save_multi_agent_config, load_multi_agent, deterministic_view, and AgentFactory.
+Teaches:
+    - save_agent_config and load_agent: an agent to a JSON or YAML file and
+        back
+    - load_prompts_into_agent: prompts from a file into a running agent
+    - AgentFactory: saving and loading with your own tool classes, and a
+        manager with its workers through save_multi and load_multi
+    - deterministic_view: an export without its run-scoped fields, for
+        comparing two exports
 
-Prompt content is written in Python: build_calculator_prompts constructs a
-PromptBuilder and sets its fields, and the builder is handed to the planner
-at construction (ReActPlanner(llm, registry, prompt_builder=...)) -
-the recommended shape for applications. The agent-config JSON/YAML format
-appears where serialization earns its place: exporting configs, and the
-save -> edit -> hot-swap loop below.
+You will see:
+    The answers of the original and the loaded agents, what the saved file
+    holds, and, after the prompt swap, the same questions answered in words
+    instead of digits.
 
-It ends with the two live-swap surfaces, both mid-session with no agent
-reconstruction:
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 16 GB
+    - Model: qwen25-7b
 
-- Prompt swap: save the running planner's prompts to an agent-config file,
-  edit the file, and hot-swap it back through the planner.prompt_builder
-  setter. The same mechanism behind every load-new-prompts flow (optimized
-  configs from fair_prompt_optimizer, A/B prompt variants, per-model
-  overlays).
-- Toolset swap: replace the whole registry through the planner.tool_registry
-  setter, paired with a matching executor. The same move an application
-  makes to gate toolsets per user or session phase, and the one an MCP
-  re-discovery makes when it rebuilds the registry.
+Run:
+    python demos/demo_agent_config_export_load.py
 """
 
 import asyncio

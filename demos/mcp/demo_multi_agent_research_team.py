@@ -1,47 +1,39 @@
 # <REVIEWED_APPROVED>
-# demo_multi_agent_research_team.py
 """
-FAIR-LLM Showcase: Multi-Agent Research Team (with MCP Integration).
+A manager agent leads a researcher, an analyst and a writer, with search over MCP.
 
-THE RESEARCH TEAM:
-    Manager (a plain SimpleAgent whose tools ARE the workers)
-       delegates to:
-       Researcher  (web search via MCP)
-       Analyst     (mathematical calculations)
-       Writer      (synthesizes findings into a report, no tools)
+Overview:
+    Three stateless worker agents are wrapped as READ_ONLY tools: a researcher
+    whose only tools come from a Brave Search MCP server, an analyst with a
+    calculator, and a writer with no tools. A manager built by
+    build_worker_manager answers a scripted investment question, delegating
+    independent subtasks in one turn. It then takes typed requests until end
+    of input.
 
-    The manager is not a special orchestrator class. Each worker is an
-    ordinary stateless SimpleAgent wrapped in a WorkerAgentTool, and the
-    manager is a plain SimpleAgent built by build_worker_manager over those
-    worker tools. The manager's model reads worker roles from
-    the rendered tool catalog (the WorkerAgentTool descriptions), so
-    delegating a subtask is an ordinary typed tool call. Because all three
-    workers here are declared SideEffect.READ_ONLY, independent
-    delegations issued in one turn are dispatched concurrently by the
-    side-effect-aware executor; dependent subtasks (search, then compute
-    on the result, then write it up) still chain naturally across turns.
+Teaches:
+    - WorkerAgentTool: wraps an agent as a tool the manager delegates to
+    - build_worker_manager: builds the manager, a plain SimpleAgent over the
+        worker tools
+    - MCPToolRegistry: gives a worker the tools an MCP server declares
+    - ToolBatchScheduledEvent, ToolCallPreEvent, ToolCallPostEvent: each
+        delegation as seen on the event bus
 
-The Researcher has no search code of its own: its only tools are the ones a
-Brave Search MCP server declares, reached through an MCPToolRegistry.
+You will see:
+    Each turn's scheduler groups, each delegation's subtask and result, the
+    final report, and the manager's observations. A PARALLEL group holding the
+    price search and the fee calculation is the point.
 
-Every run opens with one scripted question that needs all three workers. The
-Bitcoin price search and the exchange-fee calculation do not depend on each
-other, so the manager can delegate both in one turn and they run
-concurrently; the number of Bitcoin needs the price, and the summary needs
-every figure. The interactive session follows and ends at end of input.
+Prerequisites:
+    - Packages: pip install "fair-llm[local,mcp]"
+    - Hardware: a GPU with about 30 GB
+    - Services: the Brave Search MCP server at http://localhost:8080/sse (set
+        BRAVE_MCP_SSE_URL for another address), started with:
+        docker run -d -p 8080:8080 -e BRAVE_API_KEY="YOUR_KEY" \\
+          --name brave-search-mcp shoofio/brave-search-mcp-sse:latest
+    - Keys: a Brave Search API key, given to the server as BRAVE_API_KEY
+    - Model: qwen25-14b
 
-PREREQUISITES:
-    pip install "fair-llm[mcp,local]"
-    docker run -d -p 8080:8080 \\
-      -e BRAVE_API_KEY="YOUR_KEY" \\
-      --name brave-search-mcp \\
-      shoofio/brave-search-mcp-sse:latest
-
-    Set BRAVE_MCP_SSE_URL to reach the server somewhere other than
-    http://localhost:8080/sse. Without the server the demo stops with a
-    message.
-
-RUN:
+Run:
     python demos/mcp/demo_multi_agent_research_team.py
 """
 

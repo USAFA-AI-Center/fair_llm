@@ -1,111 +1,39 @@
 # <REVIEWED_APPROVED>
-# demo_committee_of_agents_essay_autograder.py
-
 """
-Multi-Agent AI Essay Autograder with RAG
+A committee of agents grades essays against a rubric, checking facts with RAG.
 
-Purpose:
-This script provides a powerful, automated tool for grading student essays,
-designed to save educators time and increase grading consistency. It can
-process a batch of essays in .docx, .pdf, or .txt format, evaluating
-each one against a custom, user-provided rubric.
+Overview:
+    For each essay a manager SimpleAgent delegates to worker agents:
+    fact_checker checks claims against course materials with RAGQueryTool,
+    clarity_style_checker reviews the writing and content_analyst the
+    argument; then the manager calls GradeEssayFromRubricTool. Every tool
+    works on a temporary case folder (essay.txt, rubric.txt, reviews/). With
+    no arguments the demo grades three built-in essays against built-in
+    course materials; --help lists the flags that grade your own files.
 
-How It Works: A Grading Committee of AI Agents
+Teaches:
+    - build_worker_manager and WorkerAgentTool: a manager whose tools are
+        other agents
+    - SideEffect.READ_ONLY on a worker: independent reviews asked for in one
+        turn run in parallel
+    - ChromaDBVectorStore, SentenceTransformerEmbedder, LongTermMemory and
+        RAGQueryTool: course materials an agent can search
+    - ToolCallPostEvent: each review is filed from the typed result the call
+        carried
 
-This script uses a multi-agent system to mimic the collaborative process of a
-human grading committee. Instead of one model trying to do everything, we have a
-team of specialists, each with a distinct role. The team wiring is the
-workers-as-tools pattern: every specialist is an ordinary stateless
-SimpleAgent wrapped in a plain WorkerAgentTool, and the manager is a plain
-SimpleAgent built by build_worker_manager whose tools ARE the committee. The
-manager model reads each worker's job from its tool description in the
-rendered tool catalog and decides the delegation order itself, guided by the
-workflow in its prompt. A delegation turn is an ordinary ToolCallBatch, so
-the side-effect-aware executor applies: every reviewer here is declared
-READ_ONLY (they read, analyze and retrieve; nothing mutates state), which
-means independent delegations issued in one turn - the fact check and the
-style check, for example - can run concurrently instead of strictly one
-after another.
+You will see:
+    Each seat's tool calls and how the scheduler grouped each manager turn,
+    then one FINAL SCORE line per essay. The reports are written to
+    demos/outputs/essay_autograder/.
 
-The case folder:
-Each essay is graded in a case folder of its own, a temporary directory the
-demo fills before the committee starts: essay.txt (the essay's text, from a
-.docx, .pdf or .txt file) and rubric.txt. Every tool of the committee is
-rooted at that folder and names its files by relative path, so no model
-ever copies the essay or a review into a tool input. Each review a seat
-returns is filed into reviews/ as soon as its delegation returns, read off
-the event bus from the typed result the call carried, and the grading tool
-reads the rubric, the essay and the reviews from those files.
+Prerequisites:
+    - Packages: pip install "fair-llm[local,rag]" (add documents to grade
+        .docx or .pdf essays)
+    - Hardware: a GPU with about 30 GB
+    - Model: Qwen/Qwen2.5-14B-Instruct; set FAIR_LLM_DEMO_MODEL to override
 
-The committee:
-
-1. The grading manager (the lead instructor):
-   - A plain SimpleAgent over the committee tools; no special orchestrator
-     class. Its subtasks name the files of the case folder a seat reads.
-
-2. content_analyst (the subject matter expert):
-   - Reads the essay, the rubric and the reviews filed before it, and
-     analyzes the strength of arguments, the quality of evidence, and the
-     depth of analysis. Filed as reviews/content.txt.
-
-3. fact_checker (the research assistant - RAG powered):
-   - When provided with course materials (lecture notes, textbooks), this
-     agent uses Retrieval-Augmented Generation (RAG) to verify the factual
-     accuracy of claims made in the essay against the provided context.
-     This ensures the grading is grounded in the course's specific
-     knowledge. Filed as reviews/fact_check.txt; with no course materials
-     the demo files that no claims were checked.
-
-4. clarity_style_checker (the writing tutor):
-   - Evaluates the mechanics of the writing: grammar, spelling, sentence
-     structure, clarity, and overall style. It ignores the content's
-     accuracy to focus purely on communication quality. Filed as
-     reviews/style.txt.
-
-5. rubric_aligner (the detail-oriented TA):
-   - This is the key to fair and consistent grading: the
-     grade_essay_from_rubric tool itself, rooted at the case folder and
-     registered with the manager directly. It fills out a structured JSON
-     form from the files the manager names (the rubric, the essay and every
-     review), which forces the AI to justify every point awarded, and a
-     review not filed yet is refused, typed, so the manager delegates it.
-
-The manager is driven by a real local model, so the delegation order is the
-model's own decision each run; the workflow in the prompt guides it, and an
-imperfect run still produces a report.
-
-How to run it
-
-The demo runs out of the box. With no arguments it grades its built-in
-samples: three short essays on climate change and food security (one
-excellent, one average, one poor), a rubric, and two course-material
-texts (lecture notes and a textbook excerpt) that the fact checker
-searches through RAG. It writes them to a temporary folder at start-up,
-prints where, and removes them when the run ends:
-
+Run:
     python demos/autograders/demo_committee_of_agents_essay_autograder.py
-
-The grade reports go to demos/outputs/essay_autograder/ unless --output
-names another folder.
-
-To grade your own files, give a folder of essays (.docx, .pdf or .txt) and
-a rubric text file that lists each criterion with its point value, for
-example:
-
-    - Thesis Statement (15 points): Must be clear, arguable, and located
-      in the introduction.
-    - Argument and Evidence (40 points): Arguments must be well-supported
-      with specific, relevant evidence. Claims should be factually accurate.
-
-    python demos/autograders/demo_committee_of_agents_essay_autograder.py --essays essays_to_grade/ --rubric grading_rubric.txt --output graded_essays/
-
-A folder of course materials (lecture notes, textbook chapters as .txt,
-.pdf and so on) is optional; it adds the RAG-powered fact checker to the
-committee:
-
-    python demos/autograders/demo_committee_of_agents_essay_autograder.py --essays essays_to_grade/ --rubric grading_rubric.txt --course-materials course_materials/
-
-The demo writes one .txt grade report per essay to the output folder.
 """
 
 import argparse

@@ -1,28 +1,33 @@
 # <NOT_REVIEWED>
-# demo_agentic_search.py
-
 """
-Agentic search over a file tree with the read-only standard tools.
+An agent answers questions about a file tree by searching it.
 
-This demo gives a single agent the four standard file tools - list_dir, glob,
-grep, and read_file - all confined to one directory, and asks it a series of
-questions - one per file in the tree - each answerable only by navigating: find
-where something lives, open it, and report what it found. The agent is not told
-where any answer lives; it has to scan, narrow, and read, which is exactly the
-agentic-search loop these tools exist to support (Anthropic's recommended
-default before reaching for embeddings). Each question starts from a fresh
-working memory, so the agent navigates from nothing every time instead of
-answering from what an earlier question turned up.
+Overview:
+    The demo writes a small project into a temporary folder and gives one
+    agent ListDirTool, GlobTool, GrepTool and ReadFileTool, all confined to
+    that folder. It asks six questions, one per file, each with a fresh
+    WorkingMemory, so the agent finds every answer by listing, searching and
+    reading. A named format instruction, survey_first, tells it to look at
+    every path before narrowing.
 
-A named format instruction, survey_first, carries the one search-strategy
-rule the loop needs beyond the tools themselves: survey every path in the
-tree before narrowing, because a guessed name that matches nothing is not
-proof that the thing is absent. The model decodes greedily, so a run is
-repeatable.
+Teaches:
+    - ListDirTool, GlobTool, GrepTool and ReadFileTool: read-only file tools
+        confined to one folder
+    - planner.prompt_builder.set_format_instruction: a named rule in the
+        planner prompt
+    - AgentEventBus: one bus shared by every question's agent
 
-The demo subscribes to the agent's event bus and prints every tool call as it
-happens: the tool, the input it received, and the first line of what it
-returned.
+You will see:
+    Each tool call with its input and its whole result, then the agent's
+    answer, which names the files it drew on.
+
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 30 GB
+    - Model: Qwen/Qwen2.5-14B-Instruct
+
+Run:
+    python demos/demo_agentic_search.py
 """
 
 import asyncio

@@ -1,39 +1,36 @@
 # <NOT_REVIEWED>
-# demo_model_capabilities.py
 """
-Branch on what a model can do without knowing which provider it is.
+Branch on what a model declares it can do, without naming its provider.
 
-Every chat model answers get_model_capabilities() with a ModelCapabilities
-record: streaming, tool_calling, vision, max_context_window, the
-provider-neutral generation options it carries, tool_results, whether it
-carries a native tool-result turn, and max_stop_sequences, the most stop
-sequences it takes in one request. The same seven fields come back from
-every adapter, so the code below builds a list of models and asks each one
-the same questions - it never names an adapter class.
+Overview:
+    Three chat models (an Ollama vision model, a Hugging Face text model and a
+    Gemini model) answer the same questions. Each gets an image, a seed and a
+    response_schema only when it declares them, and a conversation carrying a
+    tool turn.
 
-A record may settle while the model is in use: the Ollama model reads
-tool_results from its server's /api/show reply on the first request that
-carries a tool turn, or whose text holds < or [ (text that could spell a
-control token), and a request with neither never reads it. So the demo prints
-tool_results before any call, after the plain calls, and after one request
-carrying a paired tool turn (sent or refused typed). Read the record for
-each decision; never cache it.
+Teaches:
+    - AbstractChatModel.get_model_capabilities: the ModelCapabilities record,
+        with the same fields on every adapter
+    - ConfigurationError: the refusal for an input or option the model does
+        not declare
 
-Three models take part: a vision model served by Ollama, a text model
-loaded through Hugging Face transformers, and a Google Gemini model. For
-each, the demo prints the record, sends an image if vision is declared and
-shows the typed refusal if it is not, passes a seed only when the model
-carries it, showing the refusal a model gives for an option it does not
-carry, and passes a response_schema only when the model declares it: the
-reply is then one JSON object of that schema. The model's own replies
-carry the result.
+You will see:
+    Each model's record, then its replies or typed refusals. tool_results can
+    change after the tool-turn request, because the Ollama model reads it from
+    its server when first needed: read the record for each decision.
 
-Set FAIR_LLM_DEMO_VLM for the Ollama vision model, FAIR_LLM_DEMO_MODEL for
-the Hugging Face text model and FAIR_LLM_DEMO_GEMINI for the Gemini model.
-It needs the local and gemini extras (pip install "fair-llm[local,gemini]").
-GEMINI_API_KEY must be set; without it the demo prints the adapter's typed
-refusal and exits non-zero. The Hugging Face model declares response_schema
-when the grammar extra is installed (pip install "fair-llm[grammar]").
+Prerequisites:
+    - Packages: pip install "fair-llm[gemini,local]" (add grammar so the
+        Hugging Face model declares response_schema)
+    - Hardware: a GPU with about 16 GB (for the Hugging Face model)
+    - Services: Ollama on localhost:11434
+    - Keys: GEMINI_API_KEY (or GOOGLE_API_KEY)
+    - Models: qwen3-vl-instruct-16k (Ollama), qwen25-7b (Hugging Face) and
+        gemini-3.6-flash; set FAIR_LLM_DEMO_VLM, FAIR_LLM_DEMO_MODEL and
+        FAIR_LLM_DEMO_GEMINI to override
+
+Run:
+    python demos/demo_model_capabilities.py
 """
 
 import base64

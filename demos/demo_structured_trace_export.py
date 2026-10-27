@@ -1,26 +1,29 @@
 # <NOT_REVIEWED>
-# demo_structured_trace_export.py
-
 """
-Structured trace export demonstration.
+Record an agent run as a trace of typed events, grouped by agent step.
 
-When an agent finishes a run, the caller normally receives only the final
-answer string. That makes it hard to explain why the agent chose a tool or
-what happened when something failed. Structured trace export records an
-append-only stream of framework events and groups them by agent step.
+Overview:
+    A calculator agent answers "What is 18 + 27?" through arun_with_trace, which
+    returns the run's trace. The demo prints the recorded events in order, then
+    grouped by step, and saves the trace as JSON.
 
-You will see a real agent loop (local HuggingFace model plus calculator tool),
-a call to BaseAgent.arun_with_trace (same behavior as arun, but it also returns
-an AgentRunTrace), the recorded event stream, and then each agent step with
-the events it grouped under it: the request the model received (its role
-order), the model call that produced the step (with its token usage and stop
-reason), the tool call and its observation. The
-trace is also saved as JSON, which is the artifact a failed run is
-reproduced from. Any agent with an event bus can use arun_with_trace.
+Teaches:
+    - SimpleAgent.arun_with_trace: runs like arun and returns the run's trace
+    - AbstractAgentRunTrace: the trace's output, status, events, steps and save()
+    - AbstractTraceEventRecord: one recorded event, its event_type and payload
 
-Run: PYTHONPATH=. python demos/demo_structured_trace_export.py
-Requires a GPU and local HuggingFace weights. Set FAIR_LLM_DEMO_MODEL to
-override the default model.
+You will see:
+    Every event in order, then each step's events: the roles the model
+    received, the model call with its token usage, and the tool call with its
+    observation; last, the size of the saved JSON.
+
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 16 GB
+    - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
+
+Run:
+    python demos/demo_structured_trace_export.py
 """
 
 import asyncio

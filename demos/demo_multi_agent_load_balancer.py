@@ -1,51 +1,30 @@
 # <NOT_REVIEWED>
-# demo_multi_agent_load_balancer.py
 """
-================================================================================
-            Multi-Agent Load Balancer Demo (vLLM Backend)
-================================================================================
+Run several agents at once against one load-balanced model backend.
 
-This demo showcases multiple fair_llm agents running in PARALLEL, all hitting
-the same vllm_load_manager backend simultaneously.
+Overview:
+    Four calculator agents share one LoadBalancerAdapter and run in parallel,
+    each on its own arithmetic task. The adapter sends their requests to a
+    vllm_load_manager, which spreads them over its GPU nodes.
 
-It demonstrates:
-- Multiple agents sharing a distributed LLM infrastructure
-- Concurrent execution via asyncio
-- Load balancing across vLLM GPU nodes
+Teaches:
+    - LoadBalancerAdapter: a chat model backed by a vllm_load_manager, shared
+        by every agent
 
-ARCHITECTURE:
-=============
+You will see:
+    The cluster status, each agent's start and finish, then each answer with
+    its time and the total wall-clock time of the parallel run.
 
-    +-------------+  +-------------+  +-------------+  +-------------+
-    |  Agent #1   |  |  Agent #2   |  |  Agent #3   |  |  Agent #4   |
-    +------+------+  +------+------+  +------+------+  +------+------+
-           |                |                |                |
-           +----------------+----------------+----------------+
-                                    |
-                                    v
-                       +------------+------------+
-                       |   LoadBalancerAdapter   |
-                       +------------+------------+
-                                    |
-                                    v
-                       +------------+------------+
-                       |   vllm_load_manager     |
-                       |      (Port 8123)        |
-                       +------------+------------+
-                                    |
-                    +---------------+---------------+
-                    v               v               v
-              [GPU Node 1]    [GPU Node 2]    [GPU Node N]
+Prerequisites:
+    - Packages: pip install fair-llm
+    - Services: a vllm_load_manager on localhost:8123 with at least one
+        vllm_load_node serving the model; set FAIR_LLM_LB_HOST and
+        FAIR_LLM_LB_PORT to use another
+    - Model: mistralai/Mistral-7B-Instruct-v0.3; set FAIR_LLM_LB_MODEL to
+        override
 
-PREREQUISITES:
-==============
-1. vllm_load_manager running
-2. At least one vllm_load_node registered
-3. Model available in supported models list
-
-FAIR_LLM_LB_HOST, FAIR_LLM_LB_PORT and FAIR_LLM_LB_MODEL name another manager
-and model; scripts/lb_load_rig.sh demo runs this demo against the reference
-manager in front of two local Ollama servers.
+Run:
+    python demos/demo_multi_agent_load_balancer.py
 """
 
 import asyncio

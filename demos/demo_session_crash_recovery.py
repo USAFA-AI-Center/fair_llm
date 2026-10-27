@@ -1,24 +1,31 @@
 # <NOT_REVIEWED>
-# demo_session_crash_recovery.py
-
 """
-Per-session registry and crash recovery demonstration.
+An agent's session survives a simulated crash and is recovered from disk.
 
-Checkpoints rewind in-process history, but a real crash wipes memory entirely.
-JsonSessionStore persists messages and checkpoint metadata to disk.
-SessionRegistry tracks live agents per session id and can hydrate a fresh
-agent after a restart.
+Overview:
+    A calculator agent registered in a SessionRegistry answers one turn, and its
+    session is saved still marked running, as a crash would leave it. A fresh
+    agent is recovered from the store and answers a follow-up that needs the
+    recovered turn.
 
-You will register a live calculator agent under a session id, run a turn, then
-persist the session while it is still marked running. recover_interrupted_sessions
-simulates a crash by marking stale runs. A fresh agent is built and recover
-loads message history from disk. The demo continues the conversation on the
-recovered agent with a question whose answer depends on the recovered turn,
-and every calculator call is printed from the event bus, so you can see the
-recovered agent compute from the history it loaded.
+Teaches:
+    - JsonSessionStore: saves session messages and status to disk; its
+        recover_interrupted_sessions finds sessions a crash left running
+    - SessionRegistry: register, persist, recover and unregister agents by id
+    - SessionStatus: the state a session is saved with
 
-Run: PYTHONPATH=. python demos/demo_session_crash_recovery.py
-Requires a GPU. Set FAIR_LLM_DEMO_MODEL to override the default model.
+You will see:
+    The live answer (42), the interrupted session id, the recovered message
+    count, and the recovered agent's answer to "Add 9 + 1 to the previous
+    result", which should be 52.
+
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 32 GB (the model is loaded twice)
+    - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
+
+Run:
+    python demos/demo_session_crash_recovery.py
 """
 
 import asyncio

@@ -1,33 +1,35 @@
 # <NOT_REVIEWED>
-"""Demo: a tool runs bounded by declaration, and the model reacts to a tripped bound.
+"""
+A tool runs in a child process under CPU and wall-clock bounds.
 
-The adopter's path is three lines. A BasicSecurityManager is built with
-compute_bounds=ComputeBounds(cpu_seconds=8, wall_seconds=10) and an event bus,
-and handed to the ToolExecutor. AdvancedCalculusTool is registered as it is
-shipped: it declares isolation = IsolationLevel.BOUNDED and takes no sandbox
-arguments. From then on every dispatch of it runs in a bounded child, where
-fairlib rebuilds the tool from its class, runs it, and returns its output.
-Question 1 is an integral SymPy finishes at once: the child completes and the
-agent answers under the bounds. Question 2 is an integral SymPy cannot finish
-in that time: the child is killed at its bound, the tool boundary reports it
-as a typed ResourceExhaustedError whose observation names the bound and says
-the same call reaches it again, and the model reacts, with a different action
-or a final answer that says the computation did not finish. Each run's
-BoundedRunEvent and each dispatch's ToolCallPostEvent (with the tool_input
-the model sent) print in one stream from the agent's bus, so the outcome is
-read from typed events, not inferred.
+Overview:
+    AdvancedCalculusTool declares IsolationLevel.BOUNDED, so an executor
+    whose BasicSecurityManager holds ComputeBounds runs every call of it in a
+    bounded child. The first integral finishes; the second cannot, so the
+    child is killed at its bound and the agent reacts to a typed
+    ResourceExhaustedError observation. BOUNDED limits resources only: the
+    child runs as the same user, so it is not for model-written code.
 
-BOUNDED is a resource bound, not isolation: the child runs as the same user
-with the same reach, so it is for fairlib's own compute, never model-written
-code.
+Teaches:
+    - ComputeBounds and BasicSecurityManager(compute_bounds=...): the bounds,
+        held by the security manager
+    - IsolationLevel.BOUNDED: a tool declares it, and every dispatch runs
+        bounded
+    - BoundedRunEvent: each bounded run's outcome, the bound it hit and its
+        duration
 
-Requires the local and math extras (pip install 'fair-llm[local,math]') and a local model;
-defaults to HuggingFaceAdapter("qwen25-14b"). Set FAIR_LLM_DEMO_MODEL to
-override. The 14B is the default because question 2 needs a model that writes
-a long nested command intact and then reports the tripped bound honestly: the
-7B tends to misplace a quote in integral(1/(x**200 + 1), x, 0, 1), so the
-child never reaches the hard integral, and then states a value it never
-computed.
+You will see:
+    The tool's declared level and the effective bounds, then for each
+    question its BoundedRunEvent and ToolCallPostEvent lines and the final
+    answer. On question 2 the event names the bound that tripped.
+
+Prerequisites:
+    - Packages: pip install "fair-llm[local,math]"
+    - Hardware: a GPU with about 30 GB
+    - Model: qwen25-14b; set FAIR_LLM_DEMO_MODEL to override
+
+Run:
+    python demos/demo_bounded_tool_evaluation.py
 """
 
 from __future__ import annotations

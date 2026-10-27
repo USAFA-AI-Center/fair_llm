@@ -1,33 +1,30 @@
 # <NOT_REVIEWED>
-# demo_tool_conformance.py
 """
-Run the tool conformance suite over a tool you wrote, then put that tool in
-front of a real model.
+Check a tool you wrote with the tool conformance suite, then use it in an agent.
 
-A tool is the unit a capstone extends fairlib with, and the conformance
-suite is the green/red proof that it honors the AbstractTool contract: the
-declared attributes, the catalog entry rendered from its input schema, a
-typed output, failures on the typed channel, a side-effect class that
-matches what the tool does, a body that cooperates with the event loop, and
-an observation the executor can bound. The suite never raises; it returns a
-report you read.
+Overview:
+    The demo writes a small unit-conversion tool and runs the suite on it and
+    on a broken twin that returns an error string instead of raising
+    ToolInvocationError. It then gives the working tool to a SimpleAgent and
+    asks a question that needs it.
 
-The demo builds a small unit-conversion tool the way a student would and
-declares one ToolConformanceCase for it that sets every field of the case:
-the sample input and the fragment its observation must contain, a failing
-input the tool must refuse on the typed channel, a watched directory the
-READ_ONLY tool must leave untouched, a reset hook run before every
-behavioral call, a wall-clock bound per call, a label for the report
-header, and the security manager the tool's dispatch meets (the same
-BasicSecurityManager the agent's executor holds below). It prints the
-report, then runs the same suite over a broken twin that returns an error
-string instead of raising ToolInvocationError, so the failure a report
-shows is a real one. Finally the conforming tool is registered with a
-SimpleAgent on a local model and asked a question that needs it, and the
-tool's own call log shows the agent used it.
+Teaches:
+    - ToolConformanceCase: the sample input, failing input and settings for one
+        tool's checks
+    - check_tool_conformance: runs the suite and returns a report; it never raises
+    - ToolInvocationError: the typed way a tool reports a failure
 
-Set FAIR_LLM_DEMO_MODEL to pick the local model (a settings.yml alias or a
-Hugging Face model id).
+You will see:
+    A conforming report, then the twin's report with its failures, then the
+    agent's answer and the conversions the tool logged while it ran.
+
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 16 GB
+    - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
+
+Run:
+    python demos/demo_tool_conformance.py
 """
 
 import asyncio

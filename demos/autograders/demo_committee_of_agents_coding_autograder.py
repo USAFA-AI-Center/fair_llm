@@ -1,90 +1,39 @@
 # <REVIEWED_APPROVED>
-# demo_committee_of_agents_coding_autograder.py
 """
-Multi-Agent AI Programming Assignment Autograder
+A committee of agents grades programming assignments against a rubric.
 
-Purpose:
-This script provides a framework for auto-grading student programming
-assignments. It evaluates submissions based on correctness (by running unit
-tests), code quality, style, and the logical soundness of the implemented
-solution. A real local model (loaded through the HuggingFaceAdapter) plays
-every seat on the committee.
+Overview:
+    For each submission a manager SimpleAgent delegates to worker agents:
+    code_runner runs the assignment's tests with CodeExecutionTool,
+    static_analyzer reviews style and logic_reviewer the approach; then the
+    manager calls GradeCodeFromRubricTool. Every tool works on a temporary
+    case folder (solution.py, test_solution.py, rubric.txt, reviews/), so no
+    model copies code into a tool input. With no arguments the demo grades
+    built-in samples; --help lists the flags that grade your own files.
 
-The case folder:
-Each submission is graded in a case folder of its own, a temporary
-directory the demo fills before the committee starts: solution.py (the
-submission, saved under the module name the tests import), test_solution.py
-(the assignment's tests) and rubric.txt. Every tool of the committee is
-rooted at that folder and names its files by relative path, so no model
-ever copies code or a review into a tool input. Each review a seat returns
-is filed into reviews/ as soon as its delegation returns, read off the event
-bus from the typed result the call carried, and the grading tool reads the
-rubric, the code and the reviews from those files.
+Teaches:
+    - build_worker_manager and WorkerAgentTool: a manager whose tools are
+        other agents
+    - CodeExecutionTool, BasicSecurityManager and CapabilityBag: student code
+        runs in an isolated child process
+    - BoundedRunEvent: the isolation level each test run reached
+    - ToolCallPostEvent: each review is filed from the typed result the call
+        carried
 
-Running student code:
-The code_runner seat runs the tests with a CodeExecutionTool rooted at the
-case folder, which hands the work to the security manager's
-asandbox_code_execution: pytest runs in a child confined at the isolated
-level, on copies of the case folder's files, reading only the interpreter,
-its libraries and fairlib's code, writing only its own scratch directory,
-and opening no network socket. That level runs on Linux x86_64 with
-Landlock ABI 4 or later; elsewhere the call is refused, typed, and that
-refusal is what reviews/test_results.txt says. Each run is bounded by a
-GRADING_WALL_SECONDS wall clock, so a submission that loops forever is
-reported as timed out. The grade is what the confined run reports, not a
-tamper-proof one: the submission runs in the same interpreter as pytest.
+You will see:
+    Each seat's tool calls and how the scheduler grouped each manager turn,
+    then one FINAL SCORE line per submission. The reports are written to
+    demos/outputs/coding_autograder/.
 
-The seats:
-1. The manager (The Senior Developer/Tech Lead):
-   - A plain SimpleAgent over the committee tools. Its subtasks name the
-     files of the case folder a seat works on.
+Prerequisites:
+    - Packages: pip install "fair-llm[local]" pytest
+    - Hardware: a GPU with about 30 GB
+    - Sandbox: Linux x86_64 with Landlock ABI 4 or later and seccomp; elsewhere
+        the run is refused and the report says so
+    - Model: Qwen/Qwen2.5-14B-Instruct; set FAIR_LLM_DEMO_MODEL to override
 
-2. code_runner (The QA Engineer) - OPTIONAL:
-   - Runs the test file the subtask names with run_code_with_tests. The
-     test report it returns is filed as reviews/test_results.txt. Its
-     wrapper keeps the conservative EXTERNAL default: it runs alone, as a
-     sequential barrier. The BoundedRunEvent printout shows the level each
-     run reached.
-
-3. static_analyzer (The Linter and Style Cop):
-   - Reads the code with read_file and reviews it without running it:
-     style (e.g. PEP 8), complexity, and comment quality. Declared
-     READ_ONLY; filed as reviews/static_analysis.txt.
-
-4. logic_reviewer (The Principal Architect):
-   - A conceptual review of the student's approach: algorithm, logic,
-     efficiency. Declared READ_ONLY; filed as reviews/logic_review.txt.
-
-5. rubric_aligner (The TA):
-   - The grade_code_from_rubric tool itself, rooted at the case folder and
-     registered with the manager directly. The manager names the five
-     files it grades from; a review not filed yet is refused, typed, and
-     the manager delegates it.
-
-A real model drives every decision, so the delegation flow is best-effort:
-the model may delegate one review per turn instead of batching, and grading
-output can vary between runs.
-
-How to run it
-
-The demo runs out of the box. With no arguments it grades its built-in
-samples: 
-
+Run:
     python demos/autograders/demo_committee_of_agents_coding_autograder.py
-
-The grade reports go to demos/outputs/coding_autograder/ unless --output
-names another folder.
-
-To grade your own files, give a folder of submissions (one .txt file per
-student), a rubric text file, and a pytest file saved as .txt whose tests
-import the functions under test from the module solution:
-
-    python demos/autograders/demo_committee_of_agents_coding_autograder.py --submissions submissions/ --rubric rubric.txt --tests test_assignment1.txt --output reports/
-
-To skip running the code (static review only), leave out --tests and add
---no-run:
-
-    python demos/autograders/demo_committee_of_agents_coding_autograder.py --submissions submissions/ --rubric rubric.txt --no-run
 """
 
 import argparse

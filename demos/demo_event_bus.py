@@ -1,37 +1,32 @@
 # <NOT_REVIEWED>
 """
-This demo builds a miniature application on the agent event bus: a live
-console monitor for a running agent, in the style of a flight recorder.
+Build a live activity monitor for an agent from event-bus subscriptions alone.
 
-The application is a calculator agent you chat with, exactly like
-demo_single_agent_calculator.py - except this one shows you what the agent
-is doing WHILE it works. A ticker line appears for every step the agent
-takes, every tool call (with timing), every parse stumble, and every memory
-compaction. After any turn you can type 'trace' to replay the whole turn as
-a structured timeline.
+Overview:
+    A calculator agent and its SummarizingMemory share one AgentEventBus. A
+    ticker prints a line per step, tool call, parse error, loop-guard trip
+    and memory compaction; a flight recorder keeps each turn's events.
+    Three scripted questions and a trace command run first, then the prompt
+    is yours.
 
-Every run opens with a short scripted exchange (three questions and a
-'trace' command) so the ticker and the flight record are on screen even
-when nobody is typing; after that the prompt is yours. Memory compacts
-once the history passes eight messages, usually between the steps of a
-turn, and each question is still the one answered: the request of the turn
-in progress is never summarized away.
+Teaches:
+    - AgentEventBus: subscribe returns a handle that unsubscribe detaches
+    - AgentStepEvent, ToolCallPreEvent, ToolCallPostEvent,
+        PlannerParseErrorEvent, LoopGuardTrippedEvent: the agent loop's events
+    - MemorySummarizedEvent: emitted when SummarizingMemory(events=bus)
+        compacts history
 
-The point for an implementer: everything the monitor knows arrives through
-bus subscriptions on typed event objects. It never reads framework
-internals, never parses log text, never diffs memory lengths. This is the
-pattern to copy for building telemetry, debugging UIs, audit logs, or a
-web dashboard on top of fairlib.
+You will see:
+    Ticker lines under each question, then the flight record of the third
+    turn. At the prompt, trace, mute, unmute and exit are commands.
 
-Components flexed:
-    agent.events / AgentEventBus  - one bus shared by agent AND memory
-    AgentStepEvent                - one per reasoning step
-    ToolCallPreEvent/PostEvent    - paired around every tool dispatch
-    PlannerParseErrorEvent        - the model emitted something unusable
-    LoopGuardTrippedEvent         - the agent looks stuck
-    MemorySummarizedEvent         - SummarizingMemory compacted history
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 30 GB
+    - Model: qwen25-14b
 
-Requires a local model; defaults to HuggingFaceAdapter("qwen25-14b").
+Run:
+    python demos/demo_event_bus.py
 """
 
 import asyncio

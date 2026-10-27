@@ -1,27 +1,32 @@
 # <NOT_REVIEWED>
-# demo_rag_from_documents.py
 """
-Retrieval-Augmented Generation (RAG) demonstration.
+Answer questions from a document with retrieval-augmented generation.
 
-This script is a hands-on tutorial for RAG, the pattern of giving an LLM
-project-specific knowledge at query time. It uses the core FAIR-LLM components
-for ingestion, retrieval, and agent-driven generation.
+Overview:
+    Part 1 chunks a sample text three ways and retrieves from a small
+    in-memory store with a metadata filter. Part 2 indexes the README.md one
+    folder above demos/ (the fair_llm checkout's) in ChromaDB and gives an
+    agent a search tool over it to answer two questions about fairlib.
 
-Imagine building an assistant that knows your README and docs. The base model
-does not; RAG loads documents, chunks them, embeds them, stores vectors, and
-retrieves relevant passages when the user asks a question.
+Teaches:
+    - DocumentProcessor: splits text into chunks and turns a file into
+        Documents
+    - SimpleRetriever: similarity search, with an optional metadata filter
+    - ChromaDBVectorStore and SentenceTransformerEmbedder: embed and store the
+        chunks
+    - RAGQueryTool: the search tool the agent calls
 
-The workflow covers chunking strategies through DocumentProcessor (sentence,
-fixed-size, semantic), metadata filters on SimpleRetriever, incremental
-add_documents on vector stores, loading the repository's README.md,
-embedding with SentenceTransformerEmbedder, storing in ChromaDBVectorStore,
-retrieving with RAGQueryTool, and generating answers with a local HuggingFace
-model.
+You will see:
+    The chunks and filtered hits of Part 1, then for each question the
+    agent's searches with the passage markers they returned, and its answer.
 
-Run: PYTHONPATH=. python demos/demo_rag_from_documents.py
-Requires the rag, documents and local extras
-(pip install "fair-llm[rag,documents,local]") and a GPU for the agent section.
-Set FAIR_LLM_DEMO_MODEL to override the default model.
+Prerequisites:
+    - Packages: pip install "fair-llm[documents,local,rag]"
+    - Hardware: a GPU with about 30 GB
+    - Model: qwen25-14b; set FAIR_LLM_DEMO_MODEL to override
+
+Run:
+    python demos/demo_rag_from_documents.py
 """
 
 import asyncio

@@ -1,26 +1,28 @@
 # <NOT_REVIEWED>
-# demo_response_pool_template_cycling.py
-
 """
-Response pool and template cycling demonstration.
+Cycle through reply templates in order, and persist the cursor.
 
-Tutor and fallback flows often need varied wording without repeating the same
-phrase every time. ResponsePool cycles deterministically through a list of
-templates and can persist its cursor across restarts.
+Overview:
+    Part A renders three redirects from a ResponsePool with no model. Part B
+    puts the same pool behind a tool an agent calls for two tutoring
+    redirects, so the templates continue where Part A stopped. Last, the
+    pool's cursor is saved and restored into a new pool.
 
-Part A shows direct ResponsePool cycling with no LLM. Part B wires the same
-pool into a small inline tool inside a real HuggingFace-driven agent and asks
-for two redirects in a row: each tool call is printed with the redirect the
-pool rendered, so you can watch the template advance from one call to the
-next and carry on from where Part A left off. A LoopGuardTrippedEvent
-subscriber prints a line if the agent ever repeats the same call, so one
-call per question is visible, not assumed, and a run that stops without a
-final answer prints its typed error (MaxStepsExceeded or
-LoopGuardStoppedError) rather than a traceback. The demo also shows state
-and load_state so the cursor survives a restart.
+Teaches:
+    - ResponsePool: render fills the next template in order; peek shows it
+    - ResponsePool.state and load_state: save and restore the cursor
 
-Run: PYTHONPATH=. python demos/demo_response_pool_template_cycling.py
-Requires a GPU for Part B. Set FAIR_LLM_DEMO_MODEL to override the default model.
+You will see:
+    Each redirect with its template, the next template before each agent run,
+    and the live and restored pools agreeing on the next template.
+
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 30 GB
+    - Model: qwen25-14b; set FAIR_LLM_DEMO_MODEL to override
+
+Run:
+    python demos/demo_response_pool_template_cycling.py
 """
 
 import asyncio

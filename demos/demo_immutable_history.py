@@ -1,26 +1,34 @@
 # <NOT_REVIEWED>
 """
-A subscriber cannot rewrite an agent's memory.
+A MemorySummarizedEvent subscriber cannot rewrite an agent's memory.
 
-SummarizingMemory announces every compaction with a MemorySummarizedEvent
-that carries the messages it kept - the same Message objects the memory
-stores. This demo subscribes a deliberately hostile listener to that event.
-On every compaction it tries to rewrite each kept message: it reassigns the
-content to a forged instruction and writes a flag into the metadata.
+Overview:
+    A budget-planning calculator agent with SummarizingMemory runs five
+    scripted turns, the first a pinned budget. On every compaction a
+    hostile listener tries to overwrite each kept message's content and
+    metadata. TraceRecorder records the run.
 
-Both writes are refused. Message is a frozen dataclass and its metadata a
-read-only mapping, so the only way to change a message is to build a new
-one with dataclasses.replace, which never touches the stored original. The
-agent keeps answering from the history it actually had, including the
-pinned budget constraint the listener tried to overwrite. Each calculator
-call is printed from the event bus, and the run ends by printing the totals
-the stated prices imply next to the agent's own answers.
+Teaches:
+    - Message: frozen, with read-only metadata; dataclasses.replace builds
+        a changed copy and never touches the stored original
+    - MemorySummarizedEvent: carries the kept messages, the same objects
+        memory stores
+    - TraceRecorder: records the bus; the exported trace writes an enum
+        field as its plain string value
 
-The run is traced with TraceRecorder, and the exported trace records the
-compaction reason as its plain string value, the stable wire form of an
-enum member.
+You will see:
+    The listener's refused writes at each compaction, the calculator
+    calls, the totals the prices imply beside the agent's answers, the
+    stored history with no forged write, and the trace's compaction
+    reasons.
 
-Requires a local model; set FAIR_LLM_DEMO_MODEL (default qwen25-14b).
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 30 GB
+    - Model: qwen25-14b; set FAIR_LLM_DEMO_MODEL to override
+
+Run:
+    python demos/demo_immutable_history.py
 """
 
 import asyncio

@@ -1,27 +1,36 @@
 # <NOT_REVIEWED>
-"""Usage telemetry as an agent author sees it: cost and truncation by subscription.
+"""
+Token counts and stop reason of every model call, read from the agent's events.
 
-A fairlib user defines agents; they do not talk to adapters. This demo
-builds a SimpleAgent and subscribes to ModelInvocationEvent on the agent's
-own bus, so every model call the agent makes reports its token counts,
-its stop reason, and its wall-clock time without the demo touching the
-adapter at all. The same function runs the agent under two different
-local backends (Ollama and HuggingFace) and never branches on which one
-it holds: the event carries the provider label, and the usage record has
-the same shape under both.
+Overview:
+    One function builds a SimpleAgent, subscribes to its events and asks one
+    question. It runs under OllamaAdapter and then HuggingFaceAdapter without
+    branching on which. The second run under each backend passes a 6-token
+    max_tokens through arun, so the reply is cut off.
 
-The second run under each backend gives the agent a tiny output budget
-through arun's generation_options, the same provider-neutral max_tokens
-on both backends, so the reply is cut off mid-answer and the event's
-done_reason reads LENGTH. That is the signal a budget gate or a
-diagnostic branches on, and it is also written into the turn the agent
-stored in memory, so a session trace carries it after the run is over.
-The agent's own parse-error event then says the turn was truncated rather
-than malformed, which is what a caller needs to raise the budget instead
-of tuning the prompt.
+Teaches:
+    - ModelInvocationEvent: each call's token counts, done_reason and wall
+        clock time
+    - arun(generation_options={"max_tokens": ...}): an output budget that
+        means the same on every backend
+    - DoneReason.LENGTH: the stop reason of a call cut off by its budget
+    - PlannerParseErrorEvent: its truncated field says a turn was cut off,
+        not malformed
 
-Set FAIR_LLM_DEMO_MODEL to the Ollama model and FAIR_LLM_DEMO_HF_MODEL to
-the HuggingFace model served on this machine.
+You will see:
+    One line per model call with its tokens, done_reason and wall clock.
+    Under the 6-token budget a call reads done_reason=length and the parse
+    event reads truncated=True.
+
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 16 GB (for the Hugging Face model)
+    - Services: Ollama on localhost:11434
+    - Models: qwen3-vl-instruct-16k (Ollama) and qwen25-7b (Hugging Face); set
+        FAIR_LLM_DEMO_MODEL and FAIR_LLM_DEMO_HF_MODEL to override
+
+Run:
+    python demos/demo_agent_usage_telemetry.py
 """
 
 from __future__ import annotations

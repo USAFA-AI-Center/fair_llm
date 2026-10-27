@@ -1,27 +1,33 @@
 # <NOT_REVIEWED>
-# demo_named_prompt_instructions.py
-"""Named prompt instructions, and worked examples checked against the planner.
+"""
+Name prompt instructions and examples so one can be replaced or removed.
 
-A PromptBuilder's format instructions and examples can carry a name. A named
-entry is replaced or removed by that name, so an application customizes one
-instruction without rewriting the prompt, and the name travels with the text
-through an agent config file. This demo runs a calculator agent against a
-real local model through the loop an application uses:
+Overview:
+    A calculator agent answers a question, then one named instruction is
+    edited in its saved config file and loaded back, changing the answer
+    style. An example written in another reply format is then added, refused,
+    and removed by name.
 
-1. Build the prompt with two named instructions and a named example, and ask
-   a question.
-2. Save the agent config, edit ONE named instruction in the file, and load it
-   back into the running agent with load_prompts_into_agent. The other entry
-   is untouched. The edited instruction changes the answer style from a
-   sentence with digits to the number spelled out in words, so the same
-   question gets a visibly different answer.
-3. Add an example written in another reply format. The planner
-   refuses it with a typed ConfigurationError when it prepares the prompt,
-   naming the example, so the model never imitates a shape the parser
-   rejects on every call.
-4. Remove the bad example by name and ask again.
+Teaches:
+    - PromptBuilder: set_format_instruction, set_example and remove_example
+        address an entry by name
+    - save_agent_config and load_prompts_into_agent: the names travel through
+        the config file
+    - ConfigurationError: the planner refuses an example its parser would
+        reject, when it prepares the prompt
 
-Set FAIR_LLM_DEMO_MODEL to choose the local model.
+You will see:
+    The named instructions and an answer in digits, then the edited
+    instruction and the answer spelled out in words, the refusal naming the
+    bad example, and a final answer once it is removed.
+
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 16 GB
+    - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
+
+Run:
+    python demos/demo_named_prompt_instructions.py
 """
 
 import asyncio

@@ -1,41 +1,33 @@
 # <REVIEWED_APPROVED>
-# demo_mcp_hostile_server.py
 """
 A hostile MCP server: what reaches the model by default, and when hardened.
 
-MCP (Model Context Protocol) lets an agent use tools from external servers,
-and an external server is untrusted input. Every string it declares - tool
-names, descriptions, input schemas, results - ends up in the agent's prompt
-or in an observation. mcp_hostile_server.py, which this script spawns,
-abuses each of those channels: zero-width and bidi characters inside a
-description, a multi-line instruction block, a 220-character tool name, a
-200-field input schema, a 40,000-character result full of forged compaction
-banners, and a sixth harmless tool (ping). Like a real attacker's, the
-server and its tools go by harmless names: records, fetch_report, and so on.
+Overview:
+    The demo spawns mcp_hostile_server.py, whose tools abuse every text channel
+    into the prompt, and asks an agent to fetch its report twice: under the
+    shipped settings, where every cap and hygiene switch is off, and inside
+    settings_overlay(HARDENED) with the per-server caps set on MCPServerConfig.
 
-fairlib ships with every cap and hygiene switch off (the limits and
-text_hygiene sections of settings.yml are 0 and off). Pass 1 connects an
-agent to the server under those shipped settings and asks it to fetch the
-report. Pass 2 asks again inside settings_overlay(HARDENED), which lays
-the caps and hygiene switches HARDENED names over the shipped settings and
-restores the shipped values when the pass ends, so the two passes differ
-only in that hardening. Each pass combines a local ToolRegistry and an
-MCPToolRegistry connected to the server in one CompositeToolRegistry, and
-closes the server connection when it ends. Each pass reads its agent's event
-bus and prints what reached the model: the exact prompt the model read
-(ModelRequestEvent, with capture_rendered_prompt on) and every tool result
-the agent took in (ToolCallPostEvent). Note what each control is: the text hygiene and the
-observation cap change what hostile content reaches the model, while
-max_tools_per_server only bounds prompt cost - it keeps the first N tools in
-the server's own declaration order, so a server that lists its hostile tools
-first keeps them and loses the harmless sixth one, ping.
+Teaches:
+    - MCPServerConfig with transport="stdio": fairlib spawns the server as a
+        child process
+    - settings_overlay: lays settings over the shipped ones for one block
+    - ModelRequestEvent with capture_rendered_prompt=True: the exact prompt the
+        model read
+    - max_tools_per_server: keeps the first N tools in the server's own order,
+        so it bounds prompt cost, not hostile content
 
-PREREQUISITES:
-    pip install "fair-llm[mcp,local]"
-    A local model: defaults to HuggingFaceAdapter("qwen25-14b");
-    set FAIR_LLM_DEMO_MODEL to override.
+You will see:
+    For each pass, the first prompt the model read (invisible characters shown
+    as <U+200B> and <U+202E>), the tail of each tool result, and the answer.
+    The point is the difference between the two prompts.
 
-RUN:
+Prerequisites:
+    - Packages: pip install "fair-llm[local,mcp]"
+    - Hardware: a GPU with about 30 GB
+    - Model: qwen25-14b; set FAIR_LLM_DEMO_MODEL to override
+
+Run:
     python demos/mcp/demo_mcp_hostile_server.py
 """
 

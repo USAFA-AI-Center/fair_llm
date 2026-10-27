@@ -1,18 +1,28 @@
 # <NOT_REVIEWED>
-# demo_single_agent_calculator.py
 """
-This script serves as a foundational tutorial for the FAIR-LLM framework.
+The smallest complete agent: one model, one calculator tool, a chat loop.
 
-It demonstrates how to assemble and run a single, autonomous agent. This is the
-"Hello, World!" of the framework, showing the essential components and their
-interactions in the simplest possible configuration.
+Overview:
+    A SimpleAgent is assembled from its parts and answers math questions typed
+    at the prompt, calling the calculator for the arithmetic. Type exit to quit.
 
-We will build an agent that has one tool: a calculator. We will then interact
-with it in a simple loop. Every calculator call the agent makes is printed as it
-happens (tool name, the input the agent chose, and the result), so you can see
-the agent reach for its tool instead of answering from memory. For an agent that
-combines the calculator with a symbolic calculus tool, see
-demo_advanced_calculator_calculus.py.
+Teaches:
+    - HuggingFaceAdapter: the language model
+    - ToolRegistry, SafeCalculatorTool, ToolExecutor: the tools and what runs them
+    - ReActPlanner, WorkingMemory: the reasoning step and the conversation memory
+    - SimpleAgent.arun: one user turn through the reason-act loop
+
+You will see:
+    Each calculator call (the tool, the input the agent chose, the result)
+    printed before the agent's answer.
+
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 16 GB
+    - Model: qwen25-7b
+
+Run:
+    python demos/demo_single_agent_calculator.py
 """
 
 import asyncio

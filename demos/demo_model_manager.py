@@ -1,24 +1,33 @@
 # <NOT_REVIEWED>
-# demo_model_manager.py
 """
-One small app with three model roles, written once - then the deployment changes
-and the application does not.
+Ask for models by role; a settings file picks the provider and model.
 
-Without ModelManager, every lab app grows a provider ladder: import every
-adapter, know each constructor's spelling, hardcode model names, and keep a
-module-level cache so a local model is not loaded twice. Moving from a laptop
-to the lab GPU box means editing that code. This demo deletes the ladder.
+Overview:
+    One small tutoring app asks ModelManager for three roles (tutor, student,
+    judge) and never names a provider. It runs unchanged on a laptop settings
+    file (all Ollama) and a lab file (the student moves to Hugging Face), then
+    a file with a typo in one row.
 
-Roles are tutor, student, and judge. The application asks for roles; settings
-YAML picks the provider and model. The same tutoring_review function runs
-against a laptop file (all Ollama), a lab file (student moves to HuggingFace),
-and a typo file that refuses before any model is contacted.
+Teaches:
+    - ModelManager: get_model(role) builds and caches the adapter a settings
+        row names
+    - load_settings: reads a settings YAML file into AppSettings
+    - ConfigurationError: a bad row is refused by role name before any model is
+        contacted
 
-Local models come from FAIR_LLM_DEMO_MODEL (Ollama) and FAIR_LLM_DEMO_HF_MODEL
-(HuggingFace), same as the other demos. No arguments required.
+You will see:
+    Each settings file (or its diff from the laptop file), the role table, and
+    one student, tutor and judge reply. The typo file's judge prints the
+    ConfigurationError while the other roles still resolve.
 
-Invoke:
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 16 GB (for the Hugging Face model)
+    - Services: Ollama on localhost:11434
+    - Models: qwen3-vl-instruct-16k (Ollama) and qwen25-7b (Hugging Face); set
+        FAIR_LLM_DEMO_MODEL and FAIR_LLM_DEMO_HF_MODEL to override
 
+Run:
     python demos/demo_model_manager.py
 """
 

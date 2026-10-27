@@ -1,50 +1,32 @@
 # <NOT_REVIEWED>
-# demo_worker_fanout.py
-
 """
-Parallel worker fan-out: a real model managing a team of real agents.
+A manager agent delegates independent subtasks to two worker agents at once.
 
-A real local model (loaded through the HuggingFaceAdapter) plays the
-manager. It reads the worker roster from the rendered tool catalog,
-decides on its own that the request splits into independent subtasks, and
-delegates them together in one turn. The manager is not a special
-orchestrator: it is a plain SimpleAgent built by build_worker_manager,
-whose tools are worker agents wrapped in WorkerAgentTool. The delegation
-turn is therefore an ordinary ToolCallBatch, so the side-effect-aware
-executor runs the READ_ONLY worker delegations concurrently, commits one
-observation per delegation in call order, and emits the usual scheduling
-and per-call events.
+Overview:
+    Two stateless worker agents, a researcher with a country-facts tool and an
+    analyst with a calculator, are wrapped as READ_ONLY tools. A manager built
+    by build_worker_manager gets a two-part question and can delegate both
+    parts in one turn, which the executor runs concurrently. The first build
+    leaves out capability_bag and is refused.
 
-What it shows:
-  - WorkerAgentTool adapts any BaseAgent into a typed tool; each worker
-    declares its own SideEffect (READ_ONLY here, so the fan-out overlaps;
-    the conservative default is EXTERNAL, a sequential barrier).
-  - build_worker_manager is pure wiring: a ReActPlanner whose reply may
-    hold several delegations, plus a ToolExecutor over a registry of
-    worker tools, one shared event bus.
-    A security manager that carries a capability bag needs capability_bag=,
-    the bag the workers run under; without it the build is refused.
-  - Workers are ordinary stateless SimpleAgents with their own planners
-    and tools - the same agents you would build standalone.
-  - All instrumentation rides the shared event bus: the scheduler's
-    grouping decision (ToolBatchScheduledEvent) and per-delegation timing
-    and concurrency (ToolCallPreEvent/ToolCallPostEvent). No subclassing
-    is needed to observe the system.
+Teaches:
+    - WorkerAgentTool: wraps an agent as a tool with its own side_effect
+    - build_worker_manager: builds the manager, a plain SimpleAgent over the
+        worker tools
+    - CapabilityBag: the grants the workers run under, passed as capability_bag
+    - ToolBatchScheduledEvent, ToolCallPreEvent, ToolCallPostEvent: the fan-out
+        as seen on the event bus
 
-A note on the concurrency you will see: both workers share one locally
-loaded model, so the two delegations' generate calls run in separate
-threads against the same weights. The delegations are genuinely dispatched
-and awaited concurrently; how much wall-clock that saves depends on the
-backend (GPU scheduling, model size). The demo reports measured numbers
-and only claims real overlap when the combined worker time exceeds the
-total wall-clock.
+You will see:
+    The refused build, the scheduler's groups, each delegation's result and
+    time, and the wall-clock against the combined worker time. A PARALLEL
+    group of two delegations is the point; the model may instead delegate one
+    subtask per turn.
 
-Requirements: a local HuggingFace model (transformers; a GPU is
-recommended). The first run downloads the weights. Set FAIR_LLM_DEMO_MODEL
-to override the default. The model-driven fan-out is best-effort on the
-model emitting a clean multi-action JSON turn - if it delegates one
-subtask per turn instead, the run still completes; re-run or use a
-stronger instruct model to see the parallel batch.
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 16 GB
+    - Model: Qwen/Qwen2.5-7B-Instruct; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/demo_worker_fanout.py

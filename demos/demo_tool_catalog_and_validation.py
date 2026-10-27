@@ -1,36 +1,29 @@
 # <NOT_REVIEWED>
-# demo_tool_catalog_and_validation.py
-
 """
-Auto-generated tool catalog and input validation before dispatch.
+One Pydantic schema writes a tool's catalog entry and validates its input.
 
-A tool declares its input as a Pydantic schema. From that one declaration three
-things follow automatically, with no hand-written tool signatures to drift:
+Overview:
+    A schedule_event tool declares a nested input schema (an object, an enum, a
+    list of literals). The demo prints the system prompt with the catalog
+    generated from it, sends two malformed calls the executor rejects before the
+    tool runs, then lets an agent call the tool.
 
-  1. The catalog the model reads is generated from the schema - every field, its
-     type, whether it is required, and its description, then the tool's whole
-     Example call. The renderer unwraps the hard cases too: a nested model is
-     expanded into its fields, a list reads as "array of <element>", and
-     Literal/Enum fields enumerate their legal values. This demo prints the
-     system prompt the planner sends, catalog included, so you can see it is
-     the schema, rendered.
-  2. The executor validates the model's tool_input against the same schema before
-     the tool runs. A call that does not fit is rejected as a typed
-     ToolInputValidationError, before any tool code executes, and the error
-     carries the expected-input shape (schema_hint) so the failure is actionable.
-     A key the schema does not declare is refused at any depth, and the refusal
-     names its dotted path (location.zip).
-  3. When that rejection happens inside the agent loop, the loop echoes the
-     expected-input shape back into the observation, so the model self-corrects
-     on the next step instead of retrying the same malformed call.
+Teaches:
+    - AbstractTool: input_schema and output_schema declared as Pydantic models
+    - ReActPlanner.render_system_prompt: the prompt the model reads, with catalog
+    - ToolInputValidationError: the typed rejection; schema_hint shows the
+        expected input
+    - UnverifiedCompletionEvent: the agent claimed success with no tool success
 
-The agent then runs end to end against a real local model on a tool whose input
-is deliberately non-trivial (a nested object, an enum, and a list of literals).
-The prompt the model reads and the schema the executor enforces come from the
-same source, so they cannot disagree. The loop transcript is printed at the end:
-if the model fumbles the nested shape on the first try, you will see the
-"Expected input for ..." correction (feature 3) and the recovered call; if it
-gets it right first time, the rich catalog did its job up front.
+You will see:
+    The rendered system prompt, the two rejections with their schema_hint, the
+    agent's answer and the loop transcript; a malformed first call shows the
+    "Expected input for ..." correction there.
+
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 16 GB
+    - Model: qwen25-7b
 
 Run:
     python demos/demo_tool_catalog_and_validation.py

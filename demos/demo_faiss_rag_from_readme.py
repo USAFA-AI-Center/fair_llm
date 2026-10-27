@@ -1,15 +1,30 @@
 # <NOT_REVIEWED>
-# demo_faiss_rag_from_readme.py
 """
-FAISS RAG with cross-encoder re-ranking and the full ReAct loop.
+Answer questions from the README with FAISS retrieval and cross-encoder re-ranking.
 
-This mirrors demo_rag_from_documents.py, but chunks the repository's
-README.md with DocumentProcessor, stores and retrieves the chunks with
-FaissVectorStore, re-ranks every retrieval with a CrossEncoder, and runs the
-full ReAct agent loop over the re-ranked search tool. Each knowledge-base search the agent
-makes is printed with its query and the [S#] markers it returned. Before the
-store directory is removed, its listing is printed: index.faiss and
-mapping.json, the store's only files.
+Overview:
+    DocumentProcessor chunks the repository's README.md into a
+    FaissVectorStore. A ReAct agent answers three questions through a
+    RAGQueryTool whose retriever re-ranks every search with a CrossEncoder.
+
+Teaches:
+    - FaissVectorStore: a vector store saved as index.faiss and mapping.json
+    - CrossEncoderRerankingRetriever: re-ranks a base retriever's candidates
+        with a cross-encoder
+    - RAGQueryTool: gives the agent a retriever as the search_knowledge_base
+        tool
+
+You will see:
+    Each search with its query and the [S#] passage markers it returned,
+    the agent's answers, and the store's files before it is removed.
+
+Prerequisites:
+    - Packages: pip install "fair-llm[documents,local,rag]"
+    - Hardware: a GPU with about 16 GB
+    - Model: qwen25-7b
+
+Run:
+    python demos/demo_faiss_rag_from_readme.py
 """
 
 import asyncio

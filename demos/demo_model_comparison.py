@@ -1,21 +1,29 @@
 # <NOT_REVIEWED>
-# demo_model_comparison.py
 """
-Compare several models on the same task through the Model Abstraction Layer.
+Run the same agent on several models and compare their answers.
 
-Every model here is reached through AbstractChatModel, so the agent code is
-identical for all of them: one factory builds the same tool-free ReAct agent
-around each model, every agent gets the same prompt, and the answers print
-side by side. Only the line that constructs each adapter names a provider.
+Overview:
+    One factory builds the same tool-free ReAct agent around each model, every
+    agent gets the same poem prompt, and all run concurrently. Only the lines
+    that construct the adapters name a provider.
 
-The comparison always runs two local instruct models of different sizes
-(Qwen2.5 7B and 14B through the HuggingFaceAdapter). When GEMINI_API_KEY is
-exported, a hosted Gemini model joins as a third column, which shows the same
-agent running unchanged across providers.
+Teaches:
+    - AbstractChatModel: the one type the agent code sees, whatever the
+        provider
+
+You will see:
+    One poem per model with its adapter and run time; a failed run prints its
+    typed error in place of the poem.
+
+Prerequisites:
+    - Packages: pip install "fair-llm[local]" (add gemini for the hosted model)
+    - Hardware: a GPU with about 46 GB (the 7B and 14B load together)
+    - Keys: GEMINI_API_KEY, optional; when set, a Gemini model joins
+    - Models: qwen25-7b and qwen25-14b, plus gemini-3.6-flash; set
+        FAIR_LLM_DEMO_GEMINI to override the Gemini model
 
 Run:
-    PYTHONPATH=. python demos/demo_model_comparison.py
-Requires a GPU for the local models; GEMINI_API_KEY is optional.
+    python demos/demo_model_comparison.py
 """
 
 import asyncio

@@ -1,26 +1,30 @@
 # <NOT_REVIEWED>
-# demo_vision_message.py
 """
-Ask a local vision model what it sees in an image, through fairlib.
+Ask a local vision model about an image carried on a Message.
 
-A Message carries images first-class: a tuple of raw bytes riding beside
-the content, which the Ollama adapter lifts into the provider payload as
-base64. The caller never touches a provider payload shape - it sets
-images on the message, asks a question, and reads the reply. The vision
-flag in get_model_capabilities is how code branches on what a model can
-do, never on which adapter class it holds.
+Overview:
+    The demo puts a small embedded JPEG on a Message and asks an Ollama vision
+    model two questions about it. It then sends the same image to an adapter
+    built with vision=False, and runs the chat-model conformance suite on the
+    live model with vision declared and undeclared.
 
-The demo hands a small embedded JPEG (a red square with a blue circle on
-white) to a real local VL model and asks it two questions about the
-picture, so the model's own answers carry the result. It then routes the
-same image to an adapter built without the vision flag and shows the
-typed ConfigurationError - images are never silently dropped, so a
-pipeline misrouted onto a text-only model fails loudly instead of
-captioning thin air. Finally it runs the conformance suite on the live
-wire, with vision declared and undeclared, so the carry-or-refuse
-behavior reads as a tested contract every adapter meets, not a one-off.
+Teaches:
+    - Message images: raw image bytes carried on the message
+    - get_model_capabilities().vision: the flag code checks, never the adapter class
+    - ConfigurationError: raised when an image goes to a model without vision
+    - check_chat_model_conformance: checks that an adapter carries or refuses images
 
-Set FAIR_LLM_DEMO_VLM to pick the local vision model served by Ollama.
+You will see:
+    The model's two answers, the typed refusal from the text-only adapter, and
+    the two conformance reports.
+
+Prerequisites:
+    - Packages: pip install fair-llm
+    - Services: Ollama on localhost:11434
+    - Model: qwen3-vl-instruct-16k; set FAIR_LLM_DEMO_VLM to override
+
+Run:
+    python demos/demo_vision_message.py
 """
 
 import base64

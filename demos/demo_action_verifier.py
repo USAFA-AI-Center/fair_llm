@@ -1,52 +1,32 @@
 # <REVIEWED_APPROVED>
-# demo_action_verifier.py
 """
-Post-action verification of a settings-file edit.
+An action verifier checks the file an edit left on disk.
 
-After a tool call succeeds, an action verifier judges the result before the
-agent commits the observation to memory. A failed check emits
-ActionVerificationEvent and appends three lines to the observation, which
-the agent reads on its next step: "Verification failed: tool '<name>' ran,
-and any change it made stands, but the application rejected its result.",
-then the reason, the verifier's feedback, and then what to do: undo or
-correct it with another tool call before answering, since the rejected
-result is not an answer.
+Overview:
+    The agent is asked to change settings.json with ReadFileTool and
+    EditFileTool: a longer timeout, which is allowed, and port 80, which is
+    not. After every successful edit the verifier loads the file and
+    validates it against the Pydantic model ServiceSettings (port at least
+    1024). A rejection is added to the observation with Pydantic's messages,
+    so the model can fix the file; until it does, the invalid edit stands.
 
-The demo writes settings.json for an inventory service into a temporary
-folder. The application's rules for that file are a Pydantic model,
-ServiceSettings: the port, for one, must be at least 1024, because the
-service runs without root. The agent reads the file with read_file and
-changes it with edit_file. The request asks for two changes: a longer
-timeout, which is allowed, and port 80, which is not. The role prompt says
-nothing about ports.
+Teaches:
+    - SimpleAgent(action_verifier=...): an async check after every successful
+        tool call
+    - VerificationContext and VerificationResult: the call's typed output
+        (here an EditResult) in, approve or reject out
+    - ActionVerificationEvent: each verification and the feedback the agent
+        reads
 
-This is the verifier's job. The result of an edit is the file on disk:
-neither the edit's input, one substring swapped for another, nor its
-output, "Edited settings.json (N bytes).", shows the whole new file. Only a
-check that runs after the action can read it. After every successful
-edit_file call the verifier reads the edited path from the tool's typed
-output (ctx.output), loads that file from disk and validates it against
-ServiceSettings. A rejection carries Pydantic's own messages, so the model
-sees what is wrong and fixes the file. Each field problem names the value
-the file now holds, in the form "<field> is <value> in <path>: <message>",
-for example "port is 80 in settings.json: Input should be greater than or
-equal to 1024". A missing field reads "<field>: <message>".
+You will see:
+    Each tool call and its verification, the feedback on the port 80 edit,
+    the agent's answer, and settings.json as the agent left it, with whether
+    it validates.
 
-Three mechanisms judge a tool call, and each has its own job:
-
-- A verifier judges a result the model may see and correct.
-- A post-tool hook rewrites or withholds what the model sees.
-- A pre-tool hook stops an action before it runs.
-
-A verifier cannot undo an action: until the agent fixes it, the invalid file
-is on disk. Where a file must never be invalid, check it before the write
-with a pre-tool hook. That works only when the tool input holds the whole
-new content, as write_file's does, and not a substring, as edit_file's does.
-
-Requirements: a local HuggingFace model (transformers; a GPU is
-recommended). The default model is qwen25-14b. The first run may download
-weights. Set FAIR_LLM_DEMO_MODEL to override the default (a
-HuggingFaceAdapter registry alias or hub id).
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 30 GB
+    - Model: qwen25-14b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/demo_action_verifier.py

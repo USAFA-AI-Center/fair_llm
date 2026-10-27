@@ -1,47 +1,32 @@
 # <NEEDS_WORK>
-# demo_write_run_fix.py
-
 """
-Write, run, fix: an agent works until a check the application wrote passes.
+Write, run, fix: an agent edits code until the application's check passes.
 
-The application makes a case folder and puts two files in it: task.md, the
-spec of one small function, and check.py, the application's own check of
-it. check.py imports solution, runs a fixed set of cases (empty input,
-invalid input that must raise ValueError, boundary values, units out of
-order or repeated), prints one PASS or FAIL line per case with the expected
-and the actual value, and exits 1 if any case fails and 0 when every case
-passes. The agent creates solution.py, runs check.py, reads what failed,
-reads solution.py and edits the exact text that is wrong, and runs the check
-again, until check.py exits 0. Whether the code works is decided by that
-exit code, never by the model's own claim.
+Overview:
+    The application writes task.md, the spec of one function, and check.py,
+    its own check of that function, into a temporary case folder. The agent
+    writes solution.py, runs check.py, and edits solution.py until check.py
+    exits 0; that exit code, not the model's claim, decides whether it works.
 
-The agent's tools are all rooted at the case folder: write_file, which
-creates a new file and refuses one that exists; edit_file, which changes an
-existing file by replacing one exact, unique piece of its text with new
-text, and whose refusal shows the file's own lines where the edit was likely
-meant; read_file; and run_python (RunPythonTool), which runs a file of the
-folder as a script in an isolated child on copies of the folder's files.
-The executor holds BasicSecurityManager.from_settings(settings), so every
-run is confined, and each run's wall-clock bound stops code that never ends.
+Teaches:
+    - WriteFileTool, EditFileTool, ReadFileTool: create, change and read the
+        files of one folder
+    - RunPythonTool: runs a script of the folder in an isolated child; a
+        BoundedRunEvent reports the isolation level the child reached
+    - BasicSecurityManager.from_settings: the security manager that confines
+        each run
+    - ToolCallPostEvent.output: a call's typed output, here a PythonRunResult
 
-Everything the demo prints about the run comes off the agent's event bus,
-read as typed objects: each ToolCallPostEvent carries the call's input and,
-when the call succeeded, its typed output, so a run of a script is a
-PythonRunResult whose exit_code, stdout, stderr and timed_out the demo reads
-directly. The console shows each file the agent writes, with the code, each
-edit, as the old text and the new text, and each run, numbered, with its
-exit status and its output as the model read it, plus a BoundedRunEvent per
-run naming the isolation level the child reached. At the end it prints the
-verdict, the exit code of the last run of check.py, and solution.py as it is
-on disk. A first draft that passes at once is a legitimate run; the fix loop
-shows when it misses a case.
+You will see:
+    Each file the agent writes, each edit, and each run with its exit code and
+    output, then the verdict from the last run of check.py and solution.py as
+    it is on disk.
 
 Prerequisites:
-    pip install "fair-llm[local]"
-    Linux with Landlock ABI 4 or later and seccomp, which the isolated child
-    of RunPythonTool needs.
-    A GPU for the local model. Set FAIR_LLM_DEMO_MODEL to choose another
-    HuggingFace model alias.
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 30 GB
+    - Sandbox: Linux x86_64 with Landlock ABI 4 or later and seccomp
+    - Model: qwen25-14b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/demo_write_run_fix.py

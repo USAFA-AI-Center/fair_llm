@@ -1,24 +1,30 @@
 # <NOT_REVIEWED>
-"""Two-sided RAG grounding: cite-only retrieval, then citation verification.
+"""
+Two-sided RAG grounding: cite-only retrieval, then citation verification.
 
-The agent below has one tool, RAGQueryTool, over a two-document knowledge
-base. Before generation the tool numbers every retrieved passage [S1]..[Sn]
-and tells the model to cite only those markers; after generation
-CitationVerifier checks each citation in the answer against the sources
-the tool actually retrieved and reports a fabrication rate.
+Overview:
+    An agent answers two questions with one tool, RAGQueryTool, over a
+    two-document knowledge base. The tool numbers each passage it retrieves
+    [S1]..[Sn], and after each run CitationVerifier checks the answer's
+    citations against the sources that run retrieved.
 
-The whole path runs through a SimpleAgent so the retrieval, the citation
-instruction, and the answer are the agent's own, not a hand-built prompt.
-The agent answers two questions, one run each. The numbering is run-scoped:
-the agent starts its tools at the start of every run, so each run's sources
-begin at [S1], and each answer is verified against the sources of its own
-run, read right after that run.
+Teaches:
+    - AbstractRetriever: the interface the in-memory knowledge base implements
+    - RAGQueryTool: retrieves passages and tells the model to cite only their markers
+    - RAGQueryTool.grounded_context: the sources of the latest run, read after arun
+    - CitationVerifier: checks each citation and reports a fabrication rate
 
-Requires a local model; defaults to HuggingFaceAdapter("qwen25-7b").
-Set FAIR_LLM_DEMO_MODEL to override. The first run may download weights.
+You will see:
+    Each answer, the sources retrieved for it, and a verification line with
+    the fabrication rate, followed by the status of each citation.
+
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 16 GB
+    - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
-    PYTHONPATH=. python demos/demo_two_sided_grounding.py
+    python demos/demo_two_sided_grounding.py
 """
 
 from __future__ import annotations

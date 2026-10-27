@@ -1,37 +1,35 @@
 # <NOT_REVIEWED>
-# demo_constrained_tool_input.py
 """
-Constrained decoding: the model writes the action object the schema allows.
+Constrained decoding: the model can only write an action the tool schemas allow.
 
-A tool declares its input as a Pydantic model. The planner joins every
-registered tool's input schema into one action schema (a thought plus one
-action whose tool_name and tool_input follow a tool's own schema) and,
-when the model declares the response_schema generation option, sends that
-schema with the call. The provider then decodes under it: Ollama through
-its format field, a Hugging Face model through an xgrammar logits
-processor. The reply is one JSON object of that schema, so the tool_input
-the executor validates already has the declared keys and value types.
+Overview:
+    One tool, convert_temperature, declares its input as a Pydantic model.
+    On an Ollama route and a Hugging Face route the demo runs one planner
+    step by hand, then the full agent. A contrast run on the Hugging Face
+    route turns constrained decoding off.
 
-For each of two local routes the demo runs one planner step by hand and
-prints:
+Teaches:
+    - ReActPlanner(constrained_decoding=True): sends an action schema built
+        from every tool's input_schema with each call, when the model declares
+        the response_schema generation option
+    - ModelRequestEvent.response_schema_digest: set when a call carried a
+        schema
 
-  - schema carried: whether the call carried the action schema, read from
-    ModelRequestEvent.response_schema_digest (the adapter states it);
-  - raw reply: the reply text the planner parsed (FinalAnswer.raw_text or
-    ToolCallBatch.raw_text), one JSON object;
-  - accepted: the executor validating that input and running the tool.
+You will see:
+    Per route: whether the schema was carried, the raw reply (one JSON
+    object), the executor accepting the tool input, and the final answer.
+    In the contrast run no schema is carried and the model writes the
+    key-value text shape.
 
-It then runs the agent to its answer. A contrast run builds the same
-planner with constrained_decoding=False: the call carries no schema and
-the model writes the taught key-value text shape, whose tool_input the
-planner reads strictly as one JSON object (anything else is refused and
-retried) and the executor validates the same way.
+Prerequisites:
+    - Packages: pip install "fair-llm[grammar]"
+    - Hardware: a GPU with about 16 GB (for the Hugging Face model)
+    - Services: Ollama on localhost:11434
+    - Models: qwen2.5:14b (Ollama) and qwen25-7b (Hugging Face); set
+        FAIR_LLM_DEMO_OLLAMA and FAIR_LLM_DEMO_MODEL to override
 
-Requirements: an Ollama server at localhost:11434 serving FAIR_LLM_DEMO_OLLAMA
-(default qwen2.5:14b), and a Hugging Face model FAIR_LLM_DEMO_MODEL (default
-qwen25-7b) with the grammar extra installed (pip install "fair-llm[grammar]").
-
-Run: PYTHONPATH=. python demos/demo_constrained_tool_input.py
+Run:
+    python demos/demo_constrained_tool_input.py
 """
 
 import asyncio

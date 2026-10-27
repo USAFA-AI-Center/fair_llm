@@ -1,32 +1,34 @@
 # <NOT_REVIEWED>
 """
-This demo builds a miniature application on the arun validator surface: a
-math help desk whose answers are guaranteed to arrive in a fixed format.
+A validator on arun holds every answer to a fixed format.
 
-The problem this solves for an implementer: an agent can do the work
-correctly and still phrase the final answer in a way your application
-cannot use - the wrong format for your parser, a policy violation, a
-missing citation. You do not want to re-run the whole reasoning loop over
-a wording problem, and you do not want format-fixing retry loops scattered
-through consumer code.
+Overview:
+    A math help desk agent with SafeCalculatorTool must start every reply
+    with "ANSWER:". arun hands each candidate answer to an async validator;
+    a rejected answer is rewritten with the validator's feedback, and the
+    tool work is kept. After one built-in question you can ask your own.
 
-arun(validator=...) is the framework primitive for exactly this:
+Teaches:
+    - arun(validator=..., max_retries=...): check a final answer and have it
+        rewritten
+    - Verdict.approve and Verdict.reject: the validator's ruling, with
+        feedback the model reads
+    - ValidatorRejectedError: raised when every attempt is rejected, so the
+        fallback is yours
+    - ResponseRepeatEvent: two consecutive rewrites that are nearly the same
 
-    response = await agent.arun(question, validator=policy, max_retries=2)
+You will see:
+    Each rejected draft as a [policy] line, then the reply starting with
+    ANSWER:, or the fallback line when every attempt was rejected. Type exit
+    to quit.
 
-The agent runs its ReAct cycle once, then hands the candidate answer to
-your async validator. Verdict.approve() releases it. Verdict.reject(
-feedback) sends ONLY the wrap-up back for a rewrite - the tool work and
-reasoning are kept, and your feedback string is shown to the model as the
-reason. If every attempt is rejected, the framework raises a typed
-ValidatorRejectedError carrying what happened, so your fallback path is a
-deliberate decision instead of a mystery string.
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 30 GB
+    - Model: qwen25-14b
 
-The help desk below enforces one house rule: every reply must start with
-"ANSWER:" so the (imaginary) frontend can parse it. Watch the rejection
-feedback steer the retry, and try to trip the fallback yourself.
-
-Requires a local model; defaults to HuggingFaceAdapter("qwen25-14b").
+Run:
+    python demos/demo_arun_validator.py
 """
 
 import asyncio

@@ -1,24 +1,30 @@
 # <NOT_REVIEWED>
-# demo_lifecycle_hooks.py
-
 """
-Lifecycle hooks in the SimpleAgent ReAct loop.
+Lifecycle hooks veto or modify a tool call inside the agent loop.
 
-Unlike the event bus (observe-only), lifecycle hooks can intercept,
-modify, or veto actions at pre-model, pre-tool, and post-tool points.
-This demo uses a real local model and a real calculator tool - the same
-wiring a cadet would copy into an application. A pre-tool hook blocks
-every tool but the calculator; a post-tool hook appends an audit label to
-every observation. Two turns run: an arithmetic question, whose calculator
-observation comes back audit-labelled, and a weather question, whose
-weather_lookup call the pre-tool hook blocks before the tool runs. Each
-turn prints its LifecycleHookEvent ticker lines from the event bus and the
-observations the agent's memory holds, so the modified and the blocked
-observation are both visible.
+Overview:
+    A calculator agent also has a weather_lookup tool its policy forbids. A
+    pre-tool hook vetoes every tool but safe_calculator, and a post-tool
+    hook labels each observation [audited]. An arithmetic question and a
+    weather question run.
 
-Requirements: a local HuggingFace model (transformers; a GPU is
-recommended). The first run may download weights. Set FAIR_LLM_DEMO_MODEL
-to override the default (a HuggingFaceAdapter registry alias or hub id).
+Teaches:
+    - CallableLifecycleHooks: async functions as pre_tool and post_tool
+        hooks, passed as SimpleAgent(lifecycle_hooks=...)
+    - HookResult: proceed_default, veto, or modify_observation
+    - LifecycleHookEvent: one per hook decision on the agent's bus
+    - has_marker(message, OBSERVATION_MARKER_KEY): picks the tool
+        observations out of memory
+
+You will see:
+    Each turn's hook lines and the observations memory holds: the
+    calculator result prefixed [audited], and the weather call blocked
+    before it ran.
+
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 16 GB
+    - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/demo_lifecycle_hooks.py

@@ -1,11 +1,27 @@
 # <NOT_REVIEWED>
-"""Demo: a hard wall-clock timeout bounds a hung provider call.
+"""
+A hard wall-clock timeout turns a hung provider call into a typed error.
 
-Drives the real OllamaAdapter with a fake transport that never answers.
-Part 1 calls the adapter directly; Part 2 puts the same adapter behind a
-SimpleAgent. In both, the caller receives a typed DegradedResponse(TIMEOUT)
-in roughly the configured deadline - not after the hang duration - and the
-agent emits a DegradedResponseEvent before the error leaves arun().
+Overview:
+    An OllamaAdapter with a 0.5 second timeout is given a fake transport
+    that never answers. Part 1 calls the adapter directly; part 2 runs the
+    same adapter inside a SimpleAgent.
+
+Teaches:
+    - OllamaAdapter(timeout=...): the deadline that bounds every call
+    - DegradedResponse: the typed error the caller catches, kind TIMEOUT
+    - DegradedResponseEvent: emitted on the agent's bus before the error
+        leaves arun
+
+You will see:
+    For each part the typed signal (kind=timeout) and an elapsed time near
+    0.5 s, not the 30 s hang.
+
+Prerequisites:
+    - Packages: pip install fair-llm
+
+Run:
+    python demos/demo_hard_timeout.py
 """
 
 import asyncio

@@ -1,21 +1,28 @@
 # <NOT_REVIEWED>
-# demo_checkpoint_resume.py
-
 """
-Checkpoint and resume demonstration.
+Bookmark an agent's history with save_state and rewind it with load_state.
 
-Agents keep conversation history in memory, but until now there was no standard
-way to bookmark a position and rewind. AgentCheckpoint stores only a history
-length (not message copies). Rewinding truncates memory.history back to that
-position.
+Overview:
+    A calculator and weather agent answers one question and saves a
+    checkpoint to disk, answers a second, rewinds to the checkpoint, then
+    answers a third from the rewound history.
 
-You will see a calculator and weather agent driven by a local HuggingFace model.
-Turn 1 completes and save_state writes a bookmark to disk. Turn 2 grows the
-history. load_state rewinds to the bookmark. Turn 3 continues from the
-rewound position with a new question.
+Teaches:
+    - SimpleAgent.save_state: writes an AgentCheckpoint that records the
+        history length, not copies of the messages
+    - SimpleAgent.load_state: truncates memory.history back to that length
 
-Run: PYTHONPATH=. python demos/demo_checkpoint_resume.py
-Requires a GPU. Set FAIR_LLM_DEMO_MODEL to override the default model.
+You will see:
+    The history after each turn. After the rewind, turn 2's messages are
+    gone and turn 3 continues from turn 1.
+
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 16 GB
+    - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
+
+Run:
+    python demos/demo_checkpoint_resume.py
 """
 
 import asyncio

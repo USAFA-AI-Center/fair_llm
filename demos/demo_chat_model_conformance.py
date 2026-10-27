@@ -1,50 +1,31 @@
 # <NOT_REVIEWED>
-# demo_chat_model_conformance.py
 """
-Run the chat-model conformance suite over a real local adapter, then over
-a broken twin, so the failure a report shows is a real one.
+Run the chat-model conformance suite over a real adapter and a broken twin.
 
-An adapter is the unit that makes fairlib provider-agnostic, and the
-conformance suite is the green/red proof that it honors the
-AbstractChatModel contract, one check per clause of that class's
-docstring: the declared surface and construction, a typed config
-description, an assistant Message from every call, the system turn and
-every other turn reaching the provider payload in order, a late system
-message refused on every entry, tool turns carried or refused as declared,
-options carried or refused, usage on every reply and on the last stream
-chunk, one request and one invocation event per call on every bound bus,
-the model's control-token texts declared and reaching it only as text,
-and failures on the typed channel. The suite never raises; it returns a
-report you read.
+Overview:
+    The demo loads one local Hugging Face model, records what each call sends
+    to it, and prints the suite's report. It then wraps the same model in
+    SystemDroppingTwin, which silently drops system turns and does not
+    forward the event bus, and prints that report too.
 
-The demo loads one local Hugging Face model, hooks its tokenizer and its
-generation pipeline so the suite can see the whole payload each call
-sends (the messages and the generation options), and prints the report. It then
-wraps the same model in a twin that silently drops system turns - the
-classic quiet divergence the suite exists to catch - and prints that
-report. The twin fails eight checks, all real: system_message_delivery and
-message_order_delivery (the dropped system turn); non_leading_system_refusal
-(a late system message is dropped instead of refused); construction (the
-wrapper takes the model it wraps, not model_name, timeout and options, so
-settings cannot build it); response_schema_handling (the twin forwards the
-capabilities, which declare response_schema, but not the schema dialect the
-model names, so it declares a capability it cannot carry out); and
-model_invocation_event, request_event and model_capability_gating, because
-a wrapper that does not forward the event bus it is bound to onto the model
-it wraps hides every model call, every request it sends and every denied
-call from the agent's observers (so bus_fan_out has nothing to observe and
-reports skipped). The twin forwards control_token_texts to the model it
-wraps, so it passes control_token_texts_declared and
-control_token_text_inert, the two control-token checks, like the adapter.
-Skipped lines are honest: a live model's responses are not
-deterministic, so the content-comparison checks report skipped rather
-than passing on evidence they do not have. construction_stop_merge reports
-skipped as well: proving that a call's stop adds to a stop the model was
-built with takes a second model built with one (the case's
-construction_stop_case), and the demo loads the weights once.
+Teaches:
+    - check_chat_model_conformance: checks a model against the
+        AbstractChatModel contract and returns a report; it never raises
+    - ChatModelConformanceCase: the model under test plus the hooks
+        (recorded_request, failure_mode) the suite observes it through
 
-Set FAIR_LLM_DEMO_MODEL to pick the local model (a settings.yml alias or
-a Hugging Face model id).
+You will see:
+    Two reports. The real adapter passes; the twin fails eight real checks,
+    among them system_message_delivery. A skipped line is never a pass: a
+    live model is not deterministic, so content comparisons report skipped.
+
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 16 GB
+    - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
+
+Run:
+    python demos/demo_chat_model_conformance.py
 """
 
 import contextlib

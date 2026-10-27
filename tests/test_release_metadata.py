@@ -395,8 +395,9 @@ def test_the_license_is_the_mit_text_in_ascii() -> None:
 
 
 def test_every_demo_install_line_names_declared_extras() -> None:
-    """A demo tells its reader to install fair-llm with the extras it needs,
-    never a bare package an extra provides."""
+    """A demo tells its reader to install fair-llm, with the extras it needs
+    when it needs any, never a bare package an extra provides; every extra it
+    names is declared."""
     extras = set(_pyproject()["project"]["optional-dependencies"]) - {"test"}
     lines = []
     for path in sorted((ROOT / "demos").rglob("*.py")):
@@ -404,9 +405,10 @@ def test_every_demo_install_line_names_declared_extras() -> None:
             lines.append((path.relative_to(ROOT).as_posix(), line))
     assert lines
     for name, line in lines:
-        named = re.search(r"fair-llm\[([a-z,]+)\]", line)
-        assert named, (name, line)
-        assert set(named.group(1).split(",")) <= extras, (name, line)
+        package = re.search(r"fair-llm(?:\[([a-z,]+)\])?", line)
+        assert package, (name, line)
+        if package.group(1):
+            assert set(package.group(1).split(",")) <= extras, (name, line)
 
 
 def test_the_source_distribution_carries_the_files_the_readme_names() -> None:

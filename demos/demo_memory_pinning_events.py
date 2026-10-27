@@ -1,34 +1,33 @@
 # <NOT_REVIEWED>
 """
-This demo builds a miniature application on fairlib's memory surfaces: a
-trip-planning assistant that never forgets your non-negotiables.
+Pinned messages survive memory compaction verbatim, and each compaction is an event.
 
-The problem this solves for an implementer: a long conversation eventually
-overflows the context window, so SummarizingMemory compresses old turns
-into a summary. Compression is lossy - and some messages must never be
-lossy. A budget ceiling. An accessibility requirement. The user's name.
-If those land in the summary blob, the agent starts violating them and the
-user notices immediately.
+Overview:
+    A trip-planning calculator agent uses SummarizingMemory with a small
+    history limit. Two constraints, a budget and wheelchair access, are
+    sent as pinned messages among six scripted turns, so compaction fires;
+    then the prompt is yours.
 
-The fix is two coordinated primitives, both flexed here:
+Teaches:
+    - Message(importance="pinned"): never folded into the summary;
+        agent.arun accepts it as a turn
+    - SummarizingMemory(events=bus): summarizes old turns and emits a
+        MemorySummarizedEvent each time
+    - MemorySummarizedEvent: what was dropped, what was kept, the summary
 
-    Message(importance="pinned")
-        The caller's "this must survive verbatim" signal. Pinned messages
-        are excluded from summarization and reinserted in their original
-        positions. agent.arun() accepts a full Message, so the user turn
-        itself can be pinned at the callsite.
+You will see:
+    A [memory] notice with the summary at each compaction, the calculator
+    calls, the totals the prices imply beside the agent's answer, and the
+    history with both constraints still marked [pinned]. At the prompt,
+    "pin: <text>" sends a pinned turn and "memory" shows the history.
 
-    MemorySummarizedEvent via SummarizingMemory(events=bus)
-        Every compaction announces itself on the event bus: what was
-        dropped, what was kept, the summary text. The assistant below uses
-        it to tell the user their constraints were carried forward -
-        no guessing, no inspecting memory internals.
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 30 GB
+    - Model: qwen25-14b
 
-The session starts with a short scripted budgeting conversation (so
-compaction actually happens) and prints the totals the stated prices imply
-next to the agent's answer, then hands the keyboard to you.
-
-Requires a local model; defaults to HuggingFaceAdapter("qwen25-14b").
+Run:
+    python demos/demo_memory_pinning_events.py
 """
 
 import asyncio
