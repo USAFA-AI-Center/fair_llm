@@ -450,3 +450,141 @@ def test_a_bad_planner_record_is_refused(record, message) -> None:
 
     with pytest.raises(ConfigurationError, match=message):
         parse_agent_document({"prompts": {}, "agent": {"tools": [], **record}})
+
+
+# WeatherTool is marked for deletion and stays out of the default map.
+_LEFT_OUT_OF_THE_DEFAULT_MAP = frozenset({"WeatherTool"})
+
+
+def _builds_with_no_arguments(cls: type) -> bool:
+    """True when every constructor parameter of cls has a default."""
+    import inspect
+
+    return all(
+        parameter.default is not parameter.empty
+        or parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD)
+        for parameter in inspect.signature(cls).parameters.values()
+    )
+
+
+def test_the_default_tool_map_is_every_exported_tool_that_builds_with_no_arguments() -> (
+    None
+):
+    """A saved file names each tool by class name and load builds it with no
+    arguments, so every exported tool that can be built that way is in the
+    default map, and nothing else is."""
+    import inspect
+
+    import fairlib
+    from fairlib.core.interfaces.tools import AbstractTool
+
+    buildable = set()
+    for name in fairlib.__all__:
+        exported = getattr(fairlib, name)
+        if (
+            isinstance(exported, type)
+            and issubclass(exported, AbstractTool)
+            and not inspect.isabstract(exported)
+            and _builds_with_no_arguments(exported)
+        ):
+            buildable.add(exported.__name__)
+
+    default_map = AgentFactory().tool_classes
+    assert set(default_map) == buildable - _LEFT_OUT_OF_THE_DEFAULT_MAP
+    for name in default_map:
+        assert getattr(fairlib, name) is default_map[name]
+
+
+def _worker(tool):
+    from fairlib.modules.action.executor import ToolExecutor
+    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.modules.agent.simple_agent import SimpleAgent
+    from fairlib.modules.memory.base import WorkingMemory
+    from fairlib.modules.planning.react_planner import ReActPlanner
+
+    llm = _FakeLLM()
+    registry = ToolRegistry()
+    registry.register_tool(tool)
+    return SimpleAgent(
+        llm,
+        ReActPlanner(llm, registry),
+        ToolExecutor(registry),
+        WorkingMemory(),
+        stateless=True,
+    )
+
+
+def test_a_saved_calculator_and_calculus_team_loads_with_the_default_map(
+    tmp_path,
+) -> None:
+    from fairlib.modules.action.tools.advanced_calculus_tool import (
+        AdvancedCalculusTool,
+    )
+    from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
+        SafeCalculatorTool,
+    )
+    from fairlib.modules.agent.factory import save_multi_agent_config
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+    from fairlib.modules.agent.worker_tool import WorkerAgentTool
+
+    manager = build_worker_manager(
+        _FakeLLM(),
+        [
+            WorkerAgentTool(
+                _worker(SafeCalculatorTool()), name="Calculator", description="Math."
+            ),
+            WorkerAgentTool(
+                _worker(AdvancedCalculusTool()),
+                name="Calculus",
+                description="Derivatives and integrals.",
+            ),
+        ],
+    )
+    path = tmp_path / "team.yaml"
+    save_multi_agent_config(manager, str(path))
+
+    team = load_multi_agent(str(path), _FakeLLM())
+
+    registry = team.planner.tool_registry
+    calculator = registry.get_by_name("Calculator").worker
+    calculus = registry.get_by_name("Calculus").worker
+    assert [
+        type(t) for t in calculator.tool_executor.tool_registry.get_all_tools().values()
+    ] == [SafeCalculatorTool]
+    assert [
+        type(t) for t in calculus.tool_executor.tool_registry.get_all_tools().values()
+    ] == [AdvancedCalculusTool]
+
+
+def test_load_agent_builds_the_calculus_tool_with_the_default_map(tmp_path) -> None:
+    from fairlib.modules.action.tools.advanced_calculus_tool import (
+        AdvancedCalculusTool,
+    )
+
+    config = tmp_path / "agent.json"
+    config.write_text(
+        json.dumps(
+            {
+                "version": "1.3",
+                "type": "agent",
+                "prompts": {"content": {"role_definition": "Does calculus."}},
+                "agent": {"tools": ["AdvancedCalculusTool"], "max_steps": 3},
+            }
+        )
+    )
+
+    agent = load_agent(str(config), _FakeLLM())
+
+    tools = agent.tool_executor.tool_registry.get_all_tools()
+    assert [type(tool) for tool in tools.values()] == [AdvancedCalculusTool]
+    assert agent.planner.tool_registry is agent.tool_executor.tool_registry
+
+
+def test_a_tool_classes_map_replaces_the_default_map() -> None:
+    from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
+        SafeCalculatorTool,
+    )
+
+    factory = AgentFactory(tool_classes={"SafeCalculatorTool": SafeCalculatorTool})
+    with pytest.raises(ConfigurationError, match="Unknown tool"):
+        factory._build_tool_registry(["AdvancedCalculusTool"])

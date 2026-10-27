@@ -267,7 +267,8 @@ friendlier if you sort the scripts into a rough difficulty ladder.
   and \texttt{demo\_advanced\_calculator\_calculus.py}.
 \item
   \textbf{Tier 2 -- Understanding configuration and backend swapping:}
-  \texttt{demo\_agent\_config\_export\_load.py},
+  \texttt{save\_load/demo\_save\_load\_single\_agent.py},
+  \texttt{save\_load/demo\_save\_load\_multi\_agent.py},
   \texttt{demo\_model\_comparison.py}, and the Hugging Face / load-balancer
   variants.
 \item
@@ -331,34 +332,58 @@ integral, the bounds), so the demo needs no preprocessing of its own.
 because it teaches how to move from ``one agent, one tool'' to ``one agent, many
 capabilities'' without changing the overall architectural pattern.
 
-\subsection{\texttt{demo\_agent\_config\_export\_load.py}}
+\subsection{\texttt{save\_load/demo\_save\_load\_single\_agent.py}}
 
-\textbf{Focus.} This script is about reproducibility. It shows how to save a FAIR
-agent's configuration to JSON and then reconstruct a working agent from that saved
-configuration.
+\textbf{Focus.} This script is about reproducibility. It shows that a saved file
+\emph{is} the agent: edit the file and the agent loaded from it changes.
 
 \textbf{What it teaches.} New developers often focus only on getting an agent to run
 once. This demo instead teaches the next important habit: making an agent
-\emph{portable}. The script builds a calculator agent, attaches prompt elements such
-as role definitions, format instructions, and examples, saves the resulting
-configuration, and then reloads it. That makes the demo especially useful for teams,
-coursework, and prompt-optimization workflows, because it shifts the mindset from
-``I built something in memory'' to ``I built a configuration that can be reused,
-shared, versioned, and evaluated.''
+\emph{portable}. The script builds a calculator agent with a one-sentence role, asks
+it ``What is 25 times 4?'', and saves it with \texttt{save\_agent\_config(agent,
+path)} to a YAML file in \texttt{demos/save\_load/outputs/}. It prints the two
+sections a person edits: \texttt{agent} (the tools, the step limit, the planner) and
+\texttt{prompts.content} (the role, format instructions and examples). It then
+changes the role in the file to one that answers in English words, the way a person
+would in an editor, loads the file with \texttt{load\_agent(path, llm)}, and asks the
+same question. The first answer is \texttt{100}; the loaded agent answers
+\texttt{one hundred}.
+
+\textbf{The saved file.} The file format follows the path's suffix: a
+\texttt{.yaml} or \texttt{.yml} path writes YAML and any other path writes JSON.
+\texttt{prompts.rendered} is the full prompt as the model saw it, kept for reading
+and diffing; load builds the prompt from \texttt{prompts.content} and never uses it.
+The \texttt{model} section records the model the agent ran on; load uses the model
+instance you pass. The format is shared with the \texttt{fair\_prompt\_optimizer}
+tool, so configurations produced here can flow into an optimization workflow and
+back.
 
 \textbf{Why it matters.} As soon as a project involves more than one developer---or a
-student wants to preserve an agent state for later experimentation---configuration
-export becomes important. This demo helps learners see agent definitions as assets,
-not just ephemeral Python objects.
+student wants to preserve an agent for later experimentation---the saved file
+becomes the thing that is shared, versioned, and evaluated. This demo helps learners
+see agent definitions as assets, not just ephemeral Python objects.
 
-\textbf{The underlying API.} The save and load operations in this demo are provided
-by two functions exported from \texttt{fairlib}:
-\texttt{save\_agent\_config(agent, path)}, which serializes a \texttt{SimpleAgent}'s
-prompt builder, tool setup, and model settings to a JSON file;
-and \texttt{load\_agent(path, llm)}, which reconstructs a fully functional
-\texttt{SimpleAgent} from the saved config, given a model instance. The JSON format
-is shared with the \texttt{fair\_prompt\_optimizer} tool, so configurations produced
-here can flow directly into an optimization workflow and back.
+\subsection{\texttt{save\_load/demo\_save\_load\_multi\_agent.py}}
+
+\textbf{Focus.} A whole team is one file. A manager delegates to a Calculator worker
+(\texttt{SafeCalculatorTool}) and a Calculus worker (\texttt{AdvancedCalculusTool},
+which needs the \texttt{math} extra), joined by \texttt{build\_worker\_manager} with
+\texttt{WorkerAgentTool}s.
+
+\textbf{What it teaches.} \texttt{save\_multi\_agent\_config(manager, path)} writes
+the manager and every worker to one YAML file; each worker sits under
+\texttt{manager.workers} by name, with its description, its tools and its own
+prompts. The demo prints that outline rather than the whole file, then rebuilds the
+team with \texttt{load\_multi\_agent(path, llm)}. One \texttt{ToolCallPostEvent}
+subscriber on the loaded manager prints each delegation: the worker, the task it was
+given, and what came back. The arithmetic question goes to the Calculator and the
+derivative question to the Calculus worker.
+
+\textbf{Which tools a file can name.} A file records each tool by its class name and
+load builds it with no arguments, so by default a file may name the shipped tools
+that build that way: \texttt{SafeCalculatorTool} and \texttt{AdvancedCalculusTool}.
+A tool of your own is loaded through \texttt{AgentFactory(llm, tool\_classes=\{...\})},
+which lists every class a file may build.
 
 \section{Model Abstraction and Backend-Swapping Demos}
 

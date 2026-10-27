@@ -13,6 +13,7 @@ section.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -73,8 +74,48 @@ _ALLOWED_OUTPUT_FORMATS = frozenset({"json", "yaml"})
 _DEFAULT_PLANNER_TYPE = "ReActPlanner"
 _DEFAULT_MAX_STEPS = 10
 _BUILTIN_PLANNER_CLASSES: Dict[str, type] = {"ReActPlanner": ReActPlanner}
-_BUILTIN_TOOL_CLASSES: Dict[str, type] = {"SafeCalculatorTool": SafeCalculatorTool}
 _MANAGER_PLANNER_TYPE = ReActPlanner.__name__
+
+
+def _advanced_calculus_tool_class() -> type:
+    """AdvancedCalculusTool, imported when a config file names it.
+
+    SymPy is the math extra, so the factory imports without it and only a
+    file that names this tool raises MissingExtraError.
+    """
+    from fairlib.modules.action.tools.advanced_calculus_tool import (
+        AdvancedCalculusTool,
+    )
+
+    return AdvancedCalculusTool
+
+
+_BUILTIN_TOOL_LOADERS: Dict[str, Callable[[], type]] = {
+    "SafeCalculatorTool": lambda: SafeCalculatorTool,
+    "AdvancedCalculusTool": _advanced_calculus_tool_class,
+}
+
+
+class _BuiltinToolClasses(Mapping[str, type]):
+    """The default tool_classes: every shipped tool that builds with no arguments.
+
+    A saved file records each tool by its class name and load builds it with
+    no arguments, so these are the shipped tools a file can name. A class is
+    imported when it is looked up, so a tool that needs an optional extra
+    costs nothing until a file names it.
+    """
+
+    def __getitem__(self, name: str) -> type:
+        return _BUILTIN_TOOL_LOADERS[name]()
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(_BUILTIN_TOOL_LOADERS)
+
+    def __len__(self) -> int:
+        return len(_BUILTIN_TOOL_LOADERS)
+
+    def __contains__(self, name: object) -> bool:
+        return name in _BUILTIN_TOOL_LOADERS
 
 
 def _within_step_ceiling(value: int, key: str) -> int:
@@ -202,6 +243,12 @@ def _export_tool_registry(agent: SimpleAgent) -> AbstractToolRegistry:
 class AgentFactory:
     """Export and load agent configurations with injectable tool and planner maps.
 
+    A saved file records each tool by its class name, and load builds it as
+    cls() from tool_classes, a map from each name a file may give to its
+    class. A map passed in replaces the default, which holds every shipped
+    tool that builds with no arguments: SafeCalculatorTool and
+    AdvancedCalculusTool (the math extra).
+
     Load constructs a planner class from planner_classes as
     cls(llm, tool_registry), adding reply_format= and max_actions_per_turn=
     only when the document records them. An export records the count when
@@ -222,8 +269,8 @@ class AgentFactory:
     ) -> None:
         """Store an optional LLM and injectable tool/planner class maps."""
         self.llm = llm
-        self.tool_classes = (
-            dict(_BUILTIN_TOOL_CLASSES) if tool_classes is None else tool_classes
+        self.tool_classes: Mapping[str, type] = (
+            _BuiltinToolClasses() if tool_classes is None else tool_classes
         )
         self.planner_classes = (
             dict(_BUILTIN_PLANNER_CLASSES)

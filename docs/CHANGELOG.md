@@ -11,6 +11,22 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- The default `tool_classes` of `AgentFactory`, which `load_agent` and `load_multi_agent` use, holds every shipped
+  tool that builds with no arguments: `SafeCalculatorTool` and `AdvancedCalculusTool`. A saved file records each tool
+  by its class name and load builds it with no arguments, so a file naming either tool loads without a `tool_classes`
+  map: a team of a calculator worker and a calculus worker saved with `save_multi_agent_config(manager, path)` loads
+  back with `load_multi_agent(path, llm)`. `AdvancedCalculusTool` is imported only when a file names it, so the
+  factory imports without sympy, and loading such a file without sympy raises `MissingExtraError` naming the `math`
+  extra. A `tool_classes` map passed to `AgentFactory(llm, tool_classes=...)` replaces the default and lists every
+  class a file may build; with none passed, `AgentFactory.tool_classes` is a read-only mapping.
+- `demos/save_load/` holds the save-and-load demos, and each keeps the file it writes in `demos/save_load/outputs/`
+  after the run. `demo_save_load_single_agent.py` saves a calculator agent with `save_agent_config`, prints the
+  `agent` and `prompts.content` sections of the YAML file, edits the role in the file, and loads it with `load_agent`
+  to answer the same question in words. `demo_save_load_multi_agent.py` saves a manager with a calculator worker and
+  a calculus worker with `save_multi_agent_config`, prints each worker's name, description, tools and role from the
+  file, loads the team with `load_multi_agent`, and prints each delegation the loaded manager makes.
+  `demos/demo_agent_config_export_load.py` is removed.
+
 - **Breaking:** `AdvancedCalculusTool` takes typed fields, not a command string. Its input, `CalculusInput`, is
   `operation` (`"derivative"` or `"integral"`), `expression` (the function, in Python math syntax), `variable`
   (required), and `lower` and `upper`, the optional bounds of a definite integral. A bound is read with the expression

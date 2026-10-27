@@ -62,6 +62,8 @@ BUDGET = 6
 
 def build_agent(llm: AbstractChatModel) -> SimpleAgent:
     """Assemble the smallest working agent around an interface-typed model."""
+    # TODO:: if a user MUST pass an empty registry to initalize a simpleAgent() this is a design flaw, if a user doesnt give a tool_registry value, we should assume that they want an agent with no tools.
+    # TODO:: check if the registry is a mandatory value, if its not this demo shouldnt have to define a tool_registry. If it is mandatory on the SimpleAgent class we shouldnt be doingthat. We should allow users to create agents with no tools, and they shouldnt have to pass an empty regstry to do so. Look into it. 
     tool_registry = ToolRegistry()
     planner = ReActPlanner(llm, tool_registry)
     return SimpleAgent(

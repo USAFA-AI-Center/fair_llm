@@ -403,6 +403,25 @@ def test_the_evaluation_grid_imports_without_sympy_and_its_calculus_tool_names_m
     _assert_names(caught.value, "math", "sympy")
 
 
+def test_the_agent_factory_imports_without_sympy_and_its_calculus_tool_names_math(
+    monkeypatch: pytest.MonkeyPatch, evict: Callable[..., None]
+) -> None:
+    """The default tool map names the calculus tool without importing it; a
+    file that names it is refused with the math extra when SymPy is absent."""
+    evict(
+        "fairlib.modules.action.tools.advanced_calculus_tool",
+        "fairlib.modules.agent.factory",
+    )
+    _block(monkeypatch, "sympy")
+    factory_module = importlib.import_module("fairlib.modules.agent.factory")
+    factory = factory_module.AgentFactory()
+    assert "AdvancedCalculusTool" in factory.tool_classes
+    assert factory._build_tool_registry(["SafeCalculatorTool"]).get_all_tools()
+    with pytest.raises(MissingExtraError) as caught:
+        factory._build_tool_registry(["AdvancedCalculusTool"])
+    _assert_names(caught.value, "math", "sympy")
+
+
 # (export, its module, packages made unimportable, extra)
 _LAZY = [
     pytest.param(
