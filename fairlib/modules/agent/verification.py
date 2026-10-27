@@ -4,7 +4,11 @@
 
 from typing import Tuple
 
-from fairlib.core.errors import ActionVerificationError, FairlibError
+from fairlib.core.errors import (
+    ActionVerificationError,
+    ConfigurationError,
+    FairlibError,
+)
 from fairlib.core.events import ActionVerificationEvent, defensive_copy
 from fairlib.core.interfaces.action_verifier import (
     ActionVerifier,
@@ -18,7 +22,12 @@ from fairlib.core.limits import (
     exception_type_name,
     type_name,
 )
-from fairlib.modules.agent.screening import ToolCallScreeningOutcome, bound_feedback
+from fairlib.core.tool_observations import rejected_tool_observation
+from fairlib.modules.agent.screening import (
+    ToolCallScreeningOutcome,
+    bound_feedback,
+    copied_output,
+)
 
 __all__ = ["verify_observation"]
 
@@ -33,19 +42,27 @@ async def verify_observation(
     """Return (observation, verification_failed) for a successful outcome.
 
     A failed outcome is passed through untouched: there is no output to
-    verify. A rejection appends the bounded feedback to the observation and
-    emits ActionVerificationEvent either way; a verifier that raises emits
-    the event before the error propagates.
+    verify. The verifier reads a copy of the outcome's output. A rejection
+    returns rejected_tool_observation over the observation and the bounded
+    feedback. ActionVerificationEvent is emitted either way; a verifier that
+    raises emits the event before the error propagates.
     """
     observation = outcome.observation
     if not outcome.succeeded:
         return observation, False
+    output = copied_output(outcome.output)
+    if output is None:
+        raise ConfigurationError(
+            f"The succeeded outcome of tool '{outcome.tool_name}' on step "
+            f"{step} carries no ToolOutput to verify."
+        )
 
     context = VerificationContext(
         step=step,
         tool_name=outcome.tool_name,
         tool_input=defensive_copy(outcome.tool_input),
         observation=observation,
+        output=output,
         call_id=outcome.call_id,
     )
     try:
@@ -72,7 +89,7 @@ async def verify_observation(
         )
     )
     if not result.passed:
-        return f"{observation}\n\nVerification failed: {feedback}", True
+        return rejected_tool_observation(outcome.tool_name, observation, feedback), True
     return observation, False
 
 

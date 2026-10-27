@@ -638,8 +638,13 @@ class ToolInvocationError(FairlibError):
         Single owner of the tool-failure observation format: the executor's
         per-call paths, the batch default, and the agent loop all call this,
         so the text stored in memory and carried on ToolCallPostEvent is
-        identical no matter which boundary caught the failure. Subclasses
-        extend the text with their own guidance (see
+        identical no matter which boundary caught the failure. The line
+        names the tool and the failure, then says the call did not work and
+        there is no result from it, so a model reading it neither reports a
+        result nor treats the call as done. A failure message that does not
+        end with '.', '!' or '?' (trailing whitespace aside) gets a period,
+        so that sentence starts a sentence of its own. Subclasses extend the
+        text with their own guidance after that line (see
         ToolInputValidationError).
 
         The detail can quote text from whatever the tool talked to (an MCP
@@ -647,8 +652,13 @@ class ToolInvocationError(FairlibError):
         text_hygiene.collapse_untrusted is on the line is collapsed to one
         visible line here. Length is bounded by the executor, not here.
         """
+        detail = str(self).rstrip()
+        if detail and not detail.endswith((".", "!", "?")):
+            detail += "."
         return collapse_untrusted_text(
-            f"Error in tool '{self.tool_name}': {self}", None
+            f"Error in tool '{self.tool_name}': {detail} The call did not work, "
+            "and there is no result from it.",
+            None,
         )
 
 

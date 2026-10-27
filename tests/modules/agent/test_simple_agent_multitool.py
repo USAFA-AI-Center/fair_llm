@@ -73,6 +73,7 @@ def _result(name, ok=True):
         observation=f"obs-{name}" if ok else f"Error in tool '{name}': boom",
         succeeded=ok,
         side_effect=SideEffect.READ_ONLY,
+        output=TextResult(result=f"obs-{name}") if ok else None,
     )
 
 
@@ -837,6 +838,7 @@ def test_success_observation_log_line_is_sanitized(
                 observation=forged,
                 succeeded=True,
                 side_effect=SideEffect.READ_ONLY,
+                output=TextResult(result=forged),
             )
         ]
     )

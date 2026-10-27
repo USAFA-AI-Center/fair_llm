@@ -47,6 +47,7 @@ from fairlib.core.interfaces.tools import (
     AbstractToolRegistry,
     SideEffect,
     ToolOutput,
+    _declared_output,
     is_payload_schema,
     is_verified_no_agent_side_egress,
     scheduling_side_effect,
@@ -612,15 +613,9 @@ class ToolExecutor(AbstractToolExecutor):
         finally:
             reset_security_manager(security_token)
 
-        if not exact_isinstance(result, ToolOutput):
-            # A return that is not the declared output schema breaks the contract;
-            # surface it as a typed failure rather than let it reach the planner.
-            # The result is classified and named by its real type.
-            raise ToolInvocationError(
-                f"Tool '{tool_name}' returned {type_name(result)}, "
-                f"which is not a ToolOutput.",
-                tool_name=tool_name,
-            )
+        # A return that is not the declared output schema breaks the contract
+        # and fails the call typed, checked as AbstractTool.invoke checks it.
+        result = _declared_output(tool, tool_name, result)
 
         rendered = result.render()
         if rendered is None:

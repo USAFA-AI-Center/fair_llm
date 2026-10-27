@@ -1684,7 +1684,9 @@ async def test_server_error_text_is_cleaned_like_a_result(strip_invisible_only):
     with pytest.raises(ToolInvocationError) as caught:
         await failing.acall(failing.input_schema())
     observation = caught.value.render_observation()
-    assert observation.endswith(f": {cleaned}")
+    assert observation.endswith(
+        f": {cleaned}. The call did not work, and there is no result from it."
+    )
     assert caught.value.raw_output.endswith(cleaned)
     for hidden in ("\u200b", "\u202e", "\U000e0049", "\u2028"):
         assert hidden not in observation

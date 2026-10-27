@@ -3,14 +3,11 @@
 
 ReActPlanner synthesizes a user turn when the loop continues with no user
 input (ReActPlanner._continuation_prompt), so a request never ends on an
-observation. The observations already in history carry each call's outcome
-(a failed call's observation is the typed error's own rendering), and a
-tool call that ran can still report a failed check in its output, so the
-prompt states no outcome of its own: it sends the model to the
-observations, says a reported error or failed check is not a success and
-has no output to report, and allows a final answer only when the
-observations show everything the request asks for, a change confirmation
-answering only the request to make the change.
+observation. Each observation states its own outcome (a rejection, a tool
+error and a veto each say what they mean), so the prompt states none: it
+only steers the next move, comparing the request with the observations,
+fixing what they show is wrong, and answering when they show everything
+the request asks for.
 """
 
 from __future__ import annotations
@@ -68,12 +65,14 @@ def test_the_continuation_is_the_same_whatever_the_last_step_did():
     assert len(texts) == 1
 
 
-def test_the_continuation_says_a_reported_failure_is_not_a_success():
-    text = _continuation(HISTORIES["failure"])
-    assert "error or a failed check" in text
-    assert "never describe it as a success" in text
-    assert "'final_answer'" in text
-    assert "as the observations show it" in text
+def test_the_continuation_only_steers_the_next_move():
+    assert _continuation(HISTORIES["failure"]) == (
+        "Compare the user's original request with the observations so far. "
+        "If an observation shows something is still wrong, fix it with "
+        "another tool call. If nothing is still wrong and the user's original "
+        "request is done or cannot be completed, call the 'final_answer' tool "
+        "and report what the observations show."
+    )
 
 
 def test_the_planner_sends_the_continuation_after_the_last_observation():
@@ -112,19 +111,3 @@ def test_an_explicit_empty_string_is_not_a_continuation():
 def test_an_empty_history_gets_no_continuation():
     planner = ReActPlanner(llm=None, tool_registry=ToolRegistry())
     assert planner._resolve_user_input([], None) is None
-
-
-def test_the_continuation_names_an_error_before_it_allows_a_final_answer():
-    """An error is named first; a model told first to finish reads it as the answer."""
-    text = _continuation(HISTORIES["success"])
-    assert text.index("error or a failed check") < text.index("'final_answer'")
-    assert "never describe it as a success or make up its output" in text
-    assert "do not add checks the user did not ask for" in text
-
-
-def test_a_change_confirmation_is_not_an_answer_to_report():
-    """A write confirmation answers only the request to make the change."""
-    text = _continuation(HISTORIES["success"])
-    assert "only when the observations show everything" in text
-    assert "a confirmation that a change was made answers only the request" in text
-    assert "must appear in an observation first" in text

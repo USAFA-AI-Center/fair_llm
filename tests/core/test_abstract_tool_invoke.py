@@ -81,7 +81,7 @@ def test_invoke_passes_through_successful_result() -> None:
 
 def test_invoke_rejects_non_tool_output() -> None:
     tool = _BadReturnTool()
-    with pytest.raises(ToolInvocationError, match="non-ToolOutput"):
+    with pytest.raises(ToolInvocationError, match="not a ToolOutput"):
         asyncio.run(tool.invoke(_OkInput(msg="x")))
 
 
@@ -108,7 +108,7 @@ class _UnrenderableReturnTool(AbstractTool):
 
 def test_invoke_names_the_type_of_a_result_whose_text_methods_raise() -> None:
     tool = _UnrenderableReturnTool()
-    with pytest.raises(ToolInvocationError, match="non-ToolOutput") as ei:
+    with pytest.raises(ToolInvocationError, match="not a ToolOutput") as ei:
         asyncio.run(tool.invoke(_OkInput(msg="x")))
     assert "_UnrenderableResult" in str(ei.value)
     assert ei.value.tool_name == "unrenderable_return"
@@ -258,3 +258,79 @@ def test_invoke_labels_a_refused_name_read_on_the_input_check() -> None:
     with pytest.raises(ToolInputValidationError) as ei:
         asyncio.run(_NameReadRefused().invoke(_OtherInput(msg="x")))
     assert ei.value.tool_name == "_NameReadRefused"
+
+
+class _OtherResult(ToolOutput):
+    value: str
+
+
+class _TextResultChild(TextResult):
+    pass
+
+
+class _ReturnsTool(AbstractTool):
+    """Declares TextResult and returns whatever result the test hands it."""
+
+    name = "returns"
+    description = "returns a given result"
+    input_schema = _OkInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    def __init__(self, result: object) -> None:
+        self.result = result
+
+    async def acall(self, tool_input: _OkInput) -> ToolOutput:
+        return self.result  # type: ignore[return-value]
+
+
+def test_invoke_refuses_a_tool_output_that_is_not_its_declared_schema() -> None:
+    tool = _ReturnsTool(_OtherResult(value="x"))
+    with pytest.raises(ToolInvocationError) as ei:
+        asyncio.run(tool.invoke(_OkInput(msg="x")))
+    assert type(ei.value) is ToolInvocationError
+    assert ei.value.tool_name == "returns"
+    assert str(ei.value) == (
+        "Tool 'returns' returned _OtherResult, which is not an instance of its "
+        "declared output_schema TextResult."
+    )
+
+
+def test_invoke_passes_a_subclass_of_the_declared_schema() -> None:
+    result = _TextResultChild(result="child")
+    assert asyncio.run(_ReturnsTool(result).invoke(_OkInput(msg="x"))) is result
+
+
+class _ClaimsToBeTextResult(_OtherResult):
+    """A ToolOutput whose __class__ claims TextResult; its real type is not one."""
+
+    @property  # type: ignore[misc]
+    def __class__(self):
+        return TextResult
+
+
+def test_invoke_classifies_the_result_by_its_real_type() -> None:
+    tool = _ReturnsTool(_ClaimsToBeTextResult(value="x"))
+    with pytest.raises(ToolInvocationError, match="declared output_schema TextResult"):
+        asyncio.run(tool.invoke(_OkInput(msg="x")))
+
+
+class _NoOutputSchemaTool(_ReturnsTool):
+    output_schema = None  # type: ignore[assignment]
+
+
+class _OutputSchemaReadRefused(_ReturnsTool):
+    @property
+    def output_schema(self) -> type[ToolOutput]:  # type: ignore[override]
+        raise ValueError("output_schema read refused")
+
+
+@pytest.mark.parametrize("tool_class", [_NoOutputSchemaTool, _OutputSchemaReadRefused])
+def test_invoke_refuses_a_tool_without_a_tool_output_schema(
+    tool_class: type[_ReturnsTool],
+) -> None:
+    tool = tool_class(TextResult(result="x"))
+    with pytest.raises(ToolInvocationError) as ei:
+        asyncio.run(tool.invoke(_OkInput(msg="x")))
+    assert type(ei.value) is ToolInvocationError
+    assert "declares no ToolOutput output_schema" in str(ei.value)

@@ -25,7 +25,11 @@ from fairlib.core.interfaces.lifecycle_hooks import (
 from fairlib.core.log import get_logger
 from fairlib.core.message import Action, FinalAnswer, Message
 from fairlib.core.tool_observations import synthetic_tool_observation
-from fairlib.modules.agent.screening import ToolCallScreeningOutcome, bound_feedback
+from fairlib.modules.agent.screening import (
+    ToolCallScreeningOutcome,
+    bound_feedback,
+    copied_output,
+)
 
 logger = get_logger(__name__)
 
@@ -147,7 +151,10 @@ async def apply_post_tool_hook(
     outcome: ToolCallScreeningOutcome,
     batch_index: Optional[int] = None,
 ) -> ToolCallScreeningOutcome:
-    """Return the outcome after the post-tool hook has vetoed or rewritten it."""
+    """Return the outcome after the post-tool hook has vetoed or rewritten it.
+
+    A veto fails the outcome and clears its output.
+    """
     if lifecycle_hooks is None or LifecycleHookPoint.POST_TOOL not in active_points:
         return outcome
     context = PostToolHookContext(
@@ -158,6 +165,7 @@ async def apply_post_tool_hook(
         succeeded=outcome.succeeded,
         call_id=outcome.call_id,
         dispatched=outcome.dispatched,
+        output=copied_output(outcome.output),
     )
     result = await hook_runner.run(
         lifecycle_hooks,
@@ -176,7 +184,10 @@ async def apply_post_tool_hook(
                 outcome.tool_name, reason, dispatched=outcome.dispatched
             ),
             succeeded=False,
+            output=None,
         )
+    # A rewrite changes what the model reads; the output stays the value
+    # the tool returned.
     if result.override_observation is not None:
         return outcome._replace(observation=result.override_observation)
     return outcome

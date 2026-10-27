@@ -105,10 +105,13 @@ class ToolOutput(BaseModel):
     """Base class for every tool's typed output.
 
     A tool returns an instance of its declared output_schema, which is a
-    subclass of this. The executor turns that instance into the observation
-    string by calling render(). The default rendering is the JSON form of the
-    model, which is readable by the planner and round-trips for any consumer
-    that wants the structured value back.
+    subclass of this; an instance of a subclass of output_schema is one too.
+    The executor and AbstractTool.invoke refuse any other result with
+    ToolInvocationError, as the bounded child path does. The executor turns
+    that instance into the observation string by calling render(). The
+    default rendering is the JSON form of the model, which is readable by
+    the planner and round-trips for any consumer that wants the structured
+    value back.
     """
 
     def render(self) -> str:
@@ -436,8 +439,9 @@ class AbstractTool(ABC):
                 accept that as the override.
 
         Returns:
-            An instance of this tool's output_schema. The executor renders it
-            to the observation string.
+            An instance of this tool's output_schema (or of a subclass of
+            it). The executor renders it to the observation string and
+            refuses any other result with ToolInvocationError.
 
         Raises:
             ToolInvocationError: when the tool cannot complete. Tools raise
@@ -461,7 +465,7 @@ class AbstractTool(ABC):
 
     async def invoke(self, tool_input: BaseModel) -> ToolOutput:
         """Run acall with typed ToolInvocationError wrapping and the
-        ToolOutput isinstance guard, after checking the input's type.
+        output_schema guard, after checking the input's type.
 
         This is a test and authoring convenience, not the production dispatch
         path. Compared to ToolExecutor.aexecute it skips input normalization,
@@ -471,7 +475,9 @@ class AbstractTool(ABC):
         The one check it makes first: input_schema must be a BaseModel
         subclass and tool_input an instance of it, or ToolInputValidationError
         is raised before acall runs. Unlike the executor, invoke does not
-        re-validate a different model into the schema.
+        re-validate a different model into the schema. The result is checked
+        as the executor checks it: anything but an instance of output_schema
+        raises ToolInvocationError.
         """
         try:
             name = getattr(self, "name", None)
@@ -506,14 +512,51 @@ class AbstractTool(ABC):
             raise
         except Exception as exc:
             raise ToolInvocationError.wrap(tool_name, exc) from exc
-        # The result is the tool's object: it is classified by its real
-        # type and named by that type, never rendered through its own methods.
-        if not exact_isinstance(result, ToolOutput):
-            raise ToolInvocationError(
-                f"Tool '{tool_name}' returned non-ToolOutput: {type_name(result)}",
-                tool_name=tool_name,
-            )
-        return result
+        return _declared_output(self, tool_name, result)
+
+
+def _declared_output(tool: object, tool_name: str, result: object) -> ToolOutput:
+    """Return result when it is an instance of the tool's declared output_schema.
+
+    The one check of an in-process result, made by AbstractTool.invoke and
+    by the executor. The result and the schema are the tool's objects: the
+    result is classified by its real type and named by that type, never
+    rendered through its own methods, and an instance of a subclass of the
+    schema passes. A result that is not a ToolOutput, a tool that declares
+    no ToolOutput subclass as its output_schema, and a ToolOutput of another
+    type each raise ToolInvocationError naming the tool and the returned
+    type, the last also the declared type.
+    """
+    returned = type_name(result)
+    if not exact_isinstance(result, ToolOutput):
+        raise ToolInvocationError(
+            f"Tool '{tool_name}' returned {returned}, which is not a ToolOutput.",
+            tool_name=tool_name,
+        )
+    try:
+        schema = getattr(tool, "output_schema", None)
+        if exact_isinstance(schema, type) and issubclass(schema, ToolOutput):
+            declared: Optional[Type[ToolOutput]] = schema
+            declared_name = exact_str(schema.__name__)
+        else:
+            declared, declared_name = None, ""
+    except FairlibError:
+        raise
+    except Exception:  # a schema that cannot be read is no declaration
+        declared, declared_name = None, ""
+    if declared is None:
+        raise ToolInvocationError(
+            f"Tool '{tool_name}' returned {returned} and declares no ToolOutput "
+            "output_schema.",
+            tool_name=tool_name,
+        )
+    if not exact_isinstance(result, declared):
+        raise ToolInvocationError(
+            f"Tool '{tool_name}' returned {returned}, which is not an instance of "
+            f"its declared output_schema {declared_name}.",
+            tool_name=tool_name,
+        )
+    return result
 
 
 _T = TypeVar("_T", bound=AbstractTool)

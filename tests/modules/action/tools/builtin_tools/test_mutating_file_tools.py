@@ -96,6 +96,82 @@ async def test_edit_unique_replacement(tree):
     assert out.path == "notes.txt"
 
 
+_LINES = "a = 1\nb = 2\nc = 3\nd = 4\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("old_string", "new_string", "excerpt"),
+    [
+        ("b = 2", "b = 5", "a = 1\nb = 5\nc = 3"),
+        ("c = 3", "c = 3\nx = 9\ny = 8", "b = 2\nc = 3\nx = 9\ny = 8\nd = 4"),
+        ("a = 1", "a = 0", "a = 0\nb = 2"),
+        ("d = 4", "d = 0", "c = 3\nd = 0"),
+        ("b = 2\n", "", "a = 1\nc = 3\nd = 4"),
+        ("2", "", "a = 1\nb = \nc = 3"),
+        ("d = 4\n", "", "c = 3"),
+    ],
+    ids=[
+        "one-line",
+        "multi-line",
+        "first-line",
+        "last-line",
+        "deleted-line",
+        "deleted-text",
+        "deleted-last-line",
+    ],
+)
+async def test_edit_excerpt_is_the_file_around_the_edit(
+    tree, old_string, new_string, excerpt
+):
+    """The excerpt is the lines that hold new_string, or the cut, with one
+    line before and one after where the file has them, as they now read."""
+    (tree / "lines.py").write_text(_LINES)
+    out = await EditFileTool(tree).acall(
+        EditFileInput(path="lines.py", old_string=old_string, new_string=new_string)
+    )
+    assert out.excerpt == excerpt
+    assert (tree / "lines.py").read_text() == _LINES.replace(old_string, new_string)
+
+
+@pytest.mark.asyncio
+async def test_edit_render_shows_the_file_around_the_edit(tree):
+    (tree / "lines.py").write_text(_LINES)
+    out = await EditFileTool(tree).acall(
+        EditFileInput(path="lines.py", old_string="b = 2", new_string="b = 5")
+    )
+    assert out.render() == (
+        "Edited lines.py (24 bytes). The file around the edit now reads:\n"
+        "a = 1\nb = 5\nc = 3"
+    )
+
+
+@pytest.mark.asyncio
+async def test_edit_excerpt_of_a_file_without_a_final_newline(tree):
+    (tree / "lines.py").write_text("a = 1\nb = 2")
+    out = await EditFileTool(tree).acall(
+        EditFileInput(path="lines.py", old_string="b = 2", new_string="b = 5")
+    )
+    assert out.excerpt == "a = 1\nb = 5"
+
+
+@pytest.mark.asyncio
+async def test_edit_reads_the_file_once(tree, monkeypatch):
+    """The excerpt comes from the text the edit already holds."""
+    reads = []
+    real_read_text = Path.read_text
+
+    def counting_read_text(self, *args, **kwargs):
+        reads.append(self.name)
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counting_read_text)
+    await EditFileTool(tree).acall(
+        EditFileInput(path="notes.txt", old_string="world", new_string="there")
+    )
+    assert reads == ["notes.txt"]
+
+
 @pytest.mark.asyncio
 async def test_edit_not_found_errors(tree):
     with pytest.raises(ToolInvocationError, match="not found"):

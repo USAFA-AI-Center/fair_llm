@@ -528,6 +528,7 @@ def test_security_refusal_reads_the_cause_by_exact_type() -> None:
         observation="ok",
         succeeded=True,
         side_effect=SideEffect.READ_ONLY,
+        output=TextResult(result="ok"),
     )
     assert ok.security_refusal is None
     assert result(ValueError("other")).security_refusal is None

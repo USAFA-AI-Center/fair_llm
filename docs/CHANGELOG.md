@@ -1980,6 +1980,48 @@ project follows Semantic Versioning 2.0.0 as
   lines from the one most like `old_string`'s first line (`difflib`'s ratio of at least 0.6, the first on a tie), or
   says that no line is close. At most 12 lines of at most 200 characters each are shown, nothing is applied, and the
   hint is the same for the same file and input.
+- **Breaking:** `VerificationContext` requires `output`, the field before `call_id`: a copy of the `ToolOutput` the
+  tool returned (an instance of its `output_schema`), whole even when the observation is cut to the executor's cap.
+  `observation` stays the text the model reads, after any post-tool hook rewrote it. A verifier that checks a tool's
+  result reads `ctx.output` (for example `ctx.output.value` from `safe_calculator`) and never parses the observation;
+  a mutation of `ctx.output` does not reach the value the tool returned. Migration: a test or a consumer that builds
+  a `VerificationContext(...)` passes `output=` (a `TextResult(result=...)` for plain text).
+- **Breaking:** `ToolCallResult` checks at construction the pairing its docstring states: a succeeded result whose
+  `output` is not a `ToolOutput` and a failed result with an `output` are refused with `ConfigurationError`, so a
+  custom `AbstractToolExecutor` cannot hand the agent a success without the value it succeeded with. Migration: a
+  custom executor or a test fake that builds `ToolCallResult(succeeded=True, ...)` passes `output=` the `ToolOutput`
+  the observation was rendered from (a `TextResult(result=observation)` for plain text), and a failed result passes
+  none.
+- **Breaking:** `SafeCalculatorTool` (`safe_calculator`) returns a `CalculatorResult` and refuses a `bool` constant
+  (`True + 1`) with its "Only numeric constants are allowed" `ToolInvocationError`, as it refuses any other
+  non-number. The observation is the same text as before, `The result of '<expression>' is <value>`. Migration: code
+  that read the old `TextResult` with `.result` calls `.render()` for the text, or reads `.value` for the number;
+  an expression that used `True` or `False` as 1 or 0 writes the number.
+- The observation of a tool call the action verifier rejects is the tool's observation followed by: `Verification
+  failed: tool '<tool_name>' ran, and any change it made stands, but the application rejected its result.`, then
+  `Reason: <feedback>` (the bounded feedback), then `Correct it with another tool call before you answer; the rejected
+  result is not an answer.` It is built by `rejected_tool_observation` in `fairlib.core.tool_observations`.
+- A failed tool call's observation, `ToolInvocationError.render_observation()`, is `Error in tool '<name>': <message>
+  The call did not work, and there is no result from it.` `ToolInputValidationError` and `ResourceExhaustedError`
+  add their guidance (the expected input, the partial output and the bound) after that sentence. A message whose last
+  non-space character is not `.`, `!` or `?` gets a period before that sentence, and its trailing whitespace is
+  dropped.
+- `edit_file`'s observation shows the file around the edit: `Edited <path> (<n> bytes). The file around the edit now
+  reads:` followed by `EditResult.excerpt` on the next lines, so the model reads the file's new text and can copy the
+  next `old_string` from it.
+- The continuation prompt `ReActPlanner` sends as the last user turn after the observations is: `Compare the user's
+  original request with the observations so far. If an observation shows something is still wrong, fix it with another
+  tool call. If nothing is still wrong and the user's original request is done or cannot be completed, call the
+  'final_answer' tool and report what the observations show.` What an observation shows is still wrong is fixed with
+  another tool call, and `final_answer` comes only when nothing is still wrong and the request is done or cannot be
+  completed. It states no outcome and no rule for reading an observation: each observation says what its outcome means (a
+  rejection, a tool error and a pre-tool veto each say whether the tool ran and that there is no usable result).
+- **Breaking:** a tool's result must be an instance of its declared `output_schema` (a subclass of it is accepted) on
+  every in-process path: `ToolExecutor` dispatch and `AbstractTool.invoke` refuse any other `ToolOutput` with a
+  `ToolInvocationError` naming the tool, the returned type and the declared type, as a bounded child's result
+  is. A tool that declares no `ToolOutput` subclass as its `output_schema` is refused the same way. The result is
+  classified by its real type, so a `__class__` that claims the declared schema does not pass. Migration: return the
+  declared type, or declare the type the tool returns.
 
 ### Fixed
 
@@ -2332,9 +2374,25 @@ project follows Semantic Versioning 2.0.0 as
   trace records the output in the post event's payload as its JSON data, and writes any Pydantic model value (a
   model `tool_input` included) as its JSON data rather than its `repr`; a model holding a value with no JSON form is
   written as its `repr`.
+- `VerificationContext.output` and `PostToolHookContext.output` carry the tool's typed result to the action verifier
+  and the post-tool hook: a copy of the `ToolOutput` the call returned, whole even when the observation is cut. The
+  post-tool hook's `output` is `None` for a call that failed or never ran. A post-tool veto fails the outcome and
+  clears its output; a post-tool rewrite (`HookResult.modify_observation`) changes only the observation, so the
+  verifier still reads the value the tool returned.
+- `CalculatorResult`, the output of `safe_calculator`: `expression` (the text evaluated) and `value`, an `int` when
+  the arithmetic stays in whole numbers and a `float` otherwise, so `86 + 409` renders as 495, never 495.0. It is
+  exported from top-level `fairlib` with the other built-in tools' outputs.
 - `PythonRunResult`, `CodeTestReport` and `GradeResult`, the outputs of `run_python`, `run_code_with_tests` and the
   rubric grading tools, are exported from top-level `fairlib`, so a subscriber checks `ToolCallPostEvent.output`
   against them (`isinstance(event.output, PythonRunResult)`) with a public import.
+- `FileContent`, `EditResult`, `WriteResult`, `DirListing`, `GlobMatches`, `GrepResult`, `ShellResult` and
+  `CalculatorResult`, the outputs of `read_file`, `edit_file`, `write_file`, `list_dir`, `glob`, `grep`, `shell` and
+  `safe_calculator`, are exported from top-level `fairlib`, so every shipped tool's `output_schema` has a public name:
+  an action verifier narrows `ctx.output` with `isinstance(ctx.output, EditResult)`, and a subscriber narrows
+  `ToolCallPostEvent.output` the same way.
+- `EditResult.excerpt`: the lines of the edited file that hold `new_string`, with one line before and one after where
+  the file has them, as they now read and without line numbers; for a deletion (an empty `new_string`) the lines
+  around the cut. `edit_file` builds it from the text it edited, without reading the file again.
 - `demos/demo_write_run_fix.py`: an agent with `WriteFileTool`, `EditFileTool`, `ReadFileTool` and `RunPythonTool`,
   rooted at a case folder and run through `BasicSecurityManager.from_settings(settings)`, creates `parse_duration` from
   a spec with `write_file`, changes it with `edit_file` (read the file, replace one exact substring), and runs the

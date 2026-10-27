@@ -23,7 +23,7 @@ from fairlib.core.interfaces.tools import (
     ToolOutput,
     ToolRunContext,
 )
-from fairlib.core.limits import exact_isinstance
+from fairlib.core.limits import exact_isinstance, type_name
 from fairlib.core.message import Action
 from fairlib.core.security_context import _is_security_refusal
 
@@ -64,7 +64,9 @@ class ToolCallResult:
             output_schema (validated in the parent when the call ran in a
             child), from which the observation was rendered; it is whole when
             the observation is cut to the executor's cap. Set when succeeded
-            is True, None when it is False.
+            is True, None when it is False; the pairing is checked at
+            construction, so an executor cannot report a success without
+            the value it succeeded with.
 
     A call refused for security settles like any failed call, with the
     refusal as its error's __cause__; security_refusal reads it. That is a
@@ -83,6 +85,19 @@ class ToolCallResult:
     error: Optional[ToolInvocationError] = None
     call_id: Optional[str] = None
     output: Optional[ToolOutput] = None
+
+    def __post_init__(self) -> None:
+        if self.succeeded:
+            if not exact_isinstance(self.output, ToolOutput):
+                raise ConfigurationError(
+                    "A succeeded ToolCallResult carries the call's ToolOutput "
+                    f"as output, not a {type_name(self.output)}."
+                )
+        elif self.output is not None:
+            raise ConfigurationError(
+                "A failed ToolCallResult carries no output; it carries a "
+                f"{type_name(self.output)}."
+            )
 
     @property
     def security_refusal(self) -> Optional[ConfigurationError]:

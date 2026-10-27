@@ -28,6 +28,7 @@ from fairlib.core.events import (
     LifecycleHookEvent,
     LifecycleHookPoint,
 )
+from fairlib.core.interfaces.tools import ToolOutput
 from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import bounded, exception_text, exception_type_name
 from fairlib.core.message import Message
@@ -113,6 +114,11 @@ class PostToolHookContext:
         dispatched: False when the tool never ran (pre-tool veto). In that
             case succeeded is False and observation is synthetic; do not
             treat that as a runtime dispatch failure.
+        output: When succeeded is True, a copy of the ToolOutput the tool
+            returned, whole even when the observation was cut to the
+            executor's cap; None for a call that failed or never ran. A
+            hook that rewrites the observation leaves the output as the
+            tool returned it.
     """
 
     step: int
@@ -122,6 +128,7 @@ class PostToolHookContext:
     succeeded: bool
     call_id: Optional[str] = None
     dispatched: bool = True
+    output: Optional[ToolOutput] = None
 
 
 @dataclass(frozen=True)

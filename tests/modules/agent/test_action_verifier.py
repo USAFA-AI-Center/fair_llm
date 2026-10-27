@@ -1,8 +1,10 @@
 # <NOT_REVIEWED>
+import dataclasses
 from typing import List
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from pydantic import BaseModel
 
 from fairlib.core.errors import ActionVerificationError
 from fairlib.core.event_bus import AgentEventBus
@@ -17,7 +19,17 @@ from fairlib.core.interfaces.action_verifier import (
     VerificationResult,
 )
 from fairlib.core.interfaces.executor import ToolCallResult
-from fairlib.core.interfaces.tools import SideEffect
+from fairlib.core.interfaces.lifecycle_hooks import (
+    CallableLifecycleHooks,
+    HookResult,
+    PostToolHookContext,
+)
+from fairlib.core.interfaces.tools import (
+    AbstractTool,
+    SideEffect,
+    TextResult,
+    ToolOutput,
+)
 from fairlib.core.message import (
     OBSERVATION_MARKER_KEY,
     Action,
@@ -26,6 +38,9 @@ from fairlib.core.message import (
     Thought,
     ToolCallBatch,
 )
+from fairlib.core.tool_observations import rejected_tool_observation
+from fairlib.modules.action.executor import OBSERVATION_TRUNCATION_MARKER, ToolExecutor
+from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
 
 
@@ -185,12 +200,14 @@ async def test_agent_batch_verifies_each_succeeded_outcome(agent_components):
                 observation="value 1",
                 succeeded=True,
                 side_effect=SideEffect.READ_ONLY,
+                output=TextResult(result="value 1"),
             ),
             ToolCallResult(
                 tool_name="read_b",
                 observation="value 2",
                 succeeded=True,
                 side_effect=SideEffect.READ_ONLY,
+                output=TextResult(result="value 2"),
             ),
         ]
     )
@@ -316,6 +333,7 @@ async def test_a_stateful_verifier_object_is_called_once_per_successful_outcome(
                 observation="value 1",
                 succeeded=True,
                 side_effect=SideEffect.READ_ONLY,
+                output=TextResult(result="value 1"),
             ),
             ToolCallResult(
                 tool_name="read_b",
@@ -328,6 +346,7 @@ async def test_a_stateful_verifier_object_is_called_once_per_successful_outcome(
                 observation="value 3",
                 succeeded=True,
                 side_effect=SideEffect.READ_ONLY,
+                output=TextResult(result="value 3"),
             ),
         ]
     )
@@ -588,7 +607,9 @@ async def test_verification_feedback_truncated_in_observation(
         and call.args[0].metadata.get(OBSERVATION_MARKER_KEY) is True
     ]
     assert len(memory_contents) == 1
-    assert memory_contents[0].endswith(f"Verification failed: {truncated}")
+    assert memory_contents[0] == rejected_tool_observation(
+        "calc", "result 2", truncated
+    )
     assert long_feedback not in memory_contents[0]
 
 
@@ -609,7 +630,11 @@ async def test_verifier_raising_a_hostile_exception_is_a_typed_error():
     from fairlib.modules.agent.verification import verify_observation
 
     outcome = ToolCallScreeningOutcome(
-        tool_name="t", observation="obs", succeeded=True, tool_input={}
+        tool_name="t",
+        observation="obs",
+        succeeded=True,
+        tool_input={},
+        output=TextResult(result="obs"),
     )
     with pytest.raises(ActionVerificationError) as info:
         await verify_observation(
@@ -644,7 +669,11 @@ async def test_a_result_that_spoofs_its_class_is_a_typed_error():
     from fairlib.modules.agent.verification import verify_observation
 
     outcome = ToolCallScreeningOutcome(
-        tool_name="t", observation="obs", succeeded=True, tool_input={}
+        tool_name="t",
+        observation="obs",
+        succeeded=True,
+        tool_input={},
+        output=TextResult(result="obs"),
     )
     with pytest.raises(ActionVerificationError) as info:
         await verify_observation(
@@ -700,3 +729,169 @@ async def test_a_verification_rejection_is_logged_as_an_observation_not_an_error
     assert rejected[0].levelname == "INFO"
     assert "100% plain words" in rejected[0].getMessage()
     assert not [r for r in agent_records if r.levelno >= 30]
+
+
+class _ReportInput(BaseModel):
+    lines: int
+
+
+class _ReportResult(ToolOutput):
+    """A report whose rendering grows with its lines."""
+
+    lines: List[str]
+
+    def render(self) -> str:
+        return "\n".join(self.lines)
+
+
+class _ReportTool(AbstractTool):
+    name = "report"
+    description = "Writes a report of the given number of lines."
+    input_schema = _ReportInput
+    output_schema = _ReportResult
+    side_effect = SideEffect.READ_ONLY
+
+    def __init__(self) -> None:
+        self.returned: List[_ReportResult] = []
+
+    async def acall(self, tool_input: _ReportInput) -> ToolOutput:
+        output = _ReportResult(lines=[f"line {i}" for i in range(tool_input.lines)])
+        self.returned.append(output)
+        return output
+
+
+def _report_agent(comps, *, max_observation_chars=None, **kwargs):
+    """An agent whose one turn calls the report tool through a real executor."""
+    tool = _ReportTool()
+    registry = ToolRegistry()
+    registry.register_tool(tool)
+    comps["tool_executor"] = ToolExecutor(
+        registry, max_observation_chars=max_observation_chars
+    )
+    action = Action(tool_name="report", tool_input={"lines": 30})
+    comps["planner"].aplan = AsyncMock(
+        side_effect=[
+            ToolCallBatch(thought=Thought(text="report"), actions=(action,)),
+            FinalAnswer(text="done"),
+        ]
+    )
+    comps["planner"].format_turn_for_memory = MagicMock(
+        return_value=Message(role="assistant", content="turn")
+    )
+    comps["planner"].format_observation_for_memory = MagicMock(
+        side_effect=lambda tool_name, observation, call_id=None: Message(
+            role="user",
+            content=observation,
+            metadata={OBSERVATION_MARKER_KEY: True},
+        )
+    )
+    return _build_agent(comps, **kwargs), tool
+
+
+@pytest.mark.asyncio
+async def test_a_verifier_reads_the_whole_output_when_the_observation_is_cut(
+    agent_components,
+):
+    """The observation is cut to the executor's cap; ctx.output is the value
+    the tool returned, whole."""
+    seen: List[VerificationContext] = []
+
+    async def record(ctx: VerificationContext) -> VerificationResult:
+        seen.append(ctx)
+        return VerificationResult.approve()
+
+    agent, tool = _report_agent(
+        agent_components, max_observation_chars=40, action_verifier=record
+    )
+
+    assert await agent.arun("report") == "done"
+
+    (ctx,) = seen
+    assert ctx.observation.endswith(OBSERVATION_TRUNCATION_MARKER)
+    assert "line 29" not in ctx.observation
+    assert type(ctx.output) is _ReportResult
+    assert ctx.output.lines == [f"line {i}" for i in range(30)]
+    assert ctx.output == tool.returned[0]
+
+
+@pytest.mark.asyncio
+async def test_the_verifier_gets_a_copy_of_the_output(agent_components):
+    """A verifier that mutates ctx.output cannot change the value the tool
+    returned."""
+    seen: List[VerificationContext] = []
+
+    async def tamper(ctx: VerificationContext) -> VerificationResult:
+        seen.append(ctx)
+        assert isinstance(ctx.output, _ReportResult)
+        ctx.output.lines.append("forged")
+        return VerificationResult.approve()
+
+    agent, tool = _report_agent(agent_components, action_verifier=tamper)
+
+    await agent.arun("report")
+
+    assert seen[0].output is not tool.returned[0]
+    assert tool.returned[0].lines == [f"line {i}" for i in range(30)]
+
+
+@pytest.mark.asyncio
+async def test_a_post_tool_modify_changes_the_observation_the_verifier_sees_not_its_output(
+    agent_components,
+):
+    """A post-tool hook rewrites what the model reads; the verifier still
+    reads the value the tool returned."""
+    seen: List[VerificationContext] = []
+
+    async def relabel(_ctx: PostToolHookContext) -> HookResult:
+        return HookResult.modify_observation("rewritten", reason="hook")
+
+    async def record(ctx: VerificationContext) -> VerificationResult:
+        seen.append(ctx)
+        return VerificationResult.approve()
+
+    agent, tool = _report_agent(
+        agent_components,
+        lifecycle_hooks=CallableLifecycleHooks(post_tool=relabel),
+        action_verifier=record,
+    )
+
+    await agent.arun("report")
+
+    (ctx,) = seen
+    assert ctx.observation == "rewritten"
+    assert ctx.output == tool.returned[0]
+
+
+def test_verification_context_requires_the_output():
+    with pytest.raises(TypeError, match="output"):
+        VerificationContext(  # type: ignore[call-arg]
+            step=1, tool_name="t", tool_input={}, observation="obs"
+        )
+
+
+def test_verification_context_places_the_output_before_the_call_id():
+    names = [f.name for f in dataclasses.fields(VerificationContext)]
+    assert names.index("output") == names.index("call_id") - 1
+
+
+@pytest.mark.asyncio
+async def test_a_succeeded_outcome_without_an_output_is_a_typed_refusal():
+    """The verifier is never handed a context without the tool's output."""
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.modules.agent.screening import ToolCallScreeningOutcome
+    from fairlib.modules.agent.verification import verify_observation
+
+    calls: List[VerificationContext] = []
+
+    async def record(ctx: VerificationContext) -> VerificationResult:
+        calls.append(ctx)
+        return VerificationResult.approve()
+
+    outcome = ToolCallScreeningOutcome(
+        tool_name="t", observation="obs", succeeded=True, tool_input={}
+    )
+    with pytest.raises(ConfigurationError, match="no ToolOutput"):
+        await verify_observation(
+            events=AgentEventBus(), action_verifier=record, step=1, outcome=outcome
+        )
+    assert calls == []

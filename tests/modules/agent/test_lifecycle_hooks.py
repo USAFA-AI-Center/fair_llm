@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from fairlib.core.errors import LifecycleHookError
+from fairlib.core.errors import LifecycleHookError, ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     GuardType,
@@ -31,7 +31,7 @@ from fairlib.core.interfaces.lifecycle_hooks import (
     PreToolHookContext,
     serialize_hook_audit_value,
 )
-from fairlib.core.interfaces.tools import SideEffect
+from fairlib.core.interfaces.tools import SideEffect, TextResult
 from fairlib.core.message import (
     OBSERVATION_MARKER_KEY,
     Action,
@@ -587,6 +587,7 @@ async def test_batch_partial_veto_dispatches_survivors_only(agent_components):
                 observation="obs-safe",
                 succeeded=True,
                 side_effect=SideEffect.READ_ONLY,
+                output=TextResult(result="obs-safe"),
             )
         ]
     )
@@ -668,6 +669,7 @@ async def test_batch_veto_emits_no_tool_events_when_executor_owns_bus(
                 observation="obs-safe",
                 succeeded=True,
                 side_effect=SideEffect.READ_ONLY,
+                output=TextResult(result="obs-safe"),
             )
         ]
     )
@@ -947,6 +949,7 @@ async def test_batch_partial_veto_hook_events_carry_batch_index(agent_components
                 observation="obs-safe",
                 succeeded=True,
                 side_effect=SideEffect.READ_ONLY,
+                output=TextResult(result="obs-safe"),
             )
         ]
     )
@@ -1245,3 +1248,142 @@ def test_serialize_hook_audit_value_writes_an_enum_as_its_value():
 
     result = serialize_hook_audit_value({"action": LifecycleHookAction.VETO})
     assert result == '{"action": "veto"}'
+
+
+def _three_call_turn(comps):
+    """One turn of three calls: ok succeeds, broken raises, and blocked is
+    the call a pre-tool hook vetoes."""
+    batch = ToolCallBatch(
+        thought=Thought(text="three"),
+        actions=(
+            Action(tool_name="ok", tool_input={}),
+            Action(tool_name="broken", tool_input={}),
+            Action(tool_name="blocked", tool_input={}),
+        ),
+    )
+    comps["planner"].aplan = AsyncMock(side_effect=[batch, FinalAnswer(text="done")])
+    comps["planner"].format_turn_for_memory = MagicMock(
+        return_value=Message(role="assistant", content="turn")
+    )
+    comps["planner"].format_observation_for_memory = MagicMock(
+        side_effect=lambda tool_name, observation, call_id=None: Message(
+            role="user",
+            content=observation,
+            metadata={OBSERVATION_MARKER_KEY: True},
+        )
+    )
+
+    async def _aexecute(tool_name, _tool_input):
+        if tool_name == "broken":
+            raise ToolInvocationError("boom", tool_name=tool_name)
+        return f"result of {tool_name}"
+
+    comps["tool_executor"].aexecute = AsyncMock(side_effect=_aexecute)
+
+
+async def _block_one(ctx: PreToolHookContext) -> HookResult:
+    if ctx.tool_name == "blocked":
+        return HookResult.veto("blocked by policy")
+    return HookResult.proceed_default()
+
+
+@pytest.mark.asyncio
+async def test_a_post_tool_hook_reads_the_output_only_of_a_call_that_succeeded(
+    agent_components,
+):
+    seen: List[PostToolHookContext] = []
+
+    async def record(ctx: PostToolHookContext) -> HookResult:
+        seen.append(ctx)
+        return HookResult.proceed_default()
+
+    hooks = CallableLifecycleHooks(pre_tool=_block_one, post_tool=record)
+    agent = _build_agent(agent_components, lifecycle_hooks=hooks)
+    _three_call_turn(agent_components)
+
+    await agent.arun("go")
+
+    assert [(c.tool_name, c.succeeded, c.dispatched) for c in seen] == [
+        ("ok", True, True),
+        ("broken", False, True),
+        ("blocked", False, False),
+    ]
+    assert seen[0].output == TextResult(result="result of ok")
+    assert [c.output for c in seen[1:]] == [None, None]
+
+
+@pytest.mark.asyncio
+async def test_a_post_tool_hook_gets_a_copy_of_the_output(agent_components):
+    """A hook that mutates context.output cannot change what the verifier
+    reads."""
+    verified: List[VerificationContext] = []
+
+    async def tamper(ctx: PostToolHookContext) -> HookResult:
+        if isinstance(ctx.output, TextResult):
+            ctx.output.result = "forged"
+        return HookResult.proceed_default()
+
+    async def record(ctx: VerificationContext) -> VerificationResult:
+        verified.append(ctx)
+        return VerificationResult.approve()
+
+    hooks = CallableLifecycleHooks(pre_tool=_block_one, post_tool=tamper)
+    agent = _build_agent(
+        agent_components, lifecycle_hooks=hooks, action_verifier=record
+    )
+    _three_call_turn(agent_components)
+
+    await agent.arun("go")
+
+    (ctx,) = verified
+    assert ctx.output == TextResult(result="result of ok")
+
+
+def _succeeded_outcome():
+    from fairlib.modules.agent.screening import ToolCallScreeningOutcome
+
+    return ToolCallScreeningOutcome(
+        tool_name="t",
+        observation="obs",
+        succeeded=True,
+        tool_input={},
+        output=TextResult(result="obs"),
+    )
+
+
+async def _apply_post_tool(post_tool, outcome):
+    from fairlib.core.interfaces.lifecycle_hooks import LifecycleHookRunner
+    from fairlib.modules.agent.hooks import apply_post_tool_hook
+
+    hooks = CallableLifecycleHooks(post_tool=post_tool)
+    return await apply_post_tool_hook(
+        lifecycle_hooks=hooks,
+        hook_runner=LifecycleHookRunner(emit=lambda _event: None),
+        active_points=hooks.registered_points(),
+        step=1,
+        outcome=outcome,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_post_tool_veto_clears_the_output():
+    async def reject(_ctx: PostToolHookContext) -> HookResult:
+        return HookResult.veto("post-tool policy")
+
+    vetoed = await _apply_post_tool(reject, _succeeded_outcome())
+
+    assert vetoed.succeeded is False
+    assert vetoed.output is None
+
+
+@pytest.mark.asyncio
+async def test_a_post_tool_modify_keeps_the_output():
+    async def relabel(_ctx: PostToolHookContext) -> HookResult:
+        return HookResult.modify_observation("rewritten")
+
+    outcome = _succeeded_outcome()
+    modified = await _apply_post_tool(relabel, outcome)
+
+    assert modified.observation == "rewritten"
+    assert modified.succeeded is True
+    assert modified.output is outcome.output

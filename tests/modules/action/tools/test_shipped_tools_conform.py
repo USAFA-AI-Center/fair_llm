@@ -490,3 +490,17 @@ def test_every_shipped_tool_has_a_case(tmp_path, monkeypatch):
     }
     missing = sorted(_shipped_tool_classes() - covered)
     assert not missing, f"shipped tools without a conformance case: {missing}"
+
+
+def test_every_shipped_output_schema_is_exported_from_fairlib(tmp_path, monkeypatch):
+    """An adopter narrows a shipped tool's output by a name fairlib exports."""
+    import fairlib
+
+    monkeypatch.chdir(tmp_path)
+    unexported = {}
+    for key in sorted(CASES):
+        schema = CASES[key](tmp_path).tool.output_schema
+        name = schema.__name__
+        if getattr(fairlib, name, None) is not schema or name not in fairlib.__all__:
+            unexported[key] = f"{schema.__module__}.{schema.__qualname__}"
+    assert not unexported, f"output schemas fairlib does not export: {unexported}"

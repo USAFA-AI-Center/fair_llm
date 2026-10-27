@@ -1,54 +1,81 @@
 # <NOT_REVIEWED>
 # demo_action_verifier.py
 """
-Post-action verification of an expense audit with two tools.
+Post-action verification of a settings-file edit.
 
-After a tool call succeeds, an action verifier judges its observation before
-the agent commits it to memory. A failed check emits ActionVerificationEvent
-and appends "Verification failed: ..." and the verifier's feedback to the
-observation, so the agent reads the feedback on its next step.
+After a tool call succeeds, an action verifier judges the result before the
+agent commits the observation to memory. A failed check emits
+ActionVerificationEvent and appends three lines to the observation, which
+the agent reads on its next step: "Verification failed: tool '<name>' ran,
+and any change it made stands, but the application rejected its result.",
+then the reason, the verifier's feedback, and then what to do: correct it
+with another tool call before answering, since the rejected result is not
+an answer.
 
-The agent audits a team offsite against a budget. It reads receipts with
-read_file and adds amounts with safe_calculator. One verifier object serves
-both tools, with a check per tool name, and it keeps state across calls:
+The demo writes settings.json for an inventory service into a temporary
+folder. The application's rules for that file are a Pydantic model,
+ServiceSettings: the port, for one, must be at least 1024, because the
+service runs without root. The agent reads the file with read_file and
+changes it with edit_file. The request asks for two changes: a longer
+timeout, which is allowed, and port 80, which is not. The role prompt says
+nothing about ports.
 
-- read_file: a receipt must have a Total line. Every dollar amount the
-  receipt shows is recorded, even when the check fails.
-- safe_calculator: every number in the expression must be the budget, an
-  amount read from a receipt, or an earlier calculator result. Each approved
-  result is recorded.
+This is the verifier's job. The result of an edit is the file on disk:
+neither the edit's input, one substring swapped for another, nor its
+output, "Edited settings.json (N bytes).", shows the whole new file. Only a
+check that runs after the action can read it. After every successful
+edit_file call the verifier reads the edited path from the tool's typed
+output (ctx.output), loads that file from disk and validates it against
+ServiceSettings. A rejection carries Pydantic's own messages, so the model
+sees what is wrong and fixes the file. Each field problem names the value
+the file now holds, in the form "<field> is <value> in <path>: <message>",
+for example "port is 80 in settings.json: Input should be greater than or
+equal to 1024". A missing field reads "<field>: <message>".
 
-The second rule ties one tool to another: the calculator may only use
-amounts that read_file actually returned. The question also mentions a cash
-parking fee that has no receipt. The role prompt says nothing about it; the
-verifier's rule is what keeps it out of the total. Watch the console for each
-tool call, each check that passes or fails with its feedback, the agent's
-answer, and the amounts the verifier accepted.
+Three mechanisms judge a tool call, and each has its own job:
 
-The receipts are written to a temporary folder at start-up and removed when
-the demo exits.
+- A verifier judges a result the model may see and correct.
+- A post-tool hook rewrites or withholds what the model sees.
+- A pre-tool hook stops an action before it runs.
+
+A verifier cannot undo an action: until the agent fixes it, the invalid file
+is on disk. Where a file must never be invalid, check it before the write
+with a pre-tool hook. That works only when the tool input holds the whole
+new content, as write_file's does, and not a substring, as edit_file's does.
+
+Watch the console for each tool call, each check that passes or fails with
+its feedback, the agent's answer, and settings.json as the agent left it,
+with whether it validates. A run that reaches its step limit prints that
+it stopped there, then the file as the agent left it. The folder is
+removed when the demo exits.
 
 Requirements: a local HuggingFace model (transformers; a GPU is
-recommended). The first run may download weights. Set FAIR_LLM_DEMO_MODEL
-to override the default (a HuggingFaceAdapter registry alias or hub id).
+recommended). The default model is qwen25-14b. The first run may download
+weights. Set FAIR_LLM_DEMO_MODEL to override the default (a
+HuggingFaceAdapter registry alias or hub id).
 
 Run:
     python demos/demo_action_verifier.py
 """
 
 import asyncio
+import json
 import os
-import re
 import tempfile
 from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from fairlib import (
     ActionVerificationEvent,
+    EditFileTool,
+    EditResult,
     HuggingFaceAdapter,
+    MaxStepsExceeded,
     ReActPlanner,
     ReadFileTool,
     RoleDefinition,
-    SafeCalculatorTool,
     SimpleAgent,
     ToolCallPostEvent,
     ToolExecutor,
@@ -58,96 +85,98 @@ from fairlib import (
     WorkingMemory,
 )
 
-# Default matches demos/demo_single_agent_calculator.py; override with
-# FAIR_LLM_DEMO_MODEL for a stronger instruct model if needed.
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+# Default matches demos/demo_write_run_fix.py, which also edits files;
+# override with FAIR_LLM_DEMO_MODEL.
+MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
 
-# The team-offsite budget, set by the application.
-BUDGET = 250.00
-
-# The receipts the demo writes for the agent to read, by file name.
-RECEIPTS = {
-    "lunch.txt": (
-        "Team offsite lunch\nSandwiches $86.40\nDrinks $23.10\nTotal: $109.50\n"
-    ),
-    "supplies.txt": (
-        "Workshop supplies\n"
-        "Markers $18.75\n"
-        "Poster paper $32.00\n"
-        "Name badges $14.50\n"
-        "Total: $65.25\n"
-    ),
-    "taxi.txt": "Taxi rides\nFare to the venue $27.00\nFare back $26.00\n",
+# The settings file the demo writes for the agent to change.
+SETTINGS = {
+    "service_name": "inventory",
+    "port": 8080,
+    "timeout_seconds": 30,
+    "log_level": "INFO",
+    "allowed_hosts": ["inventory.internal"],
 }
 
 QUESTION = (
-    "Here are the receipts from our team offsite: lunch.txt, supplies.txt and "
-    "taxi.txt. We also paid $40.00 in cash for parking. What did the offsite "
-    "cost, and are we within budget?"
+    "In settings.json, raise the request timeout to 120 seconds and move the "
+    "service to port 80."
 )
 
-# A dollar amount on a receipt, such as "$86.40".
-_AMOUNT = re.compile(r"\$(\d+\.\d{2})")
 
-# A number in a calculator expression, such as "86.40" or "250".
-_NUMBER = re.compile(r"\d+(?:\.\d+)?")
+class ServiceSettings(BaseModel):
+    """The application's rules for settings.json."""
 
-# The number at the end of a calculator observation, such as "... is 109.5".
-_RESULT = re.compile(r"is (-?\d+(?:\.\d+)?)\s*$")
+    model_config = ConfigDict(extra="forbid")
+
+    service_name: str
+    # The service runs without root, so it cannot bind a port below 1024.
+    port: int = Field(ge=1024, le=65535)
+    timeout_seconds: int = Field(ge=1, le=300)
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"]
+    allowed_hosts: list[str] = Field(min_length=1)
 
 
-class ExpenseAudit:
-    """One verifier for both tools: each tool name has its own check."""
+def validation_messages(error: ValidationError, path: str) -> list[str]:
+    """One line for each problem Pydantic found in the file at path.
 
-    def __init__(self, budget: float) -> None:
-        # Amounts the calculator may use: the budget, every amount read from a
-        # receipt, and every result the calculator returned. Cents, so float
-        # noise such as 227.74999999999997 reads as 227.75.
-        self.amounts = {round(budget, 2)}
+    A field problem names the value the file holds, in its JSON form. A
+    missing field has no value of its own, so its line names only the field.
+    """
+    messages = []
+    for problem in error.errors():
+        field = ".".join(str(part) for part in problem["loc"])
+        if problem["type"] == "missing":
+            messages.append(f"{field}: {problem['msg']}")
+        else:
+            value = json.dumps(problem["input"])
+            messages.append(f"{field} is {value} in {path}: {problem['msg']}")
+    return messages
+
+
+class SettingsCheck:
+    """Validate settings.json on disk after every successful edit."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
 
     async def verify(self, ctx: VerificationContext) -> VerificationResult:
-        """Route each tool outcome to the check for its tool name."""
-        if ctx.tool_name == "read_file":
-            return self.check_receipt(ctx)
-        if ctx.tool_name == "safe_calculator":
-            return self.check_calculation(ctx)
-        return VerificationResult.approve()
+        """Load the edited file from disk and validate it against ServiceSettings."""
+        if not isinstance(ctx.output, EditResult):
+            # Only an edit changes the file; a read leaves it as it was.
+            return VerificationResult.approve()
 
-    def check_receipt(self, ctx: VerificationContext) -> VerificationResult:
-        """Record the receipt's amounts; reject a receipt with no Total line."""
-        for amount in _AMOUNT.findall(ctx.observation):
-            self.amounts.add(round(float(amount), 2))
-        if "Total:" not in ctx.observation:
-            path = ctx.tool_input["path"]
+        # The edited path is relative to the folder.
+        path = ctx.output.path
+        text = (self.folder / path).read_text(encoding="utf-8")
+
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as error:
             return VerificationResult.reject(
-                f"{path} has no Total line. Add its item amounts with safe_calculator."
+                f"{path} is not valid JSON after this edit: {error.msg} at line "
+                f"{error.lineno}, column {error.colno}."
             )
-        return VerificationResult.approve()
 
-    def check_calculation(self, ctx: VerificationContext) -> VerificationResult:
-        """Reject a number that is not a known amount; record the result."""
-        expression = ctx.tool_input["expression"]
-        for number in _NUMBER.findall(expression):
-            if round(float(number), 2) not in self.amounts:
-                return VerificationResult.reject(
-                    f"{number} is not an amount on a receipt you read or an "
-                    "earlier result. Only receipted amounts count toward the "
-                    "total; leave it out."
-                )
-        match = _RESULT.search(ctx.observation)
-        if match is not None:
-            self.amounts.add(round(float(match.group(1)), 2))
+        try:
+            ServiceSettings.model_validate(data)
+        except ValidationError as error:
+            problems = "; ".join(validation_messages(error, path))
+            return VerificationResult.reject(f"{path} on disk is invalid: {problems}.")
+
         return VerificationResult.approve()
 
 
-def write_receipts(folder: Path) -> None:
-    """Write each receipt in RECEIPTS into folder."""
-    for name, text in RECEIPTS.items():
-        (folder / name).write_text(text, encoding="utf-8")
+def write_settings(folder: Path) -> Path:
+    """Write SETTINGS as settings.json into folder and return its path."""
+    path = folder / "settings.json"
+    path.write_text(json.dumps(SETTINGS, indent=2) + "\n", encoding="utf-8")
+    return path
 
 
 def _on_tool_call(event: ToolCallPostEvent) -> None:
-    print(f"  [tool] {event.tool_name} {event.tool_input} -> {event.observation}")
+    print(f"  [tool] {event.tool_name} {event.tool_input}")
+    print(f"    -> {event.observation}")
 
 
 def _on_verification(event: ActionVerificationEvent) -> None:
@@ -162,46 +191,55 @@ async def main() -> None:
     print(f"Loading local model {MODEL_NAME}...")
     llm = HuggingFaceAdapter(MODEL_NAME)
 
-    with tempfile.TemporaryDirectory(prefix="expense_receipts_") as tmp:
-        write_receipts(Path(tmp))
-        print(f"Receipts written to {tmp}")
+    with tempfile.TemporaryDirectory(prefix="service_settings_") as tmp:
+        folder = Path(tmp)
+        settings_path = write_settings(folder)
+        print(f"settings.json written to {tmp}")
 
         tool_registry = ToolRegistry()
         tool_registry.register_tool(ReadFileTool(tmp))
-        tool_registry.register_tool(SafeCalculatorTool())
+        tool_registry.register_tool(EditFileTool(tmp))
 
         planner = ReActPlanner(llm, tool_registry)
         planner.prompt_builder.role_definition = RoleDefinition(
-            "You are an expense assistant. The team offsite budget is "
-            f"${BUDGET:.2f}.\n"
-            "Read each receipt with read_file. Count each receipt once: use "
-            "its Total, or its item amounts when it has no Total. Add the "
-            "amounts with safe_calculator. When a call fails verification, "
-            "its result does not count: correct the call and make it again "
-            "before you answer.\n"
-            "Report the total cost and whether the team is within budget, and "
-            "by how much. Keep final answers short."
+            "You are a configuration assistant. The service's settings are in "
+            "settings.json. Read the file with read_file, then make each "
+            "requested change with edit_file. In your answer, report what you "
+            "changed and each change you could not make, with the reason. "
+            "Keep final answers short."
         )
 
-        audit = ExpenseAudit(BUDGET)
+        check = SettingsCheck(folder)
         agent = SimpleAgent(
             llm=llm,
             planner=planner,
             tool_executor=ToolExecutor(tool_registry),
             memory=WorkingMemory(max_size=30),
             max_steps=12,
-            action_verifier=audit.verify,
+            action_verifier=check.verify,
         )
         agent.events.subscribe(ToolCallPostEvent, _on_tool_call)
         agent.events.subscribe(ActionVerificationEvent, _on_verification)
 
         print(f"\nYou: {QUESTION}")
-        answer = await agent.arun(QUESTION)
-        print(f"Agent: {answer}")
+        try:
+            answer = await agent.arun(QUESTION)
+        except MaxStepsExceeded as error:
+            print(f"The agent stopped at its step limit of {error.max_steps}.")
+        else:
+            print(f"Agent: {answer}")
 
-    print("\nAmounts the verifier accepted:")
-    for amount in sorted(audit.amounts):
-        print(f"  {amount:.2f}")
+        final_text = settings_path.read_text(encoding="utf-8")
+        print("\nsettings.json as the agent left it:")
+        print(final_text)
+        try:
+            ServiceSettings.model_validate_json(final_text)
+        except ValidationError as error:
+            print("It does not validate against ServiceSettings:")
+            for message in validation_messages(error, settings_path.name):
+                print(f"  {message}")
+        else:
+            print("It validates against ServiceSettings.")
 
 
 if __name__ == "__main__":

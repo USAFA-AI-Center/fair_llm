@@ -759,7 +759,7 @@ class SimpleAgent(BaseAgent):
         generation_options: Optional[Mapping[str, Any]] = None,
     ) -> str:
         # The run's generation options are a provider-neutral contract of the
-        # agent channel; a name outside it is refused here. 
+        # agent channel; a name outside it is refused here.
         generation_options = checked_generation_options(generation_options)
         # The executor's own manager begins the run (its per-run EXTERNAL
         # counter), read by the strict reader: a begin_run held as a value,
@@ -1247,6 +1247,7 @@ class SimpleAgent(BaseAgent):
                         call_id=result.call_id,
                         dispatched=True,
                         batch_index=idx,
+                        output=result.output,
                     )
                 )
 

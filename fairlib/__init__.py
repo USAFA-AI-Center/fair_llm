@@ -309,17 +309,25 @@ _LAZY_LOAD_MAP = {
     "bounded_entry_point": "fairlib.core.sandbox",
     # Built-in Tools
     "SafeCalculatorTool": "fairlib.modules.action.tools.builtin_tools.safe_calculator",
+    "CalculatorResult": "fairlib.modules.action.tools.builtin_tools.safe_calculator",
     "AdvancedCalculusTool": "fairlib.modules.action.tools.advanced_calculus_tool",
     "WeatherTool": "fairlib.modules.action.tools.builtin_tools.weather",
     # Standard Tools (read-only agentic search)
     "ReadFileTool": "fairlib.modules.action.tools.builtin_tools.read_file",
+    "FileContent": "fairlib.modules.action.tools.builtin_tools.read_file",
     "ListDirTool": "fairlib.modules.action.tools.builtin_tools.list_dir",
+    "DirListing": "fairlib.modules.action.tools.builtin_tools.list_dir",
     "GlobTool": "fairlib.modules.action.tools.builtin_tools.glob_tool",
+    "GlobMatches": "fairlib.modules.action.tools.builtin_tools.glob_tool",
     "GrepTool": "fairlib.modules.action.tools.builtin_tools.grep_tool",
+    "GrepResult": "fairlib.modules.action.tools.builtin_tools.grep_tool",
     # Standard Tools (mutating: write / edit / shell)
     "WriteFileTool": "fairlib.modules.action.tools.builtin_tools.write_file",
+    "WriteResult": "fairlib.modules.action.tools.builtin_tools.write_file",
     "EditFileTool": "fairlib.modules.action.tools.builtin_tools.edit_file",
+    "EditResult": "fairlib.modules.action.tools.builtin_tools.edit_file",
     "ShellTool": "fairlib.modules.action.tools.builtin_tools.shell_tool",
+    "ShellResult": "fairlib.modules.action.tools.builtin_tools.shell_tool",
     # Autograder Tools
     "RAGQueryTool": "fairlib.modules.action.tools.rag_tool",
     "GradeEssayFromRubricTool": "fairlib.modules.action.tools.grading_tool",
@@ -650,17 +658,25 @@ __all__ = [
     "bounded_entry_point",
     # Built-in Tools
     "SafeCalculatorTool",
+    "CalculatorResult",
     "AdvancedCalculusTool",
     "WeatherTool",
     # Standard Tools (read-only agentic search)
     "ReadFileTool",
+    "FileContent",
     "ListDirTool",
+    "DirListing",
     "GlobTool",
+    "GlobMatches",
     "GrepTool",
+    "GrepResult",
     # Standard Tools (mutating: write / edit / shell)
     "WriteFileTool",
+    "WriteResult",
     "EditFileTool",
+    "EditResult",
     "ShellTool",
+    "ShellResult",
     # Autograder Tools
     "RAGQueryTool",
     "GradeEssayFromRubricTool",
@@ -929,6 +945,7 @@ if TYPE_CHECKING:
 
     # Built-in & Custom Tools
     from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
+        CalculatorResult,
         SafeCalculatorTool,
     )
     from fairlib.modules.action.tools.advanced_calculus_tool import AdvancedCalculusTool
@@ -949,15 +966,36 @@ if TYPE_CHECKING:
     from fairlib.modules.action.tools.rag_tool import RAGQueryTool
 
     # Standard Tools (read-only agentic search)
-    from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
-    from fairlib.modules.action.tools.builtin_tools.list_dir import ListDirTool
-    from fairlib.modules.action.tools.builtin_tools.glob_tool import GlobTool
-    from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepTool
+    from fairlib.modules.action.tools.builtin_tools.read_file import (
+        FileContent,
+        ReadFileTool,
+    )
+    from fairlib.modules.action.tools.builtin_tools.list_dir import (
+        DirListing,
+        ListDirTool,
+    )
+    from fairlib.modules.action.tools.builtin_tools.glob_tool import (
+        GlobMatches,
+        GlobTool,
+    )
+    from fairlib.modules.action.tools.builtin_tools.grep_tool import (
+        GrepResult,
+        GrepTool,
+    )
 
     # Standard Tools (mutating: write / edit / shell)
-    from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileTool
-    from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileTool
-    from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellTool
+    from fairlib.modules.action.tools.builtin_tools.write_file import (
+        WriteFileTool,
+        WriteResult,
+    )
+    from fairlib.modules.action.tools.builtin_tools.edit_file import (
+        EditFileTool,
+        EditResult,
+    )
+    from fairlib.modules.action.tools.builtin_tools.shell_tool import (
+        ShellResult,
+        ShellTool,
+    )
 
     # Perception & Security
     from fairlib.modules.perception.text_parser import TextParser

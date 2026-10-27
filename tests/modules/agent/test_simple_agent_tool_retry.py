@@ -81,6 +81,7 @@ def _success(tool_name: str = "flaky", observation: str = "ok") -> ToolCallResul
         observation=observation,
         succeeded=True,
         side_effect=SideEffect.READ_ONLY,
+        output=TextResult(result=observation),
     )
 
 
@@ -618,6 +619,7 @@ async def test_agent_does_not_retry_when_external_sibling_already_ran(
         observation="open",
         succeeded=True,
         side_effect=SideEffect.EXTERNAL,
+        output=TextResult(result="open"),
     )
 
     mock_components["planner"].aplan = AsyncMock(
@@ -663,6 +665,7 @@ async def test_agent_does_not_retry_when_mutating_sibling_already_ran(
         observation="written",
         succeeded=True,
         side_effect=SideEffect.MUTATING,
+        output=TextResult(result="written"),
     )
 
     mock_components["planner"].aplan = AsyncMock(

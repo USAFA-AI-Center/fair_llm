@@ -60,7 +60,7 @@ class _NoneRenderTool(AbstractTool):
     name = "null_render"
     description = "Returns a ToolOutput whose render() is None."
     input_schema = StringInput
-    output_schema = TextResult
+    output_schema = _NoneRenderOutput
     side_effect = SideEffect.READ_ONLY
 
     async def acall(self, tool_input: StringInput) -> ToolOutput:

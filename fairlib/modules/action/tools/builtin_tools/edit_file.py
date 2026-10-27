@@ -7,7 +7,8 @@ The edit tool: replace one exact substring in an existing text file.
 old_string must occur exactly once; zero or several matches are refused, so
 an edit either lands on the intended spot or does not happen. A binary file
 is refused. The refusal of an old_string the file lacks shows the file's own
-text where the edit was likely meant, so the model can copy it.
+text where the edit was likely meant, so the model can copy it, and an
+applied edit's observation shows the file around the edit as it now reads.
 """
 
 import asyncio
@@ -161,14 +162,40 @@ class EditFileInput(BaseModel):
     new_string: str = Field(description="The text to put in its place.")
 
 
+def _excerpt(text: str, start: int, end: int) -> str:
+    """The lines of text that hold text[start:end], with one line before and one after.
+
+    An empty span (a deletion) names the cut at start, so the lines are the
+    one that holds the cut and its neighbors. Lines split at newlines only
+    and carry no line numbers, so the excerpt is the file's own text; a line
+    beyond the start or the end of the file is not shown.
+    """
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()  # the empty piece after a final newline is not a line
+    first = text.count("\n", 0, start)
+    last = text.count("\n", 0, max(start, end - 1))
+    return "\n".join(lines[max(first - 1, 0) : last + 2])
+
+
 class EditResult(ToolOutput):
-    """Confirmation of an applied edit and the file's new byte size."""
+    """An applied edit: the file, its new byte size, and its text around the edit.
+
+    excerpt holds the lines of the updated file that hold new_string, with
+    one line before and one after where the file has them, as they now read
+    and without line numbers, so a following edit can copy its old_string
+    from them. For a deletion it holds the lines around the cut.
+    """
 
     path: str
     bytes_written: int
+    excerpt: str
 
     def render(self) -> str:
-        return f"Edited {self.path} ({self.bytes_written} bytes)."
+        return (
+            f"Edited {self.path} ({self.bytes_written} bytes). The file around "
+            f"the edit now reads:\n{self.excerpt}"
+        )
 
 
 class EditFileTool(RootedWriteTool):
@@ -224,7 +251,13 @@ class EditFileTool(RootedWriteTool):
                 tool_name=self.name,
             )
 
-        updated = text.replace(tool_input.old_string, tool_input.new_string)
+        start = text.find(tool_input.old_string)
+        end = start + len(tool_input.new_string)
+        updated = (
+            text[:start]
+            + tool_input.new_string
+            + text[start + len(tool_input.old_string) :]
+        )
         data = updated.encode("utf-8")
         self._check_size(data, tool_input.path)
         try:
@@ -236,4 +269,8 @@ class EditFileTool(RootedWriteTool):
                 tool_name=self.name,
                 raw_output=reason,
             ) from exc
-        return EditResult(path=self._relative(target), bytes_written=len(data))
+        return EditResult(
+            path=self._relative(target),
+            bytes_written=len(data),
+            excerpt=_excerpt(updated, start, end),
+        )

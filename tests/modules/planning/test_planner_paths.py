@@ -710,9 +710,9 @@ def test_a_stream_that_states_no_format_gets_no_filter():
 
 _SETTLED_DIGESTS = {
     "_ACTION_BOUNDARY_STOP": "a15fecbbb7ac3224dd592d8ab5ef36688a6b2ad3948ce7591a5db905806c53bf",
-    "_CONTINUATION_PROMPT": "31973f590ec59bc25706edd95eabf3e4ffc02d8f0e63bb2da2ce366c8b447db6",
+    "_CONTINUATION_PROMPT": "4c5d81fa6d1cb7c00c314f2eed8b92dd068053f69900def5e0a40de4df34b158",
     "_with_boundary_stop": "fbdcd156e41e6645049d9994f4746694aab02b79ce7a5295a77166ad51c5f067",
-    "_continuation_prompt": "ebfa4bdb0fa8ad6fe8da31abd3e35289afb218e64db57729f8d9883b58f6a427",
+    "_continuation_prompt": "83ce12c5b15d4163047a60b67d4d337df3e1066a8b5862c7d31bd28ad79c70d6",
 }
 
 

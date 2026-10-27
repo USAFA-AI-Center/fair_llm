@@ -56,7 +56,8 @@ history reinforces the format the model is expected to emit. JSON turns
 are serialized on one line (json.dumps with its default separators), so a
 deep tool input costs its own size in memory.
 """
-
+#TODO:: remove any of these static prompts into their own yml file that can then be under version controll.
+#TODO:: strings in this class need to be tested for need! 
 import asyncio
 import copy
 import dataclasses
@@ -291,16 +292,11 @@ _ACTION_BOUNDARY_STOP = "\nObservation:"
 
 # The user turn a continuation step sends; see ReActPlanner._continuation_prompt.
 _CONTINUATION_PROMPT = (
-    "Review the original user request and the observations in the history. If "
-    "an observation reports an error or a failed check, that step did not "
-    "work: correct the call or try another way, and never describe it as a "
-    "success or make up its output. Use the 'final_answer' tool only when the "
-    "observations show everything the original request asks for, and report "
-    "it as the observations show it; a confirmation that a change was made "
-    "answers only the request to make it, and anything the request asks you "
-    "to report must appear in an observation first. Otherwise perform the "
-    "very next remaining step of the original request; do not add checks the "
-    "user did not ask for."
+    "Compare the user's original request with the observations so far. If an "
+    "observation shows something is still wrong, fix it with another tool "
+    "call. If nothing is still wrong and the user's original request is done "
+    "or cannot be completed, call the 'final_answer' tool and report what the "
+    "observations show."
 )
 
 
@@ -662,14 +658,13 @@ class ReActPlanner(AbstractPlanner):
     def _continuation_prompt(self) -> str:
         """The user turn a continuation step sends after the observations.
 
-        It states no outcome of its own: each call's outcome is already in
-        its observation (a failed call's observation is the typed error's
-        rendering), and a call that ran can still report a failed check in
-        its output. It names an error first and gates the final answer on
-        what the observations show, because a small model reads a write
-        confirmation or an error as the answer when told first to finish;
-        it still asks for no checks the user did not ask for. A subclass
-        overrides it to reword.
+        It states no outcome of its own: each observation states its own (a
+        rejection, a tool error and a veto each say what they mean), so the
+        prompt only steers the next move. It asks the model to compare the
+        request with the observations, fix with another tool call what an
+        observation shows is still wrong, and call final_answer only when
+        nothing is still wrong and the request is done or cannot be
+        completed. A subclass overrides it to reword.
         """
         return _CONTINUATION_PROMPT
 

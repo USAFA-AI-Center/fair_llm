@@ -10,7 +10,6 @@ from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
-    TextResult,
     ToolOutput,
 )
 from fairlib.core.limits import exception_text
@@ -22,6 +21,20 @@ class CalculatorInput(BaseModel):
     expression: str = Field(
         description="An arithmetic expression, e.g. '10 + 5 * (2 - 3)'."
     )
+
+
+class CalculatorResult(ToolOutput):
+    """The value an expression evaluated to, with the expression itself.
+
+    value is an int when the arithmetic stayed in whole numbers and a float
+    otherwise, so the rendering shows 495 for an int result, never 495.0.
+    """
+
+    expression: str
+    value: int | float
+
+    def render(self) -> str:
+        return f"The result of '{self.expression}' is {self.value}"
 
 
 class SafeCalculatorTool(AbstractTool):
@@ -36,7 +49,7 @@ class SafeCalculatorTool(AbstractTool):
         "and parentheses."
     )
     input_schema = CalculatorInput
-    output_schema = TextResult
+    output_schema = CalculatorResult
     side_effect = SideEffect.READ_ONLY
 
     def __init__(self):
@@ -50,7 +63,7 @@ class SafeCalculatorTool(AbstractTool):
         }
 
     async def acall(self, tool_input: CalculatorInput) -> ToolOutput:
-        """Evaluate the expression and return the result as a TextResult."""
+        """Evaluate the expression and return its value as a CalculatorResult."""
         expression = tool_input.expression
         try:
             expr_ast = ast.parse(expression, mode="eval")
@@ -64,7 +77,7 @@ class SafeCalculatorTool(AbstractTool):
                 tool_name=self.name,
                 raw_output=reason,
             ) from e
-        return TextResult(result=f"The result of '{expression}' is {result}")
+        return CalculatorResult(expression=expression, value=result)
 
     def _eval(self, node):
         """Recursively evaluate an AST node, allowing only numbers and the supported operators."""
@@ -90,7 +103,10 @@ class SafeCalculatorTool(AbstractTool):
                 )
 
         elif isinstance(node, ast.Constant):
-            if isinstance(node.value, (int, float)):
+            # bool is a subclass of int, so a True or False constant is refused here.
+            if isinstance(node.value, (int, float)) and not isinstance(
+                node.value, bool
+            ):
                 return node.value
             else:
                 raise ToolInvocationError(

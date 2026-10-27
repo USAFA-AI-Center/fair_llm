@@ -571,7 +571,31 @@ class TestRenderObservation:
 
     def test_plain_invocation_error(self):
         err = ToolInvocationError("boom", tool_name="t")
-        assert err.render_observation() == "Error in tool 't': boom"
+        assert err.render_observation() == (
+            "Error in tool 't': boom. The call did not work, and there is no "
+            "result from it."
+        )
+
+    @pytest.mark.parametrize(
+        ("message", "detail"),
+        [
+            ("boom", "boom."),
+            ("the file 'a.txt'", "the file 'a.txt'."),
+            ("boom  \n", "boom."),
+            ("refusing to edit.", "refusing to edit."),
+            ("stop!", "stop!"),
+            ("is it there?", "is it there?"),
+            ("done.  ", "done."),
+        ],
+    )
+    def test_the_sentence_follows_a_message_that_ends_a_sentence(self, message, detail):
+        """A message whose last non-space character is not '.', '!' or '?'
+        gets a period, and one that ends with one of them gets none more."""
+        err = ToolInvocationError(message, tool_name="t")
+        assert err.render_observation() == (
+            f"Error in tool 't': {detail} The call did not work, and there is "
+            "no result from it."
+        )
 
     def test_validation_error_appends_schema_hint(self):
         from fairlib.core.errors import ToolInputValidationError
@@ -580,14 +604,31 @@ class TestRenderObservation:
             "bad", tool_name="t", schema_hint="field_a (str)"
         )
         rendered = err.render_observation()
-        assert rendered.startswith("Error in tool 't': bad")
-        assert "Expected input for 't':\nfield_a (str)" in rendered
+        assert rendered == (
+            "Error in tool 't': bad. The call did not work, and there is no "
+            "result from it.\nExpected input for 't':\nfield_a (str)"
+        )
 
     def test_validation_error_without_hint_renders_plain(self):
         from fairlib.core.errors import ToolInputValidationError
 
         err = ToolInputValidationError("bad", tool_name="t")
-        assert err.render_observation() == "Error in tool 't': bad"
+        assert err.render_observation() == (
+            "Error in tool 't': bad. The call did not work, and there is no "
+            "result from it."
+        )
+
+    def test_a_bound_error_keeps_its_guidance_after_the_sentence(self):
+        from fairlib.core.errors import ResourceExhaustedError
+        from fairlib.core.sandbox import Bound
+
+        err = ResourceExhaustedError("stopped", bound=Bound.WALL, tool_name="t")
+        head, guidance = err.render_observation().split("\n")
+        assert head == (
+            "Error in tool 't': stopped. The call did not work, and there is no "
+            "result from it."
+        )
+        assert guidance.startswith("The run was stopped at its 'wall' resource")
 
     def test_hostile_failure_text_is_collapsed(self, hygiene_on):
         """With text_hygiene.collapse_untrusted on, failure detail quoted
@@ -618,7 +659,8 @@ class TestRenderObservation:
         assert huge_hint in err.render_observation()
         config_mod.settings.limits.observation.max_schema_hint_chars = 4096
         rendered = err.render_observation()
-        assert len(rendered) <= 4096 + 64
+        hint_block = rendered.split("\nExpected input for 't':\n", 1)[1]
+        assert len(hint_block) <= 4096
         assert rendered.endswith("...")
         assert rendered.startswith("Error in tool 't': bad")
         # A short, legitimate hint is untouched (structure preserved).

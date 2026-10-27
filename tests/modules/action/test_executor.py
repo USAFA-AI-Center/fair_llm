@@ -538,7 +538,8 @@ def test_unknown_tool_refusal_names_the_registered_tools() -> None:
     assert result.error.kind is ToolInvocationError.Kind.TOOL_NOT_FOUND
     assert str(result.error) == "Unknown tool 'ls'. The tools are: echo, pair, ping."
     assert result.observation == (
-        "Error in tool 'ls': Unknown tool 'ls'. The tools are: echo, pair, ping."
+        "Error in tool 'ls': Unknown tool 'ls'. The tools are: echo, pair, ping. "
+        "The call did not work, and there is no result from it."
     )
     assert "final_answer" not in result.observation
 
@@ -560,7 +561,9 @@ def test_a_long_unknown_tool_name_is_quoted_bounded() -> None:
     assert "n" * (MAX_QUOTED_KEY_CHARS + 1) not in result.observation
     assert "n" * (MAX_QUOTED_KEY_CHARS // 2) in result.observation
     assert len(result.error.tool_name) <= MAX_QUOTED_KEY_CHARS
-    assert result.observation.endswith("The tools are: echo.")
+    assert result.observation.endswith(
+        "The tools are: echo. The call did not work, and there is no result from it."
+    )
 
 
 def test_unknown_tool_refusal_on_an_empty_registry_says_none_are_registered() -> None:
@@ -929,3 +932,57 @@ def test_a_tool_whose_private_model_has_no_bus_publishes_one_denial() -> None:
     assert [(d.grant_kind, d.resource, d.tool_name) for d in denials] == [
         ("model", "private-model", "private_model")
     ]
+
+
+class _OtherResult(ToolOutput):
+    value: str
+
+
+class _TextResultChild(TextResult):
+    pass
+
+
+class _ReturnsTool(AbstractTool):
+    """Declares TextResult and returns whatever result the test hands it."""
+
+    name = "returns"
+    description = "Returns a given result."
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    def __init__(self, result: object) -> None:
+        self.result = result
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        return self.result  # type: ignore[return-value]
+
+
+def test_a_tool_output_that_is_not_the_declared_schema_is_refused() -> None:
+    ex = _executor(_ReturnsTool(_OtherResult(value="x")))
+    with pytest.raises(ToolInvocationError) as ei:
+        asyncio.run(ex.aexecute("returns", {"input": "x"}))
+    assert type(ei.value) is ToolInvocationError
+    assert ei.value.tool_name == "returns"
+    assert str(ei.value) == (
+        "Tool 'returns' returned _OtherResult, which is not an instance of its "
+        "declared output_schema TextResult."
+    )
+
+
+def test_a_batch_call_returning_another_schema_fails_with_its_observation() -> None:
+    from fairlib.core.message import Action
+
+    ex = _executor(_ReturnsTool(_OtherResult(value="x")))
+    (result,) = asyncio.run(
+        ex.aexecute_batch([Action(tool_name="returns", tool_input={"input": "x"})])
+    )
+    assert not result.succeeded
+    assert result.observation.startswith(
+        "Error in tool 'returns': Tool 'returns' returned _OtherResult"
+    )
+
+
+def test_a_subclass_of_the_declared_schema_is_dispatched() -> None:
+    ex = _executor(_ReturnsTool(_TextResultChild(result="child")))
+    assert asyncio.run(ex.aexecute("returns", {"input": "x"})) == "child"

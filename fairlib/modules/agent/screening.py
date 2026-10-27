@@ -4,9 +4,16 @@
 
 from typing import NamedTuple, Optional
 
-from fairlib.core.limits import bounded, limit
+from fairlib.core.events import defensive_copy
+from fairlib.core.interfaces.tools import ToolOutput
+from fairlib.core.limits import bounded, exact_isinstance, limit
 
-__all__ = ["ToolCallScreeningOutcome", "bound_feedback", "feedback_cap"]
+__all__ = [
+    "ToolCallScreeningOutcome",
+    "bound_feedback",
+    "copied_output",
+    "feedback_cap",
+]
 
 
 class ToolCallScreeningOutcome(NamedTuple):
@@ -15,7 +22,9 @@ class ToolCallScreeningOutcome(NamedTuple):
     Batch dispatch yields a ToolCallResult per call and a lifecycle-hook veto
     synthesizes one for a call that never ran; both convert to this shape so
     the post-tool hook, verification, observation build, loop guards, tallies,
-    and memory commit are written once.
+    and memory commit are written once. output is the ToolOutput the call
+    returned when it succeeded, and None for a call that failed, never ran,
+    or a post-tool hook vetoed.
     """
 
     tool_name: str
@@ -25,6 +34,7 @@ class ToolCallScreeningOutcome(NamedTuple):
     call_id: Optional[str] = None
     dispatched: bool = True
     batch_index: Optional[int] = None
+    output: Optional[ToolOutput] = None
 
 
 def feedback_cap() -> int:
@@ -35,3 +45,17 @@ def feedback_cap() -> int:
 def bound_feedback(text: str) -> str:
     """Bound hook and verifier feedback carried on events and observations."""
     return bounded(text, feedback_cap())
+
+
+def copied_output(output: Optional[ToolOutput]) -> Optional[ToolOutput]:
+    """A defensive copy of a call's output, so a hook or a verifier cannot change it.
+
+    A copy that is not a ToolOutput (a deepcopy hook of the tool's own)
+    leaves the original, as an uncopyable value is.
+    """
+    if output is None:
+        return None
+    copied = defensive_copy(output)
+    if exact_isinstance(copied, ToolOutput):
+        return copied
+    return output

@@ -9,10 +9,13 @@ observation text.
 import asyncio
 from typing import List, Optional
 
+import pytest
 from pydantic import BaseModel
 
+from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolCallPostEvent
+from fairlib.core.interfaces.executor import ToolCallResult
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     SideEffect,
@@ -50,8 +53,6 @@ class _CountTool(AbstractTool):
 
     async def acall(self, tool_input: _CountInput) -> ToolOutput:
         if tool_input.n < 0:
-            from fairlib.core.errors import ToolInvocationError
-
             raise ToolInvocationError("n must not be negative", tool_name=self.name)
         output = _CountResult(
             n=tool_input.n, items=list(range(tool_input.n)), passed=True
@@ -151,3 +152,50 @@ def test_the_output_is_whole_when_the_observation_is_cut():
     assert posts[0].observation.endswith(OBSERVATION_TRUNCATION_MARKER)
     assert isinstance(posts[0].output, _CountResult)
     assert posts[0].output.items == list(range(50))
+
+
+def _result(**overrides) -> ToolCallResult:
+    fields = dict(
+        tool_name="count",
+        observation="counted 0: ",
+        succeeded=True,
+        side_effect=SideEffect.READ_ONLY,
+        output=_CountResult(n=0, items=[], passed=True),
+    )
+    fields.update(overrides)
+    return ToolCallResult(**fields)
+
+
+def test_a_succeeded_result_carries_its_tool_output():
+    output = _CountResult(n=1, items=[0], passed=True)
+
+    assert _result(output=output).output is output
+
+
+def test_a_succeeded_result_without_an_output_is_refused():
+    with pytest.raises(ConfigurationError, match="succeeded"):
+        _result(output=None)
+
+
+@pytest.mark.parametrize("value", ["counted 0: ", {"n": 0}, 0])
+def test_a_succeeded_result_whose_output_is_not_a_tool_output_is_refused(value):
+    with pytest.raises(ConfigurationError, match="ToolOutput"):
+        _result(output=value)
+
+
+def test_a_failed_result_with_an_output_is_refused():
+    with pytest.raises(ConfigurationError, match="failed"):
+        _result(
+            succeeded=False,
+            error=ToolInvocationError("boom", tool_name="count"),
+        )
+
+
+def test_a_failed_result_carries_no_output():
+    result = _result(
+        succeeded=False,
+        error=ToolInvocationError("boom", tool_name="count"),
+        output=None,
+    )
+
+    assert result.output is None
