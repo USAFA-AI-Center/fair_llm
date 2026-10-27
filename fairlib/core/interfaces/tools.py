@@ -435,7 +435,7 @@ class AbstractTool(ABC):
             tool_input: An instance of this tool's input_schema, already
                 validated by the executor. The base declares it as Any so a
                 tool annotates its own schema, for example
-                acall(self, tool_input: WeatherInput), and type checkers
+                acall(self, tool_input: CalculatorInput), and type checkers
                 accept that as the override.
 
         Returns:

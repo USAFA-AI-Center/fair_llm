@@ -51,10 +51,6 @@ from fairlib.modules.action.tools.builtin_tools.shell_tool import (
     ShellInput,
     ShellTool,
 )
-from fairlib.modules.action.tools.builtin_tools.weather import (
-    WeatherInput,
-    WeatherTool,
-)
 from fairlib.modules.action.tools.builtin_tools.write_file import (
     WriteFileInput,
     WriteFileTool,
@@ -322,9 +318,6 @@ CASES: Dict[str, Callable] = {
         "conformance suite output",
         failing_input=_InputSelftestTool().input_schema(f="selftest:fail"),
     ),
-    "weather": lambda tmp: ToolConformanceCase(
-        WeatherTool(), WeatherInput(query="What is the weather in Denver?"), "Denver"
-    ),
     "code_execution": lambda tmp: ToolConformanceCase(
         CodeExecutionTool(_code_root(tmp), wall_seconds=60),
         CodeExecutionInput(test_file="test_solution.py"),
@@ -406,10 +399,6 @@ def _with_sample_from_schema(
     )
 
 
-# Tools with no input that refuses on the typed channel: the weather tool
-# has no failure path at all.
-NO_FAILING_INPUT = {"weather"}
-
 # Tools whose every dispatch runs in an isolated child.
 ISOLATED_CASES = {"shell"}
 
@@ -442,8 +431,7 @@ def test_shipped_tool_conforms(key, tmp_path, monkeypatch):
     assert "returns_output_schema" not in skipped or key in unconfinable, (
         report.render()
     )
-    exempt = unconfinable | NO_FAILING_INPUT
-    assert "typed_failure" not in skipped or key in exempt, report.render()
+    assert "typed_failure" not in skipped or key in unconfinable, report.render()
 
 
 def _shipped_tool_classes():

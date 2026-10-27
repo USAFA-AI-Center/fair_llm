@@ -860,7 +860,6 @@ def test_every_schema_accepts_its_own_example_input_as_text():
         ("fairlib.modules.action.tools.builtin_tools.write_file", "WriteFileInput"),
         ("fairlib.modules.action.tools.builtin_tools.glob_tool", "GlobInput"),
         ("fairlib.modules.action.tools.builtin_tools.edit_file", "EditFileInput"),
-        ("fairlib.modules.action.tools.builtin_tools.weather", "WeatherInput"),
         ("fairlib.modules.action.tools.builtin_tools.list_dir", "ListDirInput"),
         ("fairlib.modules.action.tools.advanced_calculus_tool", "CalculusInput"),
         ("fairlib.modules.action.tools.run_python_tool", "RunPythonInput"),

@@ -9,7 +9,7 @@ from pydantic_core import PydanticCustomError
 
 from fairlib.core.errors import ToolInputValidationError, ToolInvocationError
 from fairlib.core.interfaces.tools import AbstractTool, SideEffect, ToolOutput
-from fairlib.core.limits import exception_text, exception_type_name
+from fairlib.core.limits import bounded, exception_text, exception_type_name
 from fairlib.core.optional_deps import missing_extra_error
 from fairlib.core.sandbox import IsolationLevel
 
@@ -160,6 +160,9 @@ _FUNCTIONS: Dict[str, Callable[..., sympy.Expr]] = {
     "Abs": sympy.Abs,
     "abs": sympy.Abs,
 }
+
+# The most characters of a model's dotted name a refusal quotes back.
+_DOTTED_NAME_CHARS = 80
 
 
 class AdvancedCalculusTool(AbstractTool):
@@ -353,17 +356,44 @@ class AdvancedCalculusTool(AbstractTool):
                 )
             return sympy.Symbol(node.id)
 
+        if isinstance(node, ast.Attribute):
+            dotted = bounded(ast.unparse(node), _DOTTED_NAME_CHARS)
+            if node.attr in _CONSTANTS:
+                raise ToolInputValidationError(
+                    f"'{dotted}' is not supported: write the constant by its "
+                    f"bare name, as {node.attr}.",
+                    tool_name=self.name,
+                )
+            raise ToolInputValidationError(
+                f"'{dotted}' is not supported: write a name bare, without a dot.",
+                tool_name=self.name,
+            )
+
         if isinstance(node, ast.Call):
             func = node.func
+            supported = f"Supported functions: {', '.join(sorted(_FUNCTIONS))}"
+            if isinstance(func, ast.Attribute):
+                dotted = bounded(ast.unparse(func), _DOTTED_NAME_CHARS)
+                if func.attr in _FUNCTIONS:
+                    raise ToolInputValidationError(
+                        f"'{dotted}' is not supported: write the function by its "
+                        f"bare name, as {func.attr}(...).",
+                        tool_name=self.name,
+                    )
+                raise ToolInputValidationError(
+                    f"'{dotted}' is not supported: call a function by its bare "
+                    f"name. {supported}",
+                    tool_name=self.name,
+                )
             if not isinstance(func, ast.Name):
                 raise ToolInputValidationError(
-                    f"Unsupported call target: {type(func).__name__}",
+                    "Only a function named by its bare name can be called. "
+                    f"{supported}",
                     tool_name=self.name,
                 )
             if func.id not in _FUNCTIONS:
                 raise ToolInputValidationError(
-                    f"Unsupported function '{func.id}'. Supported functions: "
-                    f"{', '.join(sorted(_FUNCTIONS))}",
+                    f"Unsupported function '{func.id}'. {supported}",
                     tool_name=self.name,
                 )
             if node.keywords or any(isinstance(arg, ast.Starred) for arg in node.args):

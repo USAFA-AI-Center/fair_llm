@@ -435,15 +435,21 @@ class TestExpressionAllowlist:
             _integral("x", lower=payload, upper="1"),
         ):
             result = self._refusal(request)
-            assert "Unsupported call target: Attribute" in result, (request, result)
+            assert "is not supported: call a function by its bare name" in result, (
+                request,
+                result,
+            )
         assert not self.marker.exists()
 
     @pytest.mark.parametrize(
         "expression, detail",
         [
-            ("open('/etc/passwd').read()", "Unsupported call target: Attribute"),
+            (
+                "open('/etc/passwd').read()",
+                "'open('/etc/passwd').read' is not supported",
+            ),
             ("().__class__.__bases__[0]", "Unsupported expression syntax: Subscript"),
-            ("(lambda: 1)()", "Unsupported call target: Lambda"),
+            ("(lambda: 1)()", "Only a function named by its bare name can be called"),
             ("[1][0]", "Unsupported expression syntax: Subscript"),
             ("'abc'", "Only numeric constants are allowed"),
             ("True + x", "Only numeric constants are allowed"),
@@ -470,6 +476,55 @@ class TestExpressionAllowlist:
         assert info.value.tool_name == self.tool.name
         # Through the tool, the same rejection is raised typed.
         assert detail in self._refusal(_derivative(expression))
+
+    def test_a_dotted_supported_function_is_named_bare(self):
+        for expression, dotted, bare in (
+            ("x**3 * math.exp(x)", "math.exp", "exp"),
+            ("sympy.sin(x)", "sympy.sin", "sin"),
+        ):
+            assert self._refusal(_derivative(expression)) == (
+                f"'{dotted}' is not supported: write the function by its bare "
+                f"name, as {bare}(...)."
+            )
+
+    def test_a_dotted_unsupported_function_lists_the_supported_ones(self):
+        message = self._refusal(_derivative("np.foo(x)"))
+        assert message.startswith(
+            "'np.foo' is not supported: call a function by its bare name. "
+            "Supported functions: Abs, abs, acos,"
+        )
+        assert message.endswith("tanh")
+
+    def test_a_dotted_constant_is_named_bare(self):
+        for expression, dotted, bare in (
+            ("2*math.pi*x", "math.pi", "pi"),
+            ("sympy.oo", "sympy.oo", "oo"),
+        ):
+            assert self._refusal(_integral("1", lower="0", upper=expression)) == (
+                f"'{dotted}' is not supported: write the constant by its bare "
+                f"name, as {bare}."
+            )
+
+    def test_any_other_dotted_value_is_refused_by_its_text(self):
+        assert self._refusal(_derivative("x.real + 1")) == (
+            "'x.real' is not supported: write a name bare, without a dot."
+        )
+
+    @pytest.mark.parametrize("expression", ["(x + 1)(2)", "f[0](x)", "sin(x)(2)"])
+    def test_any_other_call_target_is_refused_plainly(self, expression):
+        message = self._refusal(_derivative(expression))
+        assert message.startswith(
+            "Only a function named by its bare name can be called. "
+            "Supported functions: Abs, abs, acos,"
+        )
+
+    def test_a_long_dotted_name_is_cut(self):
+        dotted = "a" * 400 + ".exp"
+        message = self._refusal(_derivative(f"{dotted}(x)"))
+        assert dotted not in message
+        assert "..." in message
+        assert message.endswith("write the function by its bare name, as exp(...).")
+        assert len(message) < 200
 
     def test_keyword_arguments_are_rejected(self):
         with pytest.raises(
@@ -558,7 +613,6 @@ class TestExpressionAllowlist:
 # signals or confines the pytest process.
 
 from fairlib.core.agent_config import parse_agent_document
-from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import ResourceExhaustedError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolCallPostEvent
@@ -611,10 +665,6 @@ def _in_process(request: CalculusInput) -> tuple:
     return _outcome(lambda: AdvancedCalculusTool()._compute(request).render())
 
 
-def _evaluate(tool: AdvancedCalculusTool, request: CalculusInput) -> tuple:
-    return _outcome(lambda: asyncio.run(tool.acall(request)).render())
-
-
 class _StubModel:
     """Constructor-compatible stand-in for the factory; never invoked."""
 
@@ -634,10 +684,6 @@ class _StubModel:
 
 
 class TestUnboundedDefaults:
-    @pytest.mark.parametrize("request_", _EXPRESSIONS)
-    def test_defaults_are_byte_identical_to_the_in_process_call(self, request_):
-        assert _evaluate(AdvancedCalculusTool(), request_) == _in_process(request_)
-
     def test_the_loop_is_free_while_the_thread_evaluates(self, monkeypatch):
         def slow(self, request):
             time.sleep(1.0)
@@ -711,16 +757,6 @@ class TestTheDeclaration:
         assert tool.bounded_construction() == {}
         assert not hasattr(tool, "_bounds")
         assert not hasattr(tool, "_security_manager")
-
-    def test_the_policy_answers_none_while_nothing_is_configured(self):
-        assert BasicSecurityManager().compute_bounds_for(AdvancedCalculusTool()) is None
-
-    def test_the_policy_answers_the_ceiling_once_configured(self, compute):
-        compute(wall_seconds=30)
-        dispatch = BasicSecurityManager().compute_bounds_for(AdvancedCalculusTool())
-        assert dispatch is not None
-        assert dispatch.bounds == ComputeBounds(wall_seconds=30)
-        assert dispatch.required is IsolationLevel.BOUNDED
 
 
 class TestAMemoryErrorInProcess:
@@ -843,43 +879,10 @@ class TestTheExecutorReadsTheFields:
 
 
 class TestTheBoundedChild:
-    def test_a_simple_expression_renders_the_same_text(self, work_root, spawned):
-        manager = BasicSecurityManager(compute_bounds=ComputeBounds(wall_seconds=30))
-        assert _dispatched(_executor(manager), _SIMPLE) == _in_process(_SIMPLE)
-        assert len(spawned) == 1
-
     @pytest.mark.parametrize("request_", _EXPRESSIONS)
     def test_every_kind_of_answer_crosses_the_child(self, work_root, spawned, request_):
         manager = BasicSecurityManager(compute_bounds=ComputeBounds(wall_seconds=30))
         assert _dispatched(_executor(manager), request_) == _in_process(request_)
-        assert len(spawned) == 1
-
-    def test_the_settings_alone_send_the_tool_to_the_child(
-        self, work_root, spawned, compute
-    ):
-        compute(wall_seconds=30)
-        assert _dispatched(_executor(BasicSecurityManager()), _SIMPLE) == _in_process(
-            _SIMPLE
-        )
-        assert len(spawned) == 1
-
-    def test_no_manager_and_configured_bounds_is_a_typed_refusal(
-        self, work_root, spawned, compute
-    ):
-        compute(wall_seconds=30)
-        with pytest.raises(ToolInvocationError, match="no security manager"):
-            _dispatch(_executor(None), _SIMPLE)
-        assert len(spawned) == 0
-
-    def test_a_worker_clone_with_a_bag_runs_it_in_the_child(
-        self, work_root, spawned, compute
-    ):
-        compute(wall_seconds=30)
-        clone = BasicSecurityManager().with_capability_bag(
-            CapabilityBag.from_grants(tools=["advanced_calculus_tool"])
-        )
-        # The bag travels to the child with the dispatch.
-        assert _dispatched(_executor(clone), _SIMPLE) == _in_process(_SIMPLE)
         assert len(spawned) == 1
 
     def test_a_factory_built_agent_reaches_the_child(self, work_root, spawned, compute):

@@ -452,10 +452,6 @@ def test_a_bad_planner_record_is_refused(record, message) -> None:
         parse_agent_document({"prompts": {}, "agent": {"tools": [], **record}})
 
 
-# WeatherTool is marked for deletion and stays out of the default map.
-_LEFT_OUT_OF_THE_DEFAULT_MAP = frozenset({"WeatherTool"})
-
-
 def _builds_with_no_arguments(cls: type) -> bool:
     """True when every constructor parameter of cls has a default."""
     import inspect
@@ -490,7 +486,7 @@ def test_the_default_tool_map_is_every_exported_tool_that_builds_with_no_argumen
             buildable.add(exported.__name__)
 
     default_map = AgentFactory().tool_classes
-    assert set(default_map) == buildable - _LEFT_OUT_OF_THE_DEFAULT_MAP
+    assert set(default_map) == buildable
     for name in default_map:
         assert getattr(fairlib, name) is default_map[name]
 

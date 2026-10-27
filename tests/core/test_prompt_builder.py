@@ -861,10 +861,6 @@ _SHIPPED_HINTS = {
         "    timeout (integer, optional): Seconds before the command and everything it started are ended; the partial output returns marked timed out. At least 1. Omit it to use the configured default.\n"
         '    Example input: {"command": "[command]"}'
     ),
-    ("fairlib.modules.action.tools.builtin_tools.weather", "WeatherInput"): (
-        "    query (string, required): A query naming a city, e.g. 'what is the weather in London?'.\n"
-        '    Example input: {"query": "[query]"}'
-    ),
     ("fairlib.modules.action.tools.builtin_tools.write_file", "WriteFileInput"): (
         "    path (string, required): File path relative to the tool's root directory.\n"
         "    content (string, required): The full text content to write to the new file.\n"

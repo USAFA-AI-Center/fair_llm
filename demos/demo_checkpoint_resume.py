@@ -3,9 +3,9 @@
 Bookmark an agent's history with save_state and rewind it with load_state.
 
 Overview:
-    A calculator and weather agent answers one question and saves a
-    checkpoint to disk, answers a second, rewinds to the checkpoint, then
-    answers a third from the rewound history.
+    A calculator agent answers one question and saves a checkpoint to
+    disk, answers a second, rewinds to the checkpoint, then answers a third
+    from the rewound history.
 
 Teaches:
     - SimpleAgent.save_state: writes an AgentCheckpoint that records the
@@ -13,8 +13,9 @@ Teaches:
     - SimpleAgent.load_state: truncates memory.history back to that length
 
 You will see:
-    The history after each turn. After the rewind, turn 2's messages are
-    gone and turn 3 continues from turn 1.
+    The history after each of the three calculator turns. After the
+    rewind, turn 2's messages (7 * 6) are gone and turn 3 continues from
+    turn 1.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -38,7 +39,6 @@ from fairlib import (
     SimpleAgent,
     ToolExecutor,
     ToolRegistry,
-    WeatherTool,
     WorkingMemory,
 )
 
@@ -58,12 +58,11 @@ async def main() -> None:
 
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
-    registry.register_tool(WeatherTool())
     executor = ToolExecutor(registry)
     planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
-        "You are a helpful assistant with a calculator and a weather tool. "
-        "Use the right tool for each request, then answer concisely."
+        "You are a helpful assistant with a calculator. "
+        "Use it for each calculation, then answer concisely."
     )
     agent = SimpleAgent(
         llm=llm,
@@ -87,8 +86,8 @@ async def main() -> None:
         print("\nSaved checkpoint history_length:", checkpoint.history_length)
 
         # --- Turn 2: history grows beyond the bookmark ---
-        print("\n--- Turn 2: weather (history grows) ---")
-        second = await agent.arun("What is the weather in Denver?")
+        print("\n--- Turn 2: calculator (history grows) ---")
+        second = await agent.arun("Calculate 7 * 6.")
         print("Agent:", second)
         print_history(agent)
 

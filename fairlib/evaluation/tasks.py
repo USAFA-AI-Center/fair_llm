@@ -51,7 +51,6 @@ TOOL_NAMES: Tuple[str, ...] = (
     "read_file",
     "safe_calculator",
     "shell",
-    "weather",
     "write_file",
 )
 """Every tool name a task may list; the composition builds each one."""
@@ -328,10 +327,10 @@ TASKS: Tuple[TaskSpec, ...] = (
     TaskSpec(
         "T06",
         TaskCategory.INDEPENDENT_CALLS,
-        "What is the weather in Paris, Tokyo and Lima?",
-        ("weather",),
-        _all_of(_has_text("Paris", "Tokyo", "Lima"), _has_numbers(22)),
-        "Paris, Tokyo and Lima are each 22 degrees C with scattered clouds.",
+        "Differentiate x**2, sin(x) and exp(x) with respect to x; report each.",
+        ("advanced_calculus_tool",),
+        _has_text("2*x", "cos(x)", "exp(x)"),
+        "The derivative of x**2 is 2*x, of sin(x) is cos(x), and of exp(x) is exp(x).",
     ),
     TaskSpec(
         "T07",

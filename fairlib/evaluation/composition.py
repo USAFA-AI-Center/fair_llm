@@ -40,7 +40,6 @@ from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
     SafeCalculatorTool,
 )
 from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellTool
-from fairlib.modules.action.tools.builtin_tools.weather import WeatherTool
 from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileTool
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
@@ -130,7 +129,6 @@ _TOOLS: Dict[str, Callable[[Path], AbstractTool]] = {
     "read_file": ReadFileTool,
     "safe_calculator": lambda root: SafeCalculatorTool(),
     "shell": ShellTool,
-    "weather": lambda root: WeatherTool(),
     "write_file": WriteFileTool,
 }
 

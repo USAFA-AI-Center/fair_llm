@@ -36,7 +36,10 @@ project follows Semantic Versioning 2.0.0 as
   `fairlib` (it needs the `math` extra): `operation`, `expression`, `variable`, `lower` and `upper` (SymPy's text for
   the bounds, None without them) and `value` (SymPy's text for the result). It renders as the sentence the model reads,
   such as "The derivative of x**2 with respect to x is: 2*x" or "The definite integral of x**2 from 0 to 2 with respect
-  to x is: 8/3". The tool description says what the tool computes and shows no command syntax.
+  to x is: 8/3". The tool description says what the tool computes and shows no command syntax. An expression names a
+  function or a constant by its bare name: a dotted name such as `math.exp(x)` or `math.pi` is refused with a message
+  that quotes it and names the bare form to write (`exp(...)`, `pi`), and any other call target is refused with the
+  list of supported functions.
   Migration: the call `{"expression": "integral(x**2, x, 0, 2)"}` is `{"operation": "integral", "expression": "x**2",
   "variable": "x", "lower": "0", "upper": "2"}`; a verifier or hook that read the result from the observation text
   reads `CalculusResult.value`.
@@ -2724,7 +2727,10 @@ project follows Semantic Versioning 2.0.0 as
   and `fairlib.conformance`: a typed set of 24 multi-step tasks with
   deterministic checkers over packaged fixtures (dependent chains,
   independent calls, lookup then compute, write then read, erroring tools,
-  enumerating tools; file, shell, calculator and calculus tools); named
+  enumerating tools; file, shell, calculator and calculus tools; T06, the
+  independent calls of one tool in a single turn, asks for the derivatives
+  of x**2, sin(x) and exp(x), and its checker requires 2*x, cos(x) and
+  exp(x) in the answer); named
   settings conditions applied and restored around a run (`C0`, the baseline); a runner typed against
   fairlib's contracts that records every model call's request (the
   `ModelRequestEvent` roles and, when captured, the rendered prompt), its
@@ -3398,6 +3404,10 @@ project follows Semantic Versioning 2.0.0 as
   whatever its `__class__` reports. Migration: pass the function directly instead of wrapping it in
   `CallableActionVerifier`; a subclass of `AbstractActionVerifier` becomes an object with `async def __call__`, or pass
   its bound `averify` method; drop `succeeded=` from a `VerificationContext(...)`.
+- **Breaking:** `WeatherTool` (`fairlib`) and its input `WeatherInput` (the module
+  `fairlib.modules.action.tools.builtin_tools.weather`), a simulated forecast tool. Migration: a simulated tool belongs
+  to the application, written as its own `AbstractTool` with its own input and output schemas, as
+  `demos/demo_lifecycle_hooks.py` does with its `WeatherLookupTool`.
 
 ## [0.6.4] - 2026-09-23
 
