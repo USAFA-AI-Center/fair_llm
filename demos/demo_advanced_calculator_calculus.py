@@ -1,13 +1,14 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 """
 An agent does arithmetic and calculus with two tools.
 
 Overview:
     A SimpleAgent answers the math questions you type, choosing
     SafeCalculatorTool for arithmetic and AdvancedCalculusTool for
-    derivatives and integrals. Symbolic input (d/dx, the integral sign) is
-    rewritten into the calculus tool's call syntax before the agent sees it,
-    and every question starts from a clean history.
+    derivatives and integrals. Symbolic input (d/dx, the integral sign)
+    reaches the agent as typed, and the model fills the calculus tool's
+    fields from it: the operation, the expression, the variable and, for a
+    definite integral, the bounds. Every question starts from a clean history.
 
 Teaches:
     - SafeCalculatorTool and AdvancedCalculusTool: arithmetic and symbolic
@@ -17,9 +18,8 @@ Teaches:
     - ToolCallPostEvent: each tool call as it happens
 
 You will see:
-    For each question, the rewritten form when the input was symbolic, one
-    [tool] line per call with its input and result, and the agent's answer.
-    Type exit or quit to end.
+    For each question, one [tool] line per call with its input and result,
+    and the agent's answer. Type exit or quit to end.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local,math]"
@@ -31,7 +31,6 @@ Run:
 """
 
 import asyncio
-import re
 import sys
 
 from fairlib import (
@@ -46,68 +45,6 @@ from fairlib import (
     ToolRegistry,
     WorkingMemory,
 )
-
-# SafeCalculatorTool is a built-in tool while AdvancedCalculusTool is a tool
-# we built to extend beyond our basic built-in tools; both come from the
-# fairlib root above. The parser below rewrites symbolic input (the integral
-# sign, "d/dx") before the agent sees it.
-
-
-def _parse_math_expression(expr: str) -> str:
-    """Rewrite one symbolic calculus form into the calculus tool's call syntax.
-
-    The integral sign is U+222B. These forms are rewritten, in this order:
-
-        d/dx x**2 + sin(x)                 becomes derivative(x**2 + sin(x), x)
-        integral sign (x * sin(x**2)) dx   becomes integral(x * sin(x**2), x)
-        integral sign 0 to 2 (x**2 + 1) dx becomes integral(x**2 + 1, x, 0, 2)
-
-    A fourth form takes the limits written in plain digits right after the
-    integral sign, the lower one optionally inside the subscript parentheses
-    U+208D and U+208E and the upper one optionally inside the superscript
-    parentheses U+207D and U+207E, then the parenthesised expression and dx;
-    it becomes integral(expr, x, lower, upper), and a limit left out is
-    written as None. Limits in subscript or superscript digits (U+2080 to
-    U+2089, U+00B2 and the like) are not decimal digits to these patterns,
-    so such a line is not rewritten. Any other text is returned unchanged.
-    """
-    expr = expr.strip()
-
-    deriv_match = re.match(r"d/d([a-zA-Z])\s+(.+)", expr)
-    if deriv_match:
-        var = deriv_match.group(1)
-        inner_expr = deriv_match.group(2)
-        return f"derivative({inner_expr.strip()}, {var})"
-
-    indef_match = re.match(r"\u222b\s*\((.+)\)\s*d([a-zA-Z])", expr)
-    if indef_match:
-        inner_expr = indef_match.group(1)
-        var = indef_match.group(2)
-        return f"integral({inner_expr.strip()}, {var})"
-
-    def_match = re.match(
-        r"\u222b\s*([-\d\.]+)\s*to\s*([-\d\.]+)\s*\((.+)\)\s*d([a-zA-Z])", expr
-    )
-    if def_match:
-        a = def_match.group(1)
-        b = def_match.group(2)
-        inner_expr = def_match.group(3)
-        var = def_match.group(4)
-        return f"integral({inner_expr.strip()}, {var}, {a}, {b})"
-
-    bracketed_match = re.match(
-        r"\u222b\u208d?([-\d\.]+)?\u208e?\u207d?([-\d\.]+)?\u207e?"
-        r"\s*\((.+)\)\s*d([a-zA-Z])",
-        expr,
-    )
-    if bracketed_match:
-        a = bracketed_match.group(1)
-        b = bracketed_match.group(2)
-        inner_expr = bracketed_match.group(3)
-        var = bracketed_match.group(4)
-        return f"integral({inner_expr.strip()}, {var}, {a}, {b})"
-
-    return expr
 
 
 def on_tool_call(event: ToolCallPostEvent) -> None:
@@ -207,10 +144,7 @@ async def main():
                 break
 
             # Run the agent's full Reason+Act cycle
-            parsed_input = _parse_math_expression(user_input)
-            if parsed_input != user_input:
-                print(f"  (parsed the symbolic form into: {parsed_input})")
-            agent_response = await agent.arun(parsed_input)
+            agent_response = await agent.arun(user_input)
             print(f"Agent: {agent_response}")
 
         except (EOFError, KeyboardInterrupt):

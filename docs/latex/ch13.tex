@@ -322,9 +322,10 @@ the planner's role definition so the agent is explicitly framed as a mathematica
 assistant that should reason step-by-step and choose tools carefully. For a learner,
 this is important because it demonstrates that FAIR is not only about wiring
 components together; it is also about shaping agent behavior through prompt design,
-role definition, and tool selection. The additional math-expression parsing logic
-also shows how preprocessing can improve user experience before the agent even starts
-reasoning.
+role definition, and tool selection. Symbolic input such as \texttt{d/dx} or the
+integral sign reaches the agent as typed: the model reads the notation and fills the
+calculus tool's fields (the operation, the expression, the variable and, for a definite
+integral, the bounds), so the demo needs no preprocessing of its own.
 
 \textbf{Why it matters.} This is a good second demo after the simple calculator,
 because it teaches how to move from ``one agent, one tool'' to ``one agent, many

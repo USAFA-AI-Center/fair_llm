@@ -304,9 +304,11 @@ CASES: Dict[str, Callable] = {
     ),
     "advanced_calculus": lambda tmp: ToolConformanceCase(
         AdvancedCalculusTool(),
-        CalculusInput(expression="derivative(x**2 + sin(x), x)"),
+        CalculusInput(operation="derivative", expression="x**2 + sin(x)", variable="x"),
         "2*x + cos(x)",
-        failing_input=CalculusInput(expression="limit(x, x, 0)"),
+        failing_input=CalculusInput(
+            operation="derivative", expression="limit(x, x, 0)", variable="x"
+        ),
     ),
     "sandbox_selftest": lambda tmp: ToolConformanceCase(
         SelftestTool(),

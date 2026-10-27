@@ -816,8 +816,12 @@ _SHIPPED_HINTS = {
         '    Example input: {"input": "[input]"}'
     ),
     ("fairlib.modules.action.tools.advanced_calculus_tool", "CalculusInput"): (
-        "    expression (string, required): A calculus command such as 'derivative(x**2, x)' or 'integral(x**2, x, 0, 1)'.\n"
-        '    Example input: {"expression": "[expression]"}'
+        "    operation (one of 'derivative', 'integral', required): What to compute.\n"
+        "    expression (string, required): The function in Python math syntax, e.g. 'x**2 + sin(x)'.\n"
+        "    variable (string, required): The variable to differentiate or integrate by, e.g. 'x'.\n"
+        "    lower (string, optional): Lower bound of a definite integral, e.g. '0'. Give lower and upper together; omit both for an indefinite integral or a derivative.\n"
+        "    upper (string, optional): Upper bound of a definite integral, e.g. 'pi' or 'oo'.\n"
+        '    Example input: {"operation": "derivative", "expression": "[expression]", "variable": "[variable]"}'
     ),
     ("fairlib.modules.action.tools.builtin_tools.edit_file", "EditFileInput"): (
         "    path (string, required): File path relative to the tool's root directory.\n"

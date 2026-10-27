@@ -11,6 +11,31 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- **Breaking:** `AdvancedCalculusTool` takes typed fields, not a command string. Its input, `CalculusInput`, is
+  `operation` (`"derivative"` or `"integral"`), `expression` (the function, in Python math syntax), `variable`
+  (required), and `lower` and `upper`, the optional bounds of a definite integral. A bound is read with the expression
+  grammar (`pi`, `oo` and `1/2` are bounds), and a JSON number in a field is read as its text (`"lower": 0`). The
+  schema refuses one bound without the other and bounds on a derivative, so the executor answers such a call with
+  `ToolInputValidationError` and the field hint before the tool runs. Its output is `CalculusResult`, exported from
+  `fairlib` (it needs the `math` extra): `operation`, `expression`, `variable`, `lower` and `upper` (SymPy's text for
+  the bounds, None without them) and `value` (SymPy's text for the result). It renders as the sentence the model reads,
+  such as "The derivative of x**2 with respect to x is: 2*x" or "The definite integral of x**2 from 0 to 2 with respect
+  to x is: 8/3". The tool description says what the tool computes and shows no command syntax.
+  Migration: the call `{"expression": "integral(x**2, x, 0, 2)"}` is `{"operation": "integral", "expression": "x**2",
+  "variable": "x", "lower": "0", "upper": "2"}`; a verifier or hook that read the result from the observation text
+  reads `CalculusResult.value`.
+
+- **Breaking:** `AdvancedCalculusTool` sets no size limit of its own on the numbers it computes with, and each call
+  evaluates on its own worker thread, so one long computation does not hold back another; the derivative of
+  `x**5000` computes. Runaway work is bounded by configuration: the tool declares `IsolationLevel.BOUNDED`, so with
+  `limits.compute` set (or the tool's entry under `limits.compute.tools`, or a security manager's `compute_bounds`)
+  every call runs in a bounded child, stopped at its CPU, wall-clock or memory bound and reported as
+  `ResourceExhaustedError`. With no bounds configured, a runaway expression such as `9**9**9` runs in-process until it
+  finishes. A result whose text exceeds the interpreter's integer digit limit is a `ToolInvocationError` of kind
+  `UNKNOWN`.
+  Migration: an application that relied on the tool refusing huge numbers sets `limits.compute`;
+  `demos/demo_bounded_tool_evaluation.py` shows the bounded child.
+
 - **Breaking:** a tool result reaches the model as an observation block that names its tool and closes:
   `<observation tool="NAME">`, a newline, the result text, a newline, `</observation>`. Single-call and batch turns
   use the one shape, and in a batch the `tool` attribute pairs each result to its call. An `</observation` inside the result is written `<\/observation`, so tool output cannot close
@@ -1608,9 +1633,9 @@ project follows Semantic Versioning 2.0.0 as
 - **Breaking:** `AdvancedCalculusTool` raises every failure; no failure is
   returned as "Error: ..." text in a successful result, so the executor reports
   the call failed (`ToolCallPostEvent.succeeded` is false) and the observation
-  is the typed error's. A command it cannot read (an unsupported command, the
-  wrong number of arguments, text outside the expression grammar, a number
-  past the size limit) is a `ToolInputValidationError`; an expression SymPy
+  is the typed error's. An input it cannot read (text outside the expression
+  grammar, a variable that is not a plain name) is a
+  `ToolInputValidationError`; an expression SymPy
   returns unevaluated, or an error inside SymPy, is a `ToolInvocationError`
   of kind `UNKNOWN`, not retryable. The shipped-tool conformance run checks
   its typed failure.
@@ -1945,7 +1970,8 @@ project follows Semantic Versioning 2.0.0 as
   - `demo_mcp_agent_tool_calling.py` registers the Brave tools under the `mcp` prefix
     (`mcp_brave-search_brave_web_search`), and one stateful agent answers the scripted query and the interactive
     chat;
-  - `demo_advanced_calculator_calculus.py` carries its own symbolic-input parser.
+  - `demo_advanced_calculator_calculus.py` hands symbolic input (d/dx, the integral sign) to the agent as typed, and
+    the model fills the calculus tool's fields from it.
 - **Breaking:** `CodeExecutionTool(root, wall_seconds)` is confined to one root directory, as the rooted file tools
   are, and its input is `{"test_file": ...}`: the path of a pytest test module relative to `root`, resolved with the
   rooted tools' rules (a path out of `root`, by `..`, an absolute path or a link, is refused with
@@ -2274,9 +2300,6 @@ project follows Semantic Versioning 2.0.0 as
   given or the worker tool has a `parent_bag`); with no bag configured
   anywhere, the propagated manager enforces none. Bagged teams are unchanged: default deny
   between delegations, the attenuated child bag during one.
-- `AdvancedCalculusTool`'s description names its one field, `expression`,
-  and shows whole commands only, so no placeholder name (`expr`, `a`, `b`)
-  is shown for a model to copy as a field name.
 - `AgentRunTrace.steps` holds step-less events (`ModelInvocationEvent`, model
   stream start and end, `BoundedRunEvent`, `MemorySummarizedEvent`): each goes
   to the step open at its sequence (the latest `AgentStepEvent` before it;
@@ -2292,9 +2315,6 @@ project follows Semantic Versioning 2.0.0 as
 - `CheckpointWorkRunner.run_one` completes a succeeded job with the answer
   `arun` returned, and `demos/demo_orchestration_layer.py` reads it from the
   job record and `JobCompletedEvent`.
-- `AdvancedCalculusTool` splits a command's arguments at top-level commas
-  only, so a nested call such as `derivative(log(x, 2), x)` is one
-  argument.
 - The validator rewrite asks for only the rewritten answer: its request
   states the rejection reason and asks the model not to mention the
   previous response, the reason or the request; it carries no framing
@@ -3337,9 +3357,9 @@ project follows Semantic Versioning 2.0.0 as
 - **Breaking:** `fairlib.utils.autograder_utils` (`create_agent`, `format_report`, `setup_knowledge_base`,
   `GradeAggregator`, `aggregate_and_format_report`, `run_consistent_grading`, `set_global_seed`,
   `configure_llm_deterministic`) and `fairlib.utils.math_expression_parser` (`parse_math_expression`). They are demo
-  code: the committee demos' helpers are in `demos/autograders/autograder_common.py` and the calculus demo carries
-  its parser.
-  Migration: copy the helper you use from the demo.
+  code: the committee demos' helpers are in `demos/autograders/autograder_common.py`, and the calculus demo needs no
+  parser, since the model fills the calculus tool's fields from symbolic input.
+  Migration: copy the helper you use from `autograder_common.py`.
 - **Breaking (config):** the `limits.autograder` settings section (`AutograderLimits`: `max_report_name_chars`,
   `max_raw_output_chars`); nothing in fairlib reads it, and a settings file that still carries it has it ignored.
 - The sync-folder workflow, which pushed `demos/` to the fair_llm_demos repository on every push to `main` with the

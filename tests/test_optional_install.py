@@ -420,6 +420,13 @@ _LAZY = [
         id="AdvancedCalculusTool",
     ),
     pytest.param(
+        "CalculusResult",
+        "fairlib.modules.action.tools.advanced_calculus_tool",
+        ("sympy",),
+        "math",
+        id="CalculusResult",
+    ),
+    pytest.param(
         "DocumentProcessor",
         "fairlib.utils.document_processor",
         ("PIL",),

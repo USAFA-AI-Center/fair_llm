@@ -73,6 +73,7 @@ def test_grounding_types_importable_from_fairlib() -> None:
 _EXTRA_GATED_EXPORTS = {
     "FaissVectorStore": "rag",
     "AdvancedCalculusTool": "math",
+    "CalculusResult": "math",
     "DocumentProcessor": "documents",
 }
 

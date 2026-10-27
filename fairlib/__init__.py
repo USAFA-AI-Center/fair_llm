@@ -311,6 +311,7 @@ _LAZY_LOAD_MAP = {
     "SafeCalculatorTool": "fairlib.modules.action.tools.builtin_tools.safe_calculator",
     "CalculatorResult": "fairlib.modules.action.tools.builtin_tools.safe_calculator",
     "AdvancedCalculusTool": "fairlib.modules.action.tools.advanced_calculus_tool",
+    "CalculusResult": "fairlib.modules.action.tools.advanced_calculus_tool",
     "WeatherTool": "fairlib.modules.action.tools.builtin_tools.weather",
     # Standard Tools (read-only agentic search)
     "ReadFileTool": "fairlib.modules.action.tools.builtin_tools.read_file",
@@ -660,6 +661,7 @@ __all__ = [
     "SafeCalculatorTool",
     "CalculatorResult",
     "AdvancedCalculusTool",
+    "CalculusResult",
     "WeatherTool",
     # Standard Tools (read-only agentic search)
     "ReadFileTool",
@@ -948,7 +950,10 @@ if TYPE_CHECKING:
         CalculatorResult,
         SafeCalculatorTool,
     )
-    from fairlib.modules.action.tools.advanced_calculus_tool import AdvancedCalculusTool
+    from fairlib.modules.action.tools.advanced_calculus_tool import (
+        AdvancedCalculusTool,
+        CalculusResult,
+    )
     from fairlib.modules.action.tools.builtin_tools.weather import WeatherTool
     from fairlib.modules.action.tools.code_execution_tool import (
         CodeExecutionTool,
