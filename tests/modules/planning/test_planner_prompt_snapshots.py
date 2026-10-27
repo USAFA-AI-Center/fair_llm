@@ -29,7 +29,7 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
-from fairlib.core.message import OBSERVATION_MARKER_KEY, Message
+from fairlib.core.message import OBSERVATION_MARKER_KEY, Message, observation_text
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.react_planner import ReActPlanner
 
@@ -109,7 +109,7 @@ def _history() -> list:
         Message(role="assistant", content="Thought: I should look this up."),
         Message(
             role="user",
-            content="Observation: [echo_tool] Paris",
+            content=observation_text("echo_tool", "Paris"),
             metadata={OBSERVATION_MARKER_KEY: True},
         ),
     ]
@@ -218,7 +218,7 @@ def test_a_batch_prompt_states_batching_rule_once():
     assert "wait for its Observation" not in system_prompt
     assert system_prompt.count("at most 16") == 1
     # Data flow is a fact, not a schedule: stated once, next to the ceiling.
-    fact = "An input can use only results you have already seen in an Observation."
+    fact = "An input can use only results you have already seen in an observation."
     assert system_prompt.count(fact) == 1
     assert f"A turn holds at most 16 actions. {fact}" in system_prompt
     # The catalog's final_answer line says it is the only action of its turn.

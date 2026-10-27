@@ -2919,8 +2919,8 @@ class TestStreamUsage:
     def test_a_stream_cut_at_a_stop_string_reports_stop_even_at_the_budget(self):
         results = self._run(
             observed_length=3 + 4,
-            chunks=("Action: calc\nObs", "ervation: made up", "more"),
-            stop=["\nObservation:"],
+            chunks=("Action: calc\n<obs", 'ervation tool="calc">', "more"),
+            stop=["\n<observation"],
         )
         assert "".join(m.content for m in results) == "Action: calc"
         usage = results[-1].usage
@@ -2965,21 +2965,21 @@ class TestStopStrings:
     def test_the_reply_is_cut_before_the_stop_string_with_stop(self):
         adapter, mocks = _make_adapter()
         mocks["generator"].return_value = [
-            {"generated_text": "Thought: add\nAction: calc\nObservation: made up"}
+            {"generated_text": 'Thought: add\nAction: calc\n<observation tool="calc">'}
         ]
         reply = adapter.invoke(
-            [Message(role="user", content="hi")], stop=["\nObservation:"]
+            [Message(role="user", content="hi")], stop=["\n<observation"]
         )
         assert reply.content == "Thought: add\nAction: calc"
         assert reply.usage.done_reason.value == "stop"
         criteria = mocks["generator"].call_args.kwargs["stopping_criteria"]
-        assert "\\nObservation:" in repr(list(criteria))
+        assert "\\n<observation" in repr(list(criteria))
 
     def test_no_stop_leaves_the_reply_whole(self):
         adapter, mocks = _make_adapter()
-        mocks["generator"].return_value = [{"generated_text": "a\nObservation: b"}]
+        mocks["generator"].return_value = [{"generated_text": "a\n<observation b"}]
         reply = adapter.invoke([Message(role="user", content="hi")])
-        assert reply.content == "a\nObservation: b"
+        assert reply.content == "a\n<observation b"
 
     @pytest.mark.parametrize(
         ("stops", "chunks", "released"),
@@ -3023,34 +3023,34 @@ class TestStopStrings:
     def test_the_stream_cutter_holds_a_stop_string_split_across_chunks(self):
         from fairlib.modules.mal.huggingface_adapter import _StopCutter
 
-        cutter = _StopCutter(["\nObservation:"])
+        cutter = _StopCutter(["\n<observation"])
         released = [
-            cutter.feed(chunk) for chunk in ["Action: calc\nObs", "ervation: x", "more"]
+            cutter.feed(chunk) for chunk in ["Action: calc\n<obs", "ervation x", "more"]
         ]
         assert "".join(released) + cutter.flush() == "Action: calc"
         assert cutter.stopped is True
 
     _PLANNER_BOUNDARY_TEXT = (
         "Thought: I will look it up.\nAction: search\n"
-        "Observation: the tool said X\nThought: done"
+        '<observation tool="search">\nthe tool said X\n</observation>\nThought: done'
     )
 
     def test_the_stream_cutter_fires_on_a_stop_fed_one_character_at_a_time(self):
         from fairlib.modules.mal.huggingface_adapter import _cut_at_stop, _StopCutter
 
-        stops = ["\nObservation:"]
+        stops = ["\n<observation"]
         cutter = _StopCutter(stops)
         out = "".join(cutter.feed(char) for char in self._PLANNER_BOUNDARY_TEXT)
         out += cutter.flush()
         assert cutter.stopped is True
         assert out == _cut_at_stop(self._PLANNER_BOUNDARY_TEXT, stops)[0]
-        assert "Observation:" not in out
+        assert "<observation" not in out
 
-    @pytest.mark.parametrize("size", range(1, len("\nObservation:") + 2))
+    @pytest.mark.parametrize("size", range(1, len("\n<observation") + 2))
     def test_the_stream_cutter_matches_the_one_shot_cut_at_every_chunk_size(self, size):
         from fairlib.modules.mal.huggingface_adapter import _cut_at_stop, _StopCutter
 
-        stops = ["\nObservation:"]
+        stops = ["\n<observation"]
         text = self._PLANNER_BOUNDARY_TEXT
         cutter = _StopCutter(stops)
         chunks = [text[i : i + size] for i in range(0, len(text), size)]

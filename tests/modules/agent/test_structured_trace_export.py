@@ -22,6 +22,7 @@ from fairlib.core.message import (
     Message,
     Thought,
     ToolCallBatch,
+    observation_text,
 )
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
@@ -106,7 +107,7 @@ async def test_arun_with_trace_returns_append_only_event_trace():
     planner.format_observation_for_memory = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message(
             role="user",
-            content=f"Observation: [{tool_name}] {observation}",
+            content=observation_text(tool_name, observation),
             metadata={OBSERVATION_MARKER_KEY: True},
         )
     )
@@ -173,7 +174,7 @@ async def test_batch_turn_tool_events_bucket_under_the_agent_step():
     planner.format_observation_for_memory = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message(
             role="user",
-            content=f"Observation: [{tool_name}] {observation}",
+            content=observation_text(tool_name, observation),
             metadata={OBSERVATION_MARKER_KEY: True},
         )
     )

@@ -163,9 +163,10 @@ agent is equipped with a \texttt{safe\_calculator} tool.
     safe\_calculator tool and gets a result, e.g., "524.3".
   \item
     It then logs two new messages back to WorkingMemory: the Thought (as
-    an assistant message) and the tool's result (as a
-    system message containing "Observation: The result of ... is
-    524.3").
+    an assistant message) and the tool's result (as a user message
+    holding the observation block \texttt{<observation
+    tool="safe\_calculator">}, then "The result of ... is 524.3", then
+    \texttt{</observation>}).
   \item
     Because the Planner did not issue a FinalAnswer, the SimpleAgent
     loops again.

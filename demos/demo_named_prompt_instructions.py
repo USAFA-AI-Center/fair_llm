@@ -44,6 +44,7 @@ from fairlib import (
     ToolRegistry,
     WorkingMemory,
     load_prompts_into_agent,
+    observation_text,
     save_agent_config,
 )
 
@@ -59,8 +60,8 @@ ADD_EXAMPLE = (
     '{"thought": "I need to add 15 and 27 with the calculator.", '
     '"action": {"tool_name": "safe_calculator", '
     '"tool_input": {"expression": "15 + 27"}}}\n'
-    "Observation: 42\n"
-    '{"thought": "The calculator returned 42, so I can answer.", '
+    + observation_text("safe_calculator", "42")
+    + '\n{"thought": "The calculator returned 42, so I can answer.", '
     '"action": {"tool_name": "final_answer", '
     '"tool_input": {"text": "15 plus 27 is 42."}}}'
 )

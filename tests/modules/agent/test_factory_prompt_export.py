@@ -20,7 +20,12 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
-from fairlib.core.message import OBSERVATION_MARKER_KEY, FinalAnswer, Message
+from fairlib.core.message import (
+    OBSERVATION_MARKER_KEY,
+    FinalAnswer,
+    Message,
+    observation_text,
+)
 from fairlib.core.prompts import RoleDefinition
 from fairlib.core.prompts.models import PromptCapture, PromptContent
 from fairlib.modules.action.executor import ToolExecutor
@@ -1037,7 +1042,7 @@ async def test_agent_run_with_saved_config_preserves_prompt_surface():
     planner.format_observation_for_memory = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message(
             role="user",
-            content=f"Observation: [{tool_name}] {observation}",
+            content=observation_text(tool_name, observation),
             metadata={OBSERVATION_MARKER_KEY: True},
         )
     )

@@ -74,13 +74,15 @@ When you call agent.arun("your query"), this is what happens:
   it to the ToolExecutor.
 \item
   \textbf{Observation:} The ToolExecutor runs the specified tool and
-  returns a string result. The SimpleAgent wraps this result in a
-  standard format: Message(role="system", content=f"Observation:
-  \{result\}").
+  returns a string result. The planner's format\_observation\_for\_memory
+  wraps this result in the framework observation block, a user turn that
+  names the tool and closes:
+  \texttt{<observation tool="NAME">}, the result, then
+  \texttt{</observation>} (built by observation\_text).
 \item
   \textbf{Memory Update:} The agent's Thought (as an
-  assistant message) and the resulting Observation (as a system message)
-  are added back to WorkingMemory.
+  assistant message) and the resulting observation (as a user message
+  carrying the observation marker) are added back to WorkingMemory.
 \item
   \textbf{Loop:} The process repeats, but this time the Planner has the
   previous turn's Thought and Observation as context to
@@ -293,8 +295,9 @@ planner.prompt_builder.examples.append(
         "tool_name: price_lookup\n"
         "tool_input: current price of Bitcoin\n"
         "\n"
-        "system: Observation: The current price of Bitcoin is $65,000 USD in "
-        "San Francisco.\n"
+        '<observation tool="price_lookup">\n'
+        "The current price of Bitcoin is $65,000 USD in San Francisco.\n"
+        "</observation>\n"
         "assistant: "
         "Thought: I have the price and the city (San Francisco). Now I need to "
         "find the weather there. I will use the weather tool.\n"
@@ -316,11 +319,13 @@ tool's .use() method, and handling errors gracefully.
 
 \subsection{Completing the Loop: Memory and Observation}\label{completing-the-loop-memory-and-observation}
 
-The ToolExecutor's output (the result) is wrapped in an
-"Observation" message. The SimpleAgent creates this observation message
-(Message(role="system", content=f"Observation:
-\{str(observation\_output)\}")) and adds it back to WorkingMemory. This
-"Observation" becomes the key piece of new information for the Planner
+The ToolExecutor's output (the result) is wrapped in an observation
+message. The planner builds it (format\_observation\_for\_memory returns
+Message(role="user", content=observation\_text(tool\_name, result)), marked
+as an observation), so the result sits in a block that names its tool and
+closes, \texttt{<observation tool="NAME">} to \texttt{</observation>},
+and the SimpleAgent adds it back to WorkingMemory. This observation
+becomes the key piece of new information for the Planner
 in the \emph{next} loop iteration, allowing the agent to react to the
 results of its actions.
 

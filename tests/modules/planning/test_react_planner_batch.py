@@ -154,21 +154,18 @@ def test_non_string_tool_name_raises_planner_parse_error():
         )
 
 
-def test_an_unresolved_tool_name_is_tagged_bounded_in_memory():
-    from fairlib import OBSERVATION_PREFIX
+def test_an_unresolved_tool_name_is_named_bounded_in_memory():
     from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
 
     msg = _parser().format_observation_for_memory("n" * 5000, "refused")
-    assert msg.content.startswith(OBSERVATION_PREFIX + "[")
-    tag = msg.content[len(OBSERVATION_PREFIX) + 1 :].split("] ", 1)[0]
-    assert len(tag) <= MAX_QUOTED_KEY_CHARS
+    assert msg.content.startswith('<observation tool="')
+    name = msg.content.split('tool="', 1)[1].split('">', 1)[0]
+    assert len(name) <= MAX_QUOTED_KEY_CHARS
     assert "n" * (MAX_QUOTED_KEY_CHARS + 1) not in msg.content
-    assert msg.content.endswith("] refused")
+    assert msg.content.endswith('">\nrefused\n</observation>')
 
 
-def test_a_registered_tool_name_is_tagged_unchanged_in_memory():
-    from fairlib import OBSERVATION_PREFIX
-
+def test_a_registered_tool_name_is_named_unchanged_in_memory():
     name = "t" * 64
     msg = _parser().format_observation_for_memory(name, "42")
-    assert msg.content == f"{OBSERVATION_PREFIX}[{name}] 42"
+    assert msg.content == f'<observation tool="{name}">\n42\n</observation>'

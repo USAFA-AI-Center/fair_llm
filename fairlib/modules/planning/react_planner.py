@@ -98,8 +98,7 @@ from fairlib.core.limits import (
 from fairlib.core.log import get_logger
 from fairlib.core.message import (
     FINAL_ANSWER_TOOL,
-    OBSERVATION_MARKER_KEY,
-    OBSERVATION_PREFIX,
+    OBSERVATION_OPEN,
     Action,
     FinalAnswer,
     Message,
@@ -245,7 +244,7 @@ def json_format_instructions(max_actions_per_turn: int = 1) -> List[FormatInstru
         count = (
             f"\n\nA turn holds at most {max_actions_per_turn} actions. "
             "An input can use only results you have already seen in an "
-            "Observation."
+            "observation."
         )
         alone = (
             "\n- 'final_answer' must be the only action in the array when you use it."
@@ -286,9 +285,9 @@ _BATCH_FINAL_ANSWER_SUMMARY = (
 
 
 # The stop sequence a text planner's own call adds when the model declares
-# stop: the label that starts a tool's observation, so a reply ends before a
+# stop: a line that opens an observation block, so a reply ends before a
 # model writes an observation of its own.
-_ACTION_BOUNDARY_STOP = "\nObservation:"
+_ACTION_BOUNDARY_STOP = "\n" + OBSERVATION_OPEN
 
 # The user turn a continuation step sends; see ReActPlanner._continuation_prompt.
 _CONTINUATION_PROMPT = (
@@ -447,8 +446,8 @@ class ReActPlanner(AbstractPlanner):
         """The response turns a worked example demonstrates, in the configured format.
 
         The JSON objects that start a line are turns in every format; an
-        object later on a line, such as an observation's payload, is not a
-        turn. A key-value planner also takes its key-value blocks, a
+        object later on a line, or inside an observation block (an
+        observation's payload), is not a turn. A key-value planner also takes its key-value blocks, a
         transcript's assistant labels dropped first, so an example written
         as "assistant: Thought: ..." splits like a bare response.
         """
@@ -1456,7 +1455,7 @@ class ReActPlanner(AbstractPlanner):
             return None
         return tool.input_schema
 
-    # The stored turn and the observation.
+    # The stored turn.
 
     def format_turn_for_memory(
         self, step: Union[ToolCallBatch, FinalAnswer]
@@ -1579,31 +1578,6 @@ class ReActPlanner(AbstractPlanner):
         else:
             payload["action"] = actions[0]
         return Message(role="assistant", content=json.dumps(payload), usage=usage)
-
-    def format_observation_for_memory(
-        self, tool_name: str, observation: str, call_id: Optional[str] = None
-    ) -> Message:
-        """Render one tool result; above one action per turn it is tagged with its tool.
-
-        At one action per turn the result takes the interface's shape. A
-        batch tags each observation with its tool after the "Observation: "
-        label, so N results pair to N calls; the metadata marker rides along
-        because memory recognizes observations by it, and the turn is a user
-        turn in position, like the interface's.
-        """
-        if not self._batch:
-            return super().format_observation_for_memory(
-                tool_name, observation, call_id
-            )
-        # tool_call_id belongs only on role="tool" messages, so it is not
-        # carried here. The tag is bounded because a name the registry did
-        # not resolve is model text; a registered name is never that long.
-        tag = bounded(tool_name, MAX_QUOTED_KEY_CHARS)
-        return Message(
-            role="user",
-            content=f"{OBSERVATION_PREFIX}[{tag}] {observation}",
-            metadata={OBSERVATION_MARKER_KEY: True},
-        )
 
 
 def _quoted_name(name: str) -> str:

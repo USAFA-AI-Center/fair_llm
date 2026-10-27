@@ -226,7 +226,7 @@ def test_the_json_rules_are_one_text_for_every_count(count):
         assert (
             lines.count(
                 f"A turn holds at most {count} actions. An input can use only results "
-                "you have already seen in an Observation."
+                "you have already seen in an observation."
             )
             == 1
         )

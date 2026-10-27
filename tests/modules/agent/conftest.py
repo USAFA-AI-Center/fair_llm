@@ -29,7 +29,7 @@ from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import SideEffect, TextResult
-from fairlib.core.message import OBSERVATION_MARKER_KEY, Message
+from fairlib.core.message import OBSERVATION_MARKER_KEY, Message, observation_text
 from fairlib.core.tool_observations import synthetic_tool_observation
 from fairlib.modules.agent.simple_agent import SimpleAgent
 
@@ -216,13 +216,13 @@ def _make_components(memory):
     # them to None so construction guards stay quiet unless a test
     # overrides them. The
     # concrete memory formatters below replace child mocks with the real
-    # shape. The tagged observation format is the superset the assertion
-    # styles share: multitool asserts the "Observation: [tool]" prefix,
-    # the others assert observation substrings.
+    # shape. The framework observation block names each result's tool, so
+    # multitool asserts whole blocks and the others assert observation
+    # substrings.
     components["planner"].format_observation_for_memory = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message(
             role="user",
-            content=f"Observation: [{tool_name}] {observation}",
+            content=observation_text(tool_name, observation),
             metadata={OBSERVATION_MARKER_KEY: True},
         )
     )

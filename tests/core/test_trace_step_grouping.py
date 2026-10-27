@@ -33,6 +33,7 @@ from fairlib.core.message import (
     Message,
     Thought,
     ToolCallBatch,
+    observation_text,
 )
 from fairlib.core.trace import TraceRecorder
 from fairlib.modules.action.executor import ToolExecutor
@@ -174,7 +175,7 @@ async def test_a_failed_run_trace_groups_each_model_call_under_its_step():
     planner.format_observation_for_memory = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message(
             role="user",
-            content=f"Observation: [{tool_name}] {observation}",
+            content=observation_text(tool_name, observation),
             metadata={OBSERVATION_MARKER_KEY: True},
         )
     )

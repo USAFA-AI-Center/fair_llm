@@ -20,9 +20,9 @@ from fairlib.core.interfaces.tools import (
 )
 from fairlib.core.message import (
     OBSERVATION_MARKER_KEY,
-    OBSERVATION_PREFIX,
     Action,
     Message,
+    observation_text,
 )
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
@@ -87,7 +87,8 @@ def test_action_call_id_defaults_none_and_positional_construction_holds():
 def test_default_observation_is_a_marked_user_turn():
     msg = _MinimalPlanner().format_observation_for_memory("echo_tool", "42")
     assert msg.role == "user"
-    assert msg.content == f"{OBSERVATION_PREFIX}42"
+    assert msg.content == '<observation tool="echo_tool">\n42\n</observation>'
+    assert msg.content == observation_text("echo_tool", "42")
     assert msg.tool_call_id is None
     assert msg.metadata[OBSERVATION_MARKER_KEY] is True
 
@@ -105,10 +106,10 @@ def test_default_observation_ignores_call_id_on_the_user_shape():
     assert msg.metadata[OBSERVATION_MARKER_KEY] is True
 
 
-def test_a_batch_planner_tags_the_observation_keeps_the_marker_and_no_id():
+def test_a_batch_planner_takes_the_same_block_keeps_the_marker_and_no_id():
     planner = ReActPlanner(llm=None, tool_registry=_registry(), max_actions_per_turn=16)
     msg = planner.format_observation_for_memory("echo_tool", "42", call_id="c1")
-    assert msg.content == f"{OBSERVATION_PREFIX}[echo_tool] 42"
+    assert msg.content == observation_text("echo_tool", "42")
     assert msg.role == "user"
     assert msg.tool_call_id is None  # the user-role shape carries no call id
     assert msg.metadata[OBSERVATION_MARKER_KEY] is True
@@ -125,7 +126,7 @@ def test_a_one_action_planner_takes_the_interface_observation(reply_format):
     expected = _MinimalPlanner().format_observation_for_memory(
         "echo_tool", "42", call_id="c1"
     )
-    assert msg.content == f"{OBSERVATION_PREFIX}42"
+    assert msg.content == observation_text("echo_tool", "42")
     assert (msg.role, msg.content, msg.metadata) == (
         expected.role,
         expected.content,
@@ -167,7 +168,7 @@ def _keyed_observation(text: str, call_id: str) -> Message:
 def test_is_observation_recognizes_the_marker_only():
     assert _is_observation(_keyed_observation("42", "c1"))
     assert not _is_observation(
-        Message(role="system", content=f"{OBSERVATION_PREFIX}legacy stored")
+        Message(role="system", content=observation_text("echo_tool", "legacy stored"))
     )
     assert not _is_observation(Message(role="system", content="just a note"))
     assert not _is_observation(Message(role="tool", content="unmarked tool msg"))
@@ -217,7 +218,7 @@ def test_sanitize_mixed_text_and_keyed_history():
     # paired run survives and an orphan is dropped.
     legacy = Message(
         role="user",
-        content=f"{OBSERVATION_PREFIX}text result",
+        content=observation_text("echo_tool", "text result"),
         metadata={OBSERVATION_MARKER_KEY: True},
     )
     mixed = [

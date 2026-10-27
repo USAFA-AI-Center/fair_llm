@@ -75,7 +75,7 @@ class _EchoLLM:
         )
 
 
-BOUNDARY = "\nObservation:"
+BOUNDARY = "\n<observation"
 
 
 # The prepared-prompt cache and its invalidation triggers.

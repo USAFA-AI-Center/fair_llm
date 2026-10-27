@@ -31,6 +31,8 @@ What is the capital of France?
 === assistant ===
 Thought: I should look this up.
 === user ===
-Observation: [echo_tool] Paris
+<observation tool="echo_tool">
+Paris
+</observation>
 
 Compare the user's original request with the observations so far. If an observation shows something is still wrong, fix it with another tool call. If nothing is still wrong and the user's original request is done or cannot be completed, call the 'final_answer' tool and report what the observations show.

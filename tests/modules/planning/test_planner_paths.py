@@ -156,7 +156,7 @@ def test_a_constrained_call_carries_the_action_schema_and_no_boundary_stop(kind)
         {"calc": _CalcInput, "clock": _NoInput}, max_actions=max_actions
     )
     assert call["response_schema"] == expected
-    assert "\nObservation:" not in (call.get("stop") or [])
+    assert "\n<observation" not in (call.get("stop") or [])
     assert isinstance(step, ToolCallBatch)
     assert step.actions[0].tool_input == {"expression": "2+2"}
 
@@ -352,7 +352,7 @@ def test_the_switch_off_does_not_constrain_a_declaring_model(kind):
     planner = _planner(kind, model, constrained_decoding=False)
     step = _plan(planner)
     assert "response_schema" not in model.calls[0]
-    assert "\nObservation:" in model.calls[0]["stop"]
+    assert "\n<observation" in model.calls[0]["stop"]
     assert isinstance(step, ToolCallBatch)
 
 
@@ -709,7 +709,7 @@ def test_a_stream_that_states_no_format_gets_no_filter():
 # The settled text the constrained path leaves alone.
 
 _SETTLED_DIGESTS = {
-    "_ACTION_BOUNDARY_STOP": "a15fecbbb7ac3224dd592d8ab5ef36688a6b2ad3948ce7591a5db905806c53bf",
+    "_ACTION_BOUNDARY_STOP": "9a112687edfe614794080c137022542790c28029883d5a26edf3c7e2d3d79d80",
     "_CONTINUATION_PROMPT": "4c5d81fa6d1cb7c00c314f2eed8b92dd068053f69900def5e0a40de4df34b158",
     "_with_boundary_stop": "fbdcd156e41e6645049d9994f4746694aab02b79ce7a5295a77166ad51c5f067",
     "_continuation_prompt": "83ce12c5b15d4163047a60b67d4d337df3e1066a8b5862c7d31bd28ad79c70d6",
@@ -1328,3 +1328,18 @@ def test_every_tool_input_a_reader_accepts_is_json_data(kind, path, index):
         (action,) = step.actions
         assert action.tool_input == tool_input
         assert strict_json_data(action.tool_input, what="the tool_input") == tool_input
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("stream", [False, True], ids=["call", "stream"])
+def test_a_text_call_stops_where_an_observation_block_would_open(kind, stream):
+    if kind == "key_value":
+        reply = _kv_reply("calc", '{"expression": "1"}')
+    else:
+        reply = _json_reply(kind, "calc", {"expression": "1"})
+    model = SchemaReplyModel(reply)
+    bus = AgentEventBus()
+    planner = _planner(kind, model, stream=stream, constrained_decoding=False)
+    assert isinstance(_plan(planner, bus), ToolCallBatch)
+    (call,) = model.calls
+    assert call["stop"] == ["\n<observation"]

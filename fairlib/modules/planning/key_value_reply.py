@@ -16,7 +16,7 @@ from typing import List, Optional, Tuple
 
 from fairlib.core.interfaces.planner import KEY_VALUE_LABELS, fold_label_case
 from fairlib.core.limits import limit
-from fairlib.core.message import OBSERVATION_PREFIX
+from fairlib.core.message import OBSERVATION_OPEN
 from fairlib.core.prompts import FormatInstruction
 
 
@@ -195,9 +195,9 @@ def _kv_label_offsets(
 FOREIGN_FINAL_ANSWER_LABEL = "Final Answer:"
 
 # The labels that structure a transcript: the response's own lines, the
-# Observation: line the framework writes after a tool call, and the foreign
-# Final Answer: line.
-_OBSERVATION_LABEL = OBSERVATION_PREFIX.strip()
+# opening of the observation block the framework writes after a tool call,
+# and the foreign Final Answer: line.
+_OBSERVATION_LABEL = OBSERVATION_OPEN
 _SCAFFOLDING_LABELS: Tuple[str, ...] = KEY_VALUE_LABELS + (
     _OBSERVATION_LABEL,
     FOREIGN_FINAL_ANSWER_LABEL,
@@ -207,8 +207,9 @@ _SCAFFOLDING_LABELS: Tuple[str, ...] = KEY_VALUE_LABELS + (
 def kv_scaffolding_label(line: str) -> Optional[str]:
     """The format label line begins with (after whitespace, in any case), or None.
 
-    The labels are Thought:, Action:, tool_name:, tool_input:,
-    Observation: and the foreign Final Answer:.
+    The labels are Thought:, Action:, tool_name:, tool_input:, the
+    <observation opening of an observation block and the foreign Final
+    Answer:.
     """
     lowered = fold_label_case(line.lstrip())
     for label in _SCAFFOLDING_LABELS:
@@ -241,10 +242,10 @@ def key_value_blocks(text: str) -> List[str]:
     the matcher's own walk, so its Action:, tool_name:, and tool_input:
     are found exactly as a live response's are, and a further Thought:
     line before the Action: stays inside the turn's thought. A turn ends at
-    the next line-start Thought: or Observation: after its tool_input:
-    line, and the next turn starts at that Thought:; a turn missing a label
-    runs to the end of the text, so the parser can say what is wrong with
-    it. Text over the KV matching cap is not searched and comes back whole,
+    the next line-start Thought: or observation block opening after its
+    tool_input: line, and the next turn starts at that Thought:; a turn
+    missing a label runs to the end of the text, so the parser can say what
+    is wrong with it. Text over the KV matching cap is not searched and comes back whole,
     and the parser declines it under the same bound.
     """
     if not _within_kv_cap(text):

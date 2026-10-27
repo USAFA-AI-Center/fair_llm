@@ -31,7 +31,7 @@ This JSON object MUST have exactly two top-level keys: 'thought' and 'actions'.
     -   'tool_name': The string name of the tool to use, exactly as the tool list names it; 'final_answer' ends the task.
     -   'tool_input': the tool_input of that tool's Example call in the tool list, with your values; a tool listed with no Example call takes one JSON object of the keys you send it.
 
-A turn holds at most 16 actions. An input can use only results you have already seen in an Observation.
+A turn holds at most 16 actions. An input can use only results you have already seen in an observation.
 - ALWAYS use double quotes for all keys and string values.
 - 'final_answer' must be the only action in the array when you use it.
 === user ===
@@ -39,6 +39,8 @@ What is the capital of France?
 === assistant ===
 Thought: I should look this up.
 === user ===
-Observation: [echo_tool] Paris
+<observation tool="echo_tool">
+Paris
+</observation>
 
 Now compare it with the capital of Spain.

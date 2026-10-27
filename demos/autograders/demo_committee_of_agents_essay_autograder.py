@@ -150,6 +150,7 @@ from fairlib import (
     ToolCallPostEvent,
     WorkerAgentTool,
     build_worker_manager,
+    observation_text,
 )
 
 # The files of one essay's case folder.
@@ -526,6 +527,9 @@ def build_committee(
         if len(first_calls) > 1
         else "The writing review needs no other review, so I delegate it first."
     )
+    grading_failed = (
+        "Error in tool 'grade_essay_from_rubric': No grade was produced ..."
+    )
     builder = PromptBuilder()
     builder.role_definition = RoleDefinition(
         "You are the lead instructor coordinating an essay grading committee. "
@@ -542,15 +546,19 @@ def build_committee(
     )
     builder.examples.append(
         Example(
-            "Observation: [content_analyst] <the last review>\n"
+            observation_text("content_analyst", "<the last review>")
+            + "\n"
             + assistant_turn("Every review is filed, so I grade.", grade)
         )
     )
     builder.examples.append(
         Example(
-            "Observation: [grade_essay_from_rubric] Error in tool "
-            f"'grade_essay_from_rubric': File '{REVIEW_FILES['content_analyst']}' "
-            "does not exist. ...\n"
+            observation_text(
+                "grade_essay_from_rubric",
+                "Error in tool 'grade_essay_from_rubric': File "
+                f"'{REVIEW_FILES['content_analyst']}' does not exist. ...",
+            )
+            + "\n"
             + assistant_turn(
                 "The content review is not filed yet, so I delegate it.",
                 review_content,
@@ -559,8 +567,11 @@ def build_committee(
     )
     builder.examples.append(
         Example(
-            'Observation: [grade_essay_from_rubric] {"graded_criteria": [...], '
-            '"overall_feedback": "...", "final_score": 72}\n'
+            observation_text(
+                "grade_essay_from_rubric",
+                '{"graded_criteria": [...], "overall_feedback": "...", "final_score": 72}',
+            )
+            + "\n"
             + assistant_turn(
                 "The grade is in, so I finish.",
                 ("final_answer", {"text": "Graded: final score 72."}),
@@ -569,11 +580,12 @@ def build_committee(
     )
     builder.examples.append(
         Example(
-            "Observation: [grade_essay_from_rubric] Error in tool "
-            "'grade_essay_from_rubric': No grade was produced ...\n"
+            observation_text("grade_essay_from_rubric", grading_failed)
+            + "\n"
             + assistant_turn("Grading failed once, so I call it once more.", grade)
-            + "\nObservation: [grade_essay_from_rubric] Error in tool "
-            "'grade_essay_from_rubric': No grade was produced ...\n"
+            + "\n"
+            + observation_text("grade_essay_from_rubric", grading_failed)
+            + "\n"
             + assistant_turn(
                 "Grading failed twice, so there is no grade to report.",
                 (

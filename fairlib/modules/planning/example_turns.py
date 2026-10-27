@@ -13,6 +13,8 @@ import json
 import re
 from typing import Iterator, List, Tuple
 
+from fairlib.core.message import OBSERVATION_OPEN
+
 # An assistant role label at the start of a line, as transcripts write it.
 _ASSISTANT_LABEL = re.compile(r"[ \t]*(?:assistant|ai)[ \t]*:[ \t]*", re.IGNORECASE)
 
@@ -38,6 +40,10 @@ def strip_assistant_labels(text: str) -> str:
         for line in text.splitlines(keepends=True)
     )
 
+
+# The closing tag that ends an observation block's lines: the opening with
+# a slash after its angle bracket.
+_OBSERVATION_CLOSE = "</" + OBSERVATION_OPEN[1:]
 
 # The characters that matter while scanning an object, and inside a string.
 _OBJECT_TOKENS = re.compile(r'[{}"]')
@@ -84,9 +90,12 @@ def json_example_turns(text: str) -> List[str]:
     """The JSON objects in text that start a line, each one response turn.
 
     An object that starts a line, after optional indentation or an
-    assistant label, is a turn. An object later on a line, such as an
-    observation's payload, is not. A candidate whose object closes and
-    decodes is returned whole; any other candidate is returned as its first
+    assistant label, is a turn. An object later on a line is not, and
+    neither is any line of an observation block, from a line that opens
+    with <observation (in any case) through the line that holds its
+    </observation close, or to the end of the text when it never closes:
+    an observation's payload is the tool's text, not a turn. A candidate
+    whose object closes and decodes is returned whole; any other candidate is returned as its first
     line, so the parser can say what is wrong with it rather than the turn
     being skipped. Scanning resumes where the candidate's scan ended, and
     only a closed candidate's own text is decoded, so the split takes time
@@ -94,8 +103,19 @@ def json_example_turns(text: str) -> List[str]:
     """
     turns: List[str] = []
     resume = 0
+    inside_observation = False
     for start in _line_content_starts(text):
-        if start < resume or not text.startswith("{", start):
+        if start < resume:
+            continue
+        if not inside_observation:
+            opening = text[start : start + len(OBSERVATION_OPEN)]
+            inside_observation = opening.lower() == OBSERVATION_OPEN
+        if inside_observation:
+            line_end = text.find("\n", start)
+            line = text[start:] if line_end < 0 else text[start:line_end]
+            inside_observation = _OBSERVATION_CLOSE not in line
+            continue
+        if not text.startswith("{", start):
             continue
         end, closed = _object_extent(text, start)
         if closed:

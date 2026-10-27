@@ -26,7 +26,7 @@ class History:
         observation or a correction), which is rendered as its content alone.
         Assistant messages are included verbatim because they already carry
         thought and action formatting. Tool and system messages get no
-        prefix; the planner writes the Observation label when it commits the
+        prefix; the planner writes the observation block when it commits the
         turn to memory.
 
         Returns:

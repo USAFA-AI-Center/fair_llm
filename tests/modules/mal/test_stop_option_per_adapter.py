@@ -209,7 +209,7 @@ def test_a_single_stop_string_reaches_gemini_as_a_one_entry_list():
 # sequence kept once at its first position, and the merged list is what
 # counts against max_stop_sequences.
 
-_BOUNDARY = "\nObservation:"
+_BOUNDARY = "\n<observation"
 
 
 def _sent_openai(construction, call):

@@ -63,6 +63,7 @@ from fairlib import (
     deterministic_view,
     load_agent,
     load_prompts_into_agent,
+    observation_text,
     save_agent_config,
 )
 
@@ -108,8 +109,8 @@ def build_calculator_prompts() -> PromptBuilder:
             '{"thought": "I need to add 15 and 27 with the calculator.", '
             '"action": {"tool_name": "safe_calculator", '
             '"tool_input": {"expression": "15 + 27"}}}\n'
-            "Observation: 42\n"
-            '{"thought": "The calculator returned 42, so I can answer.", '
+            + observation_text("safe_calculator", "42")
+            + '\n{"thought": "The calculator returned 42, so I can answer.", '
             '"action": {"tool_name": "final_answer", "tool_input": {"text": "42"}}}'
         )
     )
@@ -120,8 +121,8 @@ def build_calculator_prompts() -> PromptBuilder:
             '{"thought": "I need to multiply 8 by 9.", '
             '"action": {"tool_name": "safe_calculator", '
             '"tool_input": {"expression": "8 * 9"}}}\n'
-            "Observation: 72\n"
-            '{"thought": "The result is 72, so I can answer.", '
+            + observation_text("safe_calculator", "72")
+            + '\n{"thought": "The result is 72, so I can answer.", '
             '"action": {"tool_name": "final_answer", "tool_input": {"text": "72"}}}'
         )
     )

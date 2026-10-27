@@ -24,8 +24,9 @@ from typing import (
 
 from fairlib.core._tool_call_data import plain_tool_call_data
 from fairlib.core.errors import ConfigurationError, FairlibError, PlannerParseError
-from fairlib.core.json_utils import plain_data
+from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS, plain_data
 from fairlib.core.limits import (
+    bounded,
     exact_bytes,
     exact_isinstance,
     exact_str,
@@ -42,13 +43,37 @@ Role = Literal["user", "assistant", "system", "tool"]
 # The Role names as a set, for checking a role name read at run time.
 ROLE_VOCABULARY: frozenset[str] = frozenset(get_args(Role))
 
-# Prefix on every observation message, trailing space included. Planners write
-# it and memory sanitation keys call/observation pairing on it, so both sides
-# share this one definition.
-OBSERVATION_PREFIX = "Observation: "
+# The text that opens every observation block, before its tool attribute. A
+# text planner stops a reply where a line starts with it, and the key-value
+# reader ends a turn there, so an observation the model writes itself never
+# becomes part of its turn.
+OBSERVATION_OPEN = "<observation"
+
+# The block's closing tag, and how a result's own copy of it is written.
+_OBSERVATION_CLOSE = "</observation"
+_NEUTRALIZED_CLOSE = "<\\/observation"
+
+
+def observation_text(tool_name: str, text: str) -> str:
+    """The block one tool result reaches the model in.
+
+    The block is <observation tool="NAME"> on its own line, the result text,
+    and </observation> on its own line, so the model sees where the tool's
+    output starts and ends. Any </observation in the text is written with a
+    backslash before its slash, so a result cannot close its block early. The
+    name is bounded to MAX_QUOTED_KEY_CHARS, since a name the registry did not
+    resolve is model text, and each double quote or angle bracket in it is
+    replaced with an underscore, so it cannot end the attribute or the tag.
+    """
+    name = bounded(tool_name, MAX_QUOTED_KEY_CHARS)
+    for char in '"<>':
+        name = name.replace(char, "_")
+    body = exact_str(text).replace(_OBSERVATION_CLOSE, _NEUTRALIZED_CLOSE)
+    return f'{OBSERVATION_OPEN} tool="{name}">\n{body}\n{_OBSERVATION_CLOSE}>'
+
 
 # Metadata key stamped on every observation Message so memory recognizes an
-# observation by the marker alone, whatever its role; the text prefix is never
+# observation by the marker alone, whatever its role; the block text is never
 # read for that. A session saved before the marker existed is stamped when it
 # is loaded (SessionRecord.from_dict).
 OBSERVATION_MARKER_KEY = "fairlib.observation"

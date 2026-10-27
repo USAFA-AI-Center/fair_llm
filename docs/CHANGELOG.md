@@ -11,6 +11,19 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- **Breaking:** a tool result reaches the model as an observation block that names its tool and closes:
+  `<observation tool="NAME">`, a newline, the result text, a newline, `</observation>`. Single-call and batch turns
+  use the one shape, and in a batch the `tool` attribute pairs each result to its call. An `</observation` inside the result is written `<\/observation`, so tool output cannot close
+  its block, and the tool name is bounded to 80 characters with `"`, `<` and `>` replaced by `_`. The interface
+  default `AbstractPlanner.format_observation_for_memory` builds it and `ReActPlanner` inherits it. A text planner's
+  call stops at `"\n<observation"`, so a reply ends before the model writes an observation of its own, and the
+  key-value reader (`kv_scaffolding_label`, `key_value_blocks`) treats a line that starts with `<observation` as a
+  model-written observation. A worked example's JSON turns (`json_example_turns`) skip every line of an observation
+  block, so a JSON payload inside one is not read as a turn. The rejection and error texts sit inside the block.
+  Migration: `OBSERVATION_PREFIX` is removed; a custom planner that overrides
+  `format_observation_for_memory` builds its content with `observation_text(tool_name, text)`, exported from
+  `fairlib`, and a prompt example writes its observations the same way.
+
 - **Breaking:** `ReActPlanner` is the one text planner. Its reply format and its per-turn action count are keyword-only
   settings: `ReActPlanner(llm, tool_registry, prompt_builder=None, *, reply_format=ReplyFormat.JSON_ACTION,
   max_actions_per_turn=1, stream=None, constrained_decoding=None)`, read back through the read-only `reply_format` and
@@ -587,7 +600,7 @@ project follows Semantic Versioning 2.0.0 as
   `ToolCatalogEntry(..., *, side_effect=None, parallel_read_only=True)` render
   it. A batch `ReActPlanner` states the per-turn ceiling and one data-flow
   fact ("An input can use only results you have already seen in an
-  Observation."), and its `final_answer` catalog line says to use it as the
+  observation."), and its `final_answer` catalog line says to use it as the
   only action; the executor decides what runs together. `ReActPlanner`
   teaches one call shape in every configuration: `tool_input` is the
   tool_input of that tool's `Example call` in its catalog entry, with the
@@ -802,8 +815,8 @@ project follows Semantic Versioning 2.0.0 as
 
 - `HuggingFaceAdapter` declares and implements `stop` (generation ends at the
   first stop string and the reply is cut before it, streams included); the
-  text planners add the observation label as a stop sequence to their own
-  call when the model declares `stop`.
+  text planners add the opening of an observation block (`"\n<observation"`)
+  as a stop sequence to their own call when the model declares `stop`.
 
 - **Breaking:** a call's stop sequences add to the model's configured ones.
   Stop is a set of terminators, and its layers combine in order: the model's
@@ -2238,7 +2251,7 @@ project follows Semantic Versioning 2.0.0 as
   object on one line when its thought is equal to its strip and holds no line
   the parser reads as a format label, and the turn in the JSON form otherwise.
 - The key-value worked-example splitter (`key_value_blocks`) ends a turn at a line-start
-  `Observation:` after its `tool_input:` line, as well as at the next
+  observation block opening (`<observation`) after its `tool_input:` line, as well as at the next
   `Thought:`.
 - `format_report` reads the grade with `safe_json_loads`: a grade holding a
   LaTeX escape is read, and a repeated key, deep nesting or an over-long
@@ -3285,6 +3298,9 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Removed
 
+- **Breaking:** `OBSERVATION_PREFIX` (the `"Observation: "` label): an observation is the block `observation_text`
+  builds (Changed, above). Migration: build observation text with `observation_text(tool_name, text)`, and recognize
+  an observation message by `has_marker(message, OBSERVATION_MARKER_KEY)`.
 - **Breaking:** `SimpleReActPlanner`, `MultiActionReActPlanner` and their base `BaseTextPlanner` (the modules
   `fairlib.modules.planning.simple_react_planner`, `multi_action_planner` and `base_text_planner`): `ReActPlanner` with
   `reply_format` and `max_actions_per_turn` is the one text planner (Changed, above). Migration: as the `ReActPlanner`

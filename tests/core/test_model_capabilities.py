@@ -549,7 +549,7 @@ def test_a_stop_value_of_the_wrong_shape_is_refused(stop):
         _options_model()._checked_call_options({"stop": stop})
 
 
-@pytest.mark.parametrize("stop", ["END", ["END", "\nObservation:"], ("END",)])
+@pytest.mark.parametrize("stop", ["END", ["END", "\n<observation"], ("END",)])
 def test_a_stop_str_or_list_of_str_is_carried(stop):
     # The stop layers merge into one list, so a str or a tuple reads as a list.
     expected = [stop] if type(stop) is str else list(stop)

@@ -32,7 +32,12 @@ from fairlib.core.events import (
 )
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.interfaces.tools import SideEffect
-from fairlib.core.message import OBSERVATION_PREFIX, Message
+from fairlib.core.message import (
+    OBSERVATION_MARKER_KEY,
+    Message,
+    has_marker,
+    observation_text,
+)
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
@@ -131,7 +136,7 @@ def _observations(manager):
     return [
         m.content
         for m in manager.memory.get_history()
-        if m.content.startswith(OBSERVATION_PREFIX)
+        if has_marker(m, OBSERVATION_MARKER_KEY)
     ]
 
 
@@ -167,8 +172,8 @@ def test_same_worker_delegations_in_one_batch_serialize():
     assert answer == "combined"
     assert tracker["max"] == 1, "same-worker delegations must serialize"
     assert _observations(manager) == [
-        f"{OBSERVATION_PREFIX}[alpha] alpha:task a",
-        f"{OBSERVATION_PREFIX}[alpha] alpha:task b",
+        observation_text("alpha", "alpha:task a"),
+        observation_text("alpha", "alpha:task b"),
     ]
 
 
@@ -186,8 +191,8 @@ def test_one_observation_per_delegation_in_call_order():
     asyncio.run(manager.arun("do both"))
 
     assert _observations(manager) == [
-        f"{OBSERVATION_PREFIX}[alpha] alpha:task a",
-        f"{OBSERVATION_PREFIX}[beta] beta:task b",
+        observation_text("alpha", "alpha:task a"),
+        observation_text("beta", "beta:task b"),
     ]
 
 
@@ -263,9 +268,9 @@ def test_failing_worker_becomes_failure_observation_and_siblings_complete():
     assert answer == "partial"
     observations = _observations(manager)
     assert len(observations) == 2
-    assert observations[0].startswith(f"{OBSERVATION_PREFIX}[fragile]")
+    assert observations[0].startswith('<observation tool="fragile">\n')
     assert "worker exploded" in observations[0]
-    assert observations[1] == f"{OBSERVATION_PREFIX}[beta] beta:task b"
+    assert observations[1] == observation_text("beta", "beta:task b")
 
 
 def test_manager_wraps_as_worker_of_an_outer_manager():
@@ -292,7 +297,7 @@ def test_manager_wraps_as_worker_of_an_outer_manager():
     answer = asyncio.run(outer_manager.arun("go"))
 
     assert answer == "outer-answer"
-    assert _observations(outer_manager) == [f"{OBSERVATION_PREFIX}[inner] inner-answer"]
+    assert _observations(outer_manager) == [observation_text("inner", "inner-answer")]
 
 
 def test_empty_worker_roster_rejected():

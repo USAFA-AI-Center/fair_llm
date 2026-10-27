@@ -51,8 +51,8 @@ CASES = [
     ),
     (
         "trailing_label_shaped_line_is_body",
-        HEAD + "tool_input: Done.\nObservation: the check passed.\n",
-        "Done.\nObservation: the check passed.",
+        HEAD + 'tool_input: Done.\n<observation tool="check">the check passed.\n',
+        'Done.\n<observation tool="check">the check passed.',
     ),
     (
         "trailing_whitespace_and_blank_lines",

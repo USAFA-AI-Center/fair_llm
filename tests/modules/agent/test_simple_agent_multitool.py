@@ -3,7 +3,7 @@
 
 Covers the multi-tool loop branch:
   - A ToolCallBatch turn dispatches through tool_executor.aexecute_batch (not
-    aexecute) and commits one Observation per result, in original call order.
+    aexecute) and commits one observation per result, in original call order.
   - A single-action turn rides aexecute_batch as a batch of one; there is
     no separate single-call dispatch prong.
   - The repeat-signature guard keys on the whole batch.
@@ -41,7 +41,15 @@ from fairlib.core.interfaces.tools import (
     TextResult,
     ToolOutput,
 )
-from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
+from fairlib.core.message import (
+    OBSERVATION_OPEN,
+    Action,
+    FinalAnswer,
+    Message,
+    Thought,
+    ToolCallBatch,
+    observation_text,
+)
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 
@@ -112,16 +120,16 @@ def test_batch_dispatches_via_aexecute_batch_in_order(mock_components, build_age
     assert [a.tool_name for a in passed_actions] == ["read_a", "read_b", "read_c"]
     # The single-call path was never used.
     mock_components["tool_executor"].aexecute.assert_not_awaited()
-    # One Observation per result, tagged and in original order.
+    # One observation block per result, naming its tool, in original order.
     observations = [
         c
         for c in _added_contents(mock_components["memory"])
-        if c.startswith("Observation: [")
+        if c.startswith(OBSERVATION_OPEN)
     ]
     assert observations == [
-        "Observation: [read_a] obs-read_a",
-        "Observation: [read_b] obs-read_b",
-        "Observation: [read_c] obs-read_c",
+        observation_text("read_a", "obs-read_a"),
+        observation_text("read_b", "obs-read_b"),
+        observation_text("read_c", "obs-read_c"),
     ]
 
 
@@ -589,14 +597,14 @@ def test_single_and_batch_observation_share_format_via_planner(
     observations = [
         c
         for c in _added_contents(mock_components["memory"])
-        if c.startswith("Observation: [")
+        if c.startswith(OBSERVATION_OPEN)
     ]
     # Both the single-call turn and the batch turn route through the same
     # planner-owned formatter, so one shape appears in history.
     assert observations == [
-        "Observation: [solo] solo-obs",
-        "Observation: [a] obs-a",
-        "Observation: [b] obs-b",
+        observation_text("solo", "solo-obs"),
+        observation_text("a", "obs-a"),
+        observation_text("b", "obs-b"),
     ]
 
 

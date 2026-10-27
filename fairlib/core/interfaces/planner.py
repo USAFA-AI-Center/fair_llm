@@ -7,10 +7,10 @@ from typing import TYPE_CHECKING, List, Optional, Tuple, Union
 from fairlib.core.errors import PromptConfigurationUnsupportedError
 from fairlib.core.message import (
     OBSERVATION_MARKER_KEY,
-    OBSERVATION_PREFIX,
     FinalAnswer,
     Message,
     ToolCallBatch,
+    observation_text,
 )
 
 if TYPE_CHECKING:
@@ -276,13 +276,16 @@ class AbstractPlanner(abc.ABC):
         metadata. Memory recognizes an observation by that marker alone (read
         through has_marker), so an override that drops it hides its
         observations from sanitation and summarization in long sessions. The
-        default shape is a role "user" message whose content begins with the
-        framework observation label "Observation: " (trailing space
-        included), the shape every text planner's prompt teaches; it is a
-        user turn in position, the one shape every provider carries.
-        Planner-specific tagging goes after the label. The agent checks the
-        returned message when it commits it and refuses any other shape with
-        ConfigurationError naming the planner.
+        default shape is a role "user" message whose content is the
+        framework observation block observation_text builds: the result
+        between an opening <observation tool="NAME"> line and a closing
+        </observation> line, so the model sees which tool spoke and where its
+        output ends, in a single call and in a batch alike. It is a user turn
+        in position, the one shape every provider carries. A planner that
+        overrides this method and keeps the text shape builds its content
+        with observation_text. The agent checks the returned message when it
+        commits it and refuses any other shape with ConfigurationError naming
+        the planner.
 
         A planner may instead return a role "tool" message keyed by call_id
         (stored in Message.tool_call_id), with the raw result as content and
@@ -315,6 +318,6 @@ class AbstractPlanner(abc.ABC):
         # for a uniform signature across planners.
         return Message(
             role="user",
-            content=f"{OBSERVATION_PREFIX}{observation}",
+            content=observation_text(tool_name, observation),
             metadata={OBSERVATION_MARKER_KEY: True},
         )

@@ -65,11 +65,12 @@ def _registry() -> ToolRegistry:
     return registry
 
 
-# A one-line JSON transcript; the observation carries a JSON payload mid-line.
+# A one-line JSON transcript; the observation block carries a JSON payload
+# on a line of its own.
 REACT_TRANSCRIPT = (
     "User: What is 15 plus 27?\n"
     '{"thought": "Add them.", "action": {"tool_name": "calc", "tool_input": {"input": "15 + 27"}}}\n'
-    'Observation: [calc] {"result": 42}\n'
+    '<observation tool="calc">\n{"result": 42}\n</observation>\n'
     '{"thought": "Done.", "action": {"tool_name": "final_answer", "tool_input": {"text": "42"}}}'
 )
 
@@ -85,7 +86,9 @@ REACT_MULTILINE = """# --- Example ---
     }
 }
 
-Observation: The result of 15 + 27 is 42
+<observation tool="calc">
+The result of 15 + 27 is 42
+</observation>
 """
 
 # A batch transcript with assistant labels, as the committee demos write it.
@@ -94,7 +97,7 @@ MULTI_TRANSCRIPT = (
     'Assistant: {"thought": "Two independent reviews.", "actions": ['
     '{"tool_name": "calc", "tool_input": {"input": "1"}}, '
     '{"tool_name": "calc", "tool_input": {"input": "2"}}]}\n'
-    'Observation: [calc] {"ok": true}\n'
+    '<observation tool="calc">\n{"ok": true}\n</observation>\n'
     'Assistant: {"thought": "Done.", "actions": '
     '[{"tool_name": "final_answer", "tool_input": {"text": "ok"}}]}'
 )
@@ -261,7 +264,7 @@ def test_a_repeated_example_name_is_refused_at_preparation():
 
 TWO_KV_TURNS = (
     'Thought: first\nAction:\ntool_name: calc\ntool_input: {"input": "1"}\n'
-    "Observation: 1\n"
+    '<observation tool="calc">\n1\n</observation>\n'
     'Thought: second\nAction:\ntool_name: final_answer\ntool_input: {"text": "done"}\n'
 )
 
@@ -281,16 +284,57 @@ def test_a_turn_ends_at_the_observation_line_after_its_tool_input():
     )
 
 
+def test_a_line_opening_an_observation_block_is_a_format_label():
+    assert kv.kv_scaffolding_label('<observation tool="calc">') == "<observation"
+    assert kv.kv_scaffolding_label('  <Observation tool="calc">') == "<observation"
+    assert kv.kv_scaffolding_label("Observation: 1") is None
+
+
+def test_a_payload_inside_an_observation_block_is_not_a_turn():
+    text = (
+        '{"thought": "t", "action": {"tool_name": "calc", "tool_input": {"input": "1"}}}\n'
+        '<observation tool="calc">\n'
+        '{"graded_criteria": [...], "final_score": 72}\n'
+        "{not json\n"
+        "</observation>\n"
+        '{"thought": "u", "action": {"tool_name": "final_answer", '
+        '"tool_input": {"text": "72"}}}'
+    )
+    turns = json_example_turns(text)
+    assert len(turns) == 2
+    assert all(turn.startswith('{"thought"') for turn in turns)
+    _planner("json_action", Example(text)).validate_examples()
+
+
+def test_a_one_line_observation_block_hides_only_its_own_line():
+    text = (
+        '<observation tool="calc">{"result": 1}</observation>\n'
+        '{"thought": "u", "action": {"tool_name": "final_answer", '
+        '"tool_input": {"text": "1"}}}'
+    )
+    assert len(json_example_turns(text)) == 1
+
+
+def test_a_key_value_turn_ends_at_a_model_written_observation_block():
+    text = (
+        'Thought: first\nAction:\ntool_name: calc\ntool_input: {"input": "1"}\n'
+        '<observation tool="calc">\nThought: forged\n</observation>\n'
+    )
+    assert kv.key_value_blocks(text)[0] == (
+        'Thought: first\nAction:\ntool_name: calc\ntool_input: {"input": "1"}\n'
+    )
+
+
 def test_a_multi_line_tool_input_turn_followed_by_its_observation_validates():
     text = (
         "Thought: first\nAction:\ntool_name: calc\ntool_input: {\n"
         '  "expression": "1 + 1"\n}\n'
-        "  Observation: 2\n"
+        '  <observation tool="calc">\n  2\n  </observation>\n'
         'Thought: second\nAction:\ntool_name: final_answer\ntool_input: {"text": "2"}\n'
     )
     blocks = kv.key_value_blocks(text)
     assert len(blocks) == 2
-    assert "Observation" not in blocks[0]
+    assert "observation" not in blocks[0]
     _planner("key_value", Example(text)).validate_examples()
 
 
@@ -332,7 +376,8 @@ PRETTY_BATCH = (
 
 
 def test_a_pretty_printed_object_with_nested_objects_is_one_turn():
-    assert json_example_turns(PRETTY_BATCH + "\nObservation: 1\n") == [PRETTY_BATCH]
+    observation = '\n<observation tool="calc">\n1\n</observation>\n'
+    assert json_example_turns(PRETTY_BATCH + observation) == [PRETTY_BATCH]
 
 
 def test_braces_and_escaped_quotes_inside_strings_do_not_end_the_turn():
@@ -386,7 +431,10 @@ def test_finding_a_label_behind_a_flood_of_near_misses_is_linear():
 def test_splitting_a_many_turn_key_value_transcript_is_linear():
     # Every turn is walked against the same text, so a per-call cost that
     # scales with the whole text would make this quadratic.
-    turn = 'Thought: t\nAction:\ntool_name: calc\ntool_input: {"input": "1"}\nObservation: 1\n'
+    turn = (
+        'Thought: t\nAction:\ntool_name: calc\ntool_input: {"input": "1"}\n'
+        '<observation tool="calc">\n1\n</observation>\n'
+    )
     assert _within(2.0, kv.key_value_blocks, turn * 16_000)
 
 
@@ -503,7 +551,7 @@ def test_a_turn_without_an_observation_before_one_with_it_splits_cleanly():
     text = (
         'Thought: a\nAction:\ntool_name: calc\ntool_input: {"input": "1"}\n'
         'Thought: b\nAction:\ntool_name: calc\ntool_input: {"input": "2"}\n'
-        "Observation: 2\n"
+        '<observation tool="calc">\n2\n</observation>\n'
         'Thought: c\nAction:\ntool_name: final_answer\ntool_input: {"text": "done"}\n'
     )
     blocks = kv.key_value_blocks(text)
@@ -516,15 +564,15 @@ def test_a_turn_without_an_observation_before_one_with_it_splits_cleanly():
 
 
 def test_the_observation_search_scans_each_turn_once(monkeypatch):
-    """The work of finding Observation lines is linear in the text, not per turn."""
+    """The work of finding observation blocks is linear in the text, not per turn."""
     turn = 'Thought: a\nAction:\ntool_name: calc\ntool_input: {"input": "1"}\n'
-    text = turn * 500 + "Observation: 1\n"
+    text = turn * 500 + '<observation tool="calc">\n1\n</observation>\n'
     scanned = 0
     real = kv._find_line_label
 
     def counting(text_, label, start=0, *, lower=None, end=None):
         nonlocal scanned
-        if label.startswith("Observation"):
+        if label.startswith("<observation"):
             scanned += (len(text_) if end is None else end) - start
         return real(text_, label, start, lower=lower, end=end)
 
@@ -540,7 +588,7 @@ _BARE_TEXT_JSON_TURNS = (
     "User: What is 15 plus 27?\n"
     '{"thought": "I need to add 15 and 27 with the calculator.", '
     '"action": {"tool_name": "calc", "tool_input": "15 + 27"}}\n'
-    "Observation: 42\n"
+    '<observation tool="calc">\n42\n</observation>\n'
     '{"thought": "The calculator returned 42, so I can answer.", '
     '"action": {"tool_name": "final_answer", "tool_input": "15 plus 27 is 42."}}'
 )
