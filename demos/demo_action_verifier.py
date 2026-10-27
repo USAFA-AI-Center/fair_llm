@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demo_action_verifier.py
 """
 Post-action verification of a settings-file edit.
