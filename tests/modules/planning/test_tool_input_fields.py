@@ -95,8 +95,11 @@ def _only_input(step: FinalAnswer | ToolCallBatch) -> object:
 @pytest.mark.parametrize(
     ("tool_input", "expected"),
     [
-        ('{"path": "a.txt", "offset": 1}', {"path": "a.txt", "offset": 1}),
-        ('{\n  "path": "a.txt",\n  "offset": 1\n}', {"path": "a.txt", "offset": 1}),
+        ('{"path": "a.txt", "start_line": 1}', {"path": "a.txt", "start_line": 1}),
+        (
+            '{\n  "path": "a.txt",\n  "start_line": 1\n}',
+            {"path": "a.txt", "start_line": 1},
+        ),
     ],
 )
 def test_a_tool_input_on_the_line_after_its_label_is_read(kind, tool_input, expected):

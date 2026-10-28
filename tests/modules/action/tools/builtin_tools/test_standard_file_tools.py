@@ -13,10 +13,15 @@ from pathlib import Path
 
 import pytest
 
-from fairlib.core.errors import ConfigurationError, ToolInvocationError
+from fairlib.core.errors import (
+    ConfigurationError,
+    ToolInputValidationError,
+    ToolInvocationError,
+)
 from fairlib.core.interfaces.security import bounded_tool_request
 from fairlib.core.interfaces.tools import SideEffect, StringInput, ToolOutput
 from fairlib.core.sandbox import is_json_value
+from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileTool
 from fairlib.modules.action.tools.builtin_tools.glob_tool import GlobInput, GlobTool
 from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepInput, GrepTool
@@ -28,7 +33,12 @@ from fairlib.modules.action.tools.builtin_tools.read_file import (
     ReadFileInput,
     ReadFileTool,
 )
+from fairlib.modules.action.tools.builtin_tools.replace_file import (
+    ReplaceFileInput,
+    ReplaceFileTool,
+)
 from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileTool
+from fairlib.modules.action.tools.registry import ToolRegistry
 
 
 @pytest.fixture
@@ -137,12 +147,69 @@ async def test_read_file_basic(tree):
 @pytest.mark.asyncio
 async def test_read_file_window(tree):
     out = await ReadFileTool(tree).acall(
-        ReadFileInput(path="readme.md", offset=1, limit=1)
+        ReadFileInput(path="readme.md", start_line=2, limit=1)
     )
     assert out.content == "line two"
-    assert out.start_line == 1
+    assert out.start_line == 2
     assert out.returned_lines == 1
     assert out.truncated is True  # lines remain after the window
+    assert out.render().startswith("readme.md (lines 2-2 of 3, ")
+
+
+@pytest.mark.asyncio
+async def test_read_file_start_line_one_is_the_first_line(tree):
+    out = await ReadFileTool(tree).acall(ReadFileInput(path="readme.md", start_line=1))
+    assert out.content == "# Title\nline two\nline three"
+    assert out.start_line == 1
+    assert out.render().startswith("readme.md (lines 1-3 of 3, ")
+    assert ReadFileInput(path="readme.md").start_line == 1
+
+
+@pytest.mark.asyncio
+async def test_read_file_start_line_past_the_end_states_the_line_count(tree):
+    with pytest.raises(ToolInvocationError) as caught:
+        await ReadFileTool(tree).acall(ReadFileInput(path="readme.md", start_line=4))
+    assert str(caught.value) == (
+        "start_line 4 is past the end of 'readme.md', which has 3 lines."
+    )
+
+
+@pytest.mark.asyncio
+async def test_read_file_start_line_past_the_byte_cap_states_the_lines_read(tree):
+    (tree / "big.txt").write_text("\n".join(f"line {i}" for i in range(1000)))
+    with pytest.raises(ToolInvocationError) as caught:
+        await ReadFileTool(tree, max_bytes=50).acall(
+            ReadFileInput(path="big.txt", start_line=900)
+        )
+    assert str(caught.value) == (
+        "start_line 900 is past the 8 lines of 'big.txt' that its first 50 bytes "
+        "hold, all that this tool reads."
+    )
+
+
+@pytest.mark.asyncio
+async def test_read_file_start_line_one_of_an_empty_file_reads_no_lines(tree):
+    (tree / "empty.txt").write_text("")
+    out = await ReadFileTool(tree).acall(ReadFileInput(path="empty.txt"))
+    assert out.content == ""
+    assert out.returned_lines == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tool_input",
+    [
+        {"path": "readme.md", "start_line": 0},
+        {"path": "readme.md", "start_line": -1},
+        {"path": "readme.md", "offset": 1},
+    ],
+    ids=["zero", "negative", "offset"],
+)
+async def test_read_file_refuses_a_start_line_below_one_and_an_offset(tree, tool_input):
+    registry = ToolRegistry()
+    registry.register_tool(ReadFileTool(tree))
+    with pytest.raises(ToolInputValidationError):
+        await ToolExecutor(registry).aexecute("read_file", tool_input)
 
 
 @pytest.mark.asyncio
@@ -253,6 +320,31 @@ async def test_grep_finds_matches_with_summary(tree):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "separator",
+    ["\r", "\r\n", "\x0c", "\x1c", "\u2028"],
+    ids=["return", "return-newline", "form-feed", "file-separator", "line-separator"],
+)
+async def test_grep_numbers_lines_as_read_file_does(tree, separator):
+    """A grep match's line number is the start_line read_file reads it at."""
+    (tree / "sep.txt").write_bytes(
+        f"one{separator}two\nthree\x0cfour\nfive\n".encode("utf-8")
+    )
+    out = await GrepTool(tree).acall(GrepInput(pattern="t|f", path="sep.txt"))
+    assert [(m.line_number, m.line) for m in out.matches] == [
+        (2, "two"),
+        (3, "three"),
+        (4, "four"),
+        (5, "five"),
+    ]
+    for match in out.matches:
+        read = await ReadFileTool(tree).acall(
+            ReadFileInput(path="sep.txt", start_line=match.line_number, limit=1)
+        )
+        assert read.content == match.line
+
+
+@pytest.mark.asyncio
 async def test_grep_ignore_case(tree):
     sensitive = await GrepTool(tree).acall(GrepInput(pattern="target"))
     insensitive = await GrepTool(tree).acall(
@@ -359,6 +451,7 @@ _ROOTED_TOOLS = [
     ListDirTool,
     WriteFileTool,
     EditFileTool,
+    ReplaceFileTool,
 ]
 
 
@@ -379,7 +472,9 @@ def test_every_rooted_tool_passes_the_bounded_request_checks(cls, tree):
     assert request["construction"] == cls(tree).bounded_construction()
 
 
-@pytest.mark.parametrize("cls", [ReadFileTool, WriteFileTool, EditFileTool])
+@pytest.mark.parametrize(
+    "cls", [ReadFileTool, WriteFileTool, EditFileTool, ReplaceFileTool]
+)
 def test_an_explicit_byte_cap_travels(cls, tree):
     assert cls(tree, max_bytes=50).bounded_construction() == {
         "root": str(tree.resolve()),
@@ -398,6 +493,7 @@ def test_a_tool_without_further_parameters_carries_its_root_alone(cls, tree):
         (ReadFileTool, "max_read_bytes"),
         (WriteFileTool, "max_write_bytes"),
         (EditFileTool, "max_write_bytes"),
+        (ReplaceFileTool, "max_write_bytes"),
     ],
 )
 def test_the_byte_cap_is_resolved_in_the_parent_not_again_in_the_child(
@@ -446,6 +542,7 @@ def _rooted_tools(tree: Path) -> dict:
             EditFileTool(tree),
             {"path": "a\0b", "old_string": "x", "new_string": "y"},
         ),
+        "replace_file": (ReplaceFileTool(tree), {"path": "a\0b", "content": "x"}),
     }
 
 
@@ -516,6 +613,7 @@ async def test_a_parent_or_absolute_pattern_is_refused_before_any_filesystem_rea
         ("list_dir", {"path": "ROOT/sub"}),
         ("grep", {"pattern": "x", "path": "ROOT/sub"}),
         ("edit_file", {"path": "ROOT/in.txt", "old_string": "x", "new_string": "y"}),
+        ("replace_file", {"path": "ROOT/in.txt", "content": "y"}),
     ],
 )
 async def test_a_missing_path_names_where_it_was_looked_for(tmp_path, name, tool_input):
@@ -530,6 +628,7 @@ async def test_a_missing_path_names_where_it_was_looked_for(tmp_path, name, tool
         "list_dir": ListDirTool,
         "grep": GrepTool,
         "edit_file": EditFileTool,
+        "replace_file": ReplaceFileTool,
     }
     tool = tools[name](root)
     given = {
@@ -575,6 +674,8 @@ def _raise(error):
         "read_file",
         "edit_file_read",
         "edit_file_write",
+        "replace_file_read",
+        "replace_file_write",
         "write_file",
         "grep",
         "safe_calculator",
@@ -611,6 +712,16 @@ async def test_raw_output_is_bounded_exception_text(tree, site, monkeypatch):
         monkeypatch.setattr(Path, "write_bytes", _raise(error))
         call = EditFileTool(tree).acall(
             EditFileInput(path="readme.md", old_string="Title", new_string="T")
+        )
+    elif site == "replace_file_read":
+        monkeypatch.setattr(Path, "read_bytes", _raise(error))
+        call = ReplaceFileTool(tree).acall(
+            ReplaceFileInput(path="readme.md", content="T")
+        )
+    elif site == "replace_file_write":
+        monkeypatch.setattr(Path, "write_bytes", _raise(error))
+        call = ReplaceFileTool(tree).acall(
+            ReplaceFileInput(path="readme.md", content="T")
         )
     elif site == "write_file":
         monkeypatch.setattr(Path, "open", _raise(error))

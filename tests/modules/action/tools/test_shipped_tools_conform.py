@@ -43,6 +43,10 @@ from fairlib.modules.action.tools.builtin_tools.read_file import (
     ReadFileInput,
     ReadFileTool,
 )
+from fairlib.modules.action.tools.builtin_tools.replace_file import (
+    ReplaceFileInput,
+    ReplaceFileTool,
+)
 from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
     CalculatorInput,
     SafeCalculatorTool,
@@ -278,6 +282,13 @@ CASES: Dict[str, Callable] = {
         failing_input=EditFileInput(
             path="a.txt", old_string="absent text", new_string="x"
         ),
+        reset=lambda: _restore_file(tmp / "root"),
+    ),
+    "replace_file": lambda tmp: ToolConformanceCase(
+        ReplaceFileTool(_file_root(tmp)),
+        ReplaceFileInput(path="a.txt", content="replaced line\n" * 20),
+        "a.txt",
+        failing_input=ReplaceFileInput(path="missing.txt", content="x"),
         reset=lambda: _restore_file(tmp / "root"),
     ),
     "shell": lambda tmp: ToolConformanceCase(

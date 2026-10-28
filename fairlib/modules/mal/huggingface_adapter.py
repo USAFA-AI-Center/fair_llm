@@ -275,6 +275,8 @@ MODEL_REGISTRY = {
     "qwen25-7b": "Qwen/Qwen2.5-7B-Instruct",
     "qwen25-14b": "Qwen/Qwen2.5-14B-Instruct",
     "qwen25-coder-7b": "Qwen/Qwen2.5-Coder-7B-Instruct",
+    # Qwen 3
+    "qwen3-coder-30b": "Qwen/Qwen3-Coder-30B-A3B-Instruct",
     # Gemma 2 and 3
     "gemma": "google/gemma-7b-it",
     "gemma2-9b": "google/gemma-2-9b-it",

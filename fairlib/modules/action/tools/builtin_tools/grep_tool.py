@@ -171,17 +171,24 @@ class GrepTool(RootedFileTool):
         return confined
 
     def _search_file(self, path: Path, regex: "re.Pattern"):
-        """Yield one-based line numbers and stripped text for matching lines.
+        """Yield one-based line numbers and the text without its line end for matching lines.
 
-        A file that cannot be read or that sniffs as binary yields nothing
+        Lines end where str.splitlines ends one, the rule read_file numbers
+        lines by, so a match's number is the start_line that reads it. A
+        file that cannot be read or that sniffs as binary yields nothing
         rather than failing the whole search.
         """
         try:
             if is_binary_file(path):
                 return
-            with path.open("r", encoding="utf-8", errors="replace") as handle:
-                for number, line in enumerate(handle, start=1):
-                    if regex.search(line):
-                        yield number, line.rstrip("\n")
+            number = 0
+            with path.open(
+                "r", encoding="utf-8", errors="replace", newline=""
+            ) as handle:
+                for chunk in handle:
+                    for line in chunk.splitlines():
+                        number += 1
+                        if regex.search(line):
+                            yield number, line
         except OSError:
             return

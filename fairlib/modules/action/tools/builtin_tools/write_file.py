@@ -5,8 +5,8 @@
 The write tool: create a new text file, confined to the root.
 
 Write is create-only, so an agent cannot clobber a file it has not read;
-changing an existing file is the edit tool's job. Missing parent directories
-within the root are created.
+changing an existing file is the edit and replace tools' job. Missing parent
+directories within the root are created.
 """
 
 from typing import Annotated
@@ -47,8 +47,7 @@ class WriteFileTool(RootedWriteTool):
     name = "write_file"
     description = (
         "Create a new text file within the allowed directory. Fails if the file "
-        "already exists - use edit_file to change an existing file. Missing parent "
-        "directories within the root are created."
+        "already exists. Missing parent directories within the root are created."
     )
     input_schema = WriteFileInput
     output_schema = WriteResult
@@ -70,7 +69,7 @@ class WriteFileTool(RootedWriteTool):
                 handle.write(data)
         except FileExistsError as exc:
             raise ToolInvocationError(
-                f"File '{tool_input.path}' already exists; use edit_file to change it.",
+                f"File '{tool_input.path}' already exists.",
                 tool_name=self.name,
             ) from exc
         except OSError as exc:

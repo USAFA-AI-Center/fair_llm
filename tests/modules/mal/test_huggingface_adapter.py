@@ -468,6 +468,11 @@ class TestModelRegistry:
         assert "qwen25-14b" in MODEL_REGISTRY
         assert "qwen25-coder-7b" in MODEL_REGISTRY
 
+    def test_qwen3_coder_entry(self):
+        from fairlib.modules.mal.huggingface_adapter import MODEL_REGISTRY
+
+        assert MODEL_REGISTRY["qwen3-coder-30b"] == "Qwen/Qwen3-Coder-30B-A3B-Instruct"
+
     def test_new_gemma_entries(self):
         from fairlib.modules.mal.huggingface_adapter import MODEL_REGISTRY
 

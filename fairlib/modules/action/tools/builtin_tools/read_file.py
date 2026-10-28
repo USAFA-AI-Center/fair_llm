@@ -4,10 +4,11 @@
 """
 The read tool: return a window of a text file's contents.
 
-A line offset and limit select a window, and a byte cap bounds how much is
-ever pulled into context. The output carries the true byte size and a
-truncated flag, so the agent knows whether there is more to fetch. A binary
-file is refused.
+A start line, numbered from 1 as the output's header numbers lines, and a
+limit select a window, and a byte cap bounds how much is ever pulled into
+context. The output carries the true byte size and a truncated flag, so the
+agent knows whether there is more to fetch. A start line past the end is
+refused with the file's line count, and a binary file is refused.
 """
 
 from typing import Annotated, Mapping, Optional
@@ -32,10 +33,10 @@ class ReadFileInput(BaseModel):
     path: Annotated[str, AfterValidator(checked_relative_path)] = Field(
         description="File path relative to the tool's root directory."
     )
-    offset: int = Field(
-        default=0,
-        ge=0,
-        description="Zero-based line number to start reading from.",
+    start_line: int = Field(
+        default=1,
+        ge=1,
+        description="Number of the first line to read; the file's first line is 1.",
     )
     limit: Optional[int] = Field(
         default=None,
@@ -47,7 +48,8 @@ class ReadFileInput(BaseModel):
 class FileContent(ToolOutput):
     """A window of a file's text plus the signals an agent needs to read on.
 
-    start_line is zero-based. total_lines counts the lines actually read, which
+    start_line is the number of the first line returned, counting the file's
+    first line as 1. total_lines counts the lines actually read, which
     equals the file's line count unless the byte cap truncated the read.
     size_bytes is the file's true size on disk regardless of the cap, so a
     truncated read still advertises how much remains.
@@ -62,10 +64,9 @@ class FileContent(ToolOutput):
     truncated: bool
 
     def render(self) -> str:
-        first = self.start_line + 1
-        last = self.start_line + self.returned_lines
+        last = self.start_line + self.returned_lines - 1
         span = (
-            f"lines {first}-{last} of {self.total_lines}"
+            f"lines {self.start_line}-{last} of {self.total_lines}"
             if self.returned_lines
             else "no lines"
         )
@@ -74,6 +75,23 @@ class FileContent(ToolOutput):
             header += ", truncated"
         header += ")"
         return f"{header}\n{self.content}"
+
+
+def _past_the_end(
+    tool_input: ReadFileInput, total_lines: int, capped: bool, read_bytes: int
+) -> str:
+    """The refusal of a start_line past the last line read, stating the line count."""
+    count = f"{total_lines} line" + ("" if total_lines == 1 else "s")
+    if capped:
+        return (
+            f"start_line {tool_input.start_line} is past the {count} of "
+            f"'{tool_input.path}' that its first {read_bytes} bytes hold, all "
+            "that this tool reads."
+        )
+    return (
+        f"start_line {tool_input.start_line} is past the end of "
+        f"'{tool_input.path}', which has {count}."
+    )
 
 
 class ReadFileTool(RootedFileTool):
@@ -132,7 +150,12 @@ class ReadFileTool(RootedFileTool):
         lines = text.splitlines()
         total_lines = len(lines)
 
-        start = tool_input.offset
+        if tool_input.start_line > max(total_lines, 1):
+            raise ToolInvocationError(
+                _past_the_end(tool_input, total_lines, size_truncated, len(raw)),
+                tool_name=self.name,
+            )
+        start = tool_input.start_line - 1
         end = total_lines if tool_input.limit is None else start + tool_input.limit
         window = lines[start:end]
         window_truncated = end < total_lines
@@ -140,7 +163,7 @@ class ReadFileTool(RootedFileTool):
         return FileContent(
             path=self._relative(target),
             content="\n".join(window),
-            start_line=start,
+            start_line=tool_input.start_line,
             returned_lines=len(window),
             total_lines=total_lines,
             size_bytes=size_bytes,

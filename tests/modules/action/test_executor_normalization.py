@@ -88,7 +88,7 @@ def test_a_shell_dict_that_fails_the_schema_is_refused_not_run_as_a_command():
 
 @pytest.mark.parametrize(
     "tool_input",
-    [{"path": "x", "offset": "ten"}, '{"path": "x", "offset": "ten"}'],
+    [{"path": "x", "start_line": "ten"}, '{"path": "x", "start_line": "ten"}'],
 )
 def test_a_read_file_object_with_a_bad_field_is_refused(tool_input: object):
     _refused(ReadFileInput, tool_input)
@@ -132,9 +132,9 @@ def test_a_string_input_tool_receives_a_json_object_string_verbatim():
 
 
 def test_a_matching_dict_is_validated_directly():
-    tool, _ = _run(ReadFileInput, {"path": "a.py", "offset": 2})
+    tool, _ = _run(ReadFileInput, {"path": "a.py", "start_line": 2})
     assert tool.received[0].path == "a.py"
-    assert tool.received[0].offset == 2
+    assert tool.received[0].start_line == 2
 
 
 # What the model reads.
@@ -860,6 +860,7 @@ def test_every_schema_accepts_its_own_example_input_as_text():
         ("fairlib.modules.action.tools.builtin_tools.write_file", "WriteFileInput"),
         ("fairlib.modules.action.tools.builtin_tools.glob_tool", "GlobInput"),
         ("fairlib.modules.action.tools.builtin_tools.edit_file", "EditFileInput"),
+        ("fairlib.modules.action.tools.builtin_tools.replace_file", "ReplaceFileInput"),
         ("fairlib.modules.action.tools.builtin_tools.list_dir", "ListDirInput"),
         ("fairlib.modules.action.tools.advanced_calculus_tool", "CalculusInput"),
         ("fairlib.modules.action.tools.run_python_tool", "RunPythonInput"),

@@ -322,11 +322,13 @@ _LAZY_LOAD_MAP = {
     "GlobMatches": "fairlib.modules.action.tools.builtin_tools.glob_tool",
     "GrepTool": "fairlib.modules.action.tools.builtin_tools.grep_tool",
     "GrepResult": "fairlib.modules.action.tools.builtin_tools.grep_tool",
-    # Standard Tools (mutating: write / edit / shell)
+    # Standard Tools (mutating: write / edit / replace / shell)
     "WriteFileTool": "fairlib.modules.action.tools.builtin_tools.write_file",
     "WriteResult": "fairlib.modules.action.tools.builtin_tools.write_file",
     "EditFileTool": "fairlib.modules.action.tools.builtin_tools.edit_file",
     "EditResult": "fairlib.modules.action.tools.builtin_tools.edit_file",
+    "ReplaceFileTool": "fairlib.modules.action.tools.builtin_tools.replace_file",
+    "ReplaceResult": "fairlib.modules.action.tools.builtin_tools.replace_file",
     "ShellTool": "fairlib.modules.action.tools.builtin_tools.shell_tool",
     "ShellResult": "fairlib.modules.action.tools.builtin_tools.shell_tool",
     # Autograder Tools
@@ -672,11 +674,13 @@ __all__ = [
     "GlobMatches",
     "GrepTool",
     "GrepResult",
-    # Standard Tools (mutating: write / edit / shell)
+    # Standard Tools (mutating: write / edit / replace / shell)
     "WriteFileTool",
     "WriteResult",
     "EditFileTool",
     "EditResult",
+    "ReplaceFileTool",
+    "ReplaceResult",
     "ShellTool",
     "ShellResult",
     # Autograder Tools
@@ -990,7 +994,7 @@ if TYPE_CHECKING:
         GrepTool,
     )
 
-    # Standard Tools (mutating: write / edit / shell)
+    # Standard Tools (mutating: write / edit / replace / shell)
     from fairlib.modules.action.tools.builtin_tools.write_file import (
         WriteFileTool,
         WriteResult,
@@ -998,6 +1002,10 @@ if TYPE_CHECKING:
     from fairlib.modules.action.tools.builtin_tools.edit_file import (
         EditFileTool,
         EditResult,
+    )
+    from fairlib.modules.action.tools.builtin_tools.replace_file import (
+        ReplaceFileTool,
+        ReplaceResult,
     )
     from fairlib.modules.action.tools.builtin_tools.shell_tool import (
         ShellResult,

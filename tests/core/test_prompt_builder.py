@@ -720,7 +720,7 @@ def test_schema_example_for_the_read_file_schema_omits_the_open_limit() -> None:
     from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileInput
 
     example = json.loads(render_schema_example(ReadFileInput))
-    assert example == {"path": "[path]", "offset": 0}
+    assert example == {"path": "[path]", "start_line": 1}
     ReadFileInput.model_validate(example)
 
 
@@ -825,7 +825,7 @@ _SHIPPED_HINTS = {
     ),
     ("fairlib.modules.action.tools.builtin_tools.edit_file", "EditFileInput"): (
         "    path (string, required): File path relative to the tool's root directory.\n"
-        "    old_string (string, required): The exact text to replace; must occur exactly once.\n"
+        "    old_string (string, required): The exact text to replace, copied from the file with its indentation; must occur exactly once.\n"
         "    new_string (string, required): The text to put in its place.\n"
         '    Example input: {"path": "[path]", "old_string": "[old_string]", "new_string": "[new_string]"}'
     ),
@@ -848,9 +848,14 @@ _SHIPPED_HINTS = {
     ),
     ("fairlib.modules.action.tools.builtin_tools.read_file", "ReadFileInput"): (
         "    path (string, required): File path relative to the tool's root directory.\n"
-        "    offset (integer, default 0): Zero-based line number to start reading from.\n"
+        "    start_line (integer, default 1): Number of the first line to read; the file's first line is 1.\n"
         "    limit (integer, optional): Maximum number of lines to return; omit to read to the byte cap.\n"
-        '    Example input: {"path": "[path]", "offset": 0}'
+        '    Example input: {"path": "[path]", "start_line": 1}'
+    ),
+    ("fairlib.modules.action.tools.builtin_tools.replace_file", "ReplaceFileInput"): (
+        "    path (string, required): File path relative to the tool's root directory.\n"
+        "    content (string, required): The file's whole new text.\n"
+        '    Example input: {"path": "[path]", "content": "[content]"}'
     ),
     ("fairlib.modules.action.tools.builtin_tools.safe_calculator", "CalculatorInput"): (
         "    expression (string, required): An arithmetic expression, e.g. '10 + 5 * (2 - 3)'.\n"

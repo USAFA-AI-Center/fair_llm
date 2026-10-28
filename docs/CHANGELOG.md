@@ -11,6 +11,45 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- **Breaking:** `ReadFileTool` (`read_file`) takes `start_line`, numbered from 1 (default 1, at least 1), in place of
+  the zero-based `offset`, so the line a read starts on is the number its header and every `edit_file` refusal print.
+  `FileContent.start_line` is the number of the first line returned, counted from 1. A `start_line` past the last line
+  is refused with `ToolInvocationError` stating the file's line count ("start_line 9 is past the end of 'g.py', which
+  has 6 lines."); an empty file reads as no lines at `start_line` 1. An input that names `offset` is refused with
+  `ToolInputValidationError`, as any undeclared field is. Migration: `{"offset": N}` becomes `{"start_line": N + 1}`.
+- `EditFileTool` (`edit_file`) applies an `old_string` that does not occur as written but occurs at exactly one place
+  once one indentation, a run of spaces or of tabs, is added to each of its non-blank lines. Its first line may start
+  mid-line, and then the indentation is the one its other lines show. `new_string` takes the same indentation on its
+  non-blank lines (its blank lines stay as they are), and the result says so: "old_string matched lines 6-8 with 4
+  more spaces on each line; new_string was indented the same way." An exact match always wins, a block that fits
+  zero or several places is refused as before, and the shift never mixes tabs and spaces. `EditResult.note` holds
+  that sentence, and is empty for an exact match.
+- `edit_file` refuses an `old_string` equal to its `new_string` with `ToolInvocationError` naming the lines that
+  already read so, and leaves the file unchanged.
+- `edit_file`'s refusal of an `old_string` the file lacks shows the file's text there whole, never cut: a block of
+  more than 8000 characters is named by its lines with how to read them (`start_line` and `limit`) instead. Without a
+  whitespace-ignored match it names the block of the file that lines up with the most of `old_string`'s lines, with
+  whitespace ignored, so a wrong or extra first line no longer hides the rest; with no line in common, the block
+  around the line most like any of `old_string`'s lines. Both kinds say which of `old_string`'s lines differ.
+- `edit_file`'s refusal of an `old_string` found several times names the lines where the first five start, each
+  shown with the line before it, and how many more there are.
+- **Breaking:** `edit_file`'s result names the edited lines and shows the file as it now reads, without line
+  numbers, between marker lines that name the lines shown: the whole file when it has 100 lines or fewer
+  ("The edit is at line 2. The whole file now reads:"), otherwise 100 lines holding the edit, centred on it where the
+  file allows ("The file has 300 lines; lines 101-200 now read:"), followed by the lines not shown and how to read
+  them ("The rest of the file is not shown: read lines 1-100 (start_line 1, limit 100) and lines 201-300 (start_line
+  201, limit 100)."). Edited lines beyond the first 100 are named the same way. An edit that removes whole lines says
+  where ("The edit removed whole lines between line 1 and line 2."), and an emptied file says so. When those lines
+  hold more than 8000 characters, line ends included, the window shrinks around the edited lines until it fits, first
+  to as many of the edited lines as fit, then with context taken a line before and a line after in turn, and the lines
+  not shown are named the same way ("The file has 300 lines; lines 131-169 now read:"); only an edited first line too
+  long to show alone is named with how to read it instead. A shift note comes first. `EditResult` carries
+  `edited_first`, `edited_last`, `total_lines`, `shown_first` and `shown_last`, and `excerpt` holds the shown lines,
+  None when the first edited line alone is too long to show. Migration: code that builds an `EditResult` passes those
+  fields, and code that reads `excerpt` handles None.
+- `write_file`'s description and its refusal of an existing file state the fact ("File 'solution.py' already
+  exists.") without naming another tool, and `edit_file`'s `old_string` field says it is copied from the file with
+  its indentation.
 - **Breaking:** `SimpleAgent`'s `tool_executor` is keyword-only and optional, and `memory` stays required in position
   3: the signature is `SimpleAgent(llm, planner, memory, max_steps=10, stateless=False, capability=None,
   role_description=None, *, tool_executor=None, events=None, ...)`. None for `tool_executor` gives a `ToolExecutor` over
@@ -2118,6 +2157,10 @@ project follows Semantic Versioning 2.0.0 as
 ### Fixed
 
 - `HuggingFaceAdapter` decodes every reply (`invoke`, a `response_schema` call, `stream`, `astream`) with the tokenizer's own `clean_up_tokenization_spaces`, so a Qwen2.5 reply holding `' '` or `a != b` reaches the caller as the model wrote it, not as `''` or `a!= b`.
+- `edit_file` and `grep` number a file's lines as `read_file` does, ending a line wherever `str.splitlines` ends
+  one: a form feed, a vertical tab, the separators `\x1c` to `\x1e`, `\x85`, `\u2028` and `\u2029` start a line as a
+  newline does. A line number in an applied edit, its shift note, a no-op or ambiguity refusal, or a grep match is the
+  `start_line` that reads that line.
 - A bounded run that reaches its memory bound on Python 3.11 is the memory bound (`ResourceExhaustedError` with
   `Bound.MEMORY` at a tool boundary) also when the interpreter raises `SystemError` in place of `MemoryError`
   because it cannot map a new frame ("error return without exception set"). Under a memory bound a bounded child
@@ -2449,6 +2492,17 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Added
 
+- `ReplaceFileTool` (`replace_file`), exported from `fairlib` with its result `ReplaceResult`: a rooted file tool that
+  replaces the whole text of an existing file with `content`. It takes `{path, content}`, both required, and writes
+  the same file in place (no temporary file and rename). It declares what `EditFileTool` declares (mutating,
+  `filesystem.write`, its root as its path grant) and is capped by `limits.files.max_write_bytes`. A missing file
+  ("File 'x' does not exist."), a directory, a path outside the root, a binary file, content over the byte cap, and
+  content equal to the file's current text ("content is the same as the file's current text, so this would change
+  nothing.") are refused with `ToolInvocationError`, and the file is then unchanged. The result shows the file as it
+  now reads, as `edit_file`'s does: "Replaced f.py (24 bytes). The whole file now reads:" for a file of 100 lines or
+  fewer, otherwise its first 100 lines ("The file has 150 lines; lines 1-100 now read:"), fewer when those hold more
+  than 8000 characters, and how to read the rest. `ReplaceResult` carries `path`, `bytes_written`, `total_lines`,
+  `shown_first`, `shown_last` and `excerpt`.
 - `ToolCallPostEvent.output` carries the tool's typed result: for a call that succeeded, a defensive copy of the
   `ToolOutput` the call returned (an instance of the tool's `output_schema`, validated in the parent when the call ran
   in a child), the value the observation was rendered from, whole even when the observation is cut to the executor's

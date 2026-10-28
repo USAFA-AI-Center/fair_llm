@@ -9,8 +9,8 @@ Overview:
     exits 0; that exit code, not the model's claim, decides whether it works.
 
 Teaches:
-    - WriteFileTool, EditFileTool, ReadFileTool: create, change and read the
-        files of one folder
+    - WriteFileTool, EditFileTool, ReplaceFileTool, ReadFileTool: create,
+        change, rewrite and read the files of one folder
     - RunPythonTool: runs a script of the folder in an isolated child; a
         BoundedRunEvent reports the isolation level the child reached
     - BasicSecurityManager.from_settings: the security manager that confines
@@ -18,15 +18,15 @@ Teaches:
     - ToolCallPostEvent.output: a call's typed output, here a PythonRunResult
 
 You will see:
-    Each file the agent writes, each edit, and each run with its exit code and
-    output, then the verdict from the last run of check.py and solution.py as
-    it is on disk.
+    Each file the agent writes or rewrites, each edit, and each run with its
+    exit code and output, then the verdict from the last run of check.py and
+    solution.py as it is on disk.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
-    - Hardware: a GPU with about 30 GB
+    - Hardware: two GPUs, about 60 GB in total
     - Sandbox: Linux x86_64 with Landlock ABI 4 or later and seccomp
-    - Model: qwen25-14b; set FAIR_LLM_DEMO_MODEL to override
+    - Model: qwen3-coder-30b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/demo_write_run_fix.py
@@ -46,6 +46,7 @@ from fairlib import (
     PythonRunResult,
     ReActPlanner,
     ReadFileTool,
+    ReplaceFileTool,
     RoleDefinition,
     RunPythonTool,
     SimpleAgent,
@@ -57,7 +58,7 @@ from fairlib import (
     settings,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
+MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen3-coder-30b")
 
 # Each run of a script is stopped after this many seconds.
 RUN_WALL_SECONDS = 30
@@ -164,8 +165,8 @@ class CaseLog:
     def on_tool_call(self, event: ToolCallPostEvent) -> None:
         """Print one returned tool call: a write, an edit, or a run's outcome."""
         tool_input = event.tool_input if isinstance(event.tool_input, dict) else {}
-        if event.tool_name == "write_file":
-            print(f"\n[write_file {tool_input.get('path')}]")
+        if event.tool_name in ("write_file", "replace_file"):
+            print(f"\n[{event.tool_name} {tool_input.get('path')}]")
             print(indented(str(tool_input.get("content", ""))))
         elif event.tool_name == "edit_file":
             print(f"\n[edit_file {tool_input.get('path')}] old text:")
@@ -207,10 +208,11 @@ class CaseLog:
 
 
 def build_agent(llm: HuggingFaceAdapter, case: Path) -> SimpleAgent:
-    """An agent whose tools create, edit, read and run files of the case folder."""
+    """An agent whose tools write, edit, rewrite, read and run case-folder files."""
     registry = ToolRegistry()
     registry.register_tool(WriteFileTool(case))
     registry.register_tool(EditFileTool(case))
+    registry.register_tool(ReplaceFileTool(case))
     registry.register_tool(ReadFileTool(case))
     registry.register_tool(RunPythonTool(case, wall_seconds=RUN_WALL_SECONDS))
 
@@ -225,15 +227,9 @@ def build_agent(llm: HuggingFaceAdapter, case: Path) -> SimpleAgent:
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a programming agent working in one case folder. check.py is "
         "the application's check of the code you write, and only its exit code "
-        "says whether the code works. write_file creates a new file and "
-        "refuses one that exists, so create solution.py with it once. To "
-        "change solution.py after that, read it with read_file, then use "
-        "edit_file with old_string copied exactly from the file's current "
-        "text and new_string the text to put there. If edit_file refuses, its "
-        "message shows the file's lines where the edit was likely meant: copy "
-        "old_string from those lines and edit again. Run check.py with "
-        "run_python after every change, and read every FAIL line and any "
-        "traceback in its output. Repeat until run_python reports exit 0 for "
+        "says whether the code works. Run check.py with run_python after "
+        "every change, and read every FAIL line and any traceback in its "
+        "output. Repeat until run_python reports exit 0 for "
         "check.py, and only then give your final answer, saying what you had "
         "to fix. Never change check.py."
     )
