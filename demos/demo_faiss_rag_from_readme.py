@@ -181,7 +181,7 @@ async def main():
         "definition that none of the passages contains, search again using "
         "the words it introduces before you answer."
     )
-    rag_agent = SimpleAgent(llm, planner, executor, working_memory)
+    rag_agent = SimpleAgent(llm, planner, working_memory, tool_executor=executor)
     rag_agent.events.subscribe(ToolCallPostEvent, on_tool_call)
     logger.info("RAG Agent created with re-ranked retriever.")
 

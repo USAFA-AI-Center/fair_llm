@@ -113,8 +113,8 @@ def create_worker(llm: AbstractChatModel, tools: List[AbstractTool]) -> SimpleAg
     return SimpleAgent(
         llm,
         ReActPlanner(llm, registry),
-        ToolExecutor(registry),
         WorkingMemory(),
+        tool_executor=ToolExecutor(registry),
         stateless=True,
     )
 

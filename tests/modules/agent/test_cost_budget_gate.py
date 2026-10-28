@@ -285,8 +285,8 @@ def test_a_budget_that_is_not_a_cost_budget_is_refused_before_it_is_bound_or_att
         SimpleAgent(
             llm,
             ReActPlanner(llm, registry),
-            ToolExecutor(registry),
             WorkingMemory(),
+            tool_executor=ToolExecutor(registry),
             budget=duck,  # type: ignore[arg-type]
         )
     assert duck.attached == []

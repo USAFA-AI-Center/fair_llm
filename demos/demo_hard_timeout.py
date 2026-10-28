@@ -34,8 +34,6 @@ from fairlib import (
     OllamaAdapter,
     ReActPlanner,
     SimpleAgent,
-    ToolExecutor,
-    ToolRegistry,
     WorkingMemory,
 )
 
@@ -79,13 +77,8 @@ def part1_adapter() -> None:
 def part2_agent() -> None:
     print("=== Part 2: the same adapter behind a SimpleAgent ===")
     llm = _hung_adapter()
-    tool_registry = ToolRegistry()  # a toolless agent still needs an executor
     agent = SimpleAgent(
-        llm=llm,
-        planner=ReActPlanner(llm, tool_registry),
-        tool_executor=ToolExecutor(tool_registry),
-        memory=WorkingMemory(),
-        max_steps=3,
+        llm=llm, planner=ReActPlanner(llm), memory=WorkingMemory(), max_steps=3
     )
     events = []
     agent.events.subscribe(DegradedResponseEvent, events.append)

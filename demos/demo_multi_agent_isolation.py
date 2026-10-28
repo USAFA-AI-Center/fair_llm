@@ -86,8 +86,10 @@ def create_worker(llm: AbstractChatModel) -> SimpleAgent:
     return SimpleAgent(
         llm,
         ReActPlanner(llm, registry),
-        ToolExecutor(registry, BasicSecurityManager(capability_bag=None)),
         WorkingMemory(),
+        tool_executor=ToolExecutor(
+            registry, BasicSecurityManager(capability_bag=None)
+        ),
         stateless=True,
     )
 
@@ -110,8 +112,10 @@ def _shell_probe_worker(llm: AbstractChatModel) -> _ShellProbeWorker:
     return _ShellProbeWorker(
         llm,
         ReActPlanner(llm, registry),
-        ToolExecutor(registry, BasicSecurityManager(capability_bag=None)),
         WorkingMemory(),
+        tool_executor=ToolExecutor(
+            registry, BasicSecurityManager(capability_bag=None)
+        ),
         stateless=True,
     )
 

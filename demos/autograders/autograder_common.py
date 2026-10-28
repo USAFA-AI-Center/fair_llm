@@ -71,7 +71,12 @@ def create_agent(
     planner.prompt_builder.role_definition = RoleDefinition(role_description)
     executor = ToolExecutor(registry, security_manager, events=events)
     return SimpleAgent(
-        llm, planner, executor, WorkingMemory(), stateless=True, events=events
+        llm,
+        planner,
+        WorkingMemory(),
+        tool_executor=executor,
+        stateless=True,
+        events=events,
     )
 
 

@@ -114,6 +114,7 @@ from fairlib.core.prompts.models import PromptCapture, PromptContent
 from fairlib.core.prompts.schema_render import render_schema_hint
 from fairlib.core.streaming import consume_model_stream
 from fairlib.core.tool_input_schema import FinalAnswerInput, action_json_schema
+from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.example_turns import (
     json_example_turns,
     strip_assistant_labels,
@@ -313,7 +314,7 @@ class ReActPlanner(AbstractPlanner):
     def __init__(
         self,
         llm: AbstractChatModel,
-        tool_registry: AbstractToolRegistry,
+        tool_registry: Optional[AbstractToolRegistry] = None,
         prompt_builder: Optional[PromptBuilder] = None,
         *,
         reply_format: ReplyFormat = ReplyFormat.JSON_ACTION,
@@ -329,6 +330,10 @@ class ReActPlanner(AbstractPlanner):
         are fixed for the planner's lifetime, because the prepared prompt
         is cached per path.
 
+        tool_registry holds the tools the catalog offers; None gives the
+        planner a fresh empty ToolRegistry, so it offers only final_answer
+        until a tool is registered on planner.tool_registry.
+
         stream controls whether aplan consumes the model via astream and
         emits ModelStream events on the bound bus; None falls back to the
         streaming.enabled config setting. It governs only the planner's
@@ -343,8 +348,7 @@ class ReActPlanner(AbstractPlanner):
             ConfigurationError: When reply_format is not a ReplyFormat
                 member, max_actions_per_turn is not an int of at least 1,
                 KEY_VALUE is asked for with more than one action per turn,
-                tool_registry is None, or constrained_decoding is not None
-                or a bool.
+                or constrained_decoding is not None or a bool.
         """
         # Resolve the streaming flag from the centralized config;
         # required=True turns a missing value into a typed ConfigurationError.
@@ -722,19 +726,15 @@ class ReActPlanner(AbstractPlanner):
         """The attached tool registry.
 
         Assignment invalidates the prepared-prompt cache so a swapped
-        registry never serves a stale catalog. None is refused: a planner
-        without tools is a miswiring.
+        registry never serves a stale catalog. Assigning None installs a
+        fresh empty ToolRegistry: the planner offers only final_answer, and
+        tools registered on that registry later join the catalog.
         """
         return self._tool_registry
 
     @tool_registry.setter
-    def tool_registry(self, value: AbstractToolRegistry):
-        if value is None:
-            raise ConfigurationError(
-                f"{type(self).__name__} requires a tool registry; without one "
-                "it would silently prompt the model with an empty catalog."
-            )
-        self._tool_registry = value
+    def tool_registry(self, value: Optional[AbstractToolRegistry]):
+        self._tool_registry = ToolRegistry() if value is None else value
         self._prepared_cache = None
         self._schema_cache = None
 

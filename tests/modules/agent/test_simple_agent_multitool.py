@@ -361,17 +361,6 @@ def test_constructor_accepts_none_planner_llm(mock_components, build_agent):
     build_agent(mock_components)
 
 
-def test_constructor_raises_typed_on_none_executor(mock_components, build_agent):
-    # An agent that uses no tools still needs an executor over an empty
-    # registry; a None executor fails typed at construction instead of
-    # surfacing as an AttributeError from event-bus binding.
-    from fairlib.core.errors import ConfigurationError
-
-    mock_components["tool_executor"] = None
-    with pytest.raises(ConfigurationError):
-        build_agent(mock_components)
-
-
 def test_sharing_one_executor_across_agents_requires_a_shared_bus(
     mock_components, build_agent
 ):

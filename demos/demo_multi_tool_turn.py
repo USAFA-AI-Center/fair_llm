@@ -232,7 +232,7 @@ async def main() -> None:
     print("\nThe tool catalog the model reads (each entry states its declared effect):")
     print(catalog)
     memory = WorkingMemory()
-    agent = SimpleAgent(llm, planner, executor, memory, events=bus)
+    agent = SimpleAgent(llm, planner, memory, tool_executor=executor, events=bus)
 
     question = "What is the capital of France and the population of France?"
     print(f"Model: {MODEL_NAME}")

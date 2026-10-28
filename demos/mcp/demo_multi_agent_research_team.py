@@ -96,7 +96,7 @@ def print_section(title: str, width: int = 70):
 
 def create_worker_agent(
     llm,
-    registry: AbstractToolRegistry,
+    registry: Optional[AbstractToolRegistry] = None,
     max_steps: int = 5,
     role: Optional[str] = None,
 ):
@@ -108,7 +108,7 @@ def create_worker_agent(
            AbstractToolRegistry: a ToolRegistry of local tools, or an
            MCPToolRegistry of the tools an MCP server declares)
         2. Create a Planner with the registry
-        3. Create a ToolExecutor with the registry
+        3. Create a ToolExecutor with the planner's registry
         4. Create WorkingMemory
         5. Assemble into a SimpleAgent
 
@@ -120,7 +120,7 @@ def create_worker_agent(
 
     Args:
         llm:                The language model adapter (any MAL adapter works)
-        registry:           The worker's tools; an empty ToolRegistry gives it none
+        registry:           The worker's tools; None gives it none
         max_steps:          Max reasoning steps before the agent gives up
         role:               Optional role definition for the worker's planner
     """
@@ -128,7 +128,7 @@ def create_worker_agent(
     if role is not None:
         planner.prompt_builder.role_definition = RoleDefinition(role)
 
-    executor = ToolExecutor(registry)
+    executor = ToolExecutor(planner.tool_registry)
 
     memory = WorkingMemory()
 
@@ -209,10 +209,9 @@ def build_research_team(
     analyst = create_worker_agent(llm, analyst_tools, max_steps=3)
     print("    Analyst agent ready [SafeCalculatorTool]")
 
-    # WRITER: An empty registry - relies on the LLM's own writing ability
+    # WRITER: No tools - relies on the LLM's own writing ability
     writer = create_worker_agent(
         llm,
-        ToolRegistry(),
         role=(
             "You are a writer. You write the note the request asks for from the "
             "figures and facts the request itself gives, and from nothing else."

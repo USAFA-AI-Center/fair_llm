@@ -11,6 +11,22 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- **Breaking:** `SimpleAgent`'s `tool_executor` is keyword-only and optional, and `memory` stays required in position
+  3: the signature is `SimpleAgent(llm, planner, memory, max_steps=10, stateless=False, capability=None,
+  role_description=None, *, tool_executor=None, events=None, ...)`. None for `tool_executor` gives a `ToolExecutor` over
+  `planner.tool_registry` (over a fresh empty `ToolRegistry` when the planner's registry is None), with no security
+  manager, under the same registry and event-bus checks and binding as a given executor, and assigning
+  `agent.tool_executor = None` follows the same rule. A given executor is used as given, and an executor over a
+  registry other than the planner's is refused with `ConfigurationError`. A tool that needs a security manager, such as
+  one that runs in a child, is refused under the default executor, so an agent with such a tool passes its own
+  executor. A `memory` that is not an `AbstractMemory` is refused at construction with `ConfigurationError` naming the
+  type it got, before anything is bound, so a call in the old order fails with "memory must be an AbstractMemory; got
+  ToolExecutor". Migration: `SimpleAgent(llm, planner, executor, memory)` becomes
+  `SimpleAgent(llm, planner, memory, tool_executor=executor)`; a toolless agent is `SimpleAgent(llm, planner, memory)`.
+  Calls that pass every collaborator by keyword are unchanged.
+- An agent with no tools needs no registry. `ReActPlanner(llm)` takes `tool_registry=None`, which gives the planner a
+  fresh empty `ToolRegistry`: its catalog lists only `final_answer`, and a tool registered later on
+  `planner.tool_registry` joins it; assigning `planner.tool_registry = None` follows the same rule.
 - The default `tool_classes` of `AgentFactory`, which `load_agent` and `load_multi_agent` use, holds every shipped
   tool that builds with no arguments: `SafeCalculatorTool` and `AdvancedCalculusTool`. A saved file records each tool
   by its class name and load builds it with no arguments, so a file naming either tool loads without a `tool_classes`

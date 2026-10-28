@@ -39,8 +39,6 @@ from fairlib import (
     ReActPlanner,
     RoleDefinition,
     SimpleAgent,
-    ToolExecutor,
-    ToolRegistry,
     WorkingMemory,
 )
 
@@ -52,17 +50,14 @@ def create_comparison_agent(
     llm: AbstractChatModel, role_description: str
 ) -> SimpleAgent:
     """Build a tool-free agent; only the model differs between agents."""
-    tool_registry = ToolRegistry()
-    executor = ToolExecutor(tool_registry)
-    memory = WorkingMemory()
     # With no tools the ReActPlanner's instructions still ask for a
     # final_answer turn, so the answer comes back through the normal loop.
-    planner = ReActPlanner(llm, tool_registry)
+    planner = ReActPlanner(llm)
 
     # The role reaches the model through the planner's prompt builder, the
     # seam every planner renders its system prompt from.
     planner.prompt_builder.role_definition = RoleDefinition(role_description)
-    return SimpleAgent(llm, planner, executor, memory)
+    return SimpleAgent(llm, planner, WorkingMemory())
 
 
 async def timed_run(agent: SimpleAgent, prompt: str) -> tuple[object, float]:

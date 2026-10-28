@@ -210,7 +210,9 @@ async def demo_chroma_rag_agent() -> None:
     # Each question is its own lookup, so every run starts from a clean
     # history: with the previous question's passages still in memory the
     # model answers the next question from them instead of searching.
-    rag_agent = SimpleAgent(llm, planner, executor, working_memory, stateless=True)
+    rag_agent = SimpleAgent(
+        llm, planner, working_memory, tool_executor=executor, stateless=True
+    )
     rag_agent.events.subscribe(ToolCallPostEvent, on_tool_call)
     logger.info("RAG agent created.")
 

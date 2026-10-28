@@ -110,8 +110,8 @@ def build_agent(
     return SimpleAgent(
         llm,
         planner,
-        ToolExecutor(registry),
         WorkingMemory(),
+        tool_executor=ToolExecutor(registry),
         max_steps=8,
         events=bus,
     )

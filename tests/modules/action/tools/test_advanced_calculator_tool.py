@@ -644,9 +644,6 @@ _EXPRESSIONS = [
 
 _SIMPLE = _derivative("x**2")
 
-# Still integrating after 20 s in-process.
-_LONG_RUNNING = _integral("1/(x**200+1)", lower="0", upper="1")
-
 
 def _wire(request: CalculusInput) -> dict:
     """The tool_input a model sends for request."""
@@ -900,53 +897,6 @@ class TestTheBoundedChild:
         )
         assert ("answer", observation) == _in_process(_SIMPLE)
         assert len(spawned) == 1
-
-
-class TestAnOverrunThroughTheExecutor:
-    @pytest.mark.parametrize(
-        "bounds, accepted",
-        [
-            (ComputeBounds(wall_seconds=3), {Bound.WALL}),
-            (ComputeBounds(wall_seconds=3, cpu_seconds=2), {Bound.CPU, Bound.WALL}),
-        ],
-    )
-    def test_the_bound_is_resource_exhausted_with_the_tools_name(
-        self, work_root, spawned, bounds, accepted
-    ):
-        registry = ToolRegistry()
-        registry.register_tool(AdvancedCalculusTool())
-        bus = AgentEventBus()
-        posts: list[ToolCallPostEvent] = []
-        bus.subscribe(ToolCallPostEvent, posts.append)
-        executor = ToolExecutor(
-            registry,
-            security_manager=BasicSecurityManager(compute_bounds=bounds),
-            events=bus,
-        )
-        call = Action(
-            tool_name="advanced_calculus_tool", tool_input=_wire(_LONG_RUNNING)
-        )
-        started = time.monotonic()
-        [result] = asyncio.run(executor.aexecute_batch([call]))
-        assert time.monotonic() - started < 3 + 30
-        assert result.succeeded is False
-        error = result.error
-        assert type(error) is ResourceExhaustedError
-        assert error.tool_name == "advanced_calculus_tool"
-        assert error.bound in accepted
-        # The limit crosses the tool boundary with the bound: the wall's 3.0
-        # or, when the CPU clock trips first, its 2.0.
-        assert error.limit == {Bound.WALL: 3.0, Bound.CPU: 2.0}[error.bound]
-        assert error.retryable is False
-        assert error.kind is ToolInvocationError.Kind.RESOURCE_EXHAUSTED
-        assert f"'{error.bound.value}' resource bound" in result.observation
-        [post] = posts
-        assert post.succeeded is False
-        assert type(post.error) is ResourceExhaustedError
-        assert post.error.bound is error.bound
-        assert f"'{error.bound.value}' resource bound" in post.observation
-        assert len(spawned) == 1
-        assert _wait_group_gone(spawned[0].pid) == []
 
 
 # Measured on a 48-core Linux host: the calculus child's address-space floor

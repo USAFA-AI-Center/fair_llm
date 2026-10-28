@@ -112,6 +112,8 @@ from fairlib.core.security_context import (
 )
 from fairlib.core.streaming import consume_model_stream
 from fairlib.core.tool_observations import synthetic_tool_observation
+from fairlib.modules.action.executor import ToolExecutor
+from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.hooks import (
     apply_post_tool_hook,
     run_pre_model_hook,
@@ -253,13 +255,13 @@ class SimpleAgent(BaseAgent):
         self,
         llm: AbstractChatModel,
         planner: AbstractPlanner,
-        tool_executor: AbstractToolExecutor,
         memory: AbstractMemory,
         max_steps: int = 10,
         stateless: bool = False,
         capability: Optional["AgentCapability"] = None,
         role_description: Optional[str] = None,
         *,
+        tool_executor: Optional[AbstractToolExecutor] = None,
         events: Optional[AbstractEventBus] = None,
         repeat_signature_threshold: Optional[int] = None,
         consecutive_error_threshold: Optional[int] = None,
@@ -278,9 +280,9 @@ class SimpleAgent(BaseAgent):
                 request. The count it states through max_actions_per_turn
                 is the agent's per-turn ceiling. Assigning planner later
                 runs the same checks.
-            tool_executor: Runs tool calls. Required even for a toolless
-                agent (pass a ToolExecutor over an empty ToolRegistry).
-            memory: Conversation history.
+            memory: Conversation history, an AbstractMemory. Anything else
+                is refused with ConfigurationError naming its type, before
+                anything is bound.
             max_steps: Hard ceiling on reasoning steps per run.
             stateless: If True, memory is cleared before each run (worker use).
             capability: Optional AgentCapability descriptor.
@@ -295,6 +297,12 @@ class SimpleAgent(BaseAgent):
                 no role, and the agent keeps the value itself. Pass a
                 PromptBuilder to the planner instead to give the planner a
                 role the rewrite does not share.
+            tool_executor: Runs tool calls. None gives a ToolExecutor over
+                planner.tool_registry, or over a fresh empty ToolRegistry
+                when the planner offers none, with no security manager; it
+                passes the same checks and bus binding as a given executor.
+                A tool that needs a security manager is refused under it, so
+                such an agent passes its own executor.
             events: The event bus every collaborator emits on. None creates
                 a fresh AgentEventBus. The agent binds this bus into the llm,
                 planner, and executor; an executor already bound to a
@@ -347,6 +355,10 @@ class SimpleAgent(BaseAgent):
         """
         from fairlib.core.config import resolve_setting
 
+        if not exact_isinstance(memory, AbstractMemory):
+            raise ConfigurationError(
+                f"memory must be an AbstractMemory; got {type_name(memory)}."
+            )
         self.llm = llm
         self.events: AbstractEventBus = (
             events if events is not None else AgentEventBus()
@@ -488,21 +500,22 @@ class SimpleAgent(BaseAgent):
         return self._tool_executor
 
     @tool_executor.setter
-    def tool_executor(self, executor: AbstractToolExecutor) -> None:
+    def tool_executor(self, executor: Optional[AbstractToolExecutor]) -> None:
         """Install an executor, at construction or later, under the construction checks.
 
-        The executor must exist (a toolless agent passes a ToolExecutor over
-        an empty ToolRegistry), must serve the planner's registry, and must
-        not be bound to a bus other than this agent's; each is refused with
-        ConfigurationError before anything changes, so a refused assignment
-        leaves the current executor in place. An accepted executor is bound
-        to this agent's bus, and so is its security manager.
+        None installs a ToolExecutor over the planner's registry, or over a
+        fresh empty ToolRegistry when the planner offers none, with no
+        security manager. The executor must serve the planner's registry
+        and must not be bound to a bus other than this agent's; each is
+        refused with ConfigurationError before anything changes, so a
+        refused assignment leaves the current executor in place. An
+        accepted executor is bound to this agent's bus, and so is its
+        security manager.
         """
         if executor is None:
-            raise ConfigurationError(
-                "SimpleAgent requires a tool executor. For an agent that "
-                "uses no tools, construct a ToolExecutor over an empty "
-                "ToolRegistry."
+            planner_reg = _planner_member(self.planner, "tool_registry")
+            executor = ToolExecutor(
+                planner_reg if planner_reg is not None else ToolRegistry()
             )
         # An executor already bound to a different bus is a conflict, not a
         # fallback: its tool events would land where no subscriber sees them.

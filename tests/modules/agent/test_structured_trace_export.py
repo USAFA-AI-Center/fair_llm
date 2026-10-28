@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import (
     AbstractTool,
@@ -54,7 +55,7 @@ class _QueryInput(BaseModel):
     q: str
 
 
-class _ListMemory:
+class _ListMemory(AbstractMemory):
     def __init__(self):
         self.history = []
 
@@ -112,7 +113,7 @@ async def test_arun_with_trace_returns_append_only_event_trace():
         )
     )
 
-    agent = SimpleAgent(llm, planner, tool_executor, memory, max_steps=3)
+    agent = SimpleAgent(llm, planner, memory, tool_executor=tool_executor, max_steps=3)
     trace = await agent.arun_with_trace("explain it", trace_metadata={"demo": True})
 
     assert trace.status == "ok"
@@ -179,7 +180,7 @@ async def test_batch_turn_tool_events_bucket_under_the_agent_step():
         )
     )
 
-    agent = SimpleAgent(llm, planner, tool_executor, memory, max_steps=3)
+    agent = SimpleAgent(llm, planner, memory, tool_executor=tool_executor, max_steps=3)
     trace = await agent.arun_with_trace("go")
 
     tool_events = [

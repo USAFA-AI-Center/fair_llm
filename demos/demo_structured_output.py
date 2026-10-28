@@ -38,8 +38,6 @@ from fairlib import (
     ReActPlanner,
     RoleDefinition,
     SimpleAgent,
-    ToolExecutor,
-    ToolRegistry,
     ValidatorRejectedError,
     Verdict,
     WorkingMemory,
@@ -85,8 +83,7 @@ async def main() -> None:
     llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=256)
 
     # --- Step 3: build the agent; the schema goes in the role definition -----
-    tool_registry = ToolRegistry()  # no tools: this agent only reads and writes
-    planner = ReActPlanner(llm, tool_registry)
+    planner = ReActPlanner(llm)  # no tools: this agent only reads and writes
     template = json.dumps(
         {
             "name": "Full Name",
@@ -101,13 +98,7 @@ async def main() -> None:
         "and answer with ONLY a JSON object of this exact shape, with the "
         f"values filled in from the text: {template}"
     )
-    agent = SimpleAgent(
-        llm=llm,
-        planner=planner,
-        tool_executor=ToolExecutor(tool_registry),
-        memory=WorkingMemory(),
-        max_steps=3,
-    )
+    agent = SimpleAgent(llm=llm, planner=planner, memory=WorkingMemory(), max_steps=3)
 
     unstructured_text = (
         "My name is Jane Doe and I live in San Francisco. I am 28 years old and "

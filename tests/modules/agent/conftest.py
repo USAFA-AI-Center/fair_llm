@@ -114,6 +114,23 @@ def make_list_memory():
     return _ListMemory()
 
 
+class _MemoryMock(MagicMock):
+    """A MagicMock registered as an AbstractMemory, so its real type is one.
+
+    SimpleAgent reads the real type of its memory, not the __class__ a
+    spec'd mock reports, so a plain MagicMock(spec=AbstractMemory) is
+    refused at construction.
+    """
+
+
+AbstractMemory.register(_MemoryMock)
+
+
+def memory_mock():
+    """A spec'd AbstractMemory mock that SimpleAgent accepts as its memory."""
+    return _MemoryMock(spec=AbstractMemory)
+
+
 def _bridge_aexecute_to_batch(executor_mock):
     """The batch-contract default for a mock executor.
 
@@ -247,7 +264,7 @@ def _make_components(memory):
 @pytest.fixture
 def mock_components():
     """Spec'd mocks for all four agent dependencies (mock memory)."""
-    return _make_components(MagicMock(spec=AbstractMemory))
+    return _make_components(memory_mock())
 
 
 @pytest.fixture

@@ -93,8 +93,8 @@ def _agent(model, *tools: AbstractTool, stateless: bool = True) -> SimpleAgent:
     return SimpleAgent(
         model,
         planner,
-        ToolExecutor(registry),
         WorkingMemory(),
+        tool_executor=ToolExecutor(registry),
         stateless=stateless,
     )
 

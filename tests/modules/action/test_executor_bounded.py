@@ -303,6 +303,35 @@ class TestThroughTheRealChild:
         assert info.value.bound is Bound.WALL
         assert "sandbox_selftest_tool" in info.value.render_observation()
 
+    def test_a_tripped_bound_reaches_the_batch_result_and_the_post_event(
+        self, work_root
+    ) -> None:
+        bus = AgentEventBus()
+        posts: list[ToolCallPostEvent] = []
+        bus.subscribe(ToolCallPostEvent, posts.append)
+        registry = ToolRegistry()
+        registry.register_tool(SelftestTool())
+        manager = BasicSecurityManager(compute_bounds=ComputeBounds(wall_seconds=1))
+        executor = ToolExecutor(registry, manager, events=bus)
+        call = Action(
+            tool_name="sandbox_selftest_tool", tool_input={"input": "sleep:30"}
+        )
+        [result] = asyncio.run(executor.aexecute_batch([call]))
+        assert result.succeeded is False
+        error = result.error
+        assert type(error) is ResourceExhaustedError
+        assert error.tool_name == "sandbox_selftest_tool"
+        assert error.bound is Bound.WALL
+        assert error.limit == 1.0
+        assert error.retryable is False
+        assert error.kind is ToolInvocationError.Kind.RESOURCE_EXHAUSTED
+        assert "'wall' resource bound" in result.observation
+        [post] = posts
+        assert post.succeeded is False
+        assert type(post.error) is ResourceExhaustedError
+        assert post.error.bound is Bound.WALL
+        assert "'wall' resource bound" in post.observation
+
     def test_progress_printed_before_a_trip_reaches_the_observation(
         self, work_root
     ) -> None:

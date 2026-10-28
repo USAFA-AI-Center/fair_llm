@@ -2,7 +2,7 @@
 """Tests for ReActPlanner's core, shared by every configuration.
 
 Covers the prepared-prompt cache and its invalidation triggers, the per-turn
-cost drop the cache exists for, the parse preamble, the required registry,
+cost drop the cache exists for, the parse preamble, the default empty registry,
 the generation options a call forwards, and the action boundary stop.
 """
 
@@ -228,16 +228,39 @@ def test_cache_invalidates_on_same_name_replacement_after_gc():
     assert "Replacement registered after the original was freed." in prompt
 
 
-def test_the_planner_rejects_a_missing_registry():
-    """The registry is required, enforced by the setter at construction AND
-    on later re-assignment (a tool-less prompt is a silent failure mode, not
-    a configuration)."""
-    with pytest.raises(ConfigurationError, match="requires a tool registry"):
-        ReActPlanner(llm=None, tool_registry=None)
+def _catalog_names(planner: ReActPlanner) -> list:
+    """The tool names the planner's rendered catalog lists, in order."""
+    prompt = planner._prepare_and_build_messages(HISTORY, "go")[0].content
+    catalog = prompt.split("# --- Available Tools ---", 1)[1].split("# ---", 1)[0]
+    return [
+        line[2:].split(":", 1)[0] for line in catalog.splitlines() if line[:2] == "- "
+    ]
 
-    planner = ReActPlanner(llm=None, tool_registry=_registry(1))
-    with pytest.raises(ConfigurationError, match="requires a tool registry"):
-        planner.tool_registry = None
+
+def test_a_planner_built_without_a_registry_offers_only_final_answer():
+    """No registry means no tools: an empty registry and a catalog of final_answer."""
+    planner = ReActPlanner(None)
+    assert isinstance(planner.tool_registry, ToolRegistry)
+    assert planner.tool_registry.get_all_tools() == {}
+    assert _catalog_names(planner) == ["final_answer"]
+
+
+def test_a_registry_built_for_none_takes_tools_registered_later():
+    """The registry a None gives is the planner's own, so later tools reach the catalog."""
+    planner = ReActPlanner(None)
+    planner.tool_registry.register_tool(_make_tool("tool_00"))
+    assert _catalog_names(planner) == ["tool_00", "final_answer"]
+
+
+def test_assigning_none_gives_a_fresh_empty_registry():
+    """The setter follows the constructor's rule: None is an empty registry."""
+    registry = _registry(1)
+    planner = ReActPlanner(None, registry)
+    assert _catalog_names(planner) == ["tool_00", "final_answer"]
+    planner.tool_registry = None
+    assert planner.tool_registry is not registry
+    assert planner.tool_registry.get_all_tools() == {}
+    assert _catalog_names(planner) == ["final_answer"]
 
 
 def test_invalidate_prompt_cache_picks_up_in_place_mutation():

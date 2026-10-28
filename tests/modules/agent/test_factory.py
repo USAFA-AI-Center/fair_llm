@@ -273,8 +273,8 @@ def test_load_prompts_into_agent_reaches_model_after_first_plan(tmp_path) -> Non
     agent = SimpleAgent(
         llm,
         planner,
-        ToolExecutor(registry),
         WorkingMemory(),
+        tool_executor=ToolExecutor(registry),
     )
     history = [Message(role="user", content="hi")]
     planner._prepare_and_build_messages(history, "go")  # primes the cache
@@ -504,8 +504,8 @@ def _worker(tool):
     return SimpleAgent(
         llm,
         ReActPlanner(llm, registry),
-        ToolExecutor(registry),
         WorkingMemory(),
+        tool_executor=ToolExecutor(registry),
         stateless=True,
     )
 
