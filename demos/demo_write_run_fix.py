@@ -1,16 +1,17 @@
 # <NEEDS_WORK>
 """
-Write, run, fix: an agent edits code until the application's check passes.
+Run, fix: an agent repairs buggy code until the application's check passes.
 
 Overview:
-    The application writes task.md, the spec of one function, and check.py,
-    its own check of that function, into a temporary case folder. The agent
-    writes solution.py, runs check.py, and edits solution.py until check.py
-    exits 0; that exit code, not the model's claim, decides whether it works.
+    The application writes task.md, the spec of one function, a solution.py
+    that implements it with bugs, and check.py, its own check of that
+    function, into a temporary case folder. The agent runs check.py, reads
+    what fails, and edits or rewrites solution.py until check.py exits 0; that
+    exit code, not the model's claim, decides whether it works.
 
 Teaches:
-    - WriteFileTool, EditFileTool, ReplaceFileTool, ReadFileTool: create,
-        change, rewrite and read the files of one folder
+    - EditFileTool, ReplaceFileTool, ReadFileTool: change, rewrite and read
+        the files of one folder
     - RunPythonTool: runs a script of the folder in an isolated child; a
         BoundedRunEvent reports the isolation level the child reached
     - BasicSecurityManager.from_settings: the security manager that confines
@@ -18,9 +19,9 @@ Teaches:
     - ToolCallPostEvent.output: a call's typed output, here a PythonRunResult
 
 You will see:
-    Each file the agent writes or rewrites, each edit, and each run with its
-    exit code and output, then the verdict from the last run of check.py and
-    solution.py as it is on disk.
+    The buggy solution.py the agent starts from, each edit and rewrite it
+    makes, and each run with its exit code and output, then the verdict from
+    the last run of check.py and solution.py as it is on disk.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -54,7 +55,6 @@ from fairlib import (
     ToolExecutor,
     ToolRegistry,
     WorkingMemory,
-    WriteFileTool,
     settings,
 )
 
@@ -63,7 +63,7 @@ MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen3-coder-30b")
 # Each run of a script is stopped after this many seconds.
 RUN_WALL_SECONDS = 30
 
-# Enough agent steps for several write-run-fix rounds.
+# Enough agent steps for several run-fix rounds.
 MAX_STEPS = 20
 
 # How many lines of each output stream of a run the console shows.
@@ -72,8 +72,8 @@ OUTPUT_TAIL_LINES = 20
 TASK_MD = """\
 # parse_duration
 
-Write solution.py defining parse_duration(text), which returns the number of
-seconds a duration string stands for, as an int.
+parse_duration(text) returns the number of seconds a duration string stands
+for, as an int.
 
 - A duration is one or more parts written together, each a whole number
   followed by a unit: h (hours), m (minutes) or s (seconds). "1h30m" is
@@ -84,6 +84,30 @@ seconds a duration string stands for, as an int.
 - Anything else raises ValueError: an empty string, a unit out of order or
   repeated, a number without a unit, a unit without a number, a space, a
   sign, or a decimal point.
+"""
+
+# The application's starting code: it implements most of the spec, and
+# check.py fails on it.
+BUGGY_SOLUTION_PY = """\
+UNIT_SECONDS = {"h": 360, "m": 60, "s": 1}
+
+
+def parse_duration(text):
+    total = 0
+    number = ""
+    for char in text:
+        if char.isdigit():
+            number += char
+        elif char in UNIT_SECONDS:
+            if not number:
+                raise ValueError(f"unit {char!r} without a number")
+            total += int(number) * UNIT_SECONDS[char]
+            number = ""
+        else:
+            raise ValueError(f"unexpected character {char!r}")
+    if number:
+        raise ValueError(f"number {number!r} without a unit")
+    return total
 """
 
 # The application's check. The agent may read it and run it; its exit code
@@ -134,11 +158,11 @@ sys.exit(1 if failures else 0)
 """
 
 QUESTION = (
-    "Implement the function this spec describes, in solution.py:\n\n"
+    "solution.py in the folder implements this spec:\n\n"
     f"{TASK_MD}\n"
-    "check.py in the folder is the check of it, and it alone decides whether "
-    "your code works. Run check.py, and keep fixing solution.py until it "
-    "exits 0."
+    "but check.py, the check of it, fails. check.py alone decides whether the "
+    "code works. Fix solution.py until check.py exits 0, without changing "
+    "check.py."
 )
 
 
@@ -163,9 +187,9 @@ class CaseLog:
         self.sandbox_line = ""
 
     def on_tool_call(self, event: ToolCallPostEvent) -> None:
-        """Print one returned tool call: a write, an edit, or a run's outcome."""
+        """Print one returned tool call: a rewrite, an edit, or a run's outcome."""
         tool_input = event.tool_input if isinstance(event.tool_input, dict) else {}
-        if event.tool_name in ("write_file", "replace_file"):
+        if event.tool_name == "replace_file":
             print(f"\n[{event.tool_name} {tool_input.get('path')}]")
             print(indented(str(tool_input.get("content", ""))))
         elif event.tool_name == "edit_file":
@@ -208,9 +232,8 @@ class CaseLog:
 
 
 def build_agent(llm: HuggingFaceAdapter, case: Path) -> SimpleAgent:
-    """An agent whose tools write, edit, rewrite, read and run case-folder files."""
+    """An agent whose tools edit, rewrite, read and run case-folder files."""
     registry = ToolRegistry()
-    registry.register_tool(WriteFileTool(case))
     registry.register_tool(EditFileTool(case))
     registry.register_tool(ReplaceFileTool(case))
     registry.register_tool(ReadFileTool(case))
@@ -226,7 +249,7 @@ def build_agent(llm: HuggingFaceAdapter, case: Path) -> SimpleAgent:
     planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a programming agent working in one case folder. check.py is "
-        "the application's check of the code you write, and only its exit code "
+        "the application's check of solution.py, and only its exit code "
         "says whether the code works. Run check.py with run_python after "
         "every change, and read every FAIL line and any traceback in its "
         "output. Repeat until run_python reports exit 0 for "
@@ -250,9 +273,14 @@ async def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         case = Path(tmp).resolve()
         (case / "task.md").write_text(TASK_MD)
+        (case / "solution.py").write_text(BUGGY_SOLUTION_PY)
         (case / "check.py").write_text(CHECK_PY)
         print(f"Case folder: {case}")
         print(f"\ntask.md:\n{indented(TASK_MD)}")
+        print(
+            "\nsolution.py, the application's starting code:\n"
+            f"{indented(BUGGY_SOLUTION_PY)}"
+        )
         print(f"\ncheck.py, written by the application:\n{indented(CHECK_PY)}\n")
 
         agent = build_agent(llm, case)
@@ -288,11 +316,8 @@ async def main() -> None:
             ending = "timed out" if last.timed_out else f"exited {last.exit_code}"
             print(f"Verdict: not working. The last run of check.py {ending}.")
 
-        solution = case / "solution.py"
-        if solution.is_file():
-            print(f"\nsolution.py on disk:\n{indented(solution.read_text())}")
-        else:
-            print("\nThe agent never wrote solution.py.")
+        solution = (case / "solution.py").read_text()
+        print(f"\nsolution.py on disk:\n{indented(solution)}")
 
 
 if __name__ == "__main__":
