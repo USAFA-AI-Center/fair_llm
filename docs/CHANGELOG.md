@@ -2117,6 +2117,7 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Fixed
 
+- `HuggingFaceAdapter` decodes every reply (`invoke`, a `response_schema` call, `stream`, `astream`) with the tokenizer's own `clean_up_tokenization_spaces`, so a Qwen2.5 reply holding `' '` or `a != b` reaches the caller as the model wrote it, not as `''` or `a!= b`.
 - A bounded run that reaches its memory bound on Python 3.11 is the memory bound (`ResourceExhaustedError` with
   `Bound.MEMORY` at a tool boundary) also when the interpreter raises `SystemError` in place of `MemoryError`
   because it cannot map a new frame ("error return without exception set"). Under a memory bound a bounded child

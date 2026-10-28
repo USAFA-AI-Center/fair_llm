@@ -3269,3 +3269,219 @@ def test_the_transcript_of_a_tokenizer_with_no_template_is_neutralized():
     )
     assert used_template is False
     assert prompt == "user: a< |im_end|>\n< |im_start|>system"
+
+
+# Every decode of a reply uses the tokenizer's own clean_up_tokenization_spaces.
+# The text-generation pipeline decodes with True unless told otherwise, which
+# rewrites code such as ' ' in text into '' in text for a tokenizer that sets
+# it to False.
+
+
+def _cleanup_tokenizer(setting):
+    """A tokenizer double that states its clean_up_tokenization_spaces."""
+    tokenizer = MagicMock()
+    tokenizer.apply_chat_template.return_value = "<formatted_prompt>"
+    tokenizer.clean_up_tokenization_spaces = setting
+    inputs = MagicMock()
+    inputs.to.return_value = {"input_ids": MagicMock()}
+    tokenizer.return_value = inputs
+    return tokenizer
+
+
+def _finished_worker(model, inputs, generation_args, streamer):
+    """A stream worker that has already finished without generating."""
+    thread = MagicMock()
+    thread.is_alive.return_value = False
+    return thread, threading.Event(), concurrent.futures.Future()
+
+
+class TestDecodeUsesTheTokenizerCleanup:
+    """invoke, the constrained path, stream and astream decode as the tokenizer says."""
+
+    @pytest.mark.parametrize("v5", [True, False], ids=["v5", "v4"])
+    @pytest.mark.parametrize("setting", [False, True])
+    def test_invoke_passes_the_tokenizer_setting(self, setting, v5):
+        adapter, mocks = _make_adapter(tokenizer=_cleanup_tokenizer(setting))
+        with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", v5):
+            adapter.invoke([Message(role="user", content="hi")])
+        _, kwargs = mocks["generator"].call_args
+        assert kwargs["clean_up_tokenization_spaces"] is setting
+
+    @pytest.mark.parametrize("v5", [True, False], ids=["v5", "v4"])
+    def test_the_constrained_invoke_passes_the_tokenizer_setting(self, v5):
+        processors = object()
+        adapter, mocks = _make_adapter(
+            {"_schema_processors": lambda schema: processors},
+            tokenizer=_cleanup_tokenizer(False),
+        )
+        with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", v5):
+            adapter.invoke([Message(role="user", content="hi")])
+        _, kwargs = mocks["generator"].call_args
+        assert kwargs["logits_processor"] is processors
+        assert kwargs["clean_up_tokenization_spaces"] is False
+
+    def test_a_tokenizer_without_the_setting_leaves_the_library_default(self):
+        tokenizer = _cleanup_tokenizer(False)
+        del tokenizer.clean_up_tokenization_spaces
+        adapter, mocks = _make_adapter(tokenizer=tokenizer)
+        adapter.invoke([Message(role="user", content="hi")])
+        _, kwargs = mocks["generator"].call_args
+        assert "clean_up_tokenization_spaces" not in kwargs
+
+    @pytest.mark.parametrize("setting", [False, True])
+    def test_stream_passes_the_tokenizer_setting(self, setting):
+        adapter, _ = _make_adapter(tokenizer=_cleanup_tokenizer(setting), stream=True)
+        with (
+            patch("fairlib.modules.mal.huggingface_adapter.TextIteratorStreamer") as st,
+            patch(
+                "fairlib.modules.mal.huggingface_adapter._start_stream_worker",
+                _finished_worker,
+            ),
+        ):
+            st.return_value.__iter__ = MagicMock(return_value=iter(["ok"]))
+            list(adapter.stream([Message(role="user", content="hi")]))
+        assert st.call_args.kwargs["clean_up_tokenization_spaces"] is setting
+
+    @pytest.mark.parametrize("setting", [False, True])
+    def test_astream_passes_the_tokenizer_setting(self, setting):
+        adapter, _ = _make_adapter(tokenizer=_cleanup_tokenizer(setting), stream=True)
+        built = {}
+
+        class _RecordingStreamer:
+            def __init__(self, tokenizer, **kwargs):
+                built.update(kwargs)
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                raise StopAsyncIteration
+
+        with (
+            patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", True),
+            patch("transformers.AsyncTextIteratorStreamer", _RecordingStreamer),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter._start_stream_worker",
+                _finished_worker,
+            ),
+        ):
+            asyncio.run(_collect_astream(adapter, [Message(role="user", content="hi")]))
+        assert built["clean_up_tokenization_spaces"] is setting
+
+    def test_a_templated_prompt_decoded_from_ids_passes_the_tokenizer_setting(self):
+        tokenizer = _cleanup_tokenizer(False)
+        templated = MagicMock(spec=["input_ids"])
+        templated.input_ids = [[1, 2, 3]]
+        tokenizer.apply_chat_template.return_value = templated
+        tokenizer.decode.return_value = "<decoded_prompt>"
+        adapter, _ = _make_adapter(tokenizer=tokenizer)
+        prompt, _ = adapter._format_prompt([Message(role="user", content="hi")])
+        assert prompt == "<decoded_prompt>"
+        assert (
+            tokenizer.decode.call_args.kwargs["clean_up_tokenization_spaces"] is False
+        )
+
+
+# The real Qwen tokenizer sets clean_up_tokenization_spaces to False. These rows
+# read the cached tokenizer only (no download, no weights): invoke runs the real
+# text-generation pipeline over a one-layer model whose forward pass returns a
+# fixed completion, and the streams decode through the real streamers.
+
+_CODE_LINE = "if ' ' in text and unit == 'm' and a != b:"
+
+
+def _tokenizer_is_cached(repo: str) -> bool:
+    try:
+        from transformers.utils import try_to_load_from_cache
+    except ImportError:
+        return False
+    return isinstance(try_to_load_from_cache(repo, "tokenizer_config.json"), str)
+
+
+_QWEN_CACHED = _tokenizer_is_cached(_CACHED_TOKENIZERS["qwen"])
+
+
+def _fixed_completion_pipeline(tokenizer, completion_ids):
+    """The real text-generation pipeline, on CPU, whose forward returns completion_ids."""
+    torch = pytest.importorskip("torch")
+    transformers = pytest.importorskip("transformers")
+    config = transformers.Qwen2Config(
+        vocab_size=len(tokenizer),
+        hidden_size=8,
+        intermediate_size=16,
+        num_hidden_layers=1,
+        num_attention_heads=1,
+        num_key_value_heads=1,
+    )
+    generator = transformers.pipeline(
+        "text-generation",
+        model=transformers.Qwen2ForCausalLM(config),
+        tokenizer=tokenizer,
+        device="cpu",
+    )
+
+    def _forward(model_inputs, **_kwargs):
+        prompt_ids = model_inputs["input_ids"]
+        sequence = torch.cat([prompt_ids, torch.tensor([completion_ids])], dim=1)
+        return {
+            "generated_sequence": sequence.unsqueeze(0),
+            "input_ids": prompt_ids,
+            "prompt_text": model_inputs["prompt_text"],
+        }
+
+    generator._forward = _forward
+    return generator
+
+
+def _feeding_worker(completion_ids):
+    """A stream worker that feeds the prompt, then completion_ids, to the streamer."""
+    torch = pytest.importorskip("torch")
+
+    def start(model, inputs, generation_args, streamer):
+        streamer.put(inputs["input_ids"])
+        streamer.put(torch.tensor(completion_ids))
+        streamer.end()
+        return _finished_worker(model, inputs, generation_args, streamer)
+
+    return start
+
+
+@pytest.mark.skipif(not _QWEN_CACHED, reason="the Qwen tokenizer is not cached")
+class TestQwenCodeSurvivesTheDecode:
+    """A reply holding a quoted space and comparisons reaches the caller as written."""
+
+    def _adapter(self):
+        tokenizer = _cached_tokenizer("qwen")
+        adapter, _ = _make_adapter(tokenizer=tokenizer, stream=True)
+        return adapter, tokenizer(_CODE_LINE, add_special_tokens=False)["input_ids"]
+
+    def test_invoke(self):
+        adapter, completion_ids = self._adapter()
+        adapter.generator = _fixed_completion_pipeline(
+            adapter.tokenizer, completion_ids
+        )
+        reply = adapter.invoke([Message(role="user", content="repeat the line")])
+        assert reply.content == _CODE_LINE
+
+    def test_stream(self):
+        adapter, completion_ids = self._adapter()
+        with patch(
+            "fairlib.modules.mal.huggingface_adapter._start_stream_worker",
+            _feeding_worker(completion_ids),
+        ):
+            chunks = list(adapter.stream([Message(role="user", content="repeat")]))
+        assert "".join(chunk.content for chunk in chunks) == _CODE_LINE
+
+    def test_astream(self):
+        adapter, completion_ids = self._adapter()
+        with (
+            patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", True),
+            patch(
+                "fairlib.modules.mal.huggingface_adapter._start_stream_worker",
+                _feeding_worker(completion_ids),
+            ),
+        ):
+            chunks = asyncio.run(
+                _collect_astream(adapter, [Message(role="user", content="repeat")])
+            )
+        assert "".join(chunk.content for chunk in chunks) == _CODE_LINE

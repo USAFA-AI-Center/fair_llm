@@ -343,6 +343,22 @@ def _cut_at_stop(text: str, stops: Sequence[str]) -> Tuple[str, bool]:
     return text[: min(found)], True
 
 
+def _decode_options(tokenizer: Any) -> Dict[str, bool]:
+    """The tokenizer's own clean_up_tokenization_spaces, for every decode here.
+
+    The text-generation pipeline decodes with clean_up_tokenization_spaces
+    set to True unless told otherwise, overriding a tokenizer that sets it to
+    False (Qwen2.5 does), and the cleanup rewrites code: ' ' in text becomes
+    '' in text and a != b becomes a!= b. Every decode passes the tokenizer's
+    own setting, so the pipeline and the streamers agree with it. A tokenizer
+    that states no such setting leaves the library default in place.
+    """
+    setting = getattr(tokenizer, "clean_up_tokenization_spaces", None)
+    if exact_isinstance(setting, bool):
+        return {"clean_up_tokenization_spaces": setting}
+    return {}
+
+
 class _StopStrings:
     """Stop generation at the first stop string; repr names the strings.
 
@@ -1358,7 +1374,9 @@ class HuggingFaceAdapter(AbstractChatModel):
         if hasattr(templated, "input_ids"):
             return (
                 self.tokenizer.decode(
-                    templated.input_ids[0], skip_special_tokens=False
+                    templated.input_ids[0],
+                    skip_special_tokens=False,
+                    **_decode_options(self.tokenizer),
                 ),
                 True,
             )
@@ -1502,6 +1520,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                         "return_full_text": False,
                         "add_special_tokens": add_special_tokens,
                         "stopping_criteria": stopping_criteria,
+                        **_decode_options(self.tokenizer),
                     }
                     if processors is not None:
                         call_args["logits_processor"] = processors
@@ -1512,6 +1531,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                         "return_full_text": False,
                         "add_special_tokens": add_special_tokens,
                         "stopping_criteria": stopping_criteria,
+                        **_decode_options(self.tokenizer),
                     }
                     if processors is not None:
                         generation_args["logits_processor"] = processors
@@ -1653,6 +1673,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                     skip_prompt=True,
                     skip_special_tokens=True,
                     timeout=self.timeout,
+                    **_decode_options(self.tokenizer),
                 )
                 stops = _stop_strings(generation_args.pop("stop", None))
                 cutter = _StopCutter(stops)
@@ -1763,6 +1784,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                     skip_prompt=True,
                     skip_special_tokens=True,
                     timeout=self.timeout,
+                    **_decode_options(self.tokenizer),
                 )
                 stops = _stop_strings(generation_args.pop("stop", None))
                 cutter = _StopCutter(stops)
