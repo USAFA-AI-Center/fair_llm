@@ -2,13 +2,13 @@
 """RunPythonTool runs a Python file of its root as a script in an isolated child.
 
 The tool runs in the agent's process, reads every file of its root there and
-hands fairlib's fixed driver to the security manager's
-asandbox_code_execution with the files as bindings; the driver writes copies
-into the child's own run directory and runs the entry file with runpy. The
-construction, the copy policy, the refusals and the result mapping are proven
-in-process with a manager double; the run itself is proven in the real
-isolated child through a ToolExecutor, skipped only where the kernel probe
-says the host cannot confine a child.
+runs fairlib's driver, code_drivers.run_script, through the security
+manager's arun_bounded at the isolated level with the files as its
+arguments; the driver writes copies into the child's own run directory and
+runs the entry file with runpy. The construction, the copy policy, the
+refusals and the result mapping are proven in-process with a manager double;
+the run itself is proven in the real isolated child through a ToolExecutor,
+skipped only where the kernel probe says the host cannot confine a child.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
     ConfigurationError,
     ResourceBoundExceededError,
+    ResourceExhaustedError,
     SandboxUnavailableError,
     SandboxWorkerError,
     ToolInvocationError,
@@ -42,18 +43,20 @@ from fairlib.core.sandbox import (
     JsonValue,
     PathGrants,
     RaisedInChild,
+    is_bounded_entry_point,
 )
 from fairlib.core.security_context import security_manager_scope
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools import run_python_tool as rpt
-from fairlib.modules.action.tools._rooted import REPORT_CAP_CHARS, TRUNCATED
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.action.tools.run_python_tool import (
     PythonRunResult,
     RunPythonInput,
     RunPythonTool,
 )
+from fairlib.modules.security import code_drivers
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.code_drivers import REPORT_CAP_CHARS, TRUNCATED
 from tests.modules.conftest import linux_only, supported_host_only
 
 WALL = 60
@@ -74,6 +77,7 @@ def _result(
     *,
     raised: Optional[RaisedInChild] = None,
     stderr: str = "",
+    isolation: IsolationLevel = IsolationLevel.ISOLATED,
 ) -> BoundedResult:
     return BoundedResult(
         value=value,
@@ -81,7 +85,7 @@ def _result(
         stdout="",
         stderr=stderr,
         truncated=frozenset(),
-        isolation=IsolationLevel.ISOLATED,
+        isolation=isolation,
         exit_status=0,
         duration_seconds=0.1,
     )
@@ -92,7 +96,7 @@ def _driver_value(exit_code: Any = 0, stdout: Any = "", stderr: Any = "") -> Any
 
 
 class _FakeManager(AbstractSecurityManager):
-    """A manager double whose code run returns or raises what it is given."""
+    """A manager double whose bounded run records its call and returns or raises what it is given."""
 
     def __init__(
         self,
@@ -107,15 +111,24 @@ class _FakeManager(AbstractSecurityManager):
     def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
         return True
 
-    async def asandbox_code_execution(
+    async def arun_bounded(
         self,
-        code: str,
+        entry_point: str,
+        arguments: Mapping[str, JsonValue],
         *,
-        language: str = "python",
-        bindings: Optional[Mapping[str, JsonValue]] = None,
         bounds: Optional[ComputeBounds] = None,
+        required: IsolationLevel = IsolationLevel.BOUNDED,
+        tool_name: Optional[str] = None,
     ) -> BoundedResult:
-        self.calls.append({"code": code, "bindings": bindings, "bounds": bounds})
+        self.calls.append(
+            {
+                "entry_point": entry_point,
+                "arguments": arguments,
+                "bounds": bounds,
+                "required": required,
+                "tool_name": tool_name,
+            }
+        )
         if self.error is not None:
             raise self.error
         return self.result
@@ -142,7 +155,8 @@ def _sent(manager: _FakeManager) -> dict[str, bytes]:
     """The files the one call sent, decoded."""
     (call,) = manager.calls
     return {
-        path: base64.b64decode(data) for path, data in call["bindings"]["files"].items()
+        path: base64.b64decode(data)
+        for path, data in call["arguments"]["files"].items()
     }
 
 
@@ -243,18 +257,38 @@ def test_every_file_of_the_root_is_sent_byte_for_byte(case):
         "pkg/data.bin": bytes(range(256)),
         "latin.txt": "caf\u00e9".encode("latin-1"),
     }
-    assert manager.calls[0]["bindings"]["entry"] == "main.py"
+    assert manager.calls[0]["arguments"]["entry"] == "main.py"
 
 
-def test_the_files_reach_the_child_only_as_bindings(case):
-    marker = "ENTRY_MARKER_5d1c"
-    (case / "main.py").write_text(f"print({marker!r})\n")
+def test_the_driver_runs_at_the_isolated_level_named_for_the_tool(case):
+    (case / "main.py").write_text("print(1)\n")
     manager = _FakeManager()
     _call(manager, case)
-    code = manager.calls[0]["code"]
-    assert code == rpt._DRIVER
-    assert marker not in code
-    assert set(manager.calls[0]["bindings"]) == {"files", "entry"}
+    (call,) = manager.calls
+    assert call["entry_point"] == rpt._SCRIPT_DRIVER
+    assert call["required"] is IsolationLevel.ISOLATED
+    assert call["tool_name"] == "run_python"
+    assert set(call["arguments"]) == {"files", "entry"}
+
+
+def test_the_driver_name_is_the_registered_run_script():
+    module, _, function = rpt._SCRIPT_DRIVER.partition(":")
+    assert module == code_drivers.__name__
+    assert getattr(code_drivers, function) is code_drivers.run_script
+    assert is_bounded_entry_point(code_drivers.run_script)
+
+
+def test_a_result_below_the_isolated_level_is_refused(case):
+    (case / "main.py").write_text("print(1)\n")
+    weaker = _result(_driver_value(), isolation=IsolationLevel.BOUNDED)
+    with pytest.raises(SandboxUnavailableError) as caught:
+        _call(_FakeManager(result=weaker), case)
+    assert caught.value.required is IsolationLevel.ISOLATED
+
+
+def test_no_manager_is_refused_before_the_root_is_read(case):
+    with pytest.raises(SandboxUnavailableError):
+        _call(None, case, "missing.py")
 
 
 def test_an_entry_in_a_subdirectory_is_named_by_its_relative_path(case):
@@ -262,7 +296,7 @@ def test_an_entry_in_a_subdirectory_is_named_by_its_relative_path(case):
     (case / "src" / "app.py").write_text("print(1)\n")
     manager = _FakeManager()
     _call(manager, case, "src/app.py")
-    assert manager.calls[0]["bindings"]["entry"] == "src/app.py"
+    assert manager.calls[0]["arguments"]["entry"] == "src/app.py"
 
 
 def test_bytecode_caches_are_not_sent(case):
@@ -660,3 +694,62 @@ class TestInTheIsolatedChild:
         status, text = _run(case)
         assert status == "exit 0", text
         assert "STDOUT:\n/tmp/run/solution.py and run/solution.py\n" in text
+
+
+_MEMORY_BOUND = 512 * 1024 * 1024
+
+
+def _driver_arguments(source: str) -> dict[str, JsonValue]:
+    return {
+        "files": {"main.py": base64.b64encode(source.encode()).decode("ascii")},
+        "entry": "main.py",
+    }
+
+
+@linux_only
+@supported_host_only
+@pytest.mark.usefixtures("work_root")
+class TestAMemoryErrorInTheScript:
+    """A MemoryError in the script is the run's, never an exit code."""
+
+    def test_under_a_memory_bound_it_is_the_memory_bound(self):
+        bounds = ComputeBounds(memory_bytes=_MEMORY_BOUND, wall_seconds=WALL)
+        with pytest.raises(ResourceBoundExceededError) as caught:
+            asyncio.run(
+                BasicSecurityManager().arun_bounded(
+                    rpt._SCRIPT_DRIVER,
+                    _driver_arguments("held = bytearray(2 * 1024**3)\n"),
+                    bounds=bounds,
+                    required=IsolationLevel.ISOLATED,
+                    tool_name="run_python",
+                )
+            )
+        assert caught.value.bound is Bound.MEMORY
+        assert caught.value.limit == _MEMORY_BOUND
+
+    def test_with_no_memory_bound_it_is_a_raise_with_no_exit_code(self):
+        result = asyncio.run(
+            BasicSecurityManager().arun_bounded(
+                rpt._SCRIPT_DRIVER,
+                _driver_arguments("held = bytearray(2**60)\n"),
+                bounds=ComputeBounds(wall_seconds=WALL),
+                required=IsolationLevel.ISOLATED,
+                tool_name="run_python",
+            )
+        )
+        assert result.isolation is IsolationLevel.ISOLATED
+        assert result.raised is not None
+        assert result.raised.type_name == "MemoryError"
+        outcome = rpt._outcome(result)
+        assert (outcome.exit_code, outcome.timed_out) == (None, False)
+        assert "MemoryError" in outcome.stderr
+
+    def test_through_the_executor_under_the_settings_bound_the_run_is_exhausted(
+        self, case, compute
+    ):
+        compute(memory_bytes=_MEMORY_BOUND, wall_seconds=120)
+        (case / "main.py").write_text("held = bytearray(2 * 1024**3)\n")
+        with pytest.raises(ResourceExhaustedError) as caught:
+            asyncio.run(_executor(case).aexecute("run_python", {"file": "main.py"}))
+        assert caught.value.bound is Bound.MEMORY
+        assert caught.value.tool_name == "run_python"

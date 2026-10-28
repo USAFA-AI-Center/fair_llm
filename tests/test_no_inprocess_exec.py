@@ -7,21 +7,23 @@ builtins however the module is reached (an import alias, a name it is
 assigned to, sys.modules, an import by a constant name, vars or __dict__),
 imported from builtins under any name, or through getattr on builtins with
 any name, a computed one included - is in modules/security/code_run.py,
-whose entry point refuses to run unless its process is confined. runpy and code are never imported in fairlib/, and
-pickle and marshal never in the security package or core/sandbox.py, the
-code that reads what a child sends back, nor in the memory package, whose
-stores read index files from disk. pytest is never imported in
-fairlib/: the code execution tool's driver imports it inside the isolated
-child, from source text the scan does not parse. A module is loaded from a
-file path (spec_from_file_location, exec_module, run_path) only by the
-sandbox worker, which loads fairlib's own confinement module.
+whose entry point refuses to run unless its process is confined. code is
+never imported in fairlib/, and runpy and pytest only in
+modules/security/code_drivers.py, inside a driver and after its confinement
+check: each driver refuses to run unless its process is confined, as
+run_code does. pickle and marshal are never imported in the security package
+or core/sandbox.py, the code that reads what a child sends back, nor in the
+memory package, whose stores read index files from disk. A module is loaded
+from a file path (spec_from_file_location, exec_module, run_path) only by the
+sandbox worker, which loads fairlib's own confinement module, and by the
+script driver's run_path, which runs the model's file after that same check.
 
 Starting a process is held to a fixed set of files: the bounded runner that
 spawns every child, the selftest tool that proves a child's confinement,
 and the shell tool, which starts its command only inside its own isolated
 child. The shipped tools that run model-written text reach it only through
-a child; the code execution tool hands it to the manager's
-asandbox_code_execution and starts nothing itself.
+a child: the run-Python tool and the code execution tool run their drivers
+through the manager's arun_bounded, and neither starts anything itself.
 """
 
 from __future__ import annotations
@@ -41,6 +43,10 @@ ALLOWED_EXEC_FILES = frozenset({Path("modules/security/code_run.py")})
 BANNED_EVERYWHERE = frozenset({"runpy", "code", "pytest", "_pytest"})
 FILE_LOAD_NAMES = frozenset({"spec_from_file_location", "exec_module", "run_path"})
 ALLOWED_FILE_LOAD_FILES = frozenset({Path("modules/security/sandbox_worker.py")})
+DRIVER_FILE = Path("modules/security/code_drivers.py")
+DRIVER_IMPORTS = frozenset({"runpy", "pytest"})
+DRIVER_FILE_LOADS = frozenset({".run_path"})
+DRIVER_CHECK = "_refuse_unconfined"
 IMPORT_FUNCTIONS = frozenset({"__import__", "import_module"})
 BANNED_IN_SANDBOX_CODE = frozenset({"pickle", "marshal"})
 
@@ -335,9 +341,20 @@ def test_only_the_sandbox_worker_loads_a_module_from_a_file() -> None:
     loading = {
         path.relative_to(FAIRLIB)
         for path in _sources()
-        if _file_loads(ast.parse(path.read_text(), str(path)))
+        if [
+            spelling
+            for _, spelling in _file_loads(ast.parse(path.read_text(), str(path)))
+            if path.relative_to(FAIRLIB) != DRIVER_FILE
+            or spelling not in DRIVER_FILE_LOADS
+        ]
     }
     assert loading == ALLOWED_FILE_LOAD_FILES
+
+
+def test_the_driver_loads_a_file_only_by_run_path() -> None:
+    path = FAIRLIB / DRIVER_FILE
+    loads = {spelling for _, spelling in _file_loads(ast.parse(path.read_text()))}
+    assert loads == DRIVER_FILE_LOADS
 
 
 @pytest.mark.parametrize(
@@ -359,14 +376,44 @@ def test_the_file_load_scan_catches_every_spelling(source: str, spelling: str) -
     assert [name for _, name in _file_loads(ast.parse(source))] == [spelling]
 
 
-def test_runpy_code_and_pytest_are_never_imported() -> None:
+def test_runpy_code_and_pytest_are_never_imported_outside_the_driver() -> None:
     offenders = [
         f"{path.relative_to(FAIRLIB)}:{line}: {root}"
         for path in _sources()
         for line, root in _imported_roots(ast.parse(path.read_text(), str(path)))
         if root in BANNED_EVERYWHERE
+        and (path.relative_to(FAIRLIB) != DRIVER_FILE or root not in DRIVER_IMPORTS)
     ]
     assert offenders == []
+
+
+def _checks_first(function: ast.FunctionDef, index: int) -> bool:
+    """Whether a statement before index of function's body calls the confinement check."""
+    return any(
+        isinstance(statement, ast.Expr)
+        and isinstance(statement.value, ast.Call)
+        and isinstance(statement.value.func, ast.Name)
+        and statement.value.func.id == DRIVER_CHECK
+        for statement in function.body[:index]
+    )
+
+
+def test_the_drivers_import_runpy_and_pytest_only_after_their_confinement_check() -> (
+    None
+):
+    """Each runner import sits in a module-level function, after a statement that checks."""
+    tree = ast.parse((FAIRLIB / DRIVER_FILE).read_text())
+    imports = [root for _, root in _imported_roots(tree) if root in DRIVER_IMPORTS]
+    checked = [
+        (function.name, root, _checks_first(function, index))
+        for function in tree.body
+        if isinstance(function, ast.FunctionDef)
+        for index, statement in enumerate(function.body)
+        for _, root in _imported_roots(statement)
+        if root in DRIVER_IMPORTS
+    ]
+    assert checked == [("run_script", "runpy", True), ("run_tests", "pytest", True)]
+    assert len(imports) == len(checked)
 
 
 def test_pickle_and_marshal_stay_out_of_the_sandbox_code() -> None:

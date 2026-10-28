@@ -8,7 +8,9 @@ for the isolated child to import it. Each function is reachable only
 through a security manager's bounded run. Each one that runs for a while
 takes the seconds after which it ends itself, so a failed proof never
 leaves a process behind, and each one that starts a process reports its
-pid so the caller can account for it.
+pid so the caller can account for it. The programs those processes run are
+the files in the selftest_probes folder beside this module, started by
+path as python -I with that file, so each imports nothing of fairlib.
 """
 
 import asyncio
@@ -78,34 +80,24 @@ _PR_SET_DUMPABLE = 4
 _NULL_DEVICE = os.makedev(1, 3) if hasattr(os, "makedev") else -1
 """The device number of the null device on Linux."""
 
-_GRANDCHILD_SOURCE = """
-import os, signal, sys, time
-seconds, ignore_sigterm, ready_fd = float(sys.argv[1]), sys.argv[2] == "1", int(sys.argv[3])
-if ignore_sigterm:
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
-os.write(ready_fd, b"1")
-os.close(ready_fd)
-deadline = time.monotonic() + seconds
-while time.monotonic() < deadline:
-    time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
-"""
+_PROBE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "selftest_probes")
+"""The folder of the probe programs, shipped beside this module."""
+
+
+def _probe_path(name: str) -> str:
+    """The path of the probe program name, which a process runs as python -I <path>.
+
+    The probes import the standard library only, and -I keeps the folder
+    they sit in off the import path, so the process imports nothing of
+    fairlib.
+    """
+    return os.path.join(_PROBE_DIR, f"{name}.py")
+
 
 _DESCRIPTOR_SCAN_LIMIT = 1024
 """Descriptors below this number are scanned. The scan asks fstat of each
 number, because an isolated child cannot read /proc; the bounded child's
 own channels sit far below it."""
-
-_DESCRIPTOR_SOURCE = """
-import json, os, sys
-held = []
-for fd in range(int(sys.argv[2])):
-    try:
-        os.fstat(fd)
-    except OSError:
-        continue
-    held.append(fd)
-os.write(int(sys.argv[1]), json.dumps(held).encode("ascii"))
-"""
 
 
 def _start_grandchild(
@@ -119,8 +111,7 @@ def _start_grandchild(
             [
                 sys.executable,
                 "-I",
-                "-c",
-                _GRANDCHILD_SOURCE,
+                _probe_path("sleeper"),
                 repr(seconds),
                 "1" if ignore_sigterm else "0",
                 str(ready_write),
@@ -365,8 +356,7 @@ def grandchild_descriptors(inherit: bool = False) -> list[int]:
             [
                 sys.executable,
                 "-I",
-                "-c",
-                _DESCRIPTOR_SOURCE,
+                _probe_path("descriptors"),
                 str(report_write),
                 str(_DESCRIPTOR_SCAN_LIMIT),
             ],
@@ -486,49 +476,6 @@ def load_library(library: str) -> str:
         return exception_text(exc)
     return ""
 
-
-_ESCAPE_GRANDCHILD_SOURCE = """
-import ctypes, errno, json, os, resource, sys
-agent = int(sys.argv[1])
-clone_newuser = 0x10000000
-
-def attempt(call):
-    try:
-        call()
-    except OSError as exc:
-        return errno.errorcode.get(exc.errno, str(exc.errno))
-    return "ok"
-
-def unshare_user():
-    libc = ctypes.CDLL(None, use_errno=True)
-    if libc.unshare(clone_newuser) != 0:
-        code = ctypes.get_errno()
-        raise OSError(code, os.strerror(code))
-
-def set_dumpable():
-    libc = ctypes.CDLL(None, use_errno=True)
-    if libc.prctl(4, 1, 0, 0, 0) != 0:
-        code = ctypes.get_errno()
-        raise OSError(code, os.strerror(code))
-
-def set_core(soft, hard):
-    try:
-        resource.setrlimit(resource.RLIMIT_CORE, (soft, hard))
-    except ValueError:
-        raise OSError(errno.EPERM, "the core size limit was not changed")
-
-core_before = list(resource.getrlimit(resource.RLIMIT_CORE))
-
-print(json.dumps({
-    "kill agent": attempt(lambda: os.kill(agent, 0)),
-    "unshare user namespace": attempt(unshare_user),
-    "setsid": attempt(os.setsid),
-    "set dumpable": attempt(set_dumpable),
-    "raise core limit": attempt(lambda: set_core(4096, 4096)),
-    "lower core limit": attempt(lambda: set_core(0, core_before[1])),
-    "core limit": core_before,
-}))
-"""
 
 _SOCKET_FAMILIES: tuple[str, ...] = (
     "AF_INET",
@@ -829,7 +776,7 @@ def _grandchild_attempts(agent: int) -> dict[str, str]:
     """What a process the child starts meets, and whether it starts at all."""
     try:
         completed = subprocess.run(
-            [sys.executable, "-I", "-c", _ESCAPE_GRANDCHILD_SOURCE, str(agent)],
+            [sys.executable, "-I", _probe_path("escapes"), str(agent)],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             check=False,

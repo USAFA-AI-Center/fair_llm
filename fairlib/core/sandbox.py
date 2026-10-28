@@ -202,8 +202,10 @@ CODE_RUN_ENTRY_POINT = "fairlib.modules.security.code_run:run_code"
 """The entry point that runs model-written code inside an isolated child.
 
 AbstractSecurityManager.sandbox_code_execution runs it, always at
-IsolationLevel.ISOLATED, and nothing else in fairlib runs code it was
-handed as text."""
+IsolationLevel.ISOLATED. Model-written code runs only in an isolated child
+that has checked its own confinement: through this entry point, or through
+a code tool's driver, such as the run_tests CodeExecutionTool runs or the
+run_script RunPythonTool runs."""
 
 
 _SECONDS = "seconds"

@@ -81,8 +81,8 @@ class AbstractSecurityManager(abc.ABC):
     never as a total, and the removal of the child's work directory after the
     kill is not time-bounded either. BOUNDED is for fairlib's own compute,
     never for model-written code. The second is execution of model-written code
-    through sandbox_code_execution, which runs it in a child at
-    IsolationLevel.ISOLATED and never in this process: the child reads only the
+    only in a child at IsolationLevel.ISOLATED, never in this process, through
+    sandbox_code_execution or a code tool's driver: the child reads only the
     interpreter, its libraries and the code it runs, writes only its own working
     directory, opens no network or listening socket (only a connected Unix
     stream pair) and signals nothing outside its own process group. A host or a
@@ -91,8 +91,13 @@ class AbstractSecurityManager(abc.ABC):
     Landlock and seccomp confinement in its own process, so a manager that
     reaches the isolated level by another mechanism, such as a container or a
     microVM, overrides sandbox_code_execution and asandbox_code_execution.
-    Alongside both, input validation inspects data from external sources (users,
-    tools) so it is safe and conforms to the expected format.
+    That override serves the callers of those two methods. CodeExecutionTool
+    and RunPythonTool each run their own driver through arun_bounded at the
+    isolated level, and the driver checks the same confinement in its own
+    process, so the tools need fairlib's isolated worker, as ShellTool does.
+    Alongside both, input
+    validation inspects data from external sources (users, tools) so it is
+    safe and conforms to the expected format.
 
     Capability enforcement is opt-in by design for 1.0: a manager with no
     capability bag enforces no grants. The inherited check_tool_capability,
@@ -155,7 +160,11 @@ class AbstractSecurityManager(abc.ABC):
         refuses otherwise. A manager that reaches the isolated level by
         another mechanism, such as a container or a microVM, overrides this
         method and asandbox_code_execution, and keeps the nested-run rule
-        run_bounded states.
+        run_bounded states. That override serves the callers of these two
+        methods. CodeExecutionTool and RunPythonTool each run their own
+        driver through arun_bounded at the isolated level, and the driver
+        checks its own confinement as the code-run entry point does, so the
+        tools need fairlib's isolated worker, as ShellTool does.
 
         The code runs as a module body whose globals are the bindings. The
         result's value is the JSON value the code leaves in a global named
@@ -192,7 +201,7 @@ class AbstractSecurityManager(abc.ABC):
             bounds=bounds,
             required=IsolationLevel.ISOLATED,
         )
-        return _reached_level(self, result, IsolationLevel.ISOLATED)
+        return require_reached_level(self, result, IsolationLevel.ISOLATED)
 
     async def asandbox_code_execution(
         self,
@@ -215,7 +224,7 @@ class AbstractSecurityManager(abc.ABC):
             bounds=bounds,
             required=IsolationLevel.ISOLATED,
         )
-        return _reached_level(self, result, IsolationLevel.ISOLATED)
+        return require_reached_level(self, result, IsolationLevel.ISOLATED)
 
     @abc.abstractmethod
     def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
@@ -420,7 +429,11 @@ class AbstractSecurityManager(abc.ABC):
         worker, once the child's confinement at that level took, so a
         manager whose arun_bounded runs its own child without it leaves the
         level None there, and a tool that requires a level (ShellTool
-        requires IsolationLevel.ISOLATED) refuses. The executables and
+        requires IsolationLevel.ISOLATED) refuses. So does a code tool's
+        driver (CodeExecutionTool and RunPythonTool each run one at
+        IsolationLevel.ISOLATED), which checks the Landlock and seccomp
+        confinement of its own process and refuses in a child that has
+        none. The executables and
         path_grants fields of an isolated tool request (see
         bounded_tool_request) are resolved and granted by fairlib's runner
         before the child starts; a manager that runs the request itself
@@ -545,7 +558,7 @@ class AbstractSecurityManager(abc.ABC):
             required=dispatch.required,
             tool_name=name,
         )
-        result = _reached_level(self, result, dispatch.required)
+        result = require_reached_level(self, result, dispatch.required)
         return bounded_tool_output(tool, result, tool_name=name, capability_bag=bag)
 
     def get_capability_bag(self) -> Optional["CapabilityBag"]:
@@ -677,16 +690,29 @@ _REFUSAL_TEXT_CHARS = 200
 _CODE_LANGUAGES = ("python",)
 
 
-def _reached_level(
+def require_reached_level(
     manager: AbstractSecurityManager, result: object, required: IsolationLevel
 ) -> BoundedResult:
     """Return result when the level it reports satisfies required; refuse it otherwise.
 
-    The check every path of the interface makes after a run, whatever
-    manager ran it, so an override of run_bounded or arun_bounded that
-    answers at a weaker level than it was asked for never passes a weaker
-    run off as the one required.
+    The check after a run of run_bounded or arun_bounded. A manager's
+    override of either can answer at a weaker level than it was asked for,
+    so every caller that runs compute of its own through them passes the
+    result here, as sandbox_code_execution, asandbox_code_execution and
+    arun_tool_bounded do: a weaker run is never passed off as the one
+    required. manager is the one that ran it; the refusal carries the
+    levels it reaches.
+
+    Raises:
+        ConfigurationError: required is not an IsolationLevel.
+        SandboxUnavailableError: result is not a BoundedResult, or the
+            level it reports is not an IsolationLevel or does not satisfy
+            required.
     """
+    if type(required) is not IsolationLevel:
+        raise ConfigurationError(
+            f"required must be an IsolationLevel, not a {type_name(required)}."
+        )
     level = getattr(result, "isolation", None)
     if (
         type(result) is not BoundedResult

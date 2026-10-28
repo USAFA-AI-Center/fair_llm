@@ -58,6 +58,11 @@ PINNED_EXEMPTIONS = (
     "_MAX_FAILURE_NODES, renders each part through exception_type_name/exception_text "
     "and cuts the whole to _FAILURE_TEXT_CHARS; the digest covers _leaf_failures, "
     "_root_cause and _described too\n"
+    "fairlib/modules/security/code_drivers.py::_print_traceback sink "
+    "sha=74c92e12ff02  # reviewed renderer: it prints the script's own exception "
+    "with traceback.print_exception, as the interpreter would, inside the confined "
+    "child the script runs in, where the code that raised it already runs; the text "
+    "reaches the parent as the run's captured standard error\n"
 )
 
 # Library classes known by more than one import path, read as one class.
@@ -103,6 +108,7 @@ _TRUSTED_ATTRS: Dict[str, Set[str]] = {
     "builtins.ImportError": {"name"},
     "builtins.ModuleNotFoundError": {"name"},
     "builtins.UnicodeDecodeError": {"start"},
+    "builtins.SystemExit": {"code"},
 }
 for _name in _OSERROR_FAMILY:
     _TRUSTED_ATTRS.setdefault(_name, set()).add("errno")

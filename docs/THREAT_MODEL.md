@@ -186,11 +186,15 @@ What stays open:
   `IsolationLevel.ISOLATED` (Landlock and seccomp, Linux x86_64 with Landlock
   ABI 4 or later), and refuse with `SandboxUnavailableError` on any other
   host; nothing runs model-written code in the agent's process.
-  `CodeExecutionTool` runs a pytest test file against the code beside it, and
-  `RunPythonTool` a script, through `asandbox_code_execution` on copies of the files of the
-  tool's root, which the child is never granted, and `ShellTool` declares
-  `ISOLATED` and runs every command in its isolated child, refusing anywhere
-  else. Where a stronger boundary than one kernel's Landlock and seccomp is
+  `CodeExecutionTool` runs a pytest test file against the code beside it,
+  and `RunPythonTool` a script, each through a driver of fairlib's own that
+  the tool runs with `arun_bounded` at `IsolationLevel.ISOLATED` and that
+  checks Landlock and seccomp in its own process before it runs anything;
+  both work on copies of the files of the tool's root, which the child is
+  never granted. Both tools therefore need fairlib's isolated worker, and a
+  manager that overrides `sandbox_code_execution` to isolate by another
+  mechanism does not serve them. `ShellTool` declares `ISOLATED` and runs every command in its isolated
+  child, refusing anywhere else. Where a stronger boundary than one kernel's Landlock and seccomp is
   required, use container or microVM isolation around the agent.
 - A tool's `executables` is a read and execute grant of named host programs,
   not an allowlist of what its isolated child runs. The child can run what it
@@ -283,10 +287,10 @@ What stays open:
   command must read the `command` field from the JSON. Screening is not the
   shell's boundary; the confinement is.
 - `CodeExecutionTool`'s grade is what the confined run reports, not a
-  tamper-proof one: the code under test shares the interpreter with pytest and
-  can change what pytest reports, and can forge the driver's setup-failure
-  report, so a tampered run can also end as a `ConfigurationError` that
-  names a setup cause. A result of any shape but the driver's is never a
+  tamper-proof one: the code under test shares the interpreter with pytest
+  and the driver, and can change what pytest reports and what the driver
+  returns, a forged setup-failure report included, so a tampered run can
+  also end as a `ConfigurationError` that names a setup cause. A result of any shape but the driver's is never a
   pass, and a worker failure is never a grade. A `MemoryError` raised in a
   test or during collection ends the run, as the memory bound under one and
   as a not-passed raise with none; the code under test can raise one itself

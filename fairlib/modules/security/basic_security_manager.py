@@ -165,8 +165,9 @@ class BasicSecurityManager(AbstractSecurityManager):
     Validates text input against regular-expression patterns to catch simple
     prompt-injection attempts, enforces an optional network-egress
     allowlist, and runs bounded and isolated children through its runner.
-    Model-written code runs through the sandbox_code_execution the base
-    class implements, in an isolated child; nothing runs in this process.
+    Model-written code runs only in an isolated child that has checked its
+    own confinement, through the sandbox_code_execution the base class
+    implements or a code tool's driver; nothing runs in this process.
     It confines a child at the isolated level on Linux x86_64 with Landlock
     ABI 4 or later and seccomp, and refuses such a run anywhere else.
 
@@ -309,8 +310,9 @@ class BasicSecurityManager(AbstractSecurityManager):
 
         It carries BudgetExceededEvent when the EXTERNAL call ceiling is
         crossed and one BoundedRunEvent for each bounded or isolated run,
-        including the runs of sandbox_code_execution. from_settings binds no
-        bus, and a manager without a bus emits nothing. A copy from
+        including the runs of sandbox_code_execution and of the code tools'
+        drivers. from_settings binds no bus, and a manager without a bus
+        emits nothing. A copy from
         with_capability_bag starts with the bus this manager holds when the
         copy is made; a later bind on either one does not reach the other.
         A SimpleAgent whose executor holds this manager binds it to the
@@ -735,10 +737,12 @@ class BasicSecurityManager(AbstractSecurityManager):
 def _refuse_code_below_isolated(entry_point: str, required: IsolationLevel) -> None:
     """Refuse a run of the code-run entry point at any level but the isolated one.
 
-    Model-written code runs only through sandbox_code_execution, which
-    always asks for IsolationLevel.ISOLATED. The entry point refuses in a
-    child that is not confined as well, but a request for it at a weaker
-    level is the caller's mistake, refused here before any child starts.
+    Model-written code runs only in an isolated child that has checked its
+    own confinement, through sandbox_code_execution, which always asks for
+    IsolationLevel.ISOLATED, or through a code tool's driver. The code-run
+    entry point refuses in a child that is not confined as well, but a
+    request for it at a weaker level is the caller's mistake, refused here
+    before any child starts.
     """
     if entry_point == CODE_RUN_ENTRY_POINT and required is not IsolationLevel.ISOLATED:
         raise ConfigurationError(

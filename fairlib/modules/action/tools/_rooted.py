@@ -29,6 +29,7 @@ from fairlib.core.errors import (
     SandboxUnavailableError,
     ToolInvocationError,
 )
+from fairlib.core.interfaces.security import require_reached_level
 from fairlib.core.interfaces.tools import AbstractTool, SideEffect
 from fairlib.core.limits import (
     exact_int,
@@ -37,7 +38,13 @@ from fairlib.core.limits import (
     limit,
     type_name,
 )
-from fairlib.core.sandbox import ComputeBounds, IsolationLevel, JsonValue, PathGrants
+from fairlib.core.sandbox import (
+    BoundedResult,
+    ComputeBounds,
+    IsolationLevel,
+    JsonValue,
+    PathGrants,
+)
 from fairlib.core.security_context import current_security_manager
 
 if TYPE_CHECKING:
@@ -340,28 +347,6 @@ class RootedWriteTool(_RootedTool):
 # before more of them is read into memory.
 SEND_CEILING_BYTES = 1 << 28
 
-REPORT_CAP_CHARS = 64 * 1024
-"""The most characters of each captured stream a code tool's report keeps,
-its driver's cap and its own alike: the tail is kept, where a run's summary
-and its traceback are."""
-
-TRUNCATED = "[... earlier output truncated ...]\n"
-
-TAIL_SOURCE = f"""
-def _fairlib_tail(text, cap={REPORT_CAP_CHARS}):
-    if len(text) <= cap:
-        return text
-    return {TRUNCATED!r} + text[-cap:]
-"""
-"""The tail helper of the code tools' drivers, fairlib's own source text."""
-
-
-def tail(text: str) -> str:
-    """text with only its last REPORT_CAP_CHARS characters, marked when cut."""
-    if len(text) <= REPORT_CAP_CHARS:
-        return text
-    return TRUNCATED + text[-REPORT_CAP_CHARS:]
-
 
 def wall_stop_text(exc: ResourceBoundExceededError) -> str:
     """The note a code tool's report carries for a run the wall bound ended.
@@ -374,37 +359,6 @@ def wall_stop_text(exc: ResourceBoundExceededError) -> str:
         f"The run was stopped at the wall-clock bound of {exc.limit} seconds; "
         "the code may contain an infinite loop."
     )
-
-
-COPY_SOURCE = """
-def _fairlib_copy(files, directory):
-    for name, data in files.items():
-        path = os.path.join(directory, *name.split("/"))
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "wb") as handle:
-            handle.write(base64.b64decode(data))
-"""
-"""The copy step of the code tools' drivers, fairlib's own source text.
-
-It writes each file of a files mapping (a root-relative path to the file's
-bytes as base64 text) under directory, keeping the relative paths. The
-driver imports base64 and os before it."""
-
-RELATIVE_SOURCE = """
-def _fairlib_relative(text, directory):
-    return text.replace(directory + os.sep, "").replace(directory, ".")
-"""
-"""The path step of the code tools' drivers, fairlib's own source text.
-
-It rewrites the captured output of a run so the files read by their paths
-relative to the root: every occurrence of the absolute path of the
-directory the copies were written to, followed by a separator, is removed,
-so a traceback's /tmp/.../run/solution.py reads solution.py, and the bare
-directory reads as '.'. The model can pass those paths back to its tools;
-the child's own directory is a path no tool of the agent's can reach. Only
-that exact directory, a temporary path of the child's own, is rewritten,
-so other text that resembles a path is left as the run wrote it. The
-driver imports os before it."""
 
 
 def send_budget() -> int:
@@ -474,13 +428,13 @@ class RootedCodeTool(RootedContentTool):
     """Base for a tool that runs Python files of its root in an isolated child.
 
     The tool runs in the agent's process. It reads every file of its root
-    there (see _read_tree) and sends their contents to a fixed driver of
-    fairlib's own through the bound security manager's
-    asandbox_code_execution, as bindings, never spliced into the driver's
-    source; the driver writes them as copies in a run directory of the
-    child's own (COPY_SOURCE). The child is never granted the root:
-    path_grants is empty, and nothing the code does changes the files of
-    the root.
+    there (see _read_tree) and sends their contents, as data, to a driver
+    of fairlib's own, a registered entry point in code_drivers that
+    _run_driver runs in an isolated child through the bound security
+    manager's arun_bounded. The driver writes them as copies in a run
+    directory of the child's own (code_drivers.copy_files). The child is
+    never granted the root: path_grants is empty, and nothing the code does
+    changes the files of the root.
 
     wall_seconds is required and greater than 0. Every other limit in
     fairlib is off by default, but a code-running tool always has a wall
@@ -552,14 +506,46 @@ class RootedCodeTool(RootedContentTool):
             )
         return manager
 
+    async def _run_driver(
+        self, entry_point: str, arguments: Mapping[str, JsonValue]
+    ) -> BoundedResult:
+        """Run a driver entry point of fairlib's own in an isolated child and return its result.
+
+        entry_point names a function registered with bounded_entry_point
+        that checks its own confinement; arguments are its keyword
+        arguments, as plain JSON data. It runs through the bound manager's
+        arun_bounded at IsolationLevel.ISOLATED under this tool's bounds and
+        named for this tool, and a result that reports a weaker level is
+        refused (require_reached_level). That needs fairlib's isolated
+        worker, as ShellTool does: the driver refuses in a child it finds
+        unconfined.
+
+        Raises:
+            SandboxUnavailableError: No manager is bound, it cannot run a
+                child at the isolated level, or the result reports a level
+                that does not satisfy it.
+            ResourceBoundExceededError: A bound stopped the run.
+            SandboxWorkerError: The child failed outside the driver.
+        """
+        manager = self._bound_manager()
+        result = await manager.arun_bounded(
+            entry_point,
+            arguments,
+            bounds=self._bounds,
+            required=IsolationLevel.ISOLATED,
+            tool_name=self.name,
+        )
+        return require_reached_level(manager, result, IsolationLevel.ISOLATED)
+
     async def _case_files(self, candidate: str) -> Tuple[str, Dict[str, JsonValue]]:
         """The root-relative path of the file to run and every file of the root.
 
         The file to run is checked as _regular_file checks it; the files
         are read as _read_tree reads them, off the event loop, and returned
-        as base64 text by their root-relative paths, the files binding of a
-        driver's COPY_SOURCE. A file to run inside a __pycache__ directory
-        is refused, typed and naming it, since a run does not copy those.
+        as base64 text by their root-relative paths, the files argument
+        code_drivers.copy_files writes. A file to run inside a __pycache__
+        directory is refused, typed and naming it, since a run does not
+        copy those.
         """
         entry = self._relative(self._regular_file(candidate))
         # A root can hold many files; they are read off the event loop.

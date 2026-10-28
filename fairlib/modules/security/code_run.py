@@ -2,13 +2,14 @@
 """The entry point that runs model-written code inside an isolated child.
 
 AbstractSecurityManager.sandbox_code_execution runs run_code, always at
-IsolationLevel.ISOLATED. This is the one place in fairlib that runs code it
-was handed as text, and it refuses to unless the process it runs in is
-confined: the kernel must report the seccomp filter mode and no_new_privs,
-and a path outside every Landlock rule must be denied. A child that is only
-bounded, or confined by seccomp alone, therefore never runs the code, even
-when a caller reaches this entry point through run_bounded at a weaker
-level.
+IsolationLevel.ISOLATED. Model-written code runs only in an isolated child
+that has checked its own confinement, here or in a code tool's driver
+(code_drivers, which makes the same check, confinement_gap). run_code
+refuses to run the code unless the process it runs in is confined: the
+kernel must report the seccomp filter mode and no_new_privs, and a path
+outside every Landlock rule must be denied. A child that is only bounded,
+or confined by seccomp alone, therefore never runs the code, even when a
+caller reaches this entry point through run_bounded at a weaker level.
 
 The code runs as the body of a fresh module whose globals are the
 bindings. What it leaves in a global named result is the value of the run

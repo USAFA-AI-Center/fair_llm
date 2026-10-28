@@ -186,12 +186,18 @@ plain top-level module exposes only its own file.
 
 The grant checks authorize resources at cooperating framework call sites.
 In-process they do not isolate arbitrary Python or intercept every network
-connection. fairlib runs model-written code only in an isolated child:
-`sandbox_code_execution` runs it there, `CodeExecutionTool` runs a pytest
-test file against the code beside it there and `RunPythonTool` a script, each through
-the manager's `asandbox_code_execution` on copies of the files of its root
-(the child is never granted the root), and `ShellTool` runs every command
-there as `sh -c`. See the [threat model](THREAT_MODEL.md) for boundaries and
+connection. fairlib runs model-written code only in an isolated child that
+has checked its own confinement: `sandbox_code_execution` runs it there,
+and `CodeExecutionTool` runs a pytest test file against the code beside it
+and `RunPythonTool` a script, each through a driver of fairlib's own that
+the tool runs with the manager's `arun_bounded` at `IsolationLevel.ISOLATED`;
+each works on copies of the files of its root (the child is never granted
+the root). Each driver checks Landlock and seccomp in its own process, as
+`sandbox_code_execution`'s entry point does, so both tools need fairlib's
+isolated worker, as `ShellTool` does, and a manager that reaches isolation
+by another mechanism by overriding `sandbox_code_execution` does not serve
+them. `ShellTool` runs
+every command there as `sh -c`. See the [threat model](THREAT_MODEL.md) for boundaries and
 deployment responsibilities.
 
 A tool's `executables` names the host programs its isolated child may

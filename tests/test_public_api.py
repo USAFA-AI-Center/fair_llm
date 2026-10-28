@@ -40,6 +40,7 @@ PROMOTED_NAMES = [
     "PythonRunResult",
     "CodeTestReport",
     "GradeResult",
+    "require_reached_level",
 ]
 
 

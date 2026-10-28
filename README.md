@@ -357,8 +357,10 @@ answer = result.value if result.completed else result.raised.text
   metadata (touch, chmod, cp -p) fail in the child.
 - `CodeExecutionTool(root, wall_seconds=...)` runs a pytest test file of
   `root`, named by the model as a path relative to `root`, as
-  `python -m pytest <test_file>` would from `root`, in an isolated child
-  through the manager's `asandbox_code_execution`. The test imports the code
+  `python -m pytest <test_file>` would from `root`, in an isolated child:
+  the tool runs fairlib's pytest driver through the manager's `arun_bounded`
+  at `IsolationLevel.ISOLATED`, and the driver checks its own confinement,
+  so the tool needs fairlib's isolated worker. The test imports the code
   under test by its own module name (`from solution import add` for
   `solution.py`). It returns a `CodeTestReport` (`exit_code`, `passed`,
   `stdout`, `stderr`, `timed_out` and the counts `tests_collected`,
@@ -366,7 +368,7 @@ answer = result.value if result.completed else result.raised.text
   pytest exited 0 and every collected test ran and passed; a skipped or
   expected-failure test is not a pass. The grade is what the confined run
   reports, not a tamper-proof one, because the code under test shares the
-  interpreter with pytest.
+  interpreter with pytest and the driver.
 - `RunPythonTool(root, wall_seconds=...)` runs a file of `root` as a script,
   as `python <file>` would from `root`, in an isolated child and returns its
   exit code, its output and whether it timed out. The script can import the

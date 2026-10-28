@@ -43,6 +43,24 @@ project follows Semantic Versioning 2.0.0 as
   file, loads the team with `load_multi_agent`, and prints each delegation the loaded manager makes.
   `demos/demo_agent_config_export_load.py` is removed.
 
+- `CodeExecutionTool` and `RunPythonTool` each run a driver of fairlib's own, a function in
+  `fairlib.modules.security.code_drivers` registered with `bounded_entry_point` (`run_tests` and `run_script`), through
+  the bound manager's `arun_bounded` at `IsolationLevel.ISOLATED`, named for the tool (`run_code_with_tests`,
+  `run_python`) on its `BoundedRunEvent`. Each driver checks Landlock and seccomp in its own process before it writes or
+  runs anything, as the code-run entry point does, and refuses with `SandboxUnavailableError` in a child it finds
+  unconfined. A run keeps its steps: copies of the root's files in the child's own run directory, a traceback or a
+  pytest report that names files by their paths in the root, and a `MemoryError` that is the run's memory bound or its
+  raise. `CodeExecutionTool` keeps its pinned pytest run, its test counts (`OutcomeCounter`, the counting plugin, is a
+  class of that module) and its set-up-failure report; `RunPythonTool` keeps an empty standard input and the exit code
+  of a `SystemExit`. Both tools need fairlib's isolated worker, as `ShellTool` does: a manager that isolates by another
+  mechanism through an override of `sandbox_code_execution` does not serve them. The adopter's path is unchanged.
+- `require_reached_level(manager, result, required)` is exported from `fairlib`. It returns the `BoundedResult` of a
+  run of `run_bounded` or `arun_bounded` when the level the result reports satisfies `required`, and raises
+  `SandboxUnavailableError` for a weaker level or for a result that is not a `BoundedResult` or reports no
+  `IsolationLevel`; a `required` that is not an `IsolationLevel` is a `ConfigurationError`. A manager's override can
+  answer at a weaker level than it was asked for, so a caller that runs compute of its own through either method
+  checks the result with it, as `sandbox_code_execution`, `arun_tool_bounded` and the code tools do.
+
 - **Breaking:** `AdvancedCalculusTool` takes typed fields, not a command string. Its input, `CalculusInput`, is
   `operation` (`"derivative"` or `"integral"`), `expression` (the function, in Python math syntax), `variable`
   (required), and `lower` and `upper`, the optional bounds of a definite integral. A bound is read with the expression

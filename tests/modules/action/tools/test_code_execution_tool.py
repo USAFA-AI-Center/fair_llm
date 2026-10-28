@@ -2,10 +2,12 @@
 """CodeExecutionTool grades a submission with pytest in an isolated child.
 
 The tool runs in the agent's process, reads every file of its root there,
-and hands fairlib's fixed driver to the security manager's
-asandbox_code_execution; the files reach the child as bindings, the driver
-runs the named test file on copies of them, and the child is never granted
-the root. The tests that start a
+and runs fairlib's driver, code_drivers.run_tests, through the security
+manager's arun_bounded at the isolated level; the files reach the driver as
+its arguments, the driver runs the named test file on copies of them, and
+the child is never granted the root. The driver's own steps are proven by
+calling it in this process with its confinement check patched. The tests
+that start a
 child run the real worker, manager and confinement through a ToolExecutor,
 and skip only where the kernel probe says the host cannot confine a child
 (the escape suite's guard fails when a host that plainly can would skip).
@@ -48,18 +50,26 @@ from fairlib.core.sandbox import (
     JsonValue,
     PathGrants,
     RaisedInChild,
+    is_bounded_entry_point,
 )
 from fairlib.core.security_context import security_manager_scope
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools import code_execution_tool as cet
-from fairlib.modules.action.tools._rooted import REPORT_CAP_CHARS, TRUNCATED
 from fairlib.modules.action.tools.code_execution_tool import (
     CodeExecutionInput,
     CodeExecutionTool,
     CodeTestReport,
 )
 from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.modules.security import code_drivers
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.code_drivers import (
+    RAISED_TEXT_CHARS,
+    REPORT_CAP_CHARS,
+    TRUNCATED,
+    OutcomeCounter,
+    run_tests,
+)
 from tests.modules.conftest import linux_only, supported_host_only
 
 TESTS_ADD = "from solution import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n"
@@ -92,12 +102,12 @@ def _write_case(
 
 
 def _encoded(text: str) -> str:
-    """text as the files binding carries it: its UTF-8 bytes as base64 text."""
+    """text as the files argument carries it: its UTF-8 bytes as base64 text."""
     return base64.b64encode(text.encode("utf-8")).decode("ascii")
 
 
-def _bindings(student: str, tests: str) -> dict[str, JsonValue]:
-    """The bindings the tool sends for a case of the submission and its tests."""
+def _arguments(student: str, tests: str) -> dict[str, Any]:
+    """The driver arguments the tool sends for a case of the submission and its tests."""
     return {
         "files": {CODE_FILE: _encoded(student), TEST_FILE: _encoded(tests)},
         "test_file": TEST_FILE,
@@ -109,6 +119,7 @@ def _result(
     *,
     raised: Optional[RaisedInChild] = None,
     stderr: str = "",
+    isolation: IsolationLevel = IsolationLevel.ISOLATED,
 ) -> BoundedResult:
     return BoundedResult(
         value=value,
@@ -116,7 +127,7 @@ def _result(
         stdout="",
         stderr=stderr,
         truncated=frozenset(),
-        isolation=IsolationLevel.ISOLATED,
+        isolation=isolation,
         exit_status=0,
         duration_seconds=0.1,
     )
@@ -144,7 +155,7 @@ def _driver_value(
 
 
 class _FakeManager(AbstractSecurityManager):
-    """A manager double whose code run returns or raises what it is given."""
+    """A manager double whose bounded run records its call and returns or raises what it is given."""
 
     def __init__(
         self,
@@ -159,15 +170,24 @@ class _FakeManager(AbstractSecurityManager):
     def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
         return True
 
-    async def asandbox_code_execution(
+    async def arun_bounded(
         self,
-        code: str,
+        entry_point: str,
+        arguments: Mapping[str, JsonValue],
         *,
-        language: str = "python",
-        bindings: Optional[Mapping[str, JsonValue]] = None,
         bounds: Optional[ComputeBounds] = None,
+        required: IsolationLevel = IsolationLevel.BOUNDED,
+        tool_name: Optional[str] = None,
     ) -> BoundedResult:
-        self.calls.append({"code": code, "bindings": bindings, "bounds": bounds})
+        self.calls.append(
+            {
+                "entry_point": entry_point,
+                "arguments": arguments,
+                "bounds": bounds,
+                "required": required,
+                "tool_name": tool_name,
+            }
+        )
         if self.error is not None:
             raise self.error
         assert self.result is not None
@@ -280,16 +300,34 @@ def test_the_wall_reaches_the_run_as_bounds():
     assert manager.calls[0]["bounds"] == ComputeBounds(wall_seconds=7)
 
 
-def test_the_files_reach_the_child_only_as_bindings():
-    marker = "STUDENT_MARKER_7f3a"
-    tests_marker = "TESTS_MARKER_9c2b"
+def test_the_files_reach_the_driver_only_as_its_arguments():
     manager = _FakeManager(result=_result(_driver_value()))
-    _call(manager, f"# {marker}\n", f"# {tests_marker}\n")
-    call = manager.calls[0]
-    assert call["code"] == cet._DRIVER
-    assert marker not in call["code"]
-    assert tests_marker not in call["code"]
-    assert call["bindings"] == _bindings(f"# {marker}\n", f"# {tests_marker}\n")
+    _call(manager, "# student\n", "# tests\n")
+    (call,) = manager.calls
+    assert call["arguments"] == _arguments("# student\n", "# tests\n")
+
+
+def test_the_driver_runs_at_the_isolated_level_named_for_the_tool():
+    manager = _FakeManager(result=_result(_driver_value()))
+    _call(manager, GOOD_ADD)
+    (call,) = manager.calls
+    assert call["entry_point"] == cet._TESTS_DRIVER
+    assert call["required"] is IsolationLevel.ISOLATED
+    assert call["tool_name"] == "run_code_with_tests"
+
+
+def test_the_driver_name_is_the_registered_run_tests():
+    module, _, function = cet._TESTS_DRIVER.partition(":")
+    assert module == code_drivers.__name__
+    assert getattr(code_drivers, function) is run_tests
+    assert is_bounded_entry_point(run_tests)
+
+
+def test_a_result_below_the_isolated_level_is_refused():
+    weaker = _result(_driver_value(), isolation=IsolationLevel.BOUNDED)
+    with pytest.raises(SandboxUnavailableError) as caught:
+        _call(_FakeManager(result=weaker), GOOD_ADD)
+    assert caught.value.required is IsolationLevel.ISOLATED
 
 
 def test_every_file_of_the_root_is_sent_byte_for_byte(case):
@@ -306,7 +344,7 @@ def test_every_file_of_the_root_is_sent_byte_for_byte(case):
         CodeExecutionTool(case, wall_seconds=WALL),
         CodeExecutionInput(test_file=TEST_FILE),
     )
-    files = manager.calls[0]["bindings"]["files"]
+    files = manager.calls[0]["arguments"]["files"]
     assert {name: base64.b64decode(data) for name, data in files.items()} == {
         CODE_FILE: GOOD_ADD.encode(),
         TEST_FILE: TESTS_ADD.encode(),
@@ -326,9 +364,9 @@ def test_a_test_file_in_a_subdirectory_is_named_by_its_relative_path(case):
         CodeExecutionTool(case, wall_seconds=WALL),
         CodeExecutionInput(test_file="./tests/test_add.py"),
     )
-    bindings = manager.calls[0]["bindings"]
-    assert bindings["test_file"] == "tests/test_add.py"
-    assert set(bindings["files"]) == {"src/solution.py", "tests/test_add.py"}
+    arguments = manager.calls[0]["arguments"]
+    assert arguments["test_file"] == "tests/test_add.py"
+    assert set(arguments["files"]) == {"src/solution.py", "tests/test_add.py"}
 
 
 def test_utf8_text_is_sent_unchanged(case):
@@ -340,14 +378,12 @@ def test_utf8_text_is_sent_unchanged(case):
         CodeExecutionTool(case, wall_seconds=WALL),
         CodeExecutionInput(test_file=TEST_FILE),
     )
-    sent = manager.calls[0]["bindings"]["files"][CODE_FILE]
+    sent = manager.calls[0]["arguments"]["files"][CODE_FILE]
     assert base64.b64decode(sent).decode("utf-8") == student
 
 
 def test_the_code_file_input_is_gone():
     assert set(CodeExecutionInput.model_fields) == {"test_file"}
-    assert "student_code" not in cet._DRIVER
-    assert "temp_student_code" not in cet._DRIVER
 
 
 # The refusals, everywhere.
@@ -421,10 +457,10 @@ def test_a_link_inside_the_root_is_sent_as_a_copy(case):
         CodeExecutionTool(case, wall_seconds=WALL),
         CodeExecutionInput(test_file="test_alias.py"),
     )
-    bindings = manager.calls[0]["bindings"]
+    arguments = manager.calls[0]["arguments"]
     # A link names its target, which runs; the link itself is sent as a copy.
-    assert bindings["test_file"] == TEST_FILE
-    assert base64.b64decode(bindings["files"]["test_alias.py"]) == TESTS_ADD.encode()
+    assert arguments["test_file"] == TEST_FILE
+    assert base64.b64decode(arguments["files"]["test_alias.py"]) == TESTS_ADD.encode()
 
 
 def test_a_nul_in_a_path_is_refused_by_the_schema():
@@ -560,21 +596,30 @@ def test_a_driver_setup_failure_is_a_configuration_error():
     assert "before any student code ran" not in text
 
 
+def _confined(tmp_path: Path, monkeypatch: Any) -> None:
+    """Let run_tests run in this process as if confined, restoring what it changes."""
+    import sys
+
+    monkeypatch.setattr(code_drivers, "confinement_gap", lambda: None)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "")
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.delitem(sys.modules, "solution", raising=False)
+
+
 def test_the_driver_reports_a_setup_failure_before_the_code_under_test(
     tmp_path, monkeypatch
 ):
     import os
     import sys
 
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "")
-    monkeypatch.setattr(sys, "path", list(sys.path))
+    _confined(tmp_path, monkeypatch)
     monkeypatch.setitem(sys.modules, "pytest", None)
-    monkeypatch.delitem(sys.modules, "solution", raising=False)
-    scope: dict[str, Any] = dict(_bindings("RAN = 1\n", ""))
-    exec(compile(cet._DRIVER, "<driver>", "exec"), scope)
-    assert set(scope["result"]) == {"setup_error"}
-    assert "pytest" in scope["result"]["setup_error"]
+    result = run_tests(**_arguments("RAN = 1\n", ""))
+    assert set(result) == {"setup_error"}
+    assert result["setup_error"] == (
+        "ModuleNotFoundError: import of pytest halted; None in sys.modules"
+    )
     assert "solution" not in sys.modules
     assert os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] == "1"
 
@@ -718,12 +763,12 @@ def test_the_render_keeps_the_pytest_output_frame():
 
 
 class _RecordingManager(BasicSecurityManager):
-    """The real manager, keeping the last code-run result for inspection."""
+    """The real manager, keeping the last bounded-run result for inspection."""
 
     last: Optional[BoundedResult] = None
 
-    async def asandbox_code_execution(self, code, **kwargs):  # type: ignore[override]
-        result = await super().asandbox_code_execution(code, **kwargs)
+    async def arun_bounded(self, entry_point, arguments, **kwargs):  # type: ignore[override]
+        result = await super().arun_bounded(entry_point, arguments, **kwargs)
         type(self).last = result
         return result
 
@@ -834,15 +879,15 @@ class TestInTheIsolatedChild:
         assert status == "exit 1, not passed"
 
     def test_an_ill_typed_result_is_not_passed(self, case):
-        # The submission reaches the driver's globals through the frames
-        # and replaces its tail helper, so the result it leaves is not the
-        # driver's shape.
+        # The submission reaches the driver module's globals through the
+        # frames and replaces its tail helper, so the result the driver
+        # returns is not the driver's shape.
         student = (
             "import sys\n"
             "frame = sys._getframe()\n"
             "while frame is not None:\n"
-            "    if '_fairlib_tail' in frame.f_globals:\n"
-            "        frame.f_globals['_fairlib_tail'] = lambda text: 0\n"
+            "    if 'run_tests' in frame.f_globals:\n"
+            "        frame.f_globals['tail'] = lambda text: 0\n"
             "    frame = frame.f_back\n" + GOOD_ADD
         )
         status, text = _grade(case, student)
@@ -939,6 +984,7 @@ class TestInTheIsolatedChild:
         )
         assert status == "exit 0, passed"
         assert _RecordingManager.last is not None
+        assert _RecordingManager.last.isolation is IsolationLevel.ISOLATED
         assert dict(_RecordingManager.last.artifacts) == {}
 
     def test_the_report_text_is_capped(self, case):
@@ -1037,10 +1083,7 @@ def test_a_memory_error_while_the_driver_sets_up_propagates(
     def exhausted(*args: Any, **kwargs: Any) -> Any:
         raise MemoryError("the driver's " + step)
 
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "")
-    monkeypatch.setattr(sys, "path", list(sys.path))
-    monkeypatch.delitem(sys.modules, "solution", raising=False)
+    _confined(tmp_path, monkeypatch)
     if step == "mkdir":
         monkeypatch.setattr(os, "mkdir", exhausted)
     elif step == "write":
@@ -1048,10 +1091,8 @@ def test_a_memory_error_while_the_driver_sets_up_propagates(
     else:
         monkeypatch.delitem(sys.modules, "pytest")
         monkeypatch.setattr(sys, "meta_path", [_MemoryErrorOnImport("pytest")])
-    scope: dict[str, Any] = dict(_bindings("RAN = 1\n", ""))
     with pytest.raises(MemoryError):
-        exec(compile(cet._DRIVER, "<driver>", "exec"), scope)
-    assert "result" not in scope
+        run_tests(**_arguments("RAN = 1\n", ""))
     assert "solution" not in sys.modules
 
 
@@ -1078,20 +1119,15 @@ class _StubPytest:
 
 
 def _drive(tmp_path: Path, monkeypatch: Any, stub: _StubPytest) -> dict[str, Any]:
-    """Run the driver in tmp_path with stub as its pytest; its globals after the run."""
+    """Run the driver in tmp_path with stub as its pytest; the result it returns."""
     import sys
     import types
 
     module = types.ModuleType("pytest")
     module.main = stub.main  # type: ignore[attr-defined]
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "")
-    monkeypatch.setattr(sys, "path", list(sys.path))
+    _confined(tmp_path, monkeypatch)
     monkeypatch.setitem(sys.modules, "pytest", module)
-    monkeypatch.delitem(sys.modules, "solution", raising=False)
-    scope: dict[str, Any] = dict(_bindings(GOOD_ADD, TESTS_ADD))
-    exec(compile(cet._DRIVER, "<driver>", "exec"), scope)
-    return scope
+    return run_tests(**_arguments(GOOD_ADD, TESTS_ADD))
 
 
 class TestTheDriverAroundPytest:
@@ -1135,13 +1171,13 @@ class TestTheDriverAroundPytest:
         assert (case / CODE_FILE).read_text() == GOOD_ADD
         assert sys.path[0] == str(case)
 
-    def test_a_clean_run_leaves_the_driver_s_result(self, tmp_path, monkeypatch):
+    def test_a_clean_run_returns_the_driver_s_result(self, tmp_path, monkeypatch):
         def scenario(counter: Any) -> int:
             print("1 passed")
             return 0
 
-        scope = _drive(tmp_path, monkeypatch, _StubPytest(scenario))
-        assert scope["result"] == {
+        result = _drive(tmp_path, monkeypatch, _StubPytest(scenario))
+        assert result == {
             "exit_code": 0,
             "report": "1 passed\n",
             "stderr": "",
@@ -1159,13 +1195,13 @@ class TestTheDriverAroundPytest:
             sys.stderr.write("E" * (REPORT_CAP_CHARS + 1))
             return 1
 
-        scope = _drive(tmp_path, monkeypatch, _StubPytest(scenario))
-        report = scope["result"]["report"]
+        result = _drive(tmp_path, monkeypatch, _StubPytest(scenario))
+        report = result["report"]
         assert report.startswith(TRUNCATED)
         assert report.endswith("TAIL")
         assert "HEAD" not in report
         assert len(report) == len(TRUNCATED) + REPORT_CAP_CHARS
-        stderr = scope["result"]["stderr"]
+        stderr = result["stderr"]
         assert stderr == TRUNCATED + "E" * REPORT_CAP_CHARS
 
     def test_paths_in_the_case_directory_read_relative_to_the_root(
@@ -1182,11 +1218,11 @@ class TestTheDriverAroundPytest:
             sys.stderr.write(os.path.join(here, "test_solution.py") + ":4: Error\n")
             return 1
 
-        scope = _drive(tmp_path, monkeypatch, _StubPytest(scenario))
-        assert scope["result"]["report"] == (
+        result = _drive(tmp_path, monkeypatch, _StubPytest(scenario))
+        assert result["report"] == (
             'File "solution.py", line 1\ncwd .\n/elsewhere/run/case/solution.py stays\n'
         )
-        assert scope["result"]["stderr"] == "test_solution.py:4: Error\n"
+        assert result["stderr"] == "test_solution.py:4: Error\n"
 
     def test_a_memory_error_report_reads_relative_to_the_root(
         self, tmp_path, monkeypatch
@@ -1232,21 +1268,14 @@ class TestTheDriverAroundPytest:
         with pytest.raises(MemoryError) as caught:
             _drive(tmp_path, monkeypatch, _StubPytest(scenario))
         text = str(caught.value)
-        assert len(text) <= cet._RAISED_TEXT_CHARS
-        assert text.startswith(cet._MEMORY_ERROR_LEAD + TRUNCATED)
+        assert len(text) <= RAISED_TEXT_CHARS
+        assert text.startswith(code_drivers._MEMORY_ERROR_LEAD + TRUNCATED)
         assert text.endswith(summary + "\n")
 
         report = cet._grade(_result(raised=RaisedInChild("MemoryError", text)))
         assert (report.exit_code, report.passed) == (-1, False)
         assert report.stderr.endswith(summary + "\n")
         assert "HEAD" not in report.stderr
-
-
-def _counter() -> Any:
-    """A fresh instance of the driver's counting plugin, from the driver's own text."""
-    namespace: dict[str, Any] = {}
-    exec(compile(cet._COUNTER_SOURCE, "counter", "exec"), namespace)
-    return namespace["_FairlibCounter"]()
 
 
 def _report(nodeid: str, when: str, outcome: str, **extra: Any) -> Any:
@@ -1293,11 +1322,8 @@ def _call_hook(counter: Any, hook: str, error: BaseException) -> None:
 class TestTheCountingPlugin:
     """The driver counts each collected test item once, by its node id."""
 
-    def test_the_driver_carries_the_counter_source(self):
-        assert cet._DRIVER.startswith(cet._COUNTER_SOURCE)
-
     def test_repeated_passing_call_reports_of_one_item_count_one_pass(self):
-        counter = _counter()
+        counter = OutcomeCounter()
         _items(counter, 1)
         reports = [_report("t.py::T::test_add", "setup", "passed")]
         # pytest 9 reports each subtest as its own call report of the same item.
@@ -1307,7 +1333,7 @@ class TestTheCountingPlugin:
         assert counts == {"collected": 1, "passed": 1, "failed": 0, "skipped": 0}
 
     def test_a_failing_subtest_fails_its_item(self):
-        counter = _counter()
+        counter = OutcomeCounter()
         _items(counter, 1)
         counts = _feed(
             counter,
@@ -1318,7 +1344,7 @@ class TestTheCountingPlugin:
         assert counts == {"collected": 1, "passed": 0, "failed": 1, "skipped": 0}
 
     def test_a_skipped_subtest_leaves_its_item_not_passed(self):
-        counter = _counter()
+        counter = OutcomeCounter()
         _items(counter, 1)
         counts = _feed(
             counter,
@@ -1328,7 +1354,7 @@ class TestTheCountingPlugin:
         assert counts == {"collected": 1, "passed": 0, "failed": 0, "skipped": 1}
 
     def test_a_teardown_failure_fails_a_passed_item(self):
-        counter = _counter()
+        counter = OutcomeCounter()
         _items(counter, 2)
         counts = _feed(
             counter,
@@ -1339,7 +1365,7 @@ class TestTheCountingPlugin:
         assert counts == {"collected": 2, "passed": 1, "failed": 1, "skipped": 0}
 
     def test_an_expected_failure_is_a_skip_in_any_phase(self):
-        counter = _counter()
+        counter = OutcomeCounter()
         _items(counter, 2)
         counts = _feed(
             counter,
@@ -1351,14 +1377,14 @@ class TestTheCountingPlugin:
     def test_a_collection_failure_counts_as_failed(self):
         from types import SimpleNamespace
 
-        counter = _counter()
+        counter = OutcomeCounter()
         counter.pytest_collectreport(SimpleNamespace(nodeid="t.py", failed=True))
         counter.pytest_collectreport(SimpleNamespace(nodeid="u.py", failed=False))
         counts = counter.counts()
         assert counts == {"collected": 0, "passed": 0, "failed": 1, "skipped": 0}
 
     def test_an_item_skipped_then_failed_counts_only_as_failed(self):
-        counter = _counter()
+        counter = OutcomeCounter()
         _items(counter, 1)
         counts = _feed(
             counter,
@@ -1371,7 +1397,7 @@ class TestTheCountingPlugin:
         "hook", ["makereport", "exception_interact", "internalerror"]
     )
     def test_a_memory_error_in_any_hook_is_noted(self, hook):
-        counter = _counter()
+        counter = OutcomeCounter()
         assert counter.memory_error is False
         _call_hook(counter, hook, KeyError("not memory"))
         assert counter.memory_error is False
@@ -1379,7 +1405,7 @@ class TestTheCountingPlugin:
         assert counter.memory_error is True
 
     def test_the_counts_always_grade_a_subtest_pass_as_passed(self):
-        counter = _counter()
+        counter = OutcomeCounter()
         _items(counter, 1)
         counts = _feed(counter, *[_report("t.py::test_add", "call", "passed")] * 3)
         assert cet._all_passed(0, **counts)
@@ -1440,6 +1466,19 @@ _HOOK_EXHAUSTED = (
 _MEMORY_BOUND = 512 * 1024 * 1024
 
 
+async def _run_driver(
+    arguments: Mapping[str, JsonValue], bounds: ComputeBounds
+) -> BoundedResult:
+    """Run the tool's driver through the real manager as the tool does."""
+    return await BasicSecurityManager().arun_bounded(
+        cet._TESTS_DRIVER,
+        arguments,
+        bounds=bounds,
+        required=IsolationLevel.ISOLATED,
+        tool_name="run_code_with_tests",
+    )
+
+
 @linux_only
 @supported_host_only
 @pytest.mark.usefixtures("work_root")
@@ -1452,36 +1491,23 @@ class TestAMemoryErrorInTheTests:
     def test_under_a_memory_bound_it_is_the_memory_bound(self, tests):
         bounds = ComputeBounds(memory_bytes=_MEMORY_BOUND, wall_seconds=60)
         with pytest.raises(ResourceBoundExceededError) as caught:
-            asyncio.run(
-                BasicSecurityManager().asandbox_code_execution(
-                    cet._DRIVER,
-                    bindings=_bindings(GOOD_ADD, tests),
-                    bounds=bounds,
-                )
-            )
+            asyncio.run(_run_driver(_arguments(GOOD_ADD, tests), bounds))
         assert caught.value.bound is Bound.MEMORY
         assert caught.value.limit == _MEMORY_BOUND
 
     def test_one_in_pytest_itself_is_the_memory_bound_not_an_internal_error(self):
         bounds = ComputeBounds(memory_bytes=_MEMORY_BOUND, wall_seconds=60)
         with pytest.raises(ResourceBoundExceededError) as caught:
-            asyncio.run(
-                BasicSecurityManager().asandbox_code_execution(
-                    cet._DRIVER,
-                    bindings=_bindings(GOOD_ADD, _HOOK_EXHAUSTED),
-                    bounds=bounds,
-                )
-            )
+            asyncio.run(_run_driver(_arguments(GOOD_ADD, _HOOK_EXHAUSTED), bounds))
         assert caught.value.bound is Bound.MEMORY
 
     def test_one_in_pytest_itself_with_no_memory_bound_is_a_raise(self):
         result = asyncio.run(
-            BasicSecurityManager().asandbox_code_execution(
-                cet._DRIVER,
-                bindings=_bindings(GOOD_ADD, _HOOK_EXHAUSTED),
-                bounds=ComputeBounds(wall_seconds=60),
+            _run_driver(
+                _arguments(GOOD_ADD, _HOOK_EXHAUSTED), ComputeBounds(wall_seconds=60)
             )
         )
+        assert result.isolation is IsolationLevel.ISOLATED
         assert result.raised is not None
         assert result.raised.type_name == "MemoryError"
         report = cet._grade(result)
@@ -1498,12 +1524,11 @@ class TestAMemoryErrorInTheTests:
 
     def test_with_no_memory_bound_it_is_a_raise_that_is_not_passed(self):
         result = asyncio.run(
-            BasicSecurityManager().asandbox_code_execution(
-                cet._DRIVER,
-                bindings=_bindings(GOOD_ADD, _UNGRANTABLE_TEST),
-                bounds=ComputeBounds(wall_seconds=60),
+            _run_driver(
+                _arguments(GOOD_ADD, _UNGRANTABLE_TEST), ComputeBounds(wall_seconds=60)
             )
         )
+        assert result.isolation is IsolationLevel.ISOLATED
         assert result.raised is not None
         assert result.raised.type_name == "MemoryError"
         report = cet._grade(result)
