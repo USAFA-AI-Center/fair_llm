@@ -641,23 +641,32 @@ class ToolInvocationError(FairlibError):
         identical no matter which boundary caught the failure. The line
         names the tool and the failure, then says the call did not work and
         there is no result from it, so a model reading it neither reports a
-        result nor treats the call as done. A failure message that does not
-        end with '.', '!' or '?' (trailing whitespace aside) gets a period,
-        so that sentence starts a sentence of its own. Subclasses extend the
-        text with their own guidance after that line (see
-        ToolInputValidationError).
+        result nor treats the call as done. That sentence follows the failure
+        message after a space when the message ends with '.', '!' or '?'
+        (trailing whitespace aside). A one-line message that does not gets a
+        period first, so the sentence starts a sentence of its own. A message
+        of several lines whose last line does not, such as one that ends with
+        a shown line of a file, gets no period, and the sentence starts on a
+        line of its own, so nothing is added to the text the message shows.
+        Subclasses extend the text with their own guidance after that line
+        (see ToolInputValidationError).
 
         The detail can quote text from whatever the tool talked to (an MCP
         server's error message, an HTTP error body), so when
-        text_hygiene.collapse_untrusted is on the line is collapsed to one
-        visible line here. Length is bounded by the executor, not here.
+        text_hygiene.collapse_untrusted is on the message is collapsed to one
+        visible line here first, and so takes the one-line rule.
+        Length is bounded by the executor, not here.
         """
-        detail = str(self).rstrip()
+        detail = collapse_untrusted_text(str(self), None).rstrip()
+        gap = " "
         if detail and not detail.endswith((".", "!", "?")):
-            detail += "."
+            if "\n" in detail:
+                gap = "\n"
+            else:
+                detail += "."
         return collapse_untrusted_text(
-            f"Error in tool '{self.tool_name}': {detail} The call did not work, "
-            "and there is no result from it.",
+            f"Error in tool '{self.tool_name}': {detail}{gap}The call did not "
+            "work, and there is no result from it.",
             None,
         )
 
@@ -1175,12 +1184,15 @@ class LoopGuardStoppedError(FairlibError):
     The LoopGuardTrippedEvent for the trip fires first, then the run stops
     with this error. A repeat-signature trip stops before the repeated
     calls are dispatched; a consecutive-error trip stops after the failing
-    turn is committed. It is not a MaxStepsExceeded: the run ended early
-    by policy, not at its step ceiling.
+    turn is committed; a repeated-call trip stops at its first trip, after
+    the turn that made the repeated call is committed with no note. It is
+    not a MaxStepsExceeded: the run ended early by policy, not at its step
+    ceiling.
 
     Attributes:
         guard_type: The GuardType that tripped.
-        count: The count at the moment the guard tripped, equal to threshold.
+        count: The count at the moment the guard tripped, as
+            LoopGuardTrippedEvent.count states it.
         threshold: The configured trip threshold.
         step: The agent step at which the guard tripped.
         partial_history: The messages accumulated up to that point.

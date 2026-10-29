@@ -1,0 +1,284 @@
+{
+ "final_27_s10": {
+  "before": "import re\n\ndef parse_duration(text):\n    # Regular expression to match the pattern of the duration string\n    pattern = r'^((\\d+h)?(\\d+m)?(\\d+s)?)$'\n    match = re.fullmatch(pattern, text)\n    if not match:\n        raise ValueError('Invalid duration format')\n    groups = [match.group(i) for i in range(1, 4)]\n    hours = int(groups[0][:-1]) if groups[0] else 0\n    minutes = int(groups[1][:-1]) if groups[1] else 0\n    seconds = int(groups[2][:-1]) if groups[2] else 0\n    total_seconds = hours * 3600 + minutes * 60 + seconds\n    return total_seconds",
+  "input": {
+   "path": "solution.py",
+   "old_string": "pattern = r'^((\\d+h)?(\\d+m)?(\\d+s)?)$'",
+   "new_string": "pattern = r'^((\\d+h)?(\\d+m)?(\\d+s)?)$'\ngroups = match.groups()\nhours = int(groups[0].rstrip('h')) if groups[0] else 0\nminutes = int(groups[1].rstrip('m')) if groups[1] else 0\nseconds = int(groups[2].rstrip('s')) if groups[2] else 0"
+  }
+ },
+ "final_32_s1": {
+  "before": "def parse_duration(text):\n    # Placeholder implementation\n    raise NotImplementedError()",
+  "input": {
+   "path": "solution.py",
+   "old_string": "raise NotImplementedError()",
+   "new_string": "import re\n\ndef parse_duration(text):\n    # Regular expression pattern to match the valid duration format\n    pattern = r'^((\\d+)h)?((\\d+)m)?((\\d+)s)?$'\n    match = re.match(pattern, text)\n    if not match:\n        raise ValueError('Invalid duration format')\n    hours = int(match.group(2)) if match.group(2) else 0\n    minutes = int(match.group(4)) if match.group(4) else 0\n    seconds = int(match.group(6)) if match.group(6) else 0\n    total_seconds = hours * 3600 + minutes * 60 + seconds\n    return total_seconds"
+  }
+ },
+ "cand_02_s10": {
+  "before": "import re\n\ndef parse_duration(text):\n    # Regular expression to match the pattern of the duration string\n    pattern = r'^((\\d+h)?(\\d+m)?(\\d+s)?)$'\n    match = re.fullmatch(pattern, text)\n    if not match:\n        raise ValueError('Invalid duration format')\n    if 'h' in text:\n        parts = text.split('h')\n        hours = int(parts[0])\n        text = parts[-1]\n    else:\n        hours = 0\n    if 'm' in text:\n        parts = text.split('m')\n        minutes = int(parts[0])\n        text = parts[-1]\n    else:\n        minutes = 0\n    if 's' in text:\n        seconds = int(text[:-1])\n    else:\n        seconds = 0\n    return hours * 3600 + minutes * 60 + seconds",
+  "input": {
+   "path": "solution.py",
+   "old_string": "if 'h' in text:",
+   "new_string": "if text == '':\n    raise ValueError('Invalid duration format')\nif 'h' in text:"
+  }
+ },
+ "final_37_s4": {
+  "before": "def parse_duration(text):\n    total_seconds = 0\n    parts = re.findall(r'(\\d+)([hms])', text)\n    for number, unit in parts:\n        if unit == 'h':\n            total_seconds += int(number) * 3600\n        elif unit == 'm':\n            total_seconds += int(number) * 60\n        elif unit == 's':\n            total_seconds += int(number)\n    return total_seconds",
+  "input": {
+   "path": "solution.py",
+   "old_string": "total_seconds = 0\nparts = re.findall(r'(\\d+)([hms])', text)\nfor number, unit in parts:\n    if unit == 'h':\n        total_seconds += int(number) * 3600\n    elif unit == 'm':\n        total_seconds += int(number) * 60\n    elif unit == 's':\n        total_seconds += int(number)\nreturn total_seconds",
+   "new_string": "import re\n\nVALID_UNITS = ['h', 'm', 's']\ndef parse_duration(text):\n    if not text:\n        raise ValueError('Duration string is empty')\n    parts = re.findall(r'(\\d+)([hms])', text)\n    if len(parts) != len(set([unit for _, unit in parts])):\n        raise ValueError('Duplicate units found')\n    if sorted([unit for _, unit in parts]) != VALID_UNITS[:len(parts)]:\n        raise ValueError('Units are out of order')\n    total_seconds = 0\n    for number, unit in parts:\n        if unit == 'h':\n            total_seconds += int(number) * 3600\n        elif unit == 'm':\n            total_seconds += int(number) * 60\n        elif unit == 's':\n            total_seconds += int(number)\n    return total_seconds"
+  }
+ },
+ "cand_01_s13": {
+  "before": "import re\n\ndef parse_duration(text):\n    if not text:\n        raise ValueError('Invalid duration')\n    total_seconds = 0\n    parts = re.findall(r'(\\\\d+)([hms])', text)\n    seen_units = set()\n    for number, unit in parts:\n        if unit in seen_units:\n            raise ValueError('Unit repeated')\n        seen_units.add(unit)\n        number = int(number)\n        if unit == 'h':\n            total_seconds += number * 3600\n        elif unit == 'm':\n            total_seconds += number * 60\n        elif unit == 's':\n            total_seconds += number\n    return total_seconds",
+  "input": {
+   "path": "solution.py",
+   "old_string": "total_seconds = 0\nparts = re.findall(r'(\\\\d+)([hms])', text)\nseen_units = set()\nfor number, unit in parts:\n    if unit in seen_units:\n        raise ValueError('Unit repeated')\n    seen_units.add(unit)\n    number = int(number)\n    if unit == 'h':\n        total_seconds += number * 3600\n    elif unit == 'm':\n        total_seconds += number * 60\n    elif unit == 's':\n        total_seconds += number",
+   "new_string": "import re\n\ndef parse_duration(text):\n    if not text:\n        raise ValueError('Invalid duration')\n    total_seconds = 0\n    parts = re.findall(r'(\\\\d+)([hms])', text)\n    seen_units = set()\n    for number, unit in parts:\n        if unit in seen_units:\n            raise ValueError('Unit repeated')\n        seen_units.add(unit)\n        number = int(number)\n        if unit == 'h':\n            total_seconds += number * 3600\n        elif unit == 'm':\n            total_seconds += number * 60\n        elif unit == 's':\n            total_seconds += number\n    return total_seconds"
+  }
+ },
+ "cand_01_s17": {
+  "before": "import re\n\ndef parse_duration(text):\n    if not text:\n        raise ValueError('Invalid duration')\n    import re\n\n    def parse_duration(text):\n        if not text:\n            raise ValueError('Invalid duration')\n        total_seconds = 0\n        parts = re.findall(r'(\\\\d+)([hms])', text)\n        seen_units = set()\n        for number, unit in parts:\n            if unit in seen_units:\n                raise ValueError('Unit repeated')\n            seen_units.add(unit)\n            number = int(number)\n            if unit == 'h':\n                total_seconds += number * 3600\n            elif unit == 'm':\n                total_seconds += number * 60\n            elif unit == 's':\n                total_seconds += number\n        return total_seconds\n    return total_seconds",
+  "input": {
+   "path": "solution.py",
+   "old_string": "import re\n\ndef parse_duration(text):\n    if not text:\n        raise ValueError('Invalid duration')\n    total_seconds = 0\n    parts = re.findall(r'(\\\\d+)([hms])', text)\n    seen_units = set()\n    for number, unit in parts:\n        if unit in seen_units:\n            raise ValueError('Unit repeated')\n        seen_units.add(unit)\n        number = int(number)\n        if unit == 'h':\n            total_seconds += number * 3600\n        elif unit == 'm':\n            total_seconds += number * 60\n        elif unit == 's':\n            total_seconds += number\n    return total_seconds\nreturn total_seconds",
+   "new_string": "import re\n\ndef parse_duration(text):\n    if not text:\n        raise ValueError('Invalid duration')\n    total_seconds = 0\n    parts = re.findall(r'(\\\\d+)([hms])', text)\n    seen_units = set()\n    for number, unit in parts:\n        if unit in seen_units:\n            raise ValueError('Unit repeated')\n        seen_units.add(unit)\n        number = int(number)\n        if unit == 'h':\n            total_seconds += number * 3600\n        elif unit == 'm':\n            total_seconds += number * 60\n        elif unit == 's':\n            total_seconds += number\n    return total_seconds"
+  },
+  "after": "import re\n\ndef parse_duration(text):\n    if not text:\n        raise ValueError('Invalid duration')\n    import re\n\n    def parse_duration(text):\n        if not text:\n            raise ValueError('Invalid duration')\n        total_seconds = 0\n        parts = re.findall(r'(\\\\d+)([hms])', text)\n        seen_units = set()\n        for number, unit in parts:\n            if unit in seen_units:\n                raise ValueError('Unit repeated')\n            seen_units.add(unit)\n            number = int(number)\n            if unit == 'h':\n                total_seconds += number * 3600\n            elif unit == 'm':\n                total_seconds += number * 60\n            elif unit == 's':\n                total_seconds += number\n        return total_seconds"
+ },
+ "final_25_s1": {
+  "before": "def parse_duration(text):\n    total_seconds = 0\n    parts = re.findall(r'(\\d+)([hms])', text)\n    for number, unit in parts:\n        if unit == 'h':\n            total_seconds += int(number) * 3600\n        elif unit == 'm':\n            total_seconds += int(number) * 60\n        elif unit == 's':\n            total_seconds += int(number)\n    return total_seconds",
+  "input": {
+   "path": "solution.py",
+   "old_string": "import re\n\ndef parse_duration(text):\n    total_seconds = 0\n    parts = re.findall(r'(\\\\d+)([hms])', text)\n    for number, unit in parts:\n        if unit == 'h':\n            total_seconds += int(number) * 3600\n        elif unit == 'm':\n            total_seconds += int(number) * 60\n        elif unit == 's':\n            total_seconds += int(number)\n    return total_seconds",
+   "new_string": "import re\n\ndef parse_duration(text):\n    if not text:\n        raise ValueError('Empty string')\n    parts = re.findall(r'(\\d+)([hms])', text)\n    if len(parts) != len(set([x[1] for x in parts])):\n        raise ValueError('Repeated unit')\n    if ''.join([x[1] for x in sorted(parts)]) != 'hms':\n        raise ValueError('Units out of order')\n    total_seconds = 0\n    for number, unit in parts:\n        if unit == 'h':\n            total_seconds += int(number) * 3600\n        elif unit == 'm':\n            total_seconds += int(number) * 60\n        elif unit == 's':\n            total_seconds += int(number)\n    return total_seconds"
+  }
+ },
+ "final_26_s1": {
+  "before": "def parse_duration(text):\n    total_seconds = 0\n    parts = re.findall(r'(\\d+)([hms])', text)\n    for number, unit in parts:\n        if unit == 'h':\n            total_seconds += int(number) * 3600\n        elif unit == 'm':\n            total_seconds += int(number) * 60\n        elif unit == 's':\n            total_seconds += int(number)\n    return total_seconds",
+  "input": {
+   "path": "solution.py",
+   "old_string": "total_seconds = 0\nparts = re.findall(r'(\\\\d+)([hms])', text)\nfor number, unit in parts:\n    if unit == 'h':\n        total_seconds += int(number) * 3600\n    elif unit == 'm':\n        total_seconds += int(number) * 60\n    elif unit == 's':\n        total_seconds += int(number)\nreturn total_seconds",
+   "new_string": "import re\nallowed_units = ['h', 'm', 's']\ndef parse_duration(text):\n    if not text:\n        raise ValueError('Empty string')\n    parts = re.findall(r'(\\d+)([hms])', text)\n    if len(parts) != len(set([unit for _, unit in parts])):\n        raise ValueError('Repeated unit')\n    if sorted([unit for _, unit in parts]) != allowed_units[:len(parts)]:\n        raise ValueError('Units out of order')\n    total_seconds = 0\n    for number, unit in parts:\n        if unit == 'h':\n            total_seconds += int(number) * 3600\n        elif unit == 'm':\n            total_seconds += int(number) * 60\n        elif unit == 's':\n            total_seconds += int(number)\n    return total_seconds"
+  }
+ },
+ "final_26_s2": {
+  "before": "def parse_duration(text):\n    total_seconds = 0\n    parts = re.findall(r'(\\d+)([hms])', text)\n    for number, unit in parts:\n        if unit == 'h':\n            total_seconds += int(number) * 3600\n        elif unit == 'm':\n            total_seconds += int(number) * 60\n        elif unit == 's':\n            total_seconds += int(number)\n    return total_seconds",
+  "input": {
+   "path": "solution.py",
+   "old_string": "    total_seconds = 0\n    parts = re.findall(r'(\\\\d+)([hms])', text)\n    for number, unit in parts:\n        if unit == 'h':\n            total_seconds += int(number) * 3600\n        elif unit == 'm':\n            total_seconds += int(number) * 60\n        elif unit == 's':\n            total_seconds += int(number)\n    return total_seconds",
+   "new_string": "import re\nallowed_units = ['h', 'm', 's']\ndef parse_duration(text):\n    if not text:\n        raise ValueError('Empty string')\n    parts = re.findall(r'(\\d+)([hms])', text)\n    if len(parts) != len(set([unit for _, unit in parts])):\n        raise ValueError('Repeated unit')\n    if sorted([unit for _, unit in parts]) != allowed_units[:len(parts)]:\n        raise ValueError('Units out of order')\n    total_seconds = 0\n    for number, unit in parts:\n        if unit == 'h':\n            total_seconds += int(number) * 3600\n        elif unit == 'm':\n            total_seconds += int(number) * 60\n        elif unit == 's':\n            total_seconds += int(number)\n    return total_seconds"
+  }
+ },
+ "final_26_s3": {
+  "before": "def parse_duration(text):\n    total_seconds = 0\n    parts = re.findall(r'(\\d+)([hms])', text)\n    for number, unit in parts:\n        if unit == 'h':\n            total_seconds += int(number) * 3600\n        elif unit == 'm':\n            total_seconds += int(number) * 60\n        elif unit == 's':\n            total_seconds += int(number)\n    return total_seconds",
+  "input": {
+   "path": "solution.py",
+   "old_string": "    total_seconds = 0\\n    parts = re.findall(r'(\\\\d+)([hms])', text)\\n    for number, unit in parts:\\n        if unit == 'h':\\n            total_seconds += int(number) * 3600\\n        elif unit == 'm':\\n            total_seconds += int(number) * 60\\n        elif unit == 's':\\n            total_seconds += int(number)\\n    return total_seconds",
+   "new_string": "import re\\nallowed_units = ['h', 'm', 's']\\ndef parse_duration(text):\\n    if not text:\\n        raise ValueError('Empty string')\\n    parts = re.findall(r'(\\\\d+)([hms])', text)\\n    if len(parts) != len(set([unit for _, unit in parts])):\\n        raise ValueError('Repeated unit')\\n    if sorted([unit for _, unit in parts]) != allowed_units[:len(parts)]:\\n        raise ValueError('Units out of order')\\n    total_seconds = 0\\n    for number, unit in parts:\\n        if unit == 'h':\\n            total_seconds += int(number) * 3600\\n        elif unit == 'm':\\n            total_seconds += int(number) * 60\\n        elif unit == 's':\\n            total_seconds += int(number)\\n    return total_seconds"
+  }
+ },
+ "final_34_s1": {
+  "before": "def parse_duration(text):\n    total_seconds = 0\n    parts = re.findall(r'(\\d+)([hms])', text)\n    for part in parts:\n        num, unit = part\n        if unit == 'h':\n            total_seconds += int(num) * 3600\n        elif unit == 'm':\n            total_seconds += int(num) * 60\n        elif unit == 's':\n            total_seconds += int(num)\n    return total_seconds",
+  "input": {
+   "path": "solution.py",
+   "old_string": "import re\n\ndef parse_duration(text):\n    total_seconds = 0\n    parts = re.findall(r'(\\\\d+)([hms])', text)\n    for part in parts:\n        num, unit = part\n        if unit == 'h':\n            total_seconds += int(num) * 3600\n        elif unit == 'm':\n            total_seconds += int(num) * 60\n        elif unit == 's':\n            total_seconds += int(num)\n    return total_seconds",
+   "new_string": "import re\n\ndef parse_duration(text):\n    if not text or len(re.findall(r'[^\\d(hms)]', text)) > 0:\n        raise ValueError('Invalid duration format')\n    total_seconds = 0\n    parts = re.findall(r'(\\d+)([hms])', text)\n    units_seen = set()\n    for part in parts:\n        num, unit = part\n        if unit in units_seen:\n            raise ValueError('Duplicate unit found')\n        units_seen.add(unit)\n        if unit == 'h':\n            total_seconds += int(num) * 3600\n        elif unit == 'm':\n            total_seconds += int(num) * 60\n        elif unit == 's':\n            total_seconds += int(num)\n    return total_seconds"
+  }
+ },
+ "final_40_s1": {
+  "before": "def parse_duration(text):\n    total_seconds = 0\n    parts = re.findall(r'(\\d+)([hms])', text)\n    for number, unit in parts:\n        if unit == 'h':\n            total_seconds += int(number) * 3600\n        elif unit == 'm':\n            total_seconds += int(number) * 60\n        elif unit == 's':\n            total_seconds += int(number)\n    return total_seconds",
+  "input": {
+   "path": "solution.py",
+   "old_string": "total_seconds = 0\nparts = re.findall(r'(\\\\d+)([hms])', text)\nfor number, unit in parts:\n    if unit == 'h':\n        total_seconds += int(number) * 3600\n    elif unit == 'm':\n        total_seconds += int(number) * 60\n    elif unit == 's':\n        total_seconds += int(number)\nreturn total_seconds",
+   "new_string": "import re\nallowed_units = ['h', 'm', 's']\ndef parse_duration(text):\n    if not text:\n        raise ValueError('Empty string')\n    parts = re.findall(r'(\\d+)([hms])', text)\n    if len(parts) != len(set([unit for _, unit in parts])):\n        raise ValueError('Repeated unit')\n    if sorted([unit for _, unit in parts]) != allowed_units[:len(parts)]:\n        raise ValueError('Units out of order')\n    total_seconds = 0\n    for number, unit in parts:\n        if unit == 'h':\n            total_seconds += int(number) * 3600\n        elif unit == 'm':\n            total_seconds += int(number) * 60\n        elif unit == 's':\n            total_seconds += int(number)\n    return total_seconds"
+  }
+ },
+ "final_40_s2": {
+  "before": "def parse_duration(text):\n    total_seconds = 0\n    parts = re.findall(r'(\\d+)([hms])', text)\n    for number, unit in parts:\n        if unit == 'h':\n            total_seconds += int(number) * 3600\n        elif unit == 'm':\n            total_seconds += int(number) * 60\n        elif unit == 's':\n            total_seconds += int(number)\n    return total_seconds",
+  "input": {
+   "path": "solution.py",
+   "old_string": "    total_seconds = 0\\n    parts = re.findall(r'(\\\\d+)([hms])', text)\\n    for number, unit in parts:\\n        if unit == 'h':\\n            total_seconds += int(number) * 3600\\n        elif unit == 'm':\\n            total_seconds += int(number) * 60\\n        elif unit == 's':\\n            total_seconds += int(number)\\n    return total_seconds",
+   "new_string": "import re\\nallowed_units = ['h', 'm', 's']\\ndef parse_duration(text):\\n    if not text:\\n        raise ValueError('Empty string')\\n    parts = re.findall(r'(\\\\d+)([hms])', text)\\n    if len(parts) != len(set([unit for _, unit in parts])):\\n        raise ValueError('Repeated unit')\\n    if sorted([unit for _, unit in parts]) != allowed_units[:len(parts)]:\\n        raise ValueError('Units out of order')\\n    total_seconds = 0\\n    for number, unit in parts:\\n        if unit == 'h':\\n            total_seconds += int(number) * 3600\\n        elif unit == 'm':\\n            total_seconds += int(number) * 60\\n        elif unit == 's':\\n            total_seconds += int(number)\\n    return total_seconds"
+  }
+ },
+ "final_40_s7": {
+  "before": "import re\nallowed_units = ['h', 'm', 's']\ndef parse_duration(text):\n    if not text:\n        raise ValueError('Empty string')\n    parts = re.findall(r'(\\d+)([hms])', text)\n    if len(parts) != len(set([unit for _, unit in parts])):\n        raise ValueError('Repeated unit')\n    if sorted([unit for _, unit in parts]) != allowed_units[:len(parts)]:\n        raise ValueError('Units out of order')\n    total_seconds = 0\n    for number, unit in parts:\n        if unit == 'h':\n            total_seconds += int(number) * 3600\n        elif unit == 'm':\n            total_seconds += int(number) * 60\n        elif unit == 's':\n            total_seconds += int(number)\n    return total_seconds",
+  "input": {
+   "path": "solution.py",
+   "old_string": "if sorted([unit for _, unit in parts]) != allowed_units[:len(parts)]:\\n    raise ValueError('Units out of order')",
+   "new_string": "if len(parts) > 0 and [unit for _, unit in parts] != allowed_units[:len(parts)]:\\n    raise ValueError('Units out of order')"
+  }
+ },
+ "cand_01_s14": {
+  "before": "import re\n\ndef parse_duration(text):\n    if not text:\n        raise ValueError('Invalid duration')\n    import re\n\n    def parse_duration(text):\n        if not text:\n            raise ValueError('Invalid duration')\n        total_seconds = 0\n        parts = re.findall(r'(\\\\d+)([hms])', text)\n        seen_units = set()\n        for number, unit in parts:\n            if unit in seen_units:\n                raise ValueError('Unit repeated')\n            seen_units.add(unit)\n            number = int(number)\n            if unit == 'h':\n                total_seconds += number * 3600\n            elif unit == 'm':\n                total_seconds += number * 60\n            elif unit == 's':\n                total_seconds += number\n        return total_seconds\n    return total_seconds",
+  "input": {
+   "path": "solution.py",
+   "old_string": "import re\n\ndef parse_duration(text):\n    if not text:\n        raise ValueError('Invalid duration')\n    total_seconds = 0\n    parts = re.findall(r'(\\\\d+)([hms])', text)\n    seen_units = set()\n    for number, unit in parts:\n        if unit in seen_units:\n            raise ValueError('Unit repeated')\n        seen_units.add(unit)\n        number = int(number)\n        if unit == 'h':\n            total_seconds += number * 3600\n        elif unit == 'm':\n            total_seconds += number * 60\n        elif unit == 's':\n            total_seconds += number\n    return total_seconds\n    return total_seconds",
+   "new_string": "import re\n\ndef parse_duration(text):\n    if not text:\n        raise ValueError('Invalid duration')\n    total_seconds = 0\n    parts = re.findall(r'(\\\\d+)([hms])', text)\n    seen_units = set()\n    for number, unit in parts:\n        if unit in seen_units:\n            raise ValueError('Unit repeated')\n        seen_units.add(unit)\n        number = int(number)\n        if unit == 'h':\n            total_seconds += number * 3600\n        elif unit == 'm':\n            total_seconds += number * 60\n        elif unit == 's':\n            total_seconds += number\n    return total_seconds"
+  }
+ },
+ "cand_01_s15": {
+  "before": "import re\n\ndef parse_duration(text):\n    if not text:\n        raise ValueError('Invalid duration')\n    import re\n\n    def parse_duration(text):\n        if not text:\n            raise ValueError('Invalid duration')\n        total_seconds = 0\n        parts = re.findall(r'(\\\\d+)([hms])', text)\n        seen_units = set()\n        for number, unit in parts:\n            if unit in seen_units:\n                raise ValueError('Unit repeated')\n            seen_units.add(unit)\n            number = int(number)\n            if unit == 'h':\n                total_seconds += number * 3600\n            elif unit == 'm':\n                total_seconds += number * 60\n            elif unit == 's':\n                total_seconds += number\n        return total_seconds\n    return total_seconds",
+  "input": {
+   "path": "solution.py",
+   "old_string": "import re\n\ndef parse_duration(text):\n    if not text:\n        raise ValueError('Invalid duration')\n    total_seconds = 0\n    parts = re.findall(r'(\\\\d+)([hms])', text)\n    seen_units = set()\n    for number, unit in parts:\n        if unit in seen_units:\n            raise ValueError('Unit repeated')\n        seen_units.add(unit)\n        number = int(number)\n        if unit == 'h':\n            total_seconds += number * 3600\n        elif unit == 'm':\n            total_seconds += number * 60\n        elif unit == 's':\n            total_seconds += number\n    return total_seconds\n    return total_seconds",
+   "new_string": "import re\n\ndef parse_duration(text):\n    if not text:\n        raise ValueError('Invalid duration')\n    total_seconds = 0\n    parts = re.findall(r'(\\\\d+)([hms])', text)\n    seen_units = set()\n    for number, unit in parts:\n        if unit in seen_units:\n            raise ValueError('Unit repeated')\n        seen_units.add(unit)\n        number = int(number)\n        if unit == 'h':\n            total_seconds += number * 3600\n        elif unit == 'm':\n            total_seconds += number * 60\n        elif unit == 's':\n            total_seconds += number\n    return total_seconds"
+  }
+ },
+ "cand_01_s16": {
+  "before": "import re\n\ndef parse_duration(text):\n    if not text:\n        raise ValueError('Invalid duration')\n    import re\n\n    def parse_duration(text):\n        if not text:\n            raise ValueError('Invalid duration')\n        total_seconds = 0\n        parts = re.findall(r'(\\\\d+)([hms])', text)\n        seen_units = set()\n        for number, unit in parts:\n            if unit in seen_units:\n                raise ValueError('Unit repeated')\n            seen_units.add(unit)\n            number = int(number)\n            if unit == 'h':\n                total_seconds += number * 3600\n            elif unit == 'm':\n                total_seconds += number * 60\n            elif unit == 's':\n                total_seconds += number\n        return total_seconds\n    return total_seconds",
+  "input": {
+   "path": "solution.py",
+   "old_string": "import re\n\ndef parse_duration(text):\n    if not text:\n        raise ValueError('Invalid duration')\n    total_seconds = 0\n    parts = re.findall(r'(\\\\d+)([hms])', text)\n    seen_units = set()\n    for number, unit in parts:\n        if unit in seen_units:\n            raise ValueError('Unit repeated')\n        seen_units.add(unit)\n        number = int(number)\n        if unit == 'h':\n            total_seconds += number * 3600\n        elif unit == 'm':\n            total_seconds += number * 60\n        elif unit == 's':\n            total_seconds += number\n    return total_seconds\n    return total_seconds",
+   "new_string": "import re\n\ndef parse_duration(text):\n    if not text:\n        raise ValueError('Invalid duration')\n    total_seconds = 0\n    parts = re.findall(r'(\\\\d+)([hms])', text)\n    seen_units = set()\n    for number, unit in parts:\n        if unit in seen_units:\n            raise ValueError('Unit repeated')\n        seen_units.add(unit)\n        number = int(number)\n        if unit == 'h':\n            total_seconds += number * 3600\n        elif unit == 'm':\n            total_seconds += number * 60\n        elif unit == 's':\n            total_seconds += number\n    return total_seconds"
+  }
+ },
+ "cand_01_s18": {
+  "before": "import re\n\ndef parse_duration(text):\n    if not text:\n        raise ValueError('Invalid duration')\n    import re\n\n    def parse_duration(text):\n        if not text:\n            raise ValueError('Invalid duration')\n        total_seconds = 0\n        parts = re.findall(r'(\\\\d+)([hms])', text)\n        seen_units = set()\n        for number, unit in parts:\n            if unit in seen_units:\n                raise ValueError('Unit repeated')\n            seen_units.add(unit)\n            number = int(number)\n            if unit == 'h':\n                total_seconds += number * 3600\n            elif unit == 'm':\n                total_seconds += number * 60\n            elif unit == 's':\n                total_seconds += number\n        return total_seconds",
+  "input": {
+   "path": "solution.py",
+   "old_string": "import re\n\ndef parse_duration(text):\n    if not text:\n        raise ValueError('Invalid duration')\n    total_seconds = 0\n    parts = re.findall(r'(\\\\d+)([hms])', text)\n    seen_units = set()\n    for number, unit in parts:\n        if unit in seen_units:\n            raise ValueError('Unit repeated')\n        seen_units.add(unit)\n        number = int(number)\n        if unit == 'h':\n            total_seconds += number * 3600\n        elif unit == 'm':\n            total_seconds += number * 60\n        elif unit == 's':\n            total_seconds += number\n    return total_seconds\nreturn total_seconds",
+   "new_string": "import re\n\ndef parse_duration(text):\n    if not text:\n        raise ValueError('Invalid duration')\n    total_seconds = 0\n    parts = re.findall(r'(\\\\d+)([hms])', text)\n    seen_units = set()\n    for number, unit in parts:\n        if unit in seen_units:\n            raise ValueError('Unit repeated')\n        seen_units.add(unit)\n        number = int(number)\n        if unit == 'h':\n            total_seconds += number * 3600\n        elif unit == 'm':\n            total_seconds += number * 60\n        elif unit == 's':\n            total_seconds += number\n    return total_seconds"
+  }
+ },
+ "cand_01_s19": {
+  "before": "import re\n\ndef parse_duration(text):\n    if not text:\n        raise ValueError('Invalid duration')\n    import re\n\n    def parse_duration(text):\n        if not text:\n            raise ValueError('Invalid duration')\n        total_seconds = 0\n        parts = re.findall(r'(\\\\d+)([hms])', text)\n        seen_units = set()\n        for number, unit in parts:\n            if unit in seen_units:\n                raise ValueError('Unit repeated')\n            seen_units.add(unit)\n            number = int(number)\n            if unit == 'h':\n                total_seconds += number * 3600\n            elif unit == 'm':\n                total_seconds += number * 60\n            elif unit == 's':\n                total_seconds += number\n        return total_seconds",
+  "input": {
+   "path": "solution.py",
+   "old_string": "import re\n\ndef parse_duration(text):\n    if not text:\n        raise ValueError('Invalid duration')\n    total_seconds = 0\n    parts = re.findall(r'(\\\\d+)([hms])', text)\n    seen_units = set()\n    for number, unit in parts:\n        if unit in seen_units:\n            raise ValueError('Unit repeated')\n        seen_units.add(unit)\n        number = int(number)\n        if unit == 'h':\n            total_seconds += number * 3600\n        elif unit == 'm':\n            total_seconds += number * 60\n        elif unit == 's':\n            total_seconds += number\n    return total_seconds\nreturn total_seconds",
+   "new_string": "import re\n\ndef parse_duration(text):\n    if not text:\n        raise ValueError('Invalid duration')\n    total_seconds = 0\n    parts = re.findall(r'(\\\\d+)([hms])', text)\n    seen_units = set()\n    for number, unit in parts:\n        if unit in seen_units:\n            raise ValueError('Unit repeated')\n        seen_units.add(unit)\n        number = int(number)\n        if unit == 'h':\n            total_seconds += number * 3600\n        elif unit == 'm':\n            total_seconds += number * 60\n        elif unit == 's':\n            total_seconds += number\n    return total_seconds"
+  }
+ },
+ "step0_run_02_s8": {
+  "before": "UNIT_SECONDS = {\"h\": 3600, \"m\": 60, \"s\": 1}\n\n\ndef parse_duration(text):\n    total = 0\n    number = \"\"\n    for char in text:\n        if char.isdigit():\n            number += char\n        elif char in UNIT_SECONDS:\n            if not number:\n                raise ValueError(f\"unit {char!r} without a number\")\n            total += int(number) * UNIT_SECONDS[char]\n            number = \"\"\n        else:\n            raise ValueError(f\"unexpected character {char!r}\")\n    if number:\n        raise ValueError(f\"number {number!r} without a unit\")\n    elif not text:\n        raise ValueError(\"empty string\")\n    elif len(set([char for char in text if char in UNIT_SECONDS])) != len(set(text.split())):\n        raise ValueError(\"repeated unit\")\n    return total\n",
+  "input": {
+   "path": "solution.py",
+   "old_string": "elif len(set([char for char in text if char in UNIT_SECONDS])) != len(set(text.split())):\n    raise ValueError(\"repeated unit\")\n",
+   "new_string": "seen_units = set()\n    for char in text:\n        if char.isdigit():\n            number += char\n        elif char in UNIT_SECONDS:\n            if not number:\n                raise ValueError(f\"unit {char!r} without a number\")\n            total += int(number) * UNIT_SECONDS[char]\n            number = \"\"\n            if char in seen_units:\n                raise ValueError(\"repeated unit\")\n            seen_units.add(char)\n        else:\n            raise ValueError(f\"unexpected character {char!r}\")\n    if number:\n        raise ValueError(f\"number {number!r} without a unit\")\n    elif not text:\n        raise ValueError(\"empty string\")\n"
+  },
+  "after": "UNIT_SECONDS = {\"h\": 3600, \"m\": 60, \"s\": 1}\n\n\ndef parse_duration(text):\n    total = 0\n    number = \"\"\n    for char in text:\n        if char.isdigit():\n            number += char\n        elif char in UNIT_SECONDS:\n            if not number:\n                raise ValueError(f\"unit {char!r} without a number\")\n            total += int(number) * UNIT_SECONDS[char]\n            number = \"\"\n        else:\n            raise ValueError(f\"unexpected character {char!r}\")\n    if number:\n        raise ValueError(f\"number {number!r} without a unit\")\n    elif not text:\n        raise ValueError(\"empty string\")\n    seen_units = set()\n        for char in text:\n            if char.isdigit():\n                number += char\n            elif char in UNIT_SECONDS:\n                if not number:\n                    raise ValueError(f\"unit {char!r} without a number\")\n                total += int(number) * UNIT_SECONDS[char]\n                number = \"\"\n                if char in seen_units:\n                    raise ValueError(\"repeated unit\")\n                seen_units.add(char)\n            else:\n                raise ValueError(f\"unexpected character {char!r}\")\n        if number:\n            raise ValueError(f\"number {number!r} without a unit\")\n        elif not text:\n            raise ValueError(\"empty string\")\n    return total\n"
+ },
+ "step3_run_17_s8": {
+  "before": "UNIT_SECONDS = {'h': 3600, 'm': 60, 's': 1}\n\n\ndef parse_duration(text):\n    total = 0\n    number = \"\"\n    for char in text:\n        if char.isdigit():\n            number += char\n        elif char in UNIT_SECONDS:\n            if not number:\n                raise ValueError(f\"unit {char!r} without a number\")\n            if len(number) > 0 and char in UNIT_SECONDS:\n                total += int(number) * UNIT_SECONDS[char]\n                number = \"\"\n            elif len(number) > 0:\n                raise ValueError(f\"number {number!r} without a unit\")\n        else:\n            raise ValueError(f\"unexpected character {char!r}\")\n    if number:\n        raise ValueError(f\"number {number!r} without a unit\")\n    return total\n",
+  "input": {
+   "path": "solution.py",
+   "old_string": "for char in text:\n",
+   "new_string": "    if not text:\n        raise ValueError(\"empty string\")\n    for char in text:\n"
+  }
+ },
+ "step3_run_03_s4": {
+  "before": "UNIT_SECONDS = {\"h\": 360, \"m\": 60, \"s\": 1}\n\n\ndef parse_duration(text):\n    total = 0\n    number = \"\"\n    for char in text:\n        if char.isdigit():\n            number += char\n        elif char in UNIT_SECONDS:\n            if not number:\n                raise ValueError(f\"unit {char!r} without a number\")\n            total += int(number) * UNIT_SECONDS[char]\n            number = \"\"\n        else:\n            raise ValueError(f\"unexpected character {char!r}\")\n    if number:\n        raise ValueError(f\"number {number!r} without a unit\")\n    return total\n",
+  "input": {
+   "path": "solution.py",
+   "old_string": "return total",
+   "new_string": "    total_seconds = 0\n    units_handled = set()\n    for unit, value in UNIT_SECONDS.items():\n        if unit in text:\n            number = ''.join([c for c in text if c.isdigit()])\n            if not number:\n                raise ValueError(f\"unit {unit!r} without a number\")\n            total_seconds += int(number) * value\n            units_handled.add(unit)\n            text = text.replace(number + unit, '', 1)\n        number = ''\n    if len(units_handled) != len(set(UNIT_SECONDS.keys()).intersection(units_handled)):\n        raise ValueError(\"repeated unit\")\n    if text:\n        raise ValueError(f\"unexpected character {text[0]!r}\")\n    return total_seconds"
+  }
+ },
+ "step3_run_07_s18": {
+  "before": "UNIT_SECONDS = {'h': 3600, 'm': 60, 's': 1}\n\n\ndef parse_duration(text):\n    total = 0\n    number = \"\"\n    for char in text:\n        if char.isdigit():\n            number += char\n        elif char in UNIT_SECONDS:\n            if not number:\n                raise ValueError(f\"unit {char!r} without a number\")\n            total += int(number) * UNIT_SECONDS[char]\n            number = \"\"\n        else:\n            raise ValueError(f\"unexpected character {char!r}\")\n    if not text:\n        raise ValueError(\"empty string\")\n    seen_units = set()\n    total_seconds = 0\n    number = ''\n    for char in text:\n        if char.isdigit():\n            number += char\n        elif char in UNIT_SECONDS:\n            if not number:\n                raise ValueError(f\"unit {char!r} without a number\")\n            total_seconds += int(number) * UNIT_SECONDS[char]\n            seen_units.add(char)\n            number = \"\"\n        else:\n            raise ValueError(f\"unexpected character {char!r}\")\n    return total_seconds\n",
+  "input": {
+   "path": "solution.py",
+   "old_string": "return total_seconds\n",
+   "new_string": "    if len(seen_units) != len([char for char in text if char in UNIT_SECONDS]) or len(seen_units) != len(set([char for char in text if char in UNIT_SECONDS])):\n        raise ValueError(\"repeated or out-of-order units\")\n    return total_seconds\n"
+  }
+ },
+ "step3_run_09_s16": {
+  "before": "UNIT_SECONDS = {\"h\": 3600, \"m\": 60, \"s\": 1}\n\n\ndef parse_duration(text):\n    total = 0\n    number = \"\"\n    for char in text:\n        if char.isdigit():\n            number += char\n        elif char in UNIT_SECONDS:\n            if not number:\n                raise ValueError(f\"unit {char!r} without a number\")\n            total += int(number) * UNIT_SECONDS[char]\n            number = \"\"\n        else:\n            raise ValueError(f\"unexpected character {char!r}\")\n    if not number and char in UNIT_SECONDS:\n        raise ValueError(f\"unit {char!r} without a number\")\n    if number and char not in UNIT_SECONDS and char != text[-1]:\n        raise ValueError(f\"number {number!r} without a unit\")\n\n    return total\n",
+  "input": {
+   "path": "solution.py",
+   "old_string": "return total",
+   "new_string": "    if number:\n        raise ValueError(f\"number {number!r} without a unit\")\n    return total"
+  }
+ },
+ "step3_run_10_s19": {
+  "before": "UNIT_MULTIPLIERS = {'h': 3600, 'm': 60, 's': 1}\n\n\ndef parse_duration(text):\n    total_seconds = 0\n    parts = []\n    current_number = ''\n    for char in text:\n        if char.isdigit():\n            current_number += char\n        elif char in UNIT_MULTIPLIERS:\n            if not current_number:\n                raise ValueError(f\"unit {char!r} without a number\")\n            parts.append(int(current_number))\n            parts.append(char)\n            current_number = ''\n        else:\n            raise ValueError(f\"unexpected character {char!r}\")\n    if current_number:\n        raise ValueError(f\"number {current_number!r} without a unit\")\n    if len(parts) == 0:\n        raise ValueError(\"empty duration string\")\n    if len(parts) % 2 != 0:\n        raise ValueError(\"invalid duration format\")\n    seen_units = set()\n    for i in range(0, len(parts), 2):\n        unit = parts[i+1]\n        if unit not in UNIT_MULTIPLIERS:\n            raise ValueError(f\"unknown unit {unit!r}\")\n        if unit in seen_units:\n            raise ValueError(f\"repeated unit {unit!r}\")\n        seen_units.add(unit)\n        total_seconds += parts[i] * UNIT_MULTIPLIERS[unit]\n    return total_seconds\n",
+  "input": {
+   "path": "solution.py",
+   "old_string": "total_seconds += parts[i] * UNIT_MULTIPLIERS[unit]\n",
+   "new_string": "        if unit != 's' and i > 0 and parts[i-1] in UNIT_MULTIPLIERS and UNIT_MULTIPLIERS[unit] < UNIT_MULTIPLIERS[parts[i-1]]:\n            raise ValueError(f\"unit {unit!r} out of order\")\n        total_seconds += parts[i] * UNIT_MULTIPLIERS[unit]\n"
+  }
+ },
+ "step3_run_18_s19": {
+  "before": "UNIT_SECONDS = {\"h\": 360, \"m\": 60, \"s\": 1}\n\n\ndef parse_duration(text):\n    total = 0\n    number = \"\"\n    for char in text:\n        if char.isdigit():\n            number += char\n        elif char in UNIT_SECONDS:\n            if not number:\n                raise ValueError(f\"unit {char!r} without a number\")\n            total += int(number) * UNIT_SECONDS[char]\n            number = \"\"\n        else:\n            raise ValueError(f\"unexpected character {char!r}\")\n    if number:\n        raise ValueError(f\"number {number!r} without a unit\")\n    return total\n",
+  "input": {
+   "path": "solution.py",
+   "old_string": "total += int(number) * UNIT_SECONDS[char]\n",
+   "new_string": "    total += int(number) * {\n                'h': 3600,\n                'm': 60,\n                's': 1\n            }[char]\n"
+  }
+ },
+ "step3_run_04_s4": {
+  "before": "UNIT_SECONDS = {\"h\": 360, \"m\": 60, \"s\": 1}\n\n\ndef parse_duration(text):\n    total = 0\n    number = \"\"\n    for char in text:\n        if char.isdigit():\n            number += char\n        elif char in UNIT_SECONDS:\n            if not number:\n                raise ValueError(f\"unit {char!r} without a number\")\n            total += int(number) * UNIT_SECONDS[char]\n            number = \"\"\n        else:\n            raise ValueError(f\"unexpected character {char!r}\")\n    if number:\n        raise ValueError(f\"number {number!r} without a unit\")\n    return total\n",
+  "input": {
+   "path": "solution.py",
+   "old_string": "    total += int(number) * UNIT_SECONDS[char]",
+   "new_string": "    if char == 'h':\n        total += int(number) * 3600\n    elif char == 'm':\n        total += int(number) * 60\n    elif char == 's':\n        total += int(number)\n    else:\n        raise ValueError(f'unexpected unit {char!r}')"
+  }
+ },
+ "step3_run_05_s18": {
+  "before": "UNIT_SECONDS = {'h': 3600, 'm': 60, 's': 1}\n\n\ndef parse_duration(text):\n    if not text:\n        raise ValueError(\"empty string\")\n    total = 0\n    number = \"\"\n    for char in text:\n        if char.isdigit():\n            number += char\n        elif char in UNIT_SECONDS:\n            if not number:\n                raise ValueError(f\"unit {char!r} without a number\")\n            total += int(number) * UNIT_SECONDS[char]\n            number = \"\"\n            if char in seen_units:\n                raise ValueError(f\"repeated unit {char!r}\")\n            seen_units.add(char)\n        elif char != '':\n            raise ValueError(f\"unexpected character {char!r}\")\n    if number:\n        raise ValueError(f\"number {number!r} without a unit\")\n    return total\n",
+  "input": {
+   "path": "solution.py",
+   "old_string": "        seen_units.add(char)\n",
+   "new_string": "        seen_units.add(char)\n        if len(seen_units) > 1 and max(seen_units) < ord(char):\n            raise ValueError(f\"out of order unit {char!r}\")\n"
+  }
+ },
+ "final_27_s18": {
+  "before": "import re\n\ndef parse_duration(text):\n    # Regular expression to match the pattern of the duration string\n    pattern = r'^((\\d+h)?(\\d+m)?(\\d+s)?)$'\n    match = re.fullmatch(pattern, text\n    if not match:\n        raise ValueError('Invalid duration format')\n    groups = match.groups()\n    hours = int(groups[0].rstrip('h')) if groups[0] else 0\n    minutes = int(groups[1].rstrip('m')) if groups[1] else 0\n    seconds = int(groups[2].rstrip('s')) if groups[2] else 0\n    total_seconds = hours * 3600 + minutes * 60 + seconds\n    return total_seconds",
+  "input": {
+   "path": "solution.py",
+   "old_string": "match = re.fullmatch(pattern, text",
+   "new_string": "    match = re.fullmatch(pattern, text)"
+  }
+ },
+ "final_27_s19": {
+  "before": "import re\n\ndef parse_duration(text):\n    # Regular expression to match the pattern of the duration string\n    pattern = r'^((\\d+h)?(\\d+m)?(\\d+s)?)$'\n        match = re.fullmatch(pattern, text)\n    if not match:\n        raise ValueError('Invalid duration format')\n    groups = match.groups()\n    hours = int(groups[0].rstrip('h')) if groups[0] else 0\n    minutes = int(groups[1].rstrip('m')) if groups[1] else 0\n    seconds = int(groups[2].rstrip('s')) if groups[2] else 0\n    total_seconds = hours * 3600 + minutes * 60 + seconds\n    return total_seconds",
+  "input": {
+   "path": "solution.py",
+   "old_string": "    match = re.fullmatch(pattern, text)",
+   "new_string": "match = re.fullmatch(pattern, text)"
+  }
+ },
+ "step0_run_03_s12": {
+  "before": "UNIT_SECONDS = {\"h\": 360, \"m\": 60, \"s\": 1}\n\n\ndef parse_duration(text):\n    total = 0\n    number = \"\"\n    for char in text:\n        if char.isdigit():\n            number += char\n        elif char in UNIT_SECONDS:\n            if not number:\n                raise ValueError(f\"unit {char!r} without a number\")\n            total += int(number) * UNIT_SECONDS[char]\n            number = \"\"\n        else:\n            raise ValueError(f\"unexpected character {char!r}\")\n\n        total_seconds = 0\n    units_handled = set()\n    for unit, value in UNIT_SECONDS.items():\n        if unit in text:\n            number = ''.join([c for c in text if c.isdigit()])\n            if not number:\n                raise ValueError(f\"unit {unit!r} without a number\")\n            total_seconds += int(number) * value\n            units_handled.add(unit)\n            text = text.replace(number + unit, '', 1)\n        number = ''\n    if len(units_handled) != len(set(UNIT_SECONDS.keys()).intersection(units_handled)):\n        raise ValueError(\"repeated unit\")\n    if text:\n        raise ValueError(f\"unexpected character {text[0]!r}\")\n    return total_seconds\n",
+  "input": {
+   "path": "solution.py",
+   "old_string": "    total_seconds = 0",
+   "new_string": "total_seconds = 0"
+  }
+ },
+ "step3c_run_04_s5": {
+  "before": "UNIT_SECONDS = {\"h\": 360, \"m\": 60, \"s\": 1}\n\n\ndef parse_duration(text):\n    total = 0\n    number = \"\"\n    for char in text:\n        if char.isdigit():\n            number += char\n        elif char in UNIT_SECONDS:\n            if not number:\n                raise ValueError(f\"unit {char!r} without a number\")\n            total += int(number) * UNIT_SECONDS[char]\n            number = \"\"\n        else:\n            raise ValueError(f\"unexpected character {char!r}\")\n    if number:\n        raise ValueError(f\"number {number!r} without a unit\")\n    return total\n",
+  "input": {
+   "path": "solution.py",
+   "old_string": "total += int(number) * UNIT_SECONDS[char]",
+   "new_string": "            total += int(number) * 3600 if char == 'h' else int(number) * 60 if char == 'm' else int(number)"
+  }
+ },
+ "step3c_run_04_s6": {
+  "before": "UNIT_SECONDS = {\"h\": 360, \"m\": 60, \"s\": 1}\n\n\ndef parse_duration(text):\n    total = 0\n    number = \"\"\n    for char in text:\n        if char.isdigit():\n            number += char\n        elif char in UNIT_SECONDS:\n            if not number:\n                raise ValueError(f\"unit {char!r} without a number\")\n                        total += int(number) * 3600 if char == 'h' else int(number) * 60 if char == 'm' else int(number)\n            number = \"\"\n        else:\n            raise ValueError(f\"unexpected character {char!r}\")\n    if number:\n        raise ValueError(f\"number {number!r} without a unit\")\n    return total\n",
+  "input": {
+   "path": "solution.py",
+   "old_string": "total += int(number) * 3600 if char == 'h' else int(number) * 60 if char == 'm' else int(number)",
+   "new_string": "            total += int(number) * 3600 if char == 'h' else int(number) * 60 if char == 'm' else int(number) * 1"
+  }
+ },
+ "step3c_run_18_s11": {
+  "before": "UNIT_SECONDS = {\"h\": 360, \"m\": 60, \"s\": 1}\n\n\ndef parse_duration(text):\n    total = 0\n    number = \"\"\n    for char in text:\n        if char.isdigit():\n            number += char\n        elif char in UNIT_SECONDS:\n            if not number:\n                raise ValueError(f\"unit {char!r} without a number\")\n            total += int(number) * UNIT_SECONDS[char]\n            number = \"\"\n        else:\n            raise ValueError(f\"unexpected character {char!r}\")\n    if number:\n        raise ValueError(f\"number {number!r} without a unit\")\n    return total\n",
+  "input": {
+   "path": "solution.py",
+   "old_string": "total += int(number) * UNIT_SECONDS[char]\n",
+   "new_string": "            total += int(number) * (3600 if char == 'h' else 60 if char == 'm' else 1)"
+  }
+ },
+ "step3c_run_19_s10": {
+  "before": "UNIT_SECONDS = {'h': 3600, 'm': 60, 's': 1}\n\ndef parse_duration(text):\n    total = 0\n    number = ''\n    for char in text:\n        if char.isdigit():\n            number += char\n        elif char in UNIT_SECONDS:\n            if not number:\n                raise ValueError(f'unit {char!r} without a number')\n            total += int(number) * UNIT_SECONDS[char]\n            number = ''\n        else:\n            raise ValueError(f'unexpected character {char!r}')\n    if number:\n        raise ValueError(f'number {number!r} without a unit')\n    return total",
+  "input": {
+   "path": "solution.py",
+   "old_string": "    return total\n",
+   "new_string": "    if not text:\n        raise ValueError('empty string')\n    return total\n"
+  }
+ }
+}

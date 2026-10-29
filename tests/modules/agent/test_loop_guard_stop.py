@@ -42,7 +42,11 @@ def test_max_parse_attempts_is_refused_unless_an_exact_int_of_at_least_1(
 def test_the_loop_guard_thresholds_are_refused_unless_exact_non_negative_ints(
     real_memory_components, build_agent
 ):
-    for name in ("repeat_signature_threshold", "consecutive_error_threshold"):
+    for name in (
+        "repeat_signature_threshold",
+        "consecutive_error_threshold",
+        "repeated_call_threshold",
+    ):
         for value in ("3", True, -1, 3.0):
             with pytest.raises(ConfigurationError, match=name):
                 build_agent(real_memory_components, **{name: value})
@@ -56,19 +60,23 @@ def test_unset_counts_read_the_agent_settings_section(
     config_mod.settings.agent.max_parse_attempts = 4
     config_mod.settings.agent.loop_guard.repeat_signature_threshold = 5
     config_mod.settings.agent.loop_guard.consecutive_error_threshold = 6
+    config_mod.settings.agent.loop_guard.repeated_call_threshold = 7
     agent = build_agent(real_memory_components)
     assert agent._max_parse_attempts == 4
     assert agent.repeat_signature_threshold == 5
     assert agent.consecutive_error_threshold == 6
+    assert agent.repeated_call_threshold == 7
     explicit = build_agent(
         real_memory_components,
         max_parse_attempts=1,
         repeat_signature_threshold=0,
         consecutive_error_threshold=2,
+        repeated_call_threshold=0,
     )
     assert explicit._max_parse_attempts == 1
     assert explicit.repeat_signature_threshold == 0
     assert explicit.consecutive_error_threshold == 2
+    assert explicit.repeated_call_threshold == 0
 
 
 @pytest.mark.asyncio
@@ -80,9 +88,13 @@ async def test_stop_on_trip_raises_after_the_event_with_the_partial_history(
     config_mod.settings.agent.loop_guard.stop_on_trip = True
 
     # The repeat-signature guard stops before the repeated call is dispatched.
+    # The repeated-call guard would stop the identical calls first.
     heard: List[object] = []
     agent = build_agent(
-        real_memory_components, max_steps=8, repeat_signature_threshold=3
+        real_memory_components,
+        max_steps=8,
+        repeat_signature_threshold=3,
+        repeated_call_threshold=0,
     )
     agent.events.subscribe(LoopGuardTrippedEvent, heard.append)
     same = Action(tool_name="repeated", tool_input="x")
@@ -124,10 +136,10 @@ async def test_stop_on_trip_raises_after_the_event_with_the_partial_history(
 
 
 @pytest.mark.asyncio
-async def test_by_default_a_tripped_guard_only_signals(
+async def test_by_default_a_tripped_guard_does_not_stop_the_run(
     real_memory_components, build_agent
 ):
-    heard: List[object] = []
+    heard: List[LoopGuardTrippedEvent] = []
     agent = build_agent(
         real_memory_components, max_steps=8, repeat_signature_threshold=3
     )
@@ -136,4 +148,11 @@ async def test_by_default_a_tripped_guard_only_signals(
     _plans_then_final(real_memory_components, [same, same, same, same])
     real_memory_components["tool_executor"].aexecute = AsyncMock(return_value="obs")
     assert await agent.arun("hi") == "done"
-    assert len(heard) == 1
+    # Every repeat of the identical call with the identical result trips the
+    # repeated-call guard; the third identical turn trips the signature guard.
+    assert [(e.guard_type, e.step) for e in heard] == [
+        (GuardType.REPEATED_CALL, 1),
+        (GuardType.REPEAT_SIGNATURE, 2),
+        (GuardType.REPEATED_CALL, 2),
+        (GuardType.REPEATED_CALL, 3),
+    ]

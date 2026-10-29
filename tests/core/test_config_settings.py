@@ -701,6 +701,7 @@ def test_the_agent_section_refuses_counts_that_are_not_exact_ints(
         "agent:\n  max_parse_attempts: 0\n",
         "agent:\n  loop_guard:\n    repeat_signature_threshold: 2.0\n",
         "agent:\n  loop_guard:\n    consecutive_error_threshold: -1\n",
+        "agent:\n  loop_guard:\n    repeated_call_threshold: '2'\n",
         "agent:\n  loop_guard:\n    stop_on_trip: 'yes'\n",
         "agent:\n  unknown: 1\n",
     ):
@@ -717,6 +718,7 @@ def test_the_agent_section_refuses_counts_that_are_not_exact_ints(
     assert loaded.agent.max_parse_attempts == 3
     assert loaded.agent.loop_guard.stop_on_trip is True
     assert loaded.agent.loop_guard.repeat_signature_threshold == 3
+    assert loaded.agent.loop_guard.repeated_call_threshold == 2
 
 
 def test_an_invalid_settings_message_holds_no_raw_exception_text(

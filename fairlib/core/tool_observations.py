@@ -1,5 +1,13 @@
 # <NOT_REVIEWED>
-"""Fixed observation text for a tool call whose result the model cannot use."""
+"""Fixed text the agent gives the model about tool calls.
+
+The text for a call whose result the model cannot use, and the note for a
+call that repeats an earlier call of the task with the same result.
+"""
+
+from typing import Sequence
+
+from fairlib.core.message import quoted_tool_name
 
 
 def synthetic_tool_observation(tool_name: str, reason: str, *, dispatched: bool) -> str:
@@ -37,4 +45,22 @@ def rejected_tool_observation(tool_name: str, observation: str, feedback: str) -
         f"Reason: {feedback}\n"
         "Undo or correct it with another tool call before you answer; the "
         "rejected result is not an answer."
+    )
+
+
+def repeated_call_note(tool_names: Sequence[str]) -> str:
+    """Return the note for a turn whose calls repeat earlier calls of the task.
+
+    A repeated call is one whose tool, input and result equal a call made
+    earlier in the same run. The note holds one fixed sentence per repeated
+    call, in call order, one per line, so a model reading it sees that the
+    call and its result are not new. The tool's own observation is never
+    changed; the note is its own turn. Each name is written as
+    quoted_tool_name writes it, since a name the registry did not resolve is
+    model text.
+    """
+    return "\n".join(
+        f"Your call to {quoted_tool_name(name)} with this same input was "
+        "already made earlier in this task, and it gave this same result."
+        for name in tool_names
     )

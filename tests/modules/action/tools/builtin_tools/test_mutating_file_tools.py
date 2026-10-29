@@ -95,6 +95,63 @@ async def test_write_refuses_existing_dir(tree):
         await WriteFileTool(tree).acall(WriteFileInput(path="adir", content="x"))
 
 
+@pytest.mark.asyncio
+async def test_write_shows_the_created_file_whole(tree):
+    out = await WriteFileTool(tree).acall(
+        WriteFileInput(path="new.py", content="a = 1\nb = 2\n")
+    )
+    assert (out.total_lines, out.shown_first, out.shown_last) == (2, 1, 2)
+    assert out.render() == (
+        "Created new.py (12 bytes). The whole file now reads:\n"
+        "--- lines 1-2 ---\na = 1\nb = 2\n--- end ---"
+    )
+
+
+@pytest.mark.asyncio
+async def test_write_of_an_empty_file_says_it_is_empty(tree):
+    out = await WriteFileTool(tree).acall(WriteFileInput(path="new.py", content=""))
+    assert out.render() == "Created new.py (0 bytes). The file is now empty."
+
+
+@pytest.mark.asyncio
+async def test_write_of_a_long_file_shows_its_first_100_lines(tree):
+    content = _BIG[: _BIG.index("line 151\n")]
+    out = await WriteFileTool(tree).acall(
+        WriteFileInput(path="big.py", content=content)
+    )
+    assert out.render() == (
+        f"Created big.py ({len(content)} bytes). The file has 150 lines; lines "
+        "1-100 now read:\n--- lines 1-100 ---\n"
+        f"{_big_lines(content, 1, 100)}\n--- end ---\n"
+        "The rest of the file is not shown: read lines 101-150 (start_line 101, "
+        "limit 50)."
+    )
+
+
+@pytest.mark.asyncio
+async def test_write_shows_the_first_lines_that_fit_the_cap(tree):
+    out = await WriteFileTool(tree).acall(WriteFileInput(path="wide.py", content=_WIDE))
+    assert (out.shown_first, out.shown_last) == (1, 39)
+    assert out.render().endswith(
+        "--- end ---\nThe rest of the file is not shown: read lines 40-300 "
+        "(start_line 40, limit 261)."
+    )
+    assert f"\n{_big_lines(_WIDE, 1, 39)}\n" in out.render()
+
+
+@pytest.mark.asyncio
+async def test_write_names_a_first_line_too_long_to_show(tree):
+    content = "x" * 9000 + "\nb = 2\n"
+    out = await WriteFileTool(tree).acall(
+        WriteFileInput(path="new.py", content=content)
+    )
+    assert out.excerpt is None
+    assert out.render() == (
+        "Created new.py (9007 bytes). The file's text is too long to show "
+        "here: read line 1 (start_line 1, limit 1)."
+    )
+
+
 # --- edit_file -------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_edit_unique_replacement(tree):
@@ -505,6 +562,49 @@ async def test_edit_not_found_matches_part_of_a_line_with_whitespace_ignored(tre
     assert "--- line 5 ---\n        return 'B'\n--- end ---" in text
 
 
+_NO_FINAL_LINE_END = "def f(x):\n    y = x\n    return y"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("old_string", "lines"),
+    [
+        ("    return y\n", "--- line 3 ---\n    return y\n--- end ---"),
+        ("return y\n", "--- line 3 ---\n    return y\n--- end ---"),
+        (
+            "    y = x\n    return y\n",
+            "--- lines 2-3 ---\n    y = x\n    return y\n--- end ---",
+        ),
+    ],
+    ids=["whole-line", "part-of-the-line", "two-lines"],
+)
+async def test_edit_not_found_names_a_line_break_the_last_line_lacks(
+    tree, old_string, lines
+):
+    """old_string is the file's end but for its final line break, which the file has not."""
+    refusal = await _refused_edit(tree, _NO_FINAL_LINE_END, old_string, "z")
+    assert refusal == (
+        "old_string was not found in 'code.py'. old_string ends with a line "
+        "break, and line 3 is the file's last line, which has none. The file's "
+        f"text there reads exactly:\n{lines}\nCopy old_string from that text."
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text",
+    [_NO_FINAL_LINE_END, _NO_FINAL_LINE_END + "\n"],
+    ids=["no-final-line-end", "final-line-end"],
+)
+async def test_edit_not_found_names_an_indentation_slip_on_the_last_line(tree, text):
+    refusal = await _refused_edit(tree, text, "      return y\n", "z")
+    assert refusal.startswith(
+        "old_string was not found in 'code.py'. It matches line 3 when "
+        "whitespace is ignored, so its indentation or spacing differs from the "
+        "file's at its line 1."
+    )
+
+
 @pytest.mark.asyncio
 async def test_edit_not_found_counts_every_place_whitespace_matches(tree):
     text = await _refusal(tree, "if score >=  90:")
@@ -857,6 +957,581 @@ async def test_edit_ambiguous_shows_the_first_few_of_many_places(tree):
     )
     assert "--- lines 10-11 ---\n    if v == 5:\n" in refusal
     assert "if v == 6:" not in refusal
+
+
+# edit_file: a one-line old_string that starts after a line's indentation.
+_ELIF = "def sign(x):\n    if x > 0:\n        return 1\n    return 0\n"
+_ELSE = "def f(x):\n    for c in x:\n        if c:\n            n += 1\n    return n\n"
+_DEF = "def f():\n    return 1\n"
+
+
+def _anchor_refusal(line: int, indentation: str, lines: str, shown: str) -> str:
+    """The refusal of a one-line old_string that starts after line's indentation; shown is the line."""
+    verb, them = ("does", "it") if lines.startswith("line ") else ("do", "they")
+    return (
+        f"old_string starts after the indentation that begins line {line} of "
+        f"'code.py': {indentation}. new_string's {lines} {verb} not start with "
+        f"that indentation, so as written {them} would sit outside line {line}'s "
+        f"indentation. {_line_start(line, shown)}"
+    )
+
+
+def _line_start(line: int, shown: str) -> str:
+    """How an anchor refusal ends: the line start named, then the line shown or named last."""
+    return (
+        f"An old_string that starts at the beginning of line {line}, with its "
+        f"indentation, places new_string's lines exactly as written. Line {line} "
+        f"reads:\n{shown}"
+    )
+
+
+def _one_line(line: int, text: str) -> str:
+    """The file's line, numbered line, between the marker lines a refusal shows it in."""
+    return f"--- line {line} ---\n{text}\n--- end ---"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "old_string", "new_string", "refusal"),
+    [
+        (
+            _ELIF,
+            "return 1",
+            "return 1\n    elif x < 0:\n        return -1",
+            _anchor_refusal(3, "8 spaces", "line 2", _one_line(3, "        return 1")),
+        ),
+        (
+            _ELSE,
+            "n += 1",
+            "n += 1\n        else:\n            n -= 1",
+            _anchor_refusal(
+                4, "12 spaces", "line 2", _one_line(4, "            n += 1")
+            ),
+        ),
+        (
+            _DEF,
+            "return 1",
+            "return 1\n\n\ndef g():\n    return 2",
+            _anchor_refusal(2, "4 spaces", "line 4", _one_line(2, "    return 1")),
+        ),
+        (
+            "def f(x):\n    y = x\n    return y\n",
+            "y = x",
+            "y = x\nz = y\nreturn z",
+            _anchor_refusal(2, "4 spaces", "lines 2-3", _one_line(2, "    y = x")),
+        ),
+        (
+            "def f():\n    a = 1\n",
+            "a = 1\n",
+            "a = 1\nb = 2\n",
+            _anchor_refusal(2, "4 spaces", "line 2", _one_line(2, "    a = 1")),
+        ),
+        (
+            "def f():\n\tif x:\n\t\ty()\n",
+            "y()",
+            "y()\nz()",
+            _anchor_refusal(3, "2 tabs", "line 2", _one_line(3, "\t\ty()")),
+        ),
+        (
+            "def f():\n\t    y()\n",
+            "y()",
+            "y()\nz()",
+            _anchor_refusal(
+                2, "1 tab and 4 spaces", "line 2", _one_line(2, "\t    y()")
+            ),
+        ),
+        (
+            "def f():\n    y()\n",
+            "y()",
+            "y()\n\tz()\n    w()\nv()",
+            _anchor_refusal(2, "4 spaces", "lines 2 and 4", _one_line(2, "    y()")),
+        ),
+    ],
+    ids=[
+        "elif",
+        "else",
+        "top-level-def",
+        "relative",
+        "final-line-end",
+        "tabs",
+        "tab-and-spaces",
+        "other-kind",
+    ],
+)
+async def test_edit_refuses_a_one_line_anchor_whose_later_lines_leave_its_indentation(
+    tree, text, old_string, new_string, refusal
+):
+    assert await _refused_edit(tree, text, old_string, new_string) == refusal
+
+
+_IN_IF = "def f():\n    if x:\n        y()\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "old_string", "new_string", "refusal"),
+    [
+        (
+            "def f(x):\n    y = x\n    return y\n",
+            "y = x",
+            "    y = x\n    z = y",
+            "old_string starts after the indentation that begins line 2 of "
+            "'code.py': 4 spaces. new_string's line 1 starts with 4 spaces where "
+            "old_string starts with no indentation, so as written it would begin "
+            "with 8 spaces where line 2 begins with 4 spaces. "
+            + _line_start(2, _one_line(2, "    y = x")),
+        ),
+        (
+            "def f():\n    a = 1\n",
+            "a = 1\n",
+            "    a = 2\n",
+            "old_string starts after the indentation that begins line 2 of "
+            "'code.py': 4 spaces. new_string's line 1 starts with 4 spaces where "
+            "old_string starts with no indentation, so as written it would begin "
+            "with 8 spaces where line 2 begins with 4 spaces. "
+            + _line_start(2, _one_line(2, "    a = 1")),
+        ),
+        (
+            "def f():\n\tif x:\n\t\ty()\n",
+            "y()",
+            "\ty()\n\t\tz()",
+            "old_string starts after the indentation that begins line 3 of "
+            "'code.py': 2 tabs. new_string's line 1 starts with 1 tab where "
+            "old_string starts with no indentation, so as written it would begin "
+            "with 3 tabs where line 3 begins with 2 tabs. "
+            + _line_start(3, _one_line(3, "\t\ty()")),
+        ),
+        (
+            _IN_IF,
+            "    y()",
+            "y()\n        z()",
+            "old_string starts after 4 spaces of the indentation that begins line 3 "
+            "of 'code.py', which is 8 spaces. new_string's line 1 starts with no "
+            "indentation where old_string starts with 4 spaces, so as written it "
+            "would begin with 4 spaces where line 3 begins with 8 spaces. "
+            + _line_start(3, _one_line(3, "        y()")),
+        ),
+    ],
+    ids=["first-line-indented", "final-line-end", "tabs", "part-of-the-indentation"],
+)
+async def test_edit_refuses_a_one_line_anchor_whose_first_line_leaves_its_indentation(
+    tree, text, old_string, new_string, refusal
+):
+    """new_string's first line starts with other whitespace than old_string does."""
+    assert await _refused_edit(tree, text, old_string, new_string) == refusal
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "old_string", "new_string", "refusal"),
+    [
+        (
+            "def f():\n    a = 1\n",
+            "a = 1",
+            "    a = 2",
+            "old_string starts after the indentation that begins line 2 of "
+            "'code.py': 4 spaces. new_string's line 1 starts with 4 spaces where "
+            "old_string starts with no indentation, so as written it would begin "
+            "with 8 spaces where line 2 begins with 4 spaces. "
+            + _line_start(2, _one_line(2, "    a = 1")),
+        ),
+        (
+            _IN_IF,
+            "    y()",
+            "y()",
+            "old_string starts after 4 spaces of the indentation that begins line 3 "
+            "of 'code.py', which is 8 spaces. new_string's line 1 starts with no "
+            "indentation where old_string starts with 4 spaces, so as written it "
+            "would begin with 4 spaces where line 3 begins with 8 spaces. "
+            + _line_start(3, _one_line(3, "        y()")),
+        ),
+    ],
+    ids=["indented-again", "part-of-the-indentation"],
+)
+async def test_edit_refuses_a_one_line_new_string_that_leaves_an_anchors_indentation(
+    tree, text, old_string, new_string, refusal
+):
+    """A new_string with no line break starts with other whitespace than old_string does."""
+    assert await _refused_edit(tree, text, old_string, new_string) == refusal
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "old_string", "new_string"),
+    [
+        ("def f():\n    a = 1\n", "a = 1", "a = 2"),
+        (_IN_IF, "    y()", "    z()"),
+        ("def f():\n\tif x:\n\t\ty()\n", "\ty()", "\tz()"),
+        (_IN_IF, "    y()", ""),
+        (_IN_IF, "    y()", "\n        z()"),
+    ],
+    ids=[
+        "after-the-indentation",
+        "part-of-the-indentation",
+        "tabs",
+        "blank-first-line-deleted",
+        "blank-first-line-then-indented",
+    ],
+)
+async def test_edit_applies_a_one_line_new_string_that_starts_as_old_string_does(
+    tree, text, old_string, new_string
+):
+    await _edited(tree, text, old_string, new_string)
+    assert (tree / "code.py").read_text() == text.replace(old_string, new_string)
+
+
+@pytest.mark.asyncio
+async def test_edit_names_both_the_later_lines_and_the_first_line_that_leave_an_anchor(
+    tree,
+):
+    refusal = await _refused_edit(
+        tree, "def f(x):\n    y = x\n    return y\n", "y = x", "    y = x\nz = y"
+    )
+    assert refusal == (
+        "old_string starts after the indentation that begins line 2 of "
+        "'code.py': 4 spaces. new_string's line 2 does not start with that "
+        "indentation, so as written it would sit outside line 2's indentation. "
+        "new_string's line 1 starts with 4 spaces where old_string starts with "
+        "no indentation, so as written it would begin with 8 spaces where line 2 "
+        "begins with 4 spaces. " + _line_start(2, _one_line(2, "    y = x"))
+    )
+
+
+@pytest.mark.asyncio
+async def test_edit_measures_an_anchor_holding_part_of_the_indentation_against_its_line(
+    tree,
+):
+    """Later lines must start with all of line 3's indentation, not the part before old_string."""
+    refusal = await _refused_edit(tree, _IN_IF, "    y()", "    y()\n    z()")
+    assert refusal == (
+        "old_string starts after 4 spaces of the indentation that begins line 3 "
+        "of 'code.py', which is 8 spaces. new_string's line 2 does not start "
+        "with that indentation, so as written it would sit outside line 3's "
+        "indentation. " + _line_start(3, _one_line(3, "        y()"))
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_anchor_refusal_reaches_the_model_ending_in_its_line(tree):
+    """The shown line comes last, and the closing sentence starts on the line after its end marker."""
+    (tree / "code.py").write_text(_IN_IF)
+    with pytest.raises(ToolInvocationError) as caught:
+        await EditFileTool(tree).acall(
+            EditFileInput(path="code.py", old_string="y()", new_string="y()\nz()")
+        )
+    assert str(caught.value).endswith(
+        "exactly as written. Line 3 reads:\n" + _one_line(3, "        y()")
+    )
+    observation = caught.value.render_observation()
+    assert observation.endswith(
+        "Line 3 reads:\n--- line 3 ---\n        y()\n--- end ---\nThe call did not "
+        "work, and there is no result from it."
+    )
+    assert "--- end ---." not in observation
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("length", [8000, 8001], ids=["shown", "too-long"])
+async def test_edit_shows_an_anchor_line_only_when_it_fits(tree, length):
+    """A refusal shows the line whole up to 8000 characters, and otherwise names how to read it."""
+    line = "    x = '" + "a" * (length - 10) + "'"
+    assert len(line) == length
+    refusal = await _refused_edit(
+        tree, f"def f():\n{line}\n", line.lstrip(), "x = 1\ny = 2"
+    )
+    shown = (
+        _one_line(2, line)
+        if length == 8000
+        else "(too long to show here: read line 2 (start_line 2, limit 1))"
+    )
+    assert refusal == _anchor_refusal(2, "4 spaces", "line 2", shown)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "old_string", "new_string"),
+    [
+        (
+            _ELIF,
+            "        return 1",
+            "        return 1\n    elif x < 0:\n        return -1",
+        ),
+        (
+            _ELSE,
+            "            n += 1",
+            "            n += 1\n        else:\n            n -= 1",
+        ),
+        (_DEF, "    return 1", "    return 1\n\n\ndef g():\n    return 2"),
+    ],
+    ids=["elif", "else", "top-level-def"],
+)
+async def test_edit_places_later_lines_as_written_from_an_anchor_at_the_line_start(
+    tree, text, old_string, new_string
+):
+    """The old_string the refusal names applies new_string exactly as written."""
+    await _edited(tree, text, old_string, new_string)
+    assert (tree / "code.py").read_text() == text.replace(old_string, new_string)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "old_string", "new_string"),
+    [
+        ("def f():\n    a = 1\n    return a\n", "a = 1", "a = 1\n    b = 2"),
+        ("def f():\n    a = 1\n    return a\n", "a = 1", "a = 1\n\n    b = 2"),
+        ("def f():\n    a = 1\n    return a\n", "a = 1", "a = 1\n"),
+        ("def f():\n    a = 1\n    b = 2\n", "a = 1\n    b = 2", "a = 1\nc = 3"),
+        ("def f():\n    x = g(1)\n", "g(1)", "g(1,\n  2)"),
+        ("a = 1\nb = 2\n", "a = 1", "a = 1\nc = 3"),
+        (_IN_IF, "    y()", "    y()\n        z()"),
+        ("def f():\n\tif x:\n\t\ty()\n", "\ty()\n", "\ty()\n\t\tz()\n"),
+    ],
+    ids=[
+        "later-lines-indented",
+        "blank-later-line",
+        "no-later-text",
+        "multi-line-anchor",
+        "code-before-the-anchor",
+        "no-indentation",
+        "part-of-the-indentation",
+        "part-of-the-indentation-tabs",
+    ],
+)
+async def test_edit_applies_every_other_exact_match_as_written(
+    tree, text, old_string, new_string
+):
+    rendered = await _edited(tree, text, old_string, new_string)
+    assert (tree / "code.py").read_text() == text.replace(old_string, new_string)
+    assert "old_string matched" not in rendered
+
+
+# edit_file: a shifted edit whose new_string holds the line its block opens on.
+_NESTED_ELSE = (
+    "def f(a, b, c):\n"
+    "    if a:\n"
+    "        x()\n"
+    "    else:\n"
+    "        if b:\n"
+    "            y()\n"
+    "        else:\n"
+    "            z()\n"
+)
+_TRY = "try:\n    import numpy as np\n    HAVE = True\nexcept ImportError:\n    HAVE = False\n"
+
+
+@pytest.mark.asyncio
+async def test_edit_refuses_a_shifted_new_string_that_holds_its_enclosing_line(tree):
+    text = "def f(x):\n    a = x\n    b = a\n    return b\n"
+    refusal = await _refused_edit(
+        tree, text, "b = a\nreturn b", "def f(x):\n    b = a + 1\n    return b"
+    )
+    assert refusal == (
+        "old_string matches lines 3-4 of 'code.py' with 4 more spaces on each "
+        "line, inside the block that line 1 opens:\n"
+        "--- line 1 ---\ndef f(x):\n--- end ---\n"
+        "new_string holds that line, so the edit, which indents new_string the "
+        "same way, would put a second copy of it inside that block. An "
+        "old_string that starts at line 1 replaces that line too."
+    )
+
+
+@pytest.mark.asyncio
+async def test_edit_applies_a_shifted_inner_block_that_holds_no_enclosing_line(tree):
+    text = "def f(x):\n    if x:\n        return 1\n    return 0\n"
+    rendered = await _edited(tree, text, "if x:\n    return 1", "if x:\n    return 2")
+    assert (tree / "code.py").read_text() == (
+        "def f(x):\n    if x:\n        return 2\n    return 0\n"
+    )
+    assert "old_string matched lines 2-3 with 4 more spaces" in rendered
+
+
+@pytest.mark.asyncio
+async def test_edit_applies_a_nested_else_whose_old_string_holds_the_enclosing_else(
+    tree,
+):
+    """new_string holds the enclosing else: no more times than old_string does."""
+    await _edited(
+        tree,
+        _NESTED_ELSE,
+        "if b:\n    y()\nelse:\n    z()",
+        "if b:\n    y()\nelif c:\n    w()\nelse:\n    z()",
+    )
+    assert (tree / "code.py").read_text() == _NESTED_ELSE.replace(
+        "            y()\n", "            y()\n        elif c:\n            w()\n"
+    )
+
+
+@pytest.mark.asyncio
+async def test_edit_compares_the_enclosing_line_without_its_leading_whitespace(tree):
+    text = "class A:\n    def m(self):\n        x = 1\n        return x\n"
+    refusal = await _refused_edit(
+        tree, text, "x = 1\nreturn x", "def m(self):\n    x = 2\n    return x"
+    )
+    assert (
+        "inside the block that line 2 opens:\n--- line 2 ---\n    def m(self):\n"
+        in (refusal)
+    )
+    assert refusal.endswith(
+        "An old_string that starts at line 2 replaces that line too."
+    )
+
+
+@pytest.mark.asyncio
+async def test_edit_shifted_at_the_first_line_has_no_enclosing_line(tree):
+    """A match on the file's first line has no line before it, so it applies."""
+    await _edited(tree, "    a = 1\n    b = 2\n", "a = 1\nb = 2", "a = 3\nb = 4")
+    assert (tree / "code.py").read_text() == "    a = 3\n    b = 4\n"
+
+
+@pytest.mark.asyncio
+async def test_edit_takes_a_comment_between_the_opener_and_the_match_as_enclosing(
+    tree,
+):
+    """A known limit: the comment is the enclosing line, so a re-typed def nests."""
+    text = "def f():\n    x = 1\n# note\n    y = 2\n    z = 3\n"
+    await _edited(tree, text, "y = 2\nz = 3", "def f():\n    y = 5\n    z = 6")
+    assert (tree / "code.py").read_text() == (
+        "def f():\n    x = 1\n# note\n    def f():\n        y = 5\n        z = 6\n"
+    )
+
+
+@pytest.mark.asyncio
+async def test_edit_refuses_a_second_block_with_the_enclosing_opener(tree):
+    """A known limit: a nested try inside a try is refused like a re-typed one."""
+    refusal = await _refused_edit(
+        tree,
+        _TRY,
+        "import numpy as np\nHAVE = True",
+        "try:\n    import numpy as np\nexcept ImportError:\n    np = None\n"
+        "HAVE = np is not None",
+    )
+    assert "inside the block that line 1 opens:\n--- line 1 ---\ntry:\n" in refusal
+
+
+@pytest.mark.asyncio
+async def test_edit_applies_a_second_try_sent_with_the_file_indentation(tree):
+    """The refused nested try applies exactly when sent with the file's own indentation."""
+    new_string = (
+        "    try:\n        import numpy as np\n    except ImportError:\n"
+        "        np = None\n    HAVE = np is not None"
+    )
+    old_string = "    import numpy as np\n    HAVE = True"
+    await _edited(tree, _TRY, old_string, new_string)
+    assert (tree / "code.py").read_text() == _TRY.replace(old_string, new_string)
+
+
+@pytest.mark.asyncio
+async def test_edit_counts_the_enclosing_line_against_old_string(tree):
+    """new_string holding the enclosing line more times than old_string is refused."""
+    refusal = await _refused_edit(
+        tree,
+        _NESTED_ELSE,
+        "if b:\n    y()\nelse:\n    z()",
+        "if b:\n    y()\nelse:\n    z()\nelse:\n    w()",
+    )
+    assert (
+        "new_string holds that line 2 times and old_string 1 time, so the edit, "
+        "which indents new_string the same way, would put a second copy of it "
+        "inside that block."
+    ) in refusal
+    assert "--- line 4 ---\n    else:\n--- end ---" in refusal
+
+
+# edit_file: an old_string with escapes the file's text does not hold.
+@pytest.mark.asyncio
+async def test_edit_not_found_names_two_backslashes_where_the_file_holds_one(tree):
+    text = "def f(t):\n    return re.findall(r'(\\d+)h', t)\n"
+    refusal = await _refused_edit(
+        tree,
+        text,
+        "def f(t):\n    return re.findall(r'(\\\\d+)h', t)",
+        "def f(t):\n    return re.findall(r'(\\\\d+)m', t)",
+    )
+    assert refusal.startswith(
+        "old_string was not found in 'code.py'. old_string's line 2 holds two "
+        "backslashes where the file's line 2 holds one. new_string holds two "
+        "backslashes at its line 2. The closest text in the file is at lines 1-2;"
+    )
+
+
+@pytest.mark.asyncio
+async def test_edit_not_found_names_a_backslash_and_n_where_the_file_breaks_a_line(
+    tree,
+):
+    text = "def f():\n    a = 1\n    b = 2\n"
+    refusal = await _refused_edit(
+        tree, text, "    a = 1\\n    b = 2", "    a = 1\\n    b = 3"
+    )
+    assert refusal.startswith(
+        "old_string was not found in 'code.py'. old_string's line 1 holds a "
+        "backslash and an n where the file has a line break; read with line "
+        "breaks there, it is the file's lines 2-3. new_string holds a backslash "
+        "and an n and no line break. "
+    )
+
+
+@pytest.mark.asyncio
+async def test_edit_not_found_says_the_indentation_differs_beside_an_escape(tree):
+    text = "def f():\n    a = 1\n    b = 2\n"
+    refusal = await _refused_edit(tree, text, "a = 1\\nb = 2", "x")
+    assert refusal.startswith(
+        "old_string was not found in 'code.py'. old_string's line 1 holds a "
+        "backslash and an n where the file has a line break; read with line "
+        "breaks there, it is the file's lines 2-3. Its indentation or spacing "
+        "differs from the file's there too. "
+    )
+
+
+@pytest.mark.asyncio
+async def test_edit_not_found_never_flags_a_backslash_n_in_a_new_string_with_line_breaks(
+    tree,
+):
+    text = "def f():\n    a = 1\n    b = 2\n"
+    refusal = await _refused_edit(
+        tree, text, "    a = 1\\n    b = 2", "    a = 1\n    b = t.split('\\n')"
+    )
+    assert "old_string's line 1 holds a backslash and an n" in refusal
+    assert "new_string holds" not in refusal
+
+
+@pytest.mark.asyncio
+async def test_edit_not_found_names_only_the_escapes_old_string_holds(tree):
+    """A backslash pair in new_string is not named when old_string's escape is a line break."""
+    text = "def f():\n    a = 1\n    b = 2\n"
+    refusal = await _refused_edit(
+        tree, text, "    a = 1\\n    b = 2", "    a = 1\n    b = r'\\\\d'"
+    )
+    assert "new_string holds" not in refusal
+
+
+@pytest.mark.asyncio
+async def test_edit_matches_a_file_that_holds_two_backslashes_exactly(tree):
+    text = "p = r'(\\\\d+)'\n"
+    await _edited(tree, text, "p = r'(\\\\d+)'", "p = r'(\\d+)'")
+    assert (tree / "code.py").read_text() == "p = r'(\\d+)'\n"
+
+
+@pytest.mark.asyncio
+async def test_edit_not_found_says_nothing_of_an_escape_a_file_line_holds_as_written(
+    tree,
+):
+    """old_string's line equals line 1 with whitespace ignored, so no escape is named."""
+    text = "x = r'\\\\d'\nx = r'\\d'\n"
+    refusal = await _refused_edit(tree, text, "x  = r'\\\\d'", "x")
+    assert "backslash" not in refusal
+    assert "It matches line 1 when whitespace is ignored" in refusal
+
+
+@pytest.mark.asyncio
+async def test_edit_not_found_gives_no_escape_hint_for_a_swapped_quote(tree):
+    """A known limit: only two backslashes and a backslash and n are read once more."""
+    text = 'UNITS = {"h": 3600}\n'
+    refusal = await _refused_edit(tree, text, "UNITS = {'h': 3600}", "x")
+    assert "holds" not in refusal
+    assert refusal.startswith(
+        "old_string was not found in 'code.py'. The closest text in the file is at "
+        "line 1;"
+    )
 
 
 # --- write/edit byte cap ---------------------------------------------------

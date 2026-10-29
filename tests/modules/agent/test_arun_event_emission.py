@@ -380,6 +380,10 @@ class TestToolCallEventsPairing:
 # LoopGuardTrippedEvent
 
 
+def _guard_events(events, guard_type):
+    return [e for e in events if e.guard_type is guard_type]
+
+
 class TestLoopGuardRepeatSignature:
     @pytest.mark.asyncio
     async def test_trips_at_threshold(self, real_memory_components, build_agent):
@@ -399,12 +403,20 @@ class TestLoopGuardRepeatSignature:
 
         # Edge-triggered: fires exactly once on the step the count
         # reaches the threshold (step index 2, the third repeat).
-        assert len(events) == 1
-        ev = events[0]
-        assert ev.guard_type is GuardType.REPEAT_SIGNATURE
+        signature = _guard_events(events, GuardType.REPEAT_SIGNATURE)
+        assert len(signature) == 1
+        ev = signature[0]
         assert ev.count == 3
         assert ev.threshold == 3
         assert ev.step == 2
+        # The same result each time: every repeat trips the repeated-call
+        # guard too, after the signature guard on the step both trip.
+        assert [(e.guard_type, e.step, e.count) for e in events] == [
+            (GuardType.REPEATED_CALL, 1, 2),
+            (GuardType.REPEAT_SIGNATURE, 2, 3),
+            (GuardType.REPEATED_CALL, 2, 3),
+            (GuardType.REPEATED_CALL, 3, 4),
+        ]
 
     @pytest.mark.asyncio
     async def test_does_not_trip_below_threshold(
@@ -421,7 +433,8 @@ class TestLoopGuardRepeatSignature:
 
         await agent.arun("hi")
 
-        assert events == []
+        assert _guard_events(events, GuardType.REPEAT_SIGNATURE) == []
+        assert [(e.step, e.count) for e in events] == [(1, 2), (2, 3)]
 
     @pytest.mark.asyncio
     async def test_signature_change_resets_counter(
@@ -440,7 +453,14 @@ class TestLoopGuardRepeatSignature:
 
         await agent.arun("hi")
 
-        assert events == []
+        assert _guard_events(events, GuardType.REPEAT_SIGNATURE) == []
+        # The repeated-call guard counts every earlier call of the run, not
+        # only the consecutive ones.
+        assert [(e.guard_type, e.step, e.count) for e in events] == [
+            (GuardType.REPEATED_CALL, 1, 2),
+            (GuardType.REPEATED_CALL, 3, 3),
+            (GuardType.REPEATED_CALL, 4, 4),
+        ]
 
     @pytest.mark.asyncio
     async def test_threshold_zero_disables_guard(
@@ -459,7 +479,8 @@ class TestLoopGuardRepeatSignature:
 
         await agent.arun("hi")
 
-        assert events == []
+        assert _guard_events(events, GuardType.REPEAT_SIGNATURE) == []
+        assert {e.guard_type for e in events} == {GuardType.REPEATED_CALL}
 
 
 class TestLoopGuardConsecutiveError:

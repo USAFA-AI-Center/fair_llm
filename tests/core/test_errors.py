@@ -630,6 +630,63 @@ class TestRenderObservation:
         )
         assert guidance.startswith("The run was stopped at its 'wall' resource")
 
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "Line 3 reads:\n--- line 3 ---\n    y()\n--- end ---",
+            "Line 3 reads:\n--- line 3 ---\n    y()\n--- end ---  \n",
+            "Line 3 reads:\n(too long to show here: read line 3 (start_line 3, limit 1))",
+        ],
+        ids=["marked-line", "trailing-whitespace", "too-long"],
+    )
+    def test_the_sentence_starts_its_own_line_after_a_multi_line_message_ending_in_text(
+        self, message
+    ):
+        """No period lands on a last line that is not a sentence, such as a shown line's end marker."""
+        err = ToolInvocationError(message, tool_name="t")
+        assert err.render_observation() == (
+            f"Error in tool 't': {message.rstrip()}\nThe call did not work, and "
+            "there is no result from it."
+        )
+
+    def test_a_multi_line_message_ending_in_a_sentence_keeps_the_sentence_on_its_line(
+        self,
+    ):
+        err = ToolInvocationError(
+            "The file reads:\n--- line 1 ---\nx\n--- end ---\nCopy it.", tool_name="t"
+        )
+        assert err.render_observation() == (
+            "Error in tool 't': The file reads:\n--- line 1 ---\nx\n--- end ---\n"
+            "Copy it. The call did not work, and there is no result from it."
+        )
+
+    def test_subclass_guidance_follows_the_sentence_after_a_multi_line_message(self):
+        from fairlib.core.errors import ResourceExhaustedError, ToolInputValidationError
+        from fairlib.core.sandbox import Bound
+
+        message = "Line 3 reads:\n--- line 3 ---\n    y()\n--- end ---"
+        sentence = "\nThe call did not work, and there is no result from it."
+        validation = ToolInputValidationError(
+            message, tool_name="t", schema_hint="field_a (str)"
+        )
+        assert validation.render_observation() == (
+            f"Error in tool 't': {message}{sentence}\nExpected input for 't':\n"
+            "field_a (str)"
+        )
+        bound = ResourceExhaustedError(message, bound=Bound.WALL, tool_name="t")
+        assert bound.render_observation().startswith(
+            f"Error in tool 't': {message}{sentence}\nThe run was stopped at its "
+            "'wall' resource bound."
+        )
+
+    def test_a_collapsed_multi_line_message_takes_the_one_line_rule(self, hygiene_on):
+        """With text_hygiene.collapse_untrusted on, the message is one line, so it gets a period and a space."""
+        err = ToolInvocationError("Line 3 reads:\n    y()\n--- end ---", tool_name="t")
+        assert err.render_observation() == (
+            "Error in tool 't': Line 3 reads: y() --- end ---. The call did not "
+            "work, and there is no result from it."
+        )
+
     def test_hostile_failure_text_is_collapsed(self, hygiene_on):
         """With text_hygiene.collapse_untrusted on, failure detail quoted
         from whatever the tool talked to renders as one visible line. Length

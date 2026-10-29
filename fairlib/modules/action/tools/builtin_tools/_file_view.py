@@ -6,15 +6,19 @@ How the file tools number a file's lines and show its text in a result.
 
 A line ends where str.splitlines ends one, the rule read_file numbers lines
 by, so a line number a file tool prints is the start_line read_file reads
-that line at. The edit and replace tools show the file as it now reads: the
-whole file when it has 100 lines or fewer, otherwise 100 lines around the
-lines a call changed, fewer when those would exceed the character cap. The
-text shown is the file's own, line ends included, without line numbers, so
-a following edit can copy from it.
+that line at. The edit, replace and write tools show the file as it now
+reads: the whole file when it has 100 lines or fewer, otherwise 100 lines
+around the lines a call changed, fewer when those would exceed the character
+cap. The text shown is the file's own, line ends included, without line
+numbers, so a following edit can copy from it. WrittenFile, which written
+builds, is the result of a tool that writes a file's whole text: the replace
+and write tools.
 """
 
 from bisect import bisect_right
-from typing import List, Optional, Tuple
+from typing import ClassVar, List, Optional, Tuple, Type, TypeVar
+
+from fairlib.core.interfaces.tools import ToolOutput
 
 HINT_MAX_CHARS = 8000
 """The most characters of the file's text a refusal or a result shows. A
@@ -207,4 +211,53 @@ def shown_file(
     return (
         f"{head} The file has {total} lines; {span(first, last)} now {verb}:\n"
         f"{block}\n" + " ".join(tail)
+    )
+
+
+class WrittenFile(ToolOutput):
+    """A file written whole: its new byte size and the file as it now reads.
+
+    verb names the write at the start of the rendered result. total_lines is
+    the file's line count. excerpt holds lines shown_first to shown_last as
+    they now read, without line numbers, so a following edit can copy its
+    old_string from them: the whole file when it has 100 lines or fewer,
+    otherwise its first 100 lines, fewer when those are too long to show. It
+    is None when the first line alone is too long to show.
+    """
+
+    verb: ClassVar[str]
+    path: str
+    bytes_written: int
+    total_lines: int
+    shown_first: int
+    shown_last: int
+    excerpt: Optional[str]
+
+    def render(self) -> str:
+        head = f"{self.verb} {self.path} ({self.bytes_written} bytes)."
+        if not self.total_lines:
+            return f"{head} The file is now empty."
+        if self.excerpt is None:
+            where = reading(self.shown_first, self.shown_last)
+            return f"{head} The file's text is too long to show here: read {where}."
+        return shown_file(
+            head, self.total_lines, self.shown_first, self.shown_last, self.excerpt
+        )
+
+
+_Written = TypeVar("_Written", bound=WrittenFile)
+
+
+def written(
+    result: Type[_Written], path: str, bytes_written: int, text: str
+) -> _Written:
+    """The result, of the given WrittenFile type, of writing text as the whole file at path."""
+    total, shown_first, shown_last, excerpt = window(text, 1, len(text.splitlines()))
+    return result(
+        path=path,
+        bytes_written=bytes_written,
+        total_lines=total,
+        shown_first=shown_first,
+        shown_last=shown_last,
+        excerpt=excerpt,
     )

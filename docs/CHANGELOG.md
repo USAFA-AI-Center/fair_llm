@@ -22,7 +22,7 @@ project follows Semantic Versioning 2.0.0 as
   mid-line, and then the indentation is the one its other lines show. `new_string` takes the same indentation on its
   non-blank lines (its blank lines stay as they are), and the result says so: "old_string matched lines 6-8 with 4
   more spaces on each line; new_string was indented the same way." An exact match always wins, a block that fits
-  zero or several places is refused as before, and the shift never mixes tabs and spaces. `EditResult.note` holds
+  zero or several places is refused, and the shift never mixes tabs and spaces. `EditResult.note` holds
   that sentence, and is empty for an exact match.
 - `edit_file` refuses an `old_string` equal to its `new_string` with `ToolInvocationError` naming the lines that
   already read so, and leaves the file unchanged.
@@ -50,6 +50,70 @@ project follows Semantic Versioning 2.0.0 as
 - `write_file`'s description and its refusal of an existing file state the fact ("File 'solution.py' already
   exists.") without naming another tool, and `edit_file`'s `old_string` field says it is copied from the file with
   its indentation.
+- `edit_file` refuses a one-line `old_string` (no line break but at most one at its end) that occurs once, after the
+  whitespace that begins its line, when placed as written `new_string` would leave the line's indentation:
+  `new_string`'s first line starts with other whitespace than `old_string` does, so it would begin deeper or shallower
+  than the line, a `new_string` of one line included, or, when `new_string` holds a line break, a non-blank later line
+  of it does not start with the whitespace that begins the line. The refusal names the indentation exactly ("4
+  spaces", "2 tabs", "1 tab and 4 spaces"), the part of it before `old_string` when `old_string` holds the rest, and
+  the lines, and shows the line last, or how to read it when it is longer than 8000 characters: "old_string starts
+  after the indentation that begins line 7 of 'solution.py': 4 spaces. new_string's line 1 starts with 4 spaces where
+  old_string starts with no indentation, so as written it would begin with 8 spaces where line 7 begins with 4 spaces.
+  An old_string that starts at the beginning of line 7, with its indentation, places new_string's lines exactly as
+  written. Line 7 reads:", then the line between marker lines. When `old_string` holds part of the indentation, the
+  refusal starts "old_string starts after 8 spaces of the indentation that begins line 13 of 'solution.py', which is
+  12 spaces." and names the later lines that do not start with all 12. The file is unchanged.
+- `edit_file` refuses a shifted edit (an `old_string` matched with an indentation added) when `new_string` holds the
+  place's enclosing line more times than `old_string` does, the lines compared without their leading whitespace. The
+  enclosing line is the nearest non-blank line before the match's first line indented less than the shift; a match on
+  the file's first line has none. Indented the same way, such an edit would nest a second copy of that line, such as a
+  re-typed `def`, inside its own block. The refusal shows the line and states that "An old_string that starts at
+  line 1 replaces that line too." An `old_string` that holds the line as often, such as a nested `if`/`else` whose
+  `old_string` holds the enclosing `else:`, applies. Known limits: a comment line between the opening line and the
+  match is the enclosing line; a nested block with the same opening line, a `try:` inside a `try:`, is refused too,
+  and applies when sent with the file's own indentation; a `new_string` whose first line is relative and whose later
+  lines are absolute, re-typing no enclosing line, is shifted as a whole.
+- `edit_file`'s refusal of an `old_string` the file lacks names, before the rest of the hint, each line of
+  `old_string` that is not in the file but reads as consecutive lines of the file, with whitespace ignored, once two
+  backslashes are read as one and a backslash and an n as a line break: "old_string's line 2 holds two backslashes
+  where the file's line 3 holds one." or "old_string's line 1 holds a backslash and an n where the file has a line
+  break, 9 times; read with line breaks there, it is the file's lines 2-11.", and says when the indentation or spacing
+  differs too. It names `new_string`'s same text for the kinds `old_string` holds ("new_string holds two backslashes
+  at its lines 2 and 5."), a backslash and an n only when `new_string` has no line break. Nothing is applied, and a
+  file that holds two backslashes matches them exactly. Only those two escapes are read: a quote written in place of
+  the file's other quote gets no such sentence.
+- `edit_file`'s refusal of an `old_string` the file lacks says when `old_string` is the end of the file but for a final
+  line break the file does not end with, in place of the whitespace-ignored sentence, and shows the lines: "old_string
+  ends with a line break, and line 18 is the file's last line, which has none." Nothing is applied.
+- `ToolInvocationError.render_observation`, the text every tool's failure reaches the model as, adopters' tools
+  included, starts its closing sentence ("The call did not work, and there is no result from it.") on a line of its
+  own after a failure message of several lines whose last line does not end with '.', '!' or '?', such as one that
+  ends with a shown line of a file, and adds no period to that line. A one-line message without one still gets a
+  period and a space, and a message that ends with one is followed by a space. With `text_hygiene.collapse_untrusted`
+  on, the message is collapsed to one line first, so it takes the one-line rule.
+- **Breaking:** `write_file`'s result shows the file as created, as `replace_file`'s does: "Created new.py (12 bytes).
+  The whole file now reads:" for a file of 100 lines or fewer, otherwise its first 100 lines, fewer when those exceed
+  8000 characters, with the lines not shown named and how to read them. `WriteResult` carries `total_lines`,
+  `shown_first`, `shown_last` and `excerpt` beside `path` and `bytes_written`, as `ReplaceResult` does; `excerpt` is
+  None when the first line alone is too long to show. Migration: code that builds a `WriteResult` passes those fields,
+  and code that reads its rendering reads "Created <path> (<n> bytes)." in place of "Wrote <n> bytes to <path>.".
+- `SimpleAgent` has a third loop guard, on by default, that changes what every agent's model reads:
+  `GuardType.REPEATED_CALL`. A dispatched call whose tool, input and result equal an earlier call of the same `arun`
+  trips it once that call has been made `agent.loop_guard.repeated_call_threshold` times (default 2, the first repeat;
+  0 disables it), and every later repeat trips it again, interleaved calls included. The input is compared as the
+  repeat-signature guard compares it, and the result is the tool's own observation text as `ToolCallPostEvent` carries
+  it, before the post-tool hook and the action verifier; a refused call counts like any other. Each trip emits one
+  `LoopGuardTrippedEvent` whose `count` is the times that call has been made so far, so it can exceed `threshold`.
+  While the run goes on, a turn with a trip ends with one user-role turn marked `CORRECTION_MARKER_KEY`, after its
+  observations, holding one sentence per repeated call in call order: "Your call to <tool> with this same input was
+  already made earlier in this task, and it gave this same result." The tool's observation is unchanged. The other two
+  guards commit no note, so every note has an event but not every event a note. When several guards trip on one turn
+  their events come in `GuardType` order: `REPEAT_SIGNATURE`, `CONSECUTIVE_ERROR`, `REPEATED_CALL`. `SimpleAgent`
+  takes `repeated_call_threshold`, checked as its siblings are; None reads the setting. To turn the guard and its note
+  off, set `agent.loop_guard.repeated_call_threshold: 0` or pass `repeated_call_threshold=0`.
+- With `agent.loop_guard.stop_on_trip` on, a run also stops at its first repeated identical call (the first
+  `REPEATED_CALL` trip): `LoopGuardStoppedError` follows the trip's event, the turn that made the call is committed,
+  and no note is.
 - **Breaking:** `SimpleAgent`'s `tool_executor` is keyword-only and optional, and `memory` stays required in position
   3: the signature is `SimpleAgent(llm, planner, memory, max_steps=10, stateless=False, capability=None,
   role_description=None, *, tool_executor=None, events=None, ...)`. None for `tool_executor` gives a `ToolExecutor` over
@@ -2628,8 +2692,9 @@ project follows Semantic Versioning 2.0.0 as
   `AbstractCheckpoint` and `AbstractSessionRecord`.
 - `AbstractMemory.stored_history()` and `AbstractMemory.replace_history(messages)`; `BaseAgent.checkpoints`.
 - The `agent` settings section (`AgentSettings`, `LoopGuardSettings`): `max_parse_attempts`,
-  `loop_guard.repeat_signature_threshold`, `loop_guard.consecutive_error_threshold`, `loop_guard.stop_on_trip` (off:
-  the guard only signals), and `LoopGuardStoppedError`, raised after `LoopGuardTrippedEvent` when the switch is on.
+  `loop_guard.repeat_signature_threshold`, `loop_guard.consecutive_error_threshold`,
+  `loop_guard.repeated_call_threshold`, `loop_guard.stop_on_trip` (off: a trip signals, and a repeated-call trip also
+  commits its note), and `LoopGuardStoppedError`, raised after `LoopGuardTrippedEvent` when the switch is on.
 - `strict_json_data` and `write_text_atomic` (`fairlib.core.persistence`).
 - `response_schema`, a call-only neutral generation option: a JSON Schema (a dict whose root type is object) the
   model's reply is constrained to (`CALL_ONLY_OPTION_NAMES`). A run's `generation_options` and a model's construction

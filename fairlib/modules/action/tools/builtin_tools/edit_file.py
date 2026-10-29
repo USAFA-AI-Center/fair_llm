@@ -5,22 +5,38 @@
 The edit tool: replace one substring in an existing text file.
 
 old_string must occur exactly once; zero or several matches are refused, so
-an edit either lands on the intended spot or does not happen. When old_string
-does not occur as written but occurs at exactly one place once the same
-indentation is added to each of its lines, the edit applies there, with
-new_string indented the same way, and the result says so. An edit whose
-old_string equals its new_string is refused, since it would change nothing,
-and a binary file is refused. A refusal names the lines it is about and shows
-the file's own text there whole, so the model can copy it. An applied edit's
-observation names the edited lines and shows the file as it now reads: whole
-when it has 100 lines or fewer, otherwise the 100 lines around the edit,
-fewer when those are too long to show, with the lines not shown named and
-how to read them. Lines are numbered as read_file numbers them.
+an edit either lands on the intended spot or does not happen. An exact match
+puts new_string in its place as written. So a one-line old_string that
+starts after whitespace that begins its line is refused when new_string
+would leave that line's indentation as written: its first line starts with
+other whitespace than old_string does, or, when it holds a line break, a
+later line of it does not start with the indentation that begins the line.
+The refusal names the indentation and the lines, and shows the line last.
+When old_string does not occur as written but occurs at exactly one place
+once the same indentation is added to each of its lines, the edit applies
+there, with new_string indented the same way, and the result says so, unless
+new_string holds the line that opens the block the place sits in more times
+than old_string does: indented the same way, the edit would put a second
+copy of that line inside its own block, so it is refused, naming the line.
+An edit whose old_string equals its new_string is refused, since it would
+change nothing, and a binary file is refused. When old_string is not found,
+a line of it that reads as the file's lines once two backslashes are read as
+one and a backslash and an n as a line break is named in the hint, with the
+same text in new_string, and an old_string that is the file's end but for a
+final line break the file lacks is named as that; nothing is applied. A
+refusal names the lines it is about and shows the file's own text there
+whole, so the model can copy it.
+An applied edit's observation names the edited lines and shows the file as
+it now reads: whole when it has 100 lines or fewer, otherwise the 100 lines
+around the edit, fewer when those are too long to show, with the lines not
+shown named and how to read them. Lines are numbered as read_file numbers
+them.
 """
 
 import asyncio
 import difflib
 from collections import Counter
+from itertools import groupby
 from pathlib import Path
 from typing import Annotated, Dict, List, NamedTuple, Optional, Tuple
 
@@ -217,15 +233,189 @@ def _mixes_kinds(new_string: str, place: _Shifted) -> bool:
     )
 
 
-def _shift_note(place: _Shifted) -> str:
-    """The sentence an applied edit gives when old_string matched with an indentation added."""
+def _added(place: _Shifted) -> str:
+    """How a shifted place's indentation was added: with 4 more spaces on each line."""
     count = len(place.shift)
     unit = "space" if place.shift[0] == " " else "tab"
     noun = unit if count == 1 else unit + "s"
     lines = "each line after the first" if place.mid_line else "each line"
+    return f"with {count} more {noun} on {lines}"
+
+
+def _shift_note(place: _Shifted) -> str:
+    """The sentence an applied edit gives when old_string matched with an indentation added."""
     return (
-        f"old_string matched {span(place.first_line, place.last_line)} with "
-        f"{count} more {noun} on {lines}; new_string was indented the same way."
+        f"old_string matched {span(place.first_line, place.last_line)} "
+        f"{_added(place)}; new_string was indented the same way."
+    )
+
+
+def _leading(line: str) -> str:
+    """The spaces and tabs line starts with."""
+    return line[: len(line) - len(line.lstrip(" \t"))]
+
+
+def _named_indentation(indentation: str) -> str:
+    """An indentation named by its runs in order: 4 spaces, 2 tabs, 1 tab and 4 spaces, or no indentation."""
+    names = []
+    for char, run in groupby(indentation):
+        count = len(list(run))
+        unit = {" ": "space", "\t": "tab"}.get(char, f"U+{ord(char):04X} character")
+        names.append(f"{count} {unit}" + ("" if count == 1 else "s"))
+    return listed(names) if names else "no indentation"
+
+
+def _shown_line(number: int, text: str) -> str:
+    """Line number's text between marker lines, or how to read it when it is too long to show."""
+    if len(text) <= HINT_MAX_CHARS:
+        return marked(number, number, text)
+    return f"(too long to show here: read {reading(number, number)})"
+
+
+class _Misplaced(NamedTuple):
+    """How new_string, placed as written for an exact one-line old_string, leaves its line's indentation.
+
+    before is the whitespace before old_string on its line, and indentation
+    the whitespace the line begins with: before and the whitespace
+    old_string starts with. outside lists new_string's later lines,
+    numbered from 1, that are not blank and do not start with indentation.
+    first is the whitespace new_string's first line starts with when it
+    differs from the whitespace old_string starts with, otherwise None.
+    """
+
+    before: str
+    indentation: str
+    outside: List[int]
+    first: Optional[str]
+
+
+def _misplaced(
+    text: str, start: int, old_string: str, new_string: str
+) -> Optional[_Misplaced]:
+    """How new_string leaves the indentation of the line an exact one-line old_string at start is on, or None.
+
+    The rule holds for an old_string with no line break but at most one at
+    its end, which only whitespace, and some, precedes on its line. Placed
+    as written, new_string's first line begins with that whitespace
+    followed by its own, and each later line begins as written. So
+    new_string leaves the line's indentation when its first line starts
+    with other whitespace than old_string does, or, when it holds a line
+    break, when a later line does not start with that indentation. A blank
+    line, first or later, places no text, so it is not checked. None when
+    the rule does not hold or new_string keeps the indentation.
+    """
+    if "\n" in old_string.removesuffix("\n"):
+        return None
+    before = text[text.rfind("\n", 0, start) + 1 : start]
+    if not before or before.strip():
+        return None
+    own = _leading(old_string)
+    indentation = before + own
+    pieces = new_string.split("\n")
+    outside = [
+        n
+        for n, piece in enumerate(pieces[1:], 2)
+        if piece.strip() and not piece.startswith(indentation)
+    ]
+    first = _leading(pieces[0]) if pieces[0].strip() else own
+    if not outside and first == own:
+        return None
+    return _Misplaced(before, indentation, outside, None if first == own else first)
+
+
+def _after_indentation(
+    line: int, line_text: str, misplaced: _Misplaced, path: str
+) -> str:
+    """The refusal of a one-line old_string on line whose new_string leaves its indentation, line_text shown."""
+    before, indentation, outside, first = misplaced
+    named = _named_indentation(indentation)
+    if before == indentation:
+        head = (
+            f"old_string starts after the indentation that begins line {line} "
+            f"of '{path}': {named}."
+        )
+    else:
+        head = (
+            f"old_string starts after {_named_indentation(before)} of the "
+            f"indentation that begins line {line} of '{path}', which is {named}."
+        )
+    sentences = [head]
+    if outside:
+        verb, them = ("does", "it") if len(outside) == 1 else ("do", "they")
+        sentences.append(
+            f"new_string's {_numbered(outside)} {verb} not start with that "
+            f"indentation, so as written {them} would sit outside line {line}'s "
+            "indentation."
+        )
+    if first is not None:
+        own = indentation[len(before) :]
+        sentences.append(
+            f"new_string's line 1 starts with {_named_indentation(first)} where "
+            f"old_string starts with {_named_indentation(own)}, so as written it "
+            f"would begin with {_named_indentation(before + first)} where line "
+            f"{line} begins with {named}."
+        )
+    sentences.append(
+        f"An old_string that starts at the beginning of line {line}, with its "
+        "indentation, places new_string's lines exactly as written."
+    )
+    sentences.append(f"Line {line} reads:\n{_shown_line(line, line_text)}")
+    return " ".join(sentences)
+
+
+def _enclosing_line(text: str, place: _Shifted) -> Optional[Tuple[int, str]]:
+    """The number and text of the line that opens the block a shifted place sits in, or None.
+
+    It is the nearest non-blank line before the line the match starts on
+    whose indentation is shorter than the place's shift. A match on the
+    file's first line, or one with no such line before it, has none. A
+    comment line between the block's opening line and the match, indented
+    less than the shift, is the enclosing line itself.
+    """
+    lines = text.split("\n")
+    offset = text.rfind("\n", 0, place.start) + 1
+    for index in range(text.count("\n", 0, offset) - 1, -1, -1):
+        line = lines[index]
+        offset -= len(line) + 1
+        if line.strip() and len(_leading(line)) < len(place.shift):
+            return line_at(line_breaks(text), offset), line
+    return None
+
+
+def _holds(text: str, line: str) -> int:
+    """How many lines of text equal line, both without their leading whitespace."""
+    wanted = line.lstrip()
+    return sum(1 for piece in text.split("\n") if piece.lstrip() == wanted)
+
+
+def _nested(
+    place: _Shifted, number: int, line: str, held: Tuple[int, int], path: str
+) -> str:
+    """The refusal of a shifted edit whose new_string holds its enclosing line more often than old_string.
+
+    held is how many times new_string and old_string hold the line. The
+    rule has known limits. A comment line between the opening line and the
+    match is the enclosing line, so a new_string that re-types the opening
+    line above it applies. A new_string that adds a nested block opening on
+    the same line as its enclosing block, a try inside a try, is refused as
+    well; the same new_string written with the file's own indentation, from
+    the start of its lines, applies exactly. A new_string whose first line
+    is relative and whose later lines are absolute, re-typing no enclosing
+    line, is shifted as a whole and applies.
+    """
+    shown = _shown_line(number, line)
+    new_count, old_count = held
+    counts = ""
+    if old_count:
+        times = "time" if old_count == 1 else "times"
+        counts = f" {new_count} times and old_string {old_count} {times}"
+    return (
+        f"old_string matches {span(place.first_line, place.last_line)} of "
+        f"'{path}' {_added(place)}, inside the block that line {number} opens:\n"
+        f"{shown}\nnew_string holds that line{counts}, so the edit, which indents "
+        "new_string the same way, would put a second copy of it inside that "
+        "block. An old_string "
+        f"that starts at line {number} replaces that line too."
     )
 
 
@@ -355,12 +545,23 @@ def _file_text(lines: List[str], first: int, last: int) -> str:
     return f"The file's text there reads exactly:\n{block}\nCopy old_string from that text."
 
 
+def _lacks_last_line_end(text: str, old_string: str) -> bool:
+    """Whether old_string is the end of text but for a final line break that text lacks."""
+    return (
+        old_string.endswith("\n")
+        and not text.endswith("\n")
+        and text.endswith(old_string[:-1])
+    )
+
+
 def _not_found_hint(text: str, old_string: str) -> str:
     """Where in text an old_string that does not occur in it was likely meant.
 
-    When old_string matches with whitespace ignored (indentation, spacing,
-    line ends), the hint names those lines and which of old_string's lines
-    differ there. Otherwise it names the block of the file that lines up with
+    When old_string is the end of the file but for a final line break the
+    file lacks, the hint says so and names the last line. When old_string
+    matches with whitespace ignored (indentation, spacing, line ends), the
+    hint names those lines and which of old_string's lines differ there.
+    Otherwise it names the block of the file that lines up with
     the most of old_string's lines, with whitespace ignored, and which of
     old_string's lines differ from it; with no line in common, the block
     around the line most like one of old_string's, by difflib's ratio, or
@@ -373,11 +574,19 @@ def _not_found_hint(text: str, old_string: str) -> str:
     while lead < len(pieces) and not pieces[lead].strip():
         lead += 1
     pieces = pieces[lead:]
+    trail = 0
     while pieces and not pieces[-1].strip():
         pieces.pop()
+        trail += 1
     retry = "Read the file again and copy old_string from its current text."
     if not pieces:
         return f"old_string holds only whitespace. {retry}"
+    if _lacks_last_line_end(text, old_string):
+        return (
+            f"old_string ends with a line break, and line {len(lines)} is the "
+            "file's last line, which has none. "
+            f"{_file_text(lines, len(lines) - trail - len(pieces), len(lines))}"
+        )
     wanted = [_squeezed(piece) for piece in pieces]
     squeezed = [_squeezed(line) for line in lines]
 
@@ -422,6 +631,131 @@ def _not_found_hint(text: str, old_string: str) -> str:
         f"The closest text in the file is at {span(first + 1, last)}; {relation}. "
         f"{_file_text(lines, first, last)}"
     )
+
+
+def _times(count: int) -> str:
+    """How many times, after a comma, when more than once: ", 9 times"."""
+    return f", {count} times" if count > 1 else ""
+
+
+def _read_once(line: str) -> Tuple[List[str], List[int], int]:
+    """line read once more, two backslashes as one and a backslash and an n as a line break.
+
+    The line is read left to right, so three backslashes and an n read as
+    one backslash and an n. The result is the pieces the line breaks make,
+    how many backslash pairs each piece held, and how many line breaks were
+    read.
+    """
+    pieces: List[str] = []
+    pairs = [0]
+    chars: List[str] = []
+    breaks = at = 0
+    while at < len(line):
+        two = line[at : at + 2]
+        if two == "\\\\":
+            chars.append("\\")
+            pairs[-1] += 1
+            at += 2
+        elif two == "\\n":
+            pieces.append("".join(chars))
+            chars = []
+            pairs.append(0)
+            breaks += 1
+            at += 2
+        else:
+            chars.append(line[at])
+            at += 1
+    pieces.append("".join(chars))
+    return pieces, pairs, breaks
+
+
+def _consecutive(squeezed: List[str], wanted: List[str]) -> Optional[int]:
+    """The index of the first of the file's lines from which wanted equals consecutive lines."""
+    count = len(wanted)
+    for i in range(len(squeezed) - count + 1):
+        if squeezed[i : i + count] == wanted:
+            return i
+    return None
+
+
+def _escape_hint(text: str, old_string: str, new_string: str) -> List[str]:
+    """Sentences naming old_string's lines that read as the file's lines once read once more.
+
+    Each line of old_string that does not occur in text is read once more
+    by _read_once. When the pieces it makes, blank ones at either end
+    dropped, equal consecutive lines of the file with whitespace ignored,
+    and the line as written equals none, a sentence names the escapes and
+    the file's lines, and says so when the indentation or spacing differs
+    too. new_string is named when it holds the same escapes: its lines with
+    two backslashes, and for a backslash and an n only when it holds no line
+    break, so a new_string that writes a backslash and an n in a string
+    literal among real lines is never named. Only these two escapes are
+    read; a quote written for the file's other quote gets no sentence.
+    """
+    lines = text.splitlines()
+    squeezed = [_squeezed(line) for line in lines]
+    known = set(squeezed)
+    sentences: List[str] = []
+    any_pairs = any_breaks = False
+    for number, raw in enumerate(old_string.splitlines(), 1):
+        pieces, pairs, breaks = _read_once(raw)
+        if (not breaks and not any(pairs)) or raw in text:
+            continue
+        low, high = 0, len(pieces)
+        while low < high and not pieces[low].strip():
+            low += 1
+        while high > low and not pieces[high - 1].strip():
+            high -= 1
+        if low == high or _squeezed(raw) in known:
+            continue
+        at = _consecutive(squeezed, [_squeezed(piece) for piece in pieces[low:high]])
+        if at is None:
+            continue
+        facts = []
+        if breaks:
+            facts.append(
+                f"a backslash and an n where the file has a line break{_times(breaks)}"
+            )
+        paired = [at + i - low + 1 for i in range(low, high) if pairs[i]]
+        if paired:
+            hold = "holds" if len(paired) == 1 else "hold"
+            facts.append(
+                f"two backslashes where the file's {_numbered(paired)} {hold} "
+                f"one{_times(sum(pairs))}"
+            )
+        sentence = f"old_string's line {number} holds " + (
+            ", and " if breaks > 1 else " and "
+        ).join(facts)
+        if breaks:
+            sentence += (
+                f"; read with line breaks there, it is the file's "
+                f"{span(at + 1, at + high - low)}"
+            )
+        sentences.append(sentence + ".")
+        if lines[at : at + high - low] != pieces[low:high]:
+            sentences.append(
+                "Its indentation or spacing differs from the file's there too."
+            )
+        any_pairs = any_pairs or bool(paired)
+        any_breaks = any_breaks or bool(breaks)
+    if any_breaks and "\n" not in new_string:
+        breaks = _read_once(new_string)[2]
+        if breaks:
+            times = f", {breaks} times," if breaks > 1 else ""
+            sentences.append(
+                f"new_string holds a backslash and an n{times} and no line break."
+            )
+    if any_pairs:
+        paired = [
+            n
+            for n, piece in enumerate(new_string.splitlines(), 1)
+            if any(_read_once(piece)[1])
+        ]
+        if paired:
+            sentences.append(
+                f"new_string holds two backslashes at its {_numbered(paired)}."
+            )
+    return sentences
 
 
 def _ambiguous(text: str, starts: List[int], path: str) -> str:
@@ -589,6 +923,13 @@ class EditFileTool(RootedWriteTool):
             if len(starts) > 1:
                 raise self._refused(_ambiguous(text, starts, tool_input.path))
             start, cut, placed = starts[0], starts[0] + len(old), new
+            misplaced = _misplaced(text, start, old, new)
+            if misplaced is not None:
+                line = line_at(line_breaks(text), start)
+                line_text = text.splitlines()[line - 1]
+                raise self._refused(
+                    _after_indentation(line, line_text, misplaced, tool_input.path)
+                )
         else:
             places = [
                 place
@@ -596,7 +937,9 @@ class EditFileTool(RootedWriteTool):
                 if not _mixes_kinds(new, place)
             ]
             if len(places) != 1:
-                hint = _not_found_hint(text, old)
+                hint = " ".join(
+                    [*_escape_hint(text, old, new), _not_found_hint(text, old)]
+                )
                 raise self._refused(
                     f"old_string was not found in '{tool_input.path}'. {hint}"
                 )
@@ -604,6 +947,14 @@ class EditFileTool(RootedWriteTool):
             if old == new:
                 spans = [(place.first_line, place.last_line)]
                 raise self._refused(_unchanged(spans, tool_input.path))
+            enclosing = _enclosing_line(text, place)
+            if enclosing is not None:
+                number, line = enclosing
+                held = (_holds(new, line), _holds(old, line))
+                if held[0] > held[1]:
+                    raise self._refused(
+                        _nested(place, number, line, held, tool_input.path)
+                    )
             start, cut = place.start, place.end
             placed = _shifted_new_string(new, place)
             note = _shift_note(place)

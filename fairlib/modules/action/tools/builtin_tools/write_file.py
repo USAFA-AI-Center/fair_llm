@@ -6,7 +6,10 @@ The write tool: create a new text file, confined to the root.
 
 Write is create-only, so an agent cannot clobber a file it has not read;
 changing an existing file is the edit and replace tools' job. Missing parent
-directories within the root are created.
+directories within the root are created. The result shows the file as
+created: whole when it has 100 lines or fewer, otherwise its first 100 lines,
+fewer when those are too long to show, with the lines not shown named and
+how to read them.
 """
 
 from typing import Annotated
@@ -20,6 +23,10 @@ from fairlib.modules.action.tools._rooted import (
     checked_relative_path,
     os_failure_text,
 )
+from fairlib.modules.action.tools.builtin_tools._file_view import (
+    WrittenFile,
+    written,
+)
 
 
 class WriteFileInput(BaseModel):
@@ -31,14 +38,15 @@ class WriteFileInput(BaseModel):
     content: str = Field(description="The full text content to write to the new file.")
 
 
-class WriteResult(ToolOutput):
-    """Confirmation of a created file and how many bytes it holds."""
+class WriteResult(WrittenFile):
+    """A created file: its byte size and the file as it now reads.
 
-    path: str
-    bytes_written: int
+    The fields and the rendering are WrittenFile's: the whole file when it
+    has 100 lines or fewer, otherwise its first 100 lines, fewer when those
+    are too long to show.
+    """
 
-    def render(self) -> str:
-        return f"Wrote {self.bytes_written} bytes to {self.path}."
+    verb = "Created"
 
 
 class WriteFileTool(RootedWriteTool):
@@ -79,4 +87,6 @@ class WriteFileTool(RootedWriteTool):
                 tool_name=self.name,
                 raw_output=reason,
             ) from exc
-        return WriteResult(path=self._relative(target), bytes_written=len(data))
+        return written(
+            WriteResult, self._relative(target), len(data), tool_input.content
+        )

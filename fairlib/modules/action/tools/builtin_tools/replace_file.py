@@ -15,7 +15,7 @@ the lines not shown named and how to read them.
 
 import asyncio
 from pathlib import Path
-from typing import Annotated, Optional
+from typing import Annotated
 
 from pydantic import AfterValidator, BaseModel, Field
 
@@ -28,9 +28,8 @@ from fairlib.modules.action.tools._rooted import (
     os_failure_text,
 )
 from fairlib.modules.action.tools.builtin_tools._file_view import (
-    reading,
-    shown_file,
-    window,
+    WrittenFile,
+    written,
 )
 
 
@@ -43,33 +42,15 @@ class ReplaceFileInput(BaseModel):
     content: str = Field(description="The file's whole new text.")
 
 
-class ReplaceResult(ToolOutput):
+class ReplaceResult(WrittenFile):
     """A replaced file: its new byte size and the file as it now reads.
 
-    total_lines is the file's line count. excerpt holds lines shown_first to
-    shown_last as they now read, without line numbers: the whole file when
-    it has 100 lines or fewer, otherwise its first 100 lines, fewer when
-    those are too long to show. It is None when the first line alone is too
-    long to show.
+    The fields and the rendering are WrittenFile's: the whole file when it
+    has 100 lines or fewer, otherwise its first 100 lines, fewer when those
+    are too long to show.
     """
 
-    path: str
-    bytes_written: int
-    total_lines: int
-    shown_first: int
-    shown_last: int
-    excerpt: Optional[str]
-
-    def render(self) -> str:
-        head = f"Replaced {self.path} ({self.bytes_written} bytes)."
-        if not self.total_lines:
-            return f"{head} The file is now empty."
-        if self.excerpt is None:
-            where = reading(self.shown_first, self.shown_last)
-            return f"{head} The file's text is too long to show here: read {where}."
-        return shown_file(
-            head, self.total_lines, self.shown_first, self.shown_last, self.excerpt
-        )
+    verb = "Replaced"
 
 
 class ReplaceFileTool(RootedWriteTool):
@@ -128,17 +109,8 @@ class ReplaceFileTool(RootedWriteTool):
                 tool_name=self.name,
                 raw_output=reason,
             ) from exc
-        content = tool_input.content
-        total, shown_first, shown_last, excerpt = window(
-            content, 1, len(content.splitlines())
-        )
-        return ReplaceResult(
-            path=self._relative(target),
-            bytes_written=len(data),
-            total_lines=total,
-            shown_first=shown_first,
-            shown_last=shown_last,
-            excerpt=excerpt,
+        return written(
+            ReplaceResult, self._relative(target), len(data), tool_input.content
         )
 
     def _refused(self, message: str) -> ToolInvocationError:

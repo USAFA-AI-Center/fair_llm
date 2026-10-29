@@ -54,6 +54,20 @@ _OBSERVATION_CLOSE = "</observation"
 _NEUTRALIZED_CLOSE = "<\\/observation"
 
 
+def quoted_tool_name(tool_name: str) -> str:
+    """A tool name as framework text quotes it to the model.
+
+    The name is bounded to MAX_QUOTED_KEY_CHARS, since a name the registry
+    did not resolve is model text, and each double quote or angle bracket in
+    it is replaced with an underscore, so it cannot end an attribute or open
+    or close a tag.
+    """
+    name = bounded(tool_name, MAX_QUOTED_KEY_CHARS)
+    for char in '"<>':
+        name = name.replace(char, "_")
+    return name
+
+
 def observation_text(tool_name: str, text: str) -> str:
     """The block one tool result reaches the model in.
 
@@ -61,13 +75,9 @@ def observation_text(tool_name: str, text: str) -> str:
     and </observation> on its own line, so the model sees where the tool's
     output starts and ends. Any </observation in the text is written with a
     backslash before its slash, so a result cannot close its block early. The
-    name is bounded to MAX_QUOTED_KEY_CHARS, since a name the registry did not
-    resolve is model text, and each double quote or angle bracket in it is
-    replaced with an underscore, so it cannot end the attribute or the tag.
+    name is written as quoted_tool_name writes it.
     """
-    name = bounded(tool_name, MAX_QUOTED_KEY_CHARS)
-    for char in '"<>':
-        name = name.replace(char, "_")
+    name = quoted_tool_name(tool_name)
     body = exact_str(text).replace(_OBSERVATION_CLOSE, _NEUTRALIZED_CLOSE)
     return f'{OBSERVATION_OPEN} tool="{name}">\n{body}\n{_OBSERVATION_CLOSE}>'
 
@@ -79,8 +89,10 @@ def observation_text(tool_name: str, text: str) -> str:
 OBSERVATION_MARKER_KEY = "fairlib.observation"
 
 # Metadata key stamped on a framework correction: the user-role turn the agent
-# commits when a reply was cut off or could not be used. current_request_index
-# skips it, so a correction is never read as the conversation's own request.
+# commits when a reply was cut off or could not be used, and the note it
+# commits after a turn whose calls repeat earlier calls of the run with the
+# same result. current_request_index skips it, so a correction is never read
+# as the conversation's own request.
 CORRECTION_MARKER_KEY = "fairlib.correction"
 
 # Metadata key stamped on artifact re-ground messages. SummarizingMemory strips
