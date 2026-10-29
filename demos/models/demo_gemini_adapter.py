@@ -1,6 +1,6 @@
 # <NOT_REVIEWED>
 """
-Talk to Google Gemini through GeminiAdapter, an AbstractChatModel like any other.
+Talk to Google Gemini through GeminiAdapter.
 
 Overview:
     The demo asks one question, asks it again under an 8-token output
