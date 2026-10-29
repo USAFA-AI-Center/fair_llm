@@ -26,7 +26,7 @@ Prerequisites:
     - Model: qwen25-7b
 
 Run:
-    python demos/tools/demo_tool_catalog_and_validation.py
+    python demos/custom_tools/demo_tool_catalog_and_validation.py
 """
 
 import asyncio

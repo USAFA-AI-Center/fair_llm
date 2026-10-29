@@ -23,7 +23,7 @@ Prerequisites:
     - Model: Qwen/Qwen2.5-14B-Instruct
 
 Run:
-    python demos/tools/demo_typed_tool_registry.py
+    python demos/custom_tools/demo_typed_tool_registry.py
 """
 
 import asyncio

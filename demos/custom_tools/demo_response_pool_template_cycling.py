@@ -22,7 +22,7 @@ Prerequisites:
     - Model: qwen25-14b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
-    python demos/tools/demo_response_pool_template_cycling.py
+    python demos/custom_tools/demo_response_pool_template_cycling.py
 """
 
 import asyncio

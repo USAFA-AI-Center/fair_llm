@@ -429,11 +429,11 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
   * `demos/models/demo_multi_agent_load_balancer.py`: Run several agents at once against one load-balanced model backend.
   * `demos/models/demo_vision_message.py`: Ask a local vision model about an image carried on a Message.
 
-### tools
+### custom_tools
 
-  * `demos/tools/demo_response_pool_template_cycling.py`: Cycle through reply templates in order, and persist the cursor.
-  * `demos/tools/demo_tool_catalog_and_validation.py`: One Pydantic schema writes a tool's catalog entry and validates its input.
-  * `demos/tools/demo_typed_tool_registry.py`: Scope an agent's tools to one group of a larger registry.
+  * `demos/custom_tools/demo_response_pool_template_cycling.py`: Cycle through reply templates in order, and persist the cursor.
+  * `demos/custom_tools/demo_tool_catalog_and_validation.py`: One Pydantic schema writes a tool's catalog entry and validates its input.
+  * `demos/custom_tools/demo_typed_tool_registry.py`: Scope an agent's tools to one group of a larger registry.
 
 ### planner
 
@@ -637,7 +637,7 @@ fair_llm/
 |-- demos/
 |   |-- getting_started/
 |   |-- models/
-|   |-- tools/
+|   |-- custom_tools/
 |   |-- planner/
 |   |-- file_tools/
 |   |-- memory/

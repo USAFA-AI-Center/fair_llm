@@ -11,7 +11,7 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
-- The demos are grouped into folders by what they teach: `getting_started/`, `models/`, `tools/`, `planner/`,
+- The demos are grouped into folders by what they teach: `getting_started/`, `models/`, `custom_tools/`, `planner/`,
   `file_tools/`, `memory/`, `reliability/`, `events/`, `usage_telemetry/`, `security/`, `rag/`, `persistence/`,
   `multi_agent/`, `mcp/`, `conformance/` and `autograders/`, and a demo runs as `python demos/<folder>/<demo>.py`.
   The save-and-load demos are in `demos/persistence/` and keep the file they write in `demos/persistence/outputs/`.
