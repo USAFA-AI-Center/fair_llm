@@ -715,7 +715,7 @@ class ReActPlanner(AbstractPlanner):
         A/B variant mid-experiment, or a per-model overlay. Assignment
         invalidates the prepared-prompt cache, so the next plan call rebuilds
         from the new content with the mandatory rules merged.
-        demos/demo_named_prompt_instructions.py shows the save, edit, and
+        demos/planner/demo_named_prompt_instructions.py shows the save, edit, and
         hot-swap loop.
         """
         self._user_prompt_builder = value

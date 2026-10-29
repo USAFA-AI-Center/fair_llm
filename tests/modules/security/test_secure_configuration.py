@@ -163,12 +163,14 @@ def test_documented_builder_matches_test_tree_helper(page: str) -> None:
 
 def test_demo_builder_matches_test_tree_helper() -> None:
     """Pin the demo teaching copy without importing demos (chassis rule)."""
-    demo_text = (ROOT / "demos" / "demo_secure_configuration.py").read_text()
+    demo_text = (
+        ROOT / "demos" / "security" / "demo_secure_configuration.py"
+    ).read_text()
     helper_text = inspect.getsource(secure_configuration_helpers)
     assert _extract_build_secure_agent_source(demo_text) == (
         _extract_build_secure_agent_source(helper_text)
     ), (
-        "demos/demo_secure_configuration.build_secure_agent drifted from "
+        "demos/security/demo_secure_configuration.build_secure_agent drifted from "
         "tests/modules/security/secure_configuration_helpers.build_secure_agent"
     )
 

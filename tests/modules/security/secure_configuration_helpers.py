@@ -3,7 +3,7 @@
 
 Demos keep their own teaching copy; tests and doc pins use this module so
 tests never import demos (chassis test.demo_dependency). The demo copy is
-pinned by reading demos/demo_secure_configuration.py as text (not importing
+pinned by reading demos/security/demo_secure_configuration.py as text (not importing
 it) and comparing its build_secure_agent body to this helper.
 """
 

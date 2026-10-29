@@ -16,12 +16,12 @@ The FAIR framework is built on four core principles that guide its architecture 
 
   * **Advanced Agent Patterns**: Built-in support for the powerful **ReAct (Reason+Act)** cognitive cycle. One planner, `ReActPlanner`, takes its reply format and its per-turn action count as settings: `reply_format=ReplyFormat.JSON_ACTION` (the default, one JSON object per reply, for models like GPT-4 and Claude) or `reply_format=ReplyFormat.KEY_VALUE` (`Thought:` / `Action:` / `tool_name:` / `tool_input:` lines, for smaller or local models that may struggle with strict JSON), and `max_actions_per_turn` (1 by default; a JSON planner with a count above 1 reads several tool calls from one reply).
   * **Multi-Agent Collaboration**: Orchestrate teams of specialized agents with workers-as-tools fan-out. `WorkerAgentTool` wraps any agent as a typed tool and `build_worker_manager` wires a manager that delegates independent sub-tasks concurrently in a single turn, enabling the system to tackle complex, multi-faceted problems.
-  * **Retrieval-Augmented Generation (RAG)**: Easily ground agents in your own documents and data. The framework includes all necessary components for a robust RAG pipeline, including document loaders, text splitters, embedders (`SentenceTransformerEmbedder`), and two queryable vector store backends (`FaissVectorStore` and `ChromaDBVectorStore`) made available to the agent through the `RAGQueryTool`. Retrieved hits are numbered `[S1]..[Sn]` with a cite-only instruction; the tool accumulates a session-scoped `grounded_context` so answers can be verified after multiple retrieves. `CitationVerifier` then checks generated citations and reports a fabrication rate that distinguishes `not_found` from `could_not_check` and `source_unreachable`. External locator lookup is an optional `AbstractSourceLookup` extension point. See `demos/demo_two_sided_grounding.py`. FAISS is the recommended default backend.
+  * **Retrieval-Augmented Generation (RAG)**: Easily ground agents in your own documents and data. The framework includes all necessary components for a robust RAG pipeline, including document loaders, text splitters, embedders (`SentenceTransformerEmbedder`), and two queryable vector store backends (`FaissVectorStore` and `ChromaDBVectorStore`) made available to the agent through the `RAGQueryTool`. Retrieved hits are numbered `[S1]..[Sn]` with a cite-only instruction; the tool accumulates a session-scoped `grounded_context` so answers can be verified after multiple retrieves. `CitationVerifier` then checks generated citations and reports a fabrication rate that distinguishes `not_found` from `could_not_check` and `source_unreachable`. External locator lookup is an optional `AbstractSourceLookup` extension point. See `demos/rag/demo_two_sided_grounding.py`. FAISS is the recommended default backend.
   * **Pluggable Model Support**: The **Model Abstraction Layer (MAL)** features concrete adapters for **OpenAI**, **Anthropic**, **Google Gemini**, **HuggingFace Transformers**, **Ollama** (local models), and **LoadBalancerAdapter** (distributed vLLM inference clusters), allowing for unparalleled flexibility in model selection and deployment topology.
   * **Modular & Extensible by Design**: Every core component (LLM, Memory, Tools, Planner) is defined by an `Abstract` base class in the `core/interfaces/` directory. This interface-driven design makes the framework easy to extend and customize.
   * **Prompt Engineering System**: A first-class prompt engineering system lives in `core/prompts/`, providing composable building blocks: `PromptBuilder`, `RoleDefinition`, `FormatInstruction`, `Example`, `ToolInstruction`, `WorkerInstruction`, and more. Planners merge their own mandatory format instructions with the application content these blocks provide, so prompt content and parse format cannot drift apart.
   * **MCP (Model Context Protocol) Integration**: A full `modules/mcp/` package provides first-class support for MCP tool servers. Agents can combine local FAIR tools with tools from any MCP-compatible server (stdio or SSE transport) by connecting an `MCPToolRegistry` to each server with `add_server(MCPServerConfig(...))` and combining it with a local `ToolRegistry` in a `CompositeToolRegistry`. MCP connections are configured in code through `MCPServerConfig`.
-  * **Streaming Responses**: Opt-in end-to-end token streaming through the agent loop. Enable `streaming.enabled` (or pass `stream=True` to a planner or `SimpleAgent`) and every model call is consumed incrementally and published as typed events (`ModelStreamStartEvent`, `ModelStreamChunkEvent`, `ModelStreamEndEvent`) on the agent event bus, and the planner states each stream's wire format on `ModelStreamStartEvent.reply_format`. A chat surface builds one filter per planner stream with `final_answer_stream_filter(event.reply_format)` (`KVFinalAnswerStreamFilter` for the text path of a `reply_format=KEY_VALUE` planner, `JsonFinalAnswerStreamFilter` for the text path of a `reply_format=JSON_ACTION` planner at any per-turn count and for every constrained call) to extract just the final-answer text; a stream that states no format gets no filter and the surface prints the returned answer. The run's return value is unchanged. See `demos/demo_streaming_agent.py`.
+  * **Streaming Responses**: Opt-in end-to-end token streaming through the agent loop. Enable `streaming.enabled` (or pass `stream=True` to a planner or `SimpleAgent`) and every model call is consumed incrementally and published as typed events (`ModelStreamStartEvent`, `ModelStreamChunkEvent`, `ModelStreamEndEvent`) on the agent event bus, and the planner states each stream's wire format on `ModelStreamStartEvent.reply_format`. A chat surface builds one filter per planner stream with `final_answer_stream_filter(event.reply_format)` (`KVFinalAnswerStreamFilter` for the text path of a `reply_format=KEY_VALUE` planner, `JsonFinalAnswerStreamFilter` for the text path of a `reply_format=JSON_ACTION` planner at any per-turn count and for every constrained call) to extract just the final-answer text; a stream that states no format gets no filter and the surface prints the returned answer. The run's return value is unchanged. See `demos/events/demo_streaming_agent.py`.
   * **Secure by Design**: The `BasicSecurityManager` screens input, enforces opt-in capability grants and an egress allowlist, and runs tools and model-written code in child processes: a tool declares `IsolationLevel.BOUNDED` to run under compute bounds, or `IsolationLevel.ISOLATED` to run in a child confined by Landlock and seccomp on Linux, and `asandbox_code_execution` runs model-written code only in an isolated child. `ShellTool` runs every command, and `CodeExecutionTool` and `RunPythonTool` every run of a file, in an isolated child. See [Security](#security).
   * **Reliable Structured Output**: Comes with patterns and demos (see `demo_structured_output.py`) for compelling LLMs to return clean, Pydantic-validated JSON, which is essential for reliable data extraction and tool integration.
   * **Agent Configuration Persistence**: Save and reload complete agent configurations - including prompt definitions, tool setup, and model settings - via utilities in `fairlib.modules.agent.factory`. Enables reproducible agent setups, team sharing, and prompt optimization workflows.
@@ -411,27 +411,106 @@ Or construct adapters with explicit kwargs and skip the `fairlib.settings` singl
 ## Learn with Demos
 
 The `demos/` directory contains executable scripts that are the best way to learn the framework's capabilities.
+Each folder below holds the demos for one topic; a demo runs as `python demos/<folder>/<demo>.py` from the repository root.
 
-  * `demo_single_agent_calculator.py`: The best place to start. Learn the fundamentals of building and running a single agent with a simple tool.
-  * `demo_advanced_calculator_calculus.py`: Shows how to equip an agent with multiple, more complex tools.
-  * `save_load/demo_save_load_single_agent.py`: Saves an agent to a YAML file with `save_agent_config`, edits the role in the file, and loads it back with `load_agent` as a changed agent.
-  * `save_load/demo_save_load_multi_agent.py`: Saves a manager and its calculator and calculus workers to one file with `save_multi_agent_config` and loads the team back with `load_multi_agent`.
-  * `demo_bounded_tool_evaluation.py`: A security manager with `ComputeBounds` is handed to the executor and `AdvancedCalculusTool`, which declares `IsolationLevel.BOUNDED`, runs in a bounded child; the child that overruns is killed, the typed `RESOURCE_EXHAUSTED` observation reaches the model, and the model reacts (`FAIR_LLM_DEMO_MODEL`).
-  * `demo_secure_configuration.py`: Default-deny capability grants on a local model: an empty `CapabilityBag` refuses the model, a narrow bag lets the agent read a granted file and refuses an ungranted one as `CAPABILITY_DENIED`, the same grants written as `security.grants` build the manager through `BasicSecurityManager.from_settings`, then the same `ReadFileTool` declared `IsolationLevel.ISOLATED` on its instance runs every read in a confined child that reaches only the granted paths, reported through `BoundedRunEvent` and `CapabilityDeniedEvent`; a host without the isolated level (`available_levels()`) refuses the tool with a typed `SandboxUnavailableError` (`FAIR_LLM_DEMO_MODEL`).
-  * `demo_sandboxed_edit_run.py`: An agent with the rooted read and edit tools and `ShellTool` fixes a failing check script under one granted project root: every shell command runs in an isolated child that writes only that root and its scratch directory, under a per-call timeout, reported through `BoundedRunEvent`; with no bag an isolated `read_file` reads its declared root and refuses a path outside it (Qwen2.5-14B-Instruct through the `HuggingFaceAdapter`).
-  * `demo_write_run_fix.py`: An agent with `EditFileTool` (changes an existing file by an exact, unique substring), `ReplaceFileTool` (gives an existing one a whole new text), `ReadFileTool` and `RunPythonTool` rooted at a case folder starts from the application's buggy implementation of a small parser spec, edits or rewrites it, and runs the application's `check.py` in an isolated child until it exits 0; every run is read off the event bus as a typed `PythonRunResult` (`ToolCallPostEvent.output`), and the verdict is the exit code of the last run of `check.py` (`FAIR_LLM_DEMO_MODEL`).
-  * `demo_rag_from_documents.py`: A deep dive into Retrieval-Augmented Generation using ChromaDB.
-  * `demo_two_sided_grounding.py`: Cite-only source injection plus post-generation citation verification with a local HuggingFace model (`FAIR_LLM_DEMO_MODEL`).
-  * `demo_agent_usage_telemetry.py`: A `SimpleAgent` on HuggingFace reports each model call's token counts, stop reason and wall-clock time through `ModelInvocationEvent` on its own bus, and `generation_options={"max_tokens": 6}` on `arun` cuts every reply off with `DoneReason.LENGTH` (`FAIR_LLM_DEMO_MODEL`).
-  * `demo_model_manager.py`: Three role aliases (tutor, student, judge) from a temp settings YAML via `ModelManager` / `load_settings`, then the same app against a complete lab settings file where the student role moves to HuggingFace. Uses `FAIR_LLM_DEMO_MODEL` and `FAIR_LLM_DEMO_HF_MODEL`; run `python demos/demo_model_manager.py` with no arguments.
-  * `demo_faiss_rag_from_readme.py`: RAG using the FAISS vector store backend with cross-encoder re-ranking (recommended for most use cases).
-  * `demo_structured_output.py`: Learn how to reliably extract structured JSON data from unstructured text, complete with Pydantic validation and a self-correction loop.
-  * `demo_model_comparison.py`: See the Model Abstraction Layer in action by comparing responses from different LLMs side-by-side.
-  * `demo_request_shape_across_routes.py`: One calculator agent on a HuggingFace, an Ollama and a Gemini model, printing each request's role sequence from `ModelRequestEvent` (the same on all three) and whether the call carried the planner's action schema, and the exact prompt the local models read, with the observation a user turn in position (`FAIR_LLM_DEMO_MODEL`, `FAIR_LLM_DEMO_OLLAMA`, `FAIR_LLM_DEMO_GEMINI`, `GEMINI_API_KEY`).
-  * `demo_constrained_tool_input.py`: Constrained decoding on an Ollama and a HuggingFace model (`fair-llm[grammar]`): one planner step printing whether the call carried the action schema (`ModelRequestEvent.response_schema_digest`), the raw JSON action object and the executor accepting its input, then a contrast run with `constrained_decoding=False` on the strict key-value text path (`FAIR_LLM_DEMO_MODEL`, `FAIR_LLM_DEMO_OLLAMA`).
-  * `mcp/demo_multi_agent_research_team.py`: The most advanced agent demo. A manager delegates to researcher, analyst and writer workers through `WorkerAgentTool` and `build_worker_manager`; the researcher's web search comes from a Brave Search MCP server merged in through `CompositeToolRegistry`.
-  * `autograders/demo_committee_of_agents_*.py`: Practical examples of the multi-agent architecture applied to autograding essays and code, each submission graded from its own case folder; the helpers both share (the agent factory, the case-folder clerk and the console printers) live in `demos/autograders/autograder_common.py`.
-  * `demo_orchestration_layer.py`: Leased durable work queue with `CheckpointWorkRunner` crash/resume via session store and `CostBudget`, its caps set through `limits.orchestration` with `settings_overlay` (`FAIR_LLM_DEMO_MODEL`).
+### getting_started
+
+  * `demos/getting_started/demo_single_agent_calculator.py`: The best place to start. Learn the fundamentals of building and running a single agent with a simple tool.
+  * `demos/getting_started/demo_advanced_calculator_calculus.py`: Shows how to equip an agent with multiple, more complex tools.
+
+### models
+
+  * `demos/models/demo_model_manager.py`: Three role aliases (tutor, student, judge) from a temp settings YAML via `ModelManager` / `load_settings`, then the same app against a complete lab settings file where the student role moves to HuggingFace. Uses `FAIR_LLM_DEMO_MODEL` and `FAIR_LLM_DEMO_HF_MODEL`; run `python demos/models/demo_model_manager.py` with no arguments.
+  * `demos/models/demo_model_comparison.py`: See the Model Abstraction Layer in action by comparing responses from different LLMs side-by-side.
+  * `demos/models/demo_request_shape_across_routes.py`: One calculator agent on a HuggingFace, an Ollama and a Gemini model, printing each request's role sequence from `ModelRequestEvent` (the same on all three) and whether the call carried the planner's action schema, and the exact prompt the local models read, with the observation a user turn in position (`FAIR_LLM_DEMO_MODEL`, `FAIR_LLM_DEMO_OLLAMA`, `FAIR_LLM_DEMO_GEMINI`, `GEMINI_API_KEY`).
+  * `demos/models/demo_gemini_adapter.py`: Talk to Google Gemini through GeminiAdapter, an AbstractChatModel like any other.
+  * `demos/models/demo_huggingface.py`: Use a local Hugging Face model through HuggingFaceAdapter, then as an agent's model.
+  * `demos/models/demo_model_capabilities.py`: Branch on what a model declares it can do, without naming its provider.
+  * `demos/models/demo_multi_agent_load_balancer.py`: Run several agents at once against one load-balanced model backend.
+  * `demos/models/demo_vision_message.py`: Ask a local vision model about an image carried on a Message.
+
+### tools
+
+  * `demos/tools/demo_response_pool_template_cycling.py`: Cycle through reply templates in order, and persist the cursor.
+  * `demos/tools/demo_tool_catalog_and_validation.py`: One Pydantic schema writes a tool's catalog entry and validates its input.
+  * `demos/tools/demo_typed_tool_registry.py`: Scope an agent's tools to one group of a larger registry.
+
+### planner
+
+  * `demos/planner/demo_constrained_tool_input.py`: Constrained decoding on an Ollama and a HuggingFace model (`fair-llm[grammar]`): one planner step printing whether the call carried the action schema (`ModelRequestEvent.response_schema_digest`), the raw JSON action object and the executor accepting its input, then a contrast run with `constrained_decoding=False` on the strict key-value text path (`FAIR_LLM_DEMO_MODEL`, `FAIR_LLM_DEMO_OLLAMA`).
+  * `demos/planner/demo_multi_tool_turn.py`: Let a model issue several tool calls in one turn and run them in parallel.
+  * `demos/planner/demo_named_prompt_instructions.py`: Name prompt instructions and examples so one can be replaced or removed.
+
+### file_tools
+
+  * `demos/file_tools/demo_sandboxed_edit_run.py`: An agent with the rooted read and edit tools and `ShellTool` fixes a failing check script under one granted project root: every shell command runs in an isolated child that writes only that root and its scratch directory, under a per-call timeout, reported through `BoundedRunEvent`; with no bag an isolated `read_file` reads its declared root and refuses a path outside it (Qwen2.5-14B-Instruct through the `HuggingFaceAdapter`).
+  * `demos/file_tools/demo_write_run_fix.py`: An agent with `EditFileTool` (changes an existing file by an exact, unique substring), `ReplaceFileTool` (gives an existing one a whole new text), `ReadFileTool` and `RunPythonTool` rooted at a case folder starts from the application's buggy implementation of a small parser spec, edits or rewrites it, and runs the application's `check.py` in an isolated child until it exits 0; every run is read off the event bus as a typed `PythonRunResult` (`ToolCallPostEvent.output`), and the verdict is the exit code of the last run of `check.py` (`FAIR_LLM_DEMO_MODEL`).
+  * `demos/file_tools/demo_agentic_search.py`: An agent answers questions about a file tree by searching it.
+
+### memory
+
+  * `demos/memory/demo_checkpoint_resume.py`: Bookmark an agent's history with save_state and rewind it with load_state.
+  * `demos/memory/demo_immutable_history.py`: A MemorySummarizedEvent subscriber cannot rewrite an agent's memory.
+  * `demos/memory/demo_memory_pinning_events.py`: Pinned messages survive memory compaction verbatim, and each compaction is an event.
+  * `demos/memory/demo_smarter_compaction.py`: SummarizingMemory keeps a live agent's history inside a token budget.
+
+### reliability
+
+  * `demos/reliability/demo_structured_output.py`: Learn how to reliably extract structured JSON data from unstructured text, complete with Pydantic validation and a self-correction loop.
+  * `demos/reliability/demo_action_verifier.py`: An action verifier checks the file an edit left on disk.
+  * `demos/reliability/demo_arun_validator.py`: A validator on arun holds every answer to a fixed format.
+  * `demos/reliability/demo_hard_timeout.py`: A hard wall-clock timeout turns a hung provider call into a typed error.
+  * `demos/reliability/demo_lifecycle_hooks.py`: Lifecycle hooks veto or modify a tool call inside the agent loop.
+
+### events
+
+  * `demos/events/demo_event_bus.py`: Build a live activity monitor for an agent from event-bus subscriptions alone.
+  * `demos/events/demo_streaming_agent.py`: Stream an agent's model calls as typed events and pick out the final answer.
+  * `demos/events/demo_structured_trace_export.py`: Record an agent run as a trace of typed events, grouped by agent step.
+
+### usage_telemetry
+
+  * `demos/usage_telemetry/demo_agent_usage_telemetry.py`: A `SimpleAgent` on HuggingFace reports each model call's token counts, stop reason and wall-clock time through `ModelInvocationEvent` on its own bus, and `generation_options={"max_tokens": 6}` on `arun` cuts every reply off with `DoneReason.LENGTH` (`FAIR_LLM_DEMO_MODEL`).
+  * `demos/usage_telemetry/demo_token_cost_budgeting.py`: CostBudget lets one model call through, then refuses the next.
+  * `demos/usage_telemetry/demo_usage_telemetry.py`: Read the token counts, duration and stop reason an adapter attaches to a reply.
+
+### security
+
+  * `demos/security/demo_bounded_tool_evaluation.py`: A security manager with `ComputeBounds` is handed to the executor and `AdvancedCalculusTool`, which declares `IsolationLevel.BOUNDED`, runs in a bounded child; the child that overruns is killed, the typed `RESOURCE_EXHAUSTED` observation reaches the model, and the model reacts (`FAIR_LLM_DEMO_MODEL`).
+  * `demos/security/demo_secure_configuration.py`: Default-deny capability grants on a local model: an empty `CapabilityBag` refuses the model, a narrow bag lets the agent read a granted file and refuses an ungranted one as `CAPABILITY_DENIED`, the same grants written as `security.grants` build the manager through `BasicSecurityManager.from_settings`, then the same `ReadFileTool` declared `IsolationLevel.ISOLATED` on its instance runs every read in a confined child that reaches only the granted paths, reported through `BoundedRunEvent` and `CapabilityDeniedEvent`; a host without the isolated level (`available_levels()`) refuses the tool with a typed `SandboxUnavailableError` (`FAIR_LLM_DEMO_MODEL`).
+
+### rag
+
+  * `demos/rag/demo_rag_from_documents.py`: A deep dive into Retrieval-Augmented Generation using ChromaDB.
+  * `demos/rag/demo_two_sided_grounding.py`: Cite-only source injection plus post-generation citation verification with a local HuggingFace model (`FAIR_LLM_DEMO_MODEL`).
+  * `demos/rag/demo_faiss_rag_from_readme.py`: RAG using the FAISS vector store backend with cross-encoder re-ranking (recommended for most use cases).
+
+### persistence
+
+  * `demos/persistence/demo_save_load_single_agent.py`: Saves an agent to a YAML file with `save_agent_config`, edits the role in the file, and loads it back with `load_agent` as a changed agent.
+  * `demos/persistence/demo_save_load_multi_agent.py`: Saves a manager and its calculator and calculus workers to one file with `save_multi_agent_config` and loads the team back with `load_multi_agent`.
+  * `demos/persistence/demo_orchestration_layer.py`: Leased durable work queue with `CheckpointWorkRunner` crash/resume via session store and `CostBudget`, its caps set through `limits.orchestration` with `settings_overlay` (`FAIR_LLM_DEMO_MODEL`).
+  * `demos/persistence/demo_session_crash_recovery.py`: An agent's session survives a simulated crash and is recovered from disk.
+
+### multi_agent
+
+  * `demos/multi_agent/demo_multi_agent_isolation.py`: Isolate a worker agent and narrow what it may do with a capability bag.
+  * `demos/multi_agent/demo_worker_fanout.py`: A manager agent delegates independent subtasks to two worker agents at once.
+
+### mcp
+
+  * `demos/mcp/demo_multi_agent_research_team.py`: The most advanced agent demo. A manager delegates to researcher, analyst and writer workers through `WorkerAgentTool` and `build_worker_manager`; the researcher's web search comes from a Brave Search MCP server merged in through `CompositeToolRegistry`.
+  * `demos/mcp/demo_mcp_agent_tool_calling.py`: Local tools and MCP tools in one agent.
+  * `demos/mcp/demo_mcp_hostile_server.py`: A hostile MCP server: what reaches the model by default, and when hardened.
+
+### conformance
+
+  * `demos/conformance/demo_chat_model_conformance.py`: Run the chat-model conformance suite over a real adapter and a broken twin.
+  * `demos/conformance/demo_tool_conformance.py`: Check a tool you wrote with the tool conformance suite, then use it in an agent.
+
+### autograders
+
+  * `demos/autograders/demo_committee_of_agents_coding_autograder.py` and `demos/autograders/demo_committee_of_agents_essay_autograder.py`: Practical examples of the multi-agent architecture applied to autograding essays and code, each submission graded from its own case folder; the helpers both share (the agent factory, the case-folder clerk and the console printers) live in `demos/autograders/autograder_common.py`.
 
 ## Learn with Our Developer's Guide
 
@@ -556,6 +635,22 @@ fair_llm/
 |   |   `-- response_pool.py
 |   `-- __init__.py                        (central API with lazy loading)
 |-- demos/
+|   |-- getting_started/
+|   |-- models/
+|   |-- tools/
+|   |-- planner/
+|   |-- file_tools/
+|   |-- memory/
+|   |-- reliability/
+|   |-- events/
+|   |-- usage_telemetry/
+|   |-- security/
+|   |-- rag/
+|   |-- persistence/
+|   |-- multi_agent/
+|   |-- mcp/
+|   |-- conformance/
+|   `-- autograders/
 |-- docs/
 |   |-- A Guide to the FAIR Agentic Framework.pdf
 |   |-- Agentic System Design Blueprint.pdf

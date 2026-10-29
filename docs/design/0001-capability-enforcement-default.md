@@ -55,7 +55,7 @@ manager holds, so a settings bag is the default and code configures explicitly.
 
 The copyable construction is in the [security guide](../SECURITY.md) and
 [threat model](../THREAT_MODEL.md). The
-secure-configuration demo (`demos/demo_secure_configuration.py`) uses the
+secure-configuration demo (`demos/security/demo_secure_configuration.py`) uses the
 same builder against a real local model. The
 integration tests (`tests/modules/security/test_secure_configuration.py`)
 pin the builder and the narrow-grant snippet to the test-tree helper and run

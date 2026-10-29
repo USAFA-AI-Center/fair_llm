@@ -11,6 +11,11 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- The demos are grouped into folders by what they teach: `getting_started/`, `models/`, `tools/`, `planner/`,
+  `file_tools/`, `memory/`, `reliability/`, `events/`, `usage_telemetry/`, `security/`, `rag/`, `persistence/`,
+  `multi_agent/`, `mcp/`, `conformance/` and `autograders/`, and a demo runs as `python demos/<folder>/<demo>.py`.
+  The save-and-load demos are in `demos/persistence/` and keep the file they write in `demos/persistence/outputs/`.
+  The README's "Learn with Demos" section lists every demo under its folder.
 - **Breaking:** `ReadFileTool` (`read_file`) takes `start_line`, numbered from 1 (default 1, at least 1), in place of
   the zero-based `offset`, so the line a read starts on is the number its header and every `edit_file` refusal print.
   `FileContent.start_line` is the number of the first line returned, counted from 1. A `start_line` past the last line
@@ -138,7 +143,7 @@ project follows Semantic Versioning 2.0.0 as
   factory imports without sympy, and loading such a file without sympy raises `MissingExtraError` naming the `math`
   extra. A `tool_classes` map passed to `AgentFactory(llm, tool_classes=...)` replaces the default and lists every
   class a file may build; with none passed, `AgentFactory.tool_classes` is a read-only mapping.
-- `demos/save_load/` holds the save-and-load demos, and each keeps the file it writes in `demos/save_load/outputs/`
+- `demos/persistence/` holds the save-and-load demos, and each keeps the file it writes in `demos/persistence/outputs/`
   after the run. `demo_save_load_single_agent.py` saves a calculator agent with `save_agent_config`, prints the
   `agent` and `prompts.content` sections of the YAML file, edits the role in the file, and loads it with `load_agent`
   to answer the same question in words. `demo_save_load_multi_agent.py` saves a manager with a calculator worker and
@@ -190,7 +195,7 @@ project follows Semantic Versioning 2.0.0 as
   finishes. A result whose text exceeds the interpreter's integer digit limit is a `ToolInvocationError` of kind
   `UNKNOWN`.
   Migration: an application that relied on the tool refusing huge numbers sets `limits.compute`;
-  `demos/demo_bounded_tool_evaluation.py` shows the bounded child.
+  `demos/security/demo_bounded_tool_evaluation.py` shows the bounded child.
 
 - **Breaking:** a tool result reaches the model as an observation block that names its tool and closes:
   `<observation tool="NAME">`, a newline, the result text, a newline, `</observation>`. Single-call and batch turns
@@ -564,7 +569,7 @@ project follows Semantic Versioning 2.0.0 as
   `rag_system.paths.files_directory` to keep another folder.
 - **Breaking (config):** `rag_system.paths.vector_store_dir` is removed from the schema and the shipped `settings.yml`;
   nothing in fairlib reads it, and a settings file that still carries it has it ignored. `demo_faiss_rag_from_readme.py`
-  keeps its FAISS store in `demos/outputs/faiss_rag_from_readme/`. Migration: keep a vector-store folder in your own
+  keeps its FAISS store in `demos/rag/outputs/faiss_rag_from_readme/`. Migration: keep a vector-store folder in your own
   code or configuration.
 - **Breaking:** `MCPServer` refuses two resources whose URIs normalize to the same one, two prompts with one name, or a
   resource URI that does not parse, with `ConfigurationError` when it is built. Migration: give `MCPServer` distinct
@@ -1483,7 +1488,7 @@ project follows Semantic Versioning 2.0.0 as
   through it. fairlib ships no web search tool.
   `demos/mcp/demo_multi_agent_research_team.py` takes web search from the
   Brave Search MCP server only; without that server its researcher runs
-  without tools. `demos/demo_worker_fanout.py` is the introductory
+  without tools. `demos/multi_agent/demo_worker_fanout.py` is the introductory
   manager-worker demo.
   **Migration:** take web search from an MCP server's search tools: describe
   the server with `MCPServerConfig` and merge its registry with the local
@@ -2476,10 +2481,10 @@ project follows Semantic Versioning 2.0.0 as
 - A `SummarizingMemory` compaction between the steps of a turn keeps the
   request being answered verbatim, so the planner reads the question in
   progress rather than an earlier one (the defect answered the second
-  question of `demos/demo_event_bus.py` with the first one's result).
+  question of `demos/events/demo_event_bus.py` with the first one's result).
   `demo_event_bus.py` runs an 8-message window with a 3-message tail.
 - `CheckpointWorkRunner.run_one` completes a succeeded job with the answer
-  `arun` returned, and `demos/demo_orchestration_layer.py` reads it from the
+  `arun` returned, and `demos/persistence/demo_orchestration_layer.py` reads it from the
   job record and `JobCompletedEvent`.
 - The validator rewrite asks for only the rewritten answer: its request
   states the rejection reason and asks the model not to mention the
@@ -2506,7 +2511,7 @@ project follows Semantic Versioning 2.0.0 as
   pattern in which `**` stands alone as a path component, one pattern per
   call.
 - The committee autograder demos
-  (`demos/demo_committee_of_agents_{coding,essay}_autograder.py`) state a
+  (`demos/autograders/demo_committee_of_agents_{coding,essay}_autograder.py`) state a
   score only from a grade the grading tool returned: after a grading error
   the manager calls the tool once more, and if it fails again it answers
   that no grade was produced.
@@ -2603,13 +2608,13 @@ project follows Semantic Versioning 2.0.0 as
 - `EditResult.excerpt`: the lines of the edited file that hold `new_string`, with one line before and one after where
   the file has them, as they now read and without line numbers; for a deletion (an empty `new_string`) the lines
   around the cut. `edit_file` builds it from the text it edited, without reading the file again.
-- `demos/demo_write_run_fix.py`: an agent with `WriteFileTool`, `EditFileTool`, `ReadFileTool` and `RunPythonTool`,
-  rooted at a case folder and run through `BasicSecurityManager.from_settings(settings)`, creates `parse_duration` from
-  a spec with `write_file`, changes it with `edit_file` (read the file, replace one exact substring), and runs the
-  application's `check.py` (one PASS or FAIL line per case, exit 1 on any failure) after every change until it exits 0;
-  the console shows each write as its code and each edit as its old and new text, every run is read off the bus as a
-  typed `PythonRunResult`, and the verdict is the exit code of the last run of `check.py` (`qwen25-14b`,
-  `FAIR_LLM_DEMO_MODEL`).
+- `demos/file_tools/demo_write_run_fix.py`: an agent with `WriteFileTool`, `EditFileTool`, `ReadFileTool` and
+  `RunPythonTool`, rooted at a case folder and run through `BasicSecurityManager.from_settings(settings)`, creates
+  `parse_duration` from a spec with `write_file`, changes it with `edit_file` (read the file, replace one exact
+  substring), and runs the application's `check.py` (one PASS or FAIL line per case, exit 1 on any failure) after every
+  change until it exits 0; the console shows each write as its code and each edit as its old and new text, every run is
+  read off the bus as a typed `PythonRunResult`, and the verdict is the exit code of the last run of `check.py`
+  (`qwen25-14b`, `FAIR_LLM_DEMO_MODEL`).
 - `DocumentProcessor` reads raster image files with `enable_ocr` on: a `.png`, `.jpg`, `.jpeg`, `.jpe`, `.jfif`, `.gif`,
   `.bmp`, `.dib`, `.tif`, `.tiff` or `.webp` file is then a document, its text read by OCR one segment per frame, so a
   multi-page TIFF or an animated GIF is read completely, in order. Each frame is a page, numbered from 1 in the segment
@@ -2673,7 +2678,7 @@ project follows Semantic Versioning 2.0.0 as
   interrupted `up` leaves no process of its own. It reads the models from `LB_RIG_MODELS` (default
   `/usr/share/ollama/.ollama/models`) and the levels it gates against a baseline from
   `fairlib.evaluation.load.GATED_LEVELS`.
-- `demos/demo_multi_agent_load_balancer.py` reads its manager and model from `FAIR_LLM_LB_HOST`,
+- `demos/models/demo_multi_agent_load_balancer.py` reads its manager and model from `FAIR_LLM_LB_HOST`,
   `FAIR_LLM_LB_PORT` and `FAIR_LLM_LB_MODEL`.
 - `ConcurrencyGate` (in `fairlib.conformance` and at the top level); `ChatModelConformanceCase.concurrency_gate` and
   `ChatModelConformanceCase.billed_stream_failure_mode` (a stream arm of `billed_failure_accounting`).
@@ -2746,9 +2751,9 @@ project follows Semantic Versioning 2.0.0 as
   `raw_output` (load balancer, Anthropic, Gemini) cuts it to 2,000 characters (`RAW_OUTPUT_CHARS`,
   fairlib.modules.mal.schema_dialects).
 
-- `demos/demo_constrained_tool_input.py`: one planner step on an Ollama and a HuggingFace route printing whether the
-  call carried the action schema (from `ModelRequestEvent`), the raw JSON action object and the executor accepting its
-  input, then the same planner with `constrained_decoding=False` writing the key-value text shape.
+- `demos/planner/demo_constrained_tool_input.py`: one planner step on an Ollama and a HuggingFace route printing whether
+  the call carried the action schema (from `ModelRequestEvent`), the raw JSON action object and the executor accepting
+  its input, then the same planner with `constrained_decoding=False` writing the key-value text shape.
 
 - `planner.constrained_decoding` (default true): a `ReActPlanner` whose model declares `response_schema` and can
   express the action schema requests its action object under a schema generated from the tool catalog (single-value
@@ -2850,7 +2855,7 @@ project follows Semantic Versioning 2.0.0 as
   placement-verified (`docs/evaluation/item9_2026-10-03.md`, "Ollama
   placement").
 
-- `demos/demo_request_shape_across_routes.py`: one agent on a HuggingFace, an
+- `demos/models/demo_request_shape_across_routes.py`: one agent on a HuggingFace, an
   Ollama and a Gemini model, printing each request's role sequence from
   `ModelRequestEvent` and the prompt text the local models read.
 
@@ -3155,7 +3160,7 @@ project follows Semantic Versioning 2.0.0 as
   compute bounds configured the executor runs it in the bounded child; it
   takes no sandbox arguments and holds no sandbox code, and a `MemoryError` is
   never rendered as error text (the child reports its memory bound; in-process
-  it is a typed tool failure). Demo: `demos/demo_bounded_tool_evaluation.py`
+  it is a typed tool failure). Demo: `demos/security/demo_bounded_tool_evaluation.py`
   (`FAIR_LLM_DEMO_MODEL`).
 
 - A tool runs in the bounded child by declaration. `AbstractTool.isolation =
@@ -3566,7 +3571,7 @@ project follows Semantic Versioning 2.0.0 as
 - **Breaking:** `WeatherTool` (`fairlib`) and its input `WeatherInput` (the module
   `fairlib.modules.action.tools.builtin_tools.weather`), a simulated forecast tool. Migration: a simulated tool belongs
   to the application, written as its own `AbstractTool` with its own input and output schemas, as
-  `demos/demo_lifecycle_hooks.py` does with its `WeatherLookupTool`.
+  `demos/reliability/demo_lifecycle_hooks.py` does with its `WeatherLookupTool`.
 
 ## [0.6.4] - 2026-09-23
 
