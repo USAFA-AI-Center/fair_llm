@@ -568,7 +568,7 @@ def _huggingface_streaming(v5: bool):
             yield "5"
 
     with contextlib.ExitStack() as stack:
-        adapter, tokenizer = stack.enter_context(_huggingface(stream=True))
+        adapter, tokenizer = stack.enter_context(_huggingface())
         stack.enter_context(patch(f"{module}._start_stream_worker", start))
         stack.enter_context(
             patch(f"{module}.TextIteratorStreamer", lambda *a, **k: iter(["5"]))

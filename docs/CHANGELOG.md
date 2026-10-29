@@ -16,6 +16,11 @@ project follows Semantic Versioning 2.0.0 as
   `multi_agent/`, `mcp/`, `conformance/` and `autograders/`, and a demo runs as `python demos/<folder>/<demo>.py`.
   The save-and-load demos are in `demos/persistence/` and keep the file they write in `demos/persistence/outputs/`.
   The README's "Learn with Demos" section lists every demo under its folder.
+- **Breaking:** `HuggingFaceAdapter` streams on every instance: `stream()` and `astream()` always deliver the reply in
+  chunks, and `get_model_capabilities().streaming` is `True`. The constructor has no `stream` keyword, and the
+  adapter's command line has no `--stream` flag. A `stream=` argument, or a `stream` entry in `options`, is refused
+  with `ConfigurationError` as an unsupported option. Migration: drop `stream=...` from the constructor call and from
+  any settings row or saved adapter options that carry it.
 - **Breaking:** `ReadFileTool` (`read_file`) takes `start_line`, numbered from 1 (default 1, at least 1), in place of
   the zero-based `offset`, so the line a read starts on is the number its header and every `edit_file` refusal print.
   `FileContent.start_line` is the number of the first line returned, counted from 1. A `start_line` past the last line

@@ -162,7 +162,7 @@ async def main() -> None:
     print(
         f"Loading {MODEL_NAME} via the HuggingFaceAdapter (first run downloads weights)..."
     )
-    llm = HuggingFaceAdapter(MODEL_NAME, stream=True, max_new_tokens=512)
+    llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512)
     declared = "response_schema" in llm.get_model_capabilities().generation_options
     print(f"The model declares response_schema: {declared}")
 

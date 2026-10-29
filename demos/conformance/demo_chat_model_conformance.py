@@ -165,7 +165,7 @@ def main() -> None:
     print("FAIR-LLM: Chat-Model Conformance Suite Demo")
     print("=" * 70)
     print(f"\nLoading {MODEL_NAME}...")
-    adapter = HuggingFaceAdapter(MODEL_NAME, stream=True, max_new_tokens=32)
+    adapter = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=32)
     print("\n--- The real adapter ---")
     run_suite(build_case(adapter, adapter, label=f"{MODEL_NAME} (real adapter)"))
     print("--- The same model behind a twin that drops system turns ---")

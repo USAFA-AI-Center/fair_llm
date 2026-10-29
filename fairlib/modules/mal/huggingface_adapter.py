@@ -577,16 +577,12 @@ class HuggingFaceAdapter(AbstractChatModel):
         self,
         model_name: str = "dolphin3-llama32-3b",
         quantized: bool = False,
-        stream: bool = False,
         auth_token: Optional[str] = None,
         revision: Optional[str] = None,
         options: Optional[Dict[str, Any]] = None,
         capture_rendered_prompt: bool = False,
         **kwargs,
     ):
-        # enable_streaming is set before options so the shared reader can
-        # call get_model_capabilities before tokenizer/model load.
-        self.enable_streaming = bool(stream)
         # When True and a bus is bound, each call publishes the exact prompt
         # text it tokenizes on ModelRequestEvent.rendered (off by default).
         self._init_capture_rendered_prompt(capture_rendered_prompt)
@@ -669,10 +665,9 @@ class HuggingFaceAdapter(AbstractChatModel):
 
         if self.verbose:
             logger.info(
-                "Loading HuggingFace model: %s (quantized=%s, stream=%s)",
+                "Loading HuggingFace model: %s (quantized=%s)",
                 self.model_name,
                 quantized,
-                stream,
             )
 
         loading_args = {}
@@ -1646,9 +1641,6 @@ class HuggingFaceAdapter(AbstractChatModel):
         Stream response chunks from TextIteratorStreamer while a background
         thread runs generate. Works on v4 and v5.
         """
-        if not self.enable_streaming:
-            raise NotImplementedError("Streaming not enabled for this instance")
-
         self._enforce_model_capability()
         kwargs = self._checked_generation_call(kwargs)
 
@@ -1746,9 +1738,6 @@ class HuggingFaceAdapter(AbstractChatModel):
         Generation claim and worker join run in a thread pool so concurrent
         astream calls wait off the event loop.
         """
-        if not self.enable_streaming:
-            raise NotImplementedError("Streaming not enabled for this instance")
-
         self._enforce_model_capability()
         kwargs = self._checked_generation_call(kwargs)
 
@@ -1875,7 +1864,7 @@ class HuggingFaceAdapter(AbstractChatModel):
         )
         if tokenizer is None or model is None:
             return ModelCapabilities(
-                streaming=self.enable_streaming,
+                streaming=True,
                 tool_calling=False,
                 vision=False,
                 max_context_window=None,
@@ -1902,7 +1891,7 @@ class HuggingFaceAdapter(AbstractChatModel):
             if type(v) is int and 0 < v < 10_000_000
         ]
         return ModelCapabilities(
-            streaming=self.enable_streaming,
+            streaming=True,
             tool_calling=False,
             vision=False,
             max_context_window=min(candidates) if candidates else None,
@@ -1929,7 +1918,6 @@ def run_cli():
     parser.add_argument(
         "--quant", action="store_true", help="Use quantized (4-bit) model"
     )
-    parser.add_argument("--stream", action="store_true", help="Enable streaming output")
     parser.add_argument(
         "--token", type=str, default=None, help="Hugging Face Hub authentication token."
     )
@@ -1939,7 +1927,6 @@ def run_cli():
     adapter = HuggingFaceAdapter(
         model_name=args.model,
         quantized=args.quant,
-        stream=args.stream,
         auth_token=args.token,
     )
 
@@ -1955,9 +1942,7 @@ def run_cli():
             history.append(Message(role="user", content=user_input))
 
             response = adapter.invoke(history)
-
-            if not args.stream:
-                cli_logger.info("Assistant: %s", response.content)
+            cli_logger.info("Assistant: %s", response.content)
 
             history.append(response)
 

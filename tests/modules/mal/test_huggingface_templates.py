@@ -84,7 +84,6 @@ def test_a_refusing_template_reaches_the_caller_as_a_configuration_error():
     adapter.tokenizer = _tokenizer("google/gemma-3-12b-it")
     adapter.model_name = "google/gemma-3-12b-it"
     adapter.model = MagicMock()
-    adapter.enable_streaming = False
     adapter._do_sample = False
     # Two user turns in a row pass the role check; the strict template
     # refuses them, and the refusal is typed with the template's message.

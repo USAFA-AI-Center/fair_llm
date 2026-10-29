@@ -341,7 +341,6 @@ class TestFormatPrompt:
         adapter.tokenizer = MagicMock()
         adapter.tokenizer.chat_template = None
         adapter.model_name = "unloaded"
-        adapter.enable_streaming = False
         adapter.model = None
         adapter._do_sample = True
         text, used = adapter._format_prompt([Message(role="user", content="hi")])
@@ -501,6 +500,14 @@ class TestConstructorValidation:
         with pytest.raises(ConfigurationError, match="temperture"):
             _make_adapter(temperture=0.2)
 
+    def test_stream_keyword_is_refused(self):
+        with pytest.raises(ConfigurationError, match="'stream'"):
+            _make_adapter(stream=True)
+
+    def test_stream_options_entry_is_refused(self):
+        with pytest.raises(ConfigurationError, match="'stream'"):
+            _make_adapter(options={"stream": True})
+
     def test_options_maps_max_tokens_to_max_new_tokens(self):
         adapter, _ = _make_adapter(options={"max_tokens": 64, "temperature": 0.2})
         assert adapter.default_gen_kwargs["max_new_tokens"] == 64
@@ -606,20 +613,54 @@ class TestConstructorValidation:
 
 
 class TestStreaming:
-    """NotImplementedError when disabled, stream/astream behavior."""
+    """stream and astream behavior on every instance."""
 
-    def test_stream_raises_when_disabled(self):
-        adapter, _ = _make_adapter(stream=False)
-        with pytest.raises(NotImplementedError, match="Streaming not enabled"):
-            list(adapter.stream([Message(role="user", content="hi")]))
+    def test_a_default_adapter_streams_the_reply_invoke_returns(self):
+        adapter, mocks = _make_adapter()
+        mock_inputs = MagicMock()
+        mock_inputs.to.return_value = {"input_ids": MagicMock()}
+        mocks["tokenizer"].return_value = mock_inputs
+        messages = [Message(role="user", content="hi")]
+        chunks = ["Hello", " from", " the model"]
 
-    def test_astream_raises_when_disabled(self):
-        adapter, _ = _make_adapter(stream=False)
-        with pytest.raises(NotImplementedError, match="Streaming not enabled"):
-            asyncio.run(_collect_astream(adapter, [Message(role="user", content="hi")]))
+        class AsyncStreamer:
+            def __init__(self, *_args, **_kwargs):
+                self.items = iter(chunks)
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                try:
+                    return next(self.items)
+                except StopIteration:
+                    raise StopAsyncIteration from None
+
+            def end(self):
+                pass
+
+        streamer = MagicMock()
+        streamer.__iter__ = MagicMock(return_value=iter(chunks))
+        with (
+            patch(
+                "fairlib.modules.mal.huggingface_adapter.TextIteratorStreamer",
+                return_value=streamer,
+            ),
+            patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", True),
+            patch("transformers.AsyncTextIteratorStreamer", AsyncStreamer),
+        ):
+            reply = adapter.invoke(messages).content
+            streamed = "".join(m.content for m in adapter.stream(messages))
+            astreamed = "".join(
+                m.content for m in asyncio.run(_collect_astream(adapter, messages))
+            )
+
+        assert reply == "Hello from the model"
+        assert streamed == reply
+        assert astreamed == reply
 
     def test_stream_yields_messages_when_enabled(self):
-        adapter, mocks = _make_adapter(stream=True)
+        adapter, mocks = _make_adapter()
 
         # Mock tokenizer call to return tensor-like input
         mock_inputs = MagicMock()
@@ -661,7 +702,7 @@ class TestStreaming:
                 )
 
     def test_stream_surfaces_generation_thread_failure(self):
-        adapter, mocks = _make_adapter(stream=True)
+        adapter, mocks = _make_adapter()
         mock_inputs = MagicMock()
         mock_inputs.to.return_value = {"input_ids": MagicMock()}
         mocks["tokenizer"].return_value = mock_inputs
@@ -690,7 +731,7 @@ class TestStreaming:
         assert isinstance(info.value.__cause__, RuntimeError)
 
     def test_stream_close_stops_generation_thread(self):
-        adapter, mocks = _make_adapter(stream=True)
+        adapter, mocks = _make_adapter()
         mock_inputs = MagicMock()
         mock_inputs.to.return_value = {"input_ids": MagicMock()}
         mocks["tokenizer"].return_value = mock_inputs
@@ -717,7 +758,7 @@ class TestStreaming:
         assert stopped.wait(1)
 
     def test_astream_surfaces_generation_thread_failure(self):
-        adapter, mocks = _make_adapter(stream=True)
+        adapter, mocks = _make_adapter()
         mock_inputs = MagicMock()
         mock_inputs.to.return_value = {"input_ids": MagicMock()}
         mocks["tokenizer"].return_value = mock_inputs
@@ -755,7 +796,7 @@ class TestStreaming:
         assert isinstance(info.value.__cause__, RuntimeError)
 
     def test_astream_close_stops_generation_thread(self):
-        adapter, mocks = _make_adapter(stream=True)
+        adapter, mocks = _make_adapter()
         mock_inputs = MagicMock()
         mock_inputs.to.return_value = {"input_ids": MagicMock()}
         mocks["tokenizer"].return_value = mock_inputs
@@ -800,7 +841,7 @@ class TestStreaming:
 
     def test_stream_cancel_refuses_concurrent_generate_when_worker_stuck(self):
         """Stuck generate after cancel must not overlap a second generate."""
-        adapter, mocks = _make_adapter(stream=True, timeout=0.05)
+        adapter, mocks = _make_adapter(timeout=0.05)
         mock_inputs = MagicMock()
         mock_inputs.to.return_value = {"input_ids": MagicMock()}
         mocks["tokenizer"].return_value = mock_inputs
@@ -836,7 +877,7 @@ class TestStreaming:
 
     def test_concurrent_astream_does_not_block_event_loop(self):
         """A second astream waiting on the generation lock must not freeze the loop."""
-        adapter, mocks = _make_adapter(stream=True)
+        adapter, mocks = _make_adapter()
         mock_inputs = MagicMock()
         mock_inputs.to.return_value = {"input_ids": MagicMock()}
         mocks["tokenizer"].return_value = mock_inputs
@@ -923,7 +964,7 @@ class TestStreaming:
 
     def test_astream_cancelled_claim_does_not_strand_lock(self):
         """Cancel while waiting to claim must not leave the lock held forever."""
-        adapter, mocks = _make_adapter(stream=True, timeout=2.0)
+        adapter, mocks = _make_adapter(timeout=2.0)
         mock_inputs = MagicMock()
         mock_inputs.to.return_value = {"input_ids": MagicMock()}
         mocks["tokenizer"].return_value = mock_inputs
@@ -1021,7 +1062,7 @@ class TestStreaming:
 
     def test_astream_cancel_during_stale_join_does_not_strand_lock(self):
         """Cancel during claim stale-worker join must not drop a True claim."""
-        adapter, mocks = _make_adapter(stream=True, timeout=2.0)
+        adapter, mocks = _make_adapter(timeout=2.0)
         mock_inputs = MagicMock()
         mock_inputs.to.return_value = {"input_ids": MagicMock()}
         mocks["tokenizer"].return_value = mock_inputs
@@ -1092,7 +1133,7 @@ class TestStreaming:
 
     def test_astream_cancelled_stale_join_under_timeout_yields_timeout_error(self):
         """Caller asyncio.timeout must win over claim-thread TIMEOUT refusal."""
-        adapter, mocks = _make_adapter(stream=True, timeout=0.4)
+        adapter, mocks = _make_adapter(timeout=0.4)
         mock_inputs = MagicMock()
         mock_inputs.to.return_value = {"input_ids": MagicMock()}
         mocks["tokenizer"].return_value = mock_inputs
@@ -1148,7 +1189,7 @@ class TestStreaming:
 
     def test_astream_cancel_during_join_does_not_overlap_generate(self):
         """Cancel mid-join must not start a second overlapping generate."""
-        adapter, mocks = _make_adapter(stream=True, timeout=0.3)
+        adapter, mocks = _make_adapter(timeout=0.3)
         mock_inputs = MagicMock()
         mock_inputs.to.return_value = {"input_ids": MagicMock()}
         mocks["tokenizer"].return_value = mock_inputs
@@ -1233,7 +1274,7 @@ class TestStreaming:
 
     def test_astream_double_cancel_during_join_does_not_overlap_generate(self):
         """Two cancels during join must still finish bookkeeping."""
-        adapter, mocks = _make_adapter(stream=True, timeout=0.5)
+        adapter, mocks = _make_adapter(timeout=0.5)
         mock_inputs = MagicMock()
         mock_inputs.to.return_value = {"input_ids": MagicMock()}
         mocks["tokenizer"].return_value = mock_inputs
@@ -1316,7 +1357,7 @@ class TestStreaming:
 
     def test_claim_generation_times_out_under_contention(self):
         """Bounded acquire raises TIMEOUT when another holder keeps the lock."""
-        adapter, _ = _make_adapter(stream=True, timeout=0.05)
+        adapter, _ = _make_adapter(timeout=0.05)
         assert adapter._generation_lock.acquire(blocking=False)
         try:
             with pytest.raises(DegradedResponse) as info:
@@ -1329,7 +1370,7 @@ class TestStreaming:
 
     def test_claim_generation_stale_join_uses_remaining_deadline(self):
         """Acquire wait plus stale join share one timeout budget."""
-        adapter, _ = _make_adapter(stream=True, timeout=0.4)
+        adapter, _ = _make_adapter(timeout=0.4)
         release_stale = threading.Event()
 
         def stale_run():
@@ -1364,7 +1405,7 @@ class TestStreaming:
         """No chat template: tokenize/generate must still request specials (BOS)."""
         tokenizer = MagicMock()
         tokenizer.chat_template = None
-        adapter, mocks = _make_adapter(stream=True, tokenizer=tokenizer)
+        adapter, mocks = _make_adapter(tokenizer=tokenizer)
         mock_inputs = MagicMock()
         mock_inputs.to.return_value = {"input_ids": MagicMock()}
         mocks["tokenizer"].return_value = mock_inputs
@@ -1387,7 +1428,7 @@ class TestStreaming:
     def test_astream_v4_fallback(self):
         """On v4, astream runs the checked generation off the loop and yields one Message."""
         with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", False):
-            adapter, mocks = _make_adapter(stream=True)
+            adapter, mocks = _make_adapter()
             mocks["generator"].return_value = [{"generated_text": "fallback reply"}]
             results = asyncio.run(
                 _collect_astream(adapter, [Message(role="user", content="hi")])
@@ -1542,14 +1583,14 @@ class TestToolResultsProbe:
 
 
 class TestGetModelCapabilities:
-    def test_capabilities_no_streaming(self):
+    def test_default_capabilities(self):
         from fairlib.modules.mal.huggingface_adapter import GRAMMAR_INSTALLED
 
-        adapter, _ = _make_adapter(stream=False)
+        adapter, _ = _make_adapter()
         caps = adapter.get_model_capabilities()
         grammar = ("response_schema",) if GRAMMAR_INSTALLED else ()
         assert caps == ModelCapabilities(
-            streaming=False,
+            streaming=True,
             tool_calling=False,
             vision=False,
             max_context_window=None,
@@ -1566,11 +1607,6 @@ class TestGetModelCapabilities:
         assert adapter.get_model_capabilities().tool_results is True
         adapter.model = None
         assert adapter.get_model_capabilities().tool_results is False
-
-    def test_capabilities_with_streaming(self):
-        adapter, _ = _make_adapter(stream=True)
-        caps = adapter.get_model_capabilities()
-        assert caps.streaming is True
 
     def test_max_context_window_takes_min_of_tokenizer_and_config(self):
         """When both sources report an int, use the smaller value.
@@ -1617,13 +1653,6 @@ class TestGetModelCapabilities:
         caps = adapter.get_model_capabilities()
 
         assert caps.max_context_window is None
-
-    def test_a_truthy_stream_argument_declares_streaming_as_a_bool(self):
-        adapter, _ = _make_adapter(stream=1)
-        caps = adapter.get_model_capabilities()
-        assert caps.streaming is True
-        adapter, _ = _make_adapter(stream=None)
-        assert adapter.get_model_capabilities().streaming is False
 
     @pytest.mark.parametrize(
         "candidate",
@@ -1935,25 +1964,13 @@ class TestErrorHandling:
         assert ei.value.retryable is False
 
     def test_stream_raises_degraded(self):
-        adapter, mocks = _make_adapter(stream=True)
+        adapter, mocks = _make_adapter()
         # Make the tokenizer call raise during stream
         mocks["tokenizer"].side_effect = RuntimeError("tokenizer crashed")
         with pytest.raises(DegradedResponse) as ei:
             list(adapter.stream([Message(role="user", content="hi")]))
         assert ei.value.provider == "huggingface"
         assert "tokenizer crashed" in str(ei.value)
-
-    def test_stream_disabled_still_raises(self):
-        """NotImplementedError for disabled streaming must NOT be caught."""
-        adapter, _ = _make_adapter(stream=False)
-        with pytest.raises(NotImplementedError, match="Streaming not enabled"):
-            list(adapter.stream([Message(role="user", content="hi")]))
-
-    def test_astream_disabled_still_raises(self):
-        """NotImplementedError for disabled streaming must NOT be caught."""
-        adapter, _ = _make_adapter(stream=False)
-        with pytest.raises(NotImplementedError, match="Streaming not enabled"):
-            asyncio.run(_collect_astream(adapter, [Message(role="user", content="hi")]))
 
     # --- Verbose printing for constructor errors ---
 
@@ -2130,7 +2147,7 @@ class TestErrorHandling:
     def test_stream_oom_raises_degraded_with_compress(self):
         """Stream OOM raises a DegradedResponse with GPU-specific guidance
         and the should_compress recovery signal."""
-        adapter, mocks = _make_adapter(stream=True)
+        adapter, mocks = _make_adapter()
         mocks["tokenizer"].side_effect = RuntimeError(
             "CUDA out of memory. Tried to allocate 512 MiB"
         )
@@ -2587,13 +2604,13 @@ class TestImagesWithoutVision:
             adapter.invoke([message])
 
     def test_stream_refuses_images_typed_not_degraded(self):
-        adapter, _ = _make_adapter(stream=True)
+        adapter, _ = _make_adapter()
         message = Message(role="user", content="look", images=(b"\xff\xd8\xff",))
         with pytest.raises(ConfigurationError, match="does not declare the vision"):
             list(adapter.stream([message]))
 
     def test_astream_refuses_images_typed_not_degraded(self):
-        adapter, _ = _make_adapter(stream=True)
+        adapter, _ = _make_adapter()
         message = Message(role="user", content="look", images=(b"\xff\xd8\xff",))
         with pytest.raises(ConfigurationError, match="does not declare the vision"):
             asyncio.run(_collect_astream(adapter, [message]))
@@ -2655,7 +2672,7 @@ class TestGreedyDecoding:
         assert _non_neutral_sampling(sent) == {}
 
     def test_greedy_stream_sends_only_neutral_sampling(self):
-        adapter, mocks = _make_adapter(stream=True, do_sample=False)
+        adapter, mocks = _make_adapter(do_sample=False)
         mock_inputs = MagicMock()
         mock_inputs.to.return_value = {"input_ids": MagicMock()}
         mocks["tokenizer"].return_value = mock_inputs
@@ -2879,7 +2896,7 @@ class TestStreamUsage:
     """A stream's last chunk carries the Usage the length observer measured."""
 
     def _run(self, observed_length, budget=4, chunks=("a", "b"), **call_kwargs):
-        adapter, mocks = _make_adapter(stream=True, max_new_tokens=budget)
+        adapter, mocks = _make_adapter(max_new_tokens=budget)
         mocks["tokenizer"].encode.return_value = [1, 2, 3]
         mock_inputs = MagicMock()
         mock_inputs.to.return_value = {"input_ids": MagicMock()}
@@ -3090,7 +3107,7 @@ class TestStopStrings:
 def test_astream_v4_runs_the_context_window_check_like_invoke():
     """The v4 astream path checks the context window once before its generation."""
     with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", False):
-        adapter, mocks = _make_adapter(stream=True)
+        adapter, mocks = _make_adapter()
         mocks["generator"].return_value = [{"generated_text": "reply"}]
         spy = MagicMock()
         adapter._check_context_window_usage = spy
@@ -3335,7 +3352,7 @@ class TestDecodeUsesTheTokenizerCleanup:
 
     @pytest.mark.parametrize("setting", [False, True])
     def test_stream_passes_the_tokenizer_setting(self, setting):
-        adapter, _ = _make_adapter(tokenizer=_cleanup_tokenizer(setting), stream=True)
+        adapter, _ = _make_adapter(tokenizer=_cleanup_tokenizer(setting))
         with (
             patch("fairlib.modules.mal.huggingface_adapter.TextIteratorStreamer") as st,
             patch(
@@ -3349,7 +3366,7 @@ class TestDecodeUsesTheTokenizerCleanup:
 
     @pytest.mark.parametrize("setting", [False, True])
     def test_astream_passes_the_tokenizer_setting(self, setting):
-        adapter, _ = _make_adapter(tokenizer=_cleanup_tokenizer(setting), stream=True)
+        adapter, _ = _make_adapter(tokenizer=_cleanup_tokenizer(setting))
         built = {}
 
         class _RecordingStreamer:
@@ -3457,7 +3474,7 @@ class TestQwenCodeSurvivesTheDecode:
 
     def _adapter(self):
         tokenizer = _cached_tokenizer("qwen")
-        adapter, _ = _make_adapter(tokenizer=tokenizer, stream=True)
+        adapter, _ = _make_adapter(tokenizer=tokenizer)
         return adapter, tokenizer(_CODE_LINE, add_special_tokens=False)["input_ids"]
 
     def test_invoke(self):

@@ -142,7 +142,7 @@ def test_huggingface_adapter_conforms(do_sample):
 
         # A greedy adapter declares the output budget alone, so the option
         # check sees the sampling names refused typed rather than dropped.
-        adapter = HuggingFaceAdapter(verbose=False, stream=True, do_sample=do_sample)
+        adapter = HuggingFaceAdapter(verbose=False, do_sample=do_sample)
         compiler = _RecordingCompiler() if GRAMMAR_INSTALLED else None
         if compiler is not None:
             adapter._grammar_compiler = lambda: compiler
@@ -173,9 +173,7 @@ def test_huggingface_adapter_conforms(do_sample):
             # The stop= constructor keyword is the construction stop; the
             # adapter built with it shares the mocked generator, so the same
             # hook records its requests.
-            built = HuggingFaceAdapter(
-                verbose=False, stream=True, do_sample=do_sample, stop=[stop]
-            )
+            built = HuggingFaceAdapter(verbose=False, do_sample=do_sample, stop=[stop])
             if compiler is not None:
                 built._grammar_compiler = lambda: compiler
             return ChatModelConformanceCase(

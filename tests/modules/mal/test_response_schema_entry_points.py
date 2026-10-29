@@ -125,7 +125,6 @@ def _huggingface() -> Tuple[Any, List[Dict[str, Any]], Callable[[Dict[str, Any]]
     from tests.modules.mal.test_huggingface_adapter import _make_adapter
 
     adapter, _ = _make_adapter()
-    adapter.enable_streaming = True
     compiled: List[Any] = []
     seen: List[Dict[str, Any]] = []
 

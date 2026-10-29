@@ -416,7 +416,7 @@ class TestHuggingFaceTimeout:
         assert gen_config.max_time == 3.0
 
     def test_stream_streamer_and_generate_get_deadlines(self):
-        adapter, mocks = _hf_adapter(timeout=3, stream=True)
+        adapter, mocks = _hf_adapter(timeout=3)
         mock_streamer = MagicMock()
         mock_streamer.__iter__ = MagicMock(return_value=iter(["chunk"]))
 
@@ -435,7 +435,7 @@ class TestHuggingFaceTimeout:
         assert mock_thread.call_args.kwargs["kwargs"]["max_time"] == 3.0
 
     def test_stream_stall_raises_typed_timeout(self):
-        adapter, _ = _hf_adapter(timeout=0.2, stream=True)
+        adapter, _ = _hf_adapter(timeout=0.2)
         mock_streamer = MagicMock()
         mock_streamer.__iter__ = MagicMock(side_effect=queue.Empty)
 
@@ -454,7 +454,7 @@ class TestHuggingFaceTimeout:
 
     def test_astream_stall_raises_typed_timeout(self):
         # Mirror test_stream_stall_raises_typed_timeout for the v5 astream path.
-        adapter, _ = _hf_adapter(timeout=0.2, stream=True)
+        adapter, _ = _hf_adapter(timeout=0.2)
 
         class _StallingAsyncStreamer:
             def __aiter__(self):
@@ -487,7 +487,7 @@ class TestHuggingFaceTimeout:
     def test_astream_v5_streamer_and_generate_get_deadlines(self):
         # The v5 async-streaming path must honor the same wall-clock
         # contract as the sync path.
-        adapter, _ = _hf_adapter(timeout=3, stream=True)
+        adapter, _ = _hf_adapter(timeout=3)
         captured = {}
 
         class _FakeAsyncStreamer:

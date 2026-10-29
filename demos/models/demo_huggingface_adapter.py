@@ -9,9 +9,8 @@ Overview:
     implements, so they read the same on every model.
 
 Teaches:
-    - HuggingFaceAdapter(model_name=..., stream=True): loads the model onto
-        the local GPU, and stream=True lets it stream; a gated model reads
-        its Hugging Face token from HF_TOKEN
+    - HuggingFaceAdapter(model_name=...): loads the model onto the local
+        GPU; a gated model reads its Hugging Face token from HF_TOKEN
     - ainvoke(messages): one call, one assistant Message; a conversation is
         the list of Messages you send
     - astream(messages): the reply as Message chunks, printed as they arrive
@@ -37,8 +36,7 @@ from fairlib import HuggingFaceAdapter, Message
 
 async def main() -> None:
     llm = HuggingFaceAdapter(
-        model_name=os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b"),
-        stream=True,
+        model_name=os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
     )
 
     messages = [
