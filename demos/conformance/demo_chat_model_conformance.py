@@ -15,9 +15,14 @@ Teaches:
         (recorded_request, failure_mode) the suite observes it through
 
 You will see:
-    Two reports. The real adapter passes; the twin fails eight real checks,
-    among them system_message_delivery. A skipped line is never a pass: a
-    live model is not deterministic, so content comparisons report skipped.
+    Two reports. The real adapter passes. The twin's header counts its
+    failures, every one real: the system-turn checks (system_message_delivery
+    among them) for the dropped turns, the event checks for the bus it does
+    not forward, construction because settings cannot build a wrapper, and
+    response_schema_handling because it forwards the capabilities that
+    declare response_schema but not the schema dialect behind them. A
+    skipped line is never a pass: a live model is not deterministic, so
+    content comparisons report skipped.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -52,9 +57,9 @@ class SystemDroppingTwin(AbstractChatModel):
     agent's role definition simply stops arriving, and nothing raises. The
     twin also leaves bind_event_bus at the base behavior, so the bus lands
     on the twin while the wrapped model keeps emitting on its own; the
-    suite reports that on the two event checks and on
-    model_capability_gating, whose denial event never reaches the twin's
-    bus.
+    suite reports that on every check that counts the events a call
+    publishes, model_capability_gating among them, whose denial event never
+    reaches the twin's bus.
     """
 
     def __init__(self, inner: AbstractChatModel) -> None:
@@ -95,10 +100,10 @@ def build_case(
 
     On this adapter one request has two halves: the chat template call
     carries the messages, and the generation pipeline call carries the
-    output budget and the sampling options. The recorded-request hook
-    returns both, so the suite sees everything the adapter sends. The
-    failure hook swaps the generation pipeline for one that fails the way
-    a real out-of-memory does.
+    output budget, the sampling options and the grammar a response_schema
+    compiles to. The recorded-request hook returns both, so the suite sees
+    everything the adapter sends. The failure hook swaps the generation
+    pipeline for one that fails the way a real out-of-memory does.
     """
     prompts: list = []
     generations: list = []
@@ -110,7 +115,14 @@ def build_case(
         return templated(conversation, *args, **kwargs)
 
     def recording_generator(*args: Any, **kwargs: Any):
-        generations.append(kwargs)
+        # A response_schema reaches generate compiled into a grammar logits
+        # processor, and the processor's repr does not show it, so the record
+        # also keeps the grammar text each processor holds the reply to.
+        grammars = []
+        for processor in kwargs.get("logits_processor") or []:
+            for compiled in getattr(processor, "compiled_grammars", []):
+                grammars.append(str(compiled.grammar))
+        generations.append({"options": kwargs, "grammars": grammars})
         return pipeline(*args, **kwargs)
 
     adapter.tokenizer.apply_chat_template = recording_template
