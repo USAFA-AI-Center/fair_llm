@@ -24,7 +24,7 @@ Prerequisites:
         override
 
 Run:
-    python demos/models/demo_multi_agent_load_balancer.py
+    python demos/multi_agent/demo_multi_agent_load_balancer.py
 """
 
 import asyncio

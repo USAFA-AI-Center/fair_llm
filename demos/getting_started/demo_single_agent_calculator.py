@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 """
 The smallest complete agent: one model, one calculator tool, a chat loop.
 

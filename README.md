@@ -420,13 +420,16 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 
 ### models
 
+  * `demos/models/demo_huggingface_adapter.py`: Build HuggingFaceAdapter and chat with it through ainvoke and astream.
+  * `demos/models/demo_ollama_adapter.py`: Build OllamaAdapter and chat with it through ainvoke and astream.
+  * `demos/models/demo_openai_adapter.py`: Build OpenAIAdapter and chat with it through ainvoke and astream.
+  * `demos/models/demo_anthropic_adapter.py`: Build AnthropicAdapter and chat with it through ainvoke and astream.
+  * `demos/models/demo_gemini_adapter.py`: Build GeminiAdapter and chat with it through ainvoke and astream.
+  * `demos/models/demo_load_balancer_adapter.py`: Build LoadBalancerAdapter and chat with it through ainvoke and astream.
   * `demos/models/demo_model_manager.py`: Three role aliases (tutor, student, judge) from a temp settings YAML via `ModelManager` / `load_settings`, then the same app against a complete lab settings file where the student role moves to HuggingFace. Uses `FAIR_LLM_DEMO_MODEL` and `FAIR_LLM_DEMO_HF_MODEL`; run `python demos/models/demo_model_manager.py` with no arguments.
   * `demos/models/demo_model_comparison.py`: See the Model Abstraction Layer in action by comparing responses from different LLMs side-by-side.
   * `demos/models/demo_request_shape_across_routes.py`: One calculator agent on a HuggingFace, an Ollama and a Gemini model, printing each request's role sequence from `ModelRequestEvent` (the same on all three) and whether the call carried the planner's action schema, and the exact prompt the local models read, with the observation a user turn in position (`FAIR_LLM_DEMO_MODEL`, `FAIR_LLM_DEMO_OLLAMA`, `FAIR_LLM_DEMO_GEMINI`, `GEMINI_API_KEY`).
-  * `demos/models/demo_gemini_adapter.py`: Talk to Google Gemini through GeminiAdapter, an AbstractChatModel like any other.
-  * `demos/models/demo_huggingface.py`: Use a local Hugging Face model through HuggingFaceAdapter, then as an agent's model.
   * `demos/models/demo_model_capabilities.py`: Branch on what a model declares it can do, without naming its provider.
-  * `demos/models/demo_multi_agent_load_balancer.py`: Run several agents at once against one load-balanced model backend.
   * `demos/models/demo_vision_message.py`: Ask a local vision model about an image carried on a Message.
 
 ### custom_tools
@@ -496,6 +499,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 
   * `demos/multi_agent/demo_multi_agent_isolation.py`: Isolate a worker agent and narrow what it may do with a capability bag.
   * `demos/multi_agent/demo_worker_fanout.py`: A manager agent delegates independent subtasks to two worker agents at once.
+  * `demos/multi_agent/demo_multi_agent_load_balancer.py`: Run several agents at once against one load-balanced model backend.
 
 ### mcp
 

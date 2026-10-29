@@ -22,7 +22,7 @@
 #   baseline  3 repetitions of every normal cell, then the five fault cells;
 #             writes docs/evaluation/load/LOAD_<date>.md and the baseline
 #   check     one repetition of every normal cell against the baseline
-#   demo      run demos/models/demo_multi_agent_load_balancer.py against the rig
+#   demo      run demos/multi_agent/demo_multi_agent_load_balancer.py against the rig
 #
 # Normal cells: levels 1 16 30 60 120 x entries invoke ainvoke astream. At 30,
 # 60 and 120 the manager's peak count of admitted requests in flight must equal
@@ -643,7 +643,7 @@ cmd_demo() {
     (
         cd "$ROOT"
         env -u FAIR_LLM_SETTINGS FAIR_LLM_LB_HOST=127.0.0.1 FAIR_LLM_LB_PORT="$MANAGER_PORT" \
-            FAIR_LLM_LB_MODEL="$MODEL" "$PY" demos/models/demo_multi_agent_load_balancer.py
+            FAIR_LLM_LB_MODEL="$MODEL" "$PY" demos/multi_agent/demo_multi_agent_load_balancer.py
     ) 2>&1 | tee "$OUT/demo.log"
     code="${PIPESTATUS[0]}"
     set -e

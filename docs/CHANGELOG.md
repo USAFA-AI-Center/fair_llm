@@ -2116,8 +2116,6 @@ project follows Semantic Versioning 2.0.0 as
     `ToolCallPostEvent.output`; no demo subclasses a fairlib class. The coding demo's tests import the code under
     test from `solution`, reports default to `demos/outputs/<name>_autograder/`, and the helpers both demos share
     live in `demos/autograders/autograder_common.py`;
-  - `demo_huggingface.py` prints the transformers version and what `get_model_capabilities()` reports, and takes no
-    branch on the adapter's transformers code path;
   - `demo_sandboxed_edit_run.py` sets the shell timeout for its run with `settings_overlay`;
   - `demo_mcp_hostile_server.py` runs a real agent on `qwen25-14b` in each pass and prints what reached the model
     from the agent's event bus: the prompt the model read (`ModelRequestEvent.rendered`, with
@@ -2566,6 +2564,10 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Added
 
+- Each model adapter has a demo in `demos/models/` that builds it and chats with it through `ainvoke` and `astream`,
+  the second call streaming the conversation's next turn: `demo_huggingface_adapter.py`, `demo_ollama_adapter.py`,
+  `demo_openai_adapter.py`, `demo_anthropic_adapter.py`, `demo_gemini_adapter.py` and `demo_load_balancer_adapter.py`.
+  The multi-agent load-balancer demo is `demos/multi_agent/demo_multi_agent_load_balancer.py`.
 - `ReplaceFileTool` (`replace_file`), exported from `fairlib` with its result `ReplaceResult`: a rooted file tool that
   replaces the whole text of an existing file with `content`. It takes `{path, content}`, both required, and writes
   the same file in place (no temporary file and rename). It declares what `EditFileTool` declares (mutating,
@@ -2678,7 +2680,7 @@ project follows Semantic Versioning 2.0.0 as
   interrupted `up` leaves no process of its own. It reads the models from `LB_RIG_MODELS` (default
   `/usr/share/ollama/.ollama/models`) and the levels it gates against a baseline from
   `fairlib.evaluation.load.GATED_LEVELS`.
-- `demos/models/demo_multi_agent_load_balancer.py` reads its manager and model from `FAIR_LLM_LB_HOST`,
+- `demos/multi_agent/demo_multi_agent_load_balancer.py` reads its manager and model from `FAIR_LLM_LB_HOST`,
   `FAIR_LLM_LB_PORT` and `FAIR_LLM_LB_MODEL`.
 - `ConcurrencyGate` (in `fairlib.conformance` and at the top level); `ChatModelConformanceCase.concurrency_gate` and
   `ChatModelConformanceCase.billed_stream_failure_mode` (a stream arm of `billed_failure_accounting`).
