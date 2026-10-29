@@ -51,7 +51,6 @@ from fairlib import (
     ToolExecutor,
     ToolRegistry,
     WorkingMemory,
-    settings,
 )
 
 logging.basicConfig(
@@ -81,34 +80,18 @@ async def main():
         "Initializing FAISS RAG components with DocumentProcessor + Cross-Encoder re-ranking..."
     )
 
-    rag_cfg = getattr(settings, "rag_system", None)
-
     # The demo's own folder for the FAISS store, under the git-ignored
     # demos/rag/outputs/; it is removed again at the end of the run.
     index_dir = Path(__file__).resolve().parent / "outputs" / "faiss_rag_from_readme"
     index_dir.mkdir(parents=True, exist_ok=True)
 
-    # Models
-    embed_model = getattr(
-        getattr(rag_cfg, "embeddings", None),
-        "embedding_model",
-        "sentence-transformers/all-MiniLM-L6-v2",
-    )
-    cross_model = getattr(
-        getattr(rag_cfg, "embeddings", None),
-        "cross_encoder_model",
-        "cross-encoder/ms-marco-MiniLM-L-6-v2",
-    )
-
-    # Retrieval params
-    use_gpu = getattr(getattr(rag_cfg, "vector_store", None), "use_gpu", False)
-    batch_size = getattr(getattr(rag_cfg, "embeddings", None), "batch_size", 128)
-    pool_multiplier = getattr(getattr(rag_cfg, "retrieval", None), "pool_multiplier", 5)
-    max_initial_docs = getattr(
-        getattr(rag_cfg, "retrieval", None), "max_initial_retrieval_docs", 50
-    )
+    # The embedding and re-ranking models. Each search fetches rerank_k
+    # candidates from the base retriever; the cross-encoder scores them and
+    # the best top_k reach the agent.
+    embed_model = "sentence-transformers/multi-qa-mpnet-base-dot-v1"
+    cross_model = "cross-encoder/ms-marco-MiniLM-L-6-v2"
     top_k = 5
-    rerank_k = min(top_k * pool_multiplier, max_initial_docs)
+    rerank_k = 15
 
     try:
         llm = HuggingFaceAdapter("qwen25-7b")
@@ -120,9 +103,7 @@ async def main():
     vector_store = FaissVectorStore(
         embedder=embedder,
         index_dir=str(index_dir),
-        use_gpu=use_gpu,
         normalize=True,
-        batch_size=batch_size,
     )
     vector_store.load()
     long_term_memory = LongTermMemory(vector_store)

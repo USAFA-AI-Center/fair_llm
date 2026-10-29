@@ -155,7 +155,7 @@ The framework uses a centralized YAML configuration file for API keys and model 
 
 1.  Either edit the packaged file at `fairlib/config/settings.yml`, **or** set `FAIR_LLM_SETTINGS` to a consumer-owned YAML path, **or** call `configure_settings(path=...)` to replace the module singleton, **or** pass explicit kwargs when constructing adapters. Whoever controls the process environment controls which YAML is loaded (including security-related fields); parsing uses `yaml.safe_load` only.
 2.  Add your API keys (e.g., for OpenAI, Anthropic, or Gemini).
-3.  Review the model definitions and other settings (RAG paths, cache, security, MCP) to suit your environment.
+3.  Review the model definitions and other settings (RAG paths, security) to suit your environment.
 4.  To change a few settings for one block of code, such as a test or a demo run, wrap it in `settings_overlay({"limits.orchestration.max_attempts": 3})`: the values are validated, applied to the live settings for the block, and restored when it ends.
 
 #### Local Ollama + key-value replies

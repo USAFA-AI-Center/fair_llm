@@ -146,15 +146,9 @@ class GrantsSettings(BaseModel):
 
 
 class SecuritySettings(BaseModel):
-    """Security feature switches."""
+    """The network egress allowlist and the capability grants."""
 
     model_config = ConfigDict(extra="forbid")
-
-    enable_input_validation: bool = True
-    """If True, user prompts are scanned for malicious patterns."""
-
-    max_input_length: int = Field(default=10000, le=_COUNT_CEILING)
-    """Maximum allowed length for user inputs."""
 
     allowed_egress: Optional[
         List[Tuple[str, Annotated[int, Field(ge=0, le=65535)]]]
@@ -207,50 +201,10 @@ class DocumentProcessingSettings(BaseModel):
     """DPI setting for OCR processing"""
 
 
-class EmbeddingSettings(BaseModel):
-    """Schema for embedding model configuration."""
-
-    embedding_model: str = "sentence-transformers/multi-qa-mpnet-base-dot-v1"
-    """Model for generating document embeddings"""
-
-    cross_encoder_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
-    """Model for re-ranking retrieved documents"""
-
-    batch_size: int = Field(default=64, ge=1, le=_COUNT_CEILING)
-    """Batch size for embedding generation"""
-
-
-class RetrievalSettings(BaseModel):
-    """Schema for retrieval configuration."""
-
-    default_top_k: int = Field(default=15, ge=1, le=_COUNT_CEILING)
-    """Default number of documents to retrieve"""
-
-    pool_multiplier: int = Field(default=3, ge=1, le=_COUNT_CEILING)
-    """Multiplier for initial retrieval pool size"""
-
-    max_initial_retrieval_docs: int = Field(default=75, ge=1, le=_COUNT_CEILING)
-    """Maximum documents in initial retrieval"""
-
-    rerank_enabled: bool = True
-    """Enable cross-encoder reranking"""
-
-
-class VectorStoreSettings(BaseModel):
-    """Schema for vector store configuration."""
-
-    backend: str = Field(default="faiss", pattern="^(faiss|chroma|qdrant|pinecone)$")
-    """Vector store backend to use"""
-
-    use_gpu: bool = True
-    """Attempt to use GPU acceleration if available"""
-
-    index_type: str = "IVF"
-    """FAISS index type (for FAISS backend)"""
-
-
 class RAGSystemSettings(BaseModel):
-    """Schema for the complete RAG system, usable by any retrieval pipeline."""
+    """The upload folder and document-processing settings DocumentProcessor reads."""
+
+    model_config = ConfigDict(extra="forbid")
 
     paths: RAGPathSettings = Field(default_factory=RAGPathSettings)
     """The folder DocumentProcessor saves uploads into and reads by default."""
@@ -260,34 +214,6 @@ class RAGSystemSettings(BaseModel):
     )
     """Document processing settings"""
 
-    embeddings: EmbeddingSettings = Field(default_factory=EmbeddingSettings)
-    """Embedding model configuration"""
-
-    retrieval: RetrievalSettings = Field(default_factory=RetrievalSettings)
-    """Retrieval parameters"""
-
-    vector_store: VectorStoreSettings = Field(default_factory=VectorStoreSettings)
-    """Vector store configuration"""
-
-
-# Cache configuration
-
-
-class CacheSettings(BaseModel):
-    """Schema for system-wide cache configuration."""
-
-    query_cache_enabled: bool = True
-    """Enable query result caching"""
-
-    max_cache_size: int = Field(default=1000, ge=1, le=_COUNT_CEILING)
-    """Maximum number of cached items"""
-
-    cache_ttl: int = Field(default=3600, ge=0, le=_COUNT_CEILING)
-    """Cache time-to-live in seconds (0 = no expiry)"""
-
-    redis_url: Optional[str] = None
-    """Redis URL for distributed caching (optional)"""
-
 
 # LLM configuration
 
@@ -295,8 +221,7 @@ class CacheSettings(BaseModel):
 class LLMSettings(BaseModel):
     """Schema for LLM-specific settings."""
 
-    max_retries: int = Field(default=3, ge=0, le=_COUNT_CEILING)
-    """Maximum retry attempts for LLM calls"""
+    model_config = ConfigDict(extra="forbid")
 
     timeout: int = Field(default=120, ge=10, le=_COUNT_CEILING)
     """Timeout in seconds for LLM calls"""
@@ -832,9 +757,6 @@ class AppSettings(BaseModel):
 
     rag_system: Optional[RAGSystemSettings] = Field(default_factory=RAGSystemSettings)
     """RAG system configuration."""
-
-    cache: CacheSettings = Field(default_factory=CacheSettings)
-    """System-wide cache configuration."""
 
     llm: LLMSettings = Field(default_factory=LLMSettings)
     """LLM-specific settings."""

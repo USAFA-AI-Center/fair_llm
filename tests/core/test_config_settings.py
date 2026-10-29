@@ -505,13 +505,18 @@ def test_a_refused_settings_overlay_is_a_configuration_error_and_changes_nothing
 def test_a_settings_overlay_stages_two_fields_of_one_section(restore_settings) -> None:
     from fairlib.core.config import settings_overlay
 
-    timeout = config_mod.settings.llm.timeout
-    retries = config_mod.settings.llm.max_retries
-    with settings_overlay({"llm.timeout": timeout + 3, "llm.max_retries": retries + 1}):
-        assert config_mod.settings.llm.timeout == timeout + 3
-        assert config_mod.settings.llm.max_retries == retries + 1
-    assert config_mod.settings.llm.timeout == timeout
-    assert config_mod.settings.llm.max_retries == retries
+    dispatch = config_mod.settings.tool_dispatch
+    parallel = dispatch.max_parallel_tools
+    retries = dispatch.max_tool_retries
+    overlay = {
+        "tool_dispatch.max_parallel_tools": parallel + 3,
+        "tool_dispatch.max_tool_retries": retries + 1,
+    }
+    with settings_overlay(overlay):
+        assert config_mod.settings.tool_dispatch.max_parallel_tools == parallel + 3
+        assert config_mod.settings.tool_dispatch.max_tool_retries == retries + 1
+    assert config_mod.settings.tool_dispatch.max_parallel_tools == parallel
+    assert config_mod.settings.tool_dispatch.max_tool_retries == retries
 
 
 def test_a_second_settings_overlay_is_refused_while_one_is_active(
@@ -669,6 +674,116 @@ def test_an_enabled_mcp_section_in_a_settings_file_is_refused_naming_the_key(
     assert "MCPToolRegistry" in str(caught.value)
 
 
+@pytest.mark.parametrize(
+    ("section", "named"),
+    [
+        (
+            "security:\n  enable_input_validation: true\n",
+            "security.enable_input_validation",
+        ),
+        ("security:\n  max_input_length: 10000\n", "security.max_input_length"),
+        (
+            "rag_system:\n  embeddings:\n    embedding_model: m\n",
+            "rag_system.embeddings",
+        ),
+        (
+            "rag_system:\n  embeddings:\n    cross_encoder_model: m\n",
+            "rag_system.embeddings",
+        ),
+        ("rag_system:\n  embeddings:\n    batch_size: 64\n", "rag_system.embeddings"),
+        (
+            "rag_system:\n  retrieval:\n    default_top_k: 15\n",
+            "rag_system.retrieval",
+        ),
+        (
+            "rag_system:\n  retrieval:\n    pool_multiplier: 3\n",
+            "rag_system.retrieval",
+        ),
+        (
+            "rag_system:\n  retrieval:\n    max_initial_retrieval_docs: 75\n",
+            "rag_system.retrieval",
+        ),
+        (
+            "rag_system:\n  retrieval:\n    rerank_enabled: true\n",
+            "rag_system.retrieval",
+        ),
+        (
+            "rag_system:\n  vector_store:\n    backend: faiss\n",
+            "rag_system.vector_store",
+        ),
+        (
+            "rag_system:\n  vector_store:\n    use_gpu: false\n",
+            "rag_system.vector_store",
+        ),
+        (
+            "rag_system:\n  vector_store:\n    index_type: FLAT\n",
+            "rag_system.vector_store",
+        ),
+        ("llm:\n  max_retries: 3\n", "llm.max_retries"),
+    ],
+    ids=[
+        "enable_input_validation",
+        "max_input_length",
+        "embedding_model",
+        "cross_encoder_model",
+        "batch_size",
+        "default_top_k",
+        "pool_multiplier",
+        "max_initial_retrieval_docs",
+        "rerank_enabled",
+        "backend",
+        "use_gpu",
+        "index_type",
+        "max_retries",
+    ],
+)
+def test_an_undeclared_security_rag_system_or_llm_key_is_refused_naming_it(
+    tmp_path: Path, section: str, named: str
+) -> None:
+    settings_file = tmp_path / "unread_key.yml"
+    settings_file.write_text(_MINIMAL_SETTINGS + section, encoding="utf-8")
+    with pytest.raises(
+        ConfigurationError, match="Extra inputs are not permitted"
+    ) as caught:
+        load_settings(settings_file)
+    assert named in str(caught.value)
+
+
+def test_the_llm_section_loads_its_timeout(tmp_path: Path) -> None:
+    settings_file = tmp_path / "llm_timeout.yml"
+    settings_file.write_text(
+        _MINIMAL_SETTINGS + "llm:\n  timeout: 45\n", encoding="utf-8"
+    )
+    assert load_settings(settings_file).llm.timeout == 45
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        "cache:\n  query_cache_enabled: true\n  max_cache_size: 1000\n"
+        "  cache_ttl: 3600\n  redis_url: null\n",
+        "cache: true\n",
+    ],
+    ids=["full_section", "bare_true"],
+)
+def test_a_stale_cache_section_loads_and_is_dropped(
+    tmp_path: Path, section: str
+) -> None:
+    """fairlib declares no cache section, so a file that carries one loads with it dropped."""
+    settings_file = tmp_path / "old_cache.yml"
+    settings_file.write_text(_MINIMAL_SETTINGS + section, encoding="utf-8")
+    loaded = load_settings(settings_file)
+    assert not hasattr(loaded, "cache")
+    assert "cache" not in loaded.model_dump()
+
+
+def test_the_shipped_settings_file_has_no_cache_section() -> None:
+    import yaml
+
+    shipped = Path(fairlib.__file__).with_name("config") / "settings.yml"
+    assert "cache" not in yaml.safe_load(shipped.read_text(encoding="utf-8"))
+
+
 def test_a_default_model_that_names_no_configured_model_is_refused_at_load(
     tmp_path: Path,
 ) -> None:
@@ -820,7 +935,11 @@ def test_a_malformed_grant_is_refused_at_load(
         ("limits:\n  compute:\n    cpu_seconds: {}\n", 2**31, 2**31 - 1),
         ("limits:\n  compute:\n    wall_seconds: {}\n", "1.0e10", 2**31 - 1),
         ("limits:\n  files:\n    max_read_bytes: {}\n", 2**63, 2**63 - 1),
-        ("rag_system:\n  retrieval:\n    default_top_k: {}\n", 2**63, 2**63 - 1),
+        (
+            "rag_system:\n  document_processing:\n    max_chunk_chars: {}\n",
+            2**63,
+            2**63 - 1,
+        ),
         ("agent:\n  max_parse_attempts: {}\n", 2**63, 2**63 - 1),
         ("security:\n  allowed_egress: [['example.org', {}]]\n", 65536, 65535),
     ],
@@ -830,7 +949,7 @@ def test_a_malformed_grant_is_refused_at_load(
         "compute_cpu",
         "compute_wall",
         "files",
-        "retrieval",
+        "document_processing",
         "agent_parse_attempts",
         "egress_port",
     ],

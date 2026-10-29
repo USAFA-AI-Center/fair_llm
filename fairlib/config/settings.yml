@@ -77,8 +77,6 @@ default_model: "openai_gpt4"
 
 # --- Security Settings ---
 security:
-  enable_input_validation: true
-  max_input_length: 10000
   # The capability bag BasicSecurityManager.from_settings attaches (and the
   # agent factory's manager with it). null (the default) enforces no grants.
   # A block is default-deny: only what it lists is granted, and an empty
@@ -109,36 +107,9 @@ rag_system:
     # documents read by OCR, every frame of a multi-page image included.
     enable_ocr: false
     ocr_dpi: 200
-  
-  # Embedding models
-  embeddings:
-    embedding_model: "sentence-transformers/multi-qa-mpnet-base-dot-v1"
-    cross_encoder_model: "cross-encoder/ms-marco-MiniLM-L-6-v2"
-    batch_size: 64
-  
-  # Retrieval parameters
-  retrieval:
-    default_top_k: 15
-    pool_multiplier: 3
-    max_initial_retrieval_docs: 75
-    rerank_enabled: true
-  
-  # Vector store configuration
-  vector_store:
-    backend: "faiss"
-    use_gpu: false
-    index_type: "FLAT"
-
-# --- Cache Configuration ---
-cache:
-  query_cache_enabled: true
-  max_cache_size: 1000
-  cache_ttl: 3600
-  redis_url: null  # Optional: for distributed caching
 
 # --- LLM Configuration ---
 llm:
-  max_retries: 3
   timeout: 120
 
 # --- Tool Dispatch Configuration ---

@@ -576,6 +576,17 @@ project follows Semantic Versioning 2.0.0 as
   nothing in fairlib reads it, and a settings file that still carries it has it ignored. `demo_faiss_rag_from_readme.py`
   keeps its FAISS store in `demos/rag/outputs/faiss_rag_from_readme/`. Migration: keep a vector-store folder in your own
   code or configuration.
+- **Breaking (config):** The settings keys nothing in fairlib reads are removed from the schema and the shipped
+  `settings.yml`: `security.enable_input_validation` and `security.max_input_length`; the `rag_system.embeddings`,
+  `rag_system.retrieval` and `rag_system.vector_store` sections (`EmbeddingSettings`, `RetrievalSettings`,
+  `VectorStoreSettings`); `llm.max_retries`; and the top-level `cache` section (`CacheSettings`, `AppSettings.cache`).
+  `security`, `rag_system` and `llm` refuse a key they do not declare, so a file that carries any of these except the
+  `cache` section is refused with a `ConfigurationError` naming the key; a `cache` section loads and is ignored.
+  `BasicSecurityManager` screens input with its patterns whatever the file says. The `settings.example.yml` of the 13
+  capstone templates (pinned to 0.6.1) and of behavioral-chat (pinned to 0.6.3) carry these keys and drop them when
+  they re-pin. Migration: delete the keys and the `cache` section; choose the embedding and re-ranking models,
+  `rerank_k` and `use_gpu` in the code that builds the embedder, `CrossEncoderRerankingRetriever` and
+  `FaissVectorStore`.
 - **Breaking:** `MCPServer` refuses two resources whose URIs normalize to the same one, two prompts with one name, or a
   resource URI that does not parse, with `ConfigurationError` when it is built. Migration: give `MCPServer` distinct
   resource URIs and prompt names.
