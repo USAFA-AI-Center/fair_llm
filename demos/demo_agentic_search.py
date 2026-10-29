@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 """
 An agent answers questions about a file tree by searching it.
 
@@ -13,8 +13,6 @@ Overview:
 Teaches:
     - ListDirTool, GlobTool, GrepTool and ReadFileTool: read-only file tools
         confined to one folder
-    - planner.prompt_builder.set_format_instruction: a named rule in the
-        planner prompt
     - AgentEventBus: one bus shared by every question's agent
 
 You will see:
@@ -119,9 +117,6 @@ async def main():
     print(
         f"Loading {MODEL_NAME} via the HuggingFaceAdapter (first run downloads weights)..."
     )
-    # Greedy decoding (do_sample=False): a navigation loop needs the model's
-    # most likely next step every time, not a sampled one; sampling lets a
-    # run skip the survey and conclude early on some runs and not others.
     llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512, do_sample=False)
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -138,40 +133,17 @@ async def main():
             ReadFileTool(root),
         ):
             registry.register_tool(tool)
+
         print(f"Tools: {[name for name in registry.get_all_tools()]}")
         print(f"Search root: {root}\n")
 
         executor = ToolExecutor(registry)
 
-        # The default JSON reply format: the 14B follows the survey rule and
-        # reads its observations more reliably in JSON turns than in key-value
-        # ones.
+        # Initialize the ReActPlanner and give the agent a defined role
         planner = ReActPlanner(llm, registry)
         planner.prompt_builder.role_definition = RoleDefinition(
             "You are a codebase navigator. You answer questions about a project "
-            "by searching its files. Work one step at a time: list or glob to "
-            "find candidates, grep to locate a symbol, and read the few files "
-            "that matter before answering. Do not guess paths you have not seen."
-        )
-        # The search strategy, named so it can be read or overridden on its
-        # own: survey the tree before narrowing. A glob or grep that guesses a
-        # name and finds nothing proves only that the guess was wrong, and a
-        # small model reads that as proof the thing is absent.
-        planner.prompt_builder.set_format_instruction(
-            "survey_first",
-            "Begin every question by calling glob with the pattern **/* to see "
-            "every file path in the project. Then choose every file whose path "
-            "or name could fit the question, open each with read_file, and "
-            "answer only from what those files say. Never conclude that "
-            "something is absent until you have read every file whose path or "
-            "name could hold it.",
-        )
-        # What an answer carries: the path of every file it draws on, so a
-        # reader can check it, even when the question names the file.
-        planner.prompt_builder.set_format_instruction(
-            "answer_names_paths",
-            "Your final answer names the path of every file it draws on, even "
-            "when the question already names that file.",
+            "by searching its files."
         )
 
         # One bus for every question's agent: the executor is shared, and an
@@ -184,7 +156,7 @@ async def main():
             print(f"Question {index}/{len(QUESTIONS)}:\n  {question}\n")
             print("Running agentic search...\n")
             # A fresh agent and working memory per question: nothing found for
-            # an earlier question is in context, so each answer is navigated.
+            # an earlier question is in context, so each answer must be searched.
             agent = SimpleAgent(
                 llm=llm,
                 planner=planner,
