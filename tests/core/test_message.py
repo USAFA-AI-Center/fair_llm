@@ -1124,7 +1124,10 @@ class TestObservationText:
     def test_an_empty_result_is_an_empty_block(self):
         from fairlib.core.message import observation_text
 
-        assert observation_text("noop", "") == '<observation tool="noop">\n\n</observation>'
+        assert (
+            observation_text("noop", "")
+            == '<observation tool="noop">\n\n</observation>'
+        )
 
     def test_a_result_cannot_close_its_block(self):
         from fairlib.core.message import observation_text

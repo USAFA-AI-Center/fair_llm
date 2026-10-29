@@ -56,8 +56,9 @@ history reinforces the format the model is expected to emit. JSON turns
 are serialized on one line (json.dumps with its default separators), so a
 deep tool input costs its own size in memory.
 """
-#TODO:: remove any of these static prompts into their own yml file that can then be under version controll.
-#TODO:: strings in this class need to be tested for need! 
+
+# TODO:: remove any of these static prompts into their own yml file that can then be under version controll.
+# TODO:: strings in this class need to be tested for need!
 import asyncio
 import copy
 import dataclasses

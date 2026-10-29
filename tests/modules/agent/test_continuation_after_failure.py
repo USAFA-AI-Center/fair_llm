@@ -134,11 +134,9 @@ async def test_follow_up_prompts_claim_no_success_after_a_failed_call():
     # tells the model the step went well.
     continuation = after_failure.content.split("\n\n")[-1]
     assert after_success.content.split("\n\n")[-1] == continuation
-    assert after_success.content.startswith(
-        '<observation tool="probe">\nlooked fine'
-    )
+    assert after_success.content.startswith('<observation tool="probe">\nlooked fine')
     assert after_failure.content.startswith(
-        '<observation tool="check">\nError in tool \'check\''
+        "<observation tool=\"check\">\nError in tool 'check'"
     )
     assert "successful" not in continuation.lower()
     # The failure itself reaches the model through its observation.

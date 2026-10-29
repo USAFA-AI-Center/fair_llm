@@ -190,7 +190,7 @@ async def main() -> None:
             tool_executor=ToolExecutor(tool_registry),
             memory=WorkingMemory(max_size=30),
             max_steps=12,
-            action_verifier=check.verify, # here we pass the callable verifing all tool outputs
+            action_verifier=check.verify,  # here we pass the callable verifing all tool outputs
         )
         agent.events.subscribe(ToolCallPostEvent, _on_tool_call)
         agent.events.subscribe(ActionVerificationEvent, _on_verification)

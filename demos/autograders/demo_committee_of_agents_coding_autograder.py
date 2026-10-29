@@ -410,9 +410,7 @@ def build_committee(
         "logic_reviewer",
         {"subtask": f"Review {CODE_FILE} for its logic, edge cases and efficiency."},
     )
-    grading_failed = (
-        "Error in tool 'grade_code_from_rubric': No grade was produced ..."
-    )
+    grading_failed = "Error in tool 'grade_code_from_rubric': No grade was produced ..."
     builder = PromptBuilder()
     builder.role_definition = RoleDefinition(
         "You are the lead developer coordinating a code review committee. "

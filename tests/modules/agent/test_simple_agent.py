@@ -457,9 +457,7 @@ def test_a_planner_that_offers_no_registry_gets_an_executor_over_an_empty_one():
         ) -> Message:
             return Message(role="assistant", content=str(step))
 
-    agent = SimpleAgent(
-        llm=ReplyModel(""), planner=_Toolless(), memory=WorkingMemory()
-    )
+    agent = SimpleAgent(llm=ReplyModel(""), planner=_Toolless(), memory=WorkingMemory())
     registry = agent.tool_executor.tool_registry
     assert isinstance(registry, ToolRegistry)
     assert registry.get_all_tools() == {}
