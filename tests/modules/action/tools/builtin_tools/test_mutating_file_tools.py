@@ -10,6 +10,7 @@ both of which fail as typed ToolInvocationErrors rather than guessing.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Tuple, Union
 
 import pytest
 
@@ -19,6 +20,7 @@ from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.edit_file import (
     EditFileInput,
     EditFileTool,
+    EditResult,
 )
 from fairlib.modules.action.tools.builtin_tools.read_file import (
     ReadFileInput,
@@ -497,13 +499,13 @@ async def test_a_shift_note_numbers_lines_as_read_file_does(tree):
 async def test_edit_reads_the_file_once(tree, monkeypatch):
     """The excerpt comes from the text the edit already holds."""
     reads = []
-    real_read_text = Path.read_text
+    real_read_bytes = Path.read_bytes
 
-    def counting_read_text(self, *args, **kwargs):
+    def counting_read_bytes(self, *args, **kwargs):
         reads.append(self.name)
-        return real_read_text(self, *args, **kwargs)
+        return real_read_bytes(self, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_text", counting_read_text)
+    monkeypatch.setattr(Path, "read_bytes", counting_read_bytes)
     await EditFileTool(tree).acall(
         EditFileInput(path="notes.txt", old_string="world", new_string="there")
     )
@@ -1532,6 +1534,179 @@ async def test_edit_not_found_gives_no_escape_hint_for_a_swapped_quote(tree):
         "old_string was not found in 'code.py'. The closest text in the file is at "
         "line 1;"
     )
+
+
+# edit_file: a file's line ends.
+async def _bytes_edit(
+    tree: Path, data: bytes, old_string: str, new_string: str
+) -> Tuple[Union[EditResult, str], bytes]:
+    """An edit of a file holding data: its result or its refusal text, and the file's bytes after it."""
+    (tree / "code.py").write_bytes(data)
+    try:
+        out = await EditFileTool(tree).acall(
+            EditFileInput(path="code.py", old_string=old_string, new_string=new_string)
+        )
+    except ToolInvocationError as caught:
+        return str(caught), (tree / "code.py").read_bytes()
+    return out, (tree / "code.py").read_bytes()
+
+
+def _crlf(text: str) -> str:
+    """text with each line feed written as a carriage return and a line feed."""
+    return text.replace("\n", "\r\n")
+
+
+_STRING_ENDS = pytest.mark.parametrize(
+    "crlf_strings", [False, True], ids=["lf-strings", "crlf-strings"]
+)
+
+
+@pytest.mark.asyncio
+@_STRING_ENDS
+@pytest.mark.parametrize(
+    ("old_string", "new_string"),
+    [
+        ("return 'B'", "return 'B+'"),
+        (
+            "    if score >= 80:\n        return 'B'\n",
+            "    if score >= 85:\n        return 'B+'\n    if score >= 80:\n"
+            "        return 'B'\n",
+        ),
+        ("if score >= 80:\n    return 'B'", "if score >= 85:\n    return 'B+'"),
+        ("    if score >= 80:\n        return 'B'\n", ""),
+    ],
+    ids=["one-line", "block", "shifted", "removed-lines"],
+)
+async def test_edit_of_a_crlf_file_keeps_crlf_on_every_line(
+    tree, old_string, new_string, crlf_strings
+):
+    """The edited lines and the others end with CRLF; old_string and new_string may hold CRLF too."""
+    lf_out, lf_after = await _bytes_edit(
+        tree, _SOURCE.encode("utf-8"), old_string, new_string
+    )
+    assert isinstance(lf_out, EditResult)
+    if crlf_strings:
+        old_string, new_string = _crlf(old_string), _crlf(new_string)
+    out, after = await _bytes_edit(
+        tree, _crlf(_SOURCE).encode("utf-8"), old_string, new_string
+    )
+    assert isinstance(out, EditResult)
+    assert after == lf_after.replace(b"\n", b"\r\n")
+    assert b"\r\r" not in after
+    assert out.bytes_written == len(after)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "old_string", "new_string"),
+    [
+        (_SOURCE, "if score >= 80:\n    return 'B'", "if score >= 85:\n    return 'B'"),
+        (
+            "".join(f"line_{n} = {n}\n" for n in range(1, 151)),
+            "line_120 = 120\nline_121 = 121\n",
+            "line_120 = 0\n",
+        ),
+    ],
+    ids=["short-file", "long-file"],
+)
+async def test_edit_of_a_crlf_file_shows_what_the_lf_file_shows(
+    tree, text, old_string, new_string
+):
+    """The shown text and every line number match the LF file's; only the byte count differs."""
+    lf_out, _ = await _bytes_edit(tree, text.encode("utf-8"), old_string, new_string)
+    out, after = await _bytes_edit(
+        tree, _crlf(text).encode("utf-8"), _crlf(old_string), _crlf(new_string)
+    )
+    assert isinstance(lf_out, EditResult) and isinstance(out, EditResult)
+    assert out.model_dump(exclude={"bytes_written"}) == lf_out.model_dump(
+        exclude={"bytes_written"}
+    )
+    assert out.bytes_written == len(after) > lf_out.bytes_written
+    assert out.render() == lf_out.render().replace(
+        f"({lf_out.bytes_written} bytes)", f"({out.bytes_written} bytes)", 1
+    )
+
+
+@pytest.mark.asyncio
+@_STRING_ENDS
+@pytest.mark.parametrize(
+    ("text", "old_string", "new_string", "refusal"),
+    [
+        (_SOURCE, "if score >= 70:\n    return 'C'", "x", "was not found"),
+        (
+            _ELIF,
+            "return 1",
+            "return 1\n    elif x < 0:\n        return -1",
+            "starts after the indentation that begins line 3",
+        ),
+        (
+            "def f(x):\n    a = x\n    b = a\n    return b\n",
+            "b = a\nreturn b",
+            "def f(x):\n    b = a + 1\n    return b",
+            "An old_string that starts at line 1 replaces that line too.",
+        ),
+        (
+            "def f(t):\n    return re.findall(r'(\\d+)h', t)\n",
+            "def f(t):\n    return re.findall(r'(\\\\d+)h', t)",
+            "def f(t):\n    return re.findall(r'(\\\\d+)m', t)",
+            "new_string holds two backslashes at its line 2.",
+        ),
+        (_TWICE, "    x = 1\n", "    x = 9\n", "appears 2 times"),
+        (_SOURCE, "    return 'C'\n", "    return 'C'\n", "line 6 of 'code.py'"),
+    ],
+    ids=[
+        "not-found",
+        "after-indentation",
+        "enclosing-line",
+        "escapes",
+        "ambiguous",
+        "unchanged",
+    ],
+)
+async def test_edit_refuses_a_crlf_file_as_it_refuses_the_lf_file(
+    tree, text, old_string, new_string, refusal, crlf_strings
+):
+    """Every refusal of a CRLF file reads as the LF file's, and the file keeps its bytes."""
+    lf_refusal, _ = await _bytes_edit(
+        tree, text.encode("utf-8"), old_string, new_string
+    )
+    assert isinstance(lf_refusal, str) and refusal in lf_refusal
+    if crlf_strings:
+        old_string, new_string = _crlf(old_string), _crlf(new_string)
+    data = _crlf(text).encode("utf-8")
+    crlf_refusal, after = await _bytes_edit(tree, data, old_string, new_string)
+    assert crlf_refusal == lf_refusal
+    assert after == data
+
+
+@pytest.mark.asyncio
+async def test_edit_keeps_an_lf_file_lf(tree):
+    out, after = await _bytes_edit(
+        tree, _SOURCE.encode("utf-8"), "return 'B'", "return 'B+'"
+    )
+    assert isinstance(out, EditResult)
+    assert after == _SOURCE.replace("'B'", "'B+'").encode("utf-8")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("data", "written"),
+    [
+        (b"a = 1\r\nb = 2\nc = 3\r\n", b"a = 1\nb = 0\nc = 3\n"),
+        (b"a = 1\rb = 2\rc = 3\r", b"a = 1\nb = 0\nc = 3\n"),
+        (b"a = 1\r\nb = 2\rc = 3", b"a = 1\nb = 0\nc = 3"),
+        (b"b = 2", b"b = 0"),
+    ],
+    ids=["crlf-and-lf", "lone-cr", "crlf-and-lone-cr", "no-line-end"],
+)
+async def test_edit_reads_and_writes_each_line_end_of_another_file_as_lf(
+    tree, data, written
+):
+    """A file whose line ends are not all CRLF is read with each CR or CRLF as LF, and written so."""
+    out, after = await _bytes_edit(tree, data, "b = 2", "b = 0")
+    assert isinstance(out, EditResult)
+    assert after == written
+    assert out.bytes_written == len(written)
 
 
 # --- write/edit byte cap ---------------------------------------------------

@@ -30,7 +30,9 @@ An applied edit's observation names the edited lines and shows the file as
 it now reads: whole when it has 100 lines or fewer, otherwise the 100 lines
 around the edit, fewer when those are too long to show, with the lines not
 shown named and how to read them. Lines are numbered as read_file numbers
-them.
+them. A file whose line ends are all CRLF is edited as if they were LF, in
+old_string and new_string too, and written back with CRLF; any other file is
+read with each CR or CRLF line end as LF and written so.
 """
 
 import asyncio
@@ -92,6 +94,13 @@ def _numbered(numbers: List[int]) -> str:
     names = [str(a) if a == b else f"{a}-{b}" for a, b in runs]
     noun = "line" if len(numbers) == 1 else "lines"
     return f"{noun} {listed(names)}"
+
+
+def _as_lf(raw: str) -> Tuple[str, bool]:
+    """raw with each CRLF or lone CR read as LF, and whether raw has line ends and all are CRLF."""
+    crlf = raw.count("\r\n")
+    all_crlf = bool(crlf) and crlf == raw.count("\r") == raw.count("\n")
+    return raw.replace("\r\n", "\n").replace("\r", "\n"), all_crlf
 
 
 def _occurrences(text: str, old_string: str) -> List[int]:
@@ -904,7 +913,7 @@ class EditFileTool(RootedWriteTool):
                 tool_name=self.name,
             )
         try:
-            text = target.read_text(encoding="utf-8")
+            raw = target.read_bytes().decode("utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             reason = os_failure_text(exc)
             raise ToolInvocationError(
@@ -913,7 +922,10 @@ class EditFileTool(RootedWriteTool):
                 raw_output=reason,
             ) from exc
 
+        text, crlf = _as_lf(raw)
         old, new = tool_input.old_string, tool_input.new_string
+        if crlf:
+            old, new = old.replace("\r\n", "\n"), new.replace("\r\n", "\n")
         starts = _occurrences(text, old)
         note = ""
         if starts:
@@ -960,7 +972,7 @@ class EditFileTool(RootedWriteTool):
             note = _shift_note(place)
 
         updated = text[:start] + placed + text[cut:]
-        data = updated.encode("utf-8")
+        data = (updated.replace("\n", "\r\n") if crlf else updated).encode("utf-8")
         self._check_size(data, tool_input.path)
         try:
             target.write_bytes(data)

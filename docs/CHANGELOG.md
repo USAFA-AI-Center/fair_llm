@@ -2225,6 +2225,11 @@ project follows Semantic Versioning 2.0.0 as
   one: a form feed, a vertical tab, the separators `\x1c` to `\x1e`, `\x85`, `\u2028` and `\u2029` start a line as a
   newline does. A line number in an applied edit, its shift note, a no-op or ambiguity refusal, or a grep match is the
   `start_line` that reads that line.
+- `edit_file` keeps the line ends of a file whose line ends are all CRLF: it matches the edit on the file's text with
+  LF line ends, reads CRLF in `old_string` and `new_string` as LF too, and writes the file back with CRLF on every
+  line, the edited lines included. The result, its line numbers and every refusal read as they do for the same file
+  with LF line ends, and `bytes_written` counts the CRLF bytes written. Any other file is read with each CR or CRLF
+  line end as LF and written so; `replace_file` writes its `content` as given.
 - A bounded run that reaches its memory bound on Python 3.11 is the memory bound (`ResourceExhaustedError` with
   `Bound.MEMORY` at a tool boundary) also when the interpreter raises `SystemError` in place of `MemoryError`
   because it cannot map a new frame ("error return without exception set"). Under a memory bound a bounded child

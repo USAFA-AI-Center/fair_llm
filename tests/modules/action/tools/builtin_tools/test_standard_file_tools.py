@@ -704,7 +704,7 @@ async def test_raw_output_is_bounded_exception_text(tree, site, monkeypatch):
         monkeypatch.setattr(Path, "open", _raise(error))
         call = ReadFileTool(tree).acall(ReadFileInput(path="readme.md"))
     elif site == "edit_file_read":
-        monkeypatch.setattr(Path, "read_text", _raise(error))
+        monkeypatch.setattr(Path, "read_bytes", _raise(error))
         call = EditFileTool(tree).acall(
             EditFileInput(path="readme.md", old_string="Title", new_string="T")
         )
