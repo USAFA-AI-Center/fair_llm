@@ -5,7 +5,9 @@ The runner and the report are typed against fairlib's contracts; this module
 is the one place the grid names concrete implementations, the way a demo
 does. Routes are model aliases in a settings document (routes.yml by
 default) that ModelManager builds, so a route is configuration, never a
-provider class named in code. Each task gets a fresh registry holding only
+provider class named in code. GridRoutes builds the routes; a
+GridComposition, one per (route, planner), is the grid's
+AbstractEvaluationComposition. Each run gets a fresh registry holding only
 its tools, the file and shell tools rooted at the task's workspace, an
 executor whose security manager carries a capability bag granting exactly
 those tools (CapabilityBag.for_tools: by name and declared capability tag),
@@ -24,8 +26,7 @@ from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.config import load_settings
 from fairlib.core.config_schemas import AppSettings
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.interfaces.evaluation import TaskSpec
+from fairlib.core.interfaces.evaluation import AbstractEvaluationComposition, TaskSpec
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner, ReplyFormat
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
@@ -53,6 +54,7 @@ __all__ = [
     "ROUTES_FILE",
     "ROUTE_SECTIONS",
     "GridComposition",
+    "GridRoutes",
     "load_routes",
 ]
 
@@ -142,16 +144,16 @@ def load_routes(path: Union[str, Path, None] = None) -> AppSettings:
     return load_settings(ROUTES_FILE if path is None else path)
 
 
-class GridComposition:
-    """Builds the grid's routes and each task's agent.
+class GridRoutes:
+    """The grid's routes: one chat model per alias in a routes document.
 
     Args:
         routes: The settings document whose models section names the routes.
 
     Raises:
-        ConfigurationError: When a route alias is not a plain name (it names
-            the route's evidence directory), or the document sets a section
-            outside ROUTE_SECTIONS, which the grid would never read.
+        ConfigurationError: When a route alias is not a plain name (it
+            starts each of the route's cell labels), or the document sets a
+            section outside ROUTE_SECTIONS, which the grid would never read.
     """
 
     def __init__(self, routes: AppSettings) -> None:
@@ -165,8 +167,8 @@ class GridComposition:
                 "FAIR_LLM_SETTINGS names (or the packaged settings.yml)."
             )
         for name in routes.models:
-            # A route alias names its evidence directory.
-            cell_directory(Path("."), "C0", name, "json_action", 1)
+            # A route alias starts each of the route's cell labels.
+            cell_directory(Path("."), name)
         self._routes = routes
         self._manager = ModelManager(routes)
 
@@ -189,33 +191,40 @@ class GridComposition:
             )
         return self._manager.get_model(name)
 
-    def build_agent(
-        self,
-        *,
-        llm: AbstractChatModel,
-        planner_name: str,
-        task: TaskSpec,
-        root: Path,
-        bus: AgentEventBus,
-    ) -> BaseAgent:
-        """An agent for task: its tools rooted at root, a bag granting exactly those.
 
-        A grid task lists one or more distinct tool names, each one the grid
-        builds.
+class GridComposition(AbstractEvaluationComposition):
+    """Builds every run's agent for one route and one planner of the grid.
 
-        Raises:
-            ConfigurationError: When the planner is unknown, or the task's
-                tool list is empty, names a tool the grid does not build, or
-                repeats one.
-            MissingExtraError: When a tool's package is not installed (the
-                calculus tool needs the math extra).
-        """
+    Args:
+        llm: The route's chat model.
+        planner_name: A key of PLANNERS.
+
+    Raises:
+        ConfigurationError: When planner_name is not a key of PLANNERS.
+    """
+
+    def __init__(self, llm: AbstractChatModel, planner_name: str) -> None:
         build_planner = PLANNERS.get(planner_name)
         if build_planner is None:
             raise ConfigurationError(
                 f"Unknown planner {planner_name!r}; the planners are "
                 f"{', '.join(PLANNERS)}."
             )
+        self._llm = llm
+        self._build_planner = build_planner
+
+    def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+        """An agent for task: tools rooted at workspace, a bag granting exactly those.
+
+        A grid task lists one or more distinct tool names, each one the grid
+        builds. The agent publishes on a bus of its own.
+
+        Raises:
+            ConfigurationError: When the task's tool list is empty, names a
+                tool the grid does not build, or repeats one.
+            MissingExtraError: When a tool's package is not installed (the
+                calculus tool needs the math extra).
+        """
         names = task.tools
         if (
             not names
@@ -226,15 +235,16 @@ class GridComposition:
                 f"Task {task.task_id} must list one or more distinct tools from "
                 f"{', '.join(_TOOLS)}; got {list(names)!r}."
             )
+        llm = self._llm
         registry = ToolRegistry()
         tools = []
         for tool_name in names:
-            tool = _TOOLS[tool_name](root)
+            tool = _TOOLS[tool_name](workspace)
             registry.register_tool(tool)
             tools.append(tool)
         bag = CapabilityBag.for_tools(
             tools,
-            path_prefixes=[str(root)],
+            path_prefixes=[str(workspace)],
             models=[llm.describe_config().model_name],
         )
         # The live settings singleton, read when the agent is built, so a
@@ -243,12 +253,11 @@ class GridComposition:
             config_mod.settings
         ).with_capability_bag(bag)
         executor = ToolExecutor(registry, security)
-        planner = build_planner(llm, registry)
+        planner = self._build_planner(llm, registry)
         return SimpleAgent(
             llm=llm,
             planner=planner,
             tool_executor=executor,
             memory=WorkingMemory(),
             max_steps=MAX_STEPS,
-            events=bus,
         )

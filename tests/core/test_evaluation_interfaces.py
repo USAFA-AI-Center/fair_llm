@@ -134,3 +134,40 @@ def test_a_task_id_that_is_not_a_plain_name_is_echoed_bounded() -> None:
     with pytest.raises(ConfigurationError, match="plain name") as caught:
         TaskSpec(task_id="a/" * 1000, prompt="p", check=_always)
     assert len(str(caught.value)) < 300
+
+
+@pytest.mark.parametrize(
+    "task_id",
+    ["T1.", "T1..", "x" * 129],
+    ids=["trailing-dot", "two-trailing-dots", "129-characters"],
+)
+def test_a_task_id_ending_in_a_dot_or_past_the_length_cap_is_refused(
+    task_id: str,
+) -> None:
+    with pytest.raises(ConfigurationError, match="plain name"):
+        TaskSpec(task_id=task_id, prompt="p", check=_always)
+
+
+@pytest.mark.parametrize("task_id", ["-T1", "_T1", ".T1"])
+def test_a_task_id_must_start_with_a_letter_or_digit_as_the_message_says(
+    task_id: str,
+) -> None:
+    with pytest.raises(
+        ConfigurationError, match="starting with a letter or digit and not ending"
+    ):
+        TaskSpec(task_id=task_id, prompt="p", check=_always)
+
+
+def test_a_task_id_at_the_length_cap_is_accepted() -> None:
+    assert TaskSpec(task_id="x" * 128, prompt="p", check=_always).task_id == "x" * 128
+
+
+def test_an_evaluation_composition_must_implement_build_agent() -> None:
+    from fairlib.core.interfaces.evaluation import AbstractEvaluationComposition
+
+    class Incomplete(AbstractEvaluationComposition):
+        pass
+
+    with pytest.raises(TypeError, match="build_agent"):
+        Incomplete()  # type: ignore[abstract]
+    assert AbstractEvaluationComposition.build_agent.__isabstractmethod__

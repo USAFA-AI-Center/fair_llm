@@ -11,10 +11,44 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- **Breaking:** an adopter evaluates their own agent on their own tasks. `AbstractEvaluationComposition`
+  (`fairlib.core.interfaces.evaluation`) declares `build_agent(task, workspace) -> BaseAgent`: a new agent for every
+  run of a task, its file tools rooted at the run's fresh workspace, its run publishing on `agent.events`.
+  `fairlib.evaluation.arun_cell(composition, tasks, *, out_dir, label, condition=None, repetition=1,
+  task_delay_seconds=0.0, task_timeout_seconds=0.0)` replaces `run_cell`: it takes no `llm`, `route` or `planner_name`,
+  records `condition` as a name and never applies an overlay (so a `settings_overlay` around it is live for the cell),
+  and counts the typed events on each agent's own bus. Before any evidence is touched it refuses, with
+  `ConfigurationError`, a composition that is not an `AbstractEvaluationComposition`, a task list that is not a
+  sequence or is empty, an entry that is not a `TaskSpec`, a repeated `task_id`, a `task_id`, label or condition that
+  is not a plain name, a label or condition named like a report file (in any case), a repetition that is not an int
+  of at least 1, a delay or timeout that is not a non-negative number, an output directory that is not a path or does
+  not resolve, and a cell directory reached through a link or holding an evidence file that is not a regular file;
+  during the cell it refuses a `build_agent` result that is not a `BaseAgent`, an agent returned before in the cell
+  (the gap re-run included), and an agent with no event bus; a `FairlibError` or `ImportError` from `build_agent`
+  propagates unchanged and any other exception is wrapped in `ConfigurationError`. The delay and the timeout are
+  finite numbers of at least 0 (a bool, NaN or infinity is refused). The overlay an adopter enters is
+  process-global, so variants run one after another.
+  `runner.EvaluationComposition` is removed. Evidence is written under `out/[condition/]label/rep<k>`
+  (`cell_directory(out_dir, label, *, condition=None, repetition=1)`); rows, calls and `cell.json` carry `label`,
+  `condition` and `repetition` in place of `route` and `planner`; `CellResult` holds `directory` and `tasks`. The
+  report keys cells by `(label, condition)`, reads evidence only from regular files under its root (a link, a pipe or
+  a directory in an evidence file's place is refused), writes `SUMMARY.md` and `DIFF.md` atomically without following
+  a link, refuses a row whose identity disagrees with its directory, whose names are not plain, or whose `task_id`
+  repeats, and a directory not named `rep<k>` or named like a report file, and shows a `label | condition` column
+  pair; the DIFF matches by label. `GridComposition(routes)` splits into
+  `GridRoutes(routes)` and `GridComposition(llm, planner_name)`, and `python -m fairlib.evaluation run` writes
+  `out/<condition>/<route>.<planner>/rep<k>`, checks every `<route>.<planner>` label (also under `--dry-run`) before
+  writing the plan file or building a route, and enters each condition's overlay around its cell. The report's titles
+  are "# Evaluation summary" and "# Evaluation diff", and an empty root is refused as holding no evaluation evidence.
+  Migration:
+  `run_cell(c, llm, route="r", planner_name="p", condition=condition_by_name("C0"), tasks=t, out_dir=o)` becomes
+  `with applied(condition_by_name("C0")): await arun_cell(GridComposition(llm, "p"), t, out_dir=o, label="r.p",
+  condition="C0")`; report older evidence with the tree that wrote it.
 - **Breaking:** `TaskSpec` and `Checker` live in `fairlib.core.interfaces.evaluation`. `TaskSpec` is frozen and
-  keyword-only, `TaskSpec(task_id=, prompt=, check=, tools=(), fixtures=None)`: `task_id` is a plain name (letters,
-  digits, `.`, `-`, `_`; not starting with `.`), `tools` is any sequence of names held as a tuple (a bare string is
-  refused), `fixtures` is a `Path` or None, and a field of the wrong type raises `ConfigurationError`. `TaskCategory`,
+  keyword-only, `TaskSpec(task_id=, prompt=, check=, tools=(), fixtures=None)`: `task_id` is a plain name (1 to 128
+  letters, digits, `.`, `-` and `_`, starting with a letter or digit and not ending with `.`), `tools` is any sequence
+  of names held as a tuple (a bare string is refused), `fixtures` is a `Path` or None, and a field of the wrong type
+  raises `ConfigurationError`. `TaskCategory`,
   `TOOL_NAMES`, `copy_fixtures`, `TaskSpec.category`, `reference_answer` and `reference_change` are removed, and
   `Checker`, `TaskSpec` and `numbers_in` are not in `fairlib.evaluation.tasks.__all__`. Migration:
   `TaskSpec("T01", TaskCategory.X, prompt, tools, check, ref)` becomes

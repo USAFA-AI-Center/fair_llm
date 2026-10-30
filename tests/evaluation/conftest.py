@@ -4,9 +4,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import json
-from typing import Any, AsyncIterator, Iterator, List
+import signal
+from typing import Any, AsyncIterator, Iterator, List, Type
+
+import pytest
 
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.llm import (
@@ -22,6 +26,29 @@ def _final(text: str) -> str:
         "Thought: done\nAction:\ntool_name: final_answer\n"
         f"tool_input: {json.dumps({'text': text})}"
     )
+
+
+def _call(expression: str) -> str:
+    return (
+        "Thought: compute it\nAction:\ntool_name: safe_calculator\n"
+        f'tool_input: {{"expression": "{expression}"}}'
+    )
+
+
+@contextlib.contextmanager
+def _deadline(seconds: int) -> Iterator[None]:
+    """Raise TimeoutError in the block once seconds pass, so a blocked open fails."""
+
+    def expired(signum: int, frame: object) -> None:
+        raise TimeoutError(f"the block did not finish in {seconds} s")
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 class ScriptedChatModel(AbstractChatModel):
@@ -109,3 +136,29 @@ class _DeclaringScriptedModel(ScriptedChatModel):
 
     def response_schema_refusal(self, schema: Any) -> Any:
         return None
+
+
+class ScriptedProvider:
+    """The provider "scripted-fake": each route it builds replies from script."""
+
+    def __init__(self) -> None:
+        self.script: List[object] = [_final("49")]
+        self.model_class: Type[ScriptedChatModel] = ScriptedChatModel
+        self.built: List[ScriptedChatModel] = []
+
+    def __call__(
+        self, model_name: str, options: Any = None, timeout: Any = None
+    ) -> ScriptedChatModel:
+        model = self.model_class(list(self.script))
+        self.built.append(model)
+        return model
+
+
+@pytest.fixture
+def fake_provider(monkeypatch: pytest.MonkeyPatch) -> ScriptedProvider:
+    """Registers the provider "scripted-fake" with ModelManager for one test."""
+    from fairlib.modules.mal import model_manager
+
+    provider = ScriptedProvider()
+    monkeypatch.setitem(model_manager._PROVIDERS, "scripted-fake", provider)
+    return provider

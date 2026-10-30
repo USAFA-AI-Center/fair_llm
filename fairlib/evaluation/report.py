@@ -1,9 +1,16 @@
 # <NOT_REVIEWED>
-"""Aggregate a grid's evidence into the per-cell SUMMARY table and a DIFF between two runs.
+"""Aggregate an evaluation's evidence into the per-cell SUMMARY table and a DIFF between two runs.
 
 The report reads only the tasks.jsonl and cell.json files the runner wrote,
-and refuses a row with a missing or ill-typed field. A cell is one
-(condition, route, planner); a cell run more than once (a route that is not
+at the two depths its layout has (label/rep<k> and condition/label/rep<k>),
+and refuses a row with a missing or ill-typed field, a label, condition or
+task_id that is not a plain name, a task_id repeated within a cell, or an
+identity that disagrees with the directory the row is in. Evidence is read
+only from regular files under the root, without following any link on the
+way (a link, a pipe or a directory in place of an evidence file is
+refused), and SUMMARY.md and DIFF.md are written whole, replacing a link
+at their path rather than writing through it. A cell is one (label, condition), the condition
+None for a cell run without one; a cell run more than once (a route that is not
 deterministic at temperature 0) is reported by its worse repetition: fewer
 successes, then more parse retries. A task whose run met an operational
 provider failure (the runner's OPERATIONAL_FAILURE_KINDS) is a gap: it is excluded from its cell's success and parse counts and
@@ -24,6 +31,9 @@ only one run is MISSING, which a reader treats as failing the comparison.
 from __future__ import annotations
 
 import json
+import os
+import re
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import (
@@ -38,6 +48,11 @@ from typing import (
 )
 
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.interfaces.evaluation import _plain_name
+from fairlib.core.limits import bounded
+from fairlib.core.persistence import _read_capped, write_text_atomic
+from fairlib.evaluation._safe_files import _open_under
+from fairlib.evaluation.runner import cell_directory
 
 __all__ = [
     "MAX_GAPS",
@@ -60,7 +75,7 @@ SUCCESS_MARGIN = 1
 RETRY_MARGIN = 3
 """A rise in parse retries larger than this, at equal successes, is a regression."""
 
-CellKey = Tuple[str, str, str]
+CellKey = Tuple[str, Optional[str]]
 
 _COUNT_KEYS = (
     "model_calls",
@@ -79,7 +94,7 @@ _COUNT_KEYS = (
 """The integer counts every task row carries; the token counts are checked as
 evidence, though no summary column reads them."""
 
-_IDENTITY_KEYS = ("condition", "route", "planner", "repetition")
+_IDENTITY_KEYS = ("label", "condition", "repetition")
 
 
 class TaskOutcome(NamedTuple):
@@ -99,9 +114,8 @@ class CellSummary:
     the cell finished; None when it never finished.
     """
 
-    condition: str
-    route: str
-    planner: str
+    label: str
+    condition: Optional[str]
     tasks: int
     successes: int
     gaps: int
@@ -124,7 +138,7 @@ class CellSummary:
 
     @property
     def key(self) -> CellKey:
-        return (self.condition, self.route, self.planner)
+        return (self.label, self.condition)
 
     @property
     def incomplete(self) -> bool:
@@ -145,17 +159,57 @@ class CellSummary:
         )
 
 
-def _evidence_text(path: Path) -> str:
-    """The text of an evidence file; one that is not UTF-8 is malformed evidence."""
+def _evidence_bytes(root: Path, path: Path, *, missing_ok: bool) -> Optional[bytes]:
+    """The bytes of the evidence file path under root, read without following a link.
+
+    The file is opened through _open_under and must be a regular file; it
+    is read under limits.persistence.max_document_bytes (0, the default,
+    reads everything). None only when missing_ok and nothing is at path.
+
+    Raises:
+        ConfigurationError: When path, or a directory on the way to it, is
+            a link, path is not a regular file or cannot be read, or the
+            file is longer than the cap.
+    """
+    fd = _open_under(root, path.relative_to(root).as_posix())
+    if fd is None:
+        if missing_ok and not os.path.lexists(path):
+            return None
+        raise ConfigurationError(
+            f"{path} is a link, a special file or unreadable; evidence is read "
+            f"only from regular files under {root}."
+        )
     try:
-        return path.read_text(encoding="utf-8")
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ConfigurationError(
+                f"{path} is not a regular file; evidence is read only from "
+                f"regular files under {root}."
+            )
+        return _read_capped(fd, str(path))
+    finally:
+        os.close(fd)
+
+
+def _evidence_text(root: Path, path: Path, *, missing_ok: bool) -> Optional[str]:
+    """The text of an evidence file (_evidence_bytes); one not UTF-8 is malformed.
+
+    Raises:
+        ConfigurationError: When _evidence_bytes refuses the file, or its
+            bytes are not strict UTF-8.
+    """
+    data = _evidence_bytes(root, path, missing_ok=missing_ok)
+    if data is None:
+        return None
+    try:
+        return data.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ConfigurationError(f"{path} is not UTF-8 text") from exc
 
 
-def _rows(path: Path) -> List[Dict[str, object]]:
+def _rows(root: Path, path: Path) -> List[Dict[str, object]]:
     rows = []
-    for number, line in enumerate(_evidence_text(path).splitlines(), 1):
+    text = _evidence_text(root, path, missing_ok=False) or ""
+    for number, line in enumerate(text.splitlines(), 1):
         if not line.strip():
             continue
         try:
@@ -175,8 +229,20 @@ def _is_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _is_plain(value: object) -> bool:
+    try:
+        _plain_name(value, "A name")
+    except ConfigurationError:
+        return False
+    return True
+
+
 def _check_row(row: Mapping[str, object], where: str) -> None:
-    """Refuse a task row with a missing or ill-typed field, naming where and which."""
+    """Refuse a task row with a missing or ill-typed field, naming where and which.
+
+    label and task_id are plain names, and condition is a plain name or
+    None: they are path components and table text.
+    """
     problems = [key for key in _COUNT_KEYS if not _is_int(row.get(key))]
     # None records placeholder copies that could not be judged; the key is required.
     placeholders = row.get("placeholder_inputs")
@@ -187,11 +253,11 @@ def _check_row(row: Mapping[str, object], where: str) -> None:
     problems += [
         key for key in ("success", "gap") if not isinstance(row.get(key), bool)
     ]
-    problems += [
-        key
-        for key in ("task_id", "condition", "route", "planner")
-        if not isinstance(row.get(key), str)
-    ]
+    problems += [key for key in ("label", "task_id") if not _is_plain(row.get(key))]
+    if "condition" not in row or not (
+        row["condition"] is None or _is_plain(row["condition"])
+    ):
+        problems.append("condition")
     if not _is_int(row.get("repetition")):
         problems.append("repetition")
     sizes = row.get("batch_sizes")
@@ -221,8 +287,9 @@ def summarize(
     """One cell's summary from its checked task rows.
 
     Raises:
-        ConfigurationError: When there are no rows, or the rows name more
-            than one cell.
+        ConfigurationError: When there are no rows, the rows name more than
+            one cell, or they name one task_id twice (the DIFF is keyed by
+            it).
     """
     if not rows:
         raise ConfigurationError("A cell with no task rows cannot be summarized.")
@@ -234,16 +301,25 @@ def summarize(
                 f"Task rows of one cell name two cells: {identity} and "
                 f"{tuple(row[key] for key in _IDENTITY_KEYS)}."
             )
+    seen: set[object] = set()
+    for row in rows:
+        if row["task_id"] in seen:
+            raise ConfigurationError(
+                f"Task rows of the cell {identity} name "
+                f"{bounded(str(row['task_id']), 80)} twice; "
+                "a cell runs every task once."
+            )
+        seen.add(row["task_id"])
     kept = [row for row in rows if not row["gap"]]
     batch: List[int] = []
     for row in kept:
         sizes = row["batch_sizes"]
         if isinstance(sizes, list):
             batch.extend(size for size in sizes if _is_int(size))
+    condition = first["condition"]
     return CellSummary(
-        condition=str(first["condition"]),
-        route=str(first["route"]),
-        planner=str(first["planner"]),
+        label=str(first["label"]),
+        condition=None if condition is None else str(condition),
         tasks=len(rows),
         successes=sum(1 for row in kept if row["success"] is True),
         gaps=len(rows) - len(kept),
@@ -280,19 +356,52 @@ def summarize(
     )
 
 
-def _expected_tasks(directory: Path) -> Optional[int]:
-    """The task count cell.json records, or None when the cell never finished."""
+def _expected_tasks(root: Path, directory: Path) -> Optional[int]:
+    """The task count cell.json records, or None when the cell never finished.
+
+    Nothing at cell.json is a cell that never finished; a link, a pipe or a
+    directory there is refused (_evidence_bytes).
+    """
     path = directory / "cell.json"
-    if not path.is_file():
+    text = _evidence_text(root, path, missing_ok=True)
+    if text is None:
         return None
     try:
-        data = json.loads(_evidence_text(path))
+        data = json.loads(text)
     except json.JSONDecodeError as exc:
         raise ConfigurationError(f"{path} is not JSON: {exc.msg}") from exc
     tasks = data.get("tasks") if isinstance(data, dict) else None
     if not _is_int(tasks):
         raise ConfigurationError(f"{path} records no task count.")
     return tasks if isinstance(tasks, int) else None
+
+
+_REPETITION_DIRECTORY = re.compile(r"rep([1-9][0-9]*)")
+
+
+def _directory_identity(root: Path, directory: Path) -> Tuple[str, Optional[str], int]:
+    """The (label, condition, repetition) a cell directory under root names.
+
+    The identity is read from the path: label/rep<k> has no condition,
+    condition/label/rep<k> has one.
+
+    Raises:
+        ConfigurationError: When the last part is not rep<k> (k at least 1,
+            no leading zero), or a name is not one the runner writes
+            (cell_directory: a plain name, never a report file's name).
+    """
+    parts = directory.relative_to(root).parts
+    matched = _REPETITION_DIRECTORY.fullmatch(parts[-1])
+    if matched is None:
+        raise ConfigurationError(
+            f"A directory under {root} is not a cell directory: its last part "
+            f"{bounded(repr(parts[-1]), 80)} is not rep<k>."
+        )
+    label = parts[-2]
+    condition = parts[0] if len(parts) == 3 else None
+    repetition = int(matched.group(1))
+    cell_directory(root, label, condition=condition, repetition=repetition)
+    return (label, condition, repetition)
 
 
 def load_cells(root: Path) -> List[CellSummary]:
@@ -302,25 +411,39 @@ def load_cells(root: Path) -> List[CellSummary]:
     task finished) is summarized from its path as an empty, incomplete cell.
 
     Raises:
-        ConfigurationError: When root holds no tasks.jsonl, or a row or a
-            cell.json is malformed.
+        ConfigurationError: When root holds no tasks.jsonl; a row or a
+            cell.json is malformed; a directory is not one the runner writes
+            (_directory_identity); or a row names a cell other than its
+            directory's.
     """
-    paths = sorted(Path(root).glob("*/*/*/rep*/tasks.jsonl"))
+    root = Path(root)
+    # The two depths cannot match the same file.
+    paths = sorted(
+        [*root.glob("*/rep*/tasks.jsonl"), *root.glob("*/*/rep*/tasks.jsonl")]
+    )
     if not paths:
-        raise ConfigurationError(f"No grid evidence (tasks.jsonl) under {root}.")
+        raise ConfigurationError(f"No evaluation evidence (tasks.jsonl) under {root}.")
     cells = []
     for path in paths:
         directory = path.parent
-        expected = _expected_tasks(directory)
-        rows = _rows(path)
+        identity = _directory_identity(root, directory)
+        expected = _expected_tasks(root, directory)
+        rows = _rows(root, path)
+        for row in rows:
+            named = tuple(row[key] for key in _IDENTITY_KEYS)
+            if named != identity:
+                raise ConfigurationError(
+                    f"{path} holds a row for the cell {named}, but its directory "
+                    f"is the cell {identity}."
+                )
         if rows:
             cells.append(summarize(rows, expected_tasks=expected))
             continue
+        label, condition, _ = identity
         cells.append(
             CellSummary(
-                condition=directory.parents[2].name,
-                route=directory.parents[1].name,
-                planner=directory.parent.name,
+                label=label,
+                condition=condition,
                 tasks=0,
                 successes=0,
                 gaps=0,
@@ -357,17 +480,22 @@ def _worse(cells: Iterable[CellSummary]) -> Dict[CellKey, CellSummary]:
     return chosen
 
 
-def _shown(value: Optional[int]) -> str:
+def _shown(value: object) -> str:
     return "-" if value is None else str(value)
 
 
+def _order(key: CellKey) -> Tuple[str, bool, str]:
+    """A sort key for cells: by label, then a cell without a condition first."""
+    return (key[0], key[1] is not None, key[1] or "")
+
+
 def render_summary(cells: Sequence[CellSummary]) -> str:
-    """The per-cell SUMMARY table as Markdown, one row per (condition, route, planner)."""
+    """The per-cell SUMMARY table as Markdown, one row per (label, condition)."""
     reps: Dict[CellKey, int] = {}
     for cell in cells:
         reps[cell.key] = reps.get(cell.key, 0) + 1
     lines = [
-        "# Grid summary",
+        "# Evaluation summary",
         "",
         "A cell run more than once is shown by its worse repetition. Gaps are "
         "tasks that ended on an operational provider failure (rate limit, "
@@ -382,19 +510,19 @@ def render_summary(cells: Sequence[CellSummary]) -> str:
         "not be judged (the agent has no tool executor, or a tool's input has "
         "no JSON Schema).",
         "",
-        "| condition | route | planner | reps | success | gaps | first-attempt "
+        "| label | condition | reps | success | gaps | first-attempt "
         "parse failure rate | parse retries | truncated | refused | "
         "tool errors | steps | calls | batch sizes (max) | failed tasks | "
         "constrained | declined_calls | truncated_final_answers | "
         "placeholder_inputs |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
-    for key, cell in sorted(_worse(cells).items()):
+    for key, cell in sorted(_worse(cells).items(), key=lambda item: _order(item[0])):
         scored = cell.tasks - cell.gaps
         batch_max = max(cell.batch_sizes) if cell.batch_sizes else 0
         status = " (incomplete)" if cell.incomplete else ""
         lines.append(
-            f"| {cell.condition} | {cell.route} | {cell.planner} | {reps[key]} | "
+            f"| {cell.label} | {_shown(cell.condition)} | {reps[key]} | "
             f"{cell.successes}/{scored}{status} | {cell.gaps} | "
             f"{cell.first_attempt_failure_rate:.2f} "
             f"({cell.first_attempt_parse_failures}/{cell.model_calls}) | "
@@ -426,37 +554,41 @@ def _regressed(before: Tuple[int, int, int], after: Tuple[int, int, int]) -> boo
 
 
 def render_diff(before: Sequence[CellSummary], after: Sequence[CellSummary]) -> str:
-    """The DIFF table between two runs, matched by (route, planner), with a regression flag.
+    """The DIFF table between two runs, matched by label, with a regression flag.
 
     The two runs may use different condition names (a baseline against a
-    later condition); cells are matched on route and planner.
+    later condition); cells are matched on label. Each run holds one
+    condition, a run without one counting as its own.
     """
     for side, cells in (("before", before), ("after", after)):
-        conditions = sorted({cell.condition for cell in cells})
+        conditions = sorted(
+            {cell.condition for cell in cells}, key=lambda name: _order(("", name))
+        )
         if len(conditions) > 1:
             raise ConfigurationError(
-                f"The {side} run holds conditions {', '.join(conditions)}; a DIFF "
+                f"The {side} run holds conditions "
+                f"{', '.join(_shown(name) for name in conditions)}; a DIFF "
                 "compares one condition per run directory."
             )
-    old = {(c.route, c.planner): c for c in _worse(before).values()}
-    new = {(c.route, c.planner): c for c in _worse(after).values()}
+    old = {c.label: c for c in _worse(before).values()}
+    new = {c.label: c for c in _worse(after).values()}
     lines = [
-        "# Grid diff",
+        "# Evaluation diff",
         "",
         f"A cell regresses when its successes fall by more than {SUCCESS_MARGIN} "
         f"task(s), or its parse retries rise by more than {RETRY_MARGIN} at equal "
         "successes. An incomplete cell never gates.",
         "",
-        "| route | planner | success before | success after | retries before | "
+        "| label | success before | success after | retries before | "
         "retries after | steps before | steps after | verdict |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---|---|",
     ]
     for key in sorted(set(old) | set(new)):
         a: Optional[CellSummary] = old.get(key)
         b: Optional[CellSummary] = new.get(key)
         if a is None or b is None:
             lines.append(
-                f"| {key[0]} | {key[1]} | "
+                f"| {key} | "
                 f"{a.successes if a else '-'} | {b.successes if b else '-'} | "
                 f"{a.parse_retries if a else '-'} | {b.parse_retries if b else '-'} | "
                 f"{a.steps if a else '-'} | {b.steps if b else '-'} | MISSING |"
@@ -473,7 +605,7 @@ def render_diff(before: Sequence[CellSummary], after: Sequence[CellSummary]) -> 
         else:
             verdict = "ok"
         lines.append(
-            f"| {key[0]} | {key[1]} | {was[0]} | {now[0]} | {was[1]} | {now[1]} | "
+            f"| {key} | {was[0]} | {now[0]} | {was[1]} | {now[1]} | "
             f"{was[2]} | {now[2]} | {verdict} |"
         )
     return "\n".join(lines) + "\n"
@@ -482,15 +614,18 @@ def render_diff(before: Sequence[CellSummary], after: Sequence[CellSummary]) -> 
 def write_report(root: Path, *, before: Optional[Path] = None) -> List[Path]:
     """Write SUMMARY.md under root, and DIFF.md when before names an earlier run.
 
+    Each file is written whole (write_text_atomic): a link at its path is
+    replaced by the file, and the file it named is left as it was.
+
     Returns:
         The paths written.
     """
     root = Path(root)
     cells = load_cells(root)
-    written = [root / "SUMMARY.md"]
-    written[0].write_text(render_summary(cells), encoding="utf-8")
+    written = [
+        write_text_atomic(root / "SUMMARY.md", render_summary(cells), mode=0o666)
+    ]
     if before is not None:
-        diff = root / "DIFF.md"
-        diff.write_text(render_diff(load_cells(Path(before)), cells), encoding="utf-8")
-        written.append(diff)
+        diff = render_diff(load_cells(Path(before)), cells)
+        written.append(write_text_atomic(root / "DIFF.md", diff, mode=0o666))
     return written

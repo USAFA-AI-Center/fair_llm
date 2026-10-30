@@ -10,7 +10,7 @@ import pytest
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.evaluation import TaskSpec
-from fairlib.evaluation.composition import _TOOLS, GridComposition, load_routes
+from fairlib.evaluation.composition import _TOOLS, GridComposition
 from fairlib.evaluation.runner import _fresh_workspace
 from fairlib.evaluation.tasks import (
     FIXTURES_DIR,
@@ -197,38 +197,20 @@ def test_no_fixture_file_is_ignored_by_git() -> None:
     assert ignored == []
 
 
-_ROUTES = """
-api_keys: {}
-default_model: fake-route
-models:
-  fake-route:
-    provider: no-such-provider
-    model_name: scripted
-"""
-
-
 @pytest.mark.parametrize(
     "tools",
     [(), ("no_such_tool",), ("read_file", "read_file")],
     ids=["empty", "unknown", "duplicate"],
 )
 def test_the_grid_refuses_a_tool_list_it_cannot_build(tools, tmp_path: Path) -> None:
-    from fairlib.core.event_bus import AgentEventBus
     from tests.evaluation.conftest import ScriptedChatModel
 
-    routes = tmp_path / "routes.yml"
-    routes.write_text(_ROUTES)
     task = TaskSpec(
         task_id="T99", prompt="prompt", check=lambda answer, root: True, tools=tools
     )
+    composition = GridComposition(ScriptedChatModel([]), "json_action")
     with pytest.raises(ConfigurationError, match="advanced_calculus_tool, edit_file"):
-        GridComposition(load_routes(routes)).build_agent(
-            llm=ScriptedChatModel([]),
-            planner_name="json_action",
-            task=task,
-            root=tmp_path,
-            bus=AgentEventBus(),
-        )
+        composition.build_agent(task, tmp_path)
 
 
 def test_a_checker_reading_a_file_the_agent_replaced_is_a_miss(tmp_path: Path) -> None:
