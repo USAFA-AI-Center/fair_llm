@@ -105,7 +105,10 @@ def build_models() -> List[Tuple[str, AbstractChatModel]]:
         ),
         (
             "text model via transformers",
-            HuggingFaceAdapter(model_name=TEXT_MODEL, max_new_tokens=60),
+            HuggingFaceAdapter(
+                model_name=TEXT_MODEL,
+                options={"max_tokens": 60, "do_sample": False},
+            ),
         ),
         (
             "hosted model via Gemini",

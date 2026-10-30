@@ -103,7 +103,7 @@ def build_routes() -> List[Tuple[str, AbstractChatModel]]:
         model_name=OLLAMA_MODEL, timeout=300, options={"temperature": 0.0}
     )
     print(f"Loading {HF_MODEL} via HuggingFaceAdapter...")
-    hf = HuggingFaceAdapter(HF_MODEL, max_new_tokens=256, do_sample=False)
+    hf = HuggingFaceAdapter(HF_MODEL, options={"max_tokens": 256, "do_sample": False})
     return [("ollama", ollama), ("huggingface", hf)]
 
 
