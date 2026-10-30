@@ -275,17 +275,12 @@ def test_a_reply_nested_deeper_than_the_json_depth_cap_streams_nothing():
     assert len(stream_filter._stack) <= MAX_JSON_DEPTH
 
 
-def test_the_filters_and_their_factory_are_exported_from_fairlib():
+def test_the_filter_factory_is_exported_from_fairlib():
     import fairlib
     from fairlib.modules.planning import streaming
 
-    for name in (
-        "JsonFinalAnswerStreamFilter",
-        "KVFinalAnswerStreamFilter",
-        "final_answer_stream_filter",
-    ):
-        assert name in fairlib.__all__
-        assert getattr(fairlib, name) is getattr(streaming, name)
+    assert "final_answer_stream_filter" in fairlib.__all__
+    assert fairlib.final_answer_stream_filter is streaming.final_answer_stream_filter
 
 
 @pytest.mark.parametrize(

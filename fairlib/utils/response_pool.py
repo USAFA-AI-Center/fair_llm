@@ -9,7 +9,7 @@ simple by storing the integer cursor if they need to resume a cycle.
 
 from __future__ import annotations
 
-from typing import Iterable, Iterator, Mapping, Sequence
+from typing import Iterable, Mapping
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.response_pool import ResponsePoolState
@@ -49,18 +49,6 @@ class ResponsePool:
         self._templates: tuple[str, ...] = items
         self._index = int(start_index) % len(self._templates)
 
-    @property
-    def templates(self) -> Sequence[str]:
-        """The immutable template sequence backing this pool."""
-
-        return self._templates
-
-    @property
-    def index(self) -> int:
-        """The index that will be returned on the next call to next()."""
-
-        return self._index
-
     def next(self) -> str:
         """Return the next template and advance the cursor by one."""
 
@@ -96,17 +84,6 @@ class ResponsePool:
         else:
             index = int(state["index"])
         self.reset(index)
-
-    def __iter__(self) -> Iterator[str]:
-        """Yield templates forever, advancing the same cursor as next()."""
-
-        while True:
-            yield self.next()
-
-    def __call__(self, **values: object) -> str:
-        """Alias for render(), convenient when passing as a callback."""
-
-        return self.render(**values)
 
 
 __all__ = ["ResponsePool"]

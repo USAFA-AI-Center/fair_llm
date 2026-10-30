@@ -15,7 +15,6 @@ everything it ships, and an author runs one over their own implementation
 by declaring a case.
 """
 
-from fairlib.conformance._bounded import CallDeadlineError
 from fairlib.conformance.chat_models import (
     ChatModelConformanceCase,
     ConcurrencyGate,
@@ -31,7 +30,6 @@ from fairlib.conformance.tools import (
     CheckStatus,
     ConformanceFinding,
     ConformanceReport,
-    ResetHookError,
     ToolConformanceCase,
     acheck_tool_conformance,
     check_tool_conformance,
@@ -42,13 +40,11 @@ from fairlib.conformance.vector_stores import (
 )
 
 __all__ = [
-    "CallDeadlineError",
     "ChatModelConformanceCase",
     "CheckStatus",
     "ConcurrencyGate",
     "ConformanceFinding",
     "ConformanceReport",
-    "ResetHookError",
     "SecurityManagerConformanceCase",
     "ToolConformanceCase",
     "VectorStoreConformanceCase",

@@ -147,35 +147,33 @@ class DocumentProcessor:
                 max_chunk_chars, chunking_strategy, enable_ocr, ocr_dpi, and
                 ocr_grayscale.
         """
-        self.config = config or {}
+        config = config or {}
 
         # A settings file may set rag_system to null; that reads as the
         # schema's defaults, so the schema stays the one source of each one.
         rag_config = settings.rag_system or RAGSystemSettings()
         processing = rag_config.document_processing
 
-        self.files_directory: str = self.config.get(
+        self.files_directory: str = config.get(
             "files_directory", rag_config.paths.files_directory
         )
-        self.supported_extensions = self.config.get(
+        self.supported_extensions = config.get(
             "supported_extensions", set(processing.supported_extensions)
         )
-        self.max_chunk_chars: int = self.config.get(
+        self.max_chunk_chars: int = config.get(
             "max_chunk_chars", processing.max_chunk_chars
         )
         # Upload size cap in megabytes (limits.documents.max_upload_mb); kept
         # in bytes for the comparisons below. 0 means unlimited.
-        max_upload_mb = self.config.get(
+        max_upload_mb = config.get(
             "max_upload_mb", limit_float("limits", "documents", "max_upload_mb")
         )
         self.max_upload_bytes = int(float(max_upload_mb) * 1024 * 1024)
-        self.enable_ocr = self.config.get("enable_ocr", processing.enable_ocr)
-        self.ocr_dpi = self.config.get("ocr_dpi", processing.ocr_dpi)
-        self.ocr_grayscale = self.config.get("ocr_grayscale", True)
+        self.enable_ocr = config.get("enable_ocr", processing.enable_ocr)
+        self.ocr_dpi = config.get("ocr_dpi", processing.ocr_dpi)
+        self.ocr_grayscale = config.get("ocr_grayscale", True)
         self.chunking_strategy: ChunkingStrategy = resolve_chunking_strategy(
-            self.config.get(
-                "chunking_strategy", self.config.get("chunking", "semantic")
-            )
+            config.get("chunking_strategy", "semantic")
         )
 
         # OCR requested without the extra must fail loudly here, not
@@ -750,13 +748,6 @@ class DocumentProcessor:
         result = chunker.split_text(text, max_chars=max_chars)
         logger.debug("Text split into %d chunks", len(result))
         return result
-
-    def split_text_semantic(
-        self, text: str, max_chars: Optional[int] = None
-    ) -> List[str]:
-        """Alias for split_text with the semantic strategy."""
-
-        return self.split_text(text, max_chars=max_chars, strategy="semantic")
 
     def load_documents_from_folder(
         self,

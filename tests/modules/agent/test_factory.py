@@ -202,11 +202,9 @@ def test_load_multi_agent_partial_worker_prompts_replace(tmp_path) -> None:
     assert manager.max_steps == 5
 
 
-def test_multi_agent_config_round_trips_through_extract(tmp_path) -> None:
-    """extract_multi_agent_config recovers each worker from its WorkerAgentTool
-    wrapper, preserving the multi_agent config schema."""
-    from fairlib.modules.agent.factory import extract_multi_agent_config
-
+def test_multi_agent_config_round_trips_through_export_multi(tmp_path) -> None:
+    """export_multi recovers each worker from its WorkerAgentTool wrapper,
+    preserving the multi_agent config schema."""
     config = tmp_path / "team.json"
     config.write_text(
         json.dumps(
@@ -226,7 +224,7 @@ def test_multi_agent_config_round_trips_through_extract(tmp_path) -> None:
     )
 
     manager = load_multi_agent(str(config), _FakeLLM())
-    extracted = extract_multi_agent_config(manager)
+    extracted = AgentFactory().export_multi(manager).model_dump(mode="json")
 
     assert extracted["type"] == "multi_agent"
     assert extracted["max_delegation_steps"] == 5

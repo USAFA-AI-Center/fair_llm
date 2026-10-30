@@ -2100,7 +2100,8 @@ project follows Semantic Versioning 2.0.0 as
   on an idle CPU). Every test id is the same under any hash seed, so the workers collect one suite.
 - **Breaking:** a feature whose optional package is not installed raises `MissingExtraError` (an `ImportError`
   subclass) naming the fair-llm extra that installs it: constructing `OpenAIAdapter`, `AnthropicAdapter`,
-  `GeminiAdapter`, `MCPClient` or `MCPServer` names `fair-llm[openai]`, `[anthropic]`, `[gemini]` or `[mcp]`;
+  `GeminiAdapter` or `MCPServer`, or calling `MCPToolRegistry.add_server`, names `fair-llm[openai]`, `[anthropic]`,
+  `[gemini]` or `[mcp]`;
   importing `FaissVectorStore` without numpy, `AdvancedCalculusTool` without sympy, or `DocumentProcessor` without
   pillow, python-docx, pandas or python-pptx names `[rag]`, `[math]` or `[documents]`. The top-level lazy exports
   (`from fairlib import DocumentProcessor`) raise that `MissingExtraError` unchanged. The evaluation grid imports
@@ -2876,8 +2877,7 @@ project follows Semantic Versioning 2.0.0 as
 
 - `ChatTemplateFallbackEvent` and `ChatTemplateFallbackReason`,
   `CORRECTION_MARKER_KEY`, `FRAMEWORK_MARKER_KEYS`, `coalesce_user_turns`,
-  `has_marker`, `tool_turn_violation`, `generation_options_scope` and
-  `current_generation_options`, exported from `fairlib`; the run trace records
+  `has_marker` and `tool_turn_violation`, exported from `fairlib`; the run trace records
   `ChatTemplateFallbackEvent`.
 
 - `fairlib.core.config.settings_overlay(overlay)`: a context manager that
@@ -3519,6 +3519,31 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Removed
 
+- **Breaking:** the root does not export `current_generation_options` or `generation_options_scope`;
+  `SimpleAgent.arun(generation_options=)` sets a run's options, and both stay in `fairlib.core.generation_options` for
+  fairlib's own use. Migration: pass `generation_options=` to `arun`.
+- **Breaking:** neither the root, `fairlib.modules.mcp` nor `fairlib.modules.mcp.client` exports `MCPClient` or
+  `MCPToolAdapter`; `MCPToolRegistry` builds both itself. Migration: configure an `MCPServerConfig` and call
+  `await MCPToolRegistry().add_server(config)`; the registry's tools are `AbstractTool`s.
+- **Breaking:** the root does not export `KVFinalAnswerStreamFilter` or `JsonFinalAnswerStreamFilter`;
+  `final_answer_stream_filter(event.reply_format)` builds the filter that matches a stream's wire format and returns an
+  `AbstractStreamFilter`, or None. Migration: build the filter with `final_answer_stream_filter(event.reply_format)` in
+  a `ModelStreamStartEvent` handler. behavioral-chat (pinned to 0.6.3) and fairlib-tutorials chapter 06 migrate at their
+  re-pins.
+- **Breaking:** the root does not export `CallDeadlineError` or `ResetHookError`; the conformance suites report them
+  as findings, and neither `fairlib.conformance` nor the root exports them. Migration: read the finding.
+- **Breaking:** the root does not export `attenuate`; `WorkerAgentTool(parent_bag=, worker_bag=)` and
+  `build_worker_manager` narrow a worker's capability bag. Migration: pass the bags to `WorkerAgentTool`.
+- **Breaking:** fairlib has no `extract_multi_agent_config()`; `AgentFactory().export_multi(manager)` returns the typed
+  `MultiAgentConfigDocument`. Migration: `extract_multi_agent_config(manager)` becomes
+  `AgentFactory().export_multi(manager).model_dump(mode="json")`. fair_prompt_optimizer migrates post-1.0.
+- **Breaking:** `DocumentProcessor` has no `split_text_semantic()`, and reads its chunking strategy from the
+  `chunking_strategy` config key only (a `chunking` key is not read). Migration: `split_text(text,
+  strategy="semantic")`, and rename a `"chunking"` key to `"chunking_strategy"`. The tutor web UI (pinned to 0.3.3;
+  its local venv is an editable install, `api/server.py`) migrates its PDF ingest path.
+- **Breaking:** `ResponsePool` has no `templates` or `index` property, and is neither iterable nor callable. Migration:
+  `pool.index` becomes `pool.state().index`, `pool(**values)` becomes `pool.render(**values)`, and `next(iter(pool))`
+  becomes `pool.next()`; `pool.templates` has no replacement, so keep the sequence you passed in.
 - **Breaking:** fairlib ships no `DummyEmbedder`; `SentenceTransformerEmbedder` is the shipped `AbstractEmbedder`.
   Migration: a test that needs a model-free embedder subclasses `AbstractEmbedder` with `embed_documents` and
   `embed_query`; the async methods come from the base. behavioral-chat (pinned to 0.6.3) writes its own for its
@@ -3545,7 +3570,8 @@ project follows Semantic Versioning 2.0.0 as
 - **Breaking:** `DocumentProcessor` keeps no counters: it has no `get_stats()`, `reset_stats()` or `stats` attribute.
   Migration: count what the processor returns, for example `len(processor.process_file(path))`. At their re-pins,
   fair-lab-tracker (0.6.4) deletes its `processor.stats` check, since `read_file_text` raises
-  `DocumentProcessingError`; the tutor web UI (0.3.3) keeps its own counters; fairlib-tutorials chapter 12 migrates.
+  `DocumentProcessingError`; the tutor web UI (pinned to 0.3.3; its local venv is an editable install) keeps its own
+  counters; fairlib-tutorials chapter 12 migrates.
 - **Breaking:** fairlib has no `extract_config()`; `AgentFactory().export(agent)` returns the typed
   `AgentConfigDocument`. Migration: `extract_config(agent)` becomes
   `AgentFactory().export(agent).model_dump(mode="json")`.

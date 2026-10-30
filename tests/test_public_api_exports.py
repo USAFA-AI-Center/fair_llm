@@ -18,7 +18,6 @@ from fairlib import (
     ToolInvocationError,
     ToolOutput,
     configure_settings,
-    extract_multi_agent_config,
     load_agent,
     load_multi_agent,
     load_prompts_into_agent,
@@ -167,12 +166,10 @@ def test_all_is_the_lazy_map_plus_the_eager_imports() -> None:
 
 def test_conformance_suite_importable_from_fairlib() -> None:
     from fairlib import (
-        CallDeadlineError,
         ChatModelConformanceCase,
         CheckStatus,
         ConformanceFinding,
         ConformanceReport,
-        ResetHookError,
         ToolConformanceCase,
         acheck_chat_model_conformance,
         acheck_tool_conformance,
@@ -189,8 +186,6 @@ def test_conformance_suite_importable_from_fairlib() -> None:
     assert ToolConformanceCase is not None
     assert ConformanceFinding is not None
     assert ConformanceReport is not None
-    assert issubclass(CallDeadlineError, Exception)
-    assert issubclass(ResetHookError, Exception)
 
 
 def test_agent_config_verbs_importable_from_fairlib() -> None:
@@ -199,7 +194,6 @@ def test_agent_config_verbs_importable_from_fairlib() -> None:
     assert callable(load_prompts_into_agent)
     assert callable(save_multi_agent_config)
     assert callable(load_multi_agent)
-    assert callable(extract_multi_agent_config)
     assert AgentFactory is not None
     assert ModelDescription is not None
     assert PromptsReloadedEvent is not None
@@ -384,3 +378,26 @@ def test_the_one_react_planner_is_exported_from_its_module() -> None:
 
     assert fairlib.ReActPlanner is react_planner.ReActPlanner
     assert "ReActPlanner" in fairlib.__all__
+
+
+# Plumbing fairlib's own modules use; not part of the package root.
+_PLUMBING_NAMES = (
+    "current_generation_options",
+    "generation_options_scope",
+    "MCPClient",
+    "MCPToolAdapter",
+    "JsonFinalAnswerStreamFilter",
+    "KVFinalAnswerStreamFilter",
+    "CallDeadlineError",
+    "ResetHookError",
+    "attenuate",
+)
+
+
+@pytest.mark.parametrize("name", _PLUMBING_NAMES)
+def test_a_plumbing_name_is_not_exported_from_the_root(name: str) -> None:
+    import fairlib
+
+    assert name not in fairlib.__all__
+    assert name not in fairlib._LAZY_LOAD_MAP
+    assert not hasattr(fairlib, name)

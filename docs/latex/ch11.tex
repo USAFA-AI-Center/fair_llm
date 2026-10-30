@@ -400,7 +400,7 @@ FAIR tools to the planner.
 
 \subsection{The MCP Module Inside fairlib}\label{the-mcp-module-inside-fairlib}
 
-All MCP components are importable from \texttt{fairlib}:
+The MCP components an application uses are importable from \texttt{fairlib}:
 
 \begin{itemize}
 \item
@@ -410,8 +410,8 @@ All MCP components are importable from \texttt{fairlib}:
   provide \texttt{command} and \texttt{args}; for SSE servers, provide \texttt{url}.
 \item
   \textbf{\texttt{MCPToolRegistry}} --- an \texttt{AbstractToolRegistry} implementation
-  that connects to one or more MCP servers and wraps each discovered tool as an
-  \texttt{MCPToolAdapter} (which in turn satisfies \texttt{AbstractTool}). Use an
+  that connects to one or more MCP servers and wraps each discovered tool so it
+  satisfies \texttt{AbstractTool}. Use an
   optional \texttt{tool\_prefix} to prevent name collisions with local tools.
 \item
   \textbf{\texttt{CompositeToolRegistry}} --- merges any number of

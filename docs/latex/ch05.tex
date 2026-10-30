@@ -274,24 +274,19 @@ agent, or tool code above it.
 The \texttt{modules/mcp/} package gives FAIR agents first-class access to tools
 provided by external Model Context Protocol (MCP) servers. This is more than a
 demo convenience: the entire MCP client and server infrastructure lives inside the
-\texttt{fairlib} package and is importable directly from \texttt{fairlib}.
+\texttt{fairlib} package, and its registry and server are importable directly
+from \texttt{fairlib}.
 
 \begin{itemize}
 \item
-  \textbf{\texttt{modules/mcp/client/mcp\_client.py} --- \texttt{MCPClient}:} The
-  low-level async client that manages the lifecycle of a connection to an MCP
-  server (either \texttt{stdio} subprocess or \texttt{SSE} HTTP transport). It
-  handles session initialization, capability negotiation, and tool invocation.
-\item
-  \textbf{\texttt{modules/mcp/client/mcp\_tool\_adapter.py} --- \texttt{MCPToolAdapter}:}
-  Wraps an individual MCP tool so it satisfies the \texttt{AbstractTool} interface.
-  This is the bridge that allows an MCP-provided tool to be registered in a
-  standard \texttt{ToolRegistry} or a \texttt{CompositeToolRegistry}.
-\item
   \textbf{\texttt{modules/mcp/client/mcp\_tool\_registry.py} --- \texttt{MCPToolRegistry}:}
-  A full \texttt{AbstractToolRegistry} implementation that discovers and wraps all
-  tools exposed by one or more MCP servers. Supports an optional \texttt{tool\_prefix}
-  to avoid name collisions when combining local and MCP tools.
+  A full \texttt{AbstractToolRegistry} implementation that connects to one or more
+  MCP servers (either \texttt{stdio} subprocess or \texttt{SSE} HTTP transport),
+  discovers the tools each one exposes, and wraps each tool so it satisfies the
+  \texttt{AbstractTool} interface. Supports an optional \texttt{tool\_prefix}
+  to avoid name collisions when combining local and MCP tools. The connection
+  client and the per-tool wrapper it builds (\texttt{mcp\_client.py} and
+  \texttt{mcp\_tool\_adapter.py}) are internal to the package.
 \item
   \textbf{\texttt{modules/mcp/server/mcp\_server.py} --- \texttt{MCPServer}:}
   Allows a FAIR agent or tool to be exposed as an MCP server, making it callable

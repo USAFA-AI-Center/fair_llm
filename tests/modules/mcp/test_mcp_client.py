@@ -104,6 +104,21 @@ class TestMCPClientInitialization:
             with pytest.raises(MissingExtraError, match=r"fair-llm\[mcp\]"):
                 MCPClient(config)
 
+    @pytest.mark.asyncio
+    async def test_the_missing_extra_names_the_call_the_adopter_made(self):
+        """Without the mcp library, add_server's error names MCPToolRegistry.add_server."""
+        from fairlib import MCPToolRegistry
+        from fairlib.core.optional_deps import MissingExtraError
+
+        config = MCPServerConfig(
+            name="test-server", transport="stdio", command="python"
+        )
+        with patch("fairlib.modules.mcp.client.mcp_client.MCP_INSTALLED", False):
+            with pytest.raises(
+                MissingExtraError, match=r"^MCPToolRegistry\.add_server requires"
+            ):
+                await MCPToolRegistry().add_server(config)
+
     def test_client_stores_config(self):
         """Client should store the provided configuration."""
         try:

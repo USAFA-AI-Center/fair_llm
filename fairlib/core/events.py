@@ -334,9 +334,9 @@ class BreakerStateChangeEvent(FairlibEvent):
 class StreamSource(Enum):
     """Which model call produced a stream.
 
-    PLANNER streams carry the planner's raw wire format and need a format
-    filter such as KVFinalAnswerStreamFilter; VALIDATOR_REWRITE streams are
-    plain answer text and must not be filtered.
+    PLANNER streams carry the planner's raw wire format and need the filter
+    final_answer_stream_filter builds from ModelStreamStartEvent.reply_format;
+    VALIDATOR_REWRITE streams are plain answer text and must not be filtered.
     """
 
     PLANNER = "planner"

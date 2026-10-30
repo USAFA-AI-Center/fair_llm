@@ -361,7 +361,6 @@ def test_a_role_change_after_a_hot_reload_reaches_role_description(tmp_path):
 
 
 def test_export_cycle_raises_configuration_error():
-    from fairlib.modules.agent.factory import extract_multi_agent_config
     from fairlib.modules.agent.worker_manager import build_worker_manager
     from fairlib.modules.agent.worker_tool import WorkerAgentTool
 
@@ -384,11 +383,10 @@ def test_export_cycle_raises_configuration_error():
     with pytest.raises(ConfigurationError, match="save_multi_agent_config"):
         _export_config(manager)
     with pytest.raises(ConfigurationError, match="Cycle detected"):
-        extract_multi_agent_config(manager)
+        AgentFactory().export_multi(manager)
 
 
 def test_export_multi_allows_shared_worker_aliases():
-    from fairlib.modules.agent.factory import extract_multi_agent_config
     from fairlib.modules.agent.worker_manager import build_worker_manager
     from fairlib.modules.agent.worker_tool import WorkerAgentTool
 
@@ -408,7 +406,7 @@ def test_export_multi_allows_shared_worker_aliases():
             WorkerAgentTool(shared_worker, name="beta", description="beta"),
         ],
     )
-    config = extract_multi_agent_config(manager)
+    config = AgentFactory().export_multi(manager).model_dump(mode="json")
     workers = config["manager"]["workers"]
     assert set(workers) == {"alpha", "beta"}
     assert workers["alpha"]["prompts"] == workers["beta"]["prompts"]

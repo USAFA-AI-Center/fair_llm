@@ -42,10 +42,6 @@ from fairlib.core.message import (
     observation_text,
     tool_turn_violation,
 )
-from fairlib.core.generation_options import (
-    current_generation_options,
-    generation_options_scope,
-)
 from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.errors import (
     FairlibError,
@@ -234,7 +230,6 @@ _LAZY_LOAD_MAP = {
     "load_prompts_into_agent": "fairlib.modules.agent.factory",
     "save_multi_agent_config": "fairlib.modules.agent.factory",
     "load_multi_agent": "fairlib.modules.agent.factory",
-    "extract_multi_agent_config": "fairlib.modules.agent.factory",
     "AgentConfigDocument": "fairlib.core.agent_config",
     "MultiAgentConfigDocument": "fairlib.core.agent_config",
     # Persistence
@@ -248,8 +243,6 @@ _LAZY_LOAD_MAP = {
     "CheckpointWorkRunner": "fairlib.modules.orchestration",
     # Planners
     "ReActPlanner": "fairlib.modules.planning.react_planner",
-    "KVFinalAnswerStreamFilter": "fairlib.modules.planning.streaming",
-    "JsonFinalAnswerStreamFilter": "fairlib.modules.planning.streaming",
     "final_answer_stream_filter": "fairlib.modules.planning.streaming",
     # Memory & RAG Components
     "WorkingMemory": "fairlib.modules.memory.base",
@@ -282,7 +275,6 @@ _LAZY_LOAD_MAP = {
     "WorkerSummaryResult": "fairlib.core.interfaces.tools",
     "StringInput": "fairlib.core.interfaces.tools",
     "CapabilityBag": "fairlib.core.capability_bag",
-    "attenuate": "fairlib.core.capability_bag",
     # Bounded subprocess seam
     "JsonValue": "fairlib.core.sandbox",
     "Bound": "fairlib.core.sandbox",
@@ -331,8 +323,6 @@ _LAZY_LOAD_MAP = {
     # Security
     "BasicSecurityManager": "fairlib.modules.security.basic_security_manager",
     # MCP (Model Context Protocol) Components
-    "MCPClient": "fairlib.modules.mcp.client.mcp_client",
-    "MCPToolAdapter": "fairlib.modules.mcp.client.mcp_tool_adapter",
     "MCPToolRegistry": "fairlib.modules.mcp.client.mcp_tool_registry",
     "MCPServer": "fairlib.modules.mcp.server.mcp_server",
     "CompositeToolRegistry": "fairlib.modules.action.tools.composite_registry",
@@ -349,8 +339,6 @@ _LAZY_LOAD_MAP = {
     "ConformanceFinding": "fairlib.conformance",
     "ConformanceReport": "fairlib.conformance",
     "CheckStatus": "fairlib.conformance",
-    "CallDeadlineError": "fairlib.conformance",
-    "ResetHookError": "fairlib.conformance",
     "check_tool_conformance": "fairlib.conformance",
     "acheck_tool_conformance": "fairlib.conformance",
     "VectorStoreConformanceCase": "fairlib.conformance",
@@ -387,8 +375,6 @@ __all__ = [
     "has_marker",
     "observation_text",
     "tool_turn_violation",
-    "current_generation_options",
-    "generation_options_scope",
     "SideEffect",
     "ToolOutput",
     "TextResult",
@@ -398,7 +384,6 @@ __all__ = [
     "BudgetScope",
     "CostBudget",
     "CostRates",
-    "attenuate",
     "FairlibError",
     "PlannerParseError",
     "NoJsonValueError",
@@ -574,7 +559,6 @@ __all__ = [
     "load_prompts_into_agent",
     "save_multi_agent_config",
     "load_multi_agent",
-    "extract_multi_agent_config",
     "AgentConfigDocument",
     "MultiAgentConfigDocument",
     # Persistence
@@ -588,8 +572,6 @@ __all__ = [
     "CheckpointWorkRunner",
     # Planners
     "ReActPlanner",
-    "KVFinalAnswerStreamFilter",
-    "JsonFinalAnswerStreamFilter",
     "final_answer_stream_filter",
     # Memory & RAG Components
     "WorkingMemory",
@@ -665,8 +647,6 @@ __all__ = [
     # Security
     "BasicSecurityManager",
     # MCP (Model Context Protocol) Components
-    "MCPClient",
-    "MCPToolAdapter",
     "MCPToolRegistry",
     "MCPServer",
     "CompositeToolRegistry",
@@ -683,8 +663,6 @@ __all__ = [
     "ConformanceFinding",
     "ConformanceReport",
     "CheckStatus",
-    "CallDeadlineError",
-    "ResetHookError",
     "check_tool_conformance",
     "acheck_tool_conformance",
     "VectorStoreConformanceCase",
@@ -744,7 +722,7 @@ if TYPE_CHECKING:
         ToolOutput,
         WorkerSummaryResult,
     )
-    from fairlib.core.capability_bag import CapabilityBag, attenuate
+    from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.sandbox import (
         Bound,
         BoundedDispatch,
@@ -839,7 +817,6 @@ if TYPE_CHECKING:
     )
     from fairlib.modules.agent.factory import (
         AgentFactory,
-        extract_multi_agent_config,
         load_agent,
         load_multi_agent,
         load_prompts_into_agent,
@@ -864,11 +841,7 @@ if TYPE_CHECKING:
 
     # Planners
     from fairlib.modules.planning.react_planner import ReActPlanner
-    from fairlib.modules.planning.streaming import (
-        JsonFinalAnswerStreamFilter,
-        KVFinalAnswerStreamFilter,
-        final_answer_stream_filter,
-    )
+    from fairlib.modules.planning.streaming import final_answer_stream_filter
 
     # Memory & RAG Components
     from fairlib.modules.memory.base import WorkingMemory
@@ -963,8 +936,6 @@ if TYPE_CHECKING:
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
     # MCP (Model Context Protocol) Components
-    from fairlib.modules.mcp.client.mcp_client import MCPClient
-    from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
     from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
     from fairlib.modules.mcp.server.mcp_server import MCPServer
     from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
@@ -985,8 +956,6 @@ if TYPE_CHECKING:
         ConformanceFinding,
         ConformanceReport,
         CheckStatus,
-        CallDeadlineError,
-        ResetHookError,
         check_tool_conformance,
         acheck_tool_conformance,
         VectorStoreConformanceCase,

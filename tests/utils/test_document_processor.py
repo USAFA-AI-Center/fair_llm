@@ -305,12 +305,21 @@ def test_a_folder_walk_passes_over_a_file_with_an_unsupported_extension(
     assert [doc.metadata["source"] for doc in docs] == ["notes.txt"]
 
 
-def test_split_text_semantic_chunks_respect_max(tmp_path):
+def test_a_semantic_split_keeps_chunks_within_max_chars(tmp_path):
     tool = _mk_proc(tmp_path, max_chars=20)
     text = "Para one. Short.\n\nPara two is a bit longer. Another sentence!"
-    chunks = tool.split_text_semantic(text, max_chars=20)
+    chunks = tool.split_text(text, max_chars=20, strategy="semantic")
     assert chunks  # non-empty
     assert all(len(c) <= 20 for c in chunks)
+
+
+def test_the_chunking_strategy_key_selects_the_strategy(tmp_path):
+    """The chunking_strategy config key selects the processor's strategy."""
+    base = {"files_directory": str(tmp_path / "files")}
+
+    chosen = dp_mod.DocumentProcessor({**base, "chunking_strategy": "sentence"})
+
+    assert chosen.chunking_strategy.name == "sentence"
 
 
 def test_process_file_builds_documents_and_metadata(tmp_path):

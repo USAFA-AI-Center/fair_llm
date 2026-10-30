@@ -17,7 +17,6 @@ PROMOTED_NAMES = [
     "ToolOutput",
     "StringInput",
     "CapabilityBag",
-    "attenuate",
     "BreakerState",
     "CircuitBreakerRegistry",
     "ModelManager",

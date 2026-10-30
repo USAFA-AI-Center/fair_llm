@@ -248,9 +248,8 @@ This is the offline process of preparing your knowledge for the agent.
   Markdown-like inputs, and it can optionally OCR images and image-based
   pages.
 \item
-  2. Chunking (\texttt{split\_text\_semantic}): Instead of a separate
-  \texttt{DocumentLoader}, the \texttt{DocumentProcessor} now owns the default
-  chunking path. It splits extracted text into \texttt{Document} objects with
+  2. Chunking (\texttt{split\_text}): The \texttt{DocumentProcessor} owns the
+  chunking path: it splits extracted text into \texttt{Document} objects with
   source-aware metadata.
 \item
   3. Embedding (\texttt{SentenceTransformerEmbedder}): Each chunk is converted
