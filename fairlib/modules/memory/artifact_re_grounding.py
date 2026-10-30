@@ -20,8 +20,10 @@ a zero-width payload into a pinned message nor forge a framework boundary.
 
 from __future__ import annotations
 
+import codecs
+import os
 from pathlib import Path
-from typing import Iterable, List, Optional, Sequence, Union
+from typing import BinaryIO, Iterable, List, Optional, Sequence, Union
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.memory import AbstractArtifactReGrounder
@@ -36,6 +38,19 @@ from fairlib.modules.memory._compaction_text import (
 
 _logger = get_logger(__name__)
 
+# Each end of a file over the byte cap reads four bytes per character, which
+# holds that end's characters whole. This margin above that, split between the
+# two ends, keeps the byte cap at max_chars * 4 + 64.
+_EDGE_SLACK_BYTES = 32
+
+
+def _decode_whole_chars(data: bytes) -> str:
+    """data decoded as UTF-8, less a character cut short at its end.
+
+    Invalid UTF-8 anywhere else raises UnicodeDecodeError.
+    """
+    return codecs.getincrementaldecoder("utf-8")().decode(data, final=False)
+
 
 class PathArtifactReGrounder(AbstractArtifactReGrounder):
     """
@@ -49,8 +64,11 @@ class PathArtifactReGrounder(AbstractArtifactReGrounder):
         paths: Files to re-read after compaction (trusted config, not model
             output). Relative paths resolve against root when root is set,
             otherwise against the process cwd.
-        max_chars_per_file: Max characters kept in the injected body
-            (head+tail when truncated).
+        max_chars_per_file: Max characters kept in the injected body; a
+            longer file keeps its head and its tail around a marker naming
+            the bytes left out, [truncated N bytes]. A file over the byte cap
+            (four bytes per character plus a margin) is read at its two ends
+            only, and its count comes from the file's size.
         root: Optional confinement root. When set, resolved paths must stay
             under this directory or the path is skipped.
     """
@@ -76,9 +94,10 @@ class PathArtifactReGrounder(AbstractArtifactReGrounder):
         self._paths: List[Path] = [Path(p) for p in paths]
         self._max_chars = max_chars
         # Byte cap slightly above the char budget (UTF-8 worst case is 4 bytes
-        # per char); the decoded string is cut to max_chars afterwards. 0 reads
-        # the whole file.
-        self._max_bytes = max_chars * 4 + 64 if max_chars else 0
+        # per char); a file over it is read at its head and its tail only, and
+        # a file under it is cut to max_chars after decoding. 0 reads the
+        # whole file.
+        self._max_bytes = max_chars * 4 + 2 * _EDGE_SLACK_BYTES if max_chars else 0
 
     def _resolve(self, path: Path) -> Optional[Path]:
         """Resolve path; enforce optional root confinement."""
@@ -106,6 +125,33 @@ class PathArtifactReGrounder(AbstractArtifactReGrounder):
                 return None
         return resolved
 
+    def _read_over_cap(self, fh: BinaryIO, head_bytes: bytes) -> str:
+        """The head and tail of a file larger than the byte cap, with the cut marked.
+
+        head_bytes is the bounded read of the file's start. The tail is read
+        after a seek, so the read stays bounded however large the file is. The
+        marker names the bytes left out, measured from the file's size. A
+        character cut where the head read stops or where the tail read starts
+        is dropped whole. A body that is not UTF-8, a file that ends inside a
+        character among them, raises UnicodeDecodeError.
+        """
+        head_chars = self._max_chars // 2
+        tail_chars = self._max_chars - head_chars
+        head_budget = head_chars * 4 + _EDGE_SLACK_BYTES
+        tail_budget = tail_chars * 4 + _EDGE_SLACK_BYTES
+        size = max(os.fstat(fh.fileno()).st_size, len(head_bytes))
+        fh.seek(max(size - tail_budget, head_budget))
+        tail_bytes = fh.read(tail_budget)
+        # A tail that starts inside a character drops its continuation bytes.
+        skip = 0
+        while skip < min(3, len(tail_bytes)) and tail_bytes[skip] & 0xC0 == 0x80:
+            skip += 1
+        head = _decode_whole_chars(head_bytes[:head_budget])[:head_chars]
+        tail = tail_bytes[skip:].decode("utf-8")
+        tail = tail[-tail_chars:] if tail_chars else ""
+        omitted = size - len(head.encode("utf-8")) - len(tail.encode("utf-8"))
+        return f"{head}...[truncated {omitted} bytes]...{tail}"
+
     def refresh(self) -> Sequence[Message]:
         refreshed: List[Message] = []
         for path in self._paths:
@@ -115,6 +161,14 @@ class PathArtifactReGrounder(AbstractArtifactReGrounder):
             try:
                 with resolved.open("rb") as fh:
                     raw_bytes = fh.read(self._max_bytes + 1 if self._max_bytes else -1)
+                    over_cap = (
+                        bool(self._max_bytes) and len(raw_bytes) > self._max_bytes
+                    )
+                    body = (
+                        self._read_over_cap(fh, raw_bytes)
+                        if over_cap
+                        else raw_bytes.decode("utf-8")
+                    )
             except OSError as exc:
                 _logger.warning(
                     "Artifact re-ground skipped for %s: %s",
@@ -122,46 +176,24 @@ class PathArtifactReGrounder(AbstractArtifactReGrounder):
                     exception_text(exc),
                 )
                 continue
-            truncated_on_read = (
-                bool(self._max_bytes) and len(raw_bytes) > self._max_bytes
-            )
-            if truncated_on_read:
-                raw_bytes = raw_bytes[: self._max_bytes]
-                # Back up to the last valid UTF-8 start byte so a cut mid-character
-                # degrades to truncated text instead of skipping the whole file.
-                while raw_bytes:
-                    try:
-                        raw_bytes.decode("utf-8")
-                        break
-                    except UnicodeDecodeError:
-                        raw_bytes = raw_bytes[:-1]
-                body = raw_bytes.decode("utf-8", errors="ignore")
-            else:
-                try:
-                    body = raw_bytes.decode("utf-8")
-                except UnicodeDecodeError as exc:
-                    _logger.warning(
-                        "Artifact re-ground skipped for %s (decode): %s",
-                        path.name,
-                        exception_text(exc),
-                    )
-                    continue
-            if truncated_on_read or (self._max_chars and len(body) > self._max_chars):
-                if truncated_on_read:
-                    # Read was byte-capped; keep the head and mark the cut at the end.
-                    keep = min(self._max_chars, len(body))
-                    omitted = max(1, len(body) - keep) if len(body) > keep else 1
-                    body = f"{body[:keep]}...[truncated {omitted}+ chars]..."
-                else:
-                    keep = min(self._max_chars, len(body))
-                    head = keep // 2
-                    tail = keep - head
-                    omitted = max(0, len(body) - keep)
-                    body = (
-                        f"{body[:head]}"
-                        f"...[truncated {omitted}+ chars]..."
-                        f"{body[-tail:] if tail else ''}"
-                    )
+            except UnicodeDecodeError as exc:
+                _logger.warning(
+                    "Artifact re-ground skipped for %s (decode): %s",
+                    path.name,
+                    exception_text(exc),
+                )
+                continue
+            if not over_cap and self._max_chars and len(body) > self._max_chars:
+                head_chars = self._max_chars // 2
+                tail_chars = self._max_chars - head_chars
+                head = body[:head_chars]
+                tail = body[-tail_chars:] if tail_chars else ""
+                omitted = (
+                    len(raw_bytes)
+                    - len(head.encode("utf-8"))
+                    - len(tail.encode("utf-8"))
+                )
+                body = f"{head}...[truncated {omitted} bytes]...{tail}"
             # The body is already bounded by the byte and char caps above, so
             # the invisible-strip scan is bounded too. Banner neutralization
             # runs after the strip so a zero-width-split banner is caught.

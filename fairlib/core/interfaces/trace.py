@@ -112,7 +112,7 @@ class AbstractAgentRunTrace(abc.ABC, Generic[EventT, StepT]):
     run_id: str
     """The run's id."""
     status: str
-    """How the run ended: completed or failed."""
+    """How the run ended. TraceRecorder writes "ok" for a run that returned and "error" for one that raised; another implementation names its own."""
     started_at: str
     """When the run started, as ISO 8601 text."""
     ended_at: str

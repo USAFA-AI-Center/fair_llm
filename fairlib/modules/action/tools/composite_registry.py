@@ -5,10 +5,25 @@ A registry that combines several tool registries, so local and MCP tools can
 be used together.
 """
 
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Sequence
 
 from fairlib.core.errors import ConfigurationError, ToolNotFoundError
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+from fairlib.core.limits import exact_isinstance, type_name
+
+
+def _require_registry(registry: object) -> AbstractToolRegistry:
+    """registry itself when it is an AbstractToolRegistry.
+
+    Raises:
+        ConfigurationError: If registry is not an AbstractToolRegistry.
+    """
+    if not exact_isinstance(registry, AbstractToolRegistry):
+        raise ConfigurationError(
+            "CompositeToolRegistry combines AbstractToolRegistry instances, not a "
+            f"{type_name(registry)}."
+        )
+    return registry
 
 
 class CompositeToolRegistry(AbstractToolRegistry):
@@ -22,24 +37,64 @@ class CompositeToolRegistry(AbstractToolRegistry):
         executor = ToolExecutor(composite)
     """
 
-    def __init__(self, registries: Optional[List[AbstractToolRegistry]] = None):
+    def __init__(self, registries: Optional[Sequence[AbstractToolRegistry]] = None):
         """
         Args:
-            registries: Registries to combine, highest priority first.
+            registries: A list or tuple of registries to combine, highest
+                priority first. The composite keeps its own copy, so adding
+                or removing a registry never changes the caller's list.
+
+        Raises:
+            ConfigurationError: If registries is not a list or tuple, or a
+                member is not an AbstractToolRegistry.
         """
-        self._registries: List[AbstractToolRegistry] = registries or []
+        if registries is None:
+            registries = []
+        if not exact_isinstance(registries, (list, tuple)):
+            hint = (
+                ": pass [registry]"
+                if exact_isinstance(registries, AbstractToolRegistry)
+                else ""
+            )
+            raise ConfigurationError(
+                "CompositeToolRegistry takes a list of registries, not a "
+                f"{type_name(registries)}{hint}."
+            )
+        self._registries: List[AbstractToolRegistry] = [
+            _require_registry(registry) for registry in registries
+        ]
 
     def add_registry(self, registry: AbstractToolRegistry) -> None:
-        """Append a registry at the lowest priority."""
-        self._registries.append(registry)
+        """Append a registry at the lowest priority.
+
+        Raises:
+            ConfigurationError: If registry is not an AbstractToolRegistry.
+        """
+        self._registries.append(_require_registry(registry))
 
     def insert_registry(self, index: int, registry: AbstractToolRegistry) -> None:
-        """Insert a registry at index, where 0 is the highest priority."""
-        self._registries.insert(index, registry)
+        """Insert a registry at index, where 0 is the highest priority.
+
+        Raises:
+            ConfigurationError: If registry is not an AbstractToolRegistry.
+        """
+        self._registries.insert(index, _require_registry(registry))
 
     def remove_registry(self, registry: AbstractToolRegistry) -> None:
-        """Remove a registry from the composite."""
-        self._registries.remove(registry)
+        """Remove a registry from the composite.
+
+        Raises:
+            ConfigurationError: If the composite does not hold registry.
+        """
+        for position, held in enumerate(self._registries):
+            if held is registry:
+                del self._registries[position]
+                return
+        raise ConfigurationError(
+            f"CompositeToolRegistry holds no such registry: the "
+            f"{type_name(registry)} given to remove_registry is not one of its "
+            "registries."
+        )
 
     def _register_tool(self, tool: AbstractTool) -> None:
         """
@@ -79,25 +134,3 @@ class CompositeToolRegistry(AbstractToolRegistry):
             if tool is not None:
                 return tool
         raise ToolNotFoundError(f"No tool is registered under the name '{name}'.")
-
-    def get_tools_from_registry(self, index: int) -> Dict[str, AbstractTool]:
-        """The tools of the registry at index, by name.
-
-        Raises:
-            IndexError: If index is out of range.
-        """
-        return self._registries[index].get_all_tools()
-
-    @property
-    def registry_count(self) -> int:
-        """The number of registries in the composite."""
-        return len(self._registries)
-
-    @property
-    def tool_count(self) -> int:
-        """The number of unique tool names across the registries."""
-        return len(self.get_all_tools())
-
-    def __len__(self) -> int:
-        """The number of unique tool names."""
-        return self.tool_count

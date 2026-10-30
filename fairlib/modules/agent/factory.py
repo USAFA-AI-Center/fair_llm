@@ -864,10 +864,13 @@ def save_agent_config(
     path: str,
     *,
     output_format: str | None = None,
-) -> Dict[str, Any]:
-    """Save an agent's complete configuration to a JSON or YAML file."""
-    doc = AgentFactory().save(agent, path, output_format=output_format)
-    return doc.model_dump(mode="json")
+) -> None:
+    """Save an agent's complete configuration to a JSON or YAML file.
+
+    AgentFactory.export gives the document itself, and
+    AgentFactory.read_document reads a saved file back.
+    """
+    AgentFactory().save(agent, path, output_format=output_format)
 
 
 def save_multi_agent_config(
@@ -875,10 +878,13 @@ def save_multi_agent_config(
     path: str,
     *,
     output_format: str | None = None,
-) -> Dict[str, Any]:
-    """Save a fan-out manager's complete configuration."""
-    doc = AgentFactory().save_multi(manager, path, output_format=output_format)
-    return doc.model_dump(mode="json")
+) -> None:
+    """Save a fan-out manager's complete configuration to a JSON or YAML file.
+
+    AgentFactory.export_multi gives the document itself, and
+    AgentFactory.read_document reads a saved file back.
+    """
+    AgentFactory().save_multi(manager, path, output_format=output_format)
 
 
 def load_agent(path: str, llm: AbstractChatModel) -> SimpleAgent:

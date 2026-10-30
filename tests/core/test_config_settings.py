@@ -817,6 +817,7 @@ def test_the_agent_section_refuses_inexact_values_and_unknown_keys(
         "agent:\n  loop_guard:\n    repeated_call_threshold: '2'\n",
         "agent:\n  loop_guard:\n    repeated_call_threshold: 2.0\n",
         "agent:\n  loop_guard:\n    repeated_call_threshold: -1\n",
+        "agent:\n  loop_guard:\n    repeated_call_threshold: 1\n",
         "agent:\n  loop_guard:\n    stop_on_trip: 'yes'\n",
         "agent:\n  loop_guard:\n    unknown: 1\n",
         "agent:\n  unknown: 1\n",

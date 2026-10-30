@@ -414,7 +414,7 @@ answer = result.value if result.completed else result.raised.text
   nowhere else. It needs an executor whose manager reaches `ISOLATED` and a
   bag granting `shell.exec`, the agent's model and its root; give it a bag
   that holds only its root, because a mutating isolated tool writes every
-  path its bag grants. `DEFAULT_SHELL_EXECUTABLES` (in `shell_tool`) names
+  path its bag grants. `DEFAULT_SHELL_EXECUTABLES` (exported from `fairlib`) names
   the common coreutils, grep, sed, find and diff programs and the
   interpreter; add one with `ShellTool(root, executables=(*DEFAULT_SHELL_EXECUTABLES, "git"))`.
   A call's timeout ends the command and everything it started and returns

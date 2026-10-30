@@ -50,6 +50,7 @@ PROMOTED_NAMES = [
     "ChunkingStrategy",
     "GrantKind",
     "AppSettings",
+    "DEFAULT_SHELL_EXECUTABLES",
 ]
 
 

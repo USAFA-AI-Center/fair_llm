@@ -11,6 +11,19 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- **Breaking:** `repeated_call_threshold` of 1 is refused with `ConfigurationError`, in
+  `agent.loop_guard.repeated_call_threshold` and in the `SimpleAgent` keyword: one call is not a repeat, so the guard
+  would trip on the first call of every tool. Valid values are 0 (off) or at least 2. Migration: use 2 for the
+  earliest trip, or 0 to turn the guard off.
+- **Breaking:** `CompositeToolRegistry` refuses, with `ConfigurationError` naming the type, a constructor argument
+  that is not a list or tuple (a bare registry: "pass [registry]") and a member that is not an
+  `AbstractToolRegistry` in `__init__`, `add_registry` and `insert_registry`; `remove_registry` refuses a registry it
+  does not hold (a raw ValueError before). It keeps its own copy of the list it is given. Migration: pass
+  `[registry]`, and catch `ConfigurationError`.
+- `DEFAULT_SHELL_EXECUTABLES` is exported from `fairlib`, so `ShellTool(root, executables=(*DEFAULT_SHELL_EXECUTABLES,
+  "git"))` works with a root import.
+- `AbstractAgentRunTrace.status` documents the values `TraceRecorder` writes: "ok" for a run that returned and
+  "error" for one that raised.
 - New demo: `demos/persistence/demo_work_queue.py` implements `AbstractWorkQueue` in memory and runs
   `CheckpointWorkRunner` over it with a real agent: one claim takes the job back from a worker whose lease expired,
   the run completes it with its answer as the result, and the stalled worker's renew raises `LeaseLostError`.
@@ -2497,6 +2510,11 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Fixed
 
+- **Breaking:** `PathArtifactReGrounder` keeps the head and the tail of a file over its byte cap, reading only the
+  two ends, and marks every cut, below the cap as above it, as `[truncated N bytes]` with N the exact bytes left out
+  (it wrote `[truncated N+ chars]` below the cap). A file over the cap that is not UTF-8, or that ends inside a
+  character, is skipped with a warning, as a smaller one is. Migration: a reader matching the old marker matches
+  `[truncated N bytes]`.
 - `MCPToolRegistry` discovery holds one lock across a server's list, build and swap, and `remove_server` takes the
   same lock, so concurrent `discover_tools()` calls or a concurrent `remove_server` leave each server exactly one owned
   set of tools within `max_tools_per_server`, and no tool of a removed server stays registered.
@@ -3786,6 +3804,16 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Removed
 
+- **Breaking:** `RAGQueryTool` takes no `event_bus=`: it was read only when no grounder was given, so passing both
+  dropped the bus. Pass a grounder built with the bus. Migration: `RAGQueryTool(retriever, event_bus=bus)` becomes
+  `RAGQueryTool(retriever, grounder=GroundedContextBuilder(event_bus=bus))`; the old keyword raises TypeError.
+- **Breaking:** `CompositeToolRegistry.get_tools_from_registry`, `registry_count`, `tool_count` and `__len__` are
+  removed: nothing read them. Migration: read `get_all_tools()` for the merged catalog, or ask the registry you hold
+  for its own tools.
+- **Breaking:** `save_agent_config` and `save_multi_agent_config` return None; the dict they returned was a second
+  spelling of `AgentFactory.export(...).model_dump(mode="json")`. Migration: read the saved document with
+  `AgentFactory.export` or `AgentFactory.read_document`. fair_prompt_optimizer's interface test reads the old dict and
+  migrates after 1.0.
 - **Breaking:** `SimpleAgent` has one loop guard, the repeated-call guard. The repeat-signature guard (the same tool
   calls on consecutive turns, whatever their results) and the consecutive-error guard (consecutive turns with a failed
   call) are removed, with their settings `agent.loop_guard.repeat_signature_threshold` and

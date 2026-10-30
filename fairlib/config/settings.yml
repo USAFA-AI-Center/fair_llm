@@ -139,7 +139,8 @@ agent:
   loop_guard:
     # Times one call is made in a run (the same tool, input and result) before
     # the guard trips, then at every later repeat. Each tripped turn ends with a
-    # note to the model naming the repeated calls. 0 disables the event and the note.
+    # note to the model naming the repeated calls. 0 disables the event and the
+    # note; otherwise at least 2, since one call is not a repeat.
     repeated_call_threshold: 2
     # On a trip the guard emits LoopGuardTrippedEvent; true also stops the run
     # with LoopGuardStoppedError at the first trip and commits no note. Off:

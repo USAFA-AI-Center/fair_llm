@@ -51,6 +51,15 @@ def test_the_repeated_call_threshold_is_refused_unless_an_exact_non_negative_int
             build_agent(real_memory_components, repeated_call_threshold=value)
 
 
+def test_a_repeated_call_threshold_of_1_is_refused_since_one_call_is_no_repeat(
+    real_memory_components, build_agent
+):
+    with pytest.raises(ConfigurationError, match="one call is not a repeat"):
+        build_agent(real_memory_components, repeated_call_threshold=1)
+    agent = build_agent(real_memory_components, repeated_call_threshold=2)
+    assert agent.repeated_call_threshold == 2
+
+
 def test_unset_counts_read_the_agent_settings_section(
     real_memory_components, build_agent, restore_settings_singleton
 ):

@@ -18,7 +18,6 @@ from pydantic import BaseModel, Field
 from fairlib import AbstractRetriever, AbstractTool
 from fairlib.core.errors import FairlibError, ToolInvocationError
 from fairlib.core.grounding import GroundedContext, GroundedSource, documents_from_hits
-from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.grounding import AbstractGroundedContextBuilder
 from fairlib.core.interfaces.tools import (
     SideEffect,
@@ -73,19 +72,19 @@ class RAGQueryTool(AbstractTool):
         top_k: int = 2,
         *,
         grounder: AbstractGroundedContextBuilder | None = None,
-        event_bus: AbstractEventBus | None = None,
     ) -> None:
         """
         Args:
             retriever: The retriever that queries the vector store.
             top_k: The number of results to return.
             grounder: Optional builder that numbers hits and adds a cite-only
-                instruction. Defaults to GroundedContextBuilder.
-            event_bus: Optional bus forwarded to the default grounder.
+                instruction. The default, GroundedContextBuilder(), has no bus
+                and reports no GroundingAppliedEvent; pass
+                GroundedContextBuilder(event_bus=bus) to report on bus.
         """
         self.retriever = retriever
         self.top_k = top_k
-        self.grounder = grounder or GroundedContextBuilder(event_bus=event_bus)
+        self.grounder = grounder or GroundedContextBuilder()
         self._session_sources: list[GroundedSource] = []
         self._next_index = 1
         # A threading.Lock rather than asyncio.Lock: marker assignment has no

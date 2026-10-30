@@ -315,7 +315,9 @@ class SimpleAgent(BaseAgent):
                 loop guard trips and LoopGuardTrippedEvent fires; every
                 later repeat fires one too. The result is the tool's own
                 observation text, before the post-tool hook and the action
-                verifier. 0 disables; None reads
+                verifier. 0 disables; otherwise at least 2, and 1 is
+                refused with ConfigurationError, since one call is not a
+                repeat. None reads
                 agent.loop_guard.repeated_call_threshold. A trip ends its
                 turn with one correction turn, after the observations,
                 holding one sentence per repeated call, so the model reads
@@ -413,6 +415,12 @@ class SimpleAgent(BaseAgent):
             "repeated_call_threshold",
             0,
         )
+        if self.repeated_call_threshold == 1:
+            raise ConfigurationError(
+                "SimpleAgent repeated_call_threshold=1 is refused: one call is "
+                "not a repeat, so the loop guard would trip on the first call "
+                "of every tool. Pass 0 to turn the guard off, or at least 2."
+            )
         self._stop_on_loop_guard_trip = bool(
             resolve_setting(None, "agent", "loop_guard", "stop_on_trip", required=True)
         )

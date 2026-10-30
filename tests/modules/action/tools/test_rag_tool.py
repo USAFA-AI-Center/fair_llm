@@ -188,6 +188,21 @@ class TestRAGQueryToolSessionGrounding:
         assert context is not None
         assert [s.marker for s in context.sources] == ["[S1]", "[S2]"]
 
+    def test_a_given_grounder_reports_on_the_bus_it_was_built_with(self):
+        from fairlib.core.event_bus import AgentEventBus
+        from fairlib.core.events import GroundingAppliedEvent
+        from fairlib.modules.memory.grounding import GroundedContextBuilder
+
+        bus = AgentEventBus()
+        seen: list[GroundingAppliedEvent] = []
+        bus.subscribe(GroundingAppliedEvent, seen.append)
+        tool = RAGQueryTool(
+            _FakeRetriever(), grounder=GroundedContextBuilder(event_bus=bus)
+        )
+        _use(tool, "q")
+        assert len(seen) == 1
+        assert seen[0].markers == ("[S1]", "[S2]")
+
 
 class TestRAGQueryToolHardening:
     """Injection defenses preserved from the pre-grounding tool: the query

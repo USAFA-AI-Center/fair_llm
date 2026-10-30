@@ -266,6 +266,126 @@ def test_composite_get_by_name_missing_raises():
         CompositeToolRegistry([ToolRegistry()]).get_by_name("nope")
 
 
+def test_composite_refuses_removing_a_registry_it_does_not_hold():
+    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
+
+    held = ToolRegistry()
+    held.register_tool(_NamedTool("kept"))
+    composite = CompositeToolRegistry([held])
+    with pytest.raises(ConfigurationError, match="is not one of its registries"):
+        composite.remove_registry(ToolRegistry())
+    assert composite.get_by_name("kept").name == "kept"
+
+
+def test_composite_refuses_a_second_removal_of_one_registry():
+    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
+
+    held = ToolRegistry()
+    composite = CompositeToolRegistry([held])
+    composite.remove_registry(held)
+    with pytest.raises(
+        ConfigurationError,
+        match="the ToolRegistry given to remove_registry is not one of its registries",
+    ):
+        composite.remove_registry(held)
+
+
+def test_composite_keeps_its_own_list_of_the_registries_it_is_given():
+    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
+
+    first, added, inserted = ToolRegistry(), ToolRegistry(), ToolRegistry()
+    first.register_tool(_NamedTool("first"))
+    added.register_tool(_NamedTool("added"))
+    inserted.register_tool(_NamedTool("inserted"))
+    given = [first]
+    composite = CompositeToolRegistry(given)
+    composite.add_registry(added)
+    composite.insert_registry(0, inserted)
+    composite.remove_registry(first)
+    assert given == [first]
+    assert set(composite.get_all_tools()) == {"added", "inserted"}
+
+
+def test_composite_takes_a_tuple_of_registries():
+    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
+
+    held = ToolRegistry()
+    held.register_tool(_NamedTool("from_tuple"))
+    assert CompositeToolRegistry((held,)).get_by_name("from_tuple").name == "from_tuple"
+
+
+def test_composite_refuses_a_bare_registry_in_place_of_a_list():
+    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
+
+    with pytest.raises(ConfigurationError) as caught:
+        CompositeToolRegistry(ToolRegistry())  # type: ignore[arg-type]
+    assert type(caught.value) is ConfigurationError
+    assert str(caught.value) == (
+        "CompositeToolRegistry takes a list of registries, not a ToolRegistry: "
+        "pass [registry]."
+    )
+
+
+def test_composite_refuses_a_constructor_argument_that_is_not_a_list():
+    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
+
+    with pytest.raises(
+        ConfigurationError,
+        match="CompositeToolRegistry takes a list of registries, not a dict.",
+    ):
+        CompositeToolRegistry({"local": ToolRegistry()})  # type: ignore[arg-type]
+
+
+def _refuse_a_member_through_init(member: object) -> None:
+    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
+
+    CompositeToolRegistry([ToolRegistry(), member])  # type: ignore[list-item]
+
+
+def _refuse_a_member_through_add(member: object) -> None:
+    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
+
+    CompositeToolRegistry().add_registry(member)  # type: ignore[arg-type]
+
+
+def _refuse_a_member_through_insert(member: object) -> None:
+    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
+
+    CompositeToolRegistry().insert_registry(0, member)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        _refuse_a_member_through_init,
+        _refuse_a_member_through_add,
+        _refuse_a_member_through_insert,
+    ],
+    ids=["init", "add_registry", "insert_registry"],
+)
+def test_composite_refuses_a_member_that_is_not_a_registry(entry):
+    with pytest.raises(ConfigurationError) as caught:
+        entry(_NamedTool("not_a_registry"))
+    assert type(caught.value) is ConfigurationError
+    assert str(caught.value) == (
+        "CompositeToolRegistry combines AbstractToolRegistry instances, not a "
+        "_NamedTool."
+    )
+
+
+def test_composite_refused_member_leaves_it_unchanged():
+    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
+
+    held = ToolRegistry()
+    held.register_tool(_NamedTool("kept"))
+    composite = CompositeToolRegistry([held])
+    with pytest.raises(ConfigurationError):
+        composite.add_registry("mcp")  # type: ignore[arg-type]
+    with pytest.raises(ConfigurationError):
+        composite.insert_registry(0, None)  # type: ignore[arg-type]
+    assert set(composite.get_all_tools()) == {"kept"}
+
+
 # The tool-name rule: a name every reply format can write.
 # Each str.splitlines separator: a name holding one is not one line.
 _LINE_BREAKS = [

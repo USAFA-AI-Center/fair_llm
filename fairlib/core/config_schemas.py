@@ -298,10 +298,22 @@ class LoopGuardSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     repeated_call_threshold: StrictInt = Field(default=2, ge=0, le=_COUNT_CEILING)
-    """Times one call is made in a run, the same tool, input and result, before the guard trips, then at every later repeat; 0 disables its event and its note."""
+    """Times one call is made in a run, the same tool, input and result, before the guard trips, then at every later repeat; 0 disables its event and its note, otherwise at least 2, since one call is not a repeat."""
 
     stop_on_trip: StrictBool = False
     """If True, the first trip raises LoopGuardStoppedError after its LoopGuardTrippedEvent and commits no note; off, every trip signals and commits a note to the model's context."""
+
+    @field_validator("repeated_call_threshold")
+    @classmethod
+    def _a_repeat_is_a_second_call(cls, value: int) -> int:
+        """Refuse a threshold of 1, which would trip on the first call of every tool."""
+        if value == 1:
+            raise PydanticCustomError(
+                "repeat_threshold_too_small",
+                "repeated_call_threshold must be 0 (off) or at least 2: one "
+                "call is not a repeat",
+            )
+        return value
 
 
 class AgentSettings(BaseModel):

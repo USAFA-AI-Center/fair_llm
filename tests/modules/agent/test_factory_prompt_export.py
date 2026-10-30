@@ -917,6 +917,28 @@ def test_save_multi_agent_config_round_trips_nested_workers(tmp_path):
     assert "alpha" in loaded.planner.tool_registry.get_all_tools()
 
 
+def test_the_save_functions_return_nothing_and_write_the_document(tmp_path):
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+    from fairlib.modules.agent.worker_tool import WorkerAgentTool
+
+    agent = _build_agent()
+    agent_path = tmp_path / "agent.json"
+    assert save_agent_config(agent, str(agent_path)) is None
+    assert (
+        AgentFactory.read_document(str(agent_path)).model_dump(mode="json")["agent"]
+        == _export_config(agent)["agent"]
+    )
+
+    llm = _mock_llm()
+    worker = WorkerAgentTool(_build_agent(), name="alpha", description="alpha worker")
+    team_path = tmp_path / "team.json"
+    assert (
+        save_multi_agent_config(build_worker_manager(llm, [worker]), str(team_path))
+        is None
+    )
+    assert team_path.is_file()
+
+
 def test_load_prompts_into_rejects_multi_agent_config(tmp_path):
     path = tmp_path / "team.json"
     path.write_text(
@@ -1622,7 +1644,7 @@ def test_composite_registry_rejects_nameless_tool():
             return TextResult(result="x")
 
     with pytest.raises(ConfigurationError, match="non-empty str name"):
-        CompositeToolRegistry(ToolRegistry()).register_tool(_NoName())
+        CompositeToolRegistry([ToolRegistry()]).register_tool(_NoName())
 
 
 def test_export_bare_planner_raises_typed_not_attribute_error():
@@ -1936,7 +1958,7 @@ def test_composite_and_mcp_registries_reject_final_answer_name():
     with pytest.raises(ConfigurationError, match="reserved"):
         ToolRegistry().register_tool(tool)
     with pytest.raises(ConfigurationError, match="reserved"):
-        CompositeToolRegistry(ToolRegistry()).register_tool(tool)
+        CompositeToolRegistry([ToolRegistry()]).register_tool(tool)
     mcp = MCPToolRegistry()
     with pytest.raises(ConfigurationError, match="reserved"):
         mcp.register_tool(tool)
@@ -2997,7 +3019,8 @@ def test_a_count_4_planner_round_trips_its_count(tmp_path):
     llm = _mock_llm()
     agent = _agent_over(ReActPlanner(llm, ToolRegistry(), max_actions_per_turn=4))
     path = tmp_path / "agent.json"
-    first = save_agent_config(agent, str(path))
+    save_agent_config(agent, str(path))
+    first = AgentFactory.read_document(str(path)).model_dump(mode="json")
 
     raw = json.loads(path.read_text())
     assert raw["agent"]["max_actions_per_turn"] == 4

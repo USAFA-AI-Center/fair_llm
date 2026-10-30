@@ -307,6 +307,7 @@ _LAZY_LOAD_MAP = {
     "ReplaceFileTool": "fairlib.modules.action.tools.builtin_tools.replace_file",
     "ReplaceResult": "fairlib.modules.action.tools.builtin_tools.replace_file",
     "ShellTool": "fairlib.modules.action.tools.builtin_tools.shell_tool",
+    "DEFAULT_SHELL_EXECUTABLES": "fairlib.modules.action.tools.builtin_tools.shell_tool",
     "ShellResult": "fairlib.modules.action.tools.builtin_tools.shell_tool",
     # Autograder Tools
     "RAGQueryTool": "fairlib.modules.action.tools.rag_tool",
@@ -640,6 +641,7 @@ __all__ = [
     "ReplaceFileTool",
     "ReplaceResult",
     "ShellTool",
+    "DEFAULT_SHELL_EXECUTABLES",
     "ShellResult",
     # Autograder Tools
     "RAGQueryTool",
@@ -944,6 +946,7 @@ if TYPE_CHECKING:
         ReplaceResult,
     )
     from fairlib.modules.action.tools.builtin_tools.shell_tool import (
+        DEFAULT_SHELL_EXECUTABLES,
         ShellResult,
         ShellTool,
     )
