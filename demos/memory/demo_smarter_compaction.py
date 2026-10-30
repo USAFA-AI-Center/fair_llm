@@ -140,7 +140,9 @@ async def show_layout(memory: SummarizingMemory, overhead: int) -> None:
 async def main() -> None:
     print("=== Smarter compaction on a live agent ===\n")
     print(f"Loading {MODEL_NAME} via HuggingFaceAdapter...")
-    llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=256)
+    llm = HuggingFaceAdapter(
+        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    )
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)

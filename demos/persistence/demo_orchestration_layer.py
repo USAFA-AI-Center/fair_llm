@@ -95,7 +95,9 @@ class _CrashOnceAgent(SimpleAgent):
 
 
 def _build_agent(budget: CostBudget, *, crash_once: bool = False) -> SimpleAgent:
-    llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=128)
+    llm = HuggingFaceAdapter(
+        MODEL_NAME, options={"max_tokens": 128, "do_sample": False}
+    )
     llm.bind_cost_budget(budget)
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())

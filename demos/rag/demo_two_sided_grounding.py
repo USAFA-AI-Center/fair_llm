@@ -98,7 +98,9 @@ def _print_report(title: str, report: CitationReport) -> None:
 async def main() -> None:
     print("=== Two-sided grounding: agent retrieval + citation verification ===")
     print(f"Loading {MODEL_NAME} via HuggingFaceAdapter...")
-    llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=256)
+    llm = HuggingFaceAdapter(
+        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    )
 
     # The agent's anatomy: one RAG tool, an executor, memory, and a planner.
     rag_tool = RAGQueryTool(InMemoryRetriever(KNOWLEDGE_BASE), top_k=2)

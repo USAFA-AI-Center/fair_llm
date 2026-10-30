@@ -54,7 +54,9 @@ def print_history(agent) -> None:
 
 async def main() -> None:
     print(f"Loading {MODEL_NAME} via HuggingFaceAdapter...")
-    llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=256)
+    llm = HuggingFaceAdapter(
+        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    )
 
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())

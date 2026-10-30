@@ -149,7 +149,9 @@ async def main() -> None:
     print(
         f"Loading {MODEL_NAME} via the HuggingFaceAdapter (first run downloads weights)..."
     )
-    llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512)
+    llm = HuggingFaceAdapter(
+        MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+    )
 
     # Two real specialist agents; the whole team shares one loaded model.
     researcher = create_worker(llm, [_CountryFactsTool()])

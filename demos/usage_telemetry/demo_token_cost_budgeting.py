@@ -79,7 +79,7 @@ async def demo_cost_gate() -> bool:
         rates=CostRates(usd_per_prompt_token=0.001, usd_per_completion_token=0.002),
         estimated_completion_tokens=16,
     )
-    llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=64)
+    llm = HuggingFaceAdapter(MODEL_NAME, options={"max_tokens": 64, "do_sample": False})
     registry = ToolRegistry()
     agent = SimpleAgent(
         llm=llm,

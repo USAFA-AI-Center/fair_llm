@@ -57,7 +57,9 @@ def show_tool_call(event: ToolCallPostEvent) -> None:
 
 def build_calculator_agent() -> SimpleAgent:
     """Assemble a small calculator agent used for both live and recovered runs."""
-    llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=256)
+    llm = HuggingFaceAdapter(
+        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    )
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
     executor = ToolExecutor(registry)

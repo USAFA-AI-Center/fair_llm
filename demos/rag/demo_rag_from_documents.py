@@ -151,7 +151,9 @@ async def demo_chroma_rag_agent() -> None:
 
     logger.info("Initializing RAG components...")
     try:
-        llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512)
+        llm = HuggingFaceAdapter(
+            MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+        )
         embedder = SentenceTransformerEmbedder()
         vector_store = ChromaDBVectorStore(
             # Telemetry off: the client sends no usage events.

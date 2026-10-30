@@ -224,7 +224,9 @@ async def main() -> None:
     print(
         f"Loading {MODEL_NAME} via the HuggingFaceAdapter (first run downloads weights)..."
     )
-    llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512)
+    llm = HuggingFaceAdapter(
+        MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+    )
     executor = ToolExecutor(registry, events=bus)
     # max_actions_per_turn=4: one reply may hold up to four tool calls.
     planner = ReActPlanner(llm, registry, max_actions_per_turn=4)
