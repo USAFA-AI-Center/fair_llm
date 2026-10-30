@@ -502,6 +502,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 ### custom_tools
 
   * `demos/custom_tools/demo_response_pool_template_cycling.py`: Cycle through reply templates in order, and persist the cursor.
+  * `demos/custom_tools/demo_per_run_tool_state.py`: Keep a tool's state for one agent run and start it again at the next with `on_run_start` and `ToolRunContext`.
   * `demos/custom_tools/demo_tool_catalog_and_validation.py`: One Pydantic schema writes a tool's catalog entry and validates its input, and a `ToolOutput` of your own decides, through `render()`, the observation the model reads.
   * `demos/custom_tools/demo_typed_tool_registry.py`: Scope an agent's tools to one group of a larger registry, and catch the lookups it refuses by type (`ToolLookupError` and its three kinds).
 
@@ -511,6 +512,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
   * `demos/planner/demo_custom_planner.py`: Write your own planner by implementing `AbstractPlanner`: a one-line CALL / ANSWER reply format, a tool catalog generated with `PromptBuilder`, the run's `generation_options` forwarded to the model, and a `SimpleAgent` run on it (Qwen2.5-7B).
   * `demos/planner/demo_multi_tool_turn.py`: Let a model issue several tool calls in one turn and run them in parallel, under `ToolExecutor(parallel_read_only=, max_parallel_tools=)`, with each `ScheduledGroup` printed (Qwen2.5-14B, greedy).
   * `demos/planner/demo_named_prompt_instructions.py`: Name prompt instructions and examples so one can be replaced or removed.
+  * `demos/planner/demo_temporal_context.py`: Tell the model what time it is with the Current Time section of the system prompt: `PromptBuilder.temporal_context` and the settings `prompts.temporal_context` / `prompts.temporal_context_time`.
   * `demos/planner/demo_reply_formats.py`: What each `ReActPlanner` reply format (`ReplyFormat.KEY_VALUE`, `ReplyFormat.JSON_ACTION`) asks the model to write, read off the rendered prompt (`capture_rendered_prompt=True`), and the `ToolCallBatch` a reply parses into; the planner is swapped through the `SimpleAgent.planner` setter (Qwen2.5-7B, `constrained_decoding=False`).
 
 ### file_tools
@@ -539,6 +541,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 
 ### events
 
+  * `demos/events/demo_custom_event_bus.py`: Run an agent on an event bus of your own (`AbstractEventBus`) that keeps a timeline of every event it carries, and emit your own `FairlibEvent`.
   * `demos/events/demo_event_bus.py`: Build a live activity monitor for an agent from event-bus subscriptions alone.
   * `demos/events/demo_streaming_agent.py`: Stream an agent's model calls as typed events and pick out the final answer.
   * `demos/events/demo_structured_trace_export.py`: Record an agent run as a trace of typed events, grouped by agent step, then a session of several runs with `TraceRecorder`, and read a failed run's trace from `agent.last_trace`.

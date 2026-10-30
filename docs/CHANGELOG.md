@@ -11,6 +11,11 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- New demos: `demos/planner/demo_temporal_context.py` (the Current Time prompt section, `PromptBuilder.temporal_context`
+  and the settings `prompts.temporal_context` / `prompts.temporal_context_time`),
+  `demos/custom_tools/demo_per_run_tool_state.py` (a tool's per-run state through `on_run_start` and `ToolRunContext`)
+  and `demos/events/demo_custom_event_bus.py` (an `AbstractEventBus` of your own carrying an agent run and the
+  application's own `FairlibEvent`).
 - The file_tools demos read each tool call's typed result from `ToolCallPostEvent.output` (`DirListing`,
   `GlobMatches`, `GrepResult`, `FileContent`, `ShellResult`, `EditResult`, `WriteResult`, `ReplaceResult`) and set
   `ReadFileTool(max_bytes=)`, `WriteFileTool(max_bytes=)`, `EditFileTool(max_bytes=)` and `ShellTool(executables=)`.
