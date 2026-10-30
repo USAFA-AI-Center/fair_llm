@@ -242,10 +242,12 @@ def _mcp_config() -> Any:
     return MCPServerConfig(name="server", command="true")
 
 
-def _tool_registry() -> Any:
+def _tool_executor() -> Any:
+    from fairlib.modules.action.executor import ToolExecutor
     from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
-    return ToolRegistry()
+    return ToolExecutor(ToolRegistry(), BasicSecurityManager())
 
 
 # (module, packages made unimportable, construction, extra, package)
@@ -285,7 +287,7 @@ _CONSTRUCTED = [
     pytest.param(
         "fairlib.modules.mcp.server.mcp_server",
         ("mcp",),
-        lambda module: module.MCPServer(_tool_registry()),
+        lambda module: module.MCPServer(_tool_executor()),
         "mcp",
         "mcp",
         id="mcp-server",

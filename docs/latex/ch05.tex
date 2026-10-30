@@ -289,8 +289,9 @@ from \texttt{fairlib}.
   \texttt{mcp\_tool\_adapter.py}) are internal to the package.
 \item
   \textbf{\texttt{modules/mcp/server/mcp\_server.py} --- \texttt{MCPServer}:}
-  Allows a FAIR agent or tool to be exposed as an MCP server, making it callable
-  by other MCP clients such as Claude Desktop.
+  Exposes the tools of an executor as an MCP server, making them callable by
+  other MCP clients such as Claude Desktop. Every call goes through that
+  executor, so its security manager applies.
 \item
   \textbf{\texttt{CompositeToolRegistry}} (in \texttt{modules/action/tools/composite\_registry.py}):
   Merges multiple \texttt{AbstractToolRegistry} instances into a single interface

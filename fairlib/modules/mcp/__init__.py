@@ -13,5 +13,5 @@ Client usage:
     await mcp.close_all()
 
 Server usage:
-    MCPServer(registry).run()
+    MCPServer(ToolExecutor(registry, security_manager)).run()
 """

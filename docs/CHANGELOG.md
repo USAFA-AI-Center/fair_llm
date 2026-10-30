@@ -11,6 +11,26 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- **Breaking:** `MCPServer` takes the `AbstractToolExecutor` that dispatches its tool calls as its required first
+  argument, `tool_executor`, in place of `tool_registry`: it serves the tools in `tool_executor.tool_registry`, and
+  every call a client makes goes through that executor, so its security manager's input scan, egress check and
+  capability bag apply. A value that is not an `AbstractToolExecutor`, or an executor whose `tool_registry` is not an
+  `AbstractToolRegistry`, is refused with `ConfigurationError` (its message names the migration), and so is an
+  executor whose `security_manager` is None, since an MCP server faces external clients. A call the executor fails
+  with an untyped exception, or answers with a value that is not a str, reaches the client as a tool error bounded to
+  4000 characters (the untyped raise is logged once with its traceback); a call refused by the server's security
+  configuration reads "refused by the server's security configuration", with the detail logged on the server.
+  `prompts=` and `resources=` must be a list or tuple of `MCPPromptSpec` / `MCPResourceSpec`. `MCPServer(version=...)`
+  reaches the client as the initialization's `server_version`, a resource is read with its `mime_type`, and a
+  prompts/get or resources/read for a name or URI the server does not serve fails with `ConfigurationError` naming it
+  (bounded to 80 characters). `MCPServer` has no `name`, `version`, `tool_count`, `prompt_count` or `resource_count`
+  properties. Migration: `MCPServer(registry)` becomes `MCPServer(ToolExecutor(registry, BasicSecurityManager()))`.
+- **Breaking:** `MCPPromptSpec`, `MCPPromptArgument` and `MCPResourceSpec` refuse a bad field with
+  `ConfigurationError` when built: a role other than "user" or "assistant", a text, name or URI that is not a string,
+  an empty prompt name, argument name or resource URI, a `required` that is not a bool, an argument name used twice,
+  and messages or arguments that are not tuples of the declared shape (a message is a (role, text) pair). `render`
+  leaves a placeholder that does not render (a missing attribute or index) as written. Migration: pass messages and
+  arguments as tuples, roles "user" or "assistant", and str fields.
 - **Breaking:** an adopter evaluates their own agent on their own tasks. `AbstractEvaluationComposition`
   (`fairlib.core.interfaces.evaluation`) declares `build_agent(task, workspace) -> BaseAgent`: a new agent for every
   run of a task, its file tools rooted at the run's fresh workspace, its run publishing on `agent.events`.

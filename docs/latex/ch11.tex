@@ -419,8 +419,14 @@ The MCP components an application uses are importable from \texttt{fairlib}:
   \texttt{ToolExecutor} and the planner sees a unified tool list regardless of
   whether each tool comes from a local class or a remote MCP server.
 \item
-  \textbf{\texttt{MCPServer}} --- allows a FAIR agent or tool to be \emph{served} as
-  an MCP server so that other MCP clients (including Claude Desktop) can call it.
+  \textbf{\texttt{MCPServer}} --- \emph{serves} the tools of a
+  \texttt{ToolExecutor} as an MCP server so that other MCP clients (including
+  Claude Desktop) can call them. It dispatches every call through that
+  executor, so the executor's security manager screens every call a client
+  makes:
+  \texttt{MCPServer(ToolExecutor(registry, BasicSecurityManager())).run()}.
+  The executor must hold a security manager, since every caller is external;
+  an executor without one is refused with \texttt{ConfigurationError}.
 \end{itemize}
 
 \subsection{Composing Local and MCP Tools}\label{two-mcp-integration-patterns}
