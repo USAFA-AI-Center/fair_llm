@@ -11,6 +11,11 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- `demos/reliability/demo_circuit_breaker.py` teaches the MAL circuit breaker: `breaker.*` set through
+  `settings_overlay` around an `OllamaAdapter`'s construction, a local proxy in front of Ollama answering HTTP 503,
+  five `SERVER_ERROR` failures opening the breaker with a `BreakerStateChangeEvent`, later calls refused in
+  milliseconds as `CIRCUIT_OPEN`, and after the cooldown a half-open probe the real server answers, closing the
+  breaker before the model's answer.
 - `demos/security/demo_network_egress.py` teaches a tool's `network_egress` and `reaches_network` declarations under
   `BasicSecurityManager(allowed_egress=)`: an allowlisted target dispatches, while an off-list target and an undeclared
   network tool are refused before the tool runs, with `NetworkEgressDeniedEvent`.

@@ -525,6 +525,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 
   * `demos/reliability/demo_action_verifier.py`: An action verifier checks the file an edit left on disk.
   * `demos/reliability/demo_arun_validator.py`: A validator on arun holds every answer to a JSON schema: a Pydantic model parses each final answer, and a rejected one is rewritten with the schema's error as feedback.
+  * `demos/reliability/demo_circuit_breaker.py`: `breaker.enabled` makes a failing provider fail fast, then recover: behind a local proxy that answers HTTP 503, five `SERVER_ERROR` calls open the breaker (`BreakerStateChangeEvent`), later calls fail at once with `CIRCUIT_OPEN`, and after the outage ends and `cooldown_seconds` pass, the half-open probe reaches the real Ollama server and the breaker closes.
   * `demos/reliability/demo_error_routing.py`: Every failure out of arun is a typed `FairlibError`, and its kind chooses the action: an `OllamaAdapter` with nothing listening at its host (`CONNECTION`), one whose server never answers until its `timeout` ends the call (`TIMEOUT`), an assistant `Message` as input (`InvalidAgentInputError`), then a real model's answer.
   * `demos/reliability/demo_lifecycle_hooks.py`: Lifecycle hooks veto or modify a tool call inside the agent loop.
   * `demos/reliability/demo_tool_retry.py`: A flaky tool is retried by the agent, not by your code: a READ_ONLY tool raises a retryable `ToolInvocationError` of kind `TIMEOUT` twice, and `max_tool_retries=2` re-dispatches it with a `ToolCallRetryEvent` before each retry.
