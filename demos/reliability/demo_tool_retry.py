@@ -52,6 +52,7 @@ from fairlib import (
     ToolCallRetryEvent,
     ToolExecutor,
     ToolInvocationError,
+    ToolOutput,
     ToolRegistry,
     WorkingMemory,
 )
@@ -76,7 +77,7 @@ class OrderStatusTool(AbstractTool):
     def __init__(self) -> None:
         self.calls = 0
 
-    async def acall(self, tool_input: OrderStatusInput) -> TextResult:
+    async def acall(self, tool_input: OrderStatusInput) -> ToolOutput:
         self.calls += 1
         if self.calls <= BUSY_CALLS:
             raise ToolInvocationError(

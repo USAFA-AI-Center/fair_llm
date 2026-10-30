@@ -53,6 +53,7 @@ from fairlib import (
     TextResult,
     ToolCallPostEvent,
     ToolExecutor,
+    ToolOutput,
     ToolRegistry,
     WorkingMemory,
 )
@@ -91,7 +92,7 @@ class ExchangeRateTool(AbstractTool):
     # A host on the allowlist, so a call dispatches.
     network_egress = [("rates.example.com", 443)]
 
-    async def acall(self, tool_input: CurrencyPair) -> TextResult:
+    async def acall(self, tool_input: CurrencyPair) -> ToolOutput:
         # A real tool would fetch from rates.example.com; this one answers
         # locally, because the executor checks the declaration, not the traffic.
         print(f"  exchange_rate body ran for {tool_input.base}->{tool_input.quote}")
@@ -107,7 +108,7 @@ class StockQuoteTool(AbstractTool):
     # A declared host that is not on the allowlist.
     network_egress = [("quotes.example.net", 443)]
 
-    async def acall(self, tool_input: TickerSymbol) -> TextResult:
+    async def acall(self, tool_input: TickerSymbol) -> ToolOutput:
         print(f"  stock_quote body ran for {tool_input.symbol}")
         return TextResult(result=f"{tool_input.symbol}: 41.17 USD")
 
@@ -121,7 +122,7 @@ class HeadlinesTool(AbstractTool):
     # It connects somewhere, but it does not say where.
     reaches_network = True
 
-    async def acall(self, tool_input: NoInput) -> TextResult:
+    async def acall(self, tool_input: NoInput) -> ToolOutput:
         print("  headlines body ran")
         return TextResult(result="Local team wins the cup.")
 

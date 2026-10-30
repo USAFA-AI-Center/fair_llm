@@ -47,6 +47,7 @@ from fairlib import (
     TextResult,
     ToolCallPostEvent,
     ToolExecutor,
+    ToolOutput,
     ToolRegistry,
     WorkingMemory,
 )
@@ -75,7 +76,7 @@ class SaveNoteTool(AbstractTool):
     def __init__(self) -> None:
         self.saved: list[str] = []
 
-    async def acall(self, tool_input: Note) -> TextResult:
+    async def acall(self, tool_input: Note) -> ToolOutput:
         print("  save_note body ran")
         self.saved.append(tool_input.text)
         return TextResult(result=f"Saved note {len(self.saved)}.")

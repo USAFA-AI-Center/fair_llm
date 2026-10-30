@@ -61,6 +61,7 @@ from fairlib import (
     TextResult,
     ToolCallPostEvent,
     ToolExecutor,
+    ToolOutput,
     ToolRegistry,
     WorkingMemory,
     __version__,
@@ -123,7 +124,7 @@ class LogbookTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: NoInput) -> TextResult:
+    async def acall(self, tool_input: NoInput) -> ToolOutput:
         return TextResult(result=LOGBOOK)
 
 
