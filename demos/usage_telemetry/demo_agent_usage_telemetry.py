@@ -1,27 +1,42 @@
 # <NEEDS_WORK>
 """
-Token counts and stop reason of every model call, read from the agent's events.
+Token counts and stop reason of every model call, and what a LENGTH stop does to a run.
 
 Overview:
-    One SimpleAgent on HuggingFaceAdapter asks the same question twice. The
-    first run uses the default generation options. The second passes
-    generation_options={"max_tokens": 6} through arun, so every reply is cut
-    off. A listener on the agent's bus prints each model call's telemetry as
-    the call finishes.
+    One SimpleAgent on HuggingFaceAdapter asks the same question three times,
+    and a listener on the agent's bus prints each model call's telemetry as
+    the call finishes. The first run uses the adapter's own output budget.
+    The second passes generation_options={"max_tokens": ...} through arun
+    with one token less than the first reply used: the model writes the same
+    answer but has no room left for its end-of-sequence token, so the call
+    stops on LENGTH. The agent cannot tell a whole answer from a cut one, so
+    it returns the answer as written and fires TruncatedFinalAnswerEvent.
+    The third run cuts the model off mid-answer under a 40-token budget,
+    with the length-retry policy turned on in settings, so the cut turn is
+    asked again with a larger budget.
 
 Teaches:
     - ModelInvocationEvent: one per model call, with its token counts, stop
         reason, outcome and wall-clock time
+    - ModelInvocationOutcome: whether the adapter returned a reply at all; a
+        reply cut off by its budget is still COMPLETED
     - arun(generation_options={"max_tokens": ...}): an output budget for one
         run, with no change to the model or the agent
     - DoneReason.LENGTH: the stop reason of a reply cut off by its budget,
         which code branches on without reading the provider's own wording
+    - TruncatedFinalAnswerEvent: a final answer returned although its model
+        call stopped on LENGTH, with the step, the text and the usage
+    - limits.agent.length_retry_max_tokens_step and
+        length_retry_max_tokens_ceiling: the length-retry policy, off (0) by
+        default; set here for one run with settings_overlay
 
 You will see:
-    A block per model call. In the first run the calls stop with
-    done_reason=stop and the agent answers. Under the 6-token budget every
-    call reads done_reason=length, and the run ends with PlannerParseError,
-    because no planner turn fits in 6 tokens.
+    A block per model call. The first run's call stops with
+    done_reason=stop and the agent answers. In the second run the call reads
+    done_reason=length, TruncatedFinalAnswerEvent prints the answer, and that
+    answer is what arun returns. In the third run the first call is cut off
+    at 40 tokens, the next call runs with the budget the policy raised it to
+    and stops on its own, and the whole answer is returned.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -41,15 +56,24 @@ from fairlib import (
     DoneReason,
     HuggingFaceAdapter,
     ModelInvocationEvent,
-    PlannerParseError,
+    ModelInvocationOutcome,
     ReActPlanner,
     SimpleAgent,
+    TruncatedFinalAnswerEvent,
     WorkingMemory,
+    settings_overlay,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 QUESTION = "In three sentences, why does the sky look blue?"
-BUDGET = 6
+CUT_BUDGET = 40
+
+# The length-retry policy: a planner turn cut off on LENGTH is asked again
+# with max_tokens raised by the step, never past the ceiling.
+LENGTH_RETRY_POLICY = {
+    "limits.agent.length_retry_max_tokens_step": 100,
+    "limits.agent.length_retry_max_tokens_ceiling": 120,
+}
 
 
 def describe(event: ModelInvocationEvent) -> None:
@@ -58,6 +82,9 @@ def describe(event: ModelInvocationEvent) -> None:
         f"  model call: {event.provider}/{event.model_name}, "
         f"outcome={event.outcome.value}, {event.duration_ms:.0f} ms measured by fairlib"
     )
+    if event.outcome is ModelInvocationOutcome.FAILED:
+        print(f"    the call raised {event.error_type}")
+        return
     usage = event.usage
     if usage is None:
         print("    the provider reported no usage")
@@ -75,10 +102,21 @@ def describe(event: ModelInvocationEvent) -> None:
         print("    the reply was cut off by its output budget")
 
 
+def report_truncated(event: TruncatedFinalAnswerEvent) -> None:
+    """Print the final answer the agent returns although its call stopped on LENGTH."""
+    print(
+        f"  TruncatedFinalAnswerEvent: step={event.step}, "
+        f"completion_tokens={event.usage.completion_tokens}"
+    )
+    print(f"    output: '{event.output}'")
+
+
 async def main() -> None:
-    llm = HuggingFaceAdapter(MODEL_NAME)
-    # stateless: each run starts from an empty memory, so both runs send the
-    # same prompt and their token counts compare directly.
+    llm = HuggingFaceAdapter(
+        MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+    )
+    # stateless: each run starts from an empty memory, so every run sends
+    # the same prompt and their token counts compare directly.
     agent = SimpleAgent(
         llm=llm,
         planner=ReActPlanner(llm),
@@ -86,24 +124,43 @@ async def main() -> None:
         max_steps=3,
         stateless=True,
     )
+    calls: list[ModelInvocationEvent] = []
+    agent.events.subscribe(ModelInvocationEvent, calls.append)
     agent.events.subscribe(ModelInvocationEvent, describe)
+    agent.events.subscribe(TruncatedFinalAnswerEvent, report_truncated)
 
-    print("--- default generation options ---")
+    print("--- the adapter's own budget of 512 tokens ---")
     answer = await agent.arun(QUESTION)
-    print(f"answer: {answer!r}")
+    print(f"answer: '{answer}'")
 
-    print(f"\n--- generation_options={{'max_tokens': {BUDGET}}} ---")
-    try:
-        answer = await agent.arun(QUESTION, generation_options={"max_tokens": BUDGET})
-    except PlannerParseError as exc:
-        # The agent retries a cut-off turn; when every attempt is cut off
-        # too, the run ends on the typed parse error.
-        print(
-            f"the run ended with {type(exc).__name__}: every planner turn was "
-            f"cut off at {BUDGET} tokens"
+    first_reply = calls[-1].usage
+    if first_reply is None or first_reply.completion_tokens is None:
+        print("this backend reported no completion tokens to size a budget from")
+        return
+    # The count includes the end-of-sequence token, so one token less lets
+    # the model write the same answer and stops it before it can say it is
+    # done.
+    exact_budget = first_reply.completion_tokens - 1
+    print(f"\n--- generation_options={{'max_tokens': {exact_budget}}} ---")
+    answer = await agent.arun(QUESTION, generation_options={"max_tokens": exact_budget})
+    print(f"answer: '{answer}'")
+
+    # The planner reads the final answer as one JSON object, so an answer
+    # cut off mid-sentence leaves the object open and the turn fails to
+    # parse. With the policy off, the agent asks again at the same budget
+    # and the run ends on PlannerParseError. With it on, the retry gets
+    # max_tokens raised by the step, up to the ceiling.
+    print(
+        f"\n--- generation_options={{'max_tokens': {CUT_BUDGET}}} "
+        f"under {LENGTH_RETRY_POLICY} ---"
+    )
+    # settings_overlay sets the policy for this block only and restores the
+    # packaged values (both 0, the policy off) when the block ends.
+    with settings_overlay(LENGTH_RETRY_POLICY):
+        answer = await agent.arun(
+            QUESTION, generation_options={"max_tokens": CUT_BUDGET}
         )
-    else:
-        print(f"answer: {answer!r}")
+    print(f"answer: '{answer}'")
 
 
 if __name__ == "__main__":

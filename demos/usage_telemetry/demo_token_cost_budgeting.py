@@ -1,22 +1,39 @@
 # <NOT_REVIEWED>
 """
-CostBudget lets one model call through, then refuses the next.
+CostBudget lets a model call through, then refuses the next, and names the ceiling it hit.
 
 Overview:
-    A SimpleAgent runs under a session cost ceiling above one call's estimate and
-    below two, so the first call runs and its spend is settled from the reported
-    token usage, and the next is refused. Then a security manager allows one
-    EXTERNAL tool call and refuses the second.
+    A SimpleAgent runs under a CostBudget whose session ceiling and day
+    ceiling are both above one call's estimate and below two. The first call
+    runs, and its spend is settled from the reported token usage into the
+    session total and into a day ledger file. The next call is refused; the
+    session ceiling is checked first, so the refusal names it. A second
+    budget is then built from settings on the same ledger, as another
+    process would build one: its session has spent nothing, and its day
+    spend is read from the ledger. Last, a security manager allows one
+    EXTERNAL tool call and refuses the second. Each refusal is routed by
+    its BudgetScope.
 
 Teaches:
-    - CostBudget, CostRates: a session USD ceiling and the per-token prices
+    - CostBudget(session_usd_ceiling=, day_usd_ceiling=, day_ledger_path=):
+        a session ceiling, and a UTC-day ceiling shared through a ledger file
+        by every budget on it
+    - CostRates: the per-token prices behind every estimate and settle
+    - CostBudget.estimate_call_usd: the pre-call estimate of a message list
+    - CostBudget.cost_usd: a call's Usage priced at the budget's rates
+    - CostBudget.from_settings: a budget built from limits.budget.*, set
+        here for one block with settings_overlay
     - BudgetExceededError, BudgetExceededEvent: the typed refusal and its event
+    - BudgetScope: which ceiling a refusal names (SESSION, DAY, EXTERNAL_TOOL)
     - BasicSecurityManager(external_call_ceiling=): caps calls to tools declared
         SideEffect.EXTERNAL
 
 You will see:
-    The settled spend after the first call, the second call refused with its
-    limit and estimate, then the second EXTERNAL tool call refused.
+    The estimate of the question alone, then the first call's Usage priced
+    at the rates beside the settled session and day totals. The second call
+    refused on scope session, with the estimate of the whole prompt the
+    model would have read. The second budget's session and day spend. Then
+    the second EXTERNAL tool call refused on scope external_tool.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -31,6 +48,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import tempfile
+from pathlib import Path
 
 from pydantic import BaseModel
 
@@ -39,9 +58,12 @@ from fairlib import (
     BasicSecurityManager,
     BudgetExceededError,
     BudgetExceededEvent,
+    BudgetScope,
     CostBudget,
     CostRates,
     HuggingFaceAdapter,
+    Message,
+    ModelInvocationEvent,
     ReActPlanner,
     SideEffect,
     SimpleAgent,
@@ -50,100 +72,145 @@ from fairlib import (
     ToolOutput,
     ToolRegistry,
     WorkingMemory,
+    settings_overlay,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+QUESTION = "Reply with exactly the word ok."
+USD_PER_PROMPT_TOKEN = 0.001
+USD_PER_COMPLETION_TOKEN = 0.002
+# One call's estimate at these rates is about 0.32 USD, so a 0.5 USD
+# ceiling lets one call through and refuses the second.
+CEILING_USD = 0.5
 
 
-class _Empty(BaseModel):
+class NoInput(BaseModel):
     pass
 
 
-class _ExternalPing(AbstractTool):
+class PingTool(AbstractTool):
     name = "external_ping"
     description = "counts against the EXTERNAL budget"
-    input_schema = _Empty
+    input_schema = NoInput
     output_schema = TextResult
     side_effect = SideEffect.EXTERNAL
 
-    async def acall(self, tool_input: _Empty) -> ToolOutput:
+    async def acall(self, tool_input: NoInput) -> ToolOutput:
         return TextResult(result="pong")
 
 
-async def demo_cost_gate() -> bool:
-    seen: list[BudgetExceededEvent] = []
-    # Ceiling above one real-prompt estimate (~0.35 USD at these rates) and
-    # below two, so the first call settles from Usage and a later call refuses.
-    budget = CostBudget(
-        session_usd_ceiling=0.5,
-        rates=CostRates(usd_per_prompt_token=0.001, usd_per_completion_token=0.002),
-        estimated_completion_tokens=16,
+def report_exceeded(event: BudgetExceededEvent) -> None:
+    """Print the event a budget publishes the first time a ceiling is crossed."""
+    print(
+        f"  BudgetExceededEvent: scope={event.scope.value} limit={event.limit} "
+        f"observed={event.observed:.4f}"
     )
-    llm = HuggingFaceAdapter(MODEL_NAME, options={"max_tokens": 64, "do_sample": False})
-    registry = ToolRegistry()
+
+
+def report_refusal(exc: BudgetExceededError) -> None:
+    """Print a refusal and the ceiling its scope names."""
+    print(f"  refused: scope={exc.scope.value} limit={exc.limit}")
+    if exc.scope is BudgetScope.SESSION:
+        print(f"    this budget's own spend so far: {exc.observed:.4f} USD")
+    elif exc.scope is BudgetScope.DAY:
+        print(f"    today's spend on the ledger, every budget: {exc.observed:.4f} USD")
+    else:
+        print(f"    EXTERNAL tool calls already made: {exc.observed:.0f}")
+    if exc.estimate is not None:
+        print(f"    estimate of the refused call: {exc.estimate:.4f} USD")
+
+
+def build_agent(llm: HuggingFaceAdapter, budget: CostBudget) -> SimpleAgent:
+    """An agent with no tools whose every model call is gated by budget."""
     agent = SimpleAgent(
         llm=llm,
-        planner=ReActPlanner(llm, registry),
-        tool_executor=ToolExecutor(registry, BasicSecurityManager()),
+        planner=ReActPlanner(llm),
         memory=WorkingMemory(),
         max_steps=2,
         budget=budget,
     )
-    agent.events.subscribe(BudgetExceededEvent, seen.append)
-    print(f"--- cost gate on {MODEL_NAME} ---")
-    print(f"ceiling=0.5 USD; session_spent before run={budget.session_spent_usd:.6f}")
-    first_ok = False
-    try:
-        answer = await agent.arun("Reply with exactly the word ok.")
-        print(f"first call answered: {answer!r}")
-        print(f"settled spend after first call={budget.session_spent_usd:.6f} USD")
-        first_ok = budget.session_spent_usd > 0.0
-    except BudgetExceededError as exc:
-        print(
-            f"unexpected first-call refusal: scope={exc.scope} "
-            f"limit={exc.limit} observed={exc.observed} estimate={exc.estimate}"
+    agent.events.subscribe(BudgetExceededEvent, report_exceeded)
+    return agent
+
+
+async def main() -> None:
+    llm = HuggingFaceAdapter(MODEL_NAME, options={"max_tokens": 64, "do_sample": False})
+    rates = CostRates(
+        usd_per_prompt_token=USD_PER_PROMPT_TOKEN,
+        usd_per_completion_token=USD_PER_COMPLETION_TOKEN,
+    )
+    with tempfile.TemporaryDirectory() as folder:
+        ledger = Path(folder) / "day_ledger.json"
+
+        print(f"--- session and day ceilings of {CEILING_USD} USD on {MODEL_NAME} ---")
+        budget = CostBudget(
+            session_usd_ceiling=CEILING_USD,
+            day_usd_ceiling=CEILING_USD,
+            rates=rates,
+            estimated_completion_tokens=16,
+            day_ledger_path=ledger,
         )
-        return False
+        agent = build_agent(llm, budget)
+        calls: list[ModelInvocationEvent] = []
+        agent.events.subscribe(ModelInvocationEvent, calls.append)
 
-    refused = False
-    try:
-        await agent.arun("Reply with exactly the word ok again.")
-        print("unexpected: second call allowed")
-    except BudgetExceededError as exc:
-        print(f"refused: scope={exc.scope} limit={exc.limit} observed={exc.observed}")
-        print(f"estimate={exc.estimate}")
-        refused = True
-    print(f"settled spend after run={budget.session_spent_usd:.6f} USD")
-    print(f"BudgetExceededEvent count={len(seen)}")
-    return first_ok and refused and len(seen) >= 1
+        question_only = budget.estimate_call_usd(
+            llm, [Message(role="user", content=QUESTION)]
+        )
+        print(f"estimate of the question alone: {question_only:.4f} USD")
+        answer = await agent.arun(QUESTION)
+        print(f"first call answered: '{answer}'")
+        usage = calls[-1].usage
+        if (
+            usage is not None
+            and usage.prompt_tokens is not None
+            and usage.completion_tokens is not None
+        ):
+            priced = budget.cost_usd(usage.prompt_tokens, usage.completion_tokens)
+            print(
+                f"  usage: prompt={usage.prompt_tokens} "
+                f"completion={usage.completion_tokens}, priced at {priced:.4f} USD"
+            )
+        print(f"  session spent: {budget.session_spent_usd:.4f} USD")
+        print(f"  day spent:     {budget.day_spent_usd:.4f} USD")
 
+        try:
+            answer = await agent.arun(QUESTION)
+            print(f"second call answered: '{answer}'")
+        except BudgetExceededError as exc:
+            report_refusal(exc)
 
-async def demo_external_budget() -> bool:
+        # A budget is one session; the day ledger outlives it. Another
+        # process configured with the same ledger path starts its own
+        # session at 0 and reads today's spend from the file.
+        print("\n--- a budget built from settings, on the same day ledger ---")
+        overlay = {
+            "limits.budget.day_usd_ceiling": CEILING_USD,
+            "limits.budget.usd_per_prompt_token": USD_PER_PROMPT_TOKEN,
+            "limits.budget.usd_per_completion_token": USD_PER_COMPLETION_TOKEN,
+            "limits.budget.estimated_completion_tokens": 16,
+            "limits.budget.day_ledger_path": str(ledger),
+        }
+        with settings_overlay(overlay):
+            next_budget = CostBudget.from_settings()
+        print(f"  session spent: {next_budget.session_spent_usd:.4f} USD")
+        print(
+            f"  day spent:     {next_budget.day_spent_usd:.4f} USD, read from the ledger"
+        )
+
+    print("\n--- EXTERNAL tool-call budget ---")
     security = BasicSecurityManager(external_call_ceiling=1)
     registry = ToolRegistry()
-    registry.register_tool(_ExternalPing())
+    registry.register_tool(PingTool())
     executor = ToolExecutor(registry, security_manager=security)
-    print("--- EXTERNAL tool-call budget ---")
     await executor.aexecute("external_ping", {})
-    print(f"after first call: count={security.get_external_tool_count()}")
-    ok = False
+    print(f"after the first call: count={security.get_external_tool_count()}")
     try:
         await executor.aexecute("external_ping", {})
-        print("unexpected: second EXTERNAL call allowed")
+        print("the second EXTERNAL call ran")
     except BudgetExceededError as exc:
-        print(f"refused second call: scope={exc.scope} limit={exc.limit}")
-        ok = True
-    return ok
-
-
-def main() -> None:
-    cost_ok = asyncio.run(demo_cost_gate())
-    external_ok = asyncio.run(demo_external_budget())
-    if cost_ok and external_ok:
-        print("demo_token_cost_budgeting: ok")
-    else:
-        print("demo_token_cost_budgeting: incomplete")
+        report_refusal(exc)
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())

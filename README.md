@@ -544,8 +544,8 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 
 ### usage_telemetry
 
-  * `demos/usage_telemetry/demo_agent_usage_telemetry.py`: A `SimpleAgent` on HuggingFace reports each model call's token counts, stop reason and wall-clock time through `ModelInvocationEvent` on its own bus, and `generation_options={"max_tokens": 6}` on `arun` cuts every reply off with `DoneReason.LENGTH` (`FAIR_LLM_DEMO_MODEL`).
-  * `demos/usage_telemetry/demo_token_cost_budgeting.py`: CostBudget lets one model call through, then refuses the next.
+  * `demos/usage_telemetry/demo_agent_usage_telemetry.py`: Every model call's token counts and stop reason from `ModelInvocationEvent`, and what a LENGTH stop does to a run: `TruncatedFinalAnswerEvent`, and the `limits.agent.length_retry_*` policy that asks a cut turn again with a larger budget (Qwen2.5-7B through the `HuggingFaceAdapter`).
+  * `demos/usage_telemetry/demo_token_cost_budgeting.py`: `CostBudget` session and day ceilings with a day ledger shared across budgets, a budget built from settings, a call priced and estimated, and refusals routed by `BudgetScope`; plus `BasicSecurityManager`'s EXTERNAL call ceiling.
   * `demos/usage_telemetry/demo_usage_telemetry.py`: Read the token counts, duration and stop reason an adapter attaches to a reply.
 
 ### security

@@ -11,6 +11,12 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- `demos/usage_telemetry/demo_agent_usage_telemetry.py` shows `TruncatedFinalAnswerEvent` on a whole answer whose
+  call stopped on LENGTH, and the `limits.agent.length_retry_max_tokens_step` / `length_retry_max_tokens_ceiling`
+  policy asking a cut turn again; the run that ended in `PlannerParseError` is gone (that is
+  `demo_parse_error_recovery`'s lesson). `demos/usage_telemetry/demo_token_cost_budgeting.py` shows `BudgetScope`,
+  `CostBudget(day_usd_ceiling=, day_ledger_path=)`, `CostBudget.from_settings` reading the same ledger, `cost_usd` and
+  `estimate_call_usd`, with its taught `arun` calls in `main()`.
 - `demos/custom_tools/demo_response_pool_template_cycling.py` teaches the pool without a loop guard: its tool returns a
   different redirect on every call, so the repeated-call guard never trips there. `demos/events/demo_event_bus.py`,
   `demos/security/demo_bounded_tool_evaluation.py` and `demos/autograders/autograder_common.py` print a trip's step,
