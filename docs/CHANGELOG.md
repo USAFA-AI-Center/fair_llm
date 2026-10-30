@@ -11,6 +11,11 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- `demos/security/demo_network_egress.py` teaches a tool's `network_egress` and `reaches_network` declarations under
+  `BasicSecurityManager(allowed_egress=)`: an allowlisted target dispatches, while an off-list target and an undeclared
+  network tool are refused before the tool runs, with `NetworkEgressDeniedEvent`.
+  `demos/security/demo_input_validation.py` teaches the executor's pre-dispatch input screen: a tool input matching a
+  security-manager pattern is refused and the tool never runs.
 - `demos/reliability/demo_tool_retry.py` teaches tool retry: a READ_ONLY tool raises a retryable `ToolInvocationError`
   of kind `TIMEOUT` twice, and `SimpleAgent(max_tool_retries=2)` re-dispatches it after the tool's `retry_after`, with a
   `ToolCallRetryEvent` before each retry. `demos/reliability/demo_error_routing.py` teaches that every failure out of
