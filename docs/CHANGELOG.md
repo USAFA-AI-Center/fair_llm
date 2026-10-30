@@ -11,6 +11,12 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- `demos/reliability/demo_tool_retry.py` teaches tool retry: a READ_ONLY tool raises a retryable `ToolInvocationError`
+  of kind `TIMEOUT` twice, and `SimpleAgent(max_tool_retries=2)` re-dispatches it after the tool's `retry_after`, with a
+  `ToolCallRetryEvent` before each retry. `demos/reliability/demo_error_routing.py` teaches that every failure out of
+  `arun` is a `FairlibError` routed on its type and kind (`CONNECTION` from a host with nothing listening, `TIMEOUT`
+  from a local server that never answers, `InvalidAgentInputError` for an assistant `Message`), then a real model's
+  answer, every failure built through public constructors; it replaces `demos/reliability/demo_hard_timeout.py`.
 - Every demo passes a HuggingFace model's output budget and greedy decoding as
   `HuggingFaceAdapter(model, options={"max_tokens": N, "do_sample": False})`, the form `routes.yml` uses, in place of
   `max_new_tokens=N`; the demos that sample on purpose keep their `temperature` and pass only `max_tokens`.
