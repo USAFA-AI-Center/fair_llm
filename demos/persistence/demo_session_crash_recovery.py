@@ -4,20 +4,25 @@ An agent's session survives a simulated crash and is recovered from disk.
 
 Overview:
     A calculator agent registered in a SessionRegistry answers one turn, and its
-    session is saved still marked running, as a crash would leave it. A fresh
-    agent is recovered from the store and answers a follow-up that needs the
-    recovered turn.
+    session is saved still marked running, as a crash would leave it. The
+    restarted process opens the store again with an empty registry, finds the
+    session by searching the store, and recovers a fresh agent into the
+    registry. That agent answers a follow-up that needs the recovered turn.
 
 Teaches:
     - JsonSessionStore: saves session messages and status to disk; its
-        recover_interrupted_sessions finds sessions a crash left running
-    - SessionRegistry: register, persist, recover and unregister agents by id
+        recover_interrupted_sessions finds sessions a crash left running, and
+        search finds the sessions whose messages or metadata hold a text
+    - SessionRegistry: register, persist, recover and unregister agents by
+        id; list_active names the agents the registry holds right now
     - SessionStatus: the state a session is saved with
+    - stored_history: the memory's stored messages, read after recovery
 
 You will see:
-    The live answer (42), the interrupted session id, the recovered message
-    count, and the recovered agent's answer to "Add 9 + 1 to the previous
-    result", which should be 52.
+    The live answer (42), the active sessions of each registry, the
+    interrupted session id, what a search of the store for the course finds,
+    the recovered messages, and the recovered agent's answer to "Add 9 + 1 to
+    the previous result", which should be 52.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -83,10 +88,11 @@ async def main() -> None:
         store = JsonSessionStore(directory)
         registry = SessionRegistry(store)
 
-        # --- Live session: register agent and run one turn ---
+        # The live session: register the agent and run one turn.
         print(f"Loading {MODEL_NAME} for the live session...")
         live_agent = build_calculator_agent()
         registry.register("classroom-demo", live_agent)
+        print("Active sessions in the live registry:", registry.list_active())
         print("\n--- Live turn ---")
         live_result = await live_agent.arun("Calculate 7 * 6.")
         print("Live result:", live_result)
@@ -97,16 +103,31 @@ async def main() -> None:
             metadata={"course": "math142", "stage": "pre-crash"},
             status=SessionStatus.RUNNING,
         )
-        interrupted = store.recover_interrupted_sessions()
-        print(
-            "\nInterrupted sessions after restart:", [r.session_id for r in interrupted]
-        )
 
-        # --- Recovery: hydrate a brand-new agent from disk ---
+        # A restarted process opens the same directory.
+        # Its registry starts empty; only the store remembers the session.
+        store = JsonSessionStore(directory)
+        registry = SessionRegistry(store)
+        print("\nActive sessions after restart:", registry.list_active())
+        interrupted = store.recover_interrupted_sessions()
+        print("Interrupted sessions:", [r.session_id for r in interrupted])
+
+        # search matches message content and metadata, so the course finds it.
+        print('\nSearch the store for "math142":')
+        for record in store.search("math142"):
+            print(
+                f"  {record.session_id}: status={record.status.value} "
+                f"metadata={record.metadata}"
+            )
+
+        # Recovery: hydrate a brand-new agent from disk.
         print(f"\nLoading {MODEL_NAME} for the recovered session...")
         recovered_agent = build_calculator_agent()
         registry.recover("classroom-demo", recovered_agent)
-        print("Recovered message count:", len(recovered_agent.memory.history))
+        print("Active sessions after recover:", registry.list_active())
+        print("Recovered messages:")
+        for message in recovered_agent.memory.stored_history():
+            print(f"  [{message.role}] {message.content}")
 
         print("\n--- Continued turn on recovered agent ---")
         question = "Add 9 + 1 to the previous result."
@@ -116,6 +137,7 @@ async def main() -> None:
         print("Expected: 52 (the recovered 42, plus 9 + 1)")
 
         registry.unregister("classroom-demo")
+        print("Active sessions after unregister:", registry.list_active())
         print("Final stored status:", store.load("classroom-demo").status.value)
 
 

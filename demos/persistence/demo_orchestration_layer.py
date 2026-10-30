@@ -3,21 +3,34 @@
 Resume a crashed job from a work queue, with spend tracked by a cost budget.
 
 Overview:
-    A calculator job is queued. The first runner claims it and its agent
-    crashes mid-run, so the job is released for a restart. A second runner
-    claims it again, restores the saved conversation and finishes it.
+    A calculator job is queued. The first worker claims it, and the host
+    running it dies mid-job once the session holds its first step. A dead
+    worker releases nothing, so the job stays claimed until its lease runs
+    out. The next claim reclaims it, sets aside a corrupt job file it meets
+    in the queue, and a second worker restores the saved conversation and
+    finishes the job. A last job is claimed by workers that die before
+    running it, until its attempts are spent and it is dead-lettered.
 
 Teaches:
-    - FileWorkQueue and CheckpointWorkRunner: run_one claims a job, releases
-        it when the agent crashes, and resumes it on the next claim
+    - FileWorkQueue and CheckpointWorkRunner: run_one claims a job, renews
+        its lease and saves the session while the agent works, and resumes
+        the saved session when the job is claimed again
+    - The claim lease (limits.orchestration.claim_lease_seconds): a claim no
+        worker renews expires, and the next claim reclaims the job
+        (JobReclaimedEvent, then JobRestartEvent)
+    - max_attempts (limits.orchestration.max_attempts): a job reclaimed after
+        its last attempt is marked failed (JobDeadLetterEvent)
+    - JobQuarantinedEvent: a job file the queue cannot read is moved into
+        corrupt/ and the queue goes on to the next job
     - JsonSessionStore: holds the conversation the resumed run restores
+    - stored_history: the resumed agent's messages, the restored ones first
     - CostBudget: bound to the model, it totals the session's spend
-    - JobRestartEvent and JobCompletedEvent: the queue's record of the restart
-        and of the answer
+    - JobClaimedEvent and JobCompletedEvent: each claim, and the answer
 
 You will see:
-    The released job and its restart event, the resumed run's calculator call,
-    the answer from both the job record and JobCompletedEvent, and the spend.
+    Every queue event as it fires, the session the dead worker left on disk,
+    the resumed run's answer (50), the resumed agent's messages with the
+    restored step first, the dead-lettered job's record, and the spend.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -34,21 +47,22 @@ import asyncio
 import os
 import tempfile
 from pathlib import Path
-from typing import Any, Optional, Union
 
 from fairlib import (
     AgentEventBus,
     CheckpointWorkRunner,
     CostBudget,
     CostRates,
+    FairlibEvent,
     FileWorkQueue,
     HuggingFaceAdapter,
     JobClaimedEvent,
     JobCompletedEvent,
-    JobReleasedEvent,
+    JobDeadLetterEvent,
+    JobQuarantinedEvent,
+    JobReclaimedEvent,
     JobRestartEvent,
     JsonSessionStore,
-    Message,
     ReActPlanner,
     RoleDefinition,
     SafeCalculatorTool,
@@ -62,39 +76,23 @@ from fairlib import (
 
 MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
-
-class _SimulatedWorkerDeath(Exception):
-    """Demo-only crash marker (not FairlibError, so the runner releases)."""
-
-
-class _CrashOnceAgent(SimpleAgent):
-    """First arun records a partial turn then raises; resume runs normally."""
-
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        self._crashed = False
-
-    async def arun(
-        self,
-        user_input: Union[str, Message],
-        *,
-        resume: bool = False,
-        **kwargs: Any,
-    ) -> str:
-        if resume or self._crashed:
-            return await super().arun(user_input, resume=resume, **kwargs)
-        text = (
-            user_input.content if isinstance(user_input, Message) else str(user_input)
-        )
-        self.memory.add_message(Message(role="user", content=text))
-        self.memory.add_message(
-            Message(role="assistant", content="partial thought before crash")
-        )
-        self._crashed = True
-        raise _SimulatedWorkerDeath("simulated worker death")
+# A short lease, so a dead worker's claim expires within the demo.
+LEASE_SECONDS = 0.5
 
 
-def _build_agent(budget: CostBudget, *, crash_once: bool = False) -> SimpleAgent:
+def show_tool_call(event: ToolCallPostEvent) -> None:
+    """Print each calculator call, so the arithmetic behind an answer is visible."""
+    status = "ok" if event.succeeded else "failed"
+    print(f"  [{event.tool_name}] {event.tool_input} -> {status}: {event.observation}")
+
+
+def show_queue_event(event: FairlibEvent) -> None:
+    """Print a queue event with its fields."""
+    print(f"  queue: {event}")
+
+
+def build_agent(budget: CostBudget) -> SimpleAgent:
+    """Assemble a calculator agent whose model spend is charged to budget."""
     llm = HuggingFaceAdapter(
         MODEL_NAME, options={"max_tokens": 128, "do_sample": False}
     )
@@ -106,8 +104,7 @@ def _build_agent(budget: CostBudget, *, crash_once: bool = False) -> SimpleAgent
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a concise calculator assistant. Prefer the calculator tool."
     )
-    cls = _CrashOnceAgent if crash_once else SimpleAgent
-    return cls(
+    agent = SimpleAgent(
         llm=llm,
         planner=planner,
         tool_executor=executor,
@@ -115,26 +112,21 @@ def _build_agent(budget: CostBudget, *, crash_once: bool = False) -> SimpleAgent
         max_steps=6,
         budget=budget,
     )
-
-
-def _on_tool_call(event: ToolCallPostEvent) -> None:
-    status = "ok" if event.succeeded else "failed"
-    print(
-        f"  [{event.tool_name}] {event.tool_input!r} -> {status}: {event.observation}"
-    )
+    agent.events.subscribe(ToolCallPostEvent, show_tool_call)
+    return agent
 
 
 async def main() -> None:
-    print(f"Loading {MODEL_NAME} via HuggingFaceAdapter...")
     bus = AgentEventBus()
-    claims: list[JobClaimedEvent] = []
-    releases: list[JobReleasedEvent] = []
-    restarts: list[JobRestartEvent] = []
-    completions: list[JobCompletedEvent] = []
-    bus.subscribe(JobClaimedEvent, claims.append)
-    bus.subscribe(JobReleasedEvent, releases.append)
-    bus.subscribe(JobRestartEvent, restarts.append)
-    bus.subscribe(JobCompletedEvent, completions.append)
+    for event_type in (
+        JobClaimedEvent,
+        JobReclaimedEvent,
+        JobRestartEvent,
+        JobQuarantinedEvent,
+        JobDeadLetterEvent,
+        JobCompletedEvent,
+    ):
+        bus.subscribe(event_type, show_queue_event)
 
     budget = CostBudget(
         session_usd_ceiling=1.0,
@@ -146,10 +138,10 @@ async def main() -> None:
     )
 
     # The queue and the runners read their caps from settings.limits.orchestration
-    # when they are built; the overlay sets a short restart backoff for this run.
+    # when they are built; the overlay sets them for this run.
     orchestration = {
-        "limits.orchestration.claim_lease_seconds": 30.0,
-        "limits.orchestration.max_attempts": 0,
+        "limits.orchestration.claim_lease_seconds": LEASE_SECONDS,
+        "limits.orchestration.max_attempts": 2,
         "limits.orchestration.base_backoff_seconds": 0.1,
         "limits.orchestration.max_backoff_seconds": 1.0,
     }
@@ -157,65 +149,80 @@ async def main() -> None:
         root = Path(tmp)
         queue = FileWorkQueue(root / "queue", events=bus)
         sessions = JsonSessionStore(root / "sessions")
-        queue.enqueue({"goal": "Calculate 10 + 5."}, job_id="job-calc")
+        queue.enqueue(
+            {"goal": "Calculate 6 * 7, then add 8 to the result."},
+            job_id="job-calc",
+        )
         queue.enqueue({"goal": "Calculate 3 * 4."}, job_id="job-extra")
 
-        agent = _build_agent(budget, crash_once=True)
-        runner = CheckpointWorkRunner(
-            queue,
-            worker_id="demo-worker",
-            sessions=sessions,
-        )
+        # worker-a claims job-calc and dies mid-job.
+        print(f"Loading {MODEL_NAME} for worker-a...")
+        agent_a = build_agent(budget)
+        runner_a = CheckpointWorkRunner(queue, worker_id="worker-a", sessions=sessions)
+        worker_a = asyncio.create_task(runner_a.run_one(agent_a))
 
-        print("run_one #1 (expect crash inside runner)...")
-        first = await runner.run_one(agent)
-        print(
-            f"after crash: job={first.job_id if first else None} "
-            f"status={first.status.value if first else None} "
-            f"attempt={first.attempt if first else None}"
-        )
-        print(
-            f"JobReleasedEvent count={len(releases)} "
-            f"JobRestartEvent count={len(restarts)}"
-        )
-        if restarts:
-            r0 = restarts[0]
+        # The runner saves the session each time it renews the lease. Stop
+        # worker-a once that save holds its first step, the way a host can
+        # die mid-job: a dead worker releases nothing.
+        while not worker_a.done():
+            await asyncio.sleep(0.1)
+            if sessions.exists("job-calc") and sessions.load("job-calc").messages:
+                worker_a.cancel()
+                break
+        try:
+            await worker_a
+        except asyncio.CancelledError:
+            print("worker-a died mid-job.")
+
+        held = queue.get("job-calc")
+        if held is not None:
             print(
-                f"restart: attempt={r0.attempt} backoff={r0.backoff_seconds}s "
-                f"reason={r0.reason}"
+                f"job-calc in the queue: status={held.status.value} "
+                f"worker={held.worker_id} attempt={held.attempt}"
             )
+        print("The session worker-a left on disk:")
+        for message in sessions.load("job-calc").messages:
+            print(f"  [{message.role}] {message.content}")
 
-        agent2 = _build_agent(budget, crash_once=False)
-        runner2 = CheckpointWorkRunner(
-            queue,
-            worker_id="demo-worker-2",
-            sessions=sessions,
-        )
-        agent2.events.subscribe(ToolCallPostEvent, _on_tool_call)
-        finished = await runner2.run_one(agent2)
-        print(
-            f"resumed job={finished.job_id if finished else None} "
-            f"status={finished.status.value if finished else None} "
-            f"attempt={finished.attempt if finished else None}"
-        )
+        # A job file that is not JSON lands in the queue's pending folder.
+        broken = root / "queue" / "pending" / "job-broken.json"
+        broken.write_text("{not json", encoding="utf-8")
+        print(f"\nWrote a corrupt job file: {broken.name}")
+
+        # worker-b claims once worker-a's lease runs out.
+        print(f"\nLoading {MODEL_NAME} for worker-b...")
+        agent_b = build_agent(budget)
+        runner_b = CheckpointWorkRunner(queue, worker_id="worker-b", sessions=sessions)
+        await asyncio.sleep(LEASE_SECONDS + 0.1)
+        print("worker-a's lease has run out; worker-b claims:")
+        finished = await runner_b.run_one(agent_b)
         if finished is not None:
-            # The answer arun returned is on the finished record, and the
-            # queue's completion event carries the same value.
-            print(f"resumed job answer (job record): {finished.result}")
-            completed_answer: Optional[str] = (
-                completions[-1].result if completions else None
-            )
-            print(f"resumed job answer (JobCompletedEvent): {completed_answer}")
             print(
-                f"history_len={len(agent2.memory.history)} (the restored "
-                "partial turn plus the resumed run)"
+                f"job-calc finished: status={finished.status.value} "
+                f"attempt={finished.attempt} result={finished.result}"
+            )
+        print("worker-b's agent messages (restored, then resumed):")
+        for message in agent_b.memory.stored_history():
+            print(f"  [{message.role}] {message.content}")
+
+        # Every worker that claims job-extra dies before running it.
+        print("\njob-extra: each worker claims it and dies before running it.")
+        for worker_id in ("worker-c", "worker-d", "worker-e"):
+            print(f"{worker_id} claims:")
+            claimed = queue.claim(worker_id=worker_id)
+            if claimed is None:
+                print("  nothing left to claim")
+                break
+            await asyncio.sleep(LEASE_SECONDS + 0.1)
+
+        dead = queue.get("job-extra")
+        if dead is not None:
+            print(
+                f"job-extra in the queue: status={dead.status.value} "
+                f"attempt={dead.attempt} last_error={dead.last_error}"
             )
 
-        print(
-            f"CostBudget session_spent_usd={budget.session_spent_usd:.6f} "
-            f"JobClaimedEvent count={len(claims)}"
-        )
-        print("demo_orchestration_layer: ok (crash/resume + CostBudget)")
+        print(f"\nCostBudget session_spent_usd={budget.session_spent_usd:.6f}")
 
 
 if __name__ == "__main__":

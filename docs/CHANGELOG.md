@@ -11,6 +11,11 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- `demos/persistence/demo_session_crash_recovery.py` finds the interrupted session with `search` and shows
+  `SessionRegistry.list_active` across a real restart; `demos/persistence/demo_orchestration_layer.py` provokes
+  lease-expiry reclaim (`JobReclaimedEvent`), quarantine of a corrupt job file (`JobQuarantinedEvent`) and
+  dead-lettering at `max_attempts` (`JobDeadLetterEvent`), and its worker crash is a real stop of a running worker in
+  place of a `SimpleAgent` subclass; both demos read memory through `stored_history()`.
 - `demos/rag/demo_rag_from_documents.py` chunks with `FixedSizeChunker(overlap=)` and a `ChunkingStrategy` of its own
   passed to `split_text(strategy=)`, and reads `retrieve_hybrid`'s `HybridRetrievalResult` by name;
   `demos/rag/demo_faiss_rag_from_readme.py` passes its CrossEncoder to `CrossEncoderRerankingRetriever` as a
