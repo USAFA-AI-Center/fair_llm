@@ -28,6 +28,8 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
+from fairlib.core.session import JsonSessionStore
+from fairlib.modules.memory.base import WorkingMemory
 
 # AdapterError dispatch
 
@@ -216,3 +218,31 @@ def test_max_steps_exhausted_raises_with_partial_history(mock_components, build_
     assert ei.value.partial_history is not None
     # Loop ran exactly max_steps times before exhaustion.
     assert mock_components["planner"].aplan.await_count == 3
+
+
+def test_an_agent_restored_from_a_session_stops_at_its_own_max_steps(
+    tmp_path, real_memory_components, build_agent
+):
+    """A session-restored SimpleAgent runs until its own max_steps ends the run."""
+    source = build_agent(real_memory_components)
+    source.memory.add_message(Message(role="user", content="before"))
+    checkpoint = source.save_state()
+    store = JsonSessionStore(tmp_path)
+    store.save_agent("s1", source)
+
+    restored = build_agent(
+        {**real_memory_components, "memory": WorkingMemory(max_size=10)}, max_steps=2
+    )
+    store.restore_agent("s1", restored)
+    assert restored.checkpoints == (checkpoint,)
+
+    action = Action(tool_name="noop", tool_input="x")
+    real_memory_components["planner"].aplan = AsyncMock(
+        return_value=ToolCallBatch(thought=Thought(text="loop"), actions=(action,))
+    )
+    real_memory_components["tool_executor"].aexecute = AsyncMock(return_value="ok")
+
+    with pytest.raises(MaxStepsExceeded) as ei:
+        asyncio.run(restored.arun("loop forever"))
+    assert ei.value.max_steps == 2
+    assert real_memory_components["planner"].aplan.await_count == 2

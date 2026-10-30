@@ -2905,8 +2905,8 @@ project follows Semantic Versioning 2.0.0 as
   state moved, no probe slot taken; `CircuitBreaker.refuses_calls` and
   `CircuitBreakerRegistry.refuses` underneath).
 
-- `fairlib.evaluation`, a shipped proving instrument beside `fairlib.chaos`
-  and `fairlib.conformance`: a typed set of 24 multi-step tasks with
+- `fairlib.evaluation`, a shipped proving instrument beside
+  `fairlib.conformance`: a typed set of 24 multi-step tasks with
   deterministic checkers over packaged fixtures (dependent chains,
   independent calls, lookup then compute, write then read, erroring tools,
   enumerating tools; file, shell, calculator and calculus tools; T06, the
@@ -3522,6 +3522,11 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Removed
 
+- **Breaking:** `fairlib.chaos` is removed: `FaultInjector`, `ChaosScenario`, `ChaosSeed`, `SeededRNG`, `ChaosEventBus`,
+  `ChaosRunAbortError`, `FaultKind`, `ScheduledStepResult`, `get_scenario` and `registered_scenarios`. The breaker,
+  timeout, event-bus isolation, validator-retry and session-restore behaviours it exercised are tested on their own
+  surfaces. A fault-injection wrapper around a real adapter is tracked in #289. Migration: drop any `fairlib.chaos`
+  import; a test that needs a failing provider raises `DegradedResponse.for_kind(...)` from a stub.
 - **Breaking:** `OBSERVATION_PREFIX` (the `"Observation: "` label): an observation is the block `observation_text`
   builds (Changed, above). Migration: build observation text with `observation_text(tool_name, text)`, and recognize
   an observation message by `has_marker(message, OBSERVATION_MARKER_KEY)`.

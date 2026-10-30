@@ -1,8 +1,8 @@
 # <NEEDS_WORK>
 """Diagnostic entry points that prove the bounded child does what it claims.
 
-These are proving instruments, shipped with the package the way the chaos
-and conformance suites are: a bound is only believable when something can
+These are proving instruments, shipped with the package the way the
+conformance suites are: a bound is only believable when something can
 be made to trip it, and an entry point must live in an installed package
 for the isolated child to import it. Each function is reachable only
 through a security manager's bounded run. Each one that runs for a while
