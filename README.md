@@ -567,7 +567,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
   * `demos/persistence/demo_save_load_single_agent.py`: Saves an agent with a tool of its own to a YAML file with `save_agent_config`, edits the role in the file, shows `load_agent` refusing the unknown tool, and loads it back through `AgentFactory(llm, tool_classes=)`, reading the result as an `AgentConfigDocument`.
   * `demos/persistence/demo_save_load_multi_agent.py`: Saves a manager and its calculator and calculus workers to one file with `save_multi_agent_config` and loads the team back with `load_multi_agent`, and reads the file back as a `MultiAgentConfigDocument` with `AgentFactory.read_document`.
   * `demos/persistence/demo_orchestration_layer.py`: A leased work queue survives its workers: a job whose worker dies mid-run is reclaimed when the lease expires and resumed from the session store by `CheckpointWorkRunner`, a corrupt job file is quarantined, a job that spends `max_attempts` is dead-lettered, and `CostBudget` totals the spend; caps set through `limits.orchestration` with `settings_overlay` (`FAIR_LLM_DEMO_MODEL`).
-  * `demos/persistence/demo_session_crash_recovery.py`: An agent's session survives a simulated crash and is recovered from disk, and is found and recovered from disk (`search`, `list_active`).
+  * `demos/persistence/demo_session_crash_recovery.py`: An agent's session survives a restart: a new store and registry over the same directory find it (`search`, `list_active`) and recover it from disk.
 
 ### multi_agent
 
