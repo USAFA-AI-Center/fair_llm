@@ -257,9 +257,6 @@ _SEARCHES: Tuple[Tuple[str, Tuple[_Search, ...]], ...] = (
     ),
 )
 
-VECTOR_STORE_CHECKS: Tuple[str, ...] = tuple(name for name, _ in _SEARCHES)
-"""The check names, in the order a report lists them."""
-
 
 def _filter_text(metadata_filter: Dict[Any, Any]) -> str:
     """The filter as text for a finding; ascii keeps a lone surrogate printable."""
@@ -339,7 +336,7 @@ def check_vector_store_conformance(
             case.name,
             tuple(
                 ConformanceFinding(name, CheckStatus.FAILED, detail)
-                for name in VECTOR_STORE_CHECKS
+                for name, _ in _SEARCHES
             ),
         )
     return ConformanceReport(
@@ -349,7 +346,6 @@ def check_vector_store_conformance(
 
 
 __all__ = [
-    "VECTOR_STORE_CHECKS",
     "VectorStoreConformanceCase",
     "check_vector_store_conformance",
 ]

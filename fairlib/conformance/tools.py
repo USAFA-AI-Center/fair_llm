@@ -1460,9 +1460,6 @@ _CHECKS: Tuple[Tuple[str, _Check], ...] = (
     ("observation_backstop", _check_observation_backstop),
 )
 
-TOOL_CHECKS: Tuple[str, ...] = tuple(name for name, _ in _CHECKS)
-"""The check names, in the order a report lists them."""
-
 
 async def acheck_tool_conformance(case: ToolConformanceCase) -> ConformanceReport:
     """Run every check over the case and return the report.
@@ -1523,7 +1520,6 @@ def check_tool_conformance(case: ToolConformanceCase) -> ConformanceReport:
 
 
 __all__ = [
-    "TOOL_CHECKS",
     "CheckStatus",
     "ConformanceFinding",
     "ConformanceReport",

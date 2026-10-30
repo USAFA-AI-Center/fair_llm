@@ -3502,9 +3502,6 @@ _CHECKS: Tuple[Tuple[str, _Check], ...] = (
     ("concurrent_calls", _check_concurrent_calls),
 )
 
-CHAT_MODEL_CHECKS: Tuple[str, ...] = tuple(name for name, _ in _CHECKS)
-"""The check names, in the order a report lists them."""
-
 
 async def acheck_chat_model_conformance(
     case: ChatModelConformanceCase,

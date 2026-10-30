@@ -1,12 +1,12 @@
 # <NOT_REVIEWED>
 # fairlib.modules.memory/embedder.py
 """
-This module provides concrete implementations of the AbstractEmbedder interface.
+This module provides a concrete implementation of the AbstractEmbedder interface.
 
 Embedders are responsible for converting text into numerical vectors, which is a
 foundational step for semantic search and Retrieval-Augmented Generation (RAG).
-This file includes a DummyEmbedder for testing and a functional
-SentenceTransformerEmbedder for production use.
+This file holds SentenceTransformerEmbedder, which embeds with the
+sentence-transformers library (the rag extra).
 """
 
 from typing import TYPE_CHECKING, List
@@ -18,8 +18,8 @@ logger = get_logger(__name__)
 
 # Handle Optional Dependency
 # This block safely imports the 'sentence_transformers' library. If the library
-# is not installed, it sets a flag to False and the program can continue to run,
-# allowing the use of other components like the DummyEmbedder.
+# is not installed, it sets a flag to False so that importing this module still
+# works, and constructing SentenceTransformerEmbedder names the missing extra.
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
 
@@ -32,37 +32,6 @@ else:
     except ImportError:
         SentenceTransformer = None
         SENTENCE_TRANSFORMERS_AVAILABLE = False
-
-
-class DummyEmbedder(AbstractEmbedder):
-    """
-    A simple dummy embedder for testing and development purposes.
-
-    This class allows the framework's RAG and memory components to operate
-    without requiring a real, computationally expensive embedding model to be
-    loaded. It returns fixed-size, predictable vectors of ones, which is useful
-    for unit testing the data flow through the system.
-    """
-
-    def embed_documents(self, texts: list) -> List[List[float]]:
-        """
-        Generates a list of dummy vectors for a corresponding list of texts.
-        The content of the texts is ignored.
-        """
-        # Create a list of dummy embeddings. Each embedding is a list of 10 floating-point 1s.
-        return [[1.0] * 10 for _ in texts]
-
-    def embed_query(self, text: str) -> List[float]:
-        """
-        Generates a dummy vector for a single text query. The content of the
-        text is ignored.
-        """
-        # Return a single dummy embedding.
-        return [1.0] * 10
-
-    # Note: This class intentionally does not implement the 'aembed' methods.
-    # It relies on the default asynchronous implementations provided by the
-    # AbstractEmbedder base class, which is sufficient for this simple case.
 
 
 class SentenceTransformerEmbedder(AbstractEmbedder):

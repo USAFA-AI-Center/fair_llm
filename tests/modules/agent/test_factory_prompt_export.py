@@ -3,13 +3,11 @@
 
 import json
 import logging
-from collections.abc import Mapping
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from pydantic import BaseModel
 
-from fairlib.core.agent_config import deterministic_view
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
@@ -34,7 +32,6 @@ from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.factory import (
     AgentFactory,
     _resolved_settings_from_capture,
-    extract_config,
     load_agent,
     load_multi_agent,
     load_prompts_into_agent,
@@ -47,6 +44,30 @@ from fairlib.modules.planning.react_planner import ReActPlanner
 
 def _read_config(path: str) -> dict:
     return AgentFactory.read_document(path).model_dump(mode="json")
+
+
+def _export_config(agent: SimpleAgent) -> dict:
+    return AgentFactory().export(agent).model_dump(mode="json")
+
+
+def _comparable(config: dict) -> dict:
+    """An exported config without the fields each export stamps afresh.
+
+    Two exports of one agent differ in their snapshot ids and metadata, so
+    an equality check compares the rest, in every nested worker too.
+    """
+    view = {
+        key: value
+        for key, value in config.items()
+        if key not in ("snapshot_id", "metadata")
+    }
+    if "manager" in view:
+        view["manager"] = _comparable(view["manager"])
+    if "workers" in view:
+        view["workers"] = {
+            name: _comparable(worker) for name, worker in view["workers"].items()
+        }
+    return view
 
 
 def _mock_llm() -> MagicMock:
@@ -125,9 +146,9 @@ def _build_agent() -> SimpleAgent:
     )
 
 
-def test_extract_config_includes_rendered_prompt_surface():
+def test_export_includes_rendered_prompt_surface():
     agent = _build_agent()
-    config = extract_config(agent)
+    config = _export_config(agent)
     prompts = config["prompts"]
     content = prompts["content"]
     rendered = prompts["rendered"]
@@ -139,7 +160,7 @@ def test_extract_config_includes_rendered_prompt_surface():
     assert "resolved_settings" in config
 
 
-def test_extract_config_is_deterministic_for_identical_agents():
+def test_export_is_deterministic_for_identical_agents():
     from fairlib.core.prompts import FormatInstruction
 
     llm = _mock_llm()
@@ -155,18 +176,18 @@ def test_extract_config_is_deterministic_for_identical_agents():
             llm, planner, _ListMemory(), tool_executor=_real_executor(planner=planner)
         )
 
-    left = deterministic_view(extract_config(_build()))
-    right = deterministic_view(extract_config(_build()))
+    left = _comparable(_export_config(_build()))
+    right = _comparable(_export_config(_build()))
     assert left == right
 
 
 def test_save_and_load_agent_config_json_round_trip(tmp_path):
     agent = _build_agent()
     path = tmp_path / "agent.json"
-    original = extract_config(agent)
+    original = _export_config(agent)
     save_agent_config(agent, str(path))
     loaded = _read_config(str(path))
-    assert deterministic_view(loaded) == deterministic_view(original)
+    assert _comparable(loaded) == _comparable(original)
 
 
 def test_save_and_load_agent_config_yaml_round_trip(tmp_path):
@@ -248,7 +269,7 @@ def test_load_missing_version_raises_configuration_error(tmp_path):
         _read_config(str(path))
 
 
-def test_extract_config_without_capture_raises_configuration_error():
+def test_export_without_capture_raises_configuration_error():
     llm = _mock_llm()
     from fairlib.core.prompts import PromptBuilder
 
@@ -265,7 +286,7 @@ def test_extract_config_without_capture_raises_configuration_error():
         llm, planner, _ListMemory(), tool_executor=_real_executor(planner=planner)
     )
     with pytest.raises(ConfigurationError, match="prompt configuration capture"):
-        extract_config(agent)
+        _export_config(agent)
 
 
 def test_load_prompts_into_agent_restores_rendered_surface(tmp_path):
@@ -339,7 +360,7 @@ def test_a_role_change_after_a_hot_reload_reaches_role_description(tmp_path):
     assert agent.role_description == "Later role."
 
 
-def test_extract_config_cycle_raises_configuration_error():
+def test_export_cycle_raises_configuration_error():
     from fairlib.modules.agent.factory import extract_multi_agent_config
     from fairlib.modules.agent.worker_manager import build_worker_manager
     from fairlib.modules.agent.worker_tool import WorkerAgentTool
@@ -361,12 +382,12 @@ def test_extract_config_cycle_raises_configuration_error():
         WorkerAgentTool(manager, name="self", description="manager as worker")
     )
     with pytest.raises(ConfigurationError, match="save_multi_agent_config"):
-        extract_config(manager)
+        _export_config(manager)
     with pytest.raises(ConfigurationError, match="Cycle detected"):
         extract_multi_agent_config(manager)
 
 
-def test_extract_config_allows_shared_worker_aliases():
+def test_export_multi_allows_shared_worker_aliases():
     from fairlib.modules.agent.factory import extract_multi_agent_config
     from fairlib.modules.agent.worker_manager import build_worker_manager
     from fairlib.modules.agent.worker_tool import WorkerAgentTool
@@ -391,32 +412,6 @@ def test_extract_config_allows_shared_worker_aliases():
     workers = config["manager"]["workers"]
     assert set(workers) == {"alpha", "beta"}
     assert workers["alpha"]["prompts"] == workers["beta"]["prompts"]
-
-
-def test_deterministic_view_strips_nested_worker_metadata():
-    config = {
-        "snapshot_id": "root-id",
-        "metadata": {"exported_at": "2026-01-01"},
-        "prompts": {
-            "content": {"role_definition": "Role"},
-            "rendered": {"system_prompt": "prompt"},
-        },
-        "workers": {
-            "alpha": {
-                "snapshot_id": "child-id",
-                "metadata": {"exported_at": "2026-01-02"},
-                "prompts": {
-                    "content": {},
-                    "rendered": {"system_prompt": "worker"},
-                },
-            }
-        },
-    }
-    view = deterministic_view(config)
-    assert "snapshot_id" not in view
-    assert "metadata" not in view
-    assert view["prompts"]["rendered"]["system_prompt"] == "prompt"
-    assert "snapshot_id" not in view["workers"]["alpha"]
 
 
 def _deep_chain_json(depth: int) -> str:
@@ -1060,10 +1055,10 @@ async def test_agent_run_with_saved_config_preserves_prompt_surface():
         tool_executor=ToolExecutor(registry),
         max_steps=1,
     )
-    pre_run = extract_config(agent)
+    pre_run = _export_config(agent)
     await agent.arun("hello")
-    post_run = extract_config(agent)
-    assert deterministic_view(pre_run) == deterministic_view(post_run)
+    post_run = _export_config(agent)
+    assert _comparable(pre_run) == _comparable(post_run)
 
 
 def test_load_prompts_into_emits_prompts_reloaded_event(tmp_path):
@@ -1119,7 +1114,7 @@ def test_export_subclass_agent_succeeds():
         _ListMemory(),
         tool_executor=ToolExecutor(registry),
     )
-    config = extract_config(agent)
+    config = _export_config(agent)
     assert "agent_type" not in config["agent"]
 
 
@@ -1133,7 +1128,7 @@ def test_export_large_max_steps_succeeds():
         tool_executor=ToolExecutor(registry),
         max_steps=1001,
     )
-    config = extract_config(agent)
+    config = _export_config(agent)
     assert config["agent"]["max_steps"] == 1001
 
 
@@ -1287,10 +1282,8 @@ def test_export_multi_load_multi_round_trip_non_default_max_steps(tmp_path, max_
     assert "max_steps" not in raw["manager"]["agent"]
     loaded = load_multi_agent(str(path), llm)
     assert loaded.max_steps == max_steps
-    reexported = deterministic_view(
-        AgentFactory().export_multi(loaded).model_dump(mode="json")
-    )
-    assert reexported["max_delegation_steps"] == max_steps
+    reexported = AgentFactory().export_multi(loaded)
+    assert reexported.max_delegation_steps == max_steps
 
 
 def test_export_multi_manager_node_omits_max_steps(tmp_path):
@@ -1908,8 +1901,8 @@ def test_load_ignores_resolved_settings_edits(tmp_path):
     config["resolved_settings"]["tool_dispatch"]["max_parallel_tools"] = 99
     path.write_text(json.dumps(config), encoding="utf-8")
     loaded = factory.load(str(path))
-    reexported = extract_config(loaded)["resolved_settings"]["tool_dispatch"]
-    assert reexported == extract_config(agent)["resolved_settings"]["tool_dispatch"]
+    reexported = _export_config(loaded)["resolved_settings"]["tool_dispatch"]
+    assert reexported == _export_config(agent)["resolved_settings"]["tool_dispatch"]
     assert reexported["max_parallel_tools"] != 99
 
 
@@ -2257,8 +2250,8 @@ def test_the_resolved_prompts_record_holds_the_pin_and_fresh_exports_are_equal(
     ):
         agent = _build_agent()
         capture = agent.planner.capture_prompt_configuration()
-        first = extract_config(agent)
-        second = extract_config(_build_agent())
+        first = _export_config(agent)
+        second = _export_config(_build_agent())
     assert capture.temporal_context is True
     assert capture.temporal_context_time == pinned
     assert "Current time" not in capture.system_prompt
@@ -2266,15 +2259,15 @@ def test_the_resolved_prompts_record_holds_the_pin_and_fresh_exports_are_equal(
         "temporal_context": True,
         "temporal_context_time": pinned,
     }
-    assert deterministic_view(first) == deterministic_view(second)
+    assert _comparable(first) == _comparable(second)
     with settings_overlay({"prompts.temporal_context": True}):
-        unpinned = extract_config(_build_agent())
-        unpinned_again = extract_config(_build_agent())
+        unpinned = _export_config(_build_agent())
+        unpinned_again = _export_config(_build_agent())
     assert unpinned["resolved_settings"]["prompts"] == {
         "temporal_context": True,
         "temporal_context_time": None,
     }
-    assert deterministic_view(unpinned) == deterministic_view(unpinned_again)
+    assert _comparable(unpinned) == _comparable(unpinned_again)
 
 
 def test_a_planner_without_a_prompt_builder_exports_no_prompts_record():
@@ -2286,7 +2279,7 @@ def test_a_planner_without_a_prompt_builder_exports_no_prompts_record():
         _ListMemory(),
         tool_executor=ToolExecutor(registry),
     )
-    config = extract_config(agent)
+    config = _export_config(agent)
     assert config["resolved_settings"]["prompts"] is None
     assert config["version"] == "1.3"
 
@@ -2332,7 +2325,7 @@ def test_a_1_2_multi_agent_document_drops_the_key_in_a_nested_worker(tmp_path):
 
 def test_a_1_2_document_without_the_prompts_record_loads(tmp_path):
     agent = _build_agent()
-    raw = extract_config(agent)
+    raw = _export_config(agent)
     raw["version"] = "1.2"
     del raw["resolved_settings"]["prompts"]
     path = tmp_path / "agent.json"
@@ -2392,8 +2385,6 @@ def test_a_deep_worker_chain_is_a_configuration_error_from_every_dict_api(versio
     chain = _worker_chain(1000)
     with pytest.raises(ConfigurationError):
         parse_agent_document({**chain, "version": version})
-    with pytest.raises(ConfigurationError):
-        deterministic_view({**chain, "version": version})
     with pytest.raises(ConfigurationError):
         parse_multi_agent_document(
             {"version": version, "type": "multi_agent", "manager": chain}
@@ -2537,7 +2528,7 @@ def test_switches_that_follow_the_settings_export_the_values_they_resolve_to(
     from fairlib.core.config import settings_overlay
 
     with settings_overlay({"planner.constrained_decoding": False}):
-        config = extract_config(_agent_with_switches())
+        config = _export_config(_agent_with_switches())
     assert config["prompts"]["content"]["constrained_decoding"] is False
     assert config["resolved_settings"]["planner"] == {"constrained_decoding": False}
 
@@ -2717,7 +2708,7 @@ def test_a_capture_recording_an_enabled_sanitizer_is_refused():
 
 
 def test_an_export_writes_no_sanitizer_and_no_tool_input_mode():
-    config = extract_config(_agent_with_switches())
+    config = _export_config(_agent_with_switches())
     assert "sanitizer" not in config["resolved_settings"]
     assert "tool_input_mode" not in config["prompts"]["content"]
     assert "tool_input_mode" not in config["resolved_settings"]["planner"]
@@ -2768,7 +2759,7 @@ def test_a_1_3_worker_with_a_record_count_is_refused_naming_its_path():
 
 
 def test_an_export_writes_no_record_count():
-    config = extract_config(_build_agent())
+    config = _export_config(_build_agent())
     assert config["resolved_settings"]["tool_dispatch"] == {
         "parallel_read_only": True,
         "max_parallel_tools": 8,
@@ -2824,27 +2815,6 @@ def test_an_agent_worker_with_an_enabled_sanitizer_is_refused_naming_its_path():
         match=r"workers\.Researcher\.resolved_settings\.sanitizer\.enabled",
     ):
         agent_config.parse_agent_document(_team({"enabled": True}))
-
-
-class _HostileMapping(Mapping):
-    """A Mapping whose reads raise, as a caller's own mapping class can."""
-
-    def __getitem__(self, key):
-        raise RuntimeError("hostile read")
-
-    def __iter__(self):
-        raise RuntimeError("hostile iteration")
-
-    def __len__(self):
-        return 1
-
-    def get(self, key, default=None):
-        raise RuntimeError("hostile get")
-
-
-def test_deterministic_view_refuses_a_mapping_whose_reads_raise():
-    with pytest.raises(ConfigurationError, match="hostile iteration"):
-        deterministic_view(_HostileMapping())
 
 
 @pytest.mark.parametrize(
@@ -3038,12 +3008,12 @@ def test_a_count_4_planner_round_trips_its_count(tmp_path):
     assert loaded.planner.max_actions_per_turn == 4
     assert loaded.planner.reply_format is ReplyFormat.JSON_ACTION
     assert loaded.max_actions_per_turn == 4
-    assert deterministic_view(extract_config(loaded)) == deterministic_view(first)
+    assert _comparable(_export_config(loaded)) == _comparable(first)
 
 
 def test_a_default_planner_agent_records_one_action_per_turn():
     llm = _mock_llm()
-    config = extract_config(_agent_over(ReActPlanner(llm, ToolRegistry())))
+    config = _export_config(_agent_over(ReActPlanner(llm, ToolRegistry())))
     assert config["agent"]["planner_type"] == "ReActPlanner"
     assert config["agent"]["reply_format"] == "json_action"
     assert config["agent"]["max_actions_per_turn"] == 1
@@ -3146,9 +3116,8 @@ def test_an_injected_class_that_states_nothing_is_built_from_llm_and_registry(
     assert type(loaded.planner) is _RecordingPlanner
     assert loaded.planner.args == (loaded.llm, loaded.tool_executor.tool_registry)
     assert loaded.planner.kwargs == {}
-    assert deterministic_view(
-        factory.export(loaded).model_dump(mode="json")
-    ) == deterministic_view(_read_config(str(path)))
+    exported = factory.export(loaded).model_dump(mode="json")
+    assert _comparable(exported) == _comparable(_read_config(str(path)))
 
 
 def test_an_injected_class_that_states_a_count_takes_it_back_as_a_keyword(tmp_path):

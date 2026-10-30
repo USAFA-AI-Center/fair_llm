@@ -14,7 +14,6 @@ from fairlib.core.base_agent import BaseAgent
 from fairlib.core.checkpoint import AgentCheckpoint
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
-from fairlib.core.interfaces.response_pool import AbstractResponsePool
 from fairlib.core.interfaces.session import (
     AbstractSessionRecord,
     AbstractSessionRegistry,
@@ -40,7 +39,6 @@ from fairlib.core.trace import (
     TraceStepRecord,
 )
 from fairlib.modules.memory.base import WorkingMemory
-from fairlib.utils.response_pool import ResponsePool, ResponsePoolState
 
 
 class _StubAgent(BaseAgent):
@@ -137,42 +135,11 @@ class _InMemorySessionStore(AbstractSessionStore):
         return recovered
 
 
-class _StubResponsePool(AbstractResponsePool):
-    def __init__(self, templates: tuple[str, ...]) -> None:
-        self._templates = templates
-        self._index = 0
-
-    @property
-    def templates(self) -> tuple[str, ...]:
-        return self._templates
-
-    def next(self) -> str:
-        value = self._templates[self._index]
-        self._index = (self._index + 1) % len(self._templates)
-        return value
-
-    def peek(self) -> str:
-        return self._templates[self._index]
-
-    def render(self, **values: object) -> str:
-        return self.next().format(**values)
-
-    def state(self) -> ResponsePoolState:
-        return ResponsePoolState(index=self._index)
-
-    def load_state(self, state: ResponsePoolState | Mapping[str, int]) -> None:
-        index = (
-            state.index if isinstance(state, ResponsePoolState) else int(state["index"])
-        )
-        self._index = index % len(self._templates)
-
-
 def test_concrete_platform_types_implement_abstract_interfaces():
     assert issubclass(AgentCheckpoint, AbstractCheckpoint)
     assert issubclass(SessionRecord, AbstractSessionRecord)
     assert issubclass(JsonSessionStore, AbstractSessionStore)
     assert issubclass(SessionRegistry, AbstractSessionRegistry)
-    assert issubclass(ResponsePool, AbstractResponsePool)
     assert issubclass(TraceEventRecord, AbstractTraceEventRecord)
     assert issubclass(TraceStepRecord, AbstractTraceStepRecord)
     assert issubclass(AgentRunTrace, AbstractAgentRunTrace)
@@ -180,9 +147,6 @@ def test_concrete_platform_types_implement_abstract_interfaces():
 
     checkpoint = AgentCheckpoint(history_length=1)
     assert isinstance(checkpoint, AbstractCheckpoint)
-
-    pool = ResponsePool(["a", "b"])
-    assert isinstance(pool, AbstractResponsePool)
 
     trace = AgentRunTrace(
         run_id="run",
@@ -214,15 +178,6 @@ def test_session_registry_accepts_custom_session_store():
 
     assert isinstance(recovered, AbstractSessionRecord)
     assert replacement.memory.history[0].content == "stub session"
-
-
-def test_custom_response_pool_stub_cycles():
-    pool: AbstractResponsePool = _StubResponsePool(("one", "two"))
-
-    assert pool.render() == "one"
-    assert pool.render() == "two"
-    assert pool.render() == "one"
-    assert pool.peek() == "two"
 
 
 def test_agent_checkpoint_satisfies_abstract_contract(tmp_path: Path):

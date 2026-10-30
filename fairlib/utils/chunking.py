@@ -51,8 +51,8 @@ class FixedSizeChunker:
 
 
 @dataclass(frozen=True)
-class SentenceChunker:
-    """Chunk by sentence boundaries while respecting a maximum size."""
+class _SentenceChunker:
+    """The "sentence" strategy: sentence boundaries within a maximum size."""
 
     name: str = "sentence"
 
@@ -64,8 +64,8 @@ class SentenceChunker:
 
 
 @dataclass(frozen=True)
-class SemanticChunker:
-    """Chunk by paragraphs first, then sentences, preserving topic locality."""
+class _SemanticChunker:
+    """The "semantic" strategy: paragraphs first, then sentences, keeping topics together."""
 
     name: str = "semantic"
 
@@ -90,14 +90,14 @@ def resolve_chunking_strategy(
     """Resolve a strategy name or object into a chunker instance."""
 
     if strategy is None:
-        return SemanticChunker()
+        return _SemanticChunker()
     if not isinstance(strategy, str) and hasattr(strategy, "split_text"):
         return strategy
     normalized = str(strategy).strip().lower().replace("_", "-")
     if normalized in {"semantic", "meaning", "by-meaning"}:
-        return SemanticChunker()
+        return _SemanticChunker()
     if normalized in {"sentence", "sentences", "by-sentence"}:
-        return SentenceChunker()
+        return _SentenceChunker()
     if normalized in {"fixed", "fixed-size", "fixed_size", "chars", "character"}:
         return FixedSizeChunker()
     raise ConfigurationError(f"Unknown chunking strategy: {strategy!r}.")
@@ -136,7 +136,5 @@ def _pack_units(units: Iterable[str], *, max_chars: int) -> list[str]:
 __all__ = [
     "ChunkingStrategy",
     "FixedSizeChunker",
-    "SemanticChunker",
-    "SentenceChunker",
     "resolve_chunking_strategy",
 ]

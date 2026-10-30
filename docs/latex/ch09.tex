@@ -158,8 +158,11 @@ user_vector_store = FaissVectorStore(
     index_dir=user_index_dir
 )
 
-# In both cases, wrap in LongTermMemory for use with the agent
-user_long_term_memory = LongTermMemory(user_vector_store)
+# In both cases, the agent searches the store through a retriever
+from fairlib import RAGQueryTool, SimpleRetriever
+user_retriever = SimpleRetriever(user_vector_store)
+# The agent searches it through a RAGQueryTool
+rag_tool = RAGQueryTool(user_retriever)
 \end{lstlisting}
 
 
@@ -182,7 +185,7 @@ interactions. This can be achieved by creating a MemorizationTool.
   \textbf{The Tool's Function}: This custom tool would
   take a string of text as input (a "fact" or piece of information) and
   its use method would call the add\_documents method of the
-  LongTermMemory's vector store.
+  vector store the agent's RAGQueryTool searches.
 \item
   \textbf{Updating the Prompt}: The agent's intelligence
   doesn't come from the tool alone, but from knowing

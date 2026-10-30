@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
 from contextvars import ContextVar
 from datetime import datetime
 from typing import Any, Dict, List, Literal, NoReturn, Optional
@@ -23,14 +22,9 @@ from pydantic import (
 )
 from pydantic_core import PydanticCustomError
 
-from fairlib.core.errors import ConfigurationError, FairlibError
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.planner import ReplyFormat
-from fairlib.core.limits import (
-    exact_isinstance,
-    exception_text,
-    exception_type_name,
-    type_name,
-)
+from fairlib.core.limits import exact_isinstance, exception_text
 from fairlib.core.prompts.models import PromptsSection
 from fairlib.core.version import __version__ as fairlib_version
 
@@ -482,29 +476,6 @@ class AgentConfigDocument(BaseModel):
             return None
         return value
 
-    def deterministic_view(self) -> Dict[str, Any]:
-        """Drop run-scoped fields for stable comparison.
-
-        rendered.tool_instructions is included so registry changes surface in diffs.
-        """
-        return {
-            "version": self.version,
-            "type": self.type,
-            "description": self.description,
-            "prompts": self.prompts.model_dump(mode="json"),
-            "model": self.model.model_dump(mode="json") if self.model else None,
-            "agent": self.agent.model_dump(mode="json", exclude_none=True),
-            "resolved_settings": (
-                self.resolved_settings.model_dump(mode="json")
-                if self.resolved_settings is not None
-                else None
-            ),
-            "workers": {
-                name: worker.deterministic_view()
-                for name, worker in self.workers.items()
-            },
-        }
-
 
 class MultiAgentConfigDocument(BaseModel):
     """Fan-out manager configuration wire format."""
@@ -605,47 +576,6 @@ class MultiAgentConfigDocument(BaseModel):
         migrated["manager"] = manager
         migrated.pop("workers", None)
         return migrated
-
-    def deterministic_view(self) -> Dict[str, Any]:
-        """Drop run-scoped fields for stable comparison."""
-        return {
-            "version": self.version,
-            "type": self.type,
-            "manager": self.manager.deterministic_view(),
-            "max_delegation_steps": self.max_delegation_steps,
-        }
-
-
-def deterministic_view(config: Any) -> Dict[str, Any]:
-    """Return a config dict with run-scoped noise removed.
-
-    config is the caller's object, so it is classified by its real type and
-    read once into a dict: a mapping whose reads raise is a
-    ConfigurationError carrying the exception's text, and no later step
-    calls the mapping's own methods again.
-    """
-    if not exact_isinstance(config, Mapping):
-        raise ConfigurationError(
-            f"deterministic_view() expects a mapping; got {type_name(config)}."
-        )
-    try:
-        document = dict(config)
-    except FairlibError:
-        raise
-    except Exception as exc:
-        raise ConfigurationError(
-            f"deterministic_view() could not read the mapping "
-            f"({exception_type_name(exc)}): {exception_text(exc)}"
-        ) from exc
-    doc_type = document.get("type")
-    try:
-        if doc_type == "multi_agent":
-            return MultiAgentConfigDocument.model_validate(
-                document
-            ).deterministic_view()
-        return AgentConfigDocument.model_validate(document).deterministic_view()
-    except ValidationError as exc:
-        raise _wrap_validation_error(exc, prefix="Invalid agent config: ") from exc
 
 
 def parse_agent_document(data: Dict[str, Any]) -> AgentConfigDocument:
@@ -767,7 +697,6 @@ __all__ = [
     "ResolvedSettings",
     "StreamingRecord",
     "ToolDispatchRecord",
-    "deterministic_view",
     "new_snapshot_id",
     "new_snapshot_metadata",
     "parse_agent_document",

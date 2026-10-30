@@ -3519,6 +3519,38 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Removed
 
+- **Breaking:** fairlib ships no `DummyEmbedder`; `SentenceTransformerEmbedder` is the shipped `AbstractEmbedder`.
+  Migration: a test that needs a model-free embedder subclasses `AbstractEmbedder` with `embed_documents` and
+  `embed_query`; the async methods come from the base. behavioral-chat (pinned to 0.6.3) writes its own for its
+  `embedder: dummy` option at its re-pin.
+- **Breaking:** fairlib has no `deterministic_view`, `AgentConfigDocument.deterministic_view()` or
+  `MultiAgentConfigDocument.deterministic_view()`. Migration: to compare two exports, compare their
+  `model_dump(mode="json")` with each node's `snapshot_id` and `metadata` left out.
+- **Breaking:** fairlib has no `LongTermMemory`; a RAG agent searches an `AbstractVectorStore` through an
+  `AbstractRetriever`. Migration: `LongTermMemory(store).add_document(text, metadata)` becomes
+  `store.add_documents([Document(text, metadata)])`; `retrieve_relevant_chunks(query, top_k)` becomes
+  `[d.page_content for d in SimpleRetriever(store).retrieve(query, top_k=top_k)]`; `memory.vector_store` is the store
+  itself. relational-jailbreaking (editable install, `relbreak/agentic/memory_tiers.py`) migrates to
+  `store.add_documents([Document(e) for e in entries])`; fairlib-tutorials chapter 05 migrates at its v1 migration.
+- **Breaking:** fairlib has no `AbstractResponsePool`. `ResponsePool` is a plain class, and `ResponsePoolState` is
+  exported from the root and from `fairlib.core.interfaces.response_pool`. Migration: type against `ResponsePool`.
+- **Breaking:** fairlib has no `SentenceChunker` or `SemanticChunker`; the "sentence" and "semantic" strategy names
+  select those splits. Migration: pass `strategy="sentence"` or `strategy="semantic"` to `DocumentProcessor.split_text`,
+  or pass `chunking_strategy` in the `DocumentProcessor` config. `strategy=` also takes `FixedSizeChunker` or a
+  `ChunkingStrategy` of your own.
+- **Breaking:** neither `fairlib.conformance` nor the root exports `CHAT_MODEL_CHECKS`, `TOOL_CHECKS`,
+  `VECTOR_STORE_CHECKS` or `SECURITY_MANAGER_CHECKS`. Migration: `[finding.check for finding in report.findings]`
+  lists every check a suite ran, in order. behavior_science_agent (pinned to 0.6.3) reads
+  `conformance.CHAT_MODEL_CHECKS` in its conformance test and migrates at its re-pin.
+- **Breaking:** `DocumentProcessor` keeps no counters: it has no `get_stats()`, `reset_stats()` or `stats` attribute.
+  Migration: count what the processor returns, for example `len(processor.process_file(path))`. At their re-pins,
+  fair-lab-tracker (0.6.4) deletes its `processor.stats` check, since `read_file_text` raises
+  `DocumentProcessingError`; the tutor web UI (0.3.3) keeps its own counters; fairlib-tutorials chapter 12 migrates.
+- **Breaking:** fairlib has no `extract_config()`; `AgentFactory().export(agent)` returns the typed
+  `AgentConfigDocument`. Migration: `extract_config(agent)` becomes
+  `AgentFactory().export(agent).model_dump(mode="json")`.
+- **Breaking:** `FaissVectorStore` takes no `batch_size` keyword and has no `batch_size` attribute; it embeds every
+  text in one call. Migration: drop `batch_size=` from the call.
 - **Breaking:** `AbstractPerception`, `TextParser` and `EchoPreprocessor` are removed, with
   `fairlib.core.interfaces.perception` and `fairlib.modules.perception`; no seam accepted a perception component.
   Migration: screen input through the security manager's input scan, and carry multimodal input as `Message` content.

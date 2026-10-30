@@ -40,7 +40,6 @@ from fairlib import (
     DocumentProcessor,
     FaissVectorStore,
     HuggingFaceAdapter,
-    LongTermMemory,
     RAGQueryTool,
     ReActPlanner,
     RoleDefinition,
@@ -70,7 +69,7 @@ def on_tool_call(event: ToolCallPostEvent) -> None:
         {int(n) for n in re.findall(r"^\[S(\d+)\]$", event.observation or "", re.M)}
     )
     markers = " ".join(f"[S{n}]" for n in numbers)
-    print(f"  [{event.tool_name}] {event.tool_input!r} -> {status}: {markers}")
+    print(f"  [{event.tool_name}] {event.tool_input} -> {status}: {markers}")
 
 
 async def main():
@@ -106,7 +105,6 @@ async def main():
         normalize=True,
     )
     vector_store.load()
-    long_term_memory = LongTermMemory(vector_store)
 
     base_retriever = SimpleRetriever(vector_store)
     cross_encoder = CrossEncoder(cross_model)
@@ -134,8 +132,8 @@ async def main():
     logger.info(
         f"README.md processed into {len(documents)} Document chunks. Ingesting into FAISS..."
     )
-    long_term_memory.vector_store.add_documents(documents)
-    logger.info("Document successfully ingested into FAISS-backed Long-Term Memory.")
+    vector_store.add_documents(documents)
+    logger.info("README.md chunks ingested into the FAISS vector store.")
 
     # Build the ReACT Agent
     # top_k passages per search: a README heading and its bullet list often
@@ -186,7 +184,6 @@ async def main():
     print(f"\nPersisted FAISS store {index_dir}:")
     for entry in sorted(index_dir.iterdir()):
         print(f"  {entry.name} ({entry.stat().st_size} bytes)")
-    print(f"  mapping.pkl present: {(index_dir / 'mapping.pkl').exists()}")
 
     # remove created faiss directory
     try:

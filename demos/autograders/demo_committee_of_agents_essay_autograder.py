@@ -16,7 +16,7 @@ Teaches:
         other agents
     - SideEffect.READ_ONLY on a worker: independent reviews asked for in one
         turn run in parallel
-    - ChromaDBVectorStore, SentenceTransformerEmbedder, LongTermMemory and
+    - ChromaDBVectorStore, SentenceTransformerEmbedder, SimpleRetriever and
         RAGQueryTool: course materials an agent can search
     - ToolCallPostEvent: each review is filed from the typed result the call
         carried
@@ -65,7 +65,6 @@ from fairlib import (
     FairlibError,
     GradeEssayFromRubricTool,
     HuggingFaceAdapter,
-    LongTermMemory,
     PromptBuilder,
     RAGQueryTool,
     ReadFileTool,
@@ -287,7 +286,7 @@ def write_samples(folder: Path) -> Tuple[Path, Path, Path]:
     return essays, rubric, materials
 
 
-def setup_knowledge_base(materials_path: str) -> Optional[LongTermMemory]:
+def setup_knowledge_base(materials_path: str) -> Optional[ChromaDBVectorStore]:
     """Index the course materials under materials_path for the fact checker.
 
     The folder is chunked with DocumentProcessor and embedded into an
@@ -315,7 +314,7 @@ def setup_knowledge_base(materials_path: str) -> Optional[LongTermMemory]:
     )
     store.add_documents(documents)
     print(f"Knowledge base ready: {len(documents)} chunks.")
-    return LongTermMemory(store)
+    return store
 
 
 def write_case_folder(case: Path, essay: str, rubric: str, fact_checked: bool) -> None:
@@ -338,7 +337,7 @@ def build_committee(
     llm: AbstractChatModel,
     case: Path,
     clerk: CaseClerk,
-    knowledge_base: Optional[LongTermMemory],
+    knowledge_base: Optional[ChromaDBVectorStore],
 ) -> SimpleAgent:
     """Build the manager over the committee, every tool rooted at the case folder."""
     committee: List[AbstractTool] = []
@@ -355,7 +354,7 @@ def build_committee(
             "claim: supported, contradicted, or not covered by the materials.",
             [
                 ReadFileTool(case),
-                RAGQueryTool(SimpleRetriever(knowledge_base.vector_store)),
+                RAGQueryTool(SimpleRetriever(knowledge_base)),
             ],
             watch_seat(AgentEventBus(), "fact_checker"),
         )

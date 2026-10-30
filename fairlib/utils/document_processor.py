@@ -136,10 +136,7 @@ class DocumentProcessor:
     format (PNG, JPEG, GIF, BMP, TIFF or WebP), decided before anything opens
     it; a vector image such as EMF, WMF or SVG is passed over, not an error.
     A candidate that cannot be opened or OCR'd raises, and one OCR reads no
-    text from is an empty image, not a failure. get_stats counts each image
-    handed to OCR (a PDF page, an embedded image, an image file) in
-    ocr_attempts, and each of those OCR read without failing, text or none,
-    in ocr_successes.
+    text from is an empty image, not a failure.
     """
 
     def __init__(self, config: Optional[Dict[str, Any]] = None):
@@ -195,13 +192,6 @@ class DocumentProcessor:
         # Ensure supported_extensions is a set
         if isinstance(self.supported_extensions, list):
             self.supported_extensions = set(self.supported_extensions)
-
-        self.stats = {
-            "files_processed": 0,
-            "total_chunks": 0,
-            "ocr_attempts": 0,
-            "ocr_successes": 0,
-        }
 
         logger.info(
             f"DocumentProcessor initialized with directory: {self.files_directory}"
@@ -425,7 +415,6 @@ class DocumentProcessor:
                 f"Could not extract text from {file_path!r}: "
                 f"{exception_type_name(e)}: {exception_text(e)}"
             ) from e
-        self.stats["files_processed"] += 1
         return segments
 
     def _document_extensions(self) -> Set[str]:
@@ -466,7 +455,6 @@ class DocumentProcessor:
             # format that holds one image has none.
             frame_count = getattr(img, "n_frames", 1)
             for frame_index in range(frame_count):
-                self.stats["ocr_attempts"] += 1
                 try:
                     img.seek(frame_index)
                     text = pytesseract.image_to_string(img)
@@ -474,7 +462,6 @@ class DocumentProcessor:
                     raise _part_error(
                         f"page {frame_index + 1} of {file_path!r}", e
                     ) from e
-                self.stats["ocr_successes"] += 1
 
                 if text.strip():
                     segments.append(
@@ -529,7 +516,6 @@ class DocumentProcessor:
         or tesseract binary is not installed, raises DocumentProcessingError
         naming the page and the file, with the failure as its cause.
         """
-        self.stats["ocr_attempts"] += 1
         part = f"page {page_index + 1} of {file_path!r}"
         try:
             imgs = convert_from_path(
@@ -549,7 +535,6 @@ class DocumentProcessor:
             text = pytesseract.image_to_string(imgs[0])
         except Exception as e:
             raise _part_error(part, e) from e
-        self.stats["ocr_successes"] += 1
         return text
 
     def _extract_docx(self, file_path: str, filename: str) -> List[Dict[str, Any]]:
@@ -597,13 +582,11 @@ class DocumentProcessor:
                     continue
                 if not _is_raster_image(name):
                     continue
-                self.stats["ocr_attempts"] += 1
                 try:
                     img = Image.open(io.BytesIO(z_docx.read(name)))
                     text = pytesseract.image_to_string(img)
                 except Exception as e:
                     raise _part_error(f"image {name!r} of {file_path!r}", e) from e
-                self.stats["ocr_successes"] += 1
                 if text.strip():
                     ocr_texts.append(text)
 
@@ -666,13 +649,11 @@ class DocumentProcessor:
             # carries its format.
             if not _is_raster_image(image.filename or ""):
                 continue
-            self.stats["ocr_attempts"] += 1
             try:
                 img = Image.open(io.BytesIO(image.blob))
                 text = pytesseract.image_to_string(img)
             except Exception as e:
                 raise _part_error(f"a picture on {part}", e) from e
-            self.stats["ocr_successes"] += 1
             if text.strip():
                 ocr_texts.append(text)
 
@@ -767,7 +748,6 @@ class DocumentProcessor:
             max_chars,
         )
         result = chunker.split_text(text, max_chars=max_chars)
-        self.stats["total_chunks"] += len(result)
         logger.debug("Text split into %d chunks", len(result))
         return result
 
@@ -956,19 +936,6 @@ class DocumentProcessor:
                 if ext in document_extensions:
                     paths.append(os.path.join(root, f_name))
         return paths
-
-    def get_stats(self) -> Dict[str, Any]:
-        """Return a copy of the processing counters."""
-        return self.stats.copy()
-
-    def reset_stats(self) -> None:
-        """Reset processing statistics"""
-        self.stats = {
-            "files_processed": 0,
-            "total_chunks": 0,
-            "ocr_attempts": 0,
-            "ocr_successes": 0,
-        }
 
 
 def _part_error(part: str, cause: BaseException) -> DocumentProcessingError:

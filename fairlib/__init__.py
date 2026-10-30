@@ -220,7 +220,6 @@ _LAZY_LOAD_MAP = {
     "AbstractTraceEventRecord": "fairlib.core.interfaces.trace",
     "AbstractTraceRecorder": "fairlib.core.interfaces.trace",
     "AbstractTraceStepRecord": "fairlib.core.interfaces.trace",
-    "AbstractResponsePool": "fairlib.core.interfaces.response_pool",
     # Agent Primitives & Orchestrators
     "BaseAgent": "fairlib.core.base_agent",
     "SimpleAgent": "fairlib.modules.agent.simple_agent",
@@ -235,9 +234,7 @@ _LAZY_LOAD_MAP = {
     "load_prompts_into_agent": "fairlib.modules.agent.factory",
     "save_multi_agent_config": "fairlib.modules.agent.factory",
     "load_multi_agent": "fairlib.modules.agent.factory",
-    "extract_config": "fairlib.modules.agent.factory",
     "extract_multi_agent_config": "fairlib.modules.agent.factory",
-    "deterministic_view": "fairlib.core.agent_config",
     "AgentConfigDocument": "fairlib.core.agent_config",
     "MultiAgentConfigDocument": "fairlib.core.agent_config",
     # Persistence
@@ -256,20 +253,16 @@ _LAZY_LOAD_MAP = {
     "final_answer_stream_filter": "fairlib.modules.planning.streaming",
     # Memory & RAG Components
     "WorkingMemory": "fairlib.modules.memory.base",
-    "LongTermMemory": "fairlib.modules.memory.base",
     "SummarizingMemory": "fairlib.modules.memory.summarization",
     "PathArtifactReGrounder": "fairlib.modules.memory.artifact_re_grounding",
     "ChromaDBVectorStore": "fairlib.modules.memory.vector_chroma",
     "InMemoryVectorStore": "fairlib.modules.memory.vector_inmemory",
     "FaissVectorStore": "fairlib.modules.memory.vector_faiss",
     "SentenceTransformerEmbedder": "fairlib.modules.memory.embedder",
-    "DummyEmbedder": "fairlib.modules.memory.embedder",
     "SimpleRetriever": "fairlib.modules.memory.retriever",
     "HybridRetrievalResult": "fairlib.modules.memory.retriever",
     "CrossEncoderRerankingRetriever": "fairlib.modules.memory.retriever_rerank",
     "FixedSizeChunker": "fairlib.utils.chunking",
-    "SemanticChunker": "fairlib.utils.chunking",
-    "SentenceChunker": "fairlib.utils.chunking",
     # Model Adapters (MAL)
     "OpenAIAdapter": "fairlib.modules.mal.openai_adapter",
     "AnthropicAdapter": "fairlib.modules.mal.anthropic_adapter",
@@ -350,23 +343,19 @@ _LAZY_LOAD_MAP = {
     # Conformance suites
     "ChatModelConformanceCase": "fairlib.conformance",
     "ConcurrencyGate": "fairlib.conformance",
-    "CHAT_MODEL_CHECKS": "fairlib.conformance",
     "check_chat_model_conformance": "fairlib.conformance",
     "acheck_chat_model_conformance": "fairlib.conformance",
     "ToolConformanceCase": "fairlib.conformance",
     "ConformanceFinding": "fairlib.conformance",
     "ConformanceReport": "fairlib.conformance",
     "CheckStatus": "fairlib.conformance",
-    "TOOL_CHECKS": "fairlib.conformance",
     "CallDeadlineError": "fairlib.conformance",
     "ResetHookError": "fairlib.conformance",
     "check_tool_conformance": "fairlib.conformance",
     "acheck_tool_conformance": "fairlib.conformance",
     "VectorStoreConformanceCase": "fairlib.conformance",
-    "VECTOR_STORE_CHECKS": "fairlib.conformance",
     "check_vector_store_conformance": "fairlib.conformance",
     "SecurityManagerConformanceCase": "fairlib.conformance",
-    "SECURITY_MANAGER_CHECKS": "fairlib.conformance",
     "check_security_manager_conformance": "fairlib.conformance",
 }
 
@@ -572,7 +561,6 @@ __all__ = [
     "AbstractTraceEventRecord",
     "AbstractTraceRecorder",
     "AbstractTraceStepRecord",
-    "AbstractResponsePool",
     # Agent Primitives & Orchestrators
     "BaseAgent",
     "SimpleAgent",
@@ -586,9 +574,7 @@ __all__ = [
     "load_prompts_into_agent",
     "save_multi_agent_config",
     "load_multi_agent",
-    "extract_config",
     "extract_multi_agent_config",
-    "deterministic_view",
     "AgentConfigDocument",
     "MultiAgentConfigDocument",
     # Persistence
@@ -607,20 +593,16 @@ __all__ = [
     "final_answer_stream_filter",
     # Memory & RAG Components
     "WorkingMemory",
-    "LongTermMemory",
     "SummarizingMemory",
     "PathArtifactReGrounder",
     "ChromaDBVectorStore",
     "InMemoryVectorStore",
     "FaissVectorStore",
     "SentenceTransformerEmbedder",
-    "DummyEmbedder",
     "SimpleRetriever",
     "HybridRetrievalResult",
     "CrossEncoderRerankingRetriever",
     "FixedSizeChunker",
-    "SemanticChunker",
-    "SentenceChunker",
     # Model Adapters (MAL)
     "OpenAIAdapter",
     "AnthropicAdapter",
@@ -695,23 +677,19 @@ __all__ = [
     # Conformance suites
     "ChatModelConformanceCase",
     "ConcurrencyGate",
-    "CHAT_MODEL_CHECKS",
     "check_chat_model_conformance",
     "acheck_chat_model_conformance",
     "ToolConformanceCase",
     "ConformanceFinding",
     "ConformanceReport",
     "CheckStatus",
-    "TOOL_CHECKS",
     "CallDeadlineError",
     "ResetHookError",
     "check_tool_conformance",
     "acheck_tool_conformance",
     "VectorStoreConformanceCase",
-    "VECTOR_STORE_CHECKS",
     "check_vector_store_conformance",
     "SecurityManagerConformanceCase",
-    "SECURITY_MANAGER_CHECKS",
     "check_security_manager_conformance",
 ]
 
@@ -845,10 +823,7 @@ if TYPE_CHECKING:
         PreModelHookContext,
         PreToolHookContext,
     )
-    from fairlib.core.interfaces.response_pool import (
-        AbstractResponsePool,
-        ResponsePoolState,
-    )
+    from fairlib.core.interfaces.response_pool import ResponsePoolState
 
     # Agent Primitives & Orchestrators
     from fairlib.core.base_agent import BaseAgent
@@ -864,7 +839,6 @@ if TYPE_CHECKING:
     )
     from fairlib.modules.agent.factory import (
         AgentFactory,
-        extract_config,
         extract_multi_agent_config,
         load_agent,
         load_multi_agent,
@@ -875,7 +849,6 @@ if TYPE_CHECKING:
     from fairlib.core.agent_config import (
         AgentConfigDocument,
         MultiAgentConfigDocument,
-        deterministic_view,
     )
 
     # Persistence
@@ -898,22 +871,15 @@ if TYPE_CHECKING:
     )
 
     # Memory & RAG Components
-    from fairlib.modules.memory.base import LongTermMemory, WorkingMemory
+    from fairlib.modules.memory.base import WorkingMemory
     from fairlib.modules.memory.summarization import SummarizingMemory
     from fairlib.modules.memory.artifact_re_grounding import PathArtifactReGrounder
-    from fairlib.modules.memory.embedder import (
-        DummyEmbedder,
-        SentenceTransformerEmbedder,
-    )
+    from fairlib.modules.memory.embedder import SentenceTransformerEmbedder
     from fairlib.modules.memory.retriever import HybridRetrievalResult, SimpleRetriever
     from fairlib.modules.memory.retriever_rerank import CrossEncoderRerankingRetriever
     from fairlib.modules.memory.grounding import GroundedContextBuilder
     from fairlib.modules.memory.citation_verifier import CitationVerifier
-    from fairlib.utils.chunking import (
-        FixedSizeChunker,
-        SemanticChunker,
-        SentenceChunker,
-    )
+    from fairlib.utils.chunking import FixedSizeChunker
     from fairlib.modules.memory.vector_chroma import ChromaDBVectorStore
     from fairlib.modules.memory.vector_faiss import FaissVectorStore
     from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
@@ -1013,23 +979,19 @@ if TYPE_CHECKING:
     from fairlib.conformance import (
         ChatModelConformanceCase,
         ConcurrencyGate,
-        CHAT_MODEL_CHECKS,
         check_chat_model_conformance,
         acheck_chat_model_conformance,
         ToolConformanceCase,
         ConformanceFinding,
         ConformanceReport,
         CheckStatus,
-        TOOL_CHECKS,
         CallDeadlineError,
         ResetHookError,
         check_tool_conformance,
         acheck_tool_conformance,
         VectorStoreConformanceCase,
-        VECTOR_STORE_CHECKS,
         check_vector_store_conformance,
         SecurityManagerConformanceCase,
-        SECURITY_MANAGER_CHECKS,
         check_security_manager_conformance,
     )
 

@@ -422,8 +422,6 @@ _CHECKS: Tuple[
     ("nested_bounded_run_refused", _check_nested_bounded_run_refused),
 )
 
-SECURITY_MANAGER_CHECKS: Tuple[str, ...] = tuple(name for name, _ in _CHECKS)
-
 
 def _run(
     case: SecurityManagerConformanceCase,
@@ -459,7 +457,7 @@ def check_security_manager_conformance(
         detail = f"make_manager raised {_raised(exc)}"
         return ConformanceReport(
             case.name,
-            tuple(_failed(name, detail) for name in SECURITY_MANAGER_CHECKS),
+            tuple(_failed(name, detail) for name, _ in _CHECKS),
         )
     if first is second:
         detail = (
@@ -468,7 +466,7 @@ def check_security_manager_conformance(
         )
         return ConformanceReport(
             case.name,
-            tuple(_failed(name, detail) for name in SECURITY_MANAGER_CHECKS),
+            tuple(_failed(name, detail) for name, _ in _CHECKS),
         )
     return ConformanceReport(
         case.name, tuple(_run(case, name, check) for name, check in _CHECKS)
@@ -476,7 +474,6 @@ def check_security_manager_conformance(
 
 
 __all__ = [
-    "SECURITY_MANAGER_CHECKS",
     "SecurityManagerConformanceCase",
     "check_security_manager_conformance",
 ]

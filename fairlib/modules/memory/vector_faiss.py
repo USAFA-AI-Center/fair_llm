@@ -70,7 +70,6 @@ class FaissVectorStore(AbstractVectorStore):
         index_dir: str = "out/vector_store",
         use_gpu: bool = False,
         normalize: bool = True,
-        batch_size: Optional[int] = None,
     ):
         if not _FAISS_AVAILABLE:
             missing_extra_error(
@@ -81,7 +80,6 @@ class FaissVectorStore(AbstractVectorStore):
         self.index_dir = index_dir
         self.use_gpu = bool(use_gpu)
         self.normalize = bool(normalize)
-        self.batch_size = batch_size
 
         self._index_path = os.path.join(self.index_dir, "index.faiss")
         self._mapping_path = os.path.join(self.index_dir, "mapping.pkl")

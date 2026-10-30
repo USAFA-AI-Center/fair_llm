@@ -1,18 +1,10 @@
 # <NOT_REVIEWED>
 # tests/modules/memory/test_base.py
-from unittest.mock import MagicMock
 
 import pytest
 
-from fairlib.core.interfaces.memory import AbstractVectorStore
 from fairlib.core.message import Message
-from fairlib.modules.memory.base import LongTermMemory, WorkingMemory
-
-
-@pytest.fixture
-def mock_components():
-    """A pytest fixture to create all the mocks needed for the agent."""
-    return {"vector_store": MagicMock(spec=AbstractVectorStore)}
+from fairlib.modules.memory.base import WorkingMemory
 
 
 def test_WorkingMemory():
@@ -51,39 +43,6 @@ def test_WorkingMemory():
     memory.clear()
 
     assert len(memory.get_history()) == 0  # ensure history clears
-
-
-class MockVectorStore(AbstractVectorStore):
-    def __init__(self):
-        self.documents = []
-
-    def similarity_search(self, query, k=5, *, metadata_filter=None, **kwargs):
-        if metadata_filter:
-            return [
-                doc
-                for doc in self.documents
-                if all(
-                    doc.metadata.get(key) == value
-                    for key, value in metadata_filter.items()
-                )
-            ][0:k]
-        return self.documents[0:k]
-
-    def add_documents(self, documents):
-        self.documents.extend(documents)
-
-
-def test_LongTermMemory(mock_components):
-    memory = LongTermMemory(MockVectorStore())
-
-    # test three cases of add document
-    memory.add_document("this is a string")
-    memory.add_document(["this is one string in a list"])
-    memory.add_document(
-        ["this is a string in a list", "this is a second string in a list"]
-    )
-
-    assert len(memory.retrieve_relevant_chunks("test", top_k=2)) == 2
 
 
 @pytest.mark.parametrize("max_size", [0, 1, -1, True, 2.0, "2", None])

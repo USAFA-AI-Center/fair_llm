@@ -18,8 +18,6 @@ from fairlib import (
     ToolInvocationError,
     ToolOutput,
     configure_settings,
-    deterministic_view,
-    extract_config,
     extract_multi_agent_config,
     load_agent,
     load_multi_agent,
@@ -169,8 +167,6 @@ def test_all_is_the_lazy_map_plus_the_eager_imports() -> None:
 
 def test_conformance_suite_importable_from_fairlib() -> None:
     from fairlib import (
-        CHAT_MODEL_CHECKS,
-        TOOL_CHECKS,
         CallDeadlineError,
         ChatModelConformanceCase,
         CheckStatus,
@@ -190,8 +186,6 @@ def test_conformance_suite_importable_from_fairlib() -> None:
     assert callable(check_chat_model_conformance)
     assert callable(acheck_chat_model_conformance)
     assert ChatModelConformanceCase is not None
-    assert len(TOOL_CHECKS) == 19
-    assert len(CHAT_MODEL_CHECKS) == 34
     assert ToolConformanceCase is not None
     assert ConformanceFinding is not None
     assert ConformanceReport is not None
@@ -205,9 +199,7 @@ def test_agent_config_verbs_importable_from_fairlib() -> None:
     assert callable(load_prompts_into_agent)
     assert callable(save_multi_agent_config)
     assert callable(load_multi_agent)
-    assert callable(extract_config)
     assert callable(extract_multi_agent_config)
-    assert callable(deterministic_view)
     assert AgentFactory is not None
     assert ModelDescription is not None
     assert PromptsReloadedEvent is not None

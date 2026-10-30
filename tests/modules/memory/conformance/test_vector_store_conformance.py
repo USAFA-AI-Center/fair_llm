@@ -13,11 +13,11 @@ import uuid
 import pytest
 
 from fairlib.conformance import (
-    VECTOR_STORE_CHECKS,
     CheckStatus,
     VectorStoreConformanceCase,
     check_vector_store_conformance,
 )
+from fairlib.conformance.vector_stores import _SEARCHES
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.memory import AbstractVectorStore
 from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
@@ -56,7 +56,7 @@ def reports(tmp_path_factory):
     return [check_vector_store_conformance(case) for case in cases]
 
 
-@pytest.mark.parametrize("check", VECTOR_STORE_CHECKS)
+@pytest.mark.parametrize("check", [name for name, _ in _SEARCHES])
 def test_every_shipped_store_passes(reports, check):
     for report in reports:
         (finding,) = [f for f in report.findings if f.check == check]

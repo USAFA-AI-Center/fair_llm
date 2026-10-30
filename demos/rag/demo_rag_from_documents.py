@@ -53,7 +53,6 @@ from fairlib import (
     DocumentProcessor,
     HuggingFaceAdapter,
     InMemoryVectorStore,
-    LongTermMemory,
     RAGQueryTool,
     ReActPlanner,
     RoleDefinition,
@@ -94,7 +93,7 @@ def on_tool_call(event: ToolCallPostEvent) -> None:
         {int(n) for n in re.findall(r"^\[S(\d+)\]$", event.observation or "", re.M)}
     )
     markers = " ".join(f"[S{n}]" for n in numbers)
-    print(f"  [{event.tool_name}] {event.tool_input!r} -> {status}: {markers}")
+    print(f"  [{event.tool_name}] {event.tool_input} -> {status}: {markers}")
 
 
 def demo_chunking_filters_incremental() -> None:
@@ -160,7 +159,6 @@ async def demo_chroma_rag_agent() -> None:
             collection_name="readme_rag",
             embedder=embedder,
         )
-        long_term_memory = LongTermMemory(vector_store)
         retriever = SimpleRetriever(vector_store)
     except Exception as exc:
         logger.critical(f"Failed to initialize RAG components: {exc}", exc_info=True)
@@ -182,8 +180,8 @@ async def demo_chroma_rag_agent() -> None:
         return
 
     print(f"README.md split into {len(documents)} chunks; ingesting all of them.")
-    long_term_memory.vector_store.add_documents(documents)
-    logger.info("Document successfully ingested into long-term memory.")
+    vector_store.add_documents(documents)
+    logger.info("README.md chunks ingested into the Chroma vector store.")
 
     rag_tool = RAGQueryTool(retriever, top_k=TOP_K)
     tool_registry = ToolRegistry()

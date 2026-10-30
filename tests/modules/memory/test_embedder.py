@@ -7,42 +7,6 @@ import fairlib.modules.memory.embedder as embedder_mod
 import fairlib.modules.memory.retriever as retriever_mod
 
 
-def test_dummy_embedder_embed_documents_basic():
-    e = embedder_mod.DummyEmbedder()
-    texts = ["a", "b", "c"]
-    out = e.embed_documents(texts)
-    assert isinstance(out, list)
-    assert len(out) == 3
-    assert all(len(vec) == 10 for vec in out)
-    assert all(all(v == 1.0 for v in vec) for vec in out)
-
-
-def test_dummy_embedder_embed_documents_empty():
-    e = embedder_mod.DummyEmbedder()
-    out = e.embed_documents([])
-    assert out == []
-
-
-def test_dummy_embedder_embed_query_basic():
-    e = embedder_mod.DummyEmbedder()
-    out = e.embed_query("hello")
-    assert isinstance(out, list)
-    assert len(out) == 10
-    assert all(v == 1.0 for v in out)
-
-
-@pytest.mark.asyncio
-async def test_dummy_embedder_async_methods_match_sync():
-    e = embedder_mod.DummyEmbedder()
-    texts = ["x", "y"]
-    sync_docs = e.embed_documents(texts)
-    sync_query = e.embed_query("q")
-    async_docs = await e.aembed_documents(texts)
-    async_query = await e.aembed_query("q")
-    assert async_docs == sync_docs
-    assert async_query == sync_query
-
-
 def test_sentence_transformer_embedder_import_error_when_missing(monkeypatch):
     monkeypatch.setattr(
         embedder_mod, "SENTENCE_TRANSFORMERS_AVAILABLE", False, raising=True

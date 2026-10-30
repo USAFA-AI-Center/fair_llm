@@ -8,11 +8,11 @@ from typing import Any, Mapping, Optional
 import pytest
 
 from fairlib.conformance import (
-    SECURITY_MANAGER_CHECKS,
     CheckStatus,
     SecurityManagerConformanceCase,
     check_security_manager_conformance,
 )
+from fairlib.conformance.security_managers import _CHECKS
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
     CapabilityDeniedError,
@@ -143,7 +143,7 @@ def _findings(manager_class) -> dict:
 
 def test_basic_security_manager_passes_every_check() -> None:
     findings = _findings(BasicSecurityManager)
-    assert set(findings) == set(SECURITY_MANAGER_CHECKS)
+    assert set(findings) == {name for name, _ in _CHECKS}
     failed = {
         k: f.detail for k, f in findings.items() if f.status is CheckStatus.FAILED
     }

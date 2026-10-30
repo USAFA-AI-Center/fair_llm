@@ -12,13 +12,10 @@ from __future__ import annotations
 from typing import Iterable, Iterator, Mapping, Sequence
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.response_pool import (
-    AbstractResponsePool,
-    ResponsePoolState,
-)
+from fairlib.core.interfaces.response_pool import ResponsePoolState
 
 
-class ResponsePool(AbstractResponsePool):
+class ResponsePool:
     """Cycle deterministically through a non-empty set of templates.
 
     Args:

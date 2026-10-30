@@ -24,12 +24,12 @@ from pydantic import (
 )
 
 from fairlib.conformance import (
-    TOOL_CHECKS,
     CheckStatus,
     ToolConformanceCase,
     acheck_tool_conformance,
     check_tool_conformance,
 )
+from fairlib.conformance.tools import _CHECKS
 from fairlib.core.errors import (
     ConfigurationError,
     SandboxUnavailableError,
@@ -113,7 +113,7 @@ def _detail(report, check: str) -> str:
 def test_conforming_tool_passes_every_check(tmp_path):
     report = check_tool_conformance(_case(EchoTool(), watched_root=tmp_path))
     assert report.ok, report.render()
-    assert [f.check for f in report.findings] == list(TOOL_CHECKS)
+    assert [f.check for f in report.findings] == [name for name, _ in _CHECKS]
     assert all(f.status is CheckStatus.PASSED for f in report.findings), report.render()
     assert report.render().startswith("echo: conforms")
 

@@ -859,11 +859,6 @@ class AgentFactory:
         return "json"
 
 
-def extract_config(agent: SimpleAgent) -> Dict[str, Any]:
-    """Extract complete configuration from a running agent."""
-    return AgentFactory().export(agent).model_dump(mode="json")
-
-
 def extract_multi_agent_config(manager: SimpleAgent) -> Dict[str, Any]:
     """Extract complete configuration from a fan-out manager."""
     return AgentFactory().export_multi(manager).model_dump(mode="json")
@@ -908,7 +903,6 @@ def load_multi_agent(path: str, llm: AbstractChatModel) -> SimpleAgent:
 
 __all__ = [
     "AgentFactory",
-    "extract_config",
     "extract_multi_agent_config",
     "save_agent_config",
     "save_multi_agent_config",

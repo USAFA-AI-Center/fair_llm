@@ -40,7 +40,6 @@ def test_init_uses_config(tmp_path):
     assert tool.files_directory == str(tmp_path / "files")
     assert isinstance(tool.supported_extensions, set)
     assert ".txt" in tool.supported_extensions
-    assert tool.get_stats()["files_processed"] == 0
 
 
 def test_init_leaves_a_missing_files_directory_absent(tmp_path):
@@ -276,8 +275,6 @@ def test_extract_segments_text_ok(tmp_path):
     p = _write(tmp_path, "files/ok.txt", b"line1\n\nline2")
     segs = tool.extract_segments(p)
     assert segs and segs[0]["text"].startswith("line1")
-    # stats updated
-    assert tool.get_stats()["files_processed"] == 1
 
 
 @pytest.mark.parametrize(
@@ -290,7 +287,6 @@ def test_an_explicit_file_with_an_unsupported_extension_is_refused(tmp_path, rea
 
     with pytest.raises(DocumentProcessingError, match=r"a\.bin.*\.bin"):
         getattr(tool, reader)(p)
-    assert tool.get_stats()["files_processed"] == 0
 
 
 @pytest.mark.parametrize(
@@ -315,8 +311,6 @@ def test_split_text_semantic_chunks_respect_max(tmp_path):
     chunks = tool.split_text_semantic(text, max_chars=20)
     assert chunks  # non-empty
     assert all(len(c) <= 20 for c in chunks)
-    # total_chunks increments
-    assert tool.get_stats()["total_chunks"] >= len(chunks)
 
 
 def test_process_file_builds_documents_and_metadata(tmp_path):
@@ -389,9 +383,6 @@ def test_pdf_with_ocr_fallback(monkeypatch, tmp_path):
     segs = tool.extract_segments(p)
     # should have OCR text segments
     assert segs and any("OCR TEXT" in s["text"] for s in segs)
-    st = tool.get_stats()
-    assert st["ocr_attempts"] >= 1
-    assert st["ocr_successes"] >= 1
 
 
 def test_docx_extraction_basic(monkeypatch, tmp_path):
@@ -749,7 +740,6 @@ def test_a_corrupt_file_raises_the_typed_error_naming_it(tmp_path, name):
         tool.read_file_text(path)
 
     assert caught.value.__cause__ is not None
-    assert tool.get_stats()["files_processed"] == 0
 
 
 def test_an_extractor_failure_chains_its_cause(tmp_path, monkeypatch):
@@ -799,20 +789,6 @@ def test_one_corrupt_file_aborts_a_folder_load(tmp_path, reader):
 
     with pytest.raises(DocumentProcessingError, match="b.docx"):
         getattr(tool, reader)(str(tmp_path / "files"))
-
-
-def test_the_stats_keys_are_the_counters_the_processor_keeps(tmp_path):
-    tool = _mk_proc(tmp_path, exts=[".txt"])
-    keys = {
-        "files_processed",
-        "total_chunks",
-        "ocr_attempts",
-        "ocr_successes",
-    }
-
-    assert set(tool.get_stats()) == keys
-    tool.reset_stats()
-    assert set(tool.get_stats()) == keys
 
 
 # Parts of a file that cannot be read: a page, image or sheet that fails makes
@@ -990,18 +966,6 @@ def test_a_workbook_sheet_that_cannot_be_read_raises_naming_it(tmp_path, monkeyp
     assert caught.value.__cause__ is failure
 
 
-def test_process_file_counts_each_chunk_once(tmp_path):
-    tool = _mk_proc(tmp_path, exts=[".txt"], max_chars=15)
-    path = _write(
-        tmp_path, "files/many.txt", b"Sentence one. Sentence two. Sentence three."
-    )
-
-    docs = tool.process_file(path)
-
-    assert len(docs) >= 2
-    assert tool.get_stats()["total_chunks"] == len(docs)
-
-
 @pytest.mark.parametrize(
     "name", ["corrupt.docx", "corrupt.pptx", "corrupt.pdf", "corrupt.xlsx"]
 )
@@ -1037,6 +1001,20 @@ def _png_bytes(text=None):
     return buffer.getvalue()
 
 
+def _record_ocr(monkeypatch: pytest.MonkeyPatch, text: str) -> list:
+    """Stand in for tesseract: every image handed to OCR is recorded and reads as the given text."""
+    calls = []
+
+    def image_to_string(img: object) -> str:
+        calls.append(img)
+        return text
+
+    monkeypatch.setattr(
+        dp_mod, "pytesseract", types.SimpleNamespace(image_to_string=image_to_string)
+    )
+    return calls
+
+
 def _docx_archive(tmp_path, members):
     import zipfile
 
@@ -1055,20 +1033,17 @@ def test_a_docx_vector_image_is_not_an_ocr_candidate(tmp_path, monkeypatch, memb
     """A vector image in a DOCX is passed over by the raster rule; nothing opens it."""
     tool = _mk_proc(tmp_path, exts=[".docx"], enable_ocr=True)
     _docx_with_paragraphs(monkeypatch, "Body text")
+    ocr_calls = _record_ocr(monkeypatch, "")
     path = _docx_archive(tmp_path, {member: b"vector drawing bytes"})
 
     assert tool.read_file_text(path) == "Body text"
-    assert tool.get_stats()["ocr_attempts"] == 0
+    assert ocr_calls == []
 
 
 def test_a_docx_raster_image_beside_a_vector_one_is_still_ocred(tmp_path, monkeypatch):
     tool = _mk_proc(tmp_path, exts=[".docx"], enable_ocr=True)
     _docx_with_paragraphs(monkeypatch, "Body text")
-    monkeypatch.setattr(
-        dp_mod,
-        "pytesseract",
-        types.SimpleNamespace(image_to_string=lambda img: "Chart caption"),
-    )
+    ocr_calls = _record_ocr(monkeypatch, "Chart caption")
     path = _docx_archive(
         tmp_path,
         {
@@ -1080,7 +1055,7 @@ def test_a_docx_raster_image_beside_a_vector_one_is_still_ocred(tmp_path, monkey
     text = tool.read_file_text(path)
 
     assert "Body text" in text and "Chart caption" in text
-    assert tool.get_stats()["ocr_attempts"] == 1
+    assert len(ocr_calls) == 1
 
 
 def _pptx_with_one_picture(monkeypatch, filename, blob):
@@ -1101,28 +1076,27 @@ def _pptx_with_one_picture(monkeypatch, filename, blob):
 def test_a_pptx_vector_picture_is_not_an_ocr_candidate(tmp_path, monkeypatch, filename):
     tool = _mk_proc(tmp_path, exts=[".pptx"], enable_ocr=True)
     _pptx_with_one_picture(monkeypatch, filename, b"vector drawing bytes")
+    ocr_calls = _record_ocr(monkeypatch, "")
     path = _write(tmp_path, "files/deck.pptx", b"fake")
 
     assert tool.read_file_text(path) == "Title"
-    assert tool.get_stats()["ocr_attempts"] == 0
+    assert ocr_calls == []
 
 
-def test_an_embedded_image_with_no_text_is_a_successful_ocr(tmp_path, monkeypatch):
-    """ocr_successes counts every image OCR read without failing, text or none."""
+def test_an_embedded_image_with_no_text_is_an_empty_image_not_a_failure(
+    tmp_path, monkeypatch
+):
+    """Each embedded image is OCR'd; one that reads no text adds none and raises nothing."""
     tool = _mk_proc(tmp_path, exts=[".docx", ".pptx"], enable_ocr=True)
     _docx_with_paragraphs(monkeypatch, "Body text")
     _pptx_with_one_picture(monkeypatch, "image.png", _png_bytes())
-    monkeypatch.setattr(
-        dp_mod, "pytesseract", types.SimpleNamespace(image_to_string=lambda img: "")
-    )
+    ocr_calls = _record_ocr(monkeypatch, "")
     docx_path = _docx_archive(tmp_path, {"word/media/image1.png": _png_bytes()})
     pptx_path = _write(tmp_path, "files/deck.pptx", b"fake")
 
-    tool.read_file_text(docx_path)
-    tool.read_file_text(pptx_path)
-
-    stats = tool.get_stats()
-    assert (stats["ocr_attempts"], stats["ocr_successes"]) == (2, 2)
+    assert tool.read_file_text(docx_path) == "Body text"
+    assert tool.read_file_text(pptx_path) == "Title"
+    assert len(ocr_calls) == 2
 
 
 # Plain-text files are read as strict UTF-8.
@@ -1244,17 +1218,16 @@ def test_a_missing_tesseract_binary_fails_the_png_file(tmp_path, monkeypatch):
     assert type(caught.value.__cause__) is pytesseract.TesseractNotFoundError
 
 
-def test_a_png_file_counts_as_one_ocr_attempt_and_success(tmp_path, monkeypatch):
-    """A blank image is a real empty image: counted as read, no text, no error."""
+def test_a_blank_png_file_is_one_ocr_read_with_no_text_and_no_error(
+    tmp_path, monkeypatch
+):
+    """A blank image is a real empty image: read once by OCR, no text, no error."""
     tool = _mk_proc(tmp_path, exts=[".txt"], enable_ocr=True)
-    monkeypatch.setattr(
-        dp_mod, "pytesseract", types.SimpleNamespace(image_to_string=lambda img: "")
-    )
+    ocr_calls = _record_ocr(monkeypatch, "")
     path = _write(tmp_path, "files/blank.png", _png_bytes())
 
     assert tool.read_file_text(path) == ""
-    stats = tool.get_stats()
-    assert (stats["ocr_attempts"], stats["ocr_successes"]) == (1, 1)
+    assert len(ocr_calls) == 1
 
 
 _DIAGRAM = Path(__file__).parent / "fixtures" / "architecture_diagram.png"
@@ -1276,7 +1249,6 @@ def test_a_real_diagram_png_is_read_by_ocr(tmp_path):
         "delegate data transformation",
     ]:
         assert label in text
-    assert tool.get_stats()["ocr_attempts"] == 1
 
 
 # Image files of every raster format are documents read by OCR when
@@ -1378,8 +1350,6 @@ def test_a_two_page_tiff_is_read_completely_one_segment_per_page(tmp_path):
         assert label in first_text
     assert "second page findings" not in first_text
     assert "SECOND PAGE FINDINGS" in segments[1]["text"]
-    stats = tool.get_stats()
-    assert (stats["ocr_attempts"], stats["ocr_successes"]) == (2, 2)
 
 
 def test_every_frame_of_an_animated_gif_is_ocred(tmp_path, monkeypatch):
@@ -1396,7 +1366,6 @@ def test_every_frame_of_an_animated_gif_is_ocred(tmp_path, monkeypatch):
         ("frame 1", 2),
         ("frame 2", 3),
     ]
-    assert tool.get_stats()["ocr_attempts"] == 3
 
 
 def test_a_frame_that_cannot_be_ocred_raises_naming_the_file_and_frame(
@@ -1423,8 +1392,6 @@ def test_a_frame_that_cannot_be_ocred_raises_naming_the_file_and_frame(
     ) as caught:
         tool.extract_segments(path)
     assert type(caught.value.__cause__) is OSError
-    stats = tool.get_stats()
-    assert (stats["ocr_attempts"], stats["ocr_successes"]) == (2, 1)
 
 
 @pytest.mark.parametrize(("ext", "pillow_format", "image_type"), _IMAGE_FILE_FORMATS)

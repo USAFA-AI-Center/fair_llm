@@ -15,12 +15,12 @@ from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
 import pytest
 
 from fairlib.conformance import (
-    CHAT_MODEL_CHECKS,
     ChatModelConformanceCase,
     CheckStatus,
     acheck_chat_model_conformance,
     check_chat_model_conformance,
 )
+from fairlib.conformance.chat_models import _CHECKS
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.llm import (
@@ -255,7 +255,7 @@ def test_conforming_model_passes_every_check():
         _case(model, billed_failure_mode=model.billed)
     )
     assert report.ok, report.render()
-    assert [f.check for f in report.findings] == list(CHAT_MODEL_CHECKS)
+    assert [f.check for f in report.findings] == [name for name, _ in _CHECKS]
     assert all(f.status is CheckStatus.PASSED for f in report.findings), report.render()
     # Only the exact-True flags are listed; a non-empty option set is not a flag.
     assert _detail(report, "capabilities") == "declares streaming, vision, tool_results"
@@ -1592,11 +1592,7 @@ def test_request_event_skips_the_stream_half_without_streaming():
 
 
 def _finding(check_name: str, case: ChatModelConformanceCase):
-    from fairlib.conformance import chat_models
-
-    check = dict(chat_models._CHECKS).get(check_name) or getattr(
-        chat_models, f"_check_{check_name}"
-    )
+    check = dict(_CHECKS)[check_name]
     return asyncio.run(check(case))
 
 
@@ -2027,23 +2023,11 @@ def test_the_chat_model_docstring_names_every_check():
     from fairlib.core.interfaces.llm import AbstractChatModel
 
     doc = AbstractChatModel.__doc__ or ""
-    missing = [name for name in CHAT_MODEL_CHECKS if name not in doc]
+    missing = [name for name, _ in _CHECKS if name not in doc]
     assert missing == []
 
 
 # The stop-count limit.
-
-
-def test_the_suite_runs_thirty_four_checks():
-    assert len(CHAT_MODEL_CHECKS) == 34
-    assert "control_token_texts_declared" in CHAT_MODEL_CHECKS
-    assert "control_token_text_inert" in CHAT_MODEL_CHECKS
-    assert "ainvoke_budget_steps_off_loop" in CHAT_MODEL_CHECKS
-    assert "response_schema_handling" in CHAT_MODEL_CHECKS
-    assert "construction_stop_merge" in CHAT_MODEL_CHECKS
-    assert "tool_calls_role_refusal" in CHAT_MODEL_CHECKS
-    assert "option_synonym_handling" in CHAT_MODEL_CHECKS
-    assert "stop_sequence_limit" in CHAT_MODEL_CHECKS
 
 
 def test_a_declared_stop_limit_that_is_enforced_passes():

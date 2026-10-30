@@ -56,9 +56,9 @@ def test_shipped_adapters_stream_with_async_generators(
 
 
 def test_the_embedder_interface_is_one_class_on_both_import_paths() -> None:
-    """A shipped embedder is an instance of the interface the vector stores name."""
+    """The shipped embedder subclasses the interface the vector stores name."""
     from fairlib.core.interfaces import embedder, memory
-    from fairlib.modules.memory.embedder import DummyEmbedder
+    from fairlib.modules.memory.embedder import SentenceTransformerEmbedder
 
     assert memory.AbstractEmbedder is embedder.AbstractEmbedder
-    assert isinstance(DummyEmbedder(), memory.AbstractEmbedder)
+    assert issubclass(SentenceTransformerEmbedder, memory.AbstractEmbedder)

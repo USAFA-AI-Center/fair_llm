@@ -10,7 +10,7 @@ import fairlib.modules.memory.vector_faiss as vf_mod
 from fairlib.core.types import Document
 from fairlib.modules.memory.retriever import SimpleRetriever
 from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
-from fairlib.utils.chunking import FixedSizeChunker, SemanticChunker, SentenceChunker
+from fairlib.utils.chunking import FixedSizeChunker, resolve_chunking_strategy
 from fairlib.utils.document_processor import DocumentProcessor
 
 
@@ -110,12 +110,12 @@ def test_document_processor_supports_pluggable_chunkers(tmp_path):
     fixed_chunks = proc.split_text(
         text, strategy=FixedSizeChunker(overlap=2), max_chars=10
     )
-    semantic_chunks = SemanticChunker().split_text(text, max_chars=30)
+    semantic_chunks = proc.split_text(text, strategy="semantic", max_chars=30)
 
     assert all(len(chunk) <= 20 for chunk in sentence_chunks)
     assert all(len(chunk) <= 10 for chunk in fixed_chunks)
     assert any("Gamma" in chunk for chunk in semantic_chunks)
-    assert SentenceChunker().name == "sentence"
+    assert resolve_chunking_strategy("sentence").name == "sentence"
 
 
 def test_retriever_passes_metadata_filters_to_inmemory_store():
