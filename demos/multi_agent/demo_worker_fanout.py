@@ -4,8 +4,10 @@ A manager agent delegates independent subtasks to two worker agents at once.
 
 Overview:
     Two stateless worker agents, a researcher with a country-facts tool and an
-    analyst with a calculator, are wrapped as READ_ONLY tools. A manager built
-    by build_worker_manager gets a two-part question and can delegate both
+    analyst with a calculator, are wrapped as READ_ONLY tools. Each worker's
+    role_description is also the description the manager sees for it. A
+    manager built by build_worker_manager, over a memory the demo holds and a
+    per-turn count of two, gets a two-part question and can delegate both
     parts in one turn, which the executor runs concurrently. The first build
     leaves out capability_bag and is refused.
 
@@ -13,13 +15,20 @@ Teaches:
     - WorkerAgentTool: wraps an agent as a tool with its own side_effect
     - build_worker_manager: builds the manager, a plain SimpleAgent over the
         worker tools
+    - build_worker_manager(memory=, max_actions_per_turn=): the manager's own
+        memory, and the most delegations it asks for in one turn
+    - SimpleAgent(role_description=) and the role_description setter: one
+        role text for the worker's planner and the description the manager
+        sees for the worker
     - CapabilityBag: the grants the workers run under, passed as capability_bag
     - ToolBatchScheduledEvent, ToolCallPreEvent, ToolCallPostEvent: the fan-out
         as seen on the event bus
 
 You will see:
-    The refused build, the scheduler's groups, each delegation's result and
-    time, and the wall-clock against the combined worker time. A PARALLEL
+    Each worker's role (the analyst's before and after the setter), the
+    refused build, the manager's per-turn count, the scheduler's groups, each
+    delegation's result and time, the wall-clock against the combined worker
+    time, and the observations in the memory the demo passed. A PARALLEL
     group of two delegations is the point; the model may instead delegate one
     subtask per turn.
 
@@ -35,7 +44,7 @@ Run:
 import asyncio
 import os
 import time
-from typing import List
+from typing import List, Optional
 
 from fairlib import (
     OBSERVATION_MARKER_KEY,
@@ -99,13 +108,14 @@ class _CountryFactsTool(AbstractTool):
         )
 
 
-def create_worker(llm: AbstractChatModel, tools: List[AbstractTool]) -> SimpleAgent:
+def create_worker(
+    llm: AbstractChatModel, tools: List[AbstractTool], role: Optional[str] = None
+) -> SimpleAgent:
     """Build an ordinary stateless worker agent around its own tools.
 
     This is the same construction a standalone agent uses; nothing about a
-    worker is manager-specific until WorkerAgentTool wraps it. The manager
-    model learns what each worker is for from the WorkerAgentTool
-    description in its rendered tool catalog.
+    worker is manager-specific until WorkerAgentTool wraps it. The role is
+    the worker's role_description, which its planner prompts with.
     """
     registry = ToolRegistry()
     for tool in tools:
@@ -116,6 +126,7 @@ def create_worker(llm: AbstractChatModel, tools: List[AbstractTool]) -> SimpleAg
         WorkingMemory(),
         tool_executor=ToolExecutor(registry),
         stateless=True,
+        role_description=role,
     )
 
 
@@ -154,29 +165,40 @@ async def main() -> None:
     )
 
     # Two real specialist agents; the whole team shares one loaded model.
-    researcher = create_worker(llm, [_CountryFactsTool()])
-    analyst = create_worker(llm, [SafeCalculatorTool()])
+    # The researcher gets its role at construction.
+    researcher = create_worker(
+        llm,
+        [_CountryFactsTool()],
+        role="Researcher: looks up country facts (capitals, populations) "
+        "to answer one complete question.",
+    )
+    print(f"researcher role: {researcher.role_description}")
 
-    # Wrap each worker as a typed tool. READ_ONLY is the author's assertion
-    # that the worker mutates nothing, which is what allows delegations to
-    # overlap; the conservative default is EXTERNAL (a sequential barrier).
+    # The analyst is built without one, so its role reads the default. The
+    # setter gives it one later and writes the text onto its planner's role.
+    analyst = create_worker(llm, [SafeCalculatorTool()])
+    print(f"analyst role, unset: {analyst.role_description}")
+    analyst.role_description = (
+        "Analyst: works out one complete math question with a calculator."
+    )
+    print(f"analyst role, set:   {analyst.role_description}")
+
+    # Wrap each worker as a typed tool whose description is the worker's
+    # role: the manager reads it in its rendered tool catalog. READ_ONLY is
+    # the author's assertion that the worker mutates nothing, which is what
+    # allows delegations to overlap; the conservative default is EXTERNAL
+    # (a sequential barrier).
     worker_tools = [
         WorkerAgentTool(
             researcher,
             name="researcher",
-            description=(
-                "Delegate a research subtask, phrased as a complete question, "
-                "to an agent that can look up country facts (capitals, populations)."
-            ),
+            description=researcher.role_description,
             side_effect=SideEffect.READ_ONLY,
         ),
         WorkerAgentTool(
             analyst,
             name="analyst",
-            description=(
-                "Delegate a math subtask, phrased as a complete question, "
-                "to an agent with a calculator."
-            ),
+            description=analyst.role_description,
             side_effect=SideEffect.READ_ONLY,
         ),
     ]
@@ -202,15 +224,20 @@ async def main() -> None:
 
     # The manager is a plain SimpleAgent over the worker tools; the model
     # sees the workers through the rendered tool catalog and decides for
-    # itself when to fan out.
+    # itself when to fan out. It writes its turns into the memory passed
+    # here, and asks for at most two delegations per turn, one per subtask.
+    manager_memory = WorkingMemory()
     manager = build_worker_manager(
         llm,
         worker_tools,
+        memory=manager_memory,
+        max_actions_per_turn=2,
         events=bus,
         security_manager=security,
         capability_bag=team_bag,
     )
     print("workers run under capability_bag=", team_bag)
+    print(f"manager accepts up to {manager.max_actions_per_turn} delegations per turn")
 
     question = (
         "What is the capital of France, and separately, what is 125 * 8? "
@@ -253,7 +280,7 @@ async def main() -> None:
         )
 
     print("\nManager memory (one observation per delegation, in call order):")
-    for message in manager.memory.get_history():
+    for message in manager_memory.get_history():
         if has_marker(message, OBSERVATION_MARKER_KEY):
             print(f"  {message.content[:160]}")
 

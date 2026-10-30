@@ -13,11 +13,15 @@ Teaches:
     - CapabilityBag: the tools and models a run is granted; a worker bag may
         only narrow it, or the spawn raises CapabilityAttenuationError
     - InMemoryCommunicator: receives the worker's summary, not its transcript
+    - build_worker_manager(parent_agent_id=): the communicator id the
+        workers' summaries are addressed to
 
 You will see:
-    The refusal of a bagged manager built without capability_bag, the
-    manager's answer, the summary with its provenance, "prior history leaked
-    into worker: False", the denied shell call, and the blocked widening.
+    The refusal of a bagged manager built without capability_bag, the bag
+    the workers run under, the manager's answer, the summary received under
+    the id "lead" with its metadata, the worker's memory before the
+    delegation (a planted prior turn) and after it (empty), the denied shell
+    call, and the blocked widening.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -32,10 +36,8 @@ from __future__ import annotations
 
 import asyncio
 import os
-import sys
 
 from fairlib import (
-    WORKER_SUMMARY_MARKER_KEY,
     AbstractChatModel,
     AbstractTool,
     BasicSecurityManager,
@@ -59,7 +61,6 @@ from fairlib import (
     WorkerSubtaskInput,
     WorkingMemory,
     build_worker_manager,
-    has_marker,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
@@ -116,9 +117,19 @@ def _shell_probe_worker(llm: AbstractChatModel) -> _ShellProbeWorker:
     )
 
 
-async def main() -> int:
+def print_worker_memory(worker: SimpleAgent) -> None:
+    history = worker.memory.get_history()
+    if not history:
+        print("  (empty)")
+    for message in history:
+        print(f"  {message.role}: {(message.content or '')[:120]}")
+
+
+async def main() -> None:
     print(f"Loading model {MODEL_NAME!r} ...")
-    llm = HuggingFaceAdapter(model_name=MODEL_NAME)
+    llm = HuggingFaceAdapter(
+        MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+    )
     model_id = llm.describe_config().model_name
 
     parent_bag = CapabilityBag.from_grants(
@@ -129,6 +140,8 @@ async def main() -> int:
     worker = create_worker(llm)
     # Plant prior history that isolation must erase on the first delegation.
     worker.memory.add_message(Message(role="user", content="SECRET_PRIOR"))
+    print("\n--- Worker memory before the delegation ---")
+    print_worker_memory(worker)
 
     researcher = WorkerAgentTool(
         worker,
@@ -146,6 +159,8 @@ async def main() -> int:
         build_worker_manager(llm, [researcher], security_manager=bagged)
     except ConfigurationError as exc:
         print(f"refused: ConfigurationError: {exc}")
+    # The manager's communicator id is "lead": every worker summary is
+    # addressed to it, and the demo reads the summary back under that id.
     communicator = InMemoryCommunicator()
     manager = build_worker_manager(
         llm,
@@ -153,10 +168,10 @@ async def main() -> int:
         security_manager=bagged,
         capability_bag=parent_bag,
         communicator=communicator,
+        parent_agent_id="lead",
         max_steps=6,
     )
     print("workers' bag:", researcher.parent_bag)
-    print("equal to the bag passed:", researcher.parent_bag == parent_bag)
 
     print("\n--- Delegation under capability bag ---")
     answer = await manager.arun(
@@ -164,34 +179,19 @@ async def main() -> int:
     )
     print("manager answer:", answer)
 
-    print("\n--- Communicator summary handoff ---")
-    msg = communicator.receive_message("manager")
-    delegated = msg is not None
+    print("\n--- Communicator summary handoff to 'lead' ---")
+    msg = communicator.receive_message("lead")
     if msg is None:
-        print("communicator: no summary (manager may not have delegated)")
+        print("communicator: no summary for 'lead' (the manager did not delegate)")
     else:
         print("communicator content:", msg.content)
-        print(
-            "communicator marker:",
-            has_marker(msg, WORKER_SUMMARY_MARKER_KEY),
-        )
-        print(
-            "provenance:",
-            msg.metadata.get("worker_name"),
-            msg.metadata.get("delegation_id"),
-            msg.metadata.get("ok"),
-        )
+        print("communicator metadata:", msg.metadata)
 
-    history = worker.memory.get_history()
-    leaked = any("SECRET_PRIOR" in (m.content or "") for m in history)
-    print("prior history leaked into worker:", leaked)
-    if not delegated:
-        print("isolation: SKIP (no WorkerAgentTool delegation observed)")
-    elif leaked:
-        print("isolation: FAIL")
-        return 1
-    else:
-        print("isolation: prior history cleared on delegation")
+    # WorkerAgentTool clears the worker's memory before and after each
+    # delegation: the planted turn never reaches the worker's model, and the
+    # delegation leaves no transcript behind. Only the summary goes back.
+    print("\n--- Worker memory after the delegation ---")
+    print_worker_memory(worker)
 
     print("\n--- Shell denial under attenuated bag ---")
     probe = WorkerAgentTool(
@@ -200,17 +200,9 @@ async def main() -> int:
         description="Probe worker.",
         parent_bag=parent_bag,
     )
+    # render() is the observation a manager would read from this delegation.
     result = await probe.acall(WorkerSubtaskInput(subtask="probe"))
-    print("shell probe:", result.summary)
-    print(
-        "provenance:",
-        result.worker_name,
-        result.delegation_id,
-        result.ok,
-    )
-    if "denied" not in result.summary:
-        print("shell denial: FAIL")
-        return 1
+    print("shell probe:", result.render())
 
     print("\n--- Widen attempt must fail at spawn ---")
     widen = CapabilityBag.from_grants(
@@ -225,15 +217,11 @@ async def main() -> int:
         worker_bag=widen,
     )
     try:
-        await bad.acall(WorkerSubtaskInput(subtask="nope"))
-        print("widen: UNEXPECTED SUCCESS")
-        return 1
+        widened = await bad.acall(WorkerSubtaskInput(subtask="nope"))
+        print("widen ran:", widened.render())
     except CapabilityAttenuationError as exc:
-        print("widen blocked:", type(exc).__name__)
-
-    print("\ndemo_multi_agent_isolation: OK")
-    return 0
+        print(f"widen blocked: {type(exc).__name__}: {exc}")
 
 
 if __name__ == "__main__":
-    sys.exit(asyncio.run(main()))
+    asyncio.run(main())

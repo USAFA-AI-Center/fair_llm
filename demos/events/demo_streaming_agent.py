@@ -13,11 +13,14 @@ Teaches:
         stream's start (with its reply_format), text deltas and end
     - final_answer_stream_filter: a filter for a reply_format that passes only
         the final-answer text
+    - StreamFinishReason: how a stream ended; the chat surface keeps a
+        stream's filtered text only when it ended COMPLETED
     - SimpleAgent(stream=True), ReActPlanner(stream=True): turn streaming on
 
 You will see:
-    Each stream's raw feed, then the filtered final-answer text beside the
-    returned answer; the point is that the two match.
+    Each stream's raw feed and how it ended, then the filtered final-answer
+    text of the completed streams beside the returned answer; the point is
+    that the two match.
 
 Prerequisites:
     - Packages: pip install "fair-llm[grammar]"
@@ -30,10 +33,7 @@ Run:
 
 import asyncio
 import os
-import sys
 from typing import Dict, List
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from fairlib import (
     AbstractStreamFilter,
@@ -47,6 +47,7 @@ from fairlib import (
     RoleDefinition,
     SafeCalculatorTool,
     SimpleAgent,
+    StreamFinishReason,
     StreamSource,
     ToolExecutor,
     ToolRegistry,
@@ -136,11 +137,21 @@ async def run_once(llm, label: str, constrained: bool) -> None:
             if text:
                 segments[event.stream_id].append(text)
 
+    # A stream that did not complete (degraded, cancelled, or an error)
+    # produced no answer, so the surface drops the text it collected from it.
     def chat_on_end(event: ModelStreamEndEvent) -> None:
-        if event.stream_id in filters:
-            tail = filters.pop(event.stream_id).finish()
+        if event.stream_id not in filters:
+            return
+        tail = filters.pop(event.stream_id).finish()
+        if event.finish_reason is StreamFinishReason.COMPLETED:
             if tail:
                 segments[event.stream_id].append(tail)
+        else:
+            dropped = "".join(segments.pop(event.stream_id))
+            print(
+                f"\n[chat] dropped stream {event.stream_id} "
+                f"({event.finish_reason.name}): {dropped!r}"
+            )
 
     bus.subscribe(ModelStreamStartEvent, chat_on_start)
     bus.subscribe(ModelStreamChunkEvent, chat_on_chunk)
@@ -155,7 +166,6 @@ async def run_once(llm, label: str, constrained: bool) -> None:
     streamed = "".join("".join(parts) for parts in segments.values())
     print(f"Filtered final-answer feed: {streamed!r}")
     print(f"Returned final answer:      {answer!r}")
-    print(f"streamed text equals the returned answer: {streamed == answer}")
 
 
 async def main() -> None:

@@ -11,6 +11,12 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- `demos/multi_agent/demo_worker_fanout.py` gives each worker a role through `SimpleAgent(role_description=)` and its
+  setter, uses that role as the description the manager sees, and builds the manager over its own memory with
+  `build_worker_manager(memory=, max_actions_per_turn=2)`. `demos/multi_agent/demo_multi_agent_isolation.py` addresses
+  worker summaries to `parent_agent_id="lead"`, prints the worker's memory before and after a delegation in place of
+  pass/fail checks, and decodes greedily. `demos/events/demo_streaming_agent.py` keeps a stream's final-answer text
+  only when its `StreamFinishReason` is `COMPLETED`.
 - `demos/security/demo_bounded_tool_evaluation.py` runs a tool of the adopter's own, `PrecisionCalculatorTool` in
   `demos/security/precision_calculator.py`, in an isolated child beside `AdvancedCalculusTool`, with per-tool bounds
   from `bounded_tools=` and `limits.compute.tools`, and shows `ResourceExhaustedError` with its `Bound` and a
