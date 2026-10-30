@@ -11,6 +11,14 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- `demos/planner/demo_reply_formats.py` teaches the two `ReActPlanner` reply formats under `constrained_decoding=False`:
+  one agent's planner is swapped through the `SimpleAgent.planner` setter from `ReplyFormat.KEY_VALUE` to
+  `ReplyFormat.JSON_ACTION`, and for each the demo prints the prompt the model read (`capture_rendered_prompt=True`,
+  `ModelRequestEvent.rendered`), the model's reply and the `ToolCallBatch` it parsed into, then the agent's final
+  answer. `demos/planner/demo_custom_planner.py` teaches implementing `AbstractPlanner`: a one-line CALL / ANSWER
+  planner that overrides `llm` and `tool_registry`, builds its catalog with `PromptBuilder.add_tool_registry` and
+  `render_tool_catalog`, joins user turns with `coalesce_user_turns`, forwards aplan's `generation_options` to the
+  model, carries the reply's usage on each step, and answers a real model's run under `SimpleAgent`.
 - `demos/reliability/demo_parse_error_recovery.py` teaches parse-error recovery on a small model's mis-formatted
   key-value reply: the correction carrying the parse error's wording, the retry, `PlannerParseErrorEvent`'s `attempt`
   and `will_retry`, and `PlannerParseError` once `max_parse_attempts` runs out.
