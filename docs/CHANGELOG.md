@@ -11,6 +11,10 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- `demos/mcp/demo_mcp_agent_tool_calling.py` shows `get_tools_by_server`, `discover_tools` and `remove_server`, and
+  builds and shrinks its `CompositeToolRegistry` with `add_registry`, `insert_registry` and `remove_registry`;
+  `demos/mcp/demo_mcp_hostile_server.py` caps observations with `ToolExecutor(max_observation_chars=)` in its hardened
+  pass; `demos/usage_telemetry/demo_usage_telemetry.py` routes each reply on its `DoneReason` member, STOP and LENGTH.
 - The conformance demos await the suites' async entries (`acheck_chat_model_conformance`,
   `acheck_tool_conformance`). `demos/conformance/demo_chat_model_conformance.py` prints its report from the typed
   `ConformanceFinding` and `CheckStatus` values and declares its greedy model deterministic, so `sync_async_parity`

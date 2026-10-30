@@ -6,17 +6,26 @@ Overview:
     Two local file tools rooted at the demos folder and the tools of a Brave
     Search MCP server are combined into one registry. One agent answers a
     scripted query that needs both, then takes typed queries in the same
-    conversation.
+    conversation. At the end the server leaves, and the combined registry
+    keeps only the local tools.
 
 Teaches:
     - MCPToolRegistry and MCPServerConfig: connect to an MCP server and register
         its tools
+    - MCPToolRegistry.get_tools_by_server: the tools one server registered
+    - MCPToolRegistry.discover_tools: asks every connected server for its
+        current tools again
+    - MCPToolRegistry.remove_server: disconnects one server and drops its tools
     - CompositeToolRegistry: combines registries into the one an agent plans over
+    - CompositeToolRegistry.add_registry, insert_registry and remove_registry:
+        a registry joins at the lowest priority, at an index (0 is the highest),
+        or leaves
     - MCPError: raised when the server cannot be reached
 
 You will see:
     Each source's tools, every tool call with its full result, and the final
-    answer, then a Query prompt ('q' quits).
+    answer, then the server's tools after a re-discovery and a Query prompt
+    ('q' quits). After you quit, the tools left once the server is removed.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local,mcp]"
@@ -57,6 +66,7 @@ from fairlib import (
 )
 
 DEFAULT_BRAVE_SSE_URL = "http://localhost:8080/sse"
+SERVER_NAME = "brave-search"
 
 # The local file tools see only the demos folder. The repository root holds
 # the .env file with API keys, so it is never granted to a tool.
@@ -90,8 +100,8 @@ def print_tools_by_source(
     print(f"  Local ToolRegistry (root {DEMOS_DIR}):")
     for name in local.get_all_tools():
         print(f"    - {name}")
-    print("  MCPToolRegistry (Brave Search over SSE):")
-    for name in brave.get_all_tools():
+    print(f"  MCPToolRegistry, server {SERVER_NAME} (Brave Search over SSE):")
+    for name in brave.get_tools_by_server(SERVER_NAME):
         print(f"    - {name}")
     count = len(registry.get_all_tools())
     print(f"  One CompositeToolRegistry: {count} tools for the agent")
@@ -132,9 +142,7 @@ async def main() -> int:
     # Connect to the Brave Search server. MCPError means it is not reachable.
     try:
         await brave.add_server(
-            MCPServerConfig(
-                name="brave-search", transport="sse", url=sse_url, timeout=30
-            )
+            MCPServerConfig(name=SERVER_NAME, transport="sse", url=sse_url, timeout=30)
         )
     except MCPError as exc:
         print(f"\nBrave Search MCP server not reachable at {sse_url}: {exc}")
@@ -149,7 +157,12 @@ async def main() -> int:
 
     # From here on the MCP connection is open, finally closes it
     try:
-        registry = CompositeToolRegistry([local, brave])
+        # The composite looks tools up in priority order, so an earlier
+        # registry wins a duplicate name. add_registry appends at the lowest
+        # priority, and insert_registry at index 0 puts the local tools first.
+        registry = CompositeToolRegistry()
+        registry.add_registry(brave)
+        registry.insert_registry(0, local)
         print_tools_by_source(local, brave, registry)
 
         print("\nLoading LLM (Qwen2.5-7B)...")
@@ -172,6 +185,14 @@ async def main() -> int:
         except FairlibError as exc:
             print(f"\nThe agent did not finish: {type(exc).__name__}: {exc}")
 
+        # add_server discovered the server's tools once. A server can change
+        # its tool list while it stays connected, so discover_tools asks every
+        # connected server again and rebuilds its tools from the answer.
+        await brave.discover_tools()
+        print(f"\nRe-discovered the tools of {SERVER_NAME}:")
+        for name in brave.get_tools_by_server(SERVER_NAME):
+            print(f"  - {name}")
+
         # Interactive mode: the same agent, so it remembers the scripted query
         # and every answer since.
         print("\n" + "=" * 70)
@@ -193,6 +214,14 @@ async def main() -> int:
                 print(f"\n--- FINAL ANSWER:\n{answer}")
             except FairlibError as exc:
                 print(f"\nThe agent did not finish: {type(exc).__name__}: {exc}")
+
+        # The server leaves. remove_server disconnects it and drops its tools,
+        # and remove_registry takes the MCP registry out of the composite.
+        await brave.remove_server(SERVER_NAME)
+        registry.remove_registry(brave)
+        print(f"\n{SERVER_NAME} removed. The tools left for the agent:")
+        for name in registry.get_all_tools():
+            print(f"  - {name}")
         return 0
     finally:
         print("\nClosing MCP connections...")

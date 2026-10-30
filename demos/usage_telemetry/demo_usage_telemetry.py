@@ -3,17 +3,21 @@
 Read the token counts, duration and stop reason an adapter attaches to a reply.
 
 Overview:
-    The demo makes one ordinary call through OllamaAdapter, then repeats it
-    with a two-token output budget so the model is cut off mid-answer.
+    The demo makes one ordinary call through OllamaAdapter, which the model
+    ends on its own, then repeats it with a two-token output budget so the
+    model is cut off mid-answer. It then routes each reply on its DoneReason
+    member.
 
 Teaches:
     - Message.usage: the Usage record on every reply (tokens, duration, model,
         stop reason)
-    - DoneReason: the normalized stop reason; LENGTH means the output budget ran out
+    - DoneReason: the normalized stop reason, compared by member; STOP means
+        the model ended its answer, LENGTH means the output budget ran out
 
 You will see:
-    Each reply with its usage fields. The point is the second call, whose
-    done_reason is length.
+    Each reply with its usage fields, then what a caller does with each one.
+    The first reply's done_reason is DoneReason.STOP and the second's is
+    DoneReason.LENGTH.
 
 Prerequisites:
     - Packages: pip install fair-llm
@@ -40,8 +44,7 @@ def show(usage: Optional[Usage]) -> None:
     print(f"  completion tokens: {usage.completion_tokens}")
     print(f"  total duration:    {usage.total_duration_ms:.0f} ms")
     print(f"  model:             {usage.model}")
-    done_reason = usage.done_reason.value if usage.done_reason is not None else None
-    print(f"  done_reason:       {done_reason} (raw: {usage.raw_done_reason!r})")
+    print(f"  done_reason:       {usage.done_reason} (raw: {usage.raw_done_reason})")
 
 
 def main() -> None:
@@ -65,12 +68,22 @@ def main() -> None:
     print(f'  reply: "{truncated.content}"')
     show(truncated.usage)
 
-    if truncated.usage is not None and truncated.usage.done_reason is DoneReason.LENGTH:
-        print(
-            "\ndone_reason LENGTH is the overflow signal a caller branches on"
-            "\nwithout matching any provider's wording - the difference between"
-            "\ndiagnosing a context overflow and shipping a half-written answer."
-        )
+    # A caller branches on the DoneReason member, never on the provider's own
+    # word, so the same code reads every adapter's stop reason.
+    print("\nRouting each reply on its stop reason:")
+    for message in (reply, truncated):
+        done_reason = None
+        if message.usage is not None:
+            done_reason = message.usage.done_reason
+        if done_reason is DoneReason.STOP:
+            print("  STOP:   the model ended its answer itself; use it as is")
+        elif done_reason is DoneReason.LENGTH:
+            print(
+                f'  LENGTH: the answer is cut off at "{message.content}"; raise the'
+                " output budget or shorten the request"
+            )
+        else:
+            print(f"  {done_reason}: no rule for this stop reason; log it")
 
 
 if __name__ == "__main__":

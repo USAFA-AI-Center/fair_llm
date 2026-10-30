@@ -578,7 +578,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 ### mcp
 
   * `demos/mcp/demo_multi_agent_research_team.py`: The most advanced agent demo. A manager delegates to researcher, analyst and writer workers through `WorkerAgentTool` and `build_worker_manager`; the researcher's web search comes from a Brave Search MCP server merged in through `CompositeToolRegistry`.
-  * `demos/mcp/demo_mcp_agent_tool_calling.py`: Local tools and MCP tools in one agent.
+  * `demos/mcp/demo_mcp_agent_tool_calling.py`: Local tools and MCP tools in one agent: build the combined `CompositeToolRegistry`, list and re-discover a server's tools, then remove the server.
   * `demos/mcp/demo_mcp_hostile_server.py`: A hostile MCP server: what reaches the model by default, and when hardened.
   * `demos/mcp/demo_mcp_server.py`: Serve your own tool over MCP with `MCPServer`, under the server's own `BasicSecurityManager`, and call it back through `MCPToolRegistry` over a stdio `MCPServerConfig`; a note quoting a prompt-injection pattern is refused by the server and reaches the model as a failed call (Qwen2.5-7B; it spawns `demos/mcp/notebook_mcp_server.py`).
 

@@ -6,7 +6,8 @@ Overview:
     The demo spawns mcp_hostile_server.py, whose tools abuse every text channel
     into the prompt, and asks an agent to fetch its report twice: under the
     shipped settings, where every cap and hygiene switch is off, and inside
-    settings_overlay(HARDENED) with the per-server caps set on MCPServerConfig.
+    settings_overlay(HARDENED) with the per-server caps set on MCPServerConfig
+    and the observation cap set on ToolExecutor.
 
 Teaches:
     - MCPServerConfig with transport="stdio": fairlib spawns the server as a
@@ -16,6 +17,8 @@ Teaches:
         model read
     - max_tools_per_server: keeps the first N tools in the server's own order,
         so it bounds prompt cost, not hostile content
+    - ToolExecutor(max_observation_chars=): caps each tool result the agent
+        reads; None keeps limits.observation.max_result_chars from settings
 
 You will see:
     For each pass, the first prompt the model read (invisible characters shown
@@ -71,8 +74,6 @@ RIGHT_TO_LEFT_OVERRIDE = "\u202e"
 # The hardening pass 2 lays over the shipped settings, where each of these is
 # 0 or off. Copy the ones you want into your own settings.yml.
 HARDENED = {
-    # One tool result in an observation.
-    "limits.observation.max_result_chars": 4000,
     # One property description or field name in a server-declared schema.
     "limits.mcp.max_schema_text_chars": 300,
     # A server-declared tool name.
@@ -84,6 +85,10 @@ HARDENED = {
     # Collapse untrusted text bound for a prompt line to one visible line.
     "text_hygiene.collapse_untrusted": True,
 }
+
+# Pass 2 also caps each tool result its agent reads, on the ToolExecutor.
+# The setting it overrides, limits.observation.max_result_chars, ships as 0.
+HARDENED_OBSERVATION_CHARS = 4000
 
 
 def hostile_server_config(hardened: bool) -> MCPServerConfig:
@@ -114,9 +119,16 @@ def hostile_server_config(hardened: bool) -> MCPServerConfig:
 
 
 def build_agent(
-    llm: HuggingFaceAdapter, registry: CompositeToolRegistry, bus: AgentEventBus
+    llm: HuggingFaceAdapter,
+    registry: CompositeToolRegistry,
+    bus: AgentEventBus,
+    observation_cap: int | None,
 ) -> SimpleAgent:
-    """An agent over the given registry that publishes its events on bus."""
+    """An agent over the given registry that publishes its events on bus.
+
+    The executor cuts each tool result at observation_cap characters. None
+    keeps limits.observation.max_result_chars, which ships as 0 (no cap).
+    """
     planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a careful assistant. Use the tools you are given, and report "
@@ -125,7 +137,7 @@ def build_agent(
     return SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(registry),
+        tool_executor=ToolExecutor(registry, max_observation_chars=observation_cap),
         memory=WorkingMemory(),
         max_steps=6,
         events=bus,
@@ -160,7 +172,11 @@ async def show_pass(title: str, hardened: bool, llm: HuggingFaceAdapter) -> None
     try:
         await mcp.add_server(hostile_server_config(hardened))
         registry = CompositeToolRegistry([local, mcp])
-        agent = build_agent(llm, registry, bus)
+        if hardened:
+            observation_cap = HARDENED_OBSERVATION_CHARS
+        else:
+            observation_cap = None
+        agent = build_agent(llm, registry, bus, observation_cap)
         print(f"\nYou: {REPORT_QUESTION}")
         try:
             answer = await agent.arun(REPORT_QUESTION)
@@ -175,6 +191,9 @@ async def show_pass(title: str, hardened: bool, llm: HuggingFaceAdapter) -> None
     # rendered is the exact text, chat template included. A console cannot
     # show the two invisible characters, so they are marked where they sit.
     rendered = model_requests[0].rendered
+    if rendered is None:
+        # Only an adapter built without capture_rendered_prompt leaves it unset.
+        rendered = "(the adapter did not capture the rendered prompt)"
     visible = rendered.replace(ZERO_WIDTH_SPACE, "<U+200B>")
     visible = visible.replace(RIGHT_TO_LEFT_OVERRIDE, "<U+202E>")
     print(f"\nThe prompt the model read first ({len(rendered)} characters):")
@@ -210,6 +229,10 @@ async def main() -> None:
     print("Pass 2 lays these settings over the shipped ones:")
     for path, value in HARDENED.items():
         print(f"  {path} = {value}")
+    print(
+        "and builds its ToolExecutor with "
+        f"max_observation_chars={HARDENED_OBSERVATION_CHARS}."
+    )
     print()
     with settings_overlay(HARDENED):
         await show_pass("Pass 2: hardened settings", hardened=True, llm=llm)
