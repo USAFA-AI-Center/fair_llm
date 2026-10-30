@@ -11,6 +11,12 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- `demos/custom_tools/demo_typed_tool_registry.py` catches `ToolLookupError`, `ToolNotFoundError`,
+  `AmbiguousToolError` and `ToolGroupNotFoundError` from the registry's lookups, and reads `CalculatorResult` from
+  `ToolCallPostEvent.output`; the agent's group holds the calculator, so its question asks for a computed total.
+  `demos/custom_tools/demo_tool_catalog_and_validation.py` declares a `ToolOutput` subclass whose `render()` writes the
+  observation, shown next to the typed value on `ToolCallPostEvent.output`, and reads the transcript through
+  `stored_history()`.
 - `demos/mcp/demo_mcp_server.py` teaches serving fairlib tools over MCP: `demos/mcp/notebook_mcp_server.py`, spawned
   by path over a stdio `MCPServerConfig`, serves `save_note` with `MCPServer(ToolExecutor(registry,
   BasicSecurityManager()))`; an agent calls it through `MCPToolRegistry`, and a note holding a prompt-injection pattern

@@ -502,8 +502,8 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 ### custom_tools
 
   * `demos/custom_tools/demo_response_pool_template_cycling.py`: Cycle through reply templates in order, and persist the cursor.
-  * `demos/custom_tools/demo_tool_catalog_and_validation.py`: One Pydantic schema writes a tool's catalog entry and validates its input.
-  * `demos/custom_tools/demo_typed_tool_registry.py`: Scope an agent's tools to one group of a larger registry.
+  * `demos/custom_tools/demo_tool_catalog_and_validation.py`: One Pydantic schema writes a tool's catalog entry and validates its input, and a `ToolOutput` of your own decides, through `render()`, the observation the model reads.
+  * `demos/custom_tools/demo_typed_tool_registry.py`: Scope an agent's tools to one group of a larger registry, and catch the lookups it refuses by type (`ToolLookupError` and its three kinds).
 
 ### planner
 

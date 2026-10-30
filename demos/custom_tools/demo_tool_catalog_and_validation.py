@@ -6,17 +6,21 @@ Overview:
     A schedule_event tool declares a nested input schema (an object, an enum, a
     list of literals). The demo prints the system prompt with the catalog
     generated from it, sends two malformed calls the executor rejects before the
-    tool runs, then lets an agent call the tool.
+    tool runs, then lets an agent call the tool. The tool's output schema is a
+    ToolOutput of its own, whose render() writes the observation the model reads.
 
 Teaches:
     - AbstractTool: input_schema and output_schema declared as Pydantic models
+    - ToolOutput.render: a ToolOutput subclass decides the observation text
+    - ToolCallPostEvent.output: the typed value, next to the rendered observation
     - ReActPlanner.render_system_prompt: the prompt the model reads, with catalog
     - ToolInputValidationError: the typed rejection; schema_hint shows the
         expected input
     - UnverifiedCompletionEvent: the agent claimed success with no tool success
 
 You will see:
-    The rendered system prompt, the two rejections with their schema_hint, the
+    The rendered system prompt, the two rejections with their schema_hint, each
+    tool call with its typed value and the observation render() made of it, the
     agent's answer and the loop transcript; a malformed first call shows the
     "Expected input for ..." correction there.
 
@@ -41,7 +45,7 @@ from fairlib import (
     ReActPlanner,
     SideEffect,
     SimpleAgent,
-    TextResult,
+    ToolCallPostEvent,
     ToolExecutor,
     ToolInputValidationError,
     ToolOutput,
@@ -84,21 +88,41 @@ class ScheduleEventInput(BaseModel):
     )
 
 
+class ScheduledEvent(ToolOutput):
+    """What schedule_event returns: the booked event as typed fields.
+
+    The executor calls render() to make the observation the model reads. The
+    default render() is the JSON form of the fields; this one writes a sentence.
+    """
+
+    title: str
+    city: str
+    country: str
+    priority: Priority
+    tags: List[str]
+
+    def render(self) -> str:
+        tags = ", ".join(self.tags) if self.tags else "none"
+        return (
+            f"Scheduled '{self.title}' in {self.city}, {self.country} "
+            f"at {self.priority.value} priority (tags: {tags})."
+        )
+
+
 class ScheduleEventTool(AbstractTool):
     name = "schedule_event"
     description = "Schedule a calendar event at a location with a priority and tags."
     input_schema = ScheduleEventInput
-    output_schema = TextResult
+    output_schema = ScheduledEvent
     side_effect = SideEffect.READ_ONLY
 
     async def acall(self, tool_input: ScheduleEventInput) -> ToolOutput:
-        loc = tool_input.location
-        tags = ", ".join(tool_input.tags) if tool_input.tags else "none"
-        return TextResult(
-            result=(
-                f"Scheduled '{tool_input.title}' in {loc.city}, {loc.country} "
-                f"at {tool_input.priority.value} priority (tags: {tags})."
-            )
+        return ScheduledEvent(
+            title=tool_input.title,
+            city=tool_input.location.city,
+            country=tool_input.location.country,
+            priority=tool_input.priority,
+            tags=list(tool_input.tags),
         )
 
 
@@ -150,10 +174,22 @@ async def show_validation_rejection(registry: ToolRegistry) -> None:
     print()
 
 
+def on_tool_call(event: ToolCallPostEvent) -> None:
+    """Print one tool call: its typed value and the observation rendered from it."""
+    if event.output is None:
+        print(f"\n[{event.tool_name}] failed:\n{event.observation}")
+        return
+    print(f"\n[{event.tool_name}] succeeded")
+    print(f"  typed value on event.output ({type(event.output).__name__}):")
+    print(f"    {event.output.model_dump_json()}")
+    print("  observation the model reads (from render()):")
+    print(f"    {event.observation}")
+
+
 def print_history(agent: SimpleAgent) -> None:
     """Surface the loop transcript, whole, so any in-loop self-correction is visible."""
     print("\n=== Loop transcript (Feature 3 fires here if the model fumbles first) ===")
-    for message in agent.memory.history:
+    for message in agent.memory.stored_history():
         print(f"  [{message.role}]\n{message.content}")
 
 
@@ -193,6 +229,7 @@ async def main() -> None:
         )
 
     agent.events.subscribe(UnverifiedCompletionEvent, _on_unverified)
+    agent.events.subscribe(ToolCallPostEvent, on_tool_call)
 
     print("=" * 70)
     print(f"Question:\n  {QUESTION}\n")

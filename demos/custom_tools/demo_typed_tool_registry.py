@@ -4,18 +4,29 @@ Scope an agent's tools to one group of a larger registry.
 
 Overview:
     A registry holds a calculator and four file tools rooted at a small
-    project tree. Three read-only search tools are grouped as file_search, and
-    an agent whose only tools are that group answers a question about the tree.
+    project tree. Three search tools and the calculator are grouped as
+    price_check, leaving list_dir out. The demo shows the lookups the registry
+    and the group refuse, then an agent whose only tools are that group finds a
+    pricing function and works out one total.
 
 Teaches:
     - ToolRegistry.get: looks a registered tool up by its class
     - ToolRegistry.register_group and get_group: name a set of tools, then get a
         registry holding only them
+    - ToolLookupError: the base of every refused lookup, caught here on a name
+        the group does not hold
+    - ToolNotFoundError: no tool in the registry is an instance of the class
+    - AmbiguousToolError: more than one tool is, so the class is not a key
+    - ToolGroupNotFoundError: no group is registered under the name
     - ToolCallPostEvent: one event per tool call, read from the agent's event bus
+    - CalculatorResult: the calculator's typed output, read from the event's
+        output field
 
 You will see:
-    The full registry, the agent's smaller toolset, each tool call the agent
-    makes (every one from the group), and the agent's answer.
+    The full registry, the agent's smaller toolset, the four refused lookups
+    with their error types and messages, each tool call the agent makes (every
+    one from the group) with the calculator's typed value, and the agent's
+    answer.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -31,6 +42,9 @@ import tempfile
 from pathlib import Path
 
 from fairlib import (
+    AbstractTool,
+    AmbiguousToolError,
+    CalculatorResult,
     GlobTool,
     GrepTool,
     HuggingFaceAdapter,
@@ -42,6 +56,9 @@ from fairlib import (
     SimpleAgent,
     ToolCallPostEvent,
     ToolExecutor,
+    ToolGroupNotFoundError,
+    ToolLookupError,
+    ToolNotFoundError,
     ToolRegistry,
     WorkingMemory,
 )
@@ -68,8 +85,9 @@ FIXTURE_FILES = {
 }
 
 QUESTION = (
-    "Which file defines the function compute_total, and what does that function "
-    "return? Give the file path and a one-sentence description of the return value."
+    "Which file defines the function compute_total, and what grand total does it "
+    "return for a subtotal of 50 and shipping of 5? Give the file path, and work "
+    "out the total with the calculator."
 )
 
 
@@ -79,6 +97,38 @@ def on_tool_call(event: ToolCallPostEvent) -> None:
     print(
         f"  [{event.tool_name}] {event.tool_input!r} -> {status}:\n{event.observation}"
     )
+    # output is the typed value the observation was rendered from. The
+    # calculator's is a CalculatorResult, so its number is read as a field.
+    if isinstance(event.output, CalculatorResult):
+        value = event.output.value
+        print(
+            f"  CalculatorResult: expression={event.output.expression}, "
+            f"value={value} ({type(value).__name__})"
+        )
+
+
+def show_refused_lookups(registry: ToolRegistry, toolset: ToolRegistry) -> None:
+    """Make four lookups the registry or the group cannot satisfy, each caught by type."""
+    print("Lookups that are refused:")
+    try:
+        toolset.get(ListDirTool)
+    except ToolNotFoundError as exc:
+        print(f"  toolset.get(ListDirTool) -> {type(exc).__name__}: {exc}")
+    try:
+        registry.get(AbstractTool)
+    except AmbiguousToolError as exc:
+        print(f"  registry.get(AbstractTool) -> {type(exc).__name__}: {exc}")
+    try:
+        registry.get_group("file_edit")
+    except ToolGroupNotFoundError as exc:
+        print(f'  registry.get_group("file_edit") -> {type(exc).__name__}: {exc}')
+    # Every refused lookup is a ToolLookupError, so one except clause covers
+    # them all when the caller does not need to tell them apart.
+    try:
+        toolset.get_by_name("list_dir")
+    except ToolLookupError as exc:
+        print(f'  toolset.get_by_name("list_dir") -> {type(exc).__name__}: {exc}')
+    print()
 
 
 def build_fixture(root: Path) -> None:
@@ -114,24 +164,27 @@ async def main() -> None:
             registry.register_tool(tool)
         print(f"Full registry: {list(registry.get_all_tools())}")
 
-        # Bundle only the read-only search tools into a group. get(ToolType) does
-        # the lookup type-safely - the result is the concrete tool class, so a
-        # rename is caught here rather than as a runtime miss on a string key.
+        # Bundle the search tools and the calculator into a group. get(ToolType)
+        # does the lookup type-safely - the result is the concrete tool class, so
+        # a rename is caught here rather than as a runtime miss on a string key.
         registry.register_group(
-            "file_search",
+            "price_check",
             [
                 registry.get(GlobTool),
                 registry.get(GrepTool),
                 registry.get(ReadFileTool),
+                registry.get(SafeCalculatorTool),
             ],
         )
 
         # The agent's toolset is the group view and nothing else. It is a
         # ToolRegistry, so it powers the executor and planner like any registry,
-        # but it cannot reach the calculator or list_dir outside the group.
-        toolset = registry.get_group("file_search")
-        print(f"Agent toolset (file_search group): {list(toolset.get_all_tools())}")
+        # but it cannot reach list_dir outside the group.
+        toolset = registry.get_group("price_check")
+        print(f"Agent toolset (price_check group): {list(toolset.get_all_tools())}")
         print(f"Search root: {root}\n")
+
+        show_refused_lookups(registry, toolset)
 
         executor = ToolExecutor(toolset)
         planner = ReActPlanner(llm, toolset)
