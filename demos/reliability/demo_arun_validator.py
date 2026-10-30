@@ -6,8 +6,10 @@ Overview:
     A math help desk agent with SafeCalculatorTool must answer with a JSON
     object that parses as the HelpDeskAnswer Pydantic schema. arun hands each
     candidate answer to an async validator; a rejected answer is rewritten
-    with the validator's feedback, and the tool work is kept. After one
-    built-in question you can ask your own.
+    with the validator's feedback, and the tool work is kept. Three built-in
+    questions run: one the schema can hold, one it cannot (10 / 0 has no
+    float value, so the rewrites stall), and one checked by a validator that
+    raises instead of rejecting. After them you can ask your own.
 
 Teaches:
     - arun(validator=..., max_retries=...): check a final answer and have it
@@ -16,12 +18,17 @@ Teaches:
         feedback the model reads
     - ValidatorRejectedError: raised when every attempt is rejected, so the
         fallback is yours
-    - ResponseRepeatEvent: two consecutive rewrites that are nearly the same
+    - arun(similarity_threshold=...) and ResponseRepeatEvent: how alike two
+        consecutive rewrites must be before the event reports them as stuck
+    - ValidatorError: raised when the validator itself raises; the run ends
+        at once, with no rewrite, and the cause is on __cause__
 
 You will see:
     Each rejected draft as a [policy] line, then the answer parsed into the
-    schema and printed as indented JSON, or the fallback line when every
-    attempt was rejected. Type exit to quit.
+    schema and printed as indented JSON. For 10 / 0, the stalled rewrites as
+    [repeat] lines and the fallback line. For the raising validator, the
+    ValidatorError with the attempt it raised on and its cause. Type exit to
+    quit.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -47,12 +54,18 @@ from fairlib import (
     SimpleAgent,
     ToolExecutor,
     ToolRegistry,
+    ValidatorError,
     ValidatorRejectedError,
     Verdict,
     WorkingMemory,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+
+# Two consecutive rewrites at least this alike fire ResponseRepeatEvent. The
+# default is 0.95, which only near-identical text crosses; 0.8 also catches a
+# rewrite that changes a word or two and keeps the rest.
+REPEAT_THRESHOLD = 0.8
 
 
 class HelpDeskAnswer(BaseModel):
@@ -87,6 +100,18 @@ async def answer_schema_policy(response: str) -> Verdict:
     return Verdict.approve()
 
 
+async def unguarded_schema_policy(response: str) -> Verdict:
+    """The same contract with the try/except left out.
+
+    A draft that does not parse makes model_validate_json raise instead of
+    returning Verdict.reject. arun does not retry on a raising validator: it
+    treats the raise as a bug in the validator and ends the run with
+    ValidatorError.
+    """
+    HelpDeskAnswer.model_validate_json(response.strip())
+    return Verdict.approve()
+
+
 def notice_stuck_rewrites(event: ResponseRepeatEvent) -> None:
     """Operational signal: consecutive rewrites that are near-identical.
 
@@ -96,9 +121,11 @@ def notice_stuck_rewrites(event: ResponseRepeatEvent) -> None:
     print; production code would mark the session for review.
     """
     print(
-        f"  [policy] rewrite {event.attempt} is {event.similarity:.0%} "
-        f"similar to the previous one - the model may be stuck"
+        f"  [repeat] attempt {event.attempt} is {event.similarity:.0%} similar "
+        f"to attempt {event.attempt - 1} (threshold {event.threshold:.0%})"
     )
+    print(f"    before: {event.previous.strip()[:70]!r}")
+    print(f"    now:    {event.current.strip()[:70]!r}")
 
 
 def show_answer(response: str) -> None:
@@ -138,32 +165,59 @@ async def main() -> None:
     # wiring; every SimpleAgent carries one.
     agent.events.subscribe(ResponseRepeatEvent, notice_stuck_rewrites)
 
-    # --- One scripted question so you can see the contract in action ------
+    # Two questions under the schema validator.
     # A draft that is not the bare JSON object (prose, a fence, a missing
     # field) is rejected, and the retry arrives with the schema's error as
     # feedback. The calculator work is NOT redone - only the wrap-up changes.
+    # 13 * 17 fits the schema. 10 / 0 does not: the calculator reports a
+    # division by zero, and the schema has no float for that, so the
+    # rewrites stall and every attempt is rejected.
+
+    for question in ("What is 13 * 17?", "What is 10 / 0?"):
+        print(f"\nYou: {question}")
+        # Each built-in question starts from a clean history.
+        agent.memory.clear()
+        try:
+            response = await agent.arun(
+                question,
+                validator=answer_schema_policy,
+                max_retries=2,
+                similarity_threshold=REPEAT_THRESHOLD,
+            )
+            show_answer(response)
+        except ValidatorRejectedError as exc:
+            print(
+                f"Help desk (fallback): I could not produce a well-formed "
+                f"answer after {exc.attempt_count} attempts.\n"
+                f"  last feedback: {exc.last_feedback}\n"
+            )
+
+    # A validator that raises.
+    # The same question, checked by the validator without its try/except.
+    # The first draft does not parse, so the validator raises; arun ends the
+    # run at once instead of asking for a rewrite.
 
     question = "What is 13 * 17?"
-    print(f"\nYou: {question}")
+    print(f"\nYou: {question}   (checked by unguarded_schema_policy)")
+    agent.memory.clear()
     try:
         response = await agent.arun(
             question,
-            validator=answer_schema_policy,
+            validator=unguarded_schema_policy,
             max_retries=2,
         )
         show_answer(response)
-    except ValidatorRejectedError as exc:
-        print(
-            f"Help desk (fallback): I could not produce a well-formed "
-            f"answer after {exc.attempt_count} attempts.\n"
-        )
+    except ValidatorError as exc:
+        print(f"Help desk could not finish: ValidatorError on attempt {exc.attempt}")
+        print(f"  {exc}")
+        print(f"  cause: {type(exc.__cause__).__name__}\n")
 
     print(
         "Every response you receive in this session parses as HelpDeskAnswer "
         "- or you get the fallback, never a malformed reply.\n"
     )
 
-    # --- Your turn ---------------------------------------------------------
+    # Your turn.
     print("Ask your own questions. Type 'exit' to quit.\n")
 
     while True:
@@ -184,6 +238,7 @@ async def main() -> None:
                 user_input,
                 validator=answer_schema_policy,
                 max_retries=2,
+                similarity_threshold=REPEAT_THRESHOLD,
             )
             show_answer(response)
         except ValidatorRejectedError as exc:

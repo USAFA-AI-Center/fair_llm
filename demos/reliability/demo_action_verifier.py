@@ -9,19 +9,27 @@ Overview:
     validates it against the Pydantic model ServiceSettings (port at least
     1024). A rejection is added to the observation with Pydantic's messages,
     so the model can fix the file; until it does, the invalid edit stands.
+    The request then runs again on a fresh file with a verifier passed to
+    arun for that run only: the same check without its try/except, so the
+    port 80 edit makes it raise, and the run ends.
 
 Teaches:
     - SimpleAgent(action_verifier=...): an async check after every successful
         tool call
+    - arun(action_verifier=...): a verifier for one run, used in place of the
+        one the agent was built with
     - VerificationContext and VerificationResult: the call's typed output
         (here an EditResult) in, approve or reject out
     - ActionVerificationEvent: each verification and the feedback the agent
         reads
+    - ActionVerificationError: raised when the verifier itself raises; the
+        run ends at once, and the cause is on __cause__
 
 You will see:
     Each tool call and its verification, the feedback on the port 80 edit,
     the agent's answer, and settings.json as the agent left it, with whether
-    it validates.
+    it validates. Then the second run's tool calls and the
+    ActionVerificationError that ends it, with its step, tool and cause.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -42,6 +50,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from fairlib import (
+    ActionVerificationError,
     ActionVerificationEvent,
     EditFileTool,
     EditResult,
@@ -140,6 +149,20 @@ class SettingsCheck:
 
         return VerificationResult.approve()
 
+    async def verify_unguarded(self, ctx: VerificationContext) -> VerificationResult:
+        """The same check with the try/except left out.
+
+        An invalid file makes model_validate_json raise instead of returning
+        VerificationResult.reject. The agent does not read a raise as a
+        rejection: it treats it as a bug in the verifier and ends the run with
+        ActionVerificationError.
+        """
+        if not isinstance(ctx.output, EditResult):
+            return VerificationResult.approve()
+        text = (self.folder / ctx.output.path).read_text(encoding="utf-8")
+        ServiceSettings.model_validate_json(text)
+        return VerificationResult.approve()
+
 
 def write_settings(folder: Path) -> Path:
     """Write SETTINGS as settings.json into folder and return its path."""
@@ -157,13 +180,17 @@ def _on_verification(event: ActionVerificationEvent) -> None:
     status = "passed" if event.passed else "failed"
     print(f"  [verify] {event.tool_name} {status}")
     if not event.passed:
-        # The agent reads this feedback appended to the observation.
-        print(f"    feedback the agent reads: {event.feedback}")
+        # On a rejection the agent reads this feedback appended to the
+        # observation. A verifier that raises fires the event too, with the
+        # error's text as feedback, and then the run ends.
+        print(f"    feedback: {event.feedback}")
 
 
 async def main() -> None:
     print(f"Loading local model {MODEL_NAME}...")
-    llm = HuggingFaceAdapter(MODEL_NAME)
+    llm = HuggingFaceAdapter(
+        MODEL_NAME, options={"max_tokens": 1024, "do_sample": False}
+    )
 
     with tempfile.TemporaryDirectory(prefix="service_settings_") as tmp:
         folder = Path(tmp)
@@ -190,7 +217,7 @@ async def main() -> None:
             tool_executor=ToolExecutor(tool_registry),
             memory=WorkingMemory(max_size=30),
             max_steps=12,
-            action_verifier=check.verify,  # here we pass the callable verifing all tool outputs
+            action_verifier=check.verify,  # here we pass the callable verifying all tool outputs
         )
         agent.events.subscribe(ToolCallPostEvent, _on_tool_call)
         agent.events.subscribe(ActionVerificationEvent, _on_verification)
@@ -214,6 +241,24 @@ async def main() -> None:
                 print(f"  {message}")
         else:
             print("It validates against ServiceSettings.")
+
+        # The same request on a fresh settings.json, with a verifier passed
+        # to arun. It replaces check.verify for this run only.
+        write_settings(folder)
+        agent.memory.clear()
+        print(f"\nYou: {QUESTION}   (verified by check.verify_unguarded)")
+        try:
+            answer = await agent.arun(QUESTION, action_verifier=check.verify_unguarded)
+        except ActionVerificationError as error:
+            print(
+                f"The run ended: ActionVerificationError on step {error.step} "
+                f"for {error.tool_name}, caused by "
+                f"{type(error.__cause__).__name__}"
+            )
+        except MaxStepsExceeded as error:
+            print(f"The agent stopped at its step limit of {error.max_steps}.")
+        else:
+            print(f"Agent: {answer}")
 
 
 if __name__ == "__main__":

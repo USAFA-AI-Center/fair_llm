@@ -11,6 +11,13 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- `demos/reliability/demo_arun_validator.py` passes `arun(similarity_threshold=)` and shows stalled rewrites tripping
+  it, and a validator that raises ending the run with `ValidatorError`. `demos/reliability/demo_action_verifier.py`
+  passes a verifier to `arun(action_verifier=)` for one run, and one that raises ends the run with
+  `ActionVerificationError`; it decodes greedily. `demos/reliability/demo_lifecycle_hooks.py` writes the help desk's
+  policy as an `AbstractLifecycleHooks` subclass (`pre_model` with `HookResult.modify_request`, `pre_tool` capping a
+  ticket read with `HookResult.modify_tool_input` and vetoing a forbidden tool, `post_tool` labelling observations),
+  and a per-run `CallableLifecycleHooks` that raises ends the run with `LifecycleHookError`.
 - `demos/custom_tools/demo_typed_tool_registry.py` catches `ToolLookupError`, `ToolNotFoundError`,
   `AmbiguousToolError` and `ToolGroupNotFoundError` from the registry's lookups, and reads `CalculatorResult` from
   `ToolCallPostEvent.output`; the agent's group holds the calculator, so its question asks for a computed total.
