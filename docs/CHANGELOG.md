@@ -11,6 +11,12 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- `demos/security/demo_bounded_tool_evaluation.py` runs a tool of the adopter's own, `PrecisionCalculatorTool` in
+  `demos/security/precision_calculator.py`, in an isolated child beside `AdvancedCalculusTool`, with per-tool bounds
+  from `bounded_tools=` and `limits.compute.tools`, and shows `ResourceExhaustedError` with its `Bound` and a
+  `SandboxWorkerError` reply refusal; `demos/security/demo_secure_configuration.py` shows a `security.grants.hosts`
+  refusal before dispatch and `SandboxUnavailableError` for a confined tool on an executor with no security manager,
+  and prints each part's posts and answer in place of pass/fail checks. Both run on qwen25-7b with greedy decoding.
 - The memory demos read history through `stored_history()`. `demos/memory/demo_checkpoint_resume.py` shows
   `agent.checkpoints`; `demos/memory/demo_smarter_compaction.py` sets `SummarizingMemory(max_summary_chars=,
   generation_options=)` and `PathArtifactReGrounder(max_chars_per_file=)` and implements an

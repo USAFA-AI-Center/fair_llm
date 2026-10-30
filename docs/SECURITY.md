@@ -254,13 +254,15 @@ unconfined on the host.
 
 From an installed source checkout with `fair-llm[local]`, the
 secure-configuration demo (`demos/security/demo_secure_configuration.py`) loads a
-local HuggingFace model (`FAIR_LLM_DEMO_MODEL`, default
-`Qwen/Qwen2.5-7B-Instruct`) and shows an empty-bag model refusal, a granted
-path read, an ungranted path `CAPABILITY_DENIED`, and the same grants written
-as `security.grants` and built by `BasicSecurityManager.from_settings`, then
-the same reads with
-`ReadFileTool` declared `IsolationLevel.ISOLATED`, where the child reaches only
-the granted paths:
+local HuggingFace model (`FAIR_LLM_DEMO_MODEL`, default `qwen25-7b`) and shows
+an empty-bag model refusal, a granted path read, an ungranted path
+`CAPABILITY_DENIED`, and the grants written as `security.grants` and built by
+`BasicSecurityManager.from_settings`, where `security.grants.hosts` refuses a
+tool whose declared `network_egress` host it does not name before the tool
+runs. It then declares `ReadFileTool` `IsolationLevel.ISOLATED`: on an executor
+with no security manager the read is refused with `SandboxUnavailableError`
+rather than run in-process, and under a manager the child reaches only the
+granted paths:
 
 ```bash
 python -m demos.security.demo_secure_configuration
