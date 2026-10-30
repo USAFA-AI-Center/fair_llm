@@ -11,6 +11,10 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- New demo: `demos/evaluation/demo_evaluation_grid.py` evaluates a calculator agent and a no-tools agent on three
+  arithmetic tasks of the demo's own (an `AbstractEvaluationComposition`, `TaskSpec`s whose checkers read only the
+  answer) with `arun_cell`, prints each cell's evidence directory and `TaskResult`s, and prints the `SUMMARY.md` that
+  `write_report` writes.
 - New demos teach the worker seams: `demos/multi_agent/demo_custom_worker_agent.py` subclasses `BaseAgent` as a
   tool-free worker (one model call per delegation, its role set through `role_description`) and delegates to it
   through `WorkerAgentTool` and `build_worker_manager`; `demos/multi_agent/demo_custom_communicator.py` implements

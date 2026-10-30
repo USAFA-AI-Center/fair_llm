@@ -595,6 +595,10 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
   * `demos/conformance/demo_tool_conformance.py`: Check a tool you wrote with the tool conformance suite, then use it in an agent.
   * `demos/conformance/demo_vector_store_conformance.py`: Write your own vector store, prove it with `check_vector_store_conformance`, then search it from an agent through `RAGQueryTool(SimpleRetriever(store))`.
 
+### evaluation
+
+  * `demos/evaluation/demo_evaluation_grid.py`: Evaluate your own agent on your own tasks: three `TaskSpec` word problems whose checkers read only the final answer, an `AbstractEvaluationComposition` that builds a new `SimpleAgent` for every run, with and without `SafeCalculatorTool`, two cells run through `arun_cell` with each `CellResult.directory` and its per-task `TaskResult`s printed, and the `SUMMARY.md` that `write_report` writes, one row per label (Qwen2.5-7B, greedy).
+
 ### autograders
 
   * `demos/autograders/demo_committee_of_agents_coding_autograder.py` and `demos/autograders/demo_committee_of_agents_essay_autograder.py`: Practical examples of the multi-agent architecture applied to autograding essays and code, each submission graded from its own case folder; the helpers both share (the agent factory, the case-folder clerk and the console printers) live in `demos/autograders/autograder_common.py`.
