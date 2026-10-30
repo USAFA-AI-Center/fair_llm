@@ -554,6 +554,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 
 ### security
 
+  * `demos/security/demo_bounded_entry_point.py`: An application runs its own compute over an agent's answers with `run_bounded` / `arun_bounded`, outside any tool (the entry point in `demos/security/number_factoring.py`): a `BoundedResult`, a `RaisedInChild` from an input the entry point refuses, and a `ResourceBoundExceededError` from a CPU bound the compute really exceeds.
   * `demos/security/demo_bounded_tool_evaluation.py`: Tools run in child processes under bounds: the shipped `AdvancedCalculusTool` (`IsolationLevel.BOUNDED`, its bounds given as `BasicSecurityManager(bounded_tools=)`) and a calculator of the adopter's own that declares `IsolationLevel.ISOLATED`, `executables`, `path_grants` and `bounded_construction`, its bounds set under `limits.compute.tools`; one call runs past its wall bound and reaches the model as `ResourceExhaustedError`, another returns a reply over `limits.compute.reply_bytes`, refused as a `SandboxWorkerError` (`FAIR_LLM_DEMO_MODEL`).
   * `demos/security/demo_input_validation.py`: The executor screens each tool input against the security manager's patterns before dispatch; a note that matches one is refused with "Input validation failed for tool ..." and is never saved (`FAIR_LLM_DEMO_MODEL`).
   * `demos/security/demo_network_egress.py`: A network tool declares where it connects (`network_egress`, `reaches_network`); under `BasicSecurityManager(allowed_egress=...)` an allowlisted target dispatches, while a target off the allowlist and an undeclared network tool are refused before the tool runs, reported through `NetworkEgressDeniedEvent` (`FAIR_LLM_DEMO_MODEL`).
@@ -588,6 +589,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 ### conformance
 
   * `demos/conformance/demo_chat_model_conformance.py`: Run the chat-model conformance suite over a real adapter and a broken twin.
+  * `demos/conformance/demo_security_manager_conformance.py`: Write your own `AbstractSecurityManager` (an SSN screen that holds a capability bag), prove it with `check_security_manager_conformance`, and run an agent under it through `ToolExecutor`.
   * `demos/conformance/demo_tool_conformance.py`: Check a tool you wrote with the tool conformance suite, then use it in an agent.
   * `demos/conformance/demo_vector_store_conformance.py`: Write your own vector store, prove it with `check_vector_store_conformance`, then search it from an agent through `RAGQueryTool(SimpleRetriever(store))`.
 

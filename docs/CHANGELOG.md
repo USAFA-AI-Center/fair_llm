@@ -11,6 +11,11 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- New demos: `demos/security/demo_bounded_entry_point.py` (with its helper `demos/security/number_factoring.py`)
+  teaches `run_bounded` / `arun_bounded` as the path for an application's own compute that is not a tool
+  (`BoundedResult`, `RaisedInChild`, `ResourceBoundExceededError`); `demos/conformance/demo_security_manager_conformance.py`
+  teaches writing an `AbstractSecurityManager` and proving it with `check_security_manager_conformance`, then running
+  an agent under it.
 - New demos: `demos/planner/demo_temporal_context.py` (the Current Time prompt section, `PromptBuilder.temporal_context`
   and the settings `prompts.temporal_context` / `prompts.temporal_context_time`),
   `demos/custom_tools/demo_per_run_tool_state.py` (a tool's per-run state through `on_run_start` and `ToolRunContext`)
