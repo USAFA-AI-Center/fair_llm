@@ -13,11 +13,15 @@ Overview:
 Teaches:
     - ListDirTool, GlobTool, GrepTool and ReadFileTool: read-only file tools
         confined to one folder
+    - ReadFileTool(max_bytes=): the most bytes of a file one read returns
+    - ToolCallPostEvent.output: each call's typed result, a DirListing,
+        GlobMatches, GrepResult or FileContent
     - AgentEventBus: one bus shared by every question's agent
 
 You will see:
-    Each tool call with its input and its whole result, then the agent's
-    answer, which names the files it drew on.
+    Each tool call with its input and the fields of its typed result (the
+    entries listed, the paths matched, the lines grepped, the text read),
+    then the agent's answer, which names the files it drew on.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -34,7 +38,11 @@ from pathlib import Path
 
 from fairlib import (
     AgentEventBus,
+    DirListing,
+    FileContent,
+    GlobMatches,
     GlobTool,
+    GrepResult,
     GrepTool,
     HuggingFaceAdapter,
     ListDirTool,
@@ -51,6 +59,10 @@ from fairlib import (
 
 # The local model that drives the search
 MODEL_NAME = "Qwen/Qwen2.5-14B-Instruct"
+
+# The most bytes of a file one read_file call returns; a longer file comes back
+# cut, with FileContent.truncated set and size_bytes giving its whole size.
+READ_MAX_BYTES = 4096
 
 # A small self-contained project the agent will navigate. Every QUESTION below
 # is answerable from exactly one of these files
@@ -96,11 +108,39 @@ QUESTIONS = [
 
 
 def on_tool_call(event: ToolCallPostEvent) -> None:
-    """Print one tool call: the tool, its input, and what it returned, whole."""
-    status = "ok" if event.succeeded else "failed"
-    print(
-        f"  [{event.tool_name}] {event.tool_input!r} -> {status}:\n{event.observation}"
-    )
+    """Print one tool call: the tool, its input, and the fields of its typed result."""
+    print(f"  [{event.tool_name}] {event.tool_input!r}")
+    output = event.output
+    if isinstance(output, DirListing):
+        print(f"    DirListing of {output.path or '.'}: {len(output.entries)} entries")
+        for entry in output.entries:
+            kind = "dir " if entry.is_dir else "file"
+            print(f"      {kind} {entry.name} ({entry.size_bytes} bytes)")
+    elif isinstance(output, GlobMatches):
+        print(
+            f"    GlobMatches for {output.pattern!r}: {len(output.matches)} paths, "
+            f"truncated={output.truncated}"
+        )
+        for match in output.matches:
+            print(f"      {match.path}")
+    elif isinstance(output, GrepResult):
+        print(
+            f"    GrepResult for /{output.pattern}/: {len(output.matches)} lines, "
+            f"truncated={output.truncated}"
+        )
+        for match in output.matches:
+            print(f"      {match.path}:{match.line_number}: {match.line}")
+    elif isinstance(output, FileContent):
+        print(
+            f"    FileContent of {output.path}: {output.returned_lines} lines from "
+            f"line {output.start_line}, {output.size_bytes} bytes on disk, "
+            f"truncated={output.truncated}"
+        )
+        for line in output.content.splitlines():
+            print(f"      {line}")
+    else:
+        # A failed call has no output; the observation is what the model read.
+        print(f"    failed:\n{event.observation}")
 
 
 def build_fixture(root: Path) -> None:
@@ -132,7 +172,7 @@ async def main():
             ListDirTool(root),
             GlobTool(root),
             GrepTool(root),
-            ReadFileTool(root),
+            ReadFileTool(root, max_bytes=READ_MAX_BYTES),
         ):
             registry.register_tool(tool)
 

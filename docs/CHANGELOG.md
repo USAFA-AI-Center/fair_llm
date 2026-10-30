@@ -11,6 +11,9 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- The file_tools demos read each tool call's typed result from `ToolCallPostEvent.output` (`DirListing`,
+  `GlobMatches`, `GrepResult`, `FileContent`, `ShellResult`, `EditResult`, `WriteResult`, `ReplaceResult`) and set
+  `ReadFileTool(max_bytes=)`, `WriteFileTool(max_bytes=)`, `EditFileTool(max_bytes=)` and `ShellTool(executables=)`.
 - The models demos show the sampling and stop options sent only where a model declares them and
   `response_schema_refusal` asked before a schema is sent (`demos/models/demo_model_capabilities.py`); `llm.timeout`,
   per-row `kwargs` and an optional `api_keys.gemini_api_key` in ModelManager settings files

@@ -10,14 +10,21 @@ Overview:
 
 Teaches:
     - ShellTool, EditFileTool, ReadFileTool: tools confined to one root directory
+    - ShellTool(executables=): the host programs the shell's child may run
+    - WriteFileTool(max_bytes=), EditFileTool(max_bytes=): the most bytes one
+        write or edit commits
+    - ToolCallPostEvent.output: a call's typed result, read here as a
+        ShellResult, a WriteResult or an EditResult
     - CapabilityBag, BasicSecurityManager: the grants every tool call is held to
     - IsolationLevel.ISOLATED: set on a tool to run each call in a confined child
     - BoundedRunEvent: one event per child run, with the level it reached
 
 You will see:
-    Each tool call with its input and result, a BoundedRunEvent per shell call,
-    the agent's answer and the fixed calculator.py on disk; last, the read
-    outside the root refused with a typed error.
+    Each tool call with its input and result (a shell run as its command, exit
+    code and output, a write or edit as its path, size and new text), a
+    BoundedRunEvent per shell call, the agent's answer, the last check's
+    ShellResult and the fixed calculator.py on disk; last, the read outside
+    the root refused with a typed error.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -39,6 +46,7 @@ from fairlib import (
     BoundedRunEvent,
     CapabilityBag,
     EditFileTool,
+    EditResult,
     FairlibError,
     GlobTool,
     GrepTool,
@@ -48,6 +56,7 @@ from fairlib import (
     ReActPlanner,
     ReadFileTool,
     RoleDefinition,
+    ShellResult,
     ShellTool,
     SimpleAgent,
     ToolCallPostEvent,
@@ -55,6 +64,7 @@ from fairlib import (
     ToolRegistry,
     WorkingMemory,
     WriteFileTool,
+    WriteResult,
     settings,
     settings_overlay,
 )
@@ -63,6 +73,15 @@ MODEL_NAME = "Qwen/Qwen2.5-14B-Instruct"
 
 # Every shell call that passes no timeout of its own runs under this one.
 SHELL_TIMEOUT_SECONDS = 60
+
+# The host programs the shell's child may run; sh and python3 are always added.
+# The check needs only python3, and the shell tool's description names this set
+# to the model.
+SHELL_PROGRAMS = ("python3", "ls", "cat")
+
+# The most bytes one write_file or edit_file call may commit; a larger write is
+# refused with a ToolInvocationError the model reads.
+WRITE_MAX_BYTES = 4096
 
 # What the shell's isolated child can and cannot do with the bag built below.
 CONFINEMENT_CLAIM = (
@@ -124,11 +143,25 @@ def on_bounded_run(event: BoundedRunEvent) -> None:
 
 
 def on_tool_call(event: ToolCallPostEvent) -> None:
-    """Print one tool call: the tool, its input, and what it returned, whole."""
-    status = "ok" if event.succeeded else "failed"
-    print(
-        f"  [{event.tool_name}] {event.tool_input!r} -> {status}:\n{event.observation}"
-    )
+    """Print one tool call: the tool, its input, and what it returned."""
+    print(f"  [{event.tool_name}] {event.tool_input!r}")
+    output = event.output
+    if isinstance(output, ShellResult):
+        print(f"    $ {output.command}")
+        print(f"    exit_code={output.exit_code} timed_out={output.timed_out}")
+        print(f"    stdout:\n{output.stdout.rstrip()}")
+        print(f"    stderr:\n{output.stderr.rstrip()}")
+    elif isinstance(output, (WriteResult, EditResult)):
+        print(f"    {output.path}: {output.bytes_written} bytes, now reads:")
+        if output.excerpt is None:
+            print("    (too long to show)")
+        else:
+            print(output.excerpt)
+    elif event.succeeded:
+        # A read or a search: the observation is the result as the model read it.
+        print(event.observation)
+    else:
+        print(f"    failed:\n{event.observation}")
 
 
 async def main():
@@ -170,18 +203,20 @@ async def main():
         print(CONFINEMENT_CLAIM)
 
         registry = ToolRegistry()
+        shell = ShellTool(root, executables=SHELL_PROGRAMS)
         tools = (
             ListDirTool(root),
             GlobTool(root),
             GrepTool(root),
             ReadFileTool(root),
-            EditFileTool(root),
-            WriteFileTool(root),
-            ShellTool(root),
+            EditFileTool(root, max_bytes=WRITE_MAX_BYTES),
+            WriteFileTool(root, max_bytes=WRITE_MAX_BYTES),
+            shell,
         )
         for tool in tools:
             registry.register_tool(tool)
         print(f"Tools: {list(registry.get_all_tools())}")
+        print(f"The shell's child may run: {', '.join(shell.executables)}")
         print(f"Project root: {root}\n")
 
         executor = ToolExecutor(registry, security.with_capability_bag(bag))
@@ -204,14 +239,14 @@ async def main():
         )
         agent.events.subscribe(BoundedRunEvent, on_bounded_run)
         agent.events.subscribe(ToolCallPostEvent, on_tool_call)
-        # The shell calls, kept so the last check's output can be shown whole.
-        shell_calls: list = []
+        # The shell results, kept so the last check's output can be shown whole.
+        shell_results: list[ShellResult] = []
 
-        def keep_shell_call(event: ToolCallPostEvent) -> None:
-            if event.tool_name == "shell":
-                shell_calls.append(event)
+        def keep_shell_result(event: ToolCallPostEvent) -> None:
+            if isinstance(event.output, ShellResult):
+                shell_results.append(event.output)
 
-        agent.events.subscribe(ToolCallPostEvent, keep_shell_call)
+        agent.events.subscribe(ToolCallPostEvent, keep_shell_result)
 
         print(f"Task:\n  {QUESTION}\n")
         print("Running sandboxed edit-run loop...\n")
@@ -221,11 +256,12 @@ async def main():
         print(answer)
         print("=" * 60)
 
-        if shell_calls:
-            last = shell_calls[-1]
-            print(f"\nLast shell call: {last.tool_input!r}")
-            print("Its output, as the tool returned it:")
-            print(last.observation)
+        if shell_results:
+            last = shell_results[-1]
+            print(f"\nThe last shell call's ShellResult: $ {last.command}")
+            print(f"exit_code={last.exit_code} timed_out={last.timed_out}")
+            print(f"stdout:\n{last.stdout.rstrip()}")
+            print(f"stderr:\n{last.stderr.rstrip()}")
         else:
             print("\nThe agent never ran the shell tool.")
 

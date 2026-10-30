@@ -17,6 +17,7 @@ Teaches:
     - BasicSecurityManager.from_settings: the security manager that confines
         each run
     - ToolCallPostEvent.output: a call's typed output, here a PythonRunResult
+        or a ReplaceResult
 
 You will see:
     The buggy solution.py the agent starts from, each edit and rewrite it
@@ -48,6 +49,7 @@ from fairlib import (
     ReActPlanner,
     ReadFileTool,
     ReplaceFileTool,
+    ReplaceResult,
     RoleDefinition,
     RunPythonTool,
     SimpleAgent,
@@ -191,7 +193,15 @@ class CaseLog:
         tool_input = event.tool_input if isinstance(event.tool_input, dict) else {}
         if event.tool_name == "replace_file":
             print(f"\n[{event.tool_name} {tool_input.get('path')}]")
-            print(indented(str(tool_input.get("content", ""))))
+            if isinstance(event.output, ReplaceResult):
+                result = event.output
+                print(f"  {result.path}, {result.bytes_written} bytes, now reads:")
+                if result.excerpt is None:
+                    print("    (too long to show)")
+                else:
+                    print(indented(result.excerpt))
+            else:
+                print(indented(str(tool_input.get("content", ""))))
         elif event.tool_name == "edit_file":
             print(f"\n[edit_file {tool_input.get('path')}] old text:")
             print(indented(str(tool_input.get("old_string", ""))))
