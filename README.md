@@ -518,6 +518,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 ### memory
 
   * `demos/memory/demo_checkpoint_resume.py`: Bookmark an agent's history with save_state and rewind it with load_state.
+  * `demos/memory/demo_custom_memory.py`: Write your own memory by implementing `AbstractMemory`, then hand it to an agent: a file-backed memory whose `get_history` shows a bounded window that keeps the current request, and whose `stored_history` / `replace_history` let `save_state` and `load_state` checkpoint and rewind it.
   * `demos/memory/demo_pinned_messages.py`: Pinned messages survive memory compaction verbatim, and each compaction is a `MemorySummarizedEvent` with its `SummarizationReason`.
   * `demos/memory/demo_smarter_compaction.py`: SummarizingMemory keeps a live agent's history inside a token budget.
 
@@ -578,6 +579,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 
   * `demos/conformance/demo_chat_model_conformance.py`: Run the chat-model conformance suite over a real adapter and a broken twin.
   * `demos/conformance/demo_tool_conformance.py`: Check a tool you wrote with the tool conformance suite, then use it in an agent.
+  * `demos/conformance/demo_vector_store_conformance.py`: Write your own vector store, prove it with `check_vector_store_conformance`, then search it from an agent through `RAGQueryTool(SimpleRetriever(store))`.
 
 ### autograders
 

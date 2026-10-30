@@ -11,6 +11,12 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- `demos/memory/demo_custom_memory.py` teaches implementing `AbstractMemory`: a file-backed memory whose
+  `get_history` shows the model a bounded window that keeps the current request (`current_request_index`), whose
+  `stored_history` and `replace_history` let `save_state` and `load_state` checkpoint and rewind it, and which a second
+  agent built over the same file continues. `demos/conformance/demo_vector_store_conformance.py` teaches implementing
+  `AbstractVectorStore`: a cosine-similarity store that reads filters through `checked_metadata_filter`, passes all
+  `check_vector_store_conformance` checks, and backs an agent's `RAGQueryTool` over a `SimpleRetriever`.
 - `demos/reliability/demo_circuit_breaker.py` teaches the MAL circuit breaker: `breaker.*` set through
   `settings_overlay` around an `OllamaAdapter`'s construction, a local proxy in front of Ollama answering HTTP 503,
   five `SERVER_ERROR` failures opening the breaker with a `BreakerStateChangeEvent`, later calls refused in
