@@ -558,9 +558,9 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 
 ### rag
 
-  * `demos/rag/demo_rag_from_documents.py`: A deep dive into Retrieval-Augmented Generation using ChromaDB.
+  * `demos/rag/demo_rag_from_documents.py`: A deep dive into Retrieval-Augmented Generation using ChromaDB: chunking with the named strategies, an overlapping `FixedSizeChunker` and a `ChunkingStrategy` of its own, then filtered and hybrid retrieval (`HybridRetrievalResult`) and an agent answering from the README.
   * `demos/rag/demo_two_sided_grounding.py`: Cite-only source injection through `RAGQueryTool`'s grounder, then citation extraction and verification against a source lookup of your own (`AbstractSourceLookup`), with `GroundingAppliedEvent`, `CitationVerificationEvent` and `CitationVerificationError` when the lookup breaks (`FAIR_LLM_DEMO_MODEL`).
-  * `demos/rag/demo_faiss_rag_from_readme.py`: RAG using the FAISS vector store backend with cross-encoder re-ranking (recommended for most use cases).
+  * `demos/rag/demo_faiss_rag_from_readme.py`: RAG using the FAISS vector store backend with cross-encoder re-ranking through a `CrossEncoderScorer` (recommended for most use cases).
 
 ### persistence
 

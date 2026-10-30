@@ -11,6 +11,8 @@ Teaches:
     - FaissVectorStore: a vector store saved as index.faiss and mapping.json
     - CrossEncoderRerankingRetriever: re-ranks a base retriever's candidates
         with a cross-encoder
+    - CrossEncoderScorer: the protocol the re-ranker scores with;
+        sentence-transformers' CrossEncoder satisfies it as written
     - RAGQueryTool: gives the agent a retriever as the search_knowledge_base
         tool
 
@@ -37,6 +39,7 @@ from sentence_transformers import CrossEncoder
 
 from fairlib import (
     CrossEncoderRerankingRetriever,
+    CrossEncoderScorer,
     DocumentProcessor,
     FaissVectorStore,
     HuggingFaceAdapter,
@@ -93,7 +96,9 @@ async def main():
     rerank_k = 15
 
     try:
-        llm = HuggingFaceAdapter("qwen25-7b")
+        llm = HuggingFaceAdapter(
+            "qwen25-7b", options={"max_tokens": 512, "do_sample": False}
+        )
         embedder = SentenceTransformerEmbedder(model_name=embed_model)
     except Exception as e:
         logger.critical(f"Failed to initialize LLM or embedder: {e}", exc_info=True)
@@ -107,9 +112,13 @@ async def main():
     vector_store.load()
 
     base_retriever = SimpleRetriever(vector_store)
-    cross_encoder = CrossEncoder(cross_model)
+    # The re-ranker takes any CrossEncoderScorer: an object whose predict
+    # scores (query, passage) pairs. sentence-transformers' CrossEncoder is
+    # one as it ships, so the demo passes it with no wrapper; a scorer of your
+    # own with the same predict goes through the same argument.
+    scorer: CrossEncoderScorer = CrossEncoder(cross_model)
     retriever = CrossEncoderRerankingRetriever(
-        base=base_retriever, cross_encoder=cross_encoder, rerank_k=rerank_k
+        base=base_retriever, cross_encoder=scorer, rerank_k=rerank_k
     )
 
     # Load, chunk, and ingest the repository's own README.md using

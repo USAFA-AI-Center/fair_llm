@@ -3,22 +3,31 @@
 Answer questions from a document with retrieval-augmented generation.
 
 Overview:
-    Part 1 chunks a sample text three ways and retrieves from a small
-    in-memory store with a metadata filter. Part 2 indexes the README.md one
-    folder above demos/ (the fair_llm checkout's) in ChromaDB and gives an
-    agent a search tool over it to answer two questions about fairlib.
+    Part 1 chunks a sample text with the named strategies, a fixed-size
+    chunker with overlap and a chunker the demo writes itself, then
+    retrieves from a small in-memory store with a metadata filter and a
+    hybrid preload. Part 2 indexes the README.md one folder above demos/
+    (the fair_llm checkout's) in ChromaDB and gives an agent a search tool
+    over it to answer two questions about fairlib.
 
 Teaches:
     - DocumentProcessor: splits text into chunks and turns a file into
         Documents
+    - FixedSizeChunker: fixed-width chunks whose overlap repeats the end of
+        one chunk at the start of the next
+    - ChunkingStrategy: the protocol a chunker of your own implements, passed
+        to split_text as its strategy
     - SimpleRetriever: similarity search, with an optional metadata filter
+    - HybridRetrievalResult: what retrieve_hybrid returns, the preloaded
+        passages and the budget left for a later search
     - ChromaDBVectorStore and SentenceTransformerEmbedder: embed and store the
         chunks
     - RAGQueryTool: the search tool the agent calls
 
 You will see:
-    The chunks and filtered hits of Part 1, then for each question the
-    agent's searches with the passage markers they returned, and its answer.
+    The chunks of each strategy, the filtered hits and the hybrid result of
+    Part 1, then for each question the agent's searches with the passage
+    markers they returned, and its answer.
 
 Prerequisites:
     - Packages: pip install "fair-llm[documents,local,rag]"
@@ -33,25 +42,26 @@ import asyncio
 import logging
 import os
 import re
+import sys
 from pathlib import Path
 
+# ChromaDBVectorStore takes a chromadb client the caller builds, so the demo
+# imports chromadb itself; without the rag extra it stops here and says which
+# extra to install.
 try:
     import chromadb
     from chromadb.config import Settings as ChromaSettings
-
-    CHROMADB_LOADED = True
 except ImportError:
-    print(
-        'chromadb not found. To run this RAG demo, run: pip install "fair-llm[rag,documents,local]"'
-    )
-    chromadb = None
-    CHROMADB_LOADED = False
+    sys.exit('chromadb not found. Run: pip install "fair-llm[rag,documents,local]"')
 
 from fairlib import (
     ChromaDBVectorStore,
+    ChunkingStrategy,
     Document,
     DocumentProcessor,
+    FixedSizeChunker,
     HuggingFaceAdapter,
+    HybridRetrievalResult,
     InMemoryVectorStore,
     RAGQueryTool,
     ReActPlanner,
@@ -96,6 +106,30 @@ def on_tool_call(event: ToolCallPostEvent) -> None:
     print(f"  [{event.tool_name}] {event.tool_input} -> {status}: {markers}")
 
 
+class WholeWordChunker:
+    """A chunker of the demo's own: packs whole words up to max_chars.
+
+    It has the split_text method ChunkingStrategy describes and no base
+    class, which is all a strategy needs. A word longer than max_chars
+    becomes a chunk of its own.
+    """
+
+    def split_text(self, text: str, *, max_chars: int) -> list[str]:
+        chunks = []
+        current = ""
+        for word in text.split():
+            if not current:
+                current = word
+            elif len(current) + 1 + len(word) <= max_chars:
+                current = current + " " + word
+            else:
+                chunks.append(current)
+                current = word
+        if current:
+            chunks.append(current)
+        return chunks
+
+
 def demo_chunking_filters_incremental() -> None:
     """Part 1: chunking strategies, metadata filters, incremental adds."""
     print("\n=== Part 1: Chunking, metadata filters, incremental indexing ===")
@@ -113,6 +147,20 @@ def demo_chunking_filters_incremental() -> None:
     )
     print("Sentence chunks:", processor.split_text(sample))
     print("Fixed chunks:", processor.split_text(sample, strategy="fixed", max_chars=20))
+    # The same width with a 6-character overlap: each chunk starts with the
+    # last 6 characters of the one before, so text cut at the end of one
+    # chunk is repeated at the start of the next.
+    overlapping = FixedSizeChunker(overlap=6)
+    print(
+        "Fixed chunks, overlap 6:",
+        processor.split_text(sample, strategy=overlapping, max_chars=20),
+    )
+    # A strategy of your own goes through the same strategy argument.
+    whole_words: ChunkingStrategy = WholeWordChunker()
+    print(
+        "Whole-word chunks:",
+        processor.split_text(sample, strategy=whole_words, max_chars=20),
+    )
     print(
         "Semantic chunks:",
         processor.split_text(sample, strategy="semantic", max_chars=45),
@@ -135,19 +183,21 @@ def demo_chunking_filters_incremental() -> None:
         "context", top_k=3, metadata_filter={"topic": "math"}
     )
     print("Math-only retrieval:", [doc.page_content for doc in math_hits])
-    hybrid = retriever.retrieve_hybrid("context", preload_k=1, explore_k=3)
-    print("Hybrid preload:", hybrid.preloaded[0])
+    # A hybrid retrieval preloads the best passage now and leaves the query
+    # and a budget for a search the agent can make later.
+    hybrid: HybridRetrievalResult = retriever.retrieve_hybrid(
+        "context", preload_k=1, explore_k=3
+    )
+    print("Hybrid preload:", [doc.page_content for doc in hybrid.preloaded])
+    print(
+        f"Hybrid deferred: query '{hybrid.deferred_query}', "
+        f"top_k {hybrid.deferred_top_k}"
+    )
 
 
 async def demo_chroma_rag_agent() -> None:
     """Part 2: full Chroma-backed RAG agent with real HuggingFace inference."""
     print("\n=== Part 2: Chroma-backed RAG agent (real inference) ===")
-
-    if not CHROMADB_LOADED:
-        logger.critical(
-            "ChromaDB library is required for this demo but is not installed. Exiting."
-        )
-        return
 
     logger.info("Initializing RAG components...")
     try:

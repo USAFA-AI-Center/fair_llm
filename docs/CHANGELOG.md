@@ -11,6 +11,10 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- `demos/rag/demo_rag_from_documents.py` chunks with `FixedSizeChunker(overlap=)` and a `ChunkingStrategy` of its own
+  passed to `split_text(strategy=)`, and reads `retrieve_hybrid`'s `HybridRetrievalResult` by name;
+  `demos/rag/demo_faiss_rag_from_readme.py` passes its CrossEncoder to `CrossEncoderRerankingRetriever` as a
+  `CrossEncoderScorer` and decodes greedily.
 - `demos/planner/demo_multi_tool_turn.py` runs qwen25-14b under greedy decoding, so the model batches its lookups, and
   contrasts `ToolExecutor(max_parallel_tools=)` with `parallel_read_only=False` through each `ScheduledGroup`;
   `demos/planner/demo_named_prompt_instructions.py` shows `remove_format_instruction`, `ReActPlanner.validate_examples`,
