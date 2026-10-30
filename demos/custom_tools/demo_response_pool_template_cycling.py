@@ -11,10 +11,13 @@ Overview:
 Teaches:
     - ResponsePool: render fills the next template in order; peek shows it
     - ResponsePool.state and load_state: save and restore the cursor
+    - ResponsePoolState: the frozen cursor record state returns and
+        load_state takes
 
 You will see:
     Each redirect with its template, the next template before each agent run,
-    and the live and restored pools agreeing on the next template.
+    the saved ResponsePoolState, and the live and restored pools agreeing on
+    the next template.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -36,6 +39,7 @@ from fairlib import (
     MaxStepsExceeded,
     ReActPlanner,
     ResponsePool,
+    ResponsePoolState,
     RoleDefinition,
     SideEffect,
     SimpleAgent,
@@ -88,9 +92,7 @@ class TutorRedirectTool(AbstractTool):
 def on_tool_call(event: ToolCallPostEvent) -> None:
     """Print one tool call: the tool, the hint the agent chose, and the redirect."""
     status = "ok" if event.succeeded else "failed"
-    print(
-        f"  [{event.tool_name}] {event.tool_input!r} -> {status}: {event.observation}"
-    )
+    print(f"  [{event.tool_name}] {event.tool_input} -> {status}: {event.observation}")
 
 
 def demo_pool_primitive() -> ResponsePool:
@@ -145,7 +147,7 @@ async def demo_pool_in_agent(pool: ResponsePool) -> None:
     )
     for prompt in prompts:
         print(f"\nUser: {prompt}")
-        print(f"  (next template: {pool.peek()!r})")
+        print(f"  (next template: {pool.peek()})")
         try:
             answer = await agent.arun(prompt)
         except MaxStepsExceeded as exc:
@@ -159,10 +161,10 @@ async def demo_pool_in_agent(pool: ResponsePool) -> None:
 def demo_pool_persistence(pool: ResponsePool) -> None:
     """Show cursor save/load for deterministic behavior across restarts."""
     print("\n=== Persistence: state() / load_state() ===")
-    saved = pool.state()
-    print("Saved cursor index:", saved.index)
+    saved: ResponsePoolState = pool.state()
+    print("Saved state:", saved)
     restored = ResponsePool(TEMPLATES)
-    restored.load_state({"index": saved.index})
+    restored.load_state(saved)
     print("Live pool next:     ", pool.peek())
     print("Restored pool next: ", restored.peek())
 

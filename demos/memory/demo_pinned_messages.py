@@ -75,7 +75,7 @@ def announce_compaction(event: MemorySummarizedEvent) -> None:
 
 def show_tool_call(event: ToolCallPostEvent) -> None:
     """Print each calculator call, so the arithmetic behind an answer is visible."""
-    print(f"  [{event.tool_name}] {event.tool_input!r} -> {event.observation}")
+    print(f"  [{event.tool_name}] {event.tool_input} -> {event.observation}")
 
 
 def build_agent(llm, memory: SummarizingMemory, bus: AgentEventBus) -> SimpleAgent:
@@ -109,8 +109,9 @@ def build_agent(llm, memory: SummarizingMemory, bus: AgentEventBus) -> SimpleAge
 
 def show_memory(memory: SummarizingMemory) -> None:
     """Print the stored history with pinned messages marked."""
-    print(f"\nMemory holds {len(memory.history)} messages:")
-    for index, message in enumerate(memory.history):
+    history = memory.stored_history()
+    print(f"\nMemory holds {len(history)} messages:")
+    for index, message in enumerate(history):
         marker = "[pinned]" if message.importance == "pinned" else "        "
         preview = message.content[:80].replace("\n", " ")
         print(f"  {index:2d}. {marker} {message.role:>9}: {preview}")

@@ -10,12 +10,17 @@ Overview:
 Teaches:
     - SimpleAgent.save_state: writes an AgentCheckpoint that records the
         history length, not copies of the messages
-    - SimpleAgent.load_state: truncates memory.history back to that length
+    - SimpleAgent.checkpoints: the checkpoints save_state recorded, oldest
+        first
+    - SimpleAgent.load_state: rewinds the memory to that length; it reads
+        the memory's stored_history and writes the kept messages back with
+        replace_history
+    - AbstractMemory.stored_history: every stored message, in order
 
 You will see:
-    The history after each of the three calculator turns. After the
-    rewind, turn 2's messages (7 * 6) are gone and turn 3 continues from
-    turn 1.
+    The history after each of the three calculator turns, and the
+    checkpoint the agent recorded. After the rewind, turn 2's messages
+    (7 * 6) are gone and turn 3 continues from turn 1.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -45,9 +50,10 @@ from fairlib import (
 MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 
-def print_history(agent) -> None:
-    print("Message count:", len(agent.memory.history))
-    for message in agent.memory.history:
+def print_history(agent: SimpleAgent) -> None:
+    history = agent.memory.stored_history()
+    print("Message count:", len(history))
+    for message in history:
         preview = message.content.replace("\n", " ")[:80]
         print(f"  [{message.role}] {preview}")
 
@@ -86,6 +92,14 @@ async def main() -> None:
         # --- Bookmark history position after turn 1 ---
         checkpoint = agent.save_state(path, metadata={"after": "first-turn"})
         print("\nSaved checkpoint history_length:", checkpoint.history_length)
+
+        # The agent keeps every checkpoint save_state recorded, oldest first.
+        print("The agent's checkpoints:")
+        for recorded in agent.checkpoints:
+            print(
+                f"  id={recorded.checkpoint_id} history_length="
+                f"{recorded.history_length} metadata={recorded.metadata}"
+            )
 
         # --- Turn 2: history grows beyond the bookmark ---
         print("\n--- Turn 2: calculator (history grows) ---")

@@ -524,7 +524,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
   * `demos/memory/demo_checkpoint_resume.py`: Bookmark an agent's history with save_state and rewind it with load_state.
   * `demos/memory/demo_custom_memory.py`: Write your own memory by implementing `AbstractMemory`, then hand it to an agent: a file-backed memory whose `get_history` shows a bounded window that keeps the current request, and whose `stored_history` / `replace_history` let `save_state` and `load_state` checkpoint and rewind it.
   * `demos/memory/demo_pinned_messages.py`: Pinned messages survive memory compaction verbatim, and each compaction is a `MemorySummarizedEvent` with its `SummarizationReason`.
-  * `demos/memory/demo_smarter_compaction.py`: SummarizingMemory keeps a live agent's history inside a token budget.
+  * `demos/memory/demo_smarter_compaction.py`: SummarizingMemory keeps a live agent's history inside a token budget, with the summary and per-file caps, and re-grounds after each compaction through an `AbstractArtifactReGrounder` of the demo's own (a file plus an application record).
 
 ### reliability
 

@@ -11,6 +11,11 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- The memory demos read history through `stored_history()`. `demos/memory/demo_checkpoint_resume.py` shows
+  `agent.checkpoints`; `demos/memory/demo_smarter_compaction.py` sets `SummarizingMemory(max_summary_chars=,
+  generation_options=)` and `PathArtifactReGrounder(max_chars_per_file=)` and implements an
+  `AbstractArtifactReGrounder` of its own; `demos/custom_tools/demo_response_pool_template_cycling.py` saves and
+  restores a `ResponsePoolState`.
 - `demos/persistence/demo_save_load_single_agent.py` saves an agent with a tool of its own, shows `load_agent`
   refusing the unknown tool, loads it through `AgentFactory(llm, tool_classes=)` and reads the loaded agent back as an
   `AgentConfigDocument`; `demos/persistence/demo_save_load_multi_agent.py` reads the team file as a

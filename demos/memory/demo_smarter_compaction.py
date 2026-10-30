@@ -5,19 +5,26 @@ SummarizingMemory keeps a live agent's history inside a token budget.
 Overview:
     A file-reading agent answers four questions under a tight budget. A huge
     build.log observation is snipped without the model, the conversation is
-    later summarized by the model, and after each compaction config.py is
-    re-read and pinned into history, so the last question about it is
-    answerable though the agent never read it.
+    later summarized by the model, and after each compaction a re-grounder
+    of the demo's own re-reads config.py and the release ticket, which the
+    memory pins into history. The last question about both is answerable
+    though the agent never read either.
 
 Teaches:
     - SummarizingMemory: compacts by token budget and message count, snipping
         long observations before it summarizes
-    - PathArtifactReGrounder: re-reads files after each compaction and pins them
+    - SummarizingMemory(max_summary_chars=, generation_options=): the cap on
+        the summary kept, and the options of the summarizer's own model calls
+    - PathArtifactReGrounder(max_chars_per_file=): re-reads files after each
+        compaction, keeping at most that many characters of each
+    - AbstractArtifactReGrounder: implement refresh to return the messages to
+        re-inject; the memory pins and marks them
     - MemorySummarizedEvent: one event per compaction, with reason and summary
 
 You will see:
     Each MemorySummarizedEvent and the history after each turn; the point is the
-    last answer, which gives MAX_RETRIES from the re-grounded config.py.
+    last answer, which gives MAX_RETRIES from the re-grounded config.py and the
+    status from the re-grounded release ticket.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -34,14 +41,17 @@ import asyncio
 import os
 import tempfile
 from pathlib import Path
+from typing import Sequence
 
 from fairlib import (
     RE_GROUND_MARKER_KEY,
     SUMMARY_MARKER_KEY,
+    AbstractArtifactReGrounder,
     AgentEventBus,
     HuggingFaceAdapter,
     MaxStepsExceeded,
     MemorySummarizedEvent,
+    Message,
     PathArtifactReGrounder,
     PlannerParseError,
     ReActPlanner,
@@ -68,9 +78,15 @@ LOG_LINES = (
     + ["FINAL STATUS: FAILED - 3 tests failed in test_checkout.py"]
 )
 
+# config.py is longer than the re-grounder keeps of it. MAX_RETRIES is on the
+# first line, so the head the re-grounder keeps holds it.
+CONFIG_LINES = ["MAX_RETRIES = 5", "TIMEOUT_SECONDS = 30"] + [
+    f"FEATURE_FLAG_{i:02d} = False" for i in range(1, 41)
+]
+
 FIXTURE_FILES = {
     "build.log": "\n".join(LOG_LINES) + "\n",
-    "config.py": "MAX_RETRIES = 5\nTIMEOUT_SECONDS = 30\n",
+    "config.py": "\n".join(CONFIG_LINES) + "\n",
     "notes.txt": "Release owner: Dana Reyes. Freeze starts Friday.\n",
     "team.txt": "On call this week: Priya Shah.\n",
 }
@@ -80,8 +96,37 @@ TURNS = (
     "Read notes.txt and tell me who owns the release.",
     "Read team.txt and tell me who is on call this week.",
     "Without reading any file, answer from what is already in this "
-    "conversation: what is MAX_RETRIES in config.py, and did the build pass?",
+    "conversation: what is MAX_RETRIES in config.py, what is the status of "
+    "the release ticket, and did the build pass?",
 )
+
+# The release ticket lives in the application, not on disk, so no file
+# re-grounder can read it.
+RELEASE_TICKET = {"id": "REL-42", "status": "blocked on test_checkout.py"}
+
+
+class ReleaseReGrounder(AbstractArtifactReGrounder):
+    """Re-grounds the files the path re-grounder reads, then the release ticket."""
+
+    def __init__(self, files: PathArtifactReGrounder, ticket: dict[str, str]) -> None:
+        self.files = files
+        self.ticket = ticket
+
+    def refresh(self) -> Sequence[Message]:
+        messages = list(self.files.refresh())
+        # A user message: the memory adds it after the conversation began,
+        # where the message-role contract accepts no system message. The
+        # memory pins and marks it, so it is not pinned here.
+        messages.append(
+            Message(
+                role="user",
+                content=(
+                    f"Release ticket {self.ticket['id']} from the tracker: "
+                    f"status {self.ticket['status']}."
+                ),
+            )
+        )
+        return messages
 
 
 def on_compaction(event: MemorySummarizedEvent) -> None:
@@ -110,7 +155,7 @@ def on_tool_call(event: ToolCallPostEvent) -> None:
     """Print one tool call and how long its observation is."""
     status = "ok" if event.succeeded else "failed"
     print(
-        f"  [{event.tool_name}] {event.tool_input!r} -> {status}, "
+        f"  [{event.tool_name}] {event.tool_input} -> {status}, "
         f"{len(event.observation)} chars"
     )
 
@@ -169,15 +214,24 @@ async def main() -> None:
             max_context_tokens=overhead + 1200,
             overhead_token_count=overhead,
             observation_snip_chars=600,
+            # The summary body is cut to 100 characters, so a long summary
+            # loses its end: the cap trades recall for budget.
+            max_summary_chars=100,
+            generation_options={"max_tokens": 160},
             events=bus,
-            artifact_re_grounder=PathArtifactReGrounder(
-                [root / "config.py"], root=root
+            artifact_re_grounder=ReleaseReGrounder(
+                PathArtifactReGrounder(
+                    [root / "config.py"], max_chars_per_file=200, root=root
+                ),
+                RELEASE_TICKET,
             ),
         )
         print(
             f"Memory: max_history_length=10, max_context_tokens={overhead + 1200} "
             f"(overhead {overhead} measured from the system prompt), "
-            "observation_snip_chars=600, re-grounding config.py\n"
+            "observation_snip_chars=600, max_summary_chars=100, summarizer "
+            "max_tokens=160, re-grounding config.py (200 chars) and the "
+            "release ticket\n"
         )
 
         # The memory and the agent share one bus, so compaction events arrive
