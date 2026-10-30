@@ -394,7 +394,9 @@ async def main() -> int:
 
     # From here on the MCP connection is open; finally closes it.
     try:
-        llm = HuggingFaceAdapter("qwen25-14b", max_new_tokens=512)
+        llm = HuggingFaceAdapter(
+            "qwen25-14b", options={"max_tokens": 512, "do_sample": False}
+        )
         manager, reporter = build_research_team(llm, brave)
         await run_scripted_question(manager, reporter)
         await run_interactive(manager)

@@ -145,7 +145,9 @@ async def main() -> None:
     print(f"required level:   {dispatch.required.value if dispatch else 'none'}")
     print("(0 = unlimited; effective = the manager's bounds clamped to limits.compute)")
 
-    llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512)
+    llm = HuggingFaceAdapter(
+        MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+    )
     planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = ROLE
     agent = SimpleAgent(

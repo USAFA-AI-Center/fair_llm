@@ -11,6 +11,9 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- Every demo passes a HuggingFace model's output budget and greedy decoding as
+  `HuggingFaceAdapter(model, options={"max_tokens": N, "do_sample": False})`, the form `routes.yml` uses, in place of
+  `max_new_tokens=N`; the demos that sample on purpose keep their `temperature` and pass only `max_tokens`.
 - `demos/models/demo_vision_message.py` teaches a vision message to a real model and the typed refusal of an image
   sent to a model without vision; `demos/conformance/demo_chat_model_conformance.py` names its tokenizer and pipeline
   hooks as the case-owned recording the suite asks for.

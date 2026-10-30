@@ -128,7 +128,7 @@ async def main() -> int:
     llm = HuggingFaceAdapter(
         model_name=MODEL_NAME,
         temperature=0.1,
-        max_new_tokens=256,
+        options={"max_tokens": 256},
     )
     model_id = llm.describe_config().model_name
     print(f"Resolved model id: {model_id!r}")

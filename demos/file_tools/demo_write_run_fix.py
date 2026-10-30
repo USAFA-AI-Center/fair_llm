@@ -268,7 +268,7 @@ def build_agent(llm: HuggingFaceAdapter, case: Path) -> SimpleAgent:
 
 async def main() -> None:
     print(f"Loading {MODEL_NAME} via the HuggingFaceAdapter...")
-    llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=1024, temperature=0.2)
+    llm = HuggingFaceAdapter(MODEL_NAME, temperature=0.2, options={"max_tokens": 1024})
 
     with tempfile.TemporaryDirectory() as tmp:
         case = Path(tmp).resolve()

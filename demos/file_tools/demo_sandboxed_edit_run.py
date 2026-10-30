@@ -135,7 +135,9 @@ async def main():
     print(
         f"Loading {MODEL_NAME} via the HuggingFaceAdapter (first run downloads weights)..."
     )
-    llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512)
+    llm = HuggingFaceAdapter(
+        MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+    )
 
     # The shell's isolated child reads its timeout from
     # limits.shell.default_timeout_seconds; the overlay sets it for this run
