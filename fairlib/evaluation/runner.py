@@ -4,10 +4,11 @@
 A cell is one route (a chat model), one planner and one condition over a set
 of tasks. The runner is typed against fairlib's contracts only: it takes an
 AbstractChatModel, a planner name, and an EvaluationComposition that builds
-each task's agent over a fresh fixture directory; every concrete class lives
-in the composition. Each task runs through BaseAgent.arun_with_trace, and
-the run trace is the one record of what happened: calls.jsonl groups the
-trace's event records by model call. A ModelRequestEvent record opens a
+each task's agent over a fresh workspace (a copy of the task's fixtures, or
+empty when it has none); every concrete class lives in the composition.
+Each task runs through BaseAgent.arun_with_trace, and the run trace is the
+one record of what happened: calls.jsonl groups the trace's event records
+by model call. A ModelRequestEvent record opens a
 call and carries the role sequence and, when the adapter captures it, the
 rendered prompt; the ModelInvocationEvent record with the same
 request_digest completes it; the AgentStepEvent that starts a step opens
@@ -15,12 +16,11 @@ the next call's events, and the planner and tool events after a reply
 belong to the call that produced it. Every count in a task row is read from
 a typed event on the agent's bus (AgentEventBus.subscribe), never inferred
 from memory; the verdict is the task's deterministic checker over the
-answer and the fixture root. A row also records whether the route declares
-response_schema (its capability record) and how many calls carried a schema
-(ModelRequestEvent.response_schema_digest), the calls a declaring route
-declined to constrain (ConstrainedDecodingDeclinedEvent), the final answers
-returned although cut off (TruncatedFinalAnswerEvent), and the tool calls
-whose input copies the catalog's Example-call placeholder.
+answer and the workspace. A row also records how many calls carried a
+schema (ModelRequestEvent.response_schema_digest), the calls a declaring
+route declined to constrain (ConstrainedDecodingDeclinedEvent), the final
+answers returned although cut off (TruncatedFinalAnswerEvent), and the tool
+calls whose input copies the catalog's Example-call placeholder.
 
 Output per cell, under the cell directory:
     calls.jsonl  one line per model call, with the events that followed it
@@ -33,7 +33,9 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
-import re
+import os
+import shutil
+import stat
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -47,6 +49,7 @@ from typing import (
     Optional,
     Protocol,
     Sequence,
+    Set,
     Tuple,
     cast,
 )
@@ -72,8 +75,9 @@ from fairlib.core.events import (
     ToolCallPreEvent,
     TruncatedFinalAnswerEvent,
 )
+from fairlib.core.interfaces.evaluation import TaskSpec, _plain_name
 from fairlib.core.interfaces.executor import AbstractToolExecutor
-from fairlib.core.interfaces.llm import AbstractChatModel, declares_response_schema
+from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.trace import AbstractAgentRunTrace
 from fairlib.core.json_utils import plain_data, read_json_strict
 from fairlib.core.limits import (
@@ -85,7 +89,6 @@ from fairlib.core.log import get_logger
 from fairlib.core.prompts.schema_render import example_placeholder
 from fairlib.core.tool_input_schema import input_json_schema
 from fairlib.evaluation.conditions import Condition, applied
-from fairlib.evaluation.tasks import TaskSpec, copy_fixtures
 
 __all__ = [
     "MAX_RERUN_WAIT_SECONDS",
@@ -122,8 +125,6 @@ is at fault, and that is what the grid measures.
 """
 
 _OPERATIONAL_KIND_VALUES = frozenset(kind.value for kind in OPERATIONAL_FAILURE_KINDS)
-
-_PLAIN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 COUNTED_EVENTS: Tuple[type, ...] = (
     AgentStepEvent,
@@ -187,7 +188,6 @@ class TaskResult:
     provider_failed: bool = False
     attempts: int = 1
     first_attempt_error_type: Optional[str] = None
-    schema_declared: bool = False
     schema_calls: int = 0
     declined_calls: int = 0
     truncated_final_answers: int = 0
@@ -226,22 +226,16 @@ def cell_directory(
     """The directory one cell writes: out_dir/condition/route/planner/rep<k>.
 
     Raises:
-        ConfigurationError: When a name is not a plain path component
-            (letters, digits, dot, dash, underscore; not starting with a dot),
-            so a route alias from a routes document cannot write outside
-            out_dir.
+        ConfigurationError: When a name is not a plain name, so a route alias
+            from a routes document cannot write outside out_dir.
     """
-    for label, name in (
-        ("condition", condition),
-        ("route", route),
-        ("planner", planner),
-    ):
-        if not _PLAIN_NAME.fullmatch(name):
-            raise ConfigurationError(
-                f"The {label} name {name!r} is not a plain name (letters, digits, "
-                "'.', '-', '_', not starting with '.'); it names an evidence directory."
-            )
-    return out_dir / condition / route / planner / f"rep{repetition}"
+    return (
+        out_dir
+        / _plain_name(condition, "The condition name")
+        / _plain_name(route, "The route name")
+        / _plain_name(planner, "The planner name")
+        / f"rep{repetition}"
+    )
 
 
 def _group_calls(records: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
@@ -397,7 +391,6 @@ def _task_result(
     success: bool,
     wall_seconds: float,
     *,
-    schema_declared: bool = False,
     tool_fields: Optional[Mapping[str, FrozenSet[str]]],
 ) -> TaskResult:
     parse_errors = [e for e in events if isinstance(e, PlannerParseErrorEvent)]
@@ -443,7 +436,6 @@ def _task_result(
         ),
         wall_seconds=wall_seconds,
         provider_failed=_provider_failed(error),
-        schema_declared=schema_declared,
         schema_calls=sum(
             1
             for e in events
@@ -464,6 +456,104 @@ def _task_result(
     )
 
 
+def _fixture_root(task: TaskSpec) -> Optional[Path]:
+    """The resolved root of task's fixture tree, or None when it has none.
+
+    fixtures itself, and any directory above it, may be a link: it is
+    resolved here, and only the tree under it is walked (_check_fixture_tree).
+
+    Raises:
+        ConfigurationError: When the fixtures path does not resolve to a
+            directory.
+    """
+    if task.fixtures is None:
+        return None
+    try:
+        root = task.fixtures.resolve(strict=True)
+        is_directory = stat.S_ISDIR(os.lstat(root).st_mode)
+    except (OSError, RuntimeError) as exc:
+        raise ConfigurationError(
+            f"Task {task.task_id}'s fixtures {str(task.fixtures)!r} do not resolve: "
+            f"{exception_type_name(exc)}: {exception_text(exc)}"
+        ) from exc
+    if not is_directory:
+        raise ConfigurationError(
+            f"Task {task.task_id}'s fixtures {str(root)!r} are not a directory."
+        )
+    return root
+
+
+def _check_fixture_tree(task: TaskSpec, root: Path) -> None:
+    """Refuse task's fixture tree under root unless it is safe to copy.
+
+    The fixture tree is the adopter's declaration, not something an agent
+    writes, and every run's workspace is copied from it. A copy would follow
+    a link, bringing content from outside the tree into a tree the agent
+    reads, fails with an untyped error on a pipe or a socket, and reads a
+    device without end, so the tree is walked without following any link
+    and must hold only regular files the runner can read and directories.
+
+    Raises:
+        ConfigurationError: When the tree holds a link, a pipe, a socket, a
+            device, or a file or directory that cannot be read.
+    """
+    pending = [root]
+    while pending:
+        directory = pending.pop()
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    mode = entry.stat(follow_symlinks=False).st_mode
+                    relative = Path(entry.path).relative_to(root).as_posix()
+                    if stat.S_ISDIR(mode):
+                        pending.append(Path(entry.path))
+                    elif not stat.S_ISREG(mode):
+                        kind = "a link" if stat.S_ISLNK(mode) else "a special file"
+                        raise ConfigurationError(
+                            f"Task {task.task_id}'s fixtures hold {kind} at "
+                            f"{relative!r}; a fixture tree holds only regular "
+                            "files and directories."
+                        )
+                    elif not os.access(entry.path, os.R_OK, follow_symlinks=False):
+                        raise ConfigurationError(
+                            f"Task {task.task_id}'s fixtures cannot be read at "
+                            f"{relative!r}."
+                        )
+        except OSError as exc:
+            raise ConfigurationError(
+                f"Task {task.task_id}'s fixtures cannot be read at "
+                f"{str(directory)!r}: {exception_type_name(exc)}: "
+                f"{exception_text(exc)}"
+            ) from exc
+
+
+def _fresh_workspace(task: TaskSpec, destination: Path) -> Path:
+    """Create destination as task's workspace: a copy of its fixtures, or empty.
+
+    The tree is checked again just before the copy, and the copy keeps any
+    link as a link rather than following it. A writer racing the copy is
+    outside this check: whoever can write the fixture tree declares the
+    task; a link raced in is copied as a link, never followed.
+
+    Raises:
+        ConfigurationError: When the fixture tree is refused (_fixture_root,
+            _check_fixture_tree) or cannot be copied.
+    """
+    root = _fixture_root(task)
+    if root is None:
+        destination.mkdir()
+        return destination
+    _check_fixture_tree(task, root)
+    try:
+        shutil.copytree(root, destination, symlinks=True)
+    except OSError as exc:
+        raise ConfigurationError(
+            f"Task {task.task_id}'s fixtures cannot be copied: "
+            f"{exception_type_name(exc)}: {exception_text(exc)}"
+        ) from exc
+    return destination
+
+
 async def _run_task(
     composition: EvaluationComposition,
     llm: AbstractChatModel,
@@ -471,20 +561,20 @@ async def _run_task(
     task: TaskSpec,
     task_timeout_seconds: float,
 ) -> Tuple[TaskResult, List[Dict[str, Any]], float]:
-    """Run one task on a fresh fixture copy.
+    """Run one task in a fresh workspace.
 
     Returns its result, its call records grouped from the run trace, and the
     longest retry_after a provider suggested during it (0 when none). A
     failure of the run, or of the checker, is a recorded result (its type
-    and text on the row, and a warning); a failure to build the agent is the
-    harness's own and propagates.
+    and text on the row, and a warning); a failure to build the workspace or
+    the agent is the harness's own and propagates.
     """
     counted: List[FairlibEvent] = []
     bus = AgentEventBus()
     for kind in COUNTED_EVENTS:
         bus.subscribe(kind, counted.append)
     with tempfile.TemporaryDirectory(prefix="fairlib-eval-") as tmp:
-        root = copy_fixtures(Path(tmp).resolve() / "workspace")
+        root = _fresh_workspace(task, Path(tmp).resolve() / "workspace")
         agent = composition.build_agent(
             llm=llm, planner_name=planner_name, task=task, root=root, bus=bus
         )
@@ -541,7 +631,6 @@ async def _run_task(
         error,
         success,
         wall,
-        schema_declared=declares_response_schema(llm),
         tool_fields=tool_fields,
     )
     return result, calls, retry_after
@@ -578,13 +667,33 @@ async def run_cell(
     counts requests. task_timeout_seconds bounds one run (0 = unbounded); a
     run past it is a miss whose error is the timeout.
 
+    Every task's fixture tree is checked before the cell's evidence is
+    touched, so a refused tree leaves an earlier run's evidence as it was;
+    each run's workspace checks its tree again.
+
     Raises:
-        ConfigurationError: When a name is not a plain path component, the
-            condition's overlay is refused or another settings overlay is
-            already active (cells in one process run one at a time), or the
-            composition cannot build a task's agent.
+        ConfigurationError: When a name is not a plain path component, a
+            task's fixture tree is refused or holds the cell's evidence
+            directory, the condition's overlay is refused or another
+            settings overlay is already active (cells in one process run one
+            at a time), or the composition cannot build a task's agent.
     """
     directory = cell_directory(out_dir, condition.name, route, planner_name, repetition)
+    evidence = directory.resolve()
+    roots: Set[Path] = set()
+    for task in tasks:
+        root = _fixture_root(task)
+        if root is None or root in roots:
+            continue
+        _check_fixture_tree(task, root)
+        if evidence.is_relative_to(root):
+            # Every later workspace is copied from the tree, evidence and all.
+            raise ConfigurationError(
+                f"Task {task.task_id}'s fixtures {str(root)!r} hold the cell's "
+                f"evidence directory {str(evidence)!r}; write the evidence outside "
+                "every fixture tree."
+            )
+        roots.add(root)
     results: List[TaskResult] = []
     # The overlay is entered before the cell's evidence is touched, so a call
     # it refuses leaves an earlier run's evidence as it was.

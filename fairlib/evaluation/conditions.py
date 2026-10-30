@@ -12,9 +12,8 @@ C0P is C0 with every prompt feature on (PROMPT_FEATURES), the time pinned.
 C2 and C3 set the planner's decoding switch, each with every prompt feature
 on: C2 the text path (constrained decoding off), C3 constrained decoding
 wherever the route declares response_schema (a route that does not declare
-it runs the text path, and the report shows it as not declared). The names
-are kept so evidence measured under them still compares; C1 names no
-condition (condition_by_name refuses it).
+it runs the text path). The names are kept so evidence measured under them
+still compares; C1 names no condition (condition_by_name refuses it).
 """
 
 from __future__ import annotations
@@ -42,14 +41,12 @@ class Condition:
 
     Attributes:
         name: The id reports use (C0, ...).
-        description: What the condition measures, in one line.
         overlay: Dotted settings paths (section.field, or deeper) and the
             values they take for the run; held read-only, and left out of
             the condition's hash and equality beyond its name.
     """
 
     name: str
-    description: str
     overlay: Mapping[str, object] = field(
         default_factory=dict, hash=False, compare=False
     )
@@ -69,26 +66,10 @@ pinned so two runs render the same prompt. A condition that measures prompt
 features spreads this into its own overlay."""
 
 CONDITIONS: Tuple[Condition, ...] = (
-    Condition(
-        "C0",
-        "baseline: the settings as loaded, every switch at its shipped value",
-    ),
-    Condition(
-        "C0P",
-        "C0 with every prompt feature fairlib ships turned on, the time pinned",
-        PROMPT_FEATURES,
-    ),
-    Condition(
-        "C2",
-        "C0P on the text path: constrained decoding off",
-        {**PROMPT_FEATURES, "planner.constrained_decoding": False},
-    ),
-    Condition(
-        "C3",
-        "C0P with constrained decoding on; a route that does not declare "
-        "response_schema runs the text path and is reported not declared",
-        {**PROMPT_FEATURES, "planner.constrained_decoding": True},
-    ),
+    Condition("C0"),
+    Condition("C0P", overlay=PROMPT_FEATURES),
+    Condition("C2", overlay={**PROMPT_FEATURES, "planner.constrained_decoding": False}),
+    Condition("C3", overlay={**PROMPT_FEATURES, "planner.constrained_decoding": True}),
 )
 """The conditions the grid can run, in report order."""
 

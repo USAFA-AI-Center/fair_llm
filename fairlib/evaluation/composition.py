@@ -6,10 +6,10 @@ is the one place the grid names concrete implementations, the way a demo
 does. Routes are model aliases in a settings document (routes.yml by
 default) that ModelManager builds, so a route is configuration, never a
 provider class named in code. Each task gets a fresh registry holding only
-its tools, the file and shell tools rooted at the task's fixture directory,
-an executor whose security manager carries a capability bag granting
-exactly those tools (CapabilityBag.for_tools: by name and declared capability
-tag), that root and the route's model, and a WorkingMemory.
+its tools, the file and shell tools rooted at the task's workspace, an
+executor whose security manager carries a capability bag granting exactly
+those tools (CapabilityBag.for_tools: by name and declared capability tag),
+that root and the route's model, and a WorkingMemory.
 """
 
 from __future__ import annotations
@@ -25,11 +25,11 @@ from fairlib.core.config import load_settings
 from fairlib.core.config_schemas import AppSettings
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.interfaces.evaluation import TaskSpec
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner, ReplyFormat
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
 from fairlib.evaluation.runner import cell_directory
-from fairlib.evaluation.tasks import TaskSpec
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileTool
 from fairlib.modules.action.tools.builtin_tools.glob_tool import GlobTool
@@ -200,8 +200,13 @@ class GridComposition:
     ) -> BaseAgent:
         """An agent for task: its tools rooted at root, a bag granting exactly those.
 
+        A grid task lists one or more distinct tool names, each one the grid
+        builds.
+
         Raises:
-            ConfigurationError: When the planner or a tool name is unknown.
+            ConfigurationError: When the planner is unknown, or the task's
+                tool list is empty, names a tool the grid does not build, or
+                repeats one.
             MissingExtraError: When a tool's package is not installed (the
                 calculus tool needs the math extra).
         """
@@ -211,15 +216,20 @@ class GridComposition:
                 f"Unknown planner {planner_name!r}; the planners are "
                 f"{', '.join(PLANNERS)}."
             )
+        names = task.tools
+        if (
+            not names
+            or any(name not in _TOOLS for name in names)
+            or len(set(names)) != len(names)
+        ):
+            raise ConfigurationError(
+                f"Task {task.task_id} must list one or more distinct tools from "
+                f"{', '.join(_TOOLS)}; got {list(names)!r}."
+            )
         registry = ToolRegistry()
         tools = []
-        for tool_name in task.tools:
-            build = _TOOLS.get(tool_name)
-            if build is None:
-                raise ConfigurationError(
-                    f"Task {task.task_id} names unknown tool {tool_name!r}."
-                )
-            tool = build(root)
+        for tool_name in names:
+            tool = _TOOLS[tool_name](root)
             registry.register_tool(tool)
             tools.append(tool)
         bag = CapabilityBag.for_tools(

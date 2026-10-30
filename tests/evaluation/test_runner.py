@@ -6,26 +6,25 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import os
 from pathlib import Path
-from typing import Any, AsyncIterator, Iterator, List
+from typing import Any, List
 
 import pytest
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.generation_options import GENERATION_OPTION_NAMES
+from fairlib.core.interfaces.evaluation import TaskSpec
 from fairlib.core.interfaces.llm import (
     AbstractChatModel,
-    ModelCapabilities,
-    ModelDescription,
 )
 from fairlib.core.interfaces.planner import ReplyFormat
 from fairlib.core.message import DoneReason, Message, Usage
 from fairlib.evaluation.composition import GridComposition, load_routes
 from fairlib.evaluation.conditions import condition_by_name
 from fairlib.evaluation.runner import cell_directory, run_cell
-from fairlib.evaluation.tasks import TaskSpec, task_by_id
+from fairlib.evaluation.tasks import task_by_id
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
     SafeCalculatorTool,
@@ -34,6 +33,11 @@ from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
+from tests.evaluation.conftest import (
+    ScriptedChatModel,
+    _DeclaringScriptedModel,
+    _final,
+)
 
 
 def _call(expression: str) -> str:
@@ -41,77 +45,6 @@ def _call(expression: str) -> str:
         "Thought: compute it\nAction:\ntool_name: safe_calculator\n"
         f'tool_input: {{"expression": "{expression}"}}'
     )
-
-
-def _final(text: str) -> str:
-    return (
-        "Thought: done\nAction:\ntool_name: final_answer\n"
-        f"tool_input: {json.dumps({'text': text})}"
-    )
-
-
-class ScriptedChatModel(AbstractChatModel):
-    """Replies from a script, publishing the request and accounting events."""
-
-    capture_rendered_prompt = True
-
-    def __init__(self, replies: List[object]) -> None:
-        self.replies = list(replies)
-        self.calls = 0
-
-    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        with self._invocation(messages) as call:
-            self._emit_request(
-                messages,
-                tuple(m.role for m in messages),
-                rendered=f"PROMPT {self.calls}",
-            )
-            reply = self.replies[min(self.calls, len(self.replies) - 1)]
-            self.calls += 1
-            if isinstance(reply, BaseException):
-                raise reply
-            return call.completed(
-                Message(
-                    role="assistant",
-                    content=str(reply),
-                    usage=Usage(
-                        prompt_tokens=10,
-                        completion_tokens=3,
-                        done_reason=DoneReason.STOP,
-                    ),
-                )
-            )
-
-    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        return asyncio.run(self.ainvoke(messages, **kwargs))
-
-    def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
-        yield self.invoke(messages, **kwargs)
-
-    async def astream(
-        self, messages: List[Message], **kwargs: Any
-    ) -> AsyncIterator[Message]:
-        yield await self.ainvoke(messages, **kwargs)
-
-    def get_model_capabilities(self) -> ModelCapabilities:
-        return ModelCapabilities(
-            streaming=False,
-            tool_calling=False,
-            vision=False,
-            max_context_window=None,
-            generation_options=frozenset(GENERATION_OPTION_NAMES),
-            tool_results=False,
-            max_stop_sequences=None,
-            guaranteed_concurrent_calls=None,
-        )
-
-    def describe_config(self) -> ModelDescription:
-        return ModelDescription(
-            adapter="scripted",
-            model_name="scripted",
-            provider="fake",
-            adapter_kwargs={},
-        )
 
 
 class CalculatorComposition:
@@ -294,7 +227,7 @@ def test_the_condition_overlay_is_live_during_the_cell_and_restored(
     from fairlib.evaluation import conditions as conditions_mod
 
     seen = []
-    probe = conditions_mod.Condition("CX", "probe", {"llm.timeout": 77})
+    probe = conditions_mod.Condition("CX", overlay={"llm.timeout": 77})
     monkeypatch.setattr(
         conditions_mod, "_BY_NAME", {**conditions_mod._BY_NAME, "CX": probe}
     )
@@ -531,12 +464,7 @@ def test_a_checker_that_raises_is_a_miss_with_the_error_recorded(
         raise OSError("the agent removed the file")
 
     task = TaskSpec(
-        "T01",
-        task_by_id("T01").category,
-        "anything",
-        ("safe_calculator",),
-        broken,
-        "49",
+        task_id="T01", prompt="anything", check=broken, tools=("safe_calculator",)
     )
     (result,) = _run(ScriptedChatModel([_final("49")]), [task], tmp_path).tasks
     assert result.success is False
@@ -584,6 +512,13 @@ def test_a_task_past_its_deadline_is_a_timed_out_miss(tmp_path: Path) -> None:
 def test_a_cell_path_component_must_be_a_plain_name(tmp_path: Path, name) -> None:
     with pytest.raises(ConfigurationError):
         cell_directory(tmp_path, "C0", name, "json_action", 1)
+
+
+def test_a_cell_path_component_that_is_not_text_is_refused_typed(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(ConfigurationError, match="The route name must be a plain name"):
+        cell_directory(tmp_path, "C0", 7, "json_action", 1)  # type: ignore[arg-type]
 
 
 def test_a_route_alias_that_is_not_a_plain_name_is_refused(tmp_path: Path) -> None:
@@ -810,36 +745,13 @@ def test_a_run_cell_refused_by_an_active_overlay_leaves_the_cell_untouched(
     assert after == before
 
 
-class _DeclaringScriptedModel(ScriptedChatModel):
-    """A scripted route that declares response_schema and carries any schema."""
-
-    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        schema = kwargs.get("response_schema")
-        with self._invocation(messages) as call:
-            self._emit_request(
-                messages, tuple(m.role for m in messages), response_schema=schema
-            )
-            reply = self.replies[min(self.calls, len(self.replies) - 1)]
-            self.calls += 1
-            return call.completed(Message(role="assistant", content=str(reply)))
-
-    def get_model_capabilities(self) -> ModelCapabilities:
-        return dataclasses.replace(
-            super().get_model_capabilities(),
-            generation_options=frozenset(GENERATION_OPTION_NAMES) | {"response_schema"},
-        )
-
-    def response_schema_refusal(self, schema: Any) -> Any:
-        return None
-
-
 def _json_call(tool_name: str, tool_input: object) -> str:
     return json.dumps(
         {"thought": "t", "action": {"tool_name": tool_name, "tool_input": tool_input}}
     )
 
 
-def test_a_route_that_does_not_declare_response_schema_is_recorded_not_declared(
+def test_a_route_that_does_not_declare_response_schema_carries_no_schema(
     tmp_path: Path,
 ) -> None:
     llm = ScriptedChatModel([_call("2 + 3"), _final("5")])
@@ -856,7 +768,6 @@ def test_a_route_that_does_not_declare_response_schema_is_recorded_not_declared(
     )
     directory = cell_directory(tmp_path, "C3", "scripted", "key_value", 1)
     (row,) = _lines(directory / "tasks.jsonl")
-    assert row["schema_declared"] is False
     assert row["schema_calls"] == 0
     assert row["declined_calls"] == 0
 
@@ -883,7 +794,6 @@ def test_a_declaring_route_counts_the_calls_that_carried_the_schema(
     )
     (row,) = _lines(cell.directory / "tasks.jsonl")
     assert row["success"] is True
-    assert row["schema_declared"] is True
     assert row["schema_calls"] == row["model_calls"] == 2
 
 
@@ -1001,3 +911,354 @@ def test_the_strict_condition_reaches_the_planner_of_a_real_cell(
     strict = run("C2")
     assert strict["parse_failures"] == 1
     assert strict["first_attempt_parse_failures"] == 1
+
+
+class _RecordingComposition(CalculatorComposition):
+    """Records, for every agent it builds, the files its workspace starts with."""
+
+    def __init__(self) -> None:
+        self.seen: List[List[str]] = []
+
+    def build_agent(self, **kwargs):
+        root = kwargs["root"]
+        self.seen.append(
+            sorted(p.relative_to(root).as_posix() for p in root.rglob("*"))
+        )
+        return super().build_agent(**kwargs)
+
+
+def _calc_task(task_id: str = "T01", **fields: Any) -> TaskSpec:
+    return TaskSpec(
+        task_id=task_id,
+        prompt="anything",
+        check=lambda answer, root: True,
+        tools=("safe_calculator",),
+        **fields,
+    )
+
+
+def _run_with(composition, tasks, out: Path):
+    return asyncio.run(
+        run_cell(
+            composition,
+            ScriptedChatModel([_final("49")]),
+            route="scripted",
+            planner_name="key_value",
+            condition=condition_by_name("C0"),
+            tasks=tasks,
+            out_dir=out,
+        )
+    )
+
+
+def _fixture_tree(tmp_path: Path) -> Path:
+    tree = tmp_path / "fixtures"
+    (tree / "notes").mkdir(parents=True)
+    (tree / "notes" / "a.txt").write_text("alpha\n")
+    return tree
+
+
+def test_a_task_without_fixtures_starts_in_an_empty_workspace(tmp_path: Path) -> None:
+    composition = _RecordingComposition()
+    _run_with(composition, [_calc_task()], tmp_path)
+    assert composition.seen == [[]]
+
+
+def test_each_run_gets_a_fresh_copy_of_its_fixtures(tmp_path: Path) -> None:
+    tree = _fixture_tree(tmp_path)
+
+    def writes_into_the_workspace(answer: str, root: Path) -> bool:
+        (root / "notes" / "a.txt").write_text("changed by the first run\n")
+        (root / "leak.txt").write_text("leak\n")
+        return True
+
+    first = TaskSpec(
+        task_id="T01",
+        prompt="anything",
+        check=writes_into_the_workspace,
+        tools=("safe_calculator",),
+        fixtures=tree,
+    )
+    composition = _RecordingComposition()
+    _run_with(composition, [first, _calc_task("T02", fixtures=tree)], tmp_path / "out")
+    assert composition.seen == [["notes", "notes/a.txt"], ["notes", "notes/a.txt"]]
+    assert sorted(p.name for p in tree.rglob("*")) == ["a.txt", "notes"]
+    assert (tree / "notes" / "a.txt").read_text() == "alpha\n"
+
+
+@pytest.mark.parametrize("link", ["file", "directory", "dangling"])
+def test_a_fixture_tree_holding_a_link_is_refused_before_any_agent_is_built(
+    tmp_path: Path, link: str
+) -> None:
+    tree = _fixture_tree(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("outside the tree\n")
+    if link == "file":
+        (tree / "notes" / "secret.txt").symlink_to(outside / "secret.txt")
+    elif link == "directory":
+        (tree / "elsewhere").symlink_to(outside, target_is_directory=True)
+    else:
+        (tree / "gone").symlink_to(tmp_path / "missing")
+    composition = _RecordingComposition()
+    with pytest.raises(ConfigurationError, match="link"):
+        _run_with(composition, [_calc_task(fixtures=tree)], tmp_path / "out")
+    assert composition.seen == []
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_fixture_tree_holding_a_pipe_is_refused_with_a_typed_error(
+    tmp_path: Path,
+) -> None:
+    tree = _fixture_tree(tmp_path)
+    pipe = tree / "notes" / "pipe"
+    os.mkfifo(pipe)
+    composition = _RecordingComposition()
+    try:
+        with pytest.raises(ConfigurationError, match="special file at 'notes/pipe'"):
+            _run_with(composition, [_calc_task(fixtures=tree)], tmp_path / "out")
+    finally:
+        # A pipe left behind blocks whatever later reads the temp tree.
+        pipe.unlink()
+    assert composition.seen == []
+
+
+def test_a_fixture_tree_holding_a_socket_is_refused(tmp_path: Path) -> None:
+    import socket
+    import tempfile
+
+    composition = _RecordingComposition()
+    # A short directory: a socket path is limited to about a hundred bytes.
+    with tempfile.TemporaryDirectory() as short:
+        tree = _fixture_tree(Path(short))
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            listener.bind(str(tree / "notes" / "sock"))
+            with pytest.raises(
+                ConfigurationError, match="special file at 'notes/sock'"
+            ):
+                _run_with(composition, [_calc_task(fixtures=tree)], tmp_path / "out")
+        finally:
+            listener.close()
+    assert composition.seen == []
+
+
+@pytest.mark.parametrize("kind", ["file", "missing"])
+def test_a_fixtures_path_that_is_not_a_directory_is_refused(
+    tmp_path: Path, kind: str
+) -> None:
+    fixtures = tmp_path / "fixtures"
+    if kind == "file":
+        fixtures.write_text("not a tree\n")
+    composition = _RecordingComposition()
+    with pytest.raises(ConfigurationError, match="fixtures"):
+        _run_with(composition, [_calc_task(fixtures=fixtures)], tmp_path / "out")
+    assert composition.seen == []
+
+
+def test_every_tasks_fixtures_are_checked_before_any_evidence_is_touched(
+    tmp_path: Path,
+) -> None:
+    _run_with(CalculatorComposition(), [_calc_task()], tmp_path)
+    directory = cell_directory(tmp_path, "C0", "scripted", "key_value", 1)
+    before = {
+        name: (directory / name).read_bytes()
+        for name in ("calls.jsonl", "tasks.jsonl", "cell.json")
+    }
+    tree = _fixture_tree(tmp_path / "bad")
+    (tree / "link").symlink_to(tree / "notes")
+    composition = _RecordingComposition()
+    with pytest.raises(ConfigurationError, match="link"):
+        _run_with(
+            composition, [_calc_task(), _calc_task("T02", fixtures=tree)], tmp_path
+        )
+    assert composition.seen == []
+    assert {name: (directory / name).read_bytes() for name in before} == before
+
+
+def _evidence(directory: Path) -> dict:
+    return {
+        name: (directory / name).read_bytes()
+        for name in ("calls.jsonl", "tasks.jsonl", "cell.json")
+    }
+
+
+skip_as_root = pytest.mark.skipif(
+    os.geteuid() == 0, reason="root reads a file whatever its mode"
+)
+
+
+@skip_as_root
+def test_an_unreadable_fixture_file_is_refused_before_any_evidence_is_touched(
+    tmp_path: Path,
+) -> None:
+    _run_with(CalculatorComposition(), [_calc_task()], tmp_path)
+    directory = cell_directory(tmp_path, "C0", "scripted", "key_value", 1)
+    before = _evidence(directory)
+    tree = _fixture_tree(tmp_path / "bad")
+    secret = tree / "notes" / "secret.txt"
+    secret.write_text("unreadable\n")
+    secret.chmod(0)
+    composition = _RecordingComposition()
+    try:
+        with pytest.raises(
+            ConfigurationError, match="cannot be read at 'notes/secret.txt'"
+        ):
+            _run_with(composition, [_calc_task(fixtures=tree)], tmp_path)
+    finally:
+        secret.chmod(0o644)
+    assert composition.seen == []
+    assert _evidence(directory) == before
+
+
+@skip_as_root
+def test_an_unreadable_fixture_directory_is_refused(tmp_path: Path) -> None:
+    tree = _fixture_tree(tmp_path)
+    locked = tree / "locked"
+    locked.mkdir()
+    locked.chmod(0)
+    composition = _RecordingComposition()
+    try:
+        with pytest.raises(ConfigurationError, match="cannot be read"):
+            _run_with(composition, [_calc_task(fixtures=tree)], tmp_path / "out")
+    finally:
+        locked.chmod(0o755)
+    assert composition.seen == []
+
+
+@pytest.mark.parametrize("inside", ["root", "below"])
+def test_an_output_directory_inside_a_fixture_tree_is_refused(
+    tmp_path: Path, inside: str
+) -> None:
+    tree = _fixture_tree(tmp_path)
+    out = tree if inside == "root" else tree / "notes" / "out"
+    composition = _RecordingComposition()
+    with pytest.raises(ConfigurationError, match="evidence"):
+        _run_with(composition, [_calc_task(fixtures=tree)], out)
+    assert composition.seen == []
+    assert sorted(p.relative_to(tree).as_posix() for p in tree.rglob("*")) == [
+        "notes",
+        "notes/a.txt",
+    ]
+
+
+def test_a_linked_fixtures_root_is_resolved_and_copied(tmp_path: Path) -> None:
+    tree = _fixture_tree(tmp_path)
+    link = tmp_path / "linked"
+    link.symlink_to(tree, target_is_directory=True)
+    composition = _RecordingComposition()
+    cell = _run_with(composition, [_calc_task(fixtures=link)], tmp_path / "out")
+    assert composition.seen == [["notes", "notes/a.txt"]]
+    assert cell.successes == 1
+
+
+def test_a_fixture_copy_that_fails_raises_a_typed_error(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from fairlib.evaluation import runner
+
+    def fails(*args: Any, **kwargs: Any) -> None:
+        raise PermissionError("denied mid-copy")
+
+    monkeypatch.setattr(runner.shutil, "copytree", fails)
+    tree = _fixture_tree(tmp_path)
+    with pytest.raises(ConfigurationError, match="cannot be copied: PermissionError"):
+        _run_with(
+            _RecordingComposition(), [_calc_task(fixtures=tree)], tmp_path / "out"
+        )
+
+
+def test_a_fixtures_root_that_is_a_link_loop_is_refused(tmp_path: Path) -> None:
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    composition = _RecordingComposition()
+    with pytest.raises(ConfigurationError, match="do not resolve"):
+        _run_with(composition, [_calc_task(fixtures=loop)], tmp_path / "out")
+    assert composition.seen == []
+
+
+def test_a_link_planted_after_the_first_check_is_refused_by_the_next_run(
+    tmp_path: Path,
+) -> None:
+    tree = _fixture_tree(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("outside the tree\n")
+
+    def plants_a_link(answer: str, root: Path) -> bool:
+        (tree / "planted").symlink_to(outside, target_is_directory=True)
+        return True
+
+    first = TaskSpec(
+        task_id="T01",
+        prompt="anything",
+        check=plants_a_link,
+        tools=("safe_calculator",),
+        fixtures=tree,
+    )
+    composition = _RecordingComposition()
+    with pytest.raises(ConfigurationError, match="link at 'planted'"):
+        _run_with(
+            composition, [first, _calc_task("T02", fixtures=tree)], tmp_path / "out"
+        )
+    assert composition.seen == [["notes", "notes/a.txt"]]
+
+
+def test_a_fixture_tree_shared_by_tasks_is_walked_once_up_front(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from fairlib.evaluation import runner
+
+    tree = _fixture_tree(tmp_path)
+    alias = tmp_path / "alias"
+    alias.symlink_to(tree, target_is_directory=True)
+    walked: List[Path] = []
+    check = runner._check_fixture_tree
+
+    def counting(task: TaskSpec, root: Path) -> None:
+        walked.append(root)
+        check(task, root)
+
+    monkeypatch.setattr(runner, "_check_fixture_tree", counting)
+    tasks = [
+        _calc_task("T01", fixtures=tree),
+        _calc_task("T02", fixtures=alias),
+        _calc_task("T03", fixtures=tree),
+    ]
+    _run_with(_RecordingComposition(), tasks, tmp_path / "out")
+    # One walk before the evidence is touched, then one per run's workspace.
+    assert walked == [tree.resolve()] * 4
+
+
+class _NoExecutorAgent(BaseAgent):
+    """An agent with no tool executor: its placeholder copies cannot be judged."""
+
+    def __init__(self, bus: AgentEventBus) -> None:
+        self.events = bus
+
+    async def arun(self, user_input, **kwargs) -> str:
+        return "49"
+
+
+class _NoExecutorComposition:
+    def build_agent(self, *, llm, planner_name, task, root, bus) -> BaseAgent:
+        return _NoExecutorAgent(bus)
+
+
+def test_an_agent_without_a_tool_executor_reports_unjudged_placeholders(
+    tmp_path: Path,
+) -> None:
+    from fairlib.evaluation.report import load_cells, render_summary
+
+    cell = _run_with(_NoExecutorComposition(), [task_by_id("T01")], tmp_path)
+    (row,) = _lines(cell.directory / "tasks.jsonl")
+    assert row["placeholder_inputs"] is None
+    lines = [
+        line
+        for line in render_summary(load_cells(tmp_path)).splitlines()
+        if line.startswith("|")
+    ]
+    header = [part.strip() for part in lines[0].strip("|").split("|")]
+    values = [part.strip() for part in lines[2].strip("|").split("|")]
+    assert values[header.index("placeholder_inputs")] == "-"
+    assert values[header.index("success")] == "1/1"

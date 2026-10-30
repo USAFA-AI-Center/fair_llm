@@ -9,9 +9,10 @@ successes, then more parse retries. A task whose run met an operational
 provider failure (the runner's OPERATIONAL_FAILURE_KINDS) is a gap: it is excluded from its cell's success and parse counts and
 reported beside them. A cell with more than MAX_GAPS gaps, or one that did
 not finish (no cell.json, or fewer rows than it records), is incomplete.
-The decoding columns (constrained, declined_calls, truncated_final_answers,
-placeholder_inputs) read row fields that evidence written before they
-existed lacks; such a cell shows "-" there and still reports and diffs.
+Every row carries the decoding counts (schema_calls, declined_calls,
+truncated_final_answers, placeholder_inputs); placeholder_inputs is None
+when the copies could not be judged (the agent has no tool executor, or a
+tool's input has no JSON Schema), and the cell then shows "-" there.
 
 A cell regresses from one run to another when its successes fall by more
 than SUCCESS_MARGIN tasks, or its parse retries rise by more than
@@ -71,17 +72,14 @@ _COUNT_KEYS = (
     "steps",
     "prompt_tokens",
     "completion_tokens",
-)
-_IDENTITY_KEYS = ("condition", "route", "planner", "repetition")
-# Counts a row may lack (evidence written before them, or repaired_inputs, which
-# the runner does not write); present, each is an int.
-_OPTIONAL_COUNT_KEYS = (
-    "repaired_inputs",
     "schema_calls",
     "declined_calls",
     "truncated_final_answers",
-    "placeholder_inputs",
 )
+"""The integer counts every task row carries; the token counts are checked as
+evidence, though no summary column reads them."""
+
+_IDENTITY_KEYS = ("condition", "route", "planner", "repetition")
 
 
 class TaskOutcome(NamedTuple):
@@ -104,7 +102,6 @@ class CellSummary:
     condition: str
     route: str
     planner: str
-    repetition: int
     tasks: int
     successes: int
     gaps: int
@@ -118,16 +115,12 @@ class CellSummary:
     tool_errors: int
     steps: int
     batch_sizes: Tuple[int, ...]
-    prompt_tokens: int
-    completion_tokens: int
+    schema_calls: int
+    declined_calls: int
+    truncated_final_answers: int
+    placeholder_inputs: Optional[int]
     outcomes: Tuple[TaskOutcome, ...] = ()
     expected_tasks: Optional[int] = None
-    schema_declared: Optional[bool] = None
-    repaired_inputs: Optional[int] = None
-    schema_calls: Optional[int] = None
-    declined_calls: Optional[int] = None
-    truncated_final_answers: Optional[int] = None
-    placeholder_inputs: Optional[int] = None
 
     @property
     def key(self) -> CellKey:
@@ -185,11 +178,12 @@ def _is_int(value: object) -> bool:
 def _check_row(row: Mapping[str, object], where: str) -> None:
     """Refuse a task row with a missing or ill-typed field, naming where and which."""
     problems = [key for key in _COUNT_KEYS if not _is_int(row.get(key))]
-    problems += [
-        key for key in _OPTIONAL_COUNT_KEYS if key in row and not _is_int(row.get(key))
-    ]
-    if "schema_declared" in row and not isinstance(row.get("schema_declared"), bool):
-        problems.append("schema_declared")
+    # None records placeholder copies that could not be judged; the key is required.
+    placeholders = row.get("placeholder_inputs")
+    if "placeholder_inputs" not in row or not (
+        placeholders is None or _is_int(placeholders)
+    ):
+        problems.append("placeholder_inputs")
     problems += [
         key for key in ("success", "gap") if not isinstance(row.get(key), bool)
     ]
@@ -215,20 +209,10 @@ def _count(row: Mapping[str, object], key: str) -> int:
 
 
 def _optional_total(rows: Sequence[Mapping[str, object]], key: str) -> Optional[int]:
-    """The sum of key over rows, or None when a row lacks it or records None (not judged)."""
-    if not all(row.get(key) is not None for row in rows):
+    """The sum of key over rows, or None when a row records None (not judged)."""
+    if any(row[key] is None for row in rows):
         return None
     return sum(_count(row, key) for row in rows)
-
-
-def _schema_declared(rows: Sequence[Mapping[str, object]]) -> Optional[bool]:
-    """False when a row records an undeclared route, True when every row declares, else None."""
-    values = [row.get("schema_declared") for row in rows]
-    if any(value is False for value in values):
-        return False
-    if values and all(value is True for value in values):
-        return True
-    return None
 
 
 def summarize(
@@ -260,7 +244,6 @@ def summarize(
         condition=str(first["condition"]),
         route=str(first["route"]),
         planner=str(first["planner"]),
-        repetition=_count(first, "repetition"),
         tasks=len(rows),
         successes=sum(1 for row in kept if row["success"] is True),
         gaps=len(rows) - len(kept),
@@ -278,8 +261,12 @@ def summarize(
         tool_errors=sum(_count(row, "tool_errors") for row in kept),
         steps=sum(_count(row, "steps") for row in kept),
         batch_sizes=tuple(batch),
-        prompt_tokens=sum(_count(row, "prompt_tokens") for row in kept),
-        completion_tokens=sum(_count(row, "completion_tokens") for row in kept),
+        schema_calls=sum(_count(row, "schema_calls") for row in kept),
+        declined_calls=sum(_count(row, "declined_calls") for row in kept),
+        truncated_final_answers=sum(
+            _count(row, "truncated_final_answers") for row in kept
+        ),
+        placeholder_inputs=_optional_total(kept, "placeholder_inputs"),
         outcomes=tuple(
             TaskOutcome(
                 str(row["task_id"]),
@@ -290,12 +277,6 @@ def summarize(
             for row in kept
         ),
         expected_tasks=expected_tasks,
-        schema_declared=_schema_declared(rows),
-        repaired_inputs=_optional_total(kept, "repaired_inputs"),
-        schema_calls=_optional_total(kept, "schema_calls"),
-        declined_calls=_optional_total(kept, "declined_calls"),
-        truncated_final_answers=_optional_total(kept, "truncated_final_answers"),
-        placeholder_inputs=_optional_total(kept, "placeholder_inputs"),
     )
 
 
@@ -335,13 +316,11 @@ def load_cells(root: Path) -> List[CellSummary]:
         if rows:
             cells.append(summarize(rows, expected_tasks=expected))
             continue
-        repetition = directory.name[len("rep") :]
         cells.append(
             CellSummary(
                 condition=directory.parents[2].name,
                 route=directory.parents[1].name,
                 planner=directory.parent.name,
-                repetition=int(repetition) if repetition.isdigit() else 0,
                 tasks=0,
                 successes=0,
                 gaps=0,
@@ -355,8 +334,10 @@ def load_cells(root: Path) -> List[CellSummary]:
                 tool_errors=0,
                 steps=0,
                 batch_sizes=(),
-                prompt_tokens=0,
-                completion_tokens=0,
+                schema_calls=0,
+                declined_calls=0,
+                truncated_final_answers=0,
+                placeholder_inputs=0,
                 expected_tasks=expected if expected else None,
             )
         )
@@ -380,42 +361,33 @@ def _shown(value: Optional[int]) -> str:
     return "-" if value is None else str(value)
 
 
-def _constrained(cell: CellSummary) -> str:
-    """The constrained column: not declared, calls that carried a schema of all calls, or -."""
-    if cell.schema_declared is False:
-        return "not declared"
-    if cell.schema_declared is None or cell.schema_calls is None:
-        return "-"
-    return f"{cell.schema_calls}/{cell.model_calls}"
-
-
-def render_summary(cells: Sequence[CellSummary], *, title: str = "Grid summary") -> str:
+def render_summary(cells: Sequence[CellSummary]) -> str:
     """The per-cell SUMMARY table as Markdown, one row per (condition, route, planner)."""
     reps: Dict[CellKey, int] = {}
     for cell in cells:
         reps[cell.key] = reps.get(cell.key, 0) + 1
     lines = [
-        f"# {title}",
+        "# Grid summary",
         "",
         "A cell run more than once is shown by its worse repetition. Gaps are "
         "tasks that ended on an operational provider failure (rate limit, "
         "timeout, connection, server error, quota, auth, open circuit); they "
         "are excluded from every "
         f"other column. A cell with more than {MAX_GAPS} gaps is incomplete. "
-        "constrained is the calls that carried a response_schema of all calls, "
-        "or not declared for a route without the option; declined_calls are "
-        "calls a declaring route could not constrain; truncated_final_answers "
-        "are answers returned although the output budget cut them off; "
-        "placeholder_inputs are tool calls whose input copies the Example "
-        "call's placeholder. A dash marks evidence written without the column.",
+        "constrained is the calls that carried a response_schema of all calls; "
+        "declined_calls are calls a declaring route could not constrain; "
+        "truncated_final_answers are answers returned although the output "
+        "budget cut them off; placeholder_inputs are tool calls whose input "
+        "copies the Example call's placeholder, a dash when the copies could "
+        "not be judged (the agent has no tool executor, or a tool's input has "
+        "no JSON Schema).",
         "",
         "| condition | route | planner | reps | success | gaps | first-attempt "
-        "parse failure rate | parse retries | truncated | repaired | refused | "
+        "parse failure rate | parse retries | truncated | refused | "
         "tool errors | steps | calls | batch sizes (max) | failed tasks | "
         "constrained | declined_calls | truncated_final_answers | "
         "placeholder_inputs |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
-        "---|---|---|---|",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for key, cell in sorted(_worse(cells).items()):
         scored = cell.tasks - cell.gaps
@@ -427,12 +399,11 @@ def render_summary(cells: Sequence[CellSummary], *, title: str = "Grid summary")
             f"{cell.first_attempt_failure_rate:.2f} "
             f"({cell.first_attempt_parse_failures}/{cell.model_calls}) | "
             f"{cell.parse_retries} | {cell.truncated_turns} | "
-            f"{_shown(cell.repaired_inputs)} | {cell.refused_inputs} | {cell.tool_errors} | "
+            f"{cell.refused_inputs} | {cell.tool_errors} | "
             f"{cell.steps} | {cell.model_calls} | {batch_max} | "
-            f"{', '.join(cell.failed_tasks) or '-'} | {_constrained(cell)} | "
-            f"{_shown(cell.declined_calls)} | "
-            f"{_shown(cell.truncated_final_answers)} | "
-            f"{_shown(cell.placeholder_inputs)} |"
+            f"{', '.join(cell.failed_tasks) or '-'} | "
+            f"{cell.schema_calls}/{cell.model_calls} | {cell.declined_calls} | "
+            f"{cell.truncated_final_answers} | {_shown(cell.placeholder_inputs)} |"
         )
     return "\n".join(lines) + "\n"
 
@@ -454,12 +425,7 @@ def _regressed(before: Tuple[int, int, int], after: Tuple[int, int, int]) -> boo
     return after[0] == before[0] and after[1] > before[1] + RETRY_MARGIN
 
 
-def render_diff(
-    before: Sequence[CellSummary],
-    after: Sequence[CellSummary],
-    *,
-    title: str = "Grid diff",
-) -> str:
+def render_diff(before: Sequence[CellSummary], after: Sequence[CellSummary]) -> str:
     """The DIFF table between two runs, matched by (route, planner), with a regression flag.
 
     The two runs may use different condition names (a baseline against a
@@ -475,7 +441,7 @@ def render_diff(
     old = {(c.route, c.planner): c for c in _worse(before).values()}
     new = {(c.route, c.planner): c for c in _worse(after).values()}
     lines = [
-        f"# {title}",
+        "# Grid diff",
         "",
         f"A cell regresses when its successes fall by more than {SUCCESS_MARGIN} "
         f"task(s), or its parse retries rise by more than {RETRY_MARGIN} at equal "

@@ -124,3 +124,62 @@ def test_a_dry_run_under_a_decoding_condition_records_its_overlay(
         check=False,
     )
     assert "C0, C0P, C2, C3" in " ".join(completed.stdout.split())
+
+
+_SCRIPTED_ROUTES = """
+api_keys: {}
+default_model: fake-route
+models:
+  fake-route:
+    provider: scripted-fake
+    model_name: scripted
+"""
+
+
+@pytest.mark.parametrize("declaring", [False, True], ids=["text-only", "declaring"])
+def test_a_run_logs_each_routes_response_schema_declaration_once(
+    tmp_path: Path, monkeypatch, caplog, declaring: bool
+) -> None:
+    import logging
+
+    from fairlib.modules.mal import model_manager
+    from tests.evaluation.conftest import (
+        ScriptedChatModel,
+        _DeclaringScriptedModel,
+        _final,
+    )
+
+    model = (_DeclaringScriptedModel if declaring else ScriptedChatModel)(
+        [_final("49")]
+    )
+    monkeypatch.setitem(
+        model_manager._PROVIDERS,
+        "scripted-fake",
+        lambda model_name, options=None, timeout=None: model,
+    )
+    routes = tmp_path / "routes.yml"
+    routes.write_text(_SCRIPTED_ROUTES)
+    caplog.set_level(logging.INFO, logger="fairlib.evaluation")
+    code = main(
+        [
+            "run",
+            "--routes-file",
+            str(routes),
+            "--planners",
+            "key_value",
+            "--tasks",
+            "T01",
+            "--repeat",
+            "2",
+            "--out",
+            str(tmp_path / "out"),
+        ]
+    )
+    assert code == 0
+    declared = [
+        record.getMessage()
+        for record in caplog.records
+        if "response_schema" in record.getMessage()
+    ]
+    verb = "declares" if declaring else "does not declare"
+    assert declared == [f"route fake-route {verb} response_schema"]

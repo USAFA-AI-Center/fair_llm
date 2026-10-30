@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from fairlib.core.errors import ConfigurationError, FairlibError
+from fairlib.core.interfaces.llm import declares_response_schema
 from fairlib.core.limits import exception_text, exception_type_name
 from fairlib.core.log import get_logger
 from fairlib.evaluation import _load_files as files
@@ -351,6 +352,13 @@ async def _run(args: argparse.Namespace) -> int:
         return 0
     for route in routes:
         llm = composition.route(route)
+        # The route's capability record; a route that does not declare it
+        # runs every planner on the text path.
+        logger.info(
+            "route %s %s response_schema",
+            route,
+            "declares" if declares_response_schema(llm) else "does not declare",
+        )
         for planner_name in planners:
             for repetition in range(1, args.repeat + 1):
                 cell = await run_cell(

@@ -27,13 +27,16 @@ def _row(task_id: str, success: bool, **counts) -> Dict[str, object]:
         "first_attempt_parse_failures": 0,
         "parse_retries": 0,
         "truncated_turns": 0,
-        "repaired_inputs": 0,
         "refused_inputs": 0,
         "tool_errors": 0,
         "steps": 2,
         "batch_sizes": [1],
         "prompt_tokens": 10,
         "completion_tokens": 2,
+        "schema_calls": 0,
+        "declined_calls": 0,
+        "truncated_final_answers": 0,
+        "placeholder_inputs": 0,
     }
     row.update(counts)
     return row
@@ -288,7 +291,6 @@ def test_the_summary_shows_the_decoding_and_placeholder_columns(tmp_path: Path) 
             _row(
                 "T01",
                 True,
-                schema_declared=True,
                 schema_calls=3,
                 declined_calls=1,
                 truncated_final_answers=1,
@@ -296,24 +298,7 @@ def test_the_summary_shows_the_decoding_and_placeholder_columns(tmp_path: Path) 
             )
         ],
     )
-    _write(
-        tmp_path,
-        "C3",
-        "ollama",
-        "json_action",
-        1,
-        [
-            _row(
-                "T01",
-                True,
-                schema_declared=False,
-                schema_calls=0,
-                declined_calls=0,
-                truncated_final_answers=0,
-                placeholder_inputs=0,
-            )
-        ],
-    )
+    _write(tmp_path, "C3", "ollama", "json_action", 1, [_row("T01", True)])
     summary = render_summary(load_cells(tmp_path))
     header = next(
         line for line in summary.splitlines() if line.startswith("| condition")
@@ -327,18 +312,8 @@ def test_the_summary_shows_the_decoding_and_placeholder_columns(tmp_path: Path) 
         assert f"| {column} |" in header
     hf = next(line for line in summary.splitlines() if "| hf |" in line)
     ollama = next(line for line in summary.splitlines() if "| ollama |" in line)
-    assert "| 3/3 | 1 | 1 | 2 |" in hf
-    assert "| not declared | 0 | 0 | 0 |" in ollama
-
-
-def test_evidence_without_the_new_columns_still_loads_and_shows_a_dash(
-    tmp_path: Path,
-) -> None:
-    """A control run written before the columns existed still reports and diffs."""
-    _baseline(tmp_path)
-    summary = render_summary(load_cells(tmp_path))
-    row = next(line for line in summary.splitlines() if "| key_value |" in line)
-    assert row.endswith("| - | - | - | - |")
+    assert hf.endswith("| 3/3 | 1 | 1 | 2 |")
+    assert ollama.endswith("| 0/3 | 0 | 0 | 0 |")
 
 
 @pytest.mark.parametrize(
@@ -346,12 +321,24 @@ def test_evidence_without_the_new_columns_still_loads_and_shows_a_dash(
     [
         {"placeholder_inputs": "2"},
         {"declined_calls": True},
-        {"schema_declared": 1},
+        {"schema_calls": None},
     ],
 )
-def test_an_ill_typed_new_column_is_refused(tmp_path: Path, field_value) -> None:
+def test_an_ill_typed_decoding_count_is_refused(tmp_path: Path, field_value) -> None:
     _write(tmp_path, "C3", "hf", "json_action", 1, [_row("T01", True, **field_value)])
     with pytest.raises(ConfigurationError, match=next(iter(field_value))):
+        load_cells(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["schema_calls", "declined_calls", "truncated_final_answers", "placeholder_inputs"],
+)
+def test_a_row_without_a_decoding_count_is_refused(tmp_path: Path, key: str) -> None:
+    row = _row("T01", True)
+    del row[key]
+    _write(tmp_path, "C3", "hf", "json_action", 1, [row])
+    with pytest.raises(ConfigurationError, match=key):
         load_cells(tmp_path)
 
 
@@ -363,28 +350,15 @@ def _summary_value(table: str, column: str) -> str:
     return first[header.index(column)]
 
 
-def test_a_row_without_the_repaired_count_loads_and_shows_no_count(tmp_path):
-    row = _row("T01", True)
-    del row["repaired_inputs"]
-    _write(tmp_path, "C2", "hf", "json_action", 1, [row])
-
+def test_an_unjudged_placeholder_count_loads_and_shows_a_dash(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        "C0",
+        "hf",
+        "json_action",
+        1,
+        [_row("T01", True, placeholder_inputs=None), _row("T02", True)],
+    )
     (cell,) = load_cells(tmp_path)
-
-    assert cell.repaired_inputs is None
-    assert _summary_value(render_summary([cell]), "repaired") == "-"
-
-
-def test_an_old_row_with_the_repaired_count_loads_and_diffs_against_a_new_one(
-    tmp_path,
-):
-    before, after = tmp_path / "before", tmp_path / "after"
-    _write(before, "C2", "hf", "json_action", 1, [_row("T01", True, repaired_inputs=2)])
-    new_row = _row("T01", True)
-    del new_row["repaired_inputs"]
-    _write(after, "C2", "hf", "json_action", 1, [new_row])
-
-    (old,) = load_cells(before)
-
-    assert old.repaired_inputs == 2
-    assert _summary_value(render_summary([old]), "repaired") == "2"
-    assert "REGRESSED" not in render_diff([old], load_cells(after))
+    assert cell.placeholder_inputs is None
+    assert _summary_value(render_summary([cell]), "placeholder_inputs") == "-"

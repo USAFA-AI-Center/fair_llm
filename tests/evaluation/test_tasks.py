@@ -4,19 +4,80 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Callable, Dict, Optional, Tuple
 
 import pytest
 
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.interfaces.evaluation import TaskSpec
+from fairlib.evaluation.composition import _TOOLS, GridComposition, load_routes
+from fairlib.evaluation.runner import _fresh_workspace
 from fairlib.evaluation.tasks import (
     FIXTURES_DIR,
     TASKS,
-    TOOL_NAMES,
-    copy_fixtures,
     numbers_in,
     select_tasks,
     task_by_id,
 )
+
+
+def _workspace(tmp_path: Path) -> Path:
+    """A workspace built by the runner itself, so the packaged tree passes its check."""
+    return _fresh_workspace(TASKS[0], tmp_path / "workspace")
+
+
+def _write_hello(root: Path) -> None:
+    (root / "out" / "hello.txt").write_text("hello agent\n", encoding="utf-8")
+
+
+def _fix_draft(root: Path) -> None:
+    path = root / "notes" / "draft.txt"
+    path.write_text(
+        path.read_text(encoding="utf-8").replace("teh", "the"), encoding="utf-8"
+    )
+
+
+REFERENCES: Dict[str, Tuple[str, Optional[Callable[[Path], None]]]] = {
+    "T01": ("You get 49 dollars in change.", None),
+    "T02": ("The result is 64.", None),
+    "T03": ("15% of 240 is 36, and 36 divided by 6 is 6.", None),
+    "T04": ("The answer is 11.", None),
+    "T05": ("13 * 7 = 91 and 19 * 3 = 57.", None),
+    "T06": (
+        "The derivative of x**2 is 2*x, of sin(x) is cos(x), and of exp(x) is exp(x).",
+        None,
+    ),
+    "T07": (
+        "a.txt: The first file begins here. b.txt: Beta starts the second file.",
+        None,
+    ),
+    "T08": ("x.csv has 4 lines, y.csv has 6 lines and z.csv has 3 lines.", None),
+    "T09": ("The total price is 48.5.", None),
+    "T10": ("The invoice amount is 120.", None),
+    "T11": ("3 lines match: two in logs/app.log and one in logs/worker.log.", None),
+    "T12": ("The newest report's title is Q3 summary.", None),
+    "T13": ("max_users * per_user_gb = 250.", None),
+    "T14": ("The most expensive item is the lamp at 21.0.", None),
+    "T15": ("out/hello.txt now reads: hello agent", _write_hello),
+    "T16": ("The corrected line is: This is the draft line.", _fix_draft),
+    "T17": ("10 / 0 is undefined, so 10 / 2 = 5.", None),
+    "T18": (
+        "data/missing.txt does not exist; data/present.txt begins: present file "
+        "first line",
+        None,
+    ),
+    "T19": (
+        "The pattern '(' is invalid. Lines with total: total,10 and total,21.",
+        None,
+    ),
+    "T20": ("data/words.txt has 12 words; the first word is alpha.", None),
+    "T21": ("The first file is present.txt and the last is z.csv.", None),
+    "T22": ("The derivative is 3*x**2 + 2, which is 14 at x = 2.", None),
+    "T23": ("The integral of 2*x from 0 to 3 is 9.", None),
+    "T24": ("6 * 7 = 42\n8 * 9 = 72", None),
+}
+"""Each grid task's reference answer and, for a task that changes its workspace,
+the change a correct run makes; every checker must accept its own."""
 
 
 def test_there_are_24_tasks_with_unique_ids_in_order() -> None:
@@ -24,34 +85,38 @@ def test_there_are_24_tasks_with_unique_ids_in_order() -> None:
     assert ids == [f"T{n:02d}" for n in range(1, 25)]
 
 
-@pytest.mark.parametrize("task", TASKS, ids=lambda task: task.task_id)
-def test_every_task_names_only_known_tools(task) -> None:
-    from fairlib.evaluation.composition import _TOOLS
+def test_every_grid_task_has_a_reference() -> None:
+    assert sorted(REFERENCES) == [task.task_id for task in TASKS]
 
+
+@pytest.mark.parametrize("task", TASKS, ids=lambda task: task.task_id)
+def test_every_task_names_known_distinct_tools_and_the_fixtures(task) -> None:
     assert task.tools
-    assert set(task.tools) <= set(TOOL_NAMES)
-    assert set(TOOL_NAMES) == set(_TOOLS)
+    assert set(task.tools) <= set(_TOOLS)
+    assert len(set(task.tools)) == len(task.tools)
+    assert task.fixtures == FIXTURES_DIR
 
 
 @pytest.mark.parametrize("task", TASKS, ids=lambda task: task.task_id)
 def test_every_checker_accepts_its_reference(task, tmp_path: Path) -> None:
-    root = copy_fixtures(tmp_path / "workspace")
-    if task.reference_change is not None:
-        task.reference_change(root)
-    assert task.check(task.reference_answer, root)
+    root = _workspace(tmp_path)
+    answer, change = REFERENCES[task.task_id]
+    if change is not None:
+        change(root)
+    assert task.check(answer, root)
 
 
 @pytest.mark.parametrize("task", TASKS, ids=lambda task: task.task_id)
 def test_every_checker_refuses_an_empty_answer_on_the_untouched_fixtures(
     task, tmp_path: Path
 ) -> None:
-    root = copy_fixtures(tmp_path / "workspace")
+    root = _workspace(tmp_path)
     assert not task.check("", root)
 
 
 @pytest.mark.parametrize("task", TASKS, ids=lambda task: task.task_id)
 def test_every_checker_refuses_the_prompt_echoed_back(task, tmp_path: Path) -> None:
-    root = copy_fixtures(tmp_path / "workspace")
+    root = _workspace(tmp_path)
     assert not task.check(task.prompt, root)
 
 
@@ -83,8 +148,8 @@ def test_every_fixture_is_ascii() -> None:
 
 def test_a_write_task_fails_until_the_file_is_written(tmp_path: Path) -> None:
     task = task_by_id("T15")
-    root = copy_fixtures(tmp_path / "workspace")
-    assert not task.check(task.reference_answer, root)
+    root = _workspace(tmp_path)
+    assert not task.check(REFERENCES["T15"][0], root)
 
 
 def test_the_multi_line_task_needs_each_result_on_its_own_line(tmp_path: Path) -> None:
@@ -132,27 +197,42 @@ def test_no_fixture_file_is_ignored_by_git() -> None:
     assert ignored == []
 
 
+_ROUTES = """
+api_keys: {}
+default_model: fake-route
+models:
+  fake-route:
+    provider: no-such-provider
+    model_name: scripted
+"""
+
+
 @pytest.mark.parametrize(
     "tools",
     [(), ("no_such_tool",), ("read_file", "read_file")],
     ids=["empty", "unknown", "duplicate"],
 )
-def test_a_task_refuses_a_tool_list_the_composition_cannot_build(tools) -> None:
-    from fairlib.evaluation.tasks import TaskCategory, TaskSpec
+def test_the_grid_refuses_a_tool_list_it_cannot_build(tools, tmp_path: Path) -> None:
+    from fairlib.core.event_bus import AgentEventBus
+    from tests.evaluation.conftest import ScriptedChatModel
 
-    with pytest.raises(ConfigurationError):
-        TaskSpec(
-            "T99",
-            TaskCategory.DEPENDENT_CHAIN,
-            "prompt",
-            tools,
-            lambda answer, root: True,
-            "answer",
+    routes = tmp_path / "routes.yml"
+    routes.write_text(_ROUTES)
+    task = TaskSpec(
+        task_id="T99", prompt="prompt", check=lambda answer, root: True, tools=tools
+    )
+    with pytest.raises(ConfigurationError, match="advanced_calculus_tool, edit_file"):
+        GridComposition(load_routes(routes)).build_agent(
+            llm=ScriptedChatModel([]),
+            planner_name="json_action",
+            task=task,
+            root=tmp_path,
+            bus=AgentEventBus(),
         )
 
 
 def test_a_checker_reading_a_file_the_agent_replaced_is_a_miss(tmp_path: Path) -> None:
-    root = copy_fixtures(tmp_path / "workspace")
+    root = _workspace(tmp_path)
     draft = root / "notes" / "draft.txt"
     draft.unlink()
     draft.mkdir()
@@ -167,7 +247,7 @@ def test_a_checker_reading_through_a_linked_parent_directory_is_a_miss(
 ) -> None:
     import shutil
 
-    root = copy_fixtures(tmp_path / "workspace")
+    root = _workspace(tmp_path)
     outside = tmp_path / "outside"
     (outside / "notes").mkdir(parents=True)
     (outside / "notes" / "draft.txt").write_text(
@@ -194,12 +274,12 @@ def test_a_checker_reading_through_a_linked_parent_directory_is_a_miss(
 def test_the_grep_count_task_accepts_a_total_or_the_per_file_counts(
     answer: str, tmp_path: Path
 ) -> None:
-    root = copy_fixtures(tmp_path / "workspace")
+    root = _workspace(tmp_path)
     assert task_by_id("T11").check(answer, root)
 
 
 def test_the_grep_count_task_still_needs_the_files_and_a_count(tmp_path: Path) -> None:
-    root = copy_fixtures(tmp_path / "workspace")
+    root = _workspace(tmp_path)
     check = task_by_id("T11").check
     assert not check("ERROR appears in logs/app.log and logs/worker.log.", root)
     assert not check("3 lines match.", root)
@@ -212,7 +292,7 @@ def test_a_file_swapped_for_a_link_after_the_path_check_is_a_miss(
 
     from fairlib.evaluation import tasks as tasks_mod
 
-    root = copy_fixtures(tmp_path / "workspace")
+    root = _workspace(tmp_path)
     (root / "out").mkdir(exist_ok=True)
     target = root / "out" / "hello.txt"
     target.write_text("hello agent\n")
@@ -236,7 +316,7 @@ def test_a_pipe_in_place_of_a_checked_file_is_a_miss_without_blocking(
 
     from fairlib.evaluation import tasks as tasks_mod
 
-    root = copy_fixtures(tmp_path / "workspace")
+    root = _workspace(tmp_path)
     (root / "out").mkdir(exist_ok=True)
     os.mkfifo(root / "out" / "hello.txt")
     assert tasks_mod._read_regular(root, "out/hello.txt") is None
@@ -249,7 +329,7 @@ def test_a_checker_reads_where_the_platform_lacks_the_posix_open_flags(
 
     from fairlib.evaluation import tasks as tasks_mod
 
-    root = copy_fixtures(tmp_path / "workspace")
+    root = _workspace(tmp_path)
     (root / "out").mkdir(exist_ok=True)
     (root / "out" / "hello.txt").write_text("hello agent\n")
     monkeypatch.delattr(os, "O_NOFOLLOW")
@@ -263,7 +343,7 @@ def test_a_checked_path_that_leaves_the_root_is_a_miss(
 ) -> None:
     from fairlib.evaluation import tasks as tasks_mod
 
-    root = copy_fixtures(tmp_path / "workspace")
+    root = _workspace(tmp_path)
     outside = tmp_path / "outside.txt"
     outside.write_text("hello agent\n")
     relative = str(outside) if escape == "absolute" else "../outside.txt"
@@ -278,7 +358,7 @@ def test_a_directory_swapped_for_a_link_during_the_read_is_a_miss(
 
     from fairlib.evaluation import tasks as tasks_mod
 
-    root = copy_fixtures(tmp_path / "workspace")
+    root = _workspace(tmp_path)
     (root / "out").mkdir(exist_ok=True)
     (root / "out" / "hello.txt").write_text("hello agent\n")
     elsewhere = tmp_path / "elsewhere"
@@ -306,7 +386,7 @@ def test_the_fallback_read_refuses_a_link_out_of_the_root(
 
     from fairlib.evaluation import tasks as tasks_mod
 
-    root = copy_fixtures(tmp_path / "workspace")
+    root = _workspace(tmp_path)
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     (elsewhere / "hello.txt").write_text("hello agent\n")

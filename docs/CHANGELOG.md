@@ -11,6 +11,28 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- **Breaking:** `TaskSpec` and `Checker` live in `fairlib.core.interfaces.evaluation`. `TaskSpec` is frozen and
+  keyword-only, `TaskSpec(task_id=, prompt=, check=, tools=(), fixtures=None)`: `task_id` is a plain name (letters,
+  digits, `.`, `-`, `_`; not starting with `.`), `tools` is any sequence of names held as a tuple (a bare string is
+  refused), `fixtures` is a `Path` or None, and a field of the wrong type raises `ConfigurationError`. `TaskCategory`,
+  `TOOL_NAMES`, `copy_fixtures`, `TaskSpec.category`, `reference_answer` and `reference_change` are removed, and
+  `Checker`, `TaskSpec` and `numbers_in` are not in `fairlib.evaluation.tasks.__all__`. Migration:
+  `TaskSpec("T01", TaskCategory.X, prompt, tools, check, ref)` becomes
+  `TaskSpec(task_id="T01", prompt=prompt, tools=tools, check=check, fixtures=FIXTURES_DIR)`.
+- **Breaking:** the evaluation grid's composition refuses a task whose tool list is empty, names a tool the grid does
+  not build, or repeats one, and its message lists the grid's tools. The runner copies `task.fixtures` into each run's
+  fresh workspace, or starts the workspace empty when it is None; every task's fixture tree is checked before the
+  cell's evidence is touched, and a tree holding a link, a pipe, a socket, a device or an unreadable file, a fixtures
+  path that is not a directory, or an output directory inside a fixture tree raises `ConfigurationError` before any
+  agent is built.
+- **Breaking:** evaluation rows carry no `schema_declared`, and the constrained column is `schema_calls` of
+  `model_calls` on every route; the `repaired` column and the dashes for older rows are gone. The report refuses a row
+  without `schema_calls`, `declined_calls`, `truncated_final_answers` or `placeholder_inputs` (`placeholder_inputs`
+  may be null, shown as "-", when the copies could not be judged: the agent has no tool executor, or a tool's input has
+  no JSON Schema). `render_summary` and `render_diff` take no `title=`, `CellSummary` has no `repetition`,
+  `prompt_tokens` or `completion_tokens`, and `Condition` has no `description` (`Condition(name, overlay={...})`).
+  `python -m fairlib.evaluation run` logs once per route whether its model declares `response_schema`. Migration:
+  report older evidence with the tree that wrote it.
 - **Breaking:** `BaseAgent.events` is declared on the agent contract: the bus a run publishes on, which
   `arun_with_trace` records. Reading it on an agent without a bus raises `ConfigurationError` (so
   `hasattr(agent, "events")` and `getattr(agent, "events", None)` raise on such an agent); setting it to anything but
