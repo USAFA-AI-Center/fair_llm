@@ -33,8 +33,6 @@ from pydantic import BaseModel, Field
 from fairlib import (
     AbstractTool,
     HuggingFaceAdapter,
-    LoopGuardStoppedError,
-    LoopGuardTrippedEvent,
     MaxStepsExceeded,
     ReActPlanner,
     ResponsePool,
@@ -95,14 +93,6 @@ def on_tool_call(event: ToolCallPostEvent) -> None:
     )
 
 
-def on_loop_guard(event: LoopGuardTrippedEvent) -> None:
-    """Print a loop-guard trip: the agent repeated one call, or kept failing."""
-    print(
-        f"  [loop guard] {event.guard_type.value} at step {event.step}: "
-        f"{event.count} in a row (threshold {event.threshold})"
-    )
-
-
 def demo_pool_primitive() -> ResponsePool:
     """Part A: show deterministic cycling without any model."""
     print("=== Part A: ResponsePool primitive (no LLM) ===")
@@ -145,12 +135,9 @@ async def demo_pool_in_agent(pool: ResponsePool) -> None:
         tool_executor=executor,
         memory=WorkingMemory(),
         max_steps=6,
-        # Two identical calls in a row trip the guard, so a repeat shows up.
-        repeat_signature_threshold=2,
     )
     # Each tool call prints the redirect the pool rendered for it.
     agent.events.subscribe(ToolCallPostEvent, on_tool_call)
-    agent.events.subscribe(LoopGuardTrippedEvent, on_loop_guard)
 
     prompts = (
         "A student is stuck factoring x**2 + 5*x + 6. What redirect should I send them?",
@@ -161,7 +148,7 @@ async def demo_pool_in_agent(pool: ResponsePool) -> None:
         print(f"  (next template: {pool.peek()!r})")
         try:
             answer = await agent.arun(prompt)
-        except (MaxStepsExceeded, LoopGuardStoppedError) as exc:
+        except MaxStepsExceeded as exc:
             # A run that never reaches a final answer ends with a typed error;
             # the redirects the pool rendered before it are printed above.
             print(f"Agent stopped: {type(exc).__name__}: {exc}")

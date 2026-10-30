@@ -807,17 +807,18 @@ def test_an_empty_default_model_with_no_models_validates() -> None:
     assert loaded.models == {}
 
 
-def test_the_agent_section_refuses_counts_that_are_not_exact_ints(
+def test_the_agent_section_refuses_inexact_values_and_unknown_keys(
     tmp_path: Path,
 ) -> None:
     for section in (
         "agent:\n  max_parse_attempts: '2'\n",
         "agent:\n  max_parse_attempts: true\n",
         "agent:\n  max_parse_attempts: 0\n",
-        "agent:\n  loop_guard:\n    repeat_signature_threshold: 2.0\n",
-        "agent:\n  loop_guard:\n    consecutive_error_threshold: -1\n",
         "agent:\n  loop_guard:\n    repeated_call_threshold: '2'\n",
+        "agent:\n  loop_guard:\n    repeated_call_threshold: 2.0\n",
+        "agent:\n  loop_guard:\n    repeated_call_threshold: -1\n",
         "agent:\n  loop_guard:\n    stop_on_trip: 'yes'\n",
+        "agent:\n  loop_guard:\n    unknown: 1\n",
         "agent:\n  unknown: 1\n",
     ):
         settings_file = tmp_path / "agent.yml"
@@ -832,7 +833,6 @@ def test_the_agent_section_refuses_counts_that_are_not_exact_ints(
     loaded = load_settings(settings_file)
     assert loaded.agent.max_parse_attempts == 3
     assert loaded.agent.loop_guard.stop_on_trip is True
-    assert loaded.agent.loop_guard.repeat_signature_threshold == 3
     assert loaded.agent.loop_guard.repeated_call_threshold == 2
 
 

@@ -37,7 +37,6 @@ __all__ = [
     "BreakerStateChangeEvent",
     "DegradedResponseEvent",
     "FairlibEvent",
-    "GuardType",
     "LifecycleHookAction",
     "LifecycleHookEvent",
     "LifecycleHookPoint",
@@ -87,18 +86,6 @@ def defensive_copy(value: object) -> object:
         return copy.deepcopy(value)
     except Exception:
         return value
-
-
-class GuardType(Enum):
-    """Which SimpleAgent loop guard tripped; compare against the member, read .value for the string.
-
-    The members are in the order their events come when several guards trip
-    on one turn.
-    """
-
-    REPEAT_SIGNATURE = "repeat_signature"
-    CONSECUTIVE_ERROR = "consecutive_error"
-    REPEATED_CALL = "repeated_call"
 
 
 class SummarizationReason(Enum):
@@ -957,35 +944,29 @@ class ToolBatchScheduledEvent(FairlibEvent):
 
 @dataclass(frozen=True)
 class LoopGuardTrippedEvent(FairlibEvent):
-    """Fired when a SimpleAgent loop guard trips.
+    """Fired when SimpleAgent's loop guard trips on a repeated call.
 
-    REPEAT_SIGNATURE and CONSECUTIVE_ERROR trip once, when their count
-    reaches the threshold. REPEATED_CALL trips on every call whose tool,
-    input and result equal an earlier call of the run, once that call has
-    been made threshold times, so each such call has its own event.
+    The guard trips on a dispatched call whose tool, input and result equal
+    an earlier call of the run, once that call has been made threshold
+    times, and again at every later repeat, so each such call has its own
+    event. The result compared is the tool's own observation text, before
+    the post-tool hook and the action verifier.
 
-    Every guard event signals, and max_steps is the hard stop. A
-    REPEATED_CALL trip also commits a note to the model's context: one
-    correction turn per tripped turn, after its observations, with one
-    sentence per repeated call. So every note has an event, but not every
-    event has a note. With agent.loop_guard.stop_on_trip on, the run raises
-    LoopGuardStoppedError right after the trip's event, and no note is
-    committed.
+    While the run goes on, a tripped turn ends with one correction turn
+    after its observations, holding one sentence per repeated call, so the
+    model reads that the call and its result are not new. The event
+    signals, and max_steps is the hard stop. With
+    agent.loop_guard.stop_on_trip on, the run raises LoopGuardStoppedError
+    right after the first trip's event, and no note is committed.
 
     Attributes:
-        guard_type: REPEAT_SIGNATURE for consecutive turns with the same
-            tool calls, CONSECUTIVE_ERROR for consecutive turns with a failed
-            call, REPEATED_CALL for a call that repeats an earlier call of the
-            run with the same result.
-        count: The count at the moment the guard tripped: equal to threshold
-            for REPEAT_SIGNATURE and CONSECUTIVE_ERROR; for REPEATED_CALL the
-            times this call has been made so far, this one included, which
-            reaches threshold or more.
-        threshold: The configured trip threshold.
+        count: The times this call has been made in the run so far, this one
+            included; threshold or more.
+        threshold: The configured trip threshold,
+            agent.loop_guard.repeated_call_threshold or the agent's keyword.
         step: The agent step at which the guard tripped.
     """
 
-    guard_type: GuardType
     count: int
     threshold: int
     step: int

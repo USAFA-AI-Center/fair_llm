@@ -6,9 +6,6 @@ Covers the multi-tool loop branch:
     aexecute) and commits one observation per result, in original call order.
   - A single-action turn rides aexecute_batch as a batch of one; there is
     no separate single-call dispatch prong.
-  - The repeat-signature guard keys on the whole batch.
-  - The consecutive-error guard counts a turn with ANY failed call as one
-    error crossing, and resets only on a fully clean turn.
   - Batch-path tool events: when the executor shares the agent's bus it owns
     emission; when the executor has no bus the agent emits the per-call
     ToolCallPre/Post pairs itself, so batch turns are never silent.
@@ -27,8 +24,6 @@ import pytest
 from fairlib.core.errors import PlannerParseError, ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
-    GuardType,
-    LoopGuardTrippedEvent,
     ToolCallPostEvent,
     ToolCallPreEvent,
     UnverifiedCompletionEvent,
@@ -390,64 +385,6 @@ def test_sharing_one_executor_across_agents_requires_a_shared_bus(
     build_agent(comps_c, events=shared_bus)
 
 
-def test_repeat_signature_guard_fires_on_repeated_batch(mock_components, build_agent):
-    bus = AgentEventBus()
-    guard_events = []
-    bus.subscribe(LoopGuardTrippedEvent, guard_events.append)
-    agent = build_agent(
-        mock_components, events=bus, repeat_signature_threshold=2, max_steps=5
-    )
-    batch = ToolCallBatch(
-        thought=Thought(text="t"),
-        actions=(Action("a", {"input": "x"}), Action("b", {"input": "y"})),
-    )
-    # Same batch every turn -> identical signature -> guard trips.
-    mock_components["planner"].aplan = AsyncMock(return_value=batch)
-    mock_components["tool_executor"].aexecute_batch = AsyncMock(
-        return_value=[_result("a"), _result("b")]
-    )
-
-    with pytest.raises(Exception):
-        asyncio.run(agent.arun("go"))  # never finalizes -> MaxStepsExceeded
-
-    assert any(e.guard_type == GuardType.REPEAT_SIGNATURE for e in guard_events), (
-        "repeat-signature guard should fire on a repeated batch"
-    )
-
-
-def test_consecutive_error_guard_fires_when_all_calls_fail(
-    mock_components, build_agent
-):
-    bus = AgentEventBus()
-    guard_events = []
-    bus.subscribe(LoopGuardTrippedEvent, guard_events.append)
-    agent = build_agent(
-        mock_components, events=bus, consecutive_error_threshold=2, max_steps=6
-    )
-    # Each turn issues a fresh batch (distinct input) so the repeat-signature
-    # guard never interferes; every call fails.
-    counter = {"n": 0}
-
-    async def _plan(*a, **k):
-        counter["n"] += 1
-        return ToolCallBatch(
-            thought=Thought(text="t"),
-            actions=(Action("a", f"x{counter['n']}"), Action("b", f"y{counter['n']}")),
-        )
-
-    mock_components["planner"].aplan = AsyncMock(side_effect=_plan)
-    mock_components["tool_executor"].aexecute_batch = AsyncMock(
-        return_value=[_result("a", ok=False), _result("b", ok=False)]
-    )
-
-    with pytest.raises(Exception):
-        asyncio.run(agent.arun("go"))
-
-    assert any(e.guard_type == GuardType.CONSECUTIVE_ERROR for e in guard_events), (
-        "all-failed batches should trip the consecutive-error guard"
-    )
-
-
 def test_unverified_completion_flagged_after_all_failed_batch(
     mock_components, build_agent
 ):
@@ -477,42 +414,6 @@ def test_empty_batch_raises_planner_parse_error_at_construction():
     # no producer - in-repo or custom - can hand the loop an empty batch.
     with pytest.raises(PlannerParseError):
         ToolCallBatch(thought=Thought(text="t"), actions=())
-
-
-def test_consecutive_error_guard_trips_on_mixed_failure_batch(
-    mock_components, build_agent
-):
-    # A persistently failing call must not be hidden by a trivial success in
-    # the same turn: any failed call counts the turn as an error crossing.
-    bus = AgentEventBus()
-    guard_events = []
-    bus.subscribe(LoopGuardTrippedEvent, guard_events.append)
-    agent = build_agent(
-        mock_components, events=bus, consecutive_error_threshold=2, max_steps=6
-    )
-    counter = {"n": 0}
-
-    async def _plan(*a, **k):
-        counter["n"] += 1
-        return ToolCallBatch(
-            thought=Thought(text="t"),
-            actions=(
-                Action("real_work", f"x{counter['n']}"),
-                Action("noop", f"y{counter['n']}"),
-            ),
-        )
-
-    mock_components["planner"].aplan = AsyncMock(side_effect=_plan)
-    mock_components["tool_executor"].aexecute_batch = AsyncMock(
-        return_value=[_result("real_work", ok=False), _result("noop", ok=True)]
-    )
-
-    with pytest.raises(Exception):
-        asyncio.run(agent.arun("go"))
-
-    assert any(e.guard_type == GuardType.CONSECUTIVE_ERROR for e in guard_events), (
-        "mixed-failure batches must trip the consecutive-error guard"
-    )
 
 
 def test_batch_observation_carries_schema_hint_on_validation_error(

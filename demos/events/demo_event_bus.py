@@ -113,10 +113,9 @@ class AgentMonitor:
         print(f"    |   model output was unparseable; {retrying}")
 
     def _on_loop_guard(self, event: LoopGuardTrippedEvent) -> None:
-        # guard_type is a GuardType enum; .value is the friendly string.
         print(
-            f"    |   loop guard '{event.guard_type.value}' tripped "
-            f"({event.count} >= {event.threshold}) - agent may be stuck"
+            f"    |   loop guard: a repeated call at step {event.step} "
+            f"(count {event.count}, threshold {event.threshold})"
         )
 
     def _on_summarized(self, event: MemorySummarizedEvent) -> None:
@@ -182,10 +181,7 @@ class FlightRecorder:
                 f"will_retry={event.will_retry} raw_output={event.raw_output!r}"
             )
         if isinstance(event, LoopGuardTrippedEvent):
-            return (
-                f"step={event.step} guard={event.guard_type.value} "
-                f"count={event.count} threshold={event.threshold}"
-            )
+            return f"step={event.step} count={event.count} threshold={event.threshold}"
         return repr(event)
 
 

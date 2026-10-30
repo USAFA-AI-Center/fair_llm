@@ -8,11 +8,9 @@ import pytest
 from fairlib.core.errors import LifecycleHookError, ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
-    GuardType,
     LifecycleHookAction,
     LifecycleHookEvent,
     LifecycleHookPoint,
-    LoopGuardTrippedEvent,
     ToolCallPostEvent,
     ToolCallPreEvent,
     UnverifiedCompletionEvent,
@@ -420,14 +418,14 @@ async def test_pre_model_veto_skips_planner(agent_components):
 
 
 @pytest.mark.asyncio
-async def test_post_tool_veto_trips_consecutive_error_guard(agent_components):
+async def test_a_post_tool_veto_on_every_call_leaves_the_answer_unverified(
+    agent_components,
+):
     async def always_veto(_ctx: PostToolHookContext) -> HookResult:
         return HookResult.veto("post-tool policy")
 
     bus = AgentEventBus()
-    guard_events: List[LoopGuardTrippedEvent] = []
     unverified: List[UnverifiedCompletionEvent] = []
-    bus.subscribe(LoopGuardTrippedEvent, guard_events.append)
     bus.subscribe(UnverifiedCompletionEvent, unverified.append)
 
     hooks = CallableLifecycleHooks(post_tool=always_veto)
@@ -435,8 +433,6 @@ async def test_post_tool_veto_trips_consecutive_error_guard(agent_components):
         agent_components,
         events=bus,
         lifecycle_hooks=hooks,
-        consecutive_error_threshold=2,
-        repeat_signature_threshold=0,
         max_steps=5,
     )
     counter = {"n": 0}
@@ -467,8 +463,9 @@ async def test_post_tool_veto_trips_consecutive_error_guard(agent_components):
 
     result = await agent.arun("compute")
     assert result == "giving up"
-    assert any(e.guard_type == GuardType.CONSECUTIVE_ERROR for e in guard_events)
     assert len(unverified) == 1
+    assert unverified[0].tool_attempts == 3
+    assert unverified[0].tool_failures == 3
 
 
 @pytest.mark.asyncio

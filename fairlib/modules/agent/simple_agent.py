@@ -24,7 +24,6 @@ from typing import (
     List,
     Mapping,
     NamedTuple,
-    NoReturn,
     Optional,
     Sequence,
     Tuple,
@@ -50,7 +49,6 @@ from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     AgentStepEvent,
     DegradedResponseEvent,
-    GuardType,
     LifecycleHookPoint,
     LoopGuardTrippedEvent,
     PlannerParseErrorEvent,
@@ -264,8 +262,6 @@ class SimpleAgent(BaseAgent):
         role_description: Optional[str] = None,
         tool_executor: Optional[AbstractToolExecutor] = None,
         events: Optional[AbstractEventBus] = None,
-        repeat_signature_threshold: Optional[int] = None,
-        consecutive_error_threshold: Optional[int] = None,
         repeated_call_threshold: Optional[int] = None,
         max_parse_attempts: Optional[int] = None,
         max_tool_retries: Optional[int] = None,
@@ -314,26 +310,17 @@ class SimpleAgent(BaseAgent):
                 different bus is rejected with ConfigurationError, so agents
                 that share an executor must share a bus. Assigning
                 tool_executor later runs the same checks.
-            repeat_signature_threshold: Consecutive turns with the same
-                (tool_name, tool_input) signature before a
-                LoopGuardTrippedEvent fires. 0 disables; None reads
-                agent.loop_guard.repeat_signature_threshold.
-            consecutive_error_threshold: Consecutive turns with a failed or
-                rejected call before a LoopGuardTrippedEvent fires. 0
-                disables; None reads
-                agent.loop_guard.consecutive_error_threshold.
             repeated_call_threshold: Times one call is made in a run, the
-                same tool, the same input and the same result, before a
-                LoopGuardTrippedEvent fires; every later repeat fires one
-                too. The result is the tool's own observation text, before
-                the post-tool hook and the action verifier. 0 disables; None
-                reads agent.loop_guard.repeated_call_threshold. A trip of any
-                of the three guards signals with its event. A repeated-call
-                trip also ends its turn with one correction turn, after the
-                observations, holding one sentence per repeated call, so the
-                model reads that the call and its result are not new: every
-                note has an event, not every event a note. With
-                agent.loop_guard.stop_on_trip on, any trip raises
+                same tool, the same input and the same result, before the
+                loop guard trips and LoopGuardTrippedEvent fires; every
+                later repeat fires one too. The result is the tool's own
+                observation text, before the post-tool hook and the action
+                verifier. 0 disables; None reads
+                agent.loop_guard.repeated_call_threshold. A trip ends its
+                turn with one correction turn, after the observations,
+                holding one sentence per repeated call, so the model reads
+                that the call and its result are not new. With
+                agent.loop_guard.stop_on_trip on, the first trip raises
                 LoopGuardStoppedError after its event, and no note is
                 committed.
             max_parse_attempts: Planner parse attempts before
@@ -413,31 +400,8 @@ class SimpleAgent(BaseAgent):
             # the security manager constructor; spend budgets do not invent one.
         planner.bind_event_bus(self.events)
 
-        # Loop guards are always on; they detect repetition and runs of
-        # failures across turns, and a verification rejection counts as a
-        # failure. Whether a trip stops the run is settings policy.
-        self.repeat_signature_threshold = _checked_count(
-            resolve_setting(
-                repeat_signature_threshold,
-                "agent",
-                "loop_guard",
-                "repeat_signature_threshold",
-                required=True,
-            ),
-            "repeat_signature_threshold",
-            0,
-        )
-        self.consecutive_error_threshold = _checked_count(
-            resolve_setting(
-                consecutive_error_threshold,
-                "agent",
-                "loop_guard",
-                "consecutive_error_threshold",
-                required=True,
-            ),
-            "consecutive_error_threshold",
-            0,
-        )
+        # The loop guard catches a call repeated with the same result anywhere
+        # in the run. Whether a trip stops the run is settings policy.
         self.repeated_call_threshold = _checked_count(
             resolve_setting(
                 repeated_call_threshold,
@@ -700,8 +664,8 @@ class SimpleAgent(BaseAgent):
             MaxStepsExceeded: when the first ReAct cycle reaches
                 max_steps without the planner producing a FinalAnswer.
             LoopGuardStoppedError: when agent.loop_guard.stop_on_trip is
-                on and the loop guard trips (repeated tool calls or
-                consecutive failed calls), after LoopGuardTrippedEvent.
+                on and the loop guard trips on a repeated call, after
+                LoopGuardTrippedEvent.
             ToolInvocationError: when a registered tool's on_run_start
                 raises something other than a FairlibError at the start of
                 the run, before the first step (a FairlibError it raises
@@ -965,14 +929,8 @@ class SimpleAgent(BaseAgent):
 
         # Loop-guard state: a trip signals, and stops the run only under
         # agent.loop_guard.stop_on_trip; max_steps is the hard ceiling.
-        # A turn's signature is the tuple of its (tool_name, tool_input) pairs.
-        _last_action_signature: Optional[Tuple[Tuple[str, object], ...]] = None
-        _repeat_signature_count = 0
-        _consecutive_tool_errors = 0
-        _repeat_signature_tripped = False
-        _consecutive_error_tripped = False
         # Every dispatched call of the run as (tool_name, tool_input, the
-        # tool's own observation), compared by equality as the signature is.
+        # tool's own observation), compared by equality.
         _dispatched_calls: List[Tuple[str, object, str]] = []
         # Tallies for the unverified-completion check.
         _tool_attempts = 0
@@ -1128,7 +1086,8 @@ class SimpleAgent(BaseAgent):
                 )
 
             # Every non-final step: dispatch the batch, build observations,
-            # update guards, commit once. A single call is a batch of one.
+            # update the loop guard, commit once. A single call is a batch of
+            # one.
             thought, actions = turn_outcome
             logger.info("Thought: %s", thought.text)
             logger.info(
@@ -1136,38 +1095,6 @@ class SimpleAgent(BaseAgent):
                 len(actions),
                 ", ".join(a.tool_name for a in actions),
             )
-
-            # Repeat-signature guard, edge-triggered: fires once when the same
-            # turn signature reaches the threshold, resets when it changes.
-            current_signature = tuple((a.tool_name, a.tool_input) for a in actions)
-            if _last_action_signature == current_signature:
-                _repeat_signature_count += 1
-            else:
-                _repeat_signature_count = 1
-                _repeat_signature_tripped = False
-            _last_action_signature = current_signature
-            if (
-                self.repeat_signature_threshold > 0
-                and _repeat_signature_count == self.repeat_signature_threshold
-                and not _repeat_signature_tripped
-            ):
-                _repeat_signature_tripped = True
-                self.events.emit(
-                    LoopGuardTrippedEvent(
-                        guard_type=GuardType.REPEAT_SIGNATURE,
-                        count=_repeat_signature_count,
-                        threshold=self.repeat_signature_threshold,
-                        step=step,
-                    )
-                )
-                if self._stop_on_loop_guard_trip:
-                    # The repeated calls are not dispatched again.
-                    await self._stop_on_trip(
-                        GuardType.REPEAT_SIGNATURE,
-                        count=_repeat_signature_count,
-                        threshold=self.repeat_signature_threshold,
-                        step=step,
-                    )
 
             # The planner owns its memory format, so it serializes its own plan.
             step_turn = self.planner.format_turn_for_memory(plan_result)
@@ -1294,7 +1221,7 @@ class SimpleAgent(BaseAgent):
 
             # One observation per outcome, in call order, formatted by the
             # planner. A verification rejection counts as a failure for the
-            # guards and tallies.
+            # tallies.
             verification_failed_flags: List[bool] = []
             adjusted_outcomes: List[ToolCallScreeningOutcome] = []
             for outcome in outcomes:
@@ -1341,34 +1268,6 @@ class SimpleAgent(BaseAgent):
                 if o.succeeded and not vf
             )
 
-            # Consecutive-error guard, edge-triggered: a turn with any failed
-            # or rejected call counts as one error, a clean turn resets.
-            stop_error_trip = False
-            turn_failed = any(
-                (not o.succeeded) or vf
-                for o, vf in zip(adjusted_outcomes, verification_failed_flags)
-            )
-            if not turn_failed:
-                _consecutive_tool_errors = 0
-                _consecutive_error_tripped = False
-            else:
-                _consecutive_tool_errors += 1
-                if (
-                    self.consecutive_error_threshold > 0
-                    and _consecutive_tool_errors == self.consecutive_error_threshold
-                    and not _consecutive_error_tripped
-                ):
-                    _consecutive_error_tripped = True
-                    self.events.emit(
-                        LoopGuardTrippedEvent(
-                            guard_type=GuardType.CONSECUTIVE_ERROR,
-                            count=_consecutive_tool_errors,
-                            threshold=self.consecutive_error_threshold,
-                            step=step,
-                        )
-                    )
-                    stop_error_trip = self._stop_on_loop_guard_trip
-
             # Repeated-call guard: a dispatched call whose tool, input and
             # result equal an earlier call of the run trips once it has been
             # made threshold times, and again at every later repeat, one event
@@ -1376,9 +1275,9 @@ class SimpleAgent(BaseAgent):
             # post-tool hook and the verifier, as ToolCallPostEvent carries it.
             # While the run goes on, the turn ends with one correction turn
             # holding a sentence per repeated call, after its observations.
-            stop_repeat_count = 0
+            stop_run = False
             repeated_tool_names: List[str] = []
-            if self.repeated_call_threshold > 0 and not stop_error_trip:
+            if self.repeated_call_threshold > 0:
                 for outcome in outcomes:
                     if not outcome.dispatched:
                         continue
@@ -1393,14 +1292,13 @@ class SimpleAgent(BaseAgent):
                         continue
                     self.events.emit(
                         LoopGuardTrippedEvent(
-                            guard_type=GuardType.REPEATED_CALL,
                             count=count,
                             threshold=self.repeated_call_threshold,
                             step=step,
                         )
                     )
                     if self._stop_on_loop_guard_trip:
-                        stop_repeat_count = count
+                        stop_run = True
                         break
                     repeated_tool_names.append(outcome.tool_name)
             if repeated_tool_names:
@@ -1416,47 +1314,22 @@ class SimpleAgent(BaseAgent):
             for msg in turn_messages:
                 self.memory.add_message(msg)
             turn_messages = []
-            if stop_error_trip:
-                # The failing turn is committed, so the history ends with it.
-                await self._stop_on_trip(
-                    GuardType.CONSECUTIVE_ERROR,
-                    count=_consecutive_tool_errors,
-                    threshold=self.consecutive_error_threshold,
-                    step=step,
-                )
-            if stop_repeat_count:
-                # The repeated call ran and its turn is committed, with no note.
-                await self._stop_on_trip(
-                    GuardType.REPEATED_CALL,
-                    count=stop_repeat_count,
+            if stop_run:
+                # The repeated call ran and its turn is committed, with no
+                # note. The trip's LoopGuardTrippedEvent has already fired.
+                exc = LoopGuardStoppedError(
                     threshold=self.repeated_call_threshold,
                     step=step,
+                    partial_history=await self.memory.aget_history(),
                 )
+                logger.warning(str(exc))
+                raise exc
 
             # None is the planner's continuation signal for follow-up steps.
             current_request = None
 
         exc = MaxStepsExceeded(
             self.max_steps,
-            partial_history=await self.memory.aget_history(),
-        )
-        logger.warning(str(exc))
-        raise exc
-
-    async def _stop_on_trip(
-        self, guard_type: GuardType, *, count: int, threshold: int, step: int
-    ) -> NoReturn:
-        """End the run after a loop guard tripped under agent.loop_guard.stop_on_trip.
-
-        The guard's LoopGuardTrippedEvent has already fired; the error
-        carries the trip and the history read so far, as MaxStepsExceeded
-        carries it at the step ceiling.
-        """
-        exc = LoopGuardStoppedError(
-            guard_type,
-            count=count,
-            threshold=threshold,
-            step=step,
             partial_history=await self.memory.aget_history(),
         )
         logger.warning(str(exc))

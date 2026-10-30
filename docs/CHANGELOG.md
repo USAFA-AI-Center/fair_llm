@@ -11,6 +11,10 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- `demos/custom_tools/demo_response_pool_template_cycling.py` teaches the pool without a loop guard: its tool returns a
+  different redirect on every call, so the repeated-call guard never trips there. `demos/events/demo_event_bus.py`,
+  `demos/security/demo_bounded_tool_evaluation.py` and `demos/autograders/autograder_common.py` print a trip's step,
+  count and threshold.
 - `demos/rag/demo_two_sided_grounding.py` passes `RAGQueryTool` its `GroundedContextBuilder` explicitly, prints
   `GroundingAppliedEvent` and `CitationVerificationEvent` from the agent's bus, reads `GroundedContext` and
   `GroundedSource` by type, extracts each answer's citations with `extract_citations`, verifies them with an
@@ -274,23 +278,21 @@ project follows Semantic Versioning 2.0.0 as
   `shown_first`, `shown_last` and `excerpt` beside `path` and `bytes_written`, as `ReplaceResult` does; `excerpt` is
   None when the first line alone is too long to show. Migration: code that builds a `WriteResult` passes those fields,
   and code that reads its rendering reads "Created <path> (<n> bytes)." in place of "Wrote <n> bytes to <path>.".
-- `SimpleAgent` has a third loop guard, on by default, that changes what every agent's model reads:
-  `GuardType.REPEATED_CALL`. A dispatched call whose tool, input and result equal an earlier call of the same `arun`
-  trips it once that call has been made `agent.loop_guard.repeated_call_threshold` times (default 2, the first repeat;
-  0 disables it), and every later repeat trips it again, interleaved calls included. The input is compared as the
-  repeat-signature guard compares it, and the result is the tool's own observation text as `ToolCallPostEvent` carries
-  it, before the post-tool hook and the action verifier; a refused call counts like any other. Each trip emits one
-  `LoopGuardTrippedEvent` whose `count` is the times that call has been made so far, so it can exceed `threshold`.
-  While the run goes on, a turn with a trip ends with one user-role turn marked `CORRECTION_MARKER_KEY`, after its
-  observations, holding one sentence per repeated call in call order: "Your call to <tool> with this same input was
-  already made earlier in this task, and it gave this same result." The tool's observation is unchanged. The other two
-  guards commit no note, so every note has an event but not every event a note. When several guards trip on one turn
-  their events come in `GuardType` order: `REPEAT_SIGNATURE`, `CONSECUTIVE_ERROR`, `REPEATED_CALL`. `SimpleAgent`
-  takes `repeated_call_threshold`, checked as its siblings are; None reads the setting. To turn the guard and its note
-  off, set `agent.loop_guard.repeated_call_threshold: 0` or pass `repeated_call_threshold=0`.
-- With `agent.loop_guard.stop_on_trip` on, a run also stops at its first repeated identical call (the first
-  `REPEATED_CALL` trip): `LoopGuardStoppedError` follows the trip's event, the turn that made the call is committed,
-  and no note is.
+- `SimpleAgent` has one loop guard, on by default, that changes what every agent's model reads. A dispatched call
+  whose tool, input and result equal an earlier call of the same `arun` trips it once that call has been made
+  `agent.loop_guard.repeated_call_threshold` times (default 2, the first repeat; 0 disables it), and every later repeat
+  trips it again, interleaved calls included. The result is the tool's own observation text as `ToolCallPostEvent`
+  carries it, before the post-tool hook and the action verifier; a refused call counts like any other. Each trip emits
+  one `LoopGuardTrippedEvent` (`count`, `threshold`, `step`) whose `count` is the times that call has been made so far,
+  so it can exceed `threshold`. While the run goes on, a turn with a trip ends with one user-role turn marked
+  `CORRECTION_MARKER_KEY`, after its observations, holding one sentence per repeated call in call order: "Your call to
+  <tool> with this same input was already made earlier in this task, and it gave this same result." The tool's
+  observation is unchanged. `SimpleAgent` takes `repeated_call_threshold`, checked as `max_parse_attempts` is; None
+  reads the setting. To turn the guard and its note off, set `agent.loop_guard.repeated_call_threshold: 0` or pass
+  `repeated_call_threshold=0`.
+- With `agent.loop_guard.stop_on_trip` on, a run stops at its first repeated identical call, after that call runs:
+  `LoopGuardStoppedError` (`threshold`, `step`, `partial_history`) follows the trip's event, the turn that made the
+  call is committed, and no note is.
 - **Breaking:** `SimpleAgent`'s `tool_executor` is keyword-only and optional, and `memory` stays required in position
   3: the signature is `SimpleAgent(llm, planner, memory, max_steps=10, stateless=False, *, role_description=None,
   tool_executor=None, events=None, ...)`. None for `tool_executor` gives a `ToolExecutor` over
@@ -665,9 +667,9 @@ project follows Semantic Versioning 2.0.0 as
 - **Breaking:** `exception_text` returns at most 16 KiB (16384 characters); a longer message is cut and ends with
   `...`.
 - **Breaking:** `MemorySummarizedEvent.dropped` carries the original messages on every path.
-- **Breaking:** `SimpleAgent`'s `max_parse_attempts`, `repeat_signature_threshold` and `consecutive_error_threshold`
-  are exact ints in range (`max_parse_attempts` at least 1), else `ConfigurationError`; left as None they read the
-  `agent` settings section. Migration: pass an int, or set the `agent` section.
+- **Breaking:** `SimpleAgent`'s `max_parse_attempts` and `repeated_call_threshold` are exact ints in range
+  (`max_parse_attempts` at least 1), else `ConfigurationError`; left as None they read the `agent` settings section.
+  Migration: pass an int, or set the `agent` section.
 - **Breaking:** `SimpleAgent` refuses a `budget` that is not a `CostBudget` with `ConfigurationError`, before binding
   or attaching it, and `AgentFactory` refuses a model whose bound `cost_budget` is not a `CostBudget` the same way.
   Migration: pass a `CostBudget` as an agent's `budget`.
@@ -2895,9 +2897,8 @@ project follows Semantic Versioning 2.0.0 as
   `AbstractCheckpoint` and `AbstractSessionRecord`.
 - `AbstractMemory.stored_history()` and `AbstractMemory.replace_history(messages)`; `BaseAgent.checkpoints`.
 - The `agent` settings section (`AgentSettings`, `LoopGuardSettings`): `max_parse_attempts`,
-  `loop_guard.repeat_signature_threshold`, `loop_guard.consecutive_error_threshold`,
-  `loop_guard.repeated_call_threshold`, `loop_guard.stop_on_trip` (off: a trip signals, and a repeated-call trip also
-  commits its note), and `LoopGuardStoppedError`, raised after `LoopGuardTrippedEvent` when the switch is on.
+  `loop_guard.repeated_call_threshold` and `loop_guard.stop_on_trip` (off: a trip signals and commits its note), and
+  `LoopGuardStoppedError`, raised after `LoopGuardTrippedEvent` when the switch is on.
 - `strict_json_data` and `write_text_atomic` (`fairlib.core.persistence`).
 - `response_schema`, a call-only neutral generation option: a JSON Schema (a dict whose root type is object) the
   model's reply is constrained to (`CALL_ONLY_OPTION_NAMES`). A run's `generation_options` and a model's construction
@@ -3696,6 +3697,19 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Removed
 
+- **Breaking:** `SimpleAgent` has one loop guard, the repeated-call guard. The repeat-signature guard (the same tool
+  calls on consecutive turns, whatever their results) and the consecutive-error guard (consecutive turns with a failed
+  call) are removed, with their settings `agent.loop_guard.repeat_signature_threshold` and
+  `agent.loop_guard.consecutive_error_threshold` and their `SimpleAgent` keywords of the same names; both settings
+  keys and both keywords are refused as unknown names. `GuardType` is removed, with `LoopGuardTrippedEvent.guard_type`
+  and `LoopGuardStoppedError.guard_type` (its positional first argument): every trip is a repeated call.
+  `LoopGuardStoppedError.count` is removed too, since the run stops at the first trip, where the count equals
+  `threshold`. `agent.loop_guard.stop_on_trip` stays, and stops a run only at a call whose tool, input and result
+  equal an earlier call's, after that call runs: nothing stops a run before dispatch, a run of failed calls, or a
+  repeated call whose result changes; `max_steps` and `limits.budget.max_external_calls` bound those. Migration: delete
+  the two settings keys and keywords, read a trip's `count`, `threshold` and `step` in place of `guard_type`, and read
+  `threshold` in place of `LoopGuardStoppedError.count`. fairlib-tutorials chapter 07 (the keywords and `guard_type`)
+  and fair_llm_tutor's `tutor/session.py` (which reads `ev.guard_type`) migrate at their v1 migration.
 - **Breaking:** the root does not export `BreakerState`; no public surface returns or takes it, and
   `BreakerStateChangeEvent.old_state` and `.new_state` are the strings "closed", "open" and "half_open". Migration:
   compare the event's fields with those strings. fairlib-tutorials chapter 07 migrates at its v1 migration.

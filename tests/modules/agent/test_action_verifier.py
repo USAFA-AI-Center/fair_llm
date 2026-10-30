@@ -10,8 +10,6 @@ from fairlib.core.errors import ActionVerificationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     ActionVerificationEvent,
-    GuardType,
-    LoopGuardTrippedEvent,
     UnverifiedCompletionEvent,
 )
 from fairlib.core.interfaces.action_verifier import (
@@ -356,26 +354,22 @@ async def test_a_stateful_verifier_object_is_called_once_per_successful_outcome(
 
 
 @pytest.mark.asyncio
-async def test_persistent_verification_rejection_trips_consecutive_error_guard(
+async def test_a_persistent_verification_rejection_counts_every_call_failed(
     agent_components,
 ):
-    """Always-rejecting verifier must fold into turn_failed / loop guards."""
+    """A rejected call counts as a failed attempt, so the answer is unverified."""
 
     async def always_reject(_ctx: VerificationContext) -> VerificationResult:
         return VerificationResult.reject("nope")
 
     bus = AgentEventBus()
-    guard_events: List[LoopGuardTrippedEvent] = []
     unverified: List[UnverifiedCompletionEvent] = []
-    bus.subscribe(LoopGuardTrippedEvent, guard_events.append)
     bus.subscribe(UnverifiedCompletionEvent, unverified.append)
 
     agent = _build_agent(
         agent_components,
         events=bus,
         action_verifier=always_reject,
-        consecutive_error_threshold=2,
-        repeat_signature_threshold=0,
         max_steps=5,
     )
     counter = {"n": 0}
@@ -406,12 +400,9 @@ async def test_persistent_verification_rejection_trips_consecutive_error_guard(
 
     result = await agent.arun("compute")
     assert result == "giving up"
-    assert any(e.guard_type == GuardType.CONSECUTIVE_ERROR for e in guard_events), (
-        "persistent verification rejection must trip consecutive-error guard"
-    )
     assert len(unverified) == 1
-    assert unverified[0].tool_attempts >= 2
-    assert unverified[0].tool_failures == unverified[0].tool_attempts
+    assert unverified[0].tool_attempts == 3
+    assert unverified[0].tool_failures == 3
 
 
 @pytest.mark.asyncio

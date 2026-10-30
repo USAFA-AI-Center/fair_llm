@@ -61,7 +61,6 @@ from fairlib.core.text_hygiene import collapse_untrusted_text
 
 if TYPE_CHECKING:
     from fairlib.core.budget import BudgetScope
-    from fairlib.core.events import GuardType
     from fairlib.core.message import Usage
     from fairlib.core.sandbox import Bound, IsolationLevel
 
@@ -1190,41 +1189,35 @@ class MaxStepsExceeded(FairlibError):
 
 
 class LoopGuardStoppedError(FairlibError):
-    """Raised when a SimpleAgent loop guard trips and agent.loop_guard.stop_on_trip is on.
+    """Raised when SimpleAgent's loop guard trips and agent.loop_guard.stop_on_trip is on.
 
-    The LoopGuardTrippedEvent for the trip fires first, then the run stops
-    with this error. A repeat-signature trip stops before the repeated
-    calls are dispatched; a consecutive-error trip stops after the failing
-    turn is committed; a repeated-call trip stops at its first trip, after
-    the turn that made the repeated call is committed with no note. It is
-    not a MaxStepsExceeded: the run ended early by policy, not at its step
-    ceiling.
+    The guard trips on a dispatched call whose tool, input and result equal
+    an earlier call of the run, once that call has been made threshold
+    times. Its LoopGuardTrippedEvent fires first; the run then stops at that
+    first trip with this error, after the turn that made the repeated call
+    is committed with no note. It is not a MaxStepsExceeded: the run ended
+    early by policy, not at its step ceiling.
 
     Attributes:
-        guard_type: The GuardType that tripped.
-        count: The count at the moment the guard tripped, as
-            LoopGuardTrippedEvent.count states it.
-        threshold: The configured trip threshold.
+        threshold: The configured trip threshold, which is also the times
+            the repeated call had been made, since the run stops at the
+            first trip.
         step: The agent step at which the guard tripped.
         partial_history: The messages accumulated up to that point.
     """
 
     def __init__(
         self,
-        guard_type: "GuardType",
         *,
-        count: int,
         threshold: int,
         step: int,
         partial_history: Optional[List] = None,
     ) -> None:
         super().__init__(
-            f"Agent stopped at step {step}: the {guard_type.value} loop guard "
-            f"tripped at {count} (threshold {threshold}) and "
-            "agent.loop_guard.stop_on_trip is on."
+            f"Agent stopped at step {step}: the repeated-call loop guard "
+            f"tripped because a call was made {threshold} times with the same "
+            "tool, input and result, and agent.loop_guard.stop_on_trip is on."
         )
-        self.guard_type = guard_type
-        self.count = count
         self.threshold = threshold
         self.step = step
         self.partial_history = partial_history

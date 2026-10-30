@@ -91,7 +91,7 @@ def assistant_turn(thought: str, *actions: Tuple[str, Dict[str, object]]) -> str
 
 
 def watch_seat(bus: AgentEventBus, seat: str) -> AgentEventBus:
-    """Print one seat's tool calls, parse errors and loop guards, labelled."""
+    """Print one seat's tool calls, parse errors and loop-guard trips, labelled."""
 
     def _pre(event: ToolCallPreEvent) -> None:
         print(f"[{seat}] call {event.tool_name}: {event.tool_input}")
@@ -110,7 +110,8 @@ def watch_seat(bus: AgentEventBus, seat: str) -> AgentEventBus:
 
     def _guard(event: LoopGuardTrippedEvent) -> None:
         print(
-            f"[{seat}] loop guard {event.guard_type.value} tripped at step {event.step}"
+            f"[{seat}] loop guard: a repeated call at step {event.step} "
+            f"(count {event.count}, threshold {event.threshold})"
         )
 
     bus.subscribe(ToolCallPreEvent, _pre)

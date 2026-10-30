@@ -2,11 +2,11 @@
 """The repeated-call loop guard and the note it commits to the model's context.
 
 A dispatched call whose tool, input and result equal an earlier call of the
-same run trips GuardType.REPEATED_CALL at the threshold and at every later
-repeat. While the run continues, each tripped turn ends with one correction
-turn holding one fixed sentence per repeated call, after the turn's
-observations. The tests drive a real SimpleAgent, a real ToolExecutor and
-real memory with a planner that plays fixed steps.
+same run trips the guard at the threshold and at every later repeat. While
+the run continues, each tripped turn ends with one correction turn holding
+one fixed sentence per repeated call, after the turn's observations. The
+tests drive a real SimpleAgent, a real ToolExecutor and real memory with a
+planner that plays fixed steps.
 """
 
 from pathlib import Path
@@ -14,9 +14,9 @@ from typing import List
 
 import pytest
 
-from fairlib.core.errors import LoopGuardStoppedError, ToolInvocationError
+from fairlib.core.errors import ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import GuardType, LoopGuardTrippedEvent
+from fairlib.core.events import LoopGuardTrippedEvent
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.action_verifier import (
     VerificationContext,
@@ -216,9 +216,7 @@ def _registry(*tools: AbstractTool) -> ToolRegistry:
 
 
 def _agent(steps, *, registry=None, planner_class=_StepsPlanner, llm=None, **kw):
-    """An agent over the steps; the two sibling guards are off unless kw sets them."""
-    kw.setdefault("repeat_signature_threshold", 0)
-    kw.setdefault("consecutive_error_threshold", 0)
+    """An agent over the steps, with real memory and a real executor."""
     return SimpleAgent(
         llm=llm or _Model(),
         planner=planner_class(steps),
@@ -260,7 +258,6 @@ async def test_a_repeat_trips_and_so_does_every_later_repeat_with_its_count(
     heard = _trips(agent)
     assert await agent.arun("go") == "done"
     assert [(e.step, e.count) for e in heard] == expected
-    assert {e.guard_type for e in heard} == {GuardType.REPEATED_CALL}
     assert {e.threshold for e in heard} == {2}
 
 
@@ -293,9 +290,7 @@ async def test_a_re_run_after_a_change_trips_only_when_its_output_is_unchanged(
     agent = _agent([_turn(read), _turn(read)], registry=registry)
     heard = _trips(agent)
     assert await agent.arun("go") == "done"
-    assert [(e.guard_type, e.step, e.count) for e in heard] == [
-        (GuardType.REPEATED_CALL, 1, 2)
-    ]
+    assert [(e.step, e.count) for e in heard] == [(1, 2)]
 
 
 @pytest.mark.asyncio
@@ -341,28 +336,6 @@ async def test_no_note_below_the_threshold_or_with_the_threshold_at_zero():
         assert await agent.arun("go") == "done"
         assert heard == []
         assert _notes(await agent.memory.aget_history()) == []
-
-
-@pytest.mark.asyncio
-async def test_stop_on_trip_ends_the_run_at_the_first_repeat_with_no_note(
-    restore_settings_singleton,
-):
-    import fairlib.core.config as config_mod
-
-    config_mod.settings.agent.loop_guard.stop_on_trip = True
-    agent = _agent([_turn(A), _turn(B), _turn(A), _turn(A)])
-    heard = _trips(agent)
-    with pytest.raises(LoopGuardStoppedError) as caught:
-        await agent.arun("go")
-    stopped = caught.value
-    assert stopped.guard_type is GuardType.REPEATED_CALL
-    assert (stopped.count, stopped.threshold, stopped.step) == (2, 2, 2)
-    assert [(e.guard_type, e.count) for e in heard] == [(GuardType.REPEATED_CALL, 2)]
-    history = stopped.partial_history
-    assert _notes(history) == []
-    # The repeated call ran and its turn is committed, so the history ends with it.
-    assert [m.role for m in history] == ["user"] + ["assistant", "user"] * 3
-    assert "value of a" in history[-1].content
 
 
 def test_the_keyword_overrides_the_setting(restore_settings_singleton):
@@ -417,47 +390,6 @@ async def test_a_batch_note_names_each_repeated_tool_in_call_order():
 
 
 @pytest.mark.asyncio
-async def test_the_guards_trip_in_guard_type_order_on_one_turn():
-    fail = _call("failing", "z")
-    agent = _agent(
-        [_turn(fail), _turn(fail)],
-        repeat_signature_threshold=2,
-        consecutive_error_threshold=2,
-        repeated_call_threshold=2,
-    )
-    heard = _trips(agent)
-    assert await agent.arun("go") == "done"
-    assert [(e.guard_type, e.step) for e in heard] == [
-        (GuardType.REPEAT_SIGNATURE, 1),
-        (GuardType.CONSECUTIVE_ERROR, 1),
-        (GuardType.REPEATED_CALL, 1),
-    ]
-    assert len(_notes(await agent.memory.aget_history())) == 1
-
-
-@pytest.mark.asyncio
-async def test_the_other_two_guards_commit_no_note():
-    poll = _call("counter", "x")
-    agent = _agent(
-        [
-            _turn(poll),
-            _turn(poll),
-            _turn(_call("failing", "1")),
-            _turn(_call("failing", "2")),
-        ],
-        repeat_signature_threshold=2,
-        consecutive_error_threshold=2,
-    )
-    heard = _trips(agent)
-    assert await agent.arun("go") == "done"
-    assert [e.guard_type for e in heard] == [
-        GuardType.REPEAT_SIGNATURE,
-        GuardType.CONSECUTIVE_ERROR,
-    ]
-    assert _notes(await agent.memory.aget_history()) == []
-
-
-@pytest.mark.asyncio
 async def test_the_post_tool_hook_and_the_verifier_see_the_tool_text_unchanged():
     seen_by_hook: List[str] = []
     seen_by_verifier: List[str] = []
@@ -483,7 +415,7 @@ async def test_the_post_tool_hook_and_the_verifier_see_the_tool_text_unchanged()
     assert await agent.arun("go") == "done"
     assert seen_by_hook == ["value of a", "value of a"]
     assert seen_by_verifier == ["value of a (seen 1)", "value of a (seen 2)"]
-    assert [(e.guard_type, e.count) for e in heard] == [(GuardType.REPEATED_CALL, 2)]
+    assert [e.count for e in heard] == [2]
     history = await agent.memory.aget_history()
     assert [n.content for n in _notes(history)] == [_sentence("lookup")]
 
@@ -549,7 +481,7 @@ async def test_the_note_follows_native_tool_turns_without_breaking_them():
     assert history[5].content == _sentence("lookup")
     assert dict(history[5].metadata) == {CORRECTION_MARKER_KEY: True}
     assert tool_turn_violation(history) is None
-    assert [(e.guard_type, e.count) for e in heard] == [(GuardType.REPEATED_CALL, 2)]
+    assert [e.count for e in heard] == [2]
 
 
 @pytest.mark.asyncio
@@ -572,9 +504,7 @@ async def test_a_refused_call_that_repeats_with_the_same_refusal_trips(
     agent = _agent([_turn(refused), _turn(read), _turn(refused)], registry=registry)
     heard = _trips(agent)
     assert await agent.arun("go") == "done"
-    assert [(e.guard_type, e.step, e.count) for e in heard] == [
-        (GuardType.REPEATED_CALL, 2, 2)
-    ]
+    assert [(e.step, e.count) for e in heard] == [(2, 2)]
     history = await agent.memory.aget_history()
     (note,) = _notes(history)
     assert note.content == _sentence("edit_file")
@@ -593,7 +523,7 @@ async def test_a_call_whose_input_keys_come_in_another_order_is_the_same_input(
     agent = _agent([_turn(first), _turn(second)], registry=registry)
     heard = _trips(agent)
     assert await agent.arun("go") == "done"
-    assert [(e.guard_type, e.count) for e in heard] == [(GuardType.REPEATED_CALL, 2)]
+    assert [e.count for e in heard] == [2]
 
 
 @pytest.mark.asyncio

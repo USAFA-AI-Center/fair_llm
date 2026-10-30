@@ -130,24 +130,20 @@ tool_dispatch:
   max_tool_retries: 0
 
 # --- Agent Loop ---
-# SimpleAgent's parse attempts and loop guards. An agent's own keyword beats
-# each of the four counts; stop_on_trip has no keyword and is set here only.
+# SimpleAgent's parse attempts and loop guard. An agent's own keyword beats
+# each of the two counts; stop_on_trip has no keyword and is set here only.
 agent:
   # Planner parse attempts per step before the parse error propagates,
   # counting the first.
   max_parse_attempts: 2
   loop_guard:
-    # Consecutive turns with the same tool calls before the guard trips; 0 disables.
-    repeat_signature_threshold: 3
-    # Consecutive turns with a failed or rejected call before it trips; 0 disables.
-    consecutive_error_threshold: 3
     # Times one call is made in a run (the same tool, input and result) before
-    # it trips, then at every later repeat. Each tripped turn ends with a note
-    # to the model naming the repeated calls. 0 disables the event and the note.
+    # the guard trips, then at every later repeat. Each tripped turn ends with a
+    # note to the model naming the repeated calls. 0 disables the event and the note.
     repeated_call_threshold: 2
     # On a trip the guard emits LoopGuardTrippedEvent; true also stops the run
-    # with LoopGuardStoppedError, at the first repeated call too, and commits no
-    # note. Off: every trip signals, and a repeated-call trip also commits its note.
+    # with LoopGuardStoppedError at the first trip and commits no note. Off:
+    # every trip signals and commits its note.
     stop_on_trip: false
 
 # --- Circuit Breaker Configuration ---

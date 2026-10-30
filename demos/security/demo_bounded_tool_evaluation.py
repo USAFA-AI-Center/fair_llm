@@ -117,8 +117,8 @@ def on_tool_call_post(event: ToolCallPostEvent) -> None:
 
 def on_loop_guard(event: LoopGuardTrippedEvent) -> None:
     print(
-        f"[LoopGuardTrippedEvent] guard={event.guard_type.value} "
-        f"count={event.count} step={event.step}"
+        f"[LoopGuardTrippedEvent] a repeated call at step {event.step} "
+        f"(count {event.count}, threshold {event.threshold})"
     )
 
 

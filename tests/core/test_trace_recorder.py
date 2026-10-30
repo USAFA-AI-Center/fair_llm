@@ -88,13 +88,13 @@ def test_an_enum_member_is_traced_as_its_value():
 def test_an_enum_in_run_trace_metadata_saves_as_its_value(tmp_path):
     import json
 
-    from fairlib.core.events import GuardType
+    from fairlib.core.message import DoneReason
 
     bus = AgentEventBus()
-    recorder = TraceRecorder(bus, metadata={"guard": GuardType.REPEAT_SIGNATURE})
+    recorder = TraceRecorder(bus, metadata={"reason": DoneReason.LENGTH})
     recorder.start()
     path = recorder.finish(input_text="go").save(tmp_path / "trace.json")
-    assert json.loads(path.read_text())["metadata"] == {"guard": "repeat_signature"}
+    assert json.loads(path.read_text())["metadata"] == {"reason": "length"}
 
 
 def test_an_enum_dict_key_is_traced_as_its_value():

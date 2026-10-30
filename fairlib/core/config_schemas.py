@@ -293,21 +293,15 @@ class ToolDispatchSettings(BaseModel):
 
 
 class LoopGuardSettings(BaseModel):
-    """SimpleAgent's loop guards: the trip thresholds and whether a trip stops the run."""
+    """SimpleAgent's loop guard on repeated calls: the trip threshold and whether a trip stops the run."""
 
     model_config = ConfigDict(extra="forbid")
-
-    repeat_signature_threshold: StrictInt = Field(default=3, ge=0, le=_COUNT_CEILING)
-    """Consecutive turns with the same tool-call signature before the guard trips; 0 disables."""
-
-    consecutive_error_threshold: StrictInt = Field(default=3, ge=0, le=_COUNT_CEILING)
-    """Consecutive turns with a failed or rejected call before the guard trips; 0 disables."""
 
     repeated_call_threshold: StrictInt = Field(default=2, ge=0, le=_COUNT_CEILING)
     """Times one call is made in a run, the same tool, input and result, before the guard trips, then at every later repeat; 0 disables its event and its note."""
 
     stop_on_trip: StrictBool = False
-    """If True, a trip raises LoopGuardStoppedError after LoopGuardTrippedEvent and commits no note; off, every trip signals, and a repeated-call trip also commits a note to the model's context."""
+    """If True, the first trip raises LoopGuardStoppedError after its LoopGuardTrippedEvent and commits no note; off, every trip signals and commits a note to the model's context."""
 
 
 class AgentSettings(BaseModel):
@@ -319,7 +313,7 @@ class AgentSettings(BaseModel):
     """Planner parse attempts per step before PlannerParseError propagates, counting the first."""
 
     loop_guard: LoopGuardSettings = Field(default_factory=LoopGuardSettings)
-    """The loop guards' thresholds and stop switch."""
+    """The loop guard's threshold and stop switch."""
 
 
 class BreakerSettings(BaseModel):
@@ -765,7 +759,7 @@ class AppSettings(BaseModel):
     """How a turn's batch of tool calls is scheduled (parallelism for read-only calls)."""
 
     agent: AgentSettings = Field(default_factory=AgentSettings)
-    """SimpleAgent's parse attempts and loop guards."""
+    """SimpleAgent's parse attempts and loop guard."""
 
     breaker: BreakerSettings = Field(default_factory=BreakerSettings)
     """Per-provider MAL circuit breaker thresholds, for calls under the resilience guard."""

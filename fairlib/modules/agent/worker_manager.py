@@ -399,7 +399,7 @@ def build_worker_manager(
             tool_dispatch.max_actions_per_turn from central config when the
             manager is built.
         agent_kwargs: Forwarded to SimpleAgent (for example stateless or
-            the loop-guard thresholds).
+            the loop-guard threshold).
 
     Returns:
         A SimpleAgent wired for concurrent worker fan-out.
