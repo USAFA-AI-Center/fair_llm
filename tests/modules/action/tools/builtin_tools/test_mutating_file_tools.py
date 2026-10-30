@@ -1835,10 +1835,16 @@ def _snapshot(root: Path) -> dict:
     ids=["missing", "directory", "outside-root", "binary", "over-cap", "unchanged"],
 )
 async def test_replace_refusals_leave_every_file_unchanged(
-    tree, path, content, max_bytes, message
+    tmp_path, path, content, max_bytes, message
 ):
+    # The tool's root sits one level down, so the snapshot of tmp_path also
+    # sees a write that escapes the root, and reads only this test's files.
+    tree = tmp_path / "root"
+    tree.mkdir()
+    (tree / "notes.txt").write_text("hello world\n")
+    (tree / "blob.bin").write_bytes(b"\x00\x01\x02binary\x00")
     (tree / "adir").mkdir()
-    before = _snapshot(tree.parent)
+    before = _snapshot(tmp_path)
     with pytest.raises(ToolInvocationError) as caught:
         await ReplaceFileTool(tree, max_bytes=max_bytes).acall(
             ReplaceFileInput(path=path, content=content)
@@ -1846,7 +1852,7 @@ async def test_replace_refusals_leave_every_file_unchanged(
     if message is not None:
         assert str(caught.value) == message.format(root=tree.name)
     assert caught.value.tool_name == "replace_file"
-    assert _snapshot(tree.parent) == before
+    assert _snapshot(tmp_path) == before
 
 
 @pytest.mark.asyncio
