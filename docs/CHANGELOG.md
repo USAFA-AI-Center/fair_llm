@@ -11,6 +11,11 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- New demos teach the worker seams: `demos/multi_agent/demo_custom_worker_agent.py` subclasses `BaseAgent` as a
+  tool-free worker (one model call per delegation, its role set through `role_description`) and delegates to it
+  through `WorkerAgentTool` and `build_worker_manager`; `demos/multi_agent/demo_custom_communicator.py` implements
+  `AbstractCommunicator`, passes it to `build_worker_manager(communicator=)`, and reads the worker summary back with
+  `receive_message`, labelled through `WORKER_SUMMARY_MARKER_KEY`.
 - New demos: `demos/security/demo_bounded_entry_point.py` (with its helper `demos/security/number_factoring.py`)
   teaches `run_bounded` / `arun_bounded` as the path for an application's own compute that is not a tool
   (`BoundedResult`, `RaisedInChild`, `ResourceBoundExceededError`); `demos/conformance/demo_security_manager_conformance.py`
