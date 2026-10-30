@@ -540,7 +540,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 
   * `demos/events/demo_event_bus.py`: Build a live activity monitor for an agent from event-bus subscriptions alone.
   * `demos/events/demo_streaming_agent.py`: Stream an agent's model calls as typed events and pick out the final answer.
-  * `demos/events/demo_structured_trace_export.py`: Record an agent run as a trace of typed events, grouped by agent step, then a session of several runs with `TraceRecorder`.
+  * `demos/events/demo_structured_trace_export.py`: Record an agent run as a trace of typed events, grouped by agent step, then a session of several runs with `TraceRecorder`, and read a failed run's trace from `agent.last_trace`.
 
 ### usage_telemetry
 

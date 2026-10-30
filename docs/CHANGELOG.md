@@ -11,6 +11,9 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- `demos/events/demo_event_bus.py` shows `EventBusError` refusing a subscription to an event name given as text, and
+  runs on qwen25-7b with greedy decoding; `demos/events/demo_structured_trace_export.py` reads a run that raised
+  `MaxStepsExceeded` from `agent.last_trace`, whose steps are `TraceStepRecord`s of `TraceEventRecord`s.
 - `demos/usage_telemetry/demo_agent_usage_telemetry.py` shows `TruncatedFinalAnswerEvent` on a whole answer whose
   call stopped on LENGTH, and the `limits.agent.length_retry_max_tokens_step` / `length_retry_max_tokens_ceiling`
   policy asking a cut turn again; the run that ended in `PlannerParseError` is gone (that is

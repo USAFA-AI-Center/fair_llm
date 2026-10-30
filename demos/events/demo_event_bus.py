@@ -6,24 +6,28 @@ Overview:
     A calculator agent and its SummarizingMemory share one AgentEventBus. A
     ticker prints a line per step, tool call, parse error, loop-guard trip
     and memory compaction; a flight recorder keeps each turn's events.
-    Three scripted questions and a trace command run first, then the prompt
-    is yours.
+    Before the agent runs, the bus refuses a subscription to something that
+    is not an event class. Three scripted questions and a trace command run
+    first, then the prompt is yours.
 
 Teaches:
     - AgentEventBus: subscribe returns a handle that unsubscribe detaches
+    - EventBusError: raised by subscribe when the event type is not a
+        FairlibEvent class, such as the class's name as text
     - AgentStepEvent, ToolCallPreEvent, ToolCallPostEvent,
         PlannerParseErrorEvent, LoopGuardTrippedEvent: the agent loop's events
     - MemorySummarizedEvent: emitted when SummarizingMemory(events=bus)
         compacts history
 
 You will see:
-    Ticker lines under each question, then the flight record of the third
-    turn. At the prompt, trace, mute, unmute and exit are commands.
+    The refusal's message, then ticker lines under each question, then the
+    flight record of the third turn. At the prompt, trace, mute, unmute and
+    exit are commands.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
-    - Hardware: a GPU with about 30 GB
-    - Model: qwen25-14b
+    - Hardware: a GPU with about 16 GB
+    - Model: qwen25-7b
 
 Run:
     python demos/events/demo_event_bus.py
@@ -35,6 +39,7 @@ import time
 from fairlib import (
     AgentEventBus,
     AgentStepEvent,
+    EventBusError,
     HuggingFaceAdapter,
     LoopGuardTrippedEvent,
     MemorySummarizedEvent,
@@ -163,22 +168,24 @@ class FlightRecorder:
         if isinstance(event, AgentStepEvent):
             return f"step={event.step} history_length={event.history_length}"
         if isinstance(event, ToolCallPreEvent):
-            return f"step={event.step} {event.tool_name} input={event.tool_input!r}"
+            return f"step={event.step} {event.tool_name} input={event.tool_input}"
         if isinstance(event, ToolCallPostEvent):
+            observation = event.observation.replace("\n", " ")
             return (
                 f"step={event.step} {event.tool_name} succeeded={event.succeeded} "
-                f"observation={event.observation!r}"
+                f'observation="{observation}"'
             )
         if isinstance(event, MemorySummarizedEvent):
             summary = event.summary.content.replace("\n", " ")
             return (
                 f"reason={event.reason.value} dropped={len(event.dropped)} "
-                f"kept={len(event.kept)} summary={summary!r}"
+                f'kept={len(event.kept)} summary="{summary}"'
             )
         if isinstance(event, PlannerParseErrorEvent):
+            raw_output = (event.raw_output or "").replace("\n", " ")
             return (
                 f"step={event.step} attempt={event.attempt} "
-                f"will_retry={event.will_retry} raw_output={event.raw_output!r}"
+                f'will_retry={event.will_retry} raw_output="{raw_output}"'
             )
         if isinstance(event, LoopGuardTrippedEvent):
             return f"step={event.step} count={event.count} threshold={event.threshold}"
@@ -195,7 +202,18 @@ async def main() -> None:
     monitor = AgentMonitor(bus)
     recorder = FlightRecorder(bus)
 
-    llm = HuggingFaceAdapter("qwen25-14b")
+    # subscribe takes the event class itself. The class's name as text is
+    # not one, and the bus refuses it with EventBusError when it is
+    # subscribed, before any event is emitted. A type checker flags the
+    # call too, so the line silences it to show the run-time refusal.
+    try:
+        bus.subscribe("ToolCallPostEvent", print)  # pyright: ignore[reportArgumentType]
+    except EventBusError as exc:
+        print(f"The bus refused a subscription: {exc}\n")
+
+    llm = HuggingFaceAdapter(
+        "qwen25-7b", options={"max_tokens": 512, "do_sample": False}
+    )
 
     tool_registry = ToolRegistry()
     tool_registry.register_tool(SafeCalculatorTool())

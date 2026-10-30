@@ -6,12 +6,17 @@ Overview:
     A calculator agent answers "What is 18 + 27?" through arun_with_trace, which
     returns the run's trace. The demo prints the recorded events in order, then
     grouped by step, and saves the trace as JSON. Then a TraceRecorder records
-    a session of two more questions as one trace.
+    a session of two more questions as one trace. Last, a run allowed one step
+    raises MaxStepsExceeded, and its trace is read from agent.last_trace.
 
 Teaches:
     - SimpleAgent.arun_with_trace: runs like arun and returns the run's trace
     - AbstractAgentRunTrace: the trace's output, status, events, steps and save()
     - AbstractTraceEventRecord: one recorded event, its event_type and payload
+    - SimpleAgent.last_trace: the latest arun_with_trace run's trace, stored
+        also when the run raises, so a failed run stays readable
+    - TraceStepRecord, TraceEventRecord: the step and event records fairlib's
+        own trace holds behind the two interfaces
     - TraceRecorder: records the bus while it is open, for what one
         arun_with_trace call does not cover: a session of several runs, or a
         run fairlib starts itself, such as an orchestration runner's arun
@@ -19,8 +24,10 @@ Teaches:
 You will see:
     Every event in order, then each step's events: the roles the model
     received, the model call with its token usage, and the tool call with its
-    observation; then the size of the saved JSON. Last, the session's two
-    answers and the calculator calls its one trace recorded.
+    observation; then the size of the saved JSON. Then the session's two
+    answers and the calculator calls its one trace recorded. Last, the failed
+    run's error, and its trace from agent.last_trace: status, error and its
+    one step's records with their record types.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -40,6 +47,7 @@ from typing import Any
 from fairlib import (
     AbstractTraceEventRecord,
     HuggingFaceAdapter,
+    MaxStepsExceeded,
     ReActPlanner,
     RoleDefinition,
     SafeCalculatorTool,
@@ -73,7 +81,7 @@ def describe(event_type: str, payload: dict[str, Any]) -> str:
             f"history_length={payload.get('history_length')}"
         )
     if event_type == "ToolCallPreEvent":
-        return f"{payload.get('tool_name')} <- {payload.get('tool_input')!r}"
+        return f"{payload.get('tool_name')} <- {payload.get('tool_input')}"
     if event_type == "ToolCallPostEvent":
         return (
             f"{payload.get('tool_name')} succeeded={payload.get('succeeded')} "
@@ -112,8 +120,8 @@ async def main() -> None:
     )
 
     # --- Run with trace export enabled ---
-    # TraceRecorder subscribes to the agent's event bus for the duration of the
-    # run. On success or failure the finished trace is stored on agent.last_trace.
+    # arun_with_trace subscribes a TraceRecorder to the agent's event bus for
+    # the duration of the run and returns the finished trace.
     question = "What is 18 + 27?"
     print(f"\nUser: {question}")
     trace = await agent.arun_with_trace(
@@ -169,6 +177,30 @@ async def main() -> None:
     for record in session.events:
         if record.event_type == "ToolCallPostEvent":
             print(f"  {describe(record.event_type, record.payload)}")
+
+    # A run that raises returns no trace. arun_with_trace stores the trace on
+    # agent.last_trace before the error propagates, so the failed run stays
+    # readable. One step leaves no room for a tool call and an answer.
+    agent.max_steps = 1
+    question = "Take 144 divided by 12, then multiply that result by 7."
+    print(f"\nUser (max_steps=1): {question}")
+    try:
+        await agent.arun_with_trace(question)
+    except MaxStepsExceeded as exc:
+        print(f"The run raised MaxStepsExceeded: {exc}")
+
+    failed = agent.last_trace
+    if failed is not None:
+        print(f"agent.last_trace: status={failed.status}")
+        print(f"  error_type={failed.error_type}")
+        print(f"  error_message={failed.error_message}")
+        # fairlib's trace holds each step as a TraceStepRecord and each event
+        # as a TraceEventRecord, frozen dataclasses behind the interfaces.
+        for step in failed.steps:
+            print(f"  Step {step.step}, a {type(step).__name__}:")
+            for record in step.events:
+                print(f"    a {type(record).__name__}:")
+                show(record, "      ")
 
 
 if __name__ == "__main__":
