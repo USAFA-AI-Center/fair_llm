@@ -11,6 +11,14 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- **Breaking:** `BaseAgent.events` is declared on the agent contract: the bus a run publishes on, which
+  `arun_with_trace` records. Reading it on an agent without a bus raises `ConfigurationError` (so
+  `hasattr(agent, "events")` and `getattr(agent, "events", None)` raise on such an agent); setting it to anything but
+  an `AbstractEventBus` raises `ConfigurationError`; it is set once, so a different bus when one is set raises
+  `ConfigurationError` and the same bus again changes nothing. `SimpleAgent(events=...)` refuses a non-bus before
+  anything is bound, and `arun_with_trace` on an agent with no bus refuses before the run starts. Migration: a
+  `BaseAgent` subclass that traces sets `self.events = AgentEventBus()` once; code that probed an agent with
+  `hasattr(agent, "events")` or `getattr(agent, "events", None)` sets a bus first, or catches `ConfigurationError`.
 - **Breaking:** `build_worker_manager` always stamps each `WorkerAgentTool`'s communicator and delegator id, and
   refuses, with `ConfigurationError` naming the tool, a tool an earlier build already wired to a different
   communicator ("give each team its own WorkerAgentTool instance"); a refused build stamps nothing. A rebuild with

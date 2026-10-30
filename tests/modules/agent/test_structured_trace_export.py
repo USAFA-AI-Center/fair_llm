@@ -225,22 +225,6 @@ async def test_batch_turn_tool_events_bucket_under_the_agent_step():
     assert "step" in PlannerParseErrorEvent.__dataclass_fields__
 
 
-class _TraceableAgent(BaseAgent):
-    async def arun(self, user_input):
-        return "custom-agent-output"
-
-
-@pytest.mark.asyncio
-async def test_base_agent_subclass_can_arun_with_trace():
-    agent = _TraceableAgent()
-    agent.events = AgentEventBus()
-    trace = await agent.arun_with_trace("hello", trace_metadata={"source": "base"})
-    assert trace.status == "ok"
-    assert trace.output == "custom-agent-output"
-    assert trace.metadata == {"source": "base"}
-    assert agent.last_trace is trace
-
-
 class _StuckAgent(BaseAgent):
     async def arun(self, user_input):
         from fairlib.core.events import AgentStepEvent

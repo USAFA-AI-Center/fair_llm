@@ -304,8 +304,12 @@ class SimpleAgent(BaseAgent):
                 passes the same checks and bus binding as a given executor.
                 A tool that needs a security manager is refused under it, so
                 such an agent passes its own executor.
-            events: The event bus every collaborator emits on. None creates
-                a fresh AgentEventBus. The agent binds this bus into the llm,
+            events: The event bus every collaborator emits on, read back as
+                agent.events. None creates a fresh AgentEventBus; anything
+                that is not an AbstractEventBus is refused with
+                ConfigurationError before anything is bound. The bus is set
+                once: assigning agent.events a different bus later is
+                refused the same way. The agent binds this bus into the llm,
                 planner, and executor; an executor already bound to a
                 different bus is rejected with ConfigurationError, so agents
                 that share an executor must share a bus. Assigning
@@ -371,10 +375,9 @@ class SimpleAgent(BaseAgent):
             raise ConfigurationError(
                 f"memory must be an AbstractMemory; got {type_name(memory)}."
             )
+        # The events setter refuses a non-bus here, before anything binds.
+        self.events = events if events is not None else AgentEventBus()
         self.llm = llm
-        self.events: AbstractEventBus = (
-            events if events is not None else AgentEventBus()
-        )
         # The planner's count is checked against the operator's limit, so the
         # limit is resolved before the first planner.
         self._max_actions_per_turn_limit = exact_int(

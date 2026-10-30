@@ -14,6 +14,7 @@ from fairlib.core.errors import (
 )
 from fairlib.core.generation_options import generation_options_scope
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
+from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.trace import AbstractAgentRunTrace
 from fairlib.core.limits import exact_isinstance, exact_str, exception_text, type_name
@@ -136,6 +137,11 @@ class BaseAgent(ABC):
     workers of any agent type, the summarizer and a tool that calls a model
     with no line of the agent reading them. An arun that is not a coroutine
     function is left as written.
+
+    events is the bus the agent's run publishes on, set once on the agent;
+    arun_with_trace records the run from it, so an agent that traces sets
+    it. On an agent that does not, reading events or calling arun_with_trace
+    raises ConfigurationError.
     """
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
@@ -205,6 +211,58 @@ class BaseAgent(ABC):
         """The description an unset role_description reads as."""
         return "An AI agent."
 
+    # The bus set on this agent, or None while unset; events reads it and
+    # refuses while it is unset.
+    _events: Optional[AbstractEventBus] = None
+
+    @property
+    def events(self) -> AbstractEventBus:
+        """The event bus the agent's run publishes on, which arun_with_trace records.
+
+        It is set once, to an AbstractEventBus: setting anything else, or a
+        different bus when one is set, raises ConfigurationError and keeps
+        the bus the agent had; setting the same bus again changes nothing.
+
+        An unset bus is not a missing attribute: the read raises
+        ConfigurationError, not AttributeError, so hasattr(agent, "events")
+        and getattr(agent, "events", None) raise on an agent with no bus.
+
+        Raises:
+            ConfigurationError: When no bus is set on the agent.
+        """
+        if self._events is None:
+            raise ConfigurationError(
+                f"{type_name(self)} has no event bus: set agent.events to an "
+                "AbstractEventBus before reading it or tracing a run."
+            )
+        return self._events
+
+    @events.setter
+    def events(self, bus: AbstractEventBus) -> None:
+        """Set the agent's bus once; setting the same bus again changes nothing.
+
+        The bus is set once because an agent binds its collaborators to it,
+        and a second bus would leave them publishing where its subscribers
+        no longer listen.
+
+        Raises:
+            ConfigurationError: When bus is not an AbstractEventBus, or when
+                the agent already has a different bus; the agent keeps the
+                bus it had.
+        """
+        if not exact_isinstance(bus, AbstractEventBus):
+            raise ConfigurationError(
+                f"agent.events must be an AbstractEventBus; got {type_name(bus)}."
+            )
+        if self._events is bus:
+            return
+        if self._events is not None:
+            raise ConfigurationError(
+                f"{type_name(self)} already has an event bus; its events is set "
+                "once and cannot be replaced by another bus."
+            )
+        self._events = bus
+
     last_trace: Optional[AbstractAgentRunTrace] = None
 
     async def arun_with_trace(
@@ -220,12 +278,19 @@ class BaseAgent(ABC):
         run's cancellation (a caller's deadline), the trace is stored and the
         original exception is re-raised, so the events recorded up to the
         failure stay readable from last_trace.
+
+        Raises:
+            ConfigurationError: When the agent has no event bus (events),
+                before arun runs.
+            InvalidAgentInputError: When user_input is a Message whose role
+                is not user, before arun runs.
         """
 
-        events = getattr(self, "events", None)
-        if events is None:
+        events = self.events
+        if not exact_isinstance(events, AbstractEventBus):
             raise ConfigurationError(
-                "arun_with_trace requires the agent to expose an event bus at self.events."
+                f"{type_name(self)}.events is {type_name(events)}, not an "
+                "AbstractEventBus, so the run cannot be traced."
             )
         current_request = self._trace_input_text(user_input)
         recorder = TraceRecorder(events, metadata=dict(trace_metadata or {}))
