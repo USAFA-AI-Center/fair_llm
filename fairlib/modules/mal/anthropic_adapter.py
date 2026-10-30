@@ -513,8 +513,3 @@ class AnthropicAdapter(AbstractChatModel):
             # The anthropic SDK client's connection pool holds 1000 connections.
             guaranteed_concurrent_calls=1000,
         )
-
-    def chat(self, messages: List[Message], temperature: float = 0.7) -> str:
-        """Convenience wrapper that returns the response text."""
-        response_message = self.invoke(messages, temperature=temperature)
-        return response_message.content

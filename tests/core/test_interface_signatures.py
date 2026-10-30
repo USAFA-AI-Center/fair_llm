@@ -4,10 +4,11 @@
 import importlib
 import inspect
 import typing
+from collections.abc import AsyncIterator, Iterator
 
 import pytest
 
-from fairlib.core.interfaces.llm import AbstractChatModel, AbstractLanguageModel
+from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractTool
 
 _SHIPPED_ADAPTERS = [
@@ -25,13 +26,18 @@ def test_acall_base_parameter_is_any() -> None:
     assert hints["tool_input"] is typing.Any
 
 
-@pytest.mark.parametrize(
-    "interface",
-    [AbstractChatModel, AbstractLanguageModel],
-    ids=["AbstractChatModel", "AbstractLanguageModel"],
-)
-def test_abstract_astream_is_a_plain_method(interface: type) -> None:
-    assert not inspect.iscoroutinefunction(interface.astream)
+def test_abstract_astream_is_a_plain_method() -> None:
+    assert not inspect.iscoroutinefunction(AbstractChatModel.astream)
+
+
+def test_the_chat_model_types_its_streams_as_iterators() -> None:
+    kinds = {
+        name: typing.get_origin(
+            typing.get_type_hints(getattr(AbstractChatModel, name))["return"]
+        )
+        for name in ("stream", "astream")
+    }
+    assert kinds == {"stream": Iterator, "astream": AsyncIterator}
 
 
 @pytest.mark.parametrize(

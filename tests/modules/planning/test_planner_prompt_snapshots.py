@@ -298,7 +298,6 @@ _BUILDER_HEADERS = {
     "# --- Role and Goal ---",
     "# --- Current Time ---",
     "# --- Available Tools ---",
-    "# --- Available Workers ---",
     "# --- Example Workflows ---",
     "# --- Output Format ---",
 }

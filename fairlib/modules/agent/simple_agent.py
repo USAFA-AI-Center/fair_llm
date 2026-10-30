@@ -33,7 +33,6 @@ from typing import (
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.budget import CostBudget, require_cost_budget
-from fairlib.core.capabilities import AgentCapability
 from fairlib.core.errors import (
     ConfigurationError,
     DegradedResponse,
@@ -261,9 +260,8 @@ class SimpleAgent(BaseAgent):
         memory: AbstractMemory,
         max_steps: int = 10,
         stateless: bool = False,
-        capability: Optional["AgentCapability"] = None,
-        role_description: Optional[str] = None,
         *,
+        role_description: Optional[str] = None,
         tool_executor: Optional[AbstractToolExecutor] = None,
         events: Optional[AbstractEventBus] = None,
         repeat_signature_threshold: Optional[int] = None,
@@ -289,7 +287,6 @@ class SimpleAgent(BaseAgent):
                 anything is bound.
             max_steps: Hard ceiling on reasoning steps per run.
             stateless: If True, memory is cleared before each run (worker use).
-            capability: Optional AgentCapability descriptor.
             role_description: The agent's role, one text in three places:
                 the planner's role definition (written through
                 apply_prompt_configuration), the system message of the
@@ -399,7 +396,6 @@ class SimpleAgent(BaseAgent):
         self.memory = memory
         self.max_steps = max_steps
         self.stateless = stateless
-        self.capability = capability
         self.tool_executor = tool_executor
         self.role_description = role_description
 

@@ -587,8 +587,7 @@ def test_grading_tool_unrecognized_remote_adapter_denied_under_allowlist(
     from fairlib.modules.action.tools.grading_tool import GradeEssayFromRubricTool
 
     class _UnknownRemoteLLM:
-        def chat(self, messages):
-            return "{}"
+        """A model of a type the egress check cannot name."""
 
     registry = ToolRegistry()
     tool = GradeEssayFromRubricTool(_UnknownRemoteLLM(), tmp_path)

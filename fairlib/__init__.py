@@ -191,18 +191,14 @@ _LAZY_LOAD_MAP = {
     "PromptBuilder": "fairlib.core.prompts",
     "PromptItem": "fairlib.core.prompts",
     "RoleDefinition": "fairlib.core.prompts",
-    "WorkerInstruction": "fairlib.core.prompts",
     "FormatInstruction": "fairlib.core.prompts",
     "Example": "fairlib.core.prompts",
     "PromptCapture": "fairlib.core.prompts.models",
     "PromptContent": "fairlib.core.prompts.models",
-    "History": "fairlib.core.history",
-    "AgentCapability": "fairlib.core.capabilities",
     # Core Interfaces (for type hinting and custom implementations)
     "AbstractChatModel": "fairlib.core.interfaces.llm",
     "ModelDescription": "fairlib.core.interfaces.llm",
     "ModelCapabilities": "fairlib.core.interfaces.llm",
-    "AbstractModelManager": "fairlib.core.interfaces.model_manager",
     "AbstractPlanner": "fairlib.core.interfaces.planner",
     "AbstractStreamFilter": "fairlib.core.interfaces.streaming",
     "AbstractTool": "fairlib.core.interfaces.tools",
@@ -214,7 +210,6 @@ _LAZY_LOAD_MAP = {
     "AbstractRetriever": "fairlib.core.interfaces.memory",
     "CrossEncoderScorer": "fairlib.core.interfaces.memory",
     "AbstractEmbedder": "fairlib.core.interfaces.embedder",
-    "AbstractPerception": "fairlib.core.interfaces.perception",
     "AbstractSecurityManager": "fairlib.core.interfaces.security",
     "AbstractCommunicator": "fairlib.core.interfaces.communicator",
     "AbstractCheckpoint": "fairlib.core.interfaces.checkpoint",
@@ -340,9 +335,7 @@ _LAZY_LOAD_MAP = {
     "CodeTestReport": "fairlib.modules.action.tools.code_execution_tool",
     "RunPythonTool": "fairlib.modules.action.tools.run_python_tool",
     "PythonRunResult": "fairlib.modules.action.tools.run_python_tool",
-    # Perception & Security
-    "TextParser": "fairlib.modules.perception.text_parser",
-    "EchoPreprocessor": "fairlib.modules.perception.echo_preprocessor",
+    # Security
     "BasicSecurityManager": "fairlib.modules.security.basic_security_manager",
     # MCP (Model Context Protocol) Components
     "MCPClient": "fairlib.modules.mcp.client.mcp_client",
@@ -550,18 +543,14 @@ __all__ = [
     "PromptBuilder",
     "PromptItem",
     "RoleDefinition",
-    "WorkerInstruction",
     "FormatInstruction",
     "Example",
     "PromptCapture",
     "PromptContent",
-    "History",
-    "AgentCapability",
     # Core Interfaces
     "AbstractChatModel",
     "ModelDescription",
     "ModelCapabilities",
-    "AbstractModelManager",
     "AbstractPlanner",
     "AbstractStreamFilter",
     "AbstractTool",
@@ -573,7 +562,6 @@ __all__ = [
     "AbstractRetriever",
     "CrossEncoderScorer",
     "AbstractEmbedder",
-    "AbstractPerception",
     "AbstractSecurityManager",
     "AbstractCommunicator",
     "AbstractCheckpoint",
@@ -692,9 +680,7 @@ __all__ = [
     "CodeTestReport",
     "RunPythonTool",
     "PythonRunResult",
-    # Perception & Security
-    "TextParser",
-    "EchoPreprocessor",
+    # Security
     "BasicSecurityManager",
     # MCP (Model Context Protocol) Components
     "MCPClient",
@@ -756,13 +742,10 @@ if TYPE_CHECKING:
         PromptBuilder,
         PromptItem,
         RoleDefinition,
-        WorkerInstruction,
         FormatInstruction,
         Example,
     )
     from fairlib.core.prompts.models import PromptCapture, PromptContent
-    from fairlib.core.history import History
-    from fairlib.core.capabilities import AgentCapability
 
     # Core Interfaces
     from fairlib.core.interfaces.llm import (
@@ -770,7 +753,6 @@ if TYPE_CHECKING:
         ModelCapabilities,
         ModelDescription,
     )
-    from fairlib.core.interfaces.model_manager import AbstractModelManager
     from fairlib.core.interfaces.planner import AbstractPlanner
     from fairlib.core.interfaces.streaming import AbstractStreamFilter
     from fairlib.core.interfaces.tools import (
@@ -816,7 +798,6 @@ if TYPE_CHECKING:
         CrossEncoderScorer,
     )
     from fairlib.core.interfaces.embedder import AbstractEmbedder
-    from fairlib.core.interfaces.perception import AbstractPerception
     from fairlib.core.interfaces.security import (
         AbstractSecurityManager,
         require_reached_level,
@@ -1012,9 +993,7 @@ if TYPE_CHECKING:
         ShellTool,
     )
 
-    # Perception & Security
-    from fairlib.modules.perception.text_parser import TextParser
-    from fairlib.modules.perception.echo_preprocessor import EchoPreprocessor
+    # Security
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
     # MCP (Model Context Protocol) Components

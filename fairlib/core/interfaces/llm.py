@@ -2,9 +2,8 @@
 """
 Abstract interfaces for language models in the Model Abstraction Layer.
 
-AbstractLanguageModel covers text-completion models (text in, text out).
 AbstractChatModel covers chat models that operate on a structured list of
-messages and is the primary interface for agentic workflows.
+messages and is the interface for agentic workflows.
 """
 
 import abc
@@ -701,41 +700,6 @@ def declares_response_schema(model: "AbstractChatModel") -> bool:
     """
     declared = model.get_model_capabilities().generation_options
     return type(declared) is frozenset and "response_schema" in declared
-
-
-class AbstractLanguageModel(abc.ABC):
-    """
-    An abstract interface for a text-completion language model: a single
-    string prompt in, a single string completion out.
-    """
-
-    @abc.abstractmethod
-    def invoke(self, prompt: str, **kwargs: Any) -> str:
-        """Makes a single, synchronous call to the language model."""
-        ...
-
-    @abc.abstractmethod
-    async def ainvoke(self, prompt: str, **kwargs: Any) -> str:
-        """Makes a single, asynchronous call to the language model."""
-        ...
-
-    @abc.abstractmethod
-    def stream(self, prompt: str, **kwargs: Any) -> Iterator[str]:
-        """
-        Creates a synchronous generator that streams chunks of the model's response.
-        """
-        ...
-
-    @abc.abstractmethod
-    def astream(self, prompt: str, **kwargs: Any) -> AsyncIterator[str]:
-        """
-        Creates an asynchronous generator that streams chunks of the model's response.
-
-        Declared as a plain method returning the generator; an implementation
-        written as an async generator (async def with yield) conforms, and
-        callers iterate the result with async for rather than awaiting it.
-        """
-        ...
 
 
 # A prefix-tree node: each next character maps to the node after it, or to
@@ -2021,8 +1985,3 @@ class AbstractChatModel(abc.ABC):
                 exception_type_name(exc),
                 exception_text(exc),
             )
-
-    def chat(self, messages: List[Message], temperature: float = 0.7) -> str:
-        """A simplified chat method that returns the response content as a string."""
-        response_message = self.invoke(messages, temperature=temperature)
-        return response_message.content

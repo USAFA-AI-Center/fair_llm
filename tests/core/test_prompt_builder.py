@@ -28,7 +28,6 @@ from fairlib.core.message import Message
 from fairlib.core.prompts import (
     Example,
     FormatInstruction,
-    History,
     PromptBuilder,
     RoleDefinition,
 )
@@ -278,7 +277,6 @@ def test_history_feeds_the_message_list_not_the_system_prompt(
     # History is conversation, not static instruction: it belongs in the message list, so the
     # system prompt string must not carry it.
     convo = [Message("user", "Hello there!"), Message("assistant", "Hi!")]
-    builder.history = History(convo)
     assert "Hello there!" not in builder.build_system_prompt_string()
     messages = builder.build_message_list(convo, "What is the capital of France?")
     assert messages[0].role == "system"
@@ -965,29 +963,6 @@ def test_memory_history_is_not_changed_by_the_join(builder: PromptBuilder) -> No
     builder.build_message_list(history, "Continue.")
     assert history == snapshot
     assert history[-1].metadata == {"fairlib.observation": True}
-
-
-def test_history_render_prints_a_marked_turn_without_the_request_label() -> None:
-    from fairlib.core.message import CORRECTION_MARKER_KEY
-
-    rendered = History(
-        [
-            Message(role="user", content="What is 2 + 3?"),
-            Message(role="assistant", content="Thought: add"),
-            _observation_message("5"),
-            Message(
-                role="user",
-                content="Your previous response was cut off.",
-                metadata={CORRECTION_MARKER_KEY: True},
-            ),
-        ]
-    ).render()
-    assert rendered.split("\n\n") == [
-        "User Request: What is 2 + 3?",
-        "Thought: add",
-        "Observation: 5",
-        "Your previous response was cut off.",
-    ]
 
 
 class _WritingTool(_EchoTool):

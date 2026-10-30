@@ -39,7 +39,7 @@ either refreshes the lock (`uv lock`) and the generated files
 | Layer | Code |
 |---|---|
 | 1. Model interface | `fairlib/modules/mal/` |
-| 2. Core agent capabilities | `fairlib/modules/perception/`, `fairlib/modules/memory/`, `fairlib/modules/action/` |
+| 2. Core agent capabilities | `fairlib/modules/memory/`, `fairlib/modules/action/` |
 | 3. Cognitive and orchestration | `fairlib/modules/planning/`, `fairlib/modules/agent/`, `fairlib/modules/communication/` |
 | 4. Applications | your project, outside this repository |
 

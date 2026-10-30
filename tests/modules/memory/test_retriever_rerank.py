@@ -6,15 +6,12 @@ import itertools
 import json
 import subprocess
 import sys
-import typing
-from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
 import pytest
 
 import fairlib.modules.memory.retriever_rerank as rr_mod
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.llm import AbstractChatModel, AbstractLanguageModel
 
 
 class _Doc:
@@ -186,20 +183,6 @@ def test_construction_refuses_a_rerank_k_below_one(monkeypatch):
             rr_mod.CrossEncoderRerankingRetriever(
                 _FakeBaseRetriever(), _FakeCrossEncoder([]), rerank_k=refused
             )
-
-
-def test_the_model_abcs_type_streaming_alike():
-    kinds = {}
-    for cls in (AbstractLanguageModel, AbstractChatModel):
-        for name in ("stream", "astream"):
-            returns = typing.get_type_hints(getattr(cls, name))["return"]
-            kinds[(cls.__name__, name)] = typing.get_origin(returns)
-    assert kinds == {
-        ("AbstractLanguageModel", "stream"): Iterator,
-        ("AbstractLanguageModel", "astream"): AsyncIterator,
-        ("AbstractChatModel", "stream"): Iterator,
-        ("AbstractChatModel", "astream"): AsyncIterator,
-    }
 
 
 def test_a_score_result_of_the_wrong_length_is_refused(monkeypatch):

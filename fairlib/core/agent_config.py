@@ -36,8 +36,9 @@ from fairlib.core.version import __version__ as fairlib_version
 
 _SUPPORTED_VERSIONS = frozenset({"1.0", "1.1", "1.2", "1.3"})
 # Document versions that may carry the keys a 1.3 document does not
-# (prompts.rendered.date_context and the tool_dispatch record's
-# max_actions_per_turn); _retired_keys_dropped drops them.
+# (prompts.rendered.date_context, prompts.content.worker_instructions and the
+# tool_dispatch record's max_actions_per_turn); _retired_keys_dropped drops
+# them.
 _RETIRED_KEY_VERSIONS = frozenset({"1.0", "1.1", "1.2"})
 CONFIG_RECURSION_MSG = "config nesting exceeds the interpreter's recursion limit"
 # Reject version values whose string form would be pathological to compare.
@@ -110,14 +111,14 @@ def _validated_without_retired_keys(
 def _retired_keys_dropped(data: Any) -> Any:
     """Drop or refuse the retired keys of a document and every node it holds.
 
-    rendered.date_context and resolved_settings.tool_dispatch's
-    max_actions_per_turn are dropped from a 1.0-1.2 document and refused at
-    1.3; the document's own version decides for every manager and worker
-    node inside it, so a nested node without a version follows its
-    document. resolved_settings.sanitizer, in every version, is dropped when
-    it turns nothing on (enabled false) and refused, naming the node's field
-    path, when it turns on the degenerate-output recovery fairlib does not
-    have.
+    rendered.date_context, the prompt content's worker_instructions and
+    resolved_settings.tool_dispatch's max_actions_per_turn are dropped from
+    a 1.0-1.2 document and refused at 1.3; the document's own version
+    decides for every manager and worker node inside it, so a nested node
+    without a version follows its document. resolved_settings.sanitizer,
+    in every version, is dropped when it turns nothing on (enabled false)
+    and refused, naming the node's field path, when it turns on the
+    degenerate-output recovery fairlib does not have.
     """
     if not isinstance(data, dict):
         return data
@@ -191,6 +192,37 @@ def _without_record_count(
     return {**node, "resolved_settings": {**resolved, "tool_dispatch": kept}}
 
 
+def _without_worker_instructions(
+    node: Dict[str, Any], path: str, *, legacy: bool
+) -> Dict[str, Any]:
+    """node without its own prompt content's worker_instructions; refused unless legacy.
+
+    The content is prompts.content, or prompts itself in the flat 1.0 layout
+    PromptsSection accepts. path is the node's field path in the document,
+    so a refusal names the key it refuses.
+    """
+    prompts = node.get("prompts")
+    if not isinstance(prompts, dict):
+        return node
+    flat = "content" not in prompts and "rendered" not in prompts
+    content = prompts if flat else prompts.get("content")
+    if not isinstance(content, dict) or "worker_instructions" not in content:
+        return node
+    retired = (
+        "prompts.worker_instructions" if flat else "prompts.content.worker_instructions"
+    )
+    if not legacy:
+        raise PydanticCustomError(
+            "worker_instructions_retired",
+            "'{path}{retired}' is a 1.0-1.2 key; a 1.3 document does not carry it.",
+            {"path": path, "retired": retired},
+        )
+    kept = {
+        key: value for key, value in content.items() if key != "worker_instructions"
+    }
+    return {**node, "prompts": kept if flat else {**prompts, "content": kept}}
+
+
 def _without_sanitizer(node: Dict[str, Any], path: str) -> Dict[str, Any]:
     """node without its own resolved_settings.sanitizer record; refused when it is enabled.
 
@@ -224,6 +256,7 @@ def _retired_keys_node(
     """Return node without its own retired keys, holding its walked children."""
     result = _without_sanitizer(_without_date_context(node, legacy=legacy), path)
     result = _without_record_count(result, path, legacy=legacy)
+    result = _without_worker_instructions(result, path, legacy=legacy)
     manager = node.get("manager")
     if isinstance(manager, dict):
         walked_manager = walked.get(id(manager), manager)

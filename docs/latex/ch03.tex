@@ -357,7 +357,7 @@ class UserProfile(BaseModel):
 for attempt in range(max_retries):
     try:
         # Call the LLM with the engineered prompt
-        response_text = self.llm.chat(...)
+        response_text = self.llm.invoke(...).content
         # Attempt to validate the response against the Pydantic model
         validated_output = UserProfile.model_validate_json(response_text)
         # If successful, return the validated data

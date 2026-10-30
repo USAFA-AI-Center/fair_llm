@@ -187,10 +187,7 @@ class GridComposition:
                 f"Route {name!r} is not in the routes document; the routes are "
                 f"{', '.join(self.route_names)}."
             )
-        model = self._manager.get_model(name)
-        if not isinstance(model, AbstractChatModel):
-            raise ConfigurationError(f"Route {name!r} is not a chat model.")
-        return model
+        return self._manager.get_model(name)
 
     def build_agent(
         self,

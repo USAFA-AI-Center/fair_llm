@@ -17,7 +17,6 @@ from fairlib.core.prompts.items import (
     RoleDefinition,
     ToolCatalogEntry,
     ToolInstruction,
-    WorkerInstruction,
     entry_name,
     repeated_names,
 )
@@ -91,7 +90,6 @@ class PromptBuilder:
     def __init__(self):
         self.role_definition: Optional[RoleDefinition] = None
         self.tool_instructions: List[ToolInstruction] = []
-        self.worker_instructions: List[WorkerInstruction] = []
         self.format_instructions: List[FormatInstruction] = []
         self.examples: List[Example] = []
         self._temporal_context: Optional[bool] = None
@@ -289,7 +287,7 @@ class PromptBuilder:
         """Build the system prompt string from all configured items.
 
         The sections run Role and Goal, Current Time, Available Tools,
-        Available Workers, Example Workflows, Output Format, so the format
+        Example Workflows, Output Format, so the format
         rules close the prompt. temporal_context True or False beats the
         builder's attribute and the setting; False gives the stable string
         used for export and comparison.
@@ -309,11 +307,6 @@ class PromptBuilder:
             prompt_parts.append(
                 f"# --- Available Tools ---\n{self.render_tool_catalog()}"
             )
-        if self.worker_instructions:
-            rendered_workers = "\n".join(
-                [item.render() for item in self.worker_instructions]
-            )
-            prompt_parts.append(f"# --- Available Workers ---\n{rendered_workers}")
         if self.examples:
             rendered_examples = "\n\n".join(
                 [

@@ -3,7 +3,7 @@
 """Tests for the rubric-aligner grading tools.
 
 Locks the MAL boundary contract: the tools hand Message objects to
-AbstractChatModel.chat (never raw role/content dicts) and wrap the
+AbstractChatModel.ainvoke (never raw role/content dicts) and wrap the
 validated grade in a GradeResult.
 """
 
@@ -48,16 +48,16 @@ _GRADE_JSON = json.dumps(
 
 
 class _RecordingLLM:
-    """Records chat() arguments and returns a fixed valid grade JSON."""
+    """Records the messages of every call and returns a fixed valid grade JSON."""
 
     def __init__(self, response: str = _GRADE_JSON) -> None:
         self.calls = []
         self._response = response
 
     async def ainvoke(self, messages, **kwargs):
-        return Message(role="assistant", content=self.chat(messages))
+        return Message(role="assistant", content=self.reply(messages))
 
-    def chat(self, messages):
+    def reply(self, messages):
         self.calls.append(messages)
         return self._response
 
@@ -496,7 +496,7 @@ def test_a_refused_grade_continues_with_an_assistant_turn_and_a_user_correction(
 ):
     llm = _RecordingLLM()
     responses = iter(["not json at all", _GRADE_JSON])
-    llm.chat = lambda messages: (llm.calls.append(messages), next(responses))[1]
+    llm.reply = lambda messages: (llm.calls.append(messages), next(responses))[1]
     asyncio.run(tool_cls(llm, case).acall(tool_input()))
     second = llm.calls[1]
     assert [m.role for m in second] == ["system", "user", "assistant", "user"]

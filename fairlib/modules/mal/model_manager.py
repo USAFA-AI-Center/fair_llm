@@ -1,9 +1,9 @@
 # <NOT_REVIEWED>
 """Settings-driven registry and factory for MAL model adapters.
 
-ModelManager is the concrete AbstractModelManager: application code asks for a
-configured alias and receives a ready adapter, without importing provider
-modules or knowing how each adapter is constructed.
+ModelManager is the registry: application code asks for a configured alias
+and receives a ready chat adapter, without importing provider modules or
+knowing how each adapter is constructed.
 
 Configuration lives in AppSettings.models (and related api_keys / llm fields).
 Each alias maps to a ModelSettings row with a provider name, model name, and
@@ -11,12 +11,12 @@ optional kwargs. Providers are registered lazily in _PROVIDERS as
 (module, class) pairs so unused adapter stacks are not imported at process
 start.
 
-Adapters are built on first get_model for an alias, validated against the
-requested interface (chat vs text), then cached. The map lock and the cache
-belong to this manager instance; share one manager to share adapters. Each
-alias also has its own lock so concurrent first lookups for different aliases
-do not serialize, while a double-checked pattern prevents duplicate
-construction for the same alias. A ConfigurationError raised while deriving
+Adapters are built on first get_model for an alias, checked to implement
+AbstractChatModel, then cached. The map lock and the cache belong to this
+manager instance; share one manager to share adapters. Each alias also has
+its own lock so concurrent first lookups for different aliases do not
+serialize, while a double-checked pattern prevents duplicate construction for
+the same alias. A ConfigurationError raised while deriving
 kwargs, binding the constructor signature, or constructing the adapter is
 re-raised with the alias name attached; other exception types from the
 adapter constructor pass through unchanged.
@@ -31,12 +31,10 @@ from typing import Callable, Dict, List, Optional, Tuple, Union
 from fairlib.core.config import settings
 from fairlib.core.config_schemas import AppSettings, ModelSettings
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.llm import AbstractChatModel, AbstractLanguageModel
-from fairlib.core.interfaces.model_manager import AbstractModelManager
+from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.limits import exception_text
 
-Model = Union[AbstractChatModel, AbstractLanguageModel]
-AdapterFactory = Callable[..., Model]
+AdapterFactory = Callable[..., object]
 LazyFactory = Tuple[str, str]
 
 _PROVIDERS: Dict[str, Union[AdapterFactory, LazyFactory]] = {
@@ -58,7 +56,7 @@ _PROVIDERS: Dict[str, Union[AdapterFactory, LazyFactory]] = {
 }
 
 
-class ModelManager(AbstractModelManager):
+class ModelManager:
     """Resolve configured model aliases into cached MAL adapters.
 
     Typical use:
@@ -68,7 +66,6 @@ class ModelManager(AbstractModelManager):
             ...
         chat = manager.get_model()                    # settings.default_model
         chat = manager.get_model("my_alias")           # AbstractChatModel
-        text = manager.get_model("my_alias", "text")   # AbstractLanguageModel
 
     The manager does not talk to providers itself. Every adapter constructor
     takes the same shape: model_name, optional timeout, optional options
@@ -77,13 +74,12 @@ class ModelManager(AbstractModelManager):
     their own spellings and refusals. The manager binds those kwargs against
     the constructor so typos fail before construction, then calls the
     factory. Successful instances stay in _models for the life of the
-    manager; later get_model calls return the same object after re-checking
-    the requested interface.
+    manager; later get_model calls return the same object.
     """
 
     def __init__(self, app_settings: AppSettings = settings) -> None:
         self.settings = app_settings
-        self._models: Dict[str, Model] = {}
+        self._models: Dict[str, AbstractChatModel] = {}
         self._model_lock = Lock()
         self._model_locks: Dict[str, Lock] = {}
 
@@ -95,30 +91,21 @@ class ModelManager(AbstractModelManager):
         """
         return list(self.settings.models)
 
-    def get_model(
-        self, model_id: Optional[str] = None, model_type: str = "chat"
-    ) -> Union[AbstractChatModel, AbstractLanguageModel]:
+    def get_model(self, model_id: Optional[str] = None) -> AbstractChatModel:
         """Return the cached adapter configured for model_id.
 
         Args:
             model_id: Alias key from settings.models. None resolves to
                 settings.default_model.
-            model_type: "chat" (default) requires AbstractChatModel;
-                "text" requires AbstractLanguageModel.
 
         Returns:
             The cached adapter instance for that alias.
 
         Raises:
-            ConfigurationError: Unknown model_type, unknown alias (or a
-                dangling default_model), adapter does not implement the
-                requested interface, unsupported provider, or
-                invalid/mismatched constructor kwargs.
+            ConfigurationError: Unknown alias (or a dangling default_model),
+                adapter does not implement AbstractChatModel, unsupported
+                provider, or invalid/mismatched constructor kwargs.
         """
-        if model_type not in {"chat", "text"}:
-            raise ConfigurationError(
-                f"Unknown model type {model_type!r}; expected 'chat' or 'text'."
-            )
         from_default = model_id is None
         if from_default:
             model_id = self.settings.default_model
@@ -129,12 +116,6 @@ class ModelManager(AbstractModelManager):
                 )
             raise ConfigurationError(f"Model {model_id!r} is not configured.")
 
-        expected_type = (
-            AbstractChatModel if model_type == "chat" else AbstractLanguageModel
-        )
-        interface_error = (
-            f"Model {model_id!r} does not implement the {model_type!r} model interface."
-        )
         # Map lock is only held for a dictionary read or write. Per-alias lock
         # is held across construction (local models can take minutes), so
         # building one alias never blocks a lookup of another.
@@ -147,16 +128,15 @@ class ModelManager(AbstractModelManager):
                 with self._model_lock:
                     model = self._models.get(model_id)
                 if model is None:
-                    model = self._build_model(model_id, self.settings.models[model_id])
+                    built = self._build_model(model_id, self.settings.models[model_id])
                     # Failed interface check leaves nothing cached.
-                    if not isinstance(model, expected_type):
-                        raise ConfigurationError(interface_error)
+                    if not isinstance(built, AbstractChatModel):
+                        raise ConfigurationError(
+                            f"Model {model_id!r} does not implement AbstractChatModel."
+                        )
+                    model = built
                     with self._model_lock:
                         self._models[model_id] = model
-
-        # Cache hit was validated for the first caller's model_type, not this one.
-        if not isinstance(model, expected_type):
-            raise ConfigurationError(interface_error)
         return model
 
     def _resolve_factory(self, provider: str) -> AdapterFactory:
@@ -202,7 +182,7 @@ class ModelManager(AbstractModelManager):
             kwargs.setdefault("api_key", api_key)
         return kwargs
 
-    def _build_model(self, model_id: str, config: ModelSettings) -> Model:
+    def _build_model(self, model_id: str, config: ModelSettings) -> object:
         """Construct one adapter; the caller stores the result in the cache."""
         provider = config.provider.lower()
         factory = self._resolve_factory(provider)

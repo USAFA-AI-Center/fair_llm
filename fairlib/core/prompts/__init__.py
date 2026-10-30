@@ -4,8 +4,8 @@
 The package is split by concern: item value types in items, the wire models
 (PromptContent, PromptRendered, PromptsSection, PromptCapture) in models,
 PromptBuilder in builders, and schema-to-text rendering in schema_render.
-Every public name, including History and AgentCapability from their own
-modules, is lazily re-exported here so "from fairlib.core.prompts import X" works.
+Every public name is lazily re-exported here, so
+"from fairlib.core.prompts import X" works.
 """
 
 from __future__ import annotations
@@ -19,7 +19,6 @@ _LAZY_LOAD_MAP = {
     "RoleDefinition": "fairlib.core.prompts.items",
     "ToolInstruction": "fairlib.core.prompts.items",
     "ToolCatalogEntry": "fairlib.core.prompts.items",
-    "WorkerInstruction": "fairlib.core.prompts.items",
     "FormatInstruction": "fairlib.core.prompts.items",
     "Example": "fairlib.core.prompts.items",
     # Schema-to-text rendering
@@ -36,9 +35,6 @@ _LAZY_LOAD_MAP = {
     "PromptRendered": "fairlib.core.prompts.models",
     "PromptsSection": "fairlib.core.prompts.models",
     "PromptCapture": "fairlib.core.prompts.models",
-    # Re-exports from sibling modules
-    "History": "fairlib.core.history",
-    "AgentCapability": "fairlib.core.capabilities",
 }
 
 __all__ = [
@@ -46,7 +42,6 @@ __all__ = [
     "RoleDefinition",
     "ToolInstruction",
     "ToolCatalogEntry",
-    "WorkerInstruction",
     "FormatInstruction",
     "Example",
     "render_schema_fields",
@@ -60,8 +55,6 @@ __all__ = [
     "PromptRendered",
     "PromptsSection",
     "PromptCapture",
-    "History",
-    "AgentCapability",
 ]
 
 
@@ -81,8 +74,6 @@ def __dir__() -> list[str]:
 
 
 if TYPE_CHECKING:
-    from fairlib.core.capabilities import AgentCapability
-    from fairlib.core.history import History
     from fairlib.core.prompts.builders import PromptBuilder
     from fairlib.core.prompts.items import (
         Example,
@@ -91,7 +82,6 @@ if TYPE_CHECKING:
         RoleDefinition,
         ToolCatalogEntry,
         ToolInstruction,
-        WorkerInstruction,
     )
     from fairlib.core.prompts.models import (
         PromptCapture,

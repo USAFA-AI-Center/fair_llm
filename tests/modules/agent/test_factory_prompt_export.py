@@ -2115,6 +2115,109 @@ def test_a_1_3_document_with_rendered_date_context_is_refused(tmp_path):
         AgentFactory.read_document(str(path))
 
 
+def _document_with_worker_instructions(version: str) -> dict:
+    content = {
+        "role_definition": "You coordinate.",
+        "worker_instructions": [{"name": "Researcher", "role_description": "Finds."}],
+    }
+    return {
+        "version": version,
+        "type": "agent",
+        "prompts": {"content": content},
+        "agent": {"tools": []},
+    }
+
+
+def test_a_1_2_document_with_worker_instructions_loads_without_them(tmp_path):
+    path = tmp_path / "agent.json"
+    path.write_text(json.dumps(_document_with_worker_instructions("1.2")))
+    document = AgentFactory.read_document(str(path))
+    assert document.version == "1.2"
+    assert document.prompts.content.role_definition == "You coordinate."
+    assert "worker_instructions" not in document.prompts.content.model_dump()
+
+
+def test_a_flat_1_0_prompts_layout_with_worker_instructions_loads_without_them(
+    tmp_path,
+):
+    path = tmp_path / "agent.json"
+    flat = {
+        "version": "1.0",
+        "type": "agent",
+        "prompts": {"role_definition": "Flat.", "worker_instructions": []},
+        "agent": {"tools": []},
+    }
+    path.write_text(json.dumps(flat))
+    document = AgentFactory.read_document(str(path))
+    assert document.prompts.content.role_definition == "Flat."
+    assert "worker_instructions" not in document.prompts.content.model_dump()
+
+
+def test_a_1_3_document_with_worker_instructions_is_refused(tmp_path):
+    path = tmp_path / "agent.json"
+    path.write_text(json.dumps(_document_with_worker_instructions("1.3")))
+    with pytest.raises(
+        ConfigurationError, match="worker_instructions' is a 1.0-1.2 key"
+    ):
+        AgentFactory.read_document(str(path))
+
+
+def test_a_version_less_document_with_worker_instructions_is_refused():
+    from fairlib.core.agent_config import parse_agent_document
+
+    document = _document_with_worker_instructions("1.3")
+    del document["version"]
+    with pytest.raises(
+        ConfigurationError, match="worker_instructions' is a 1.0-1.2 key"
+    ):
+        parse_agent_document(document)
+
+
+def test_a_1_3_worker_with_worker_instructions_is_refused_by_its_path(tmp_path):
+    path = tmp_path / "multi.json"
+    worker = _document_with_worker_instructions("1.3")
+    del worker["version"]
+    manager = {"type": "agent", "agent": {"tools": []}, "workers": {"w": worker}}
+    path.write_text(
+        json.dumps({"version": "1.3", "type": "multi_agent", "manager": manager})
+    )
+    with pytest.raises(
+        ConfigurationError,
+        match=r"'manager\.workers\.w\.prompts\.content\.worker_instructions' is a",
+    ):
+        AgentFactory.read_document(str(path))
+
+
+def test_a_1_3_flat_prompts_layout_with_worker_instructions_is_refused_by_its_path(
+    tmp_path,
+):
+    path = tmp_path / "agent.json"
+    flat = {
+        "version": "1.3",
+        "type": "agent",
+        "prompts": {"role_definition": "Flat.", "worker_instructions": []},
+        "agent": {"tools": []},
+    }
+    path.write_text(json.dumps(flat))
+    with pytest.raises(
+        ConfigurationError, match=r"'prompts\.worker_instructions' is a 1\.0-1\.2 key"
+    ):
+        AgentFactory.read_document(str(path))
+
+
+def test_a_1_2_worker_with_worker_instructions_loads_without_them(tmp_path):
+    path = tmp_path / "multi.json"
+    worker = _document_with_worker_instructions("1.2")
+    del worker["version"]
+    manager = {"type": "agent", "agent": {"tools": []}, "workers": {"w": worker}}
+    path.write_text(
+        json.dumps({"version": "1.2", "type": "multi_agent", "manager": manager})
+    )
+    document = AgentFactory.read_document(str(path))
+    content = document.manager.workers["w"].prompts.content
+    assert "worker_instructions" not in content.model_dump()
+
+
 def test_another_unknown_rendered_key_is_refused_at_every_version(tmp_path):
     for version in ("1.2", "1.3"):
         path = tmp_path / f"agent_{version}.json"

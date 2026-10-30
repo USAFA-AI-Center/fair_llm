@@ -125,8 +125,8 @@ project follows Semantic Versioning 2.0.0 as
   `REPEATED_CALL` trip): `LoopGuardStoppedError` follows the trip's event, the turn that made the call is committed,
   and no note is.
 - **Breaking:** `SimpleAgent`'s `tool_executor` is keyword-only and optional, and `memory` stays required in position
-  3: the signature is `SimpleAgent(llm, planner, memory, max_steps=10, stateless=False, capability=None,
-  role_description=None, *, tool_executor=None, events=None, ...)`. None for `tool_executor` gives a `ToolExecutor` over
+  3: the signature is `SimpleAgent(llm, planner, memory, max_steps=10, stateless=False, *, role_description=None,
+  tool_executor=None, events=None, ...)`. None for `tool_executor` gives a `ToolExecutor` over
   `planner.tool_registry` (over a fresh empty `ToolRegistry` when the planner's registry is None), with no security
   manager, under the same registry and event-bus checks and binding as a given executor, and assigning
   `agent.tool_executor = None` follows the same rule. A given executor is used as given, and an executor over a
@@ -930,8 +930,7 @@ project follows Semantic Versioning 2.0.0 as
   output) and allows `final_answer` only when the observations show
   everything the request asks for, a change confirmation answering only the
   request to make the change. Memory recognizes an observation by
-  `OBSERVATION_MARKER_KEY` alone, read through `has_marker`; `History.render`
-  prints a framework-marked turn without the "User Request:" label; the
+  `OBSERVATION_MARKER_KEY` alone, read through `has_marker`; the
   summarizer's transcript labels an observation `observation:` and a correction
   `correction:`; `arun` refuses a user `Message` that carries a framework marker
   key. A `Message.tool_calls` entry is copied and stored read-only when the
@@ -2302,8 +2301,6 @@ project follows Semantic Versioning 2.0.0 as
   write's own error.
 - A record ABC's read member declared as `X | None` is checked as optional, and one declared as a union of two
   non-None types is refused with `ConfigurationError` naming it.
-- `AbstractLanguageModel.stream` and `astream` are typed `Iterator[str]` and `AsyncIterator[str]`, matching
-  `AbstractChatModel`'s `Iterator[Message]` and `AsyncIterator[Message]`.
 - `Message.to_dict` returns each tool call as JSON data (its lists as lists), so a stored turn whose tool call
   holds a list saves as strict JSON.
 - A completed job whose final session save fails keeps its answer and completes succeeded; the save failure is
@@ -3522,6 +3519,30 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Removed
 
+- **Breaking:** `AbstractPerception`, `TextParser` and `EchoPreprocessor` are removed, with
+  `fairlib.core.interfaces.perception` and `fairlib.modules.perception`; no seam accepted a perception component.
+  Migration: screen input through the security manager's input scan, and carry multimodal input as `Message` content.
+- **Breaking:** `AgentCapability` (`fairlib.core.capabilities`) and `SimpleAgent`'s `capability=` keyword are removed;
+  nothing read them. `SimpleAgent`'s `role_description` is keyword-only. Migration: drop `capability=`, and pass
+  `role_description=` by name.
+- **Breaking:** `History` (`fairlib.core.history`, the `fairlib.modules.memory.history` shim, and its `fairlib` and
+  `fairlib.core.prompts` exports) is removed; no planner rendered through it. Migration: the planner builds its message
+  list from memory, and `PromptBuilder.build_message_list` renders a history.
+- **Breaking:** `fairlib.modules.learning` (`ModelSelector`) is removed. Migration: choose a model alias in settings
+  and get it with `ModelManager.get_model(alias)`.
+- **Breaking:** `AbstractChatModel.chat` and `AnthropicAdapter`'s override are removed. Migration: call
+  `invoke(messages)` or `ainvoke(messages)` and read `.content`; set temperature in the model's settings or call
+  options.
+- **Breaking:** `AbstractLanguageModel` and `ModelManager.get_model`'s `model_type` argument are removed.
+  `get_model(model_id=None)` returns an `AbstractChatModel` and refuses, with `ConfigurationError`, an adapter that
+  does not implement it. Migration: drop the second argument.
+- **Breaking:** `AbstractModelManager` (`fairlib.core.interfaces.model_manager`) and its root export are removed;
+  `ModelManager` is the exported class. Migration: import and type against `ModelManager`.
+- **Breaking:** `WorkerInstruction`, `PromptBuilder.worker_instructions` and the "Available Workers" prompt section are
+  removed; the tool catalog the `WorkerAgentTool`s generate already names every worker. The prompt content's
+  `worker_instructions` key is dropped from a 1.0-1.2 agent config document and refused, naming its path, in a 1.3
+  or version-less document. Migration: delete the key from 1.3 documents, and describe a worker through its
+  `WorkerAgentTool`.
 - **Breaking:** `fairlib.chaos` is removed: `FaultInjector`, `ChaosScenario`, `ChaosSeed`, `SeededRNG`, `ChaosEventBus`,
   `ChaosRunAbortError`, `FaultKind`, `ScheduledStepResult`, `get_scenario` and `registered_scenarios`. The breaker,
   timeout, event-bus isolation, validator-retry and session-restore behaviours it exercised are tested on their own

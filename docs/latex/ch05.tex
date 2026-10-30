@@ -152,13 +152,10 @@ underlying language model.
     reply may hold (1 by default).
   \end{itemize}
 \item
-  \texttt{core/prompts.py}: The complete prompt engineering system lives in a single
-  module in the core layer. \texttt{PromptBuilder} (and its subclass
-  \texttt{ManagerPromptBuilder}) are defined alongside all prompt item types:
-  \texttt{RoleDefinition}, \texttt{FormatInstruction}, \texttt{StrictFormatInstruction},
-  \texttt{ToolInstruction}, \texttt{WorkerInstruction}, \texttt{EnhancedWorkerInstruction},
-  \texttt{Example}, \texttt{DelegationExample}, \texttt{History}, and
-  \texttt{AgentCapability}. The prompt builder
+  \texttt{core/prompts/}: The prompt engineering package in the core layer.
+  \texttt{PromptBuilder} is defined alongside the prompt item types:
+  \texttt{RoleDefinition}, \texttt{FormatInstruction}, \texttt{ToolInstruction}
+  and \texttt{Example}. The prompt builder
   assembles reusable components into a system prompt, while the planner
   decides how that prompt is combined with history and the current user
   turn.
@@ -182,18 +179,12 @@ underlying language model.
   workers, you can elevate a SimpleAgent to a ManagerAgent.
 \end{itemize}
 
-\section{The Agent's Body: Perception, Action, and Memory}\label{the-agents-body-perception-action-and-memory}
+\section{The Agent's Body: Action and Memory}\label{the-agents-body-action-and-memory}
 
-These modules represent how the agent perceives, acts upon, and
-remembers its environment.
+These modules represent how the agent acts upon and remembers its
+environment.
 
 \begin{itemize}
-\item
-  \textbf{The Senses (modules/perception/)}: This is the
-  agent's first point of contact with the world.
-  Components like TextParser implement the AbstractPerception interface
-  to clean, normalize, and prepare raw data before it's
-  passed to the brain.
 \item
   \textbf{The Hands (modules/action/)}: This is how the agent gets
   things done.

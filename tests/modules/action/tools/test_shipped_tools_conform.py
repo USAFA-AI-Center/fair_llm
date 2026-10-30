@@ -111,10 +111,6 @@ class FakeLLM:
             return "this is not the JSON you asked for"
         return self.reply
 
-    def chat(self, messages: List[Message]) -> str:
-        time.sleep(_COLLABORATOR_SECONDS)
-        return self._answer(messages)
-
     async def ainvoke(self, messages: List[Message], **kwargs) -> Message:
         await asyncio.sleep(_COLLABORATOR_SECONDS)
         return Message(role="assistant", content=self._answer(messages))

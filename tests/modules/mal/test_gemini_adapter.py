@@ -610,13 +610,6 @@ class TestCapabilities:
         assert DEFAULT_GEMINI_HOST == ("generativelanguage.googleapis.com", 443)
 
 
-class TestChat:
-    def test_chat_returns_the_text(self):
-        adapter, client, _ = _make_adapter()
-        client.models.generate_content.return_value = _response(text="hello there")
-        assert adapter.chat([Message(role="user", content="hi")]) == "hello there"
-
-
 # Live call. It runs only when a key is present in the environment
 # (GEMINI_API_KEY or GOOGLE_API_KEY) and skips on its own otherwise; it is
 # the proof that the adapter speaks to the real service, not to a fake.

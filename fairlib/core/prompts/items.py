@@ -138,17 +138,6 @@ class ToolCatalogEntry(ToolInstruction):
         return self._rendered
 
 
-class WorkerInstruction(PromptItem):
-    """Describes a single available worker agent."""
-
-    def __init__(self, name: str, role_description: str):
-        self.name = name
-        self.role_description = role_description
-
-    def render(self) -> str:
-        return f"- {self.name}: {self.role_description}"
-
-
 class FormatInstruction(PromptItem):
     """One instruction on how the model should format its response.
 
@@ -190,7 +179,6 @@ __all__ = [
     "RoleDefinition",
     "ToolInstruction",
     "ToolCatalogEntry",
-    "WorkerInstruction",
     "FormatInstruction",
     "Example",
 ]

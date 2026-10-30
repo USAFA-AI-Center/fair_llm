@@ -21,7 +21,6 @@ from fairlib.core.prompts.items import (
     Example,
     FormatInstruction,
     RoleDefinition,
-    WorkerInstruction,
     entry_name,
     repeated_names,
 )
@@ -43,15 +42,6 @@ def _validate_mandatory_instructions_list(value: Any) -> Any:
                 {"item": repr(item)},
             )
     return value
-
-
-class WorkerInstructionEntry(BaseModel):
-    """One worker description in prompt content."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    name: str
-    role_description: str
 
 
 class PromptEntry(BaseModel):
@@ -82,7 +72,6 @@ class PromptContent(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     role_definition: Optional[str] = None
-    worker_instructions: List[WorkerInstructionEntry] = Field(default_factory=list)
     format_instructions: List[Union[str, PromptEntry]] = Field(default_factory=list)
     examples: List[Union[str, PromptEntry]] = Field(default_factory=list)
     temporal_context: Optional[StrictBool] = None
@@ -120,7 +109,7 @@ class PromptContent(BaseModel):
     def _coerce_null_lists(cls, data: Any) -> Any:
         """Treat null list fields as empty lists for load resilience."""
         if isinstance(data, dict):
-            for key in ("worker_instructions", "format_instructions", "examples"):
+            for key in ("format_instructions", "examples"):
                 if data.get(key) is None:
                     data = dict(data)
                     data[key] = []
@@ -147,12 +136,6 @@ class PromptContent(BaseModel):
             role_text = builder.role_definition.text or None
         return cls(
             role_definition=role_text,
-            worker_instructions=[
-                WorkerInstructionEntry(
-                    name=wi.name, role_description=wi.role_description
-                )
-                for wi in builder.worker_instructions
-            ],
             format_instructions=[_entry_for(fi) for fi in builder.format_instructions],
             examples=[_entry_for(ex) for ex in builder.examples],
             temporal_context=builder.temporal_context,
@@ -165,11 +148,6 @@ class PromptContent(BaseModel):
             role = RoleDefinition(self.role_definition)
         builder.role_definition = role
         builder.temporal_context = self.temporal_context
-        builder.worker_instructions.clear()
-        builder.worker_instructions.extend(
-            WorkerInstruction(w.name, w.role_description)
-            for w in self.worker_instructions
-        )
         builder.format_instructions.clear()
         builder.format_instructions.extend(
             FormatInstruction(entry)

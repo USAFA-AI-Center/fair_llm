@@ -19,7 +19,7 @@ The FAIR framework is built on four core principles that guide its architecture 
   * **Retrieval-Augmented Generation (RAG)**: Easily ground agents in your own documents and data. The framework includes all necessary components for a robust RAG pipeline, including document loaders, text splitters, embedders (`SentenceTransformerEmbedder`), and two queryable vector store backends (`FaissVectorStore` and `ChromaDBVectorStore`) made available to the agent through the `RAGQueryTool`. Retrieved hits are numbered `[S1]..[Sn]` with a cite-only instruction; the tool accumulates a session-scoped `grounded_context` so answers can be verified after multiple retrieves. `CitationVerifier` then checks generated citations and reports a fabrication rate that distinguishes `not_found` from `could_not_check` and `source_unreachable`. External locator lookup is an optional `AbstractSourceLookup` extension point. See `demos/rag/demo_two_sided_grounding.py`. FAISS is the recommended default backend.
   * **Pluggable Model Support**: The **Model Abstraction Layer (MAL)** features concrete adapters for **OpenAI**, **Anthropic**, **Google Gemini**, **HuggingFace Transformers**, **Ollama** (local models), and **LoadBalancerAdapter** (distributed vLLM inference clusters), allowing for unparalleled flexibility in model selection and deployment topology.
   * **Modular & Extensible by Design**: Every core component (LLM, Memory, Tools, Planner) is defined by an `Abstract` base class in the `core/interfaces/` directory. This interface-driven design makes the framework easy to extend and customize.
-  * **Prompt Engineering System**: A first-class prompt engineering system lives in `core/prompts/`, providing composable building blocks: `PromptBuilder`, `RoleDefinition`, `FormatInstruction`, `Example`, `ToolInstruction`, `WorkerInstruction`, and more. Planners merge their own mandatory format instructions with the application content these blocks provide, so prompt content and parse format cannot drift apart.
+  * **Prompt Engineering System**: A first-class prompt engineering system lives in `core/prompts/`, providing composable building blocks: `PromptBuilder`, `RoleDefinition`, `FormatInstruction`, `Example`, `ToolInstruction`, and more. Planners merge their own mandatory format instructions with the application content these blocks provide, so prompt content and parse format cannot drift apart.
   * **MCP (Model Context Protocol) Integration**: A full `modules/mcp/` package provides first-class support for MCP tool servers. Agents can combine local FAIR tools with tools from any MCP-compatible server (stdio or SSE transport) by connecting an `MCPToolRegistry` to each server with `add_server(MCPServerConfig(...))` and combining it with a local `ToolRegistry` in a `CompositeToolRegistry`. MCP connections are configured in code through `MCPServerConfig`.
   * **Streaming Responses**: Opt-in end-to-end token streaming through the agent loop. Enable `streaming.enabled` (or pass `stream=True` to a planner or `SimpleAgent`) and every model call is consumed incrementally and published as typed events (`ModelStreamStartEvent`, `ModelStreamChunkEvent`, `ModelStreamEndEvent`) on the agent event bus, and the planner states each stream's wire format on `ModelStreamStartEvent.reply_format`. A chat surface builds one filter per planner stream with `final_answer_stream_filter(event.reply_format)` (`KVFinalAnswerStreamFilter` for the text path of a `reply_format=KEY_VALUE` planner, `JsonFinalAnswerStreamFilter` for the text path of a `reply_format=JSON_ACTION` planner at any per-turn count and for every constrained call) to extract just the final-answer text; a stream that states no format gets no filter and the surface prints the returned answer. The run's return value is unchanged. See `demos/events/demo_streaming_agent.py`.
   * **Secure by Design**: The `BasicSecurityManager` screens input, enforces opt-in capability grants and an egress allowlist, and runs tools and model-written code in child processes: a tool declares `IsolationLevel.BOUNDED` to run under compute bounds, or `IsolationLevel.ISOLATED` to run in a child confined by Landlock and seccomp on Linux, and `asandbox_code_execution` runs model-written code only in an isolated child. `ShellTool` runs every command, and `CodeExecutionTool` and `RunPythonTool` every run of a file, in an isolated child. See [Security](#security).
@@ -525,10 +525,10 @@ Our comprehensive developer's guide, **"A Guide to the FAIR Agentic Framework"**
 The FAIR Agentic Framework is organized into a modular architecture. Below is an overview of the most critical components:
 
   * `core/`: Contains the architectural DNA of the framework.
-      * `interfaces/`: Abstract Base Classes defining the "contract" for every major component (`AbstractChatModel`, `AbstractPlanner`, `AbstractMemory`, `AbstractTool`, `AbstractEmbedder`, `AbstractPerception`, `AbstractSecurityManager`). This is the key to the framework's modularity.
+      * `interfaces/`: Abstract Base Classes defining the "contract" for every major component (`AbstractChatModel`, `AbstractPlanner`, `AbstractMemory`, `AbstractTool`, `AbstractEmbedder`, `AbstractSecurityManager`). This is the key to the framework's modularity.
       * `message.py`: Core conversational data structures - `Message`, `Thought`, `Action`, `Observation`, and `FinalAnswer` - that flow between all components.
       * `types.py`: Domain data types such as `Document`, `GradingCriterion`, and `FinalGrade`.
-      * `prompts/`: The prompt engineering package - prompt item types in `items.py`, builders in `builders.py`, and lazy compatibility re-exports from `__init__.py`. `History` now lives under memory and `AgentCapability` under the capability surface while remaining importable from `fairlib.core.prompts`.
+      * `prompts/`: The prompt engineering package - prompt item types in `items.py`, builders in `builders.py`, the wire models in `models.py`, and lazy re-exports of every public name from `__init__.py`.
       * `base_agent.py`: The abstract `BaseAgent` class all agents inherit from.
       * `config.py` / `config_schemas.py`: Pydantic-validated configuration loading, and the `MCPServerConfig` schema.
   * `modules/`: Contains the concrete implementations of the interfaces.
@@ -538,9 +538,7 @@ The FAIR Agentic Framework is organized into a modular architecture. Below is an
       * `mcp/`: Full **Model Context Protocol** support - `MCPClient`, `MCPToolAdapter`, `MCPToolRegistry`, and `MCPServer`. Supports both `stdio` and `SSE` transports.
       * `action/`: The `ToolExecutor`, `ToolRegistry`, `CompositeToolRegistry` (merges multiple registries for hybrid local+MCP setups), and the tool library - built-in tools (`SafeCalculatorTool`, the rooted file tools `ReadFileTool`, `ListDirTool`, `GlobTool`, `GrepTool`, `WriteFileTool` (creates a new file), `EditFileTool` (replaces one exact, unique substring of an existing file) and `ReplaceFileTool` (replaces an existing file's whole text), and `ShellTool`, which runs every command in an isolated child) and domain tools (`RAGQueryTool`, `GradeEssayFromRubricTool`, `GradeCodeFromRubricTool`, `CodeExecutionTool`, `RunPythonTool`, `AdvancedCalculusTool`). Web search, plotting and web data extraction come from an MCP server's tools, configured with `MCPServerConfig` and merged in through `CompositeToolRegistry`.
       * `memory/`: Short-term (`WorkingMemory`, `SummarizingMemory`) and long-term/RAG memory components (`FaissVectorStore`, `ChromaDBVectorStore`, `InMemoryVectorStore`, `SentenceTransformerEmbedder`, `SimpleRetriever`, `CrossEncoderRerankingRetriever`), all importable from `fairlib`.
-      * `perception/`: Input preprocessing components (`TextParser`, `EchoPreprocessor`).
       * `communication/`: Agent-to-agent communication (`InMemoryCommunicator`).
-      * `learning/`: Model selection and learning utilities.
       * `security/`: The `BasicSecurityManager` and the bounded and isolated child runner behind it (the runner, the child worker, Landlock and seccomp confinement, and the code-run entry point).
   * `config/`: Centralized YAML configuration (`settings.yml`).
   * `utils/`: Utility code - `document_processor`, `chunking` and `response_pool`.
@@ -561,8 +559,6 @@ fair_llm/
 |   |   |   |-- executor.py
 |   |   |   |-- llm.py
 |   |   |   |-- memory.py
-|   |   |   |-- model_manager.py
-|   |   |   |-- perception.py
 |   |   |   |-- planner.py
 |   |   |   |-- security.py
 |   |   |   `-- tools.py
@@ -570,7 +566,7 @@ fair_llm/
 |   |   |-- config.py
 |   |   |-- config_schemas.py      (includes MCPServerConfig)
 |   |   |-- message.py
-|   |   |-- prompts/               (prompt items + builders + compatibility re-exports)
+|   |   |-- prompts/               (prompt items + builders + wire models)
 |   |   `-- types.py
 |   |-- modules/
 |   |   |-- action/
@@ -593,8 +589,6 @@ fair_llm/
 |   |   |   `-- worker_tool.py             (WorkerAgentTool)
 |   |   |-- communication/
 |   |   |   `-- in_memory_communicator.py
-|   |   |-- learning/
-|   |   |   `-- model_selector.py
 |   |   |-- mal/
 |   |   |   |-- anthropic_adapter.py
 |   |   |   |-- gemini_adapter.py
@@ -618,9 +612,6 @@ fair_llm/
 |   |   |   |-- vector_chroma.py           (ChromaDB)
 |   |   |   |-- vector_faiss.py
 |   |   |   `-- vector_inmemory.py
-|   |   |-- perception/
-|   |   |   |-- echo_preprocessor.py
-|   |   |   `-- text_parser.py
 |   |   |-- planning/
 |   |   |   |-- example_turns.py           (splits a worked example into turns)
 |   |   |   |-- key_value_reply.py         (the key-value reply format)

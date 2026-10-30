@@ -12,7 +12,7 @@ import pytest
 
 from fairlib.core.config_schemas import APIKeys, ModelSettings
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.llm import AbstractChatModel, AbstractLanguageModel
+from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.modules.mal import model_manager as manager_module
 from fairlib.modules.mal.model_manager import ModelManager
 
@@ -564,15 +564,13 @@ def test_rejects_credentials_in_nested_adapter_options(options):
         manager.get_model("remote")
 
 
-def test_rejects_unknown_model_id_type_and_provider():
+def test_rejects_unknown_model_id_and_provider():
     manager = ModelManager(
         _settings({"bad": ModelSettings(provider="unknown", model_name="model")})
     )
 
     with pytest.raises(ConfigurationError, match="not configured"):
         manager.get_model("missing")
-    with pytest.raises(ConfigurationError, match="Unknown model type"):
-        manager.get_model("bad", "embedding")
     with pytest.raises(ConfigurationError, match="Unsupported model provider"):
         manager.get_model("bad")
 
@@ -757,7 +755,7 @@ def test_load_balancer_hostile_generation_options_failure_is_typed():
         manager.get_model("lb_bad")
 
 
-def test_rejects_model_that_does_not_implement_requested_interface(monkeypatch):
+def test_rejects_a_model_that_is_not_a_chat_model(monkeypatch):
     calls = []
 
     def build(**_kwargs):
@@ -775,46 +773,6 @@ def test_rejects_model_that_does_not_implement_requested_interface(monkeypatch):
         manager.get_model("local")
 
     assert len(calls) == 2
-
-
-class _TextModel(AbstractLanguageModel):
-    def invoke(self, prompt, **kwargs):
-        return prompt
-
-    async def ainvoke(self, prompt, **kwargs):
-        return prompt
-
-    def stream(self, prompt, **kwargs):
-        yield prompt
-
-    async def astream(self, prompt, **kwargs):
-        yield prompt
-
-
-def test_get_model_accepts_text_model(monkeypatch):
-    text_model = _TextModel()
-    monkeypatch.setitem(manager_module._PROVIDERS, "text-test", lambda **_: text_model)
-    manager = ModelManager(
-        _settings(
-            {"text": ModelSettings(provider="text-test", model_name="completion")}
-        )
-    )
-
-    assert manager.get_model("text", "text") is text_model
-
-
-def test_get_model_rejects_chat_adapter_for_text_request(monkeypatch):
-    monkeypatch.setitem(
-        manager_module._PROVIDERS,
-        "chat-test",
-        lambda **_: MagicMock(spec=AbstractChatModel),
-    )
-    manager = ModelManager(
-        _settings({"chat": ModelSettings(provider="chat-test", model_name="chat")})
-    )
-
-    with pytest.raises(ConfigurationError, match="'text' model interface"):
-        manager.get_model("chat", "text")
 
 
 def test_every_evaluation_route_builds_with_its_options(monkeypatch):

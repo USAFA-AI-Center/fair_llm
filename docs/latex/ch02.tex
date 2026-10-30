@@ -148,14 +148,9 @@ agent.
 
 Prompt construction is handled by \texttt{PromptBuilder}, and all reusable
 prompt items --- \texttt{RoleDefinition}, \texttt{ToolInstruction},
-\texttt{FormatInstruction}, \texttt{Example}, \texttt{History}, and more --- are
-defined together in \texttt{core/prompts.py}. This module also contains the
-abstract \texttt{PromptItem} base class that all items implement. Specialized
-subclasses including \texttt{StrictFormatInstruction} (explicit DO/DON'T
-formatting rules for smaller 3--7B models), \texttt{DelegationExample}
-(single-turn delegation examples for manager agents), and
-\texttt{ManagerPromptBuilder} (a \texttt{PromptBuilder} subclass with built-in
-strict mode and workflow ordering) are also defined there.
+\texttt{FormatInstruction}, \texttt{Example}, and more --- are
+defined together in the \texttt{core/prompts/} package, which also holds the
+abstract \texttt{PromptItem} base class that all items implement.
 
 \subsection{Anatomy of a Prompt}\label{anatomy-of-a-prompt}
 

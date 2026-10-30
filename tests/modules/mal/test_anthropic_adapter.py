@@ -444,27 +444,6 @@ class TestGetModelCapabilities:
         assert caps.max_context_window == 200000
 
 
-# TestChat
-
-
-class TestChat:
-    def test_chat_returns_string(self):
-        adapter, _ = _make_adapter()
-        with patch.object(adapter, "invoke") as mock_invoke:
-            mock_invoke.return_value = Message(role="assistant", content="chat reply")
-            result = adapter.chat([Message(role="user", content="hi")])
-            assert result == "chat reply"
-
-    def test_chat_passes_temperature(self):
-        adapter, _ = _make_adapter()
-        with patch.object(adapter, "invoke") as mock_invoke:
-            mock_invoke.return_value = Message(role="assistant", content="reply")
-            adapter.chat([Message(role="user", content="hi")], temperature=0.3)
-            mock_invoke.assert_called_once()
-            call_kwargs = mock_invoke.call_args
-            assert call_kwargs.kwargs["temperature"] == 0.3
-
-
 def test_sdk_request_kwargs_routes_temperature_to_extra_body():
     """anthropic SDK 1.x rejects temperature= as a typed kwarg."""
     from fairlib.modules.mal.anthropic_adapter import _sdk_request_kwargs
@@ -475,7 +454,7 @@ def test_sdk_request_kwargs_routes_temperature_to_extra_body():
     assert out["extra_body"] == {"temperature": 0.3, "top_p": 0.9}
 
 
-def test_ainvoke_temperature_reaches_api_via_extra_body():
+def test_invoke_temperature_reaches_api_via_extra_body():
     """Regression: anthropic 1.2 Messages.create rejects temperature= kwarg."""
     import json
 
@@ -523,9 +502,15 @@ def test_ainvoke_temperature_reaches_api_via_extra_body():
         # Replace clients with MockTransport-backed ones (ctors already ran).
         adapter.sync_client = sync_client
         adapter.async_client = async_client
-        reply = adapter.chat([Message(role="user", content="hi")], temperature=0.3)
+        reply = adapter.invoke([Message(role="user", content="hi")], temperature=0.3)
+        assert reply.content == "ok"
+        assert seen.pop("body")["temperature"] == 0.3
 
-    assert reply == "ok"
+        reply = asyncio.run(
+            adapter.ainvoke([Message(role="user", content="hi")], temperature=0.3)
+        )
+
+    assert reply.content == "ok"
     assert seen["body"]["temperature"] == 0.3
 
 
