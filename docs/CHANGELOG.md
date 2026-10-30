@@ -11,6 +11,11 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- `demos/rag/demo_two_sided_grounding.py` passes `RAGQueryTool` its `GroundedContextBuilder` explicitly, prints
+  `GroundingAppliedEvent` and `CitationVerificationEvent` from the agent's bus, reads `GroundedContext` and
+  `GroundedSource` by type, extracts each answer's citations with `extract_citations`, verifies them with an
+  `AbstractSourceLookup` of its own (a link catalog answering with `SourceLookupResult`), and shows
+  `CitationVerificationError` when the catalog file is missing.
 - `demos/reliability/demo_arun_validator.py` passes `arun(similarity_threshold=)` and shows stalled rewrites tripping
   it, and a validator that raises ending the run with `ValidatorError`. `demos/reliability/demo_action_verifier.py`
   passes a verifier to `arun(action_verifier=)` for one run, and one that raises ends the run with
