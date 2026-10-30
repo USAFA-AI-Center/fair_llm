@@ -5,8 +5,10 @@ import sys
 import types
 
 import numpy as np
+import pytest
 
 import fairlib.modules.memory.vector_faiss as vf_mod
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.types import Document
 from fairlib.modules.memory.retriever import SimpleRetriever
 from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
@@ -115,7 +117,17 @@ def test_document_processor_supports_pluggable_chunkers(tmp_path):
     assert all(len(chunk) <= 20 for chunk in sentence_chunks)
     assert all(len(chunk) <= 10 for chunk in fixed_chunks)
     assert any("Gamma" in chunk for chunk in semantic_chunks)
-    assert resolve_chunking_strategy("sentence").name == "sentence"
+
+
+@pytest.mark.parametrize("name", ["semantic", "sentence", "fixed"])
+def test_each_strategy_name_resolves_to_its_chunker(name):
+    assert resolve_chunking_strategy(name).name == name
+
+
+@pytest.mark.parametrize("name", ["paragraph", "Semantic", " fixed ", ""])
+def test_a_name_outside_the_three_strategies_is_refused(name):
+    with pytest.raises(ConfigurationError, match="Unknown chunking strategy"):
+        resolve_chunking_strategy(name)
 
 
 def test_retriever_passes_metadata_filters_to_inmemory_store():

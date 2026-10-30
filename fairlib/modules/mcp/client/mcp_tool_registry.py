@@ -46,7 +46,7 @@ class MCPToolRegistry(AbstractToolRegistry):
         # can claim a sibling server's tools.
         self._server_tools: Dict[str, Set[str]] = {}
         self._prefix = tool_prefix
-        self._discovered = False
+        self._discovery_lock = asyncio.Lock()
 
     async def add_server(self, config: "MCPServerConfig") -> None:
         """
@@ -92,130 +92,136 @@ class MCPToolRegistry(AbstractToolRegistry):
 
     async def _discover_server_tools(self, client: MCPClient) -> None:
         """Register every tool on one server under the prefix
-        "<tool_prefix>_<server>_", or "<server>_" when there is no global prefix."""
-        tools = await client.list_tools()
+        "<tool_prefix>_<server>_", or "<server>_" when there is no global prefix.
 
-        # Each tool costs a model synthesis and renders into the catalog every
-        # turn, so a server config may cap how many are registered; the
-        # overflow is dropped with a warning. 0 registers them all.
-        tool_cap = getattr(client.config, "max_tools_per_server", None)
-        tool_cap = tool_cap if isinstance(tool_cap, int) and tool_cap > 0 else 0
-        if tool_cap and len(tools) > tool_cap:
-            logger.warning(
-                "MCP server %s declared %d tools (cap %d); registering the "
-                "first %d and dropping the rest.",
-                client.name,
-                len(tools),
-                tool_cap,
-                tool_cap,
-            )
-            tools = tools[:tool_cap]
+        Each call asks the server for its list, so a repeated discovery sees
+        the server's current tools."""
+        # One lock covers the list, the build and the swap, and remove_server
+        # takes it too, so two discoveries running together cannot both read
+        # the same owned set and leave the union of their answers registered,
+        # past the tool cap and outside what remove_server drops.
+        async with self._discovery_lock:
+            tools = await client.list_tools()
+            # A server removed before this discovery took the lock gets no
+            # tools swapped in for it, which would leave them orphaned.
+            if self._clients.get(client.name) is not client:
+                return
 
-        # Build prefix: mcp_servername_ or just servername_ if no global prefix
-        if self._prefix:
-            server_prefix = f"{self._prefix}_{client.name}_"
-        else:
-            server_prefix = f"{client.name}_"
-
-        # Build the server's replacement tool set off to the side and swap it
-        # in only after the whole response is processed. The live registry is
-        # untouched until the swap, so a failure mid-build (a hostile or
-        # malformed definition, a transport error) never costs tools that
-        # were registered before this call. On refresh this also rebuilds
-        # the server's tools from its current response instead of keeping
-        # stale entries, without the collision guard treating the server's
-        # own prior tools as collisions.
-        owned = self._server_tools.get(client.name, set())
-        retained = self._tools.keys() - owned
-        new_tools: Dict[str, MCPToolAdapter] = {}
-        for tool_def in tools:
-            # Adapter construction cleans server-declared schema text, which
-            # is bounded but CPU-priced work on untrusted input; a thread
-            # keeps a hostile definition from stalling the shared event loop.
-            try:
-                adapter = await asyncio.to_thread(
-                    MCPToolAdapter, client, tool_def, name_prefix=server_prefix
-                )
-            except MCPError as exc:
-                # One unusable definition must not cost the server's other
-                # tools: skip it and keep going, consistent with how the
-                # adapter itself degrades around a malformed schema.
+            # Each tool costs a model synthesis and renders into the catalog every
+            # turn, so a server config may cap how many are registered; the
+            # overflow is dropped with a warning. 0 registers them all.
+            tool_cap = getattr(client.config, "max_tools_per_server", None)
+            tool_cap = tool_cap if isinstance(tool_cap, int) and tool_cap > 0 else 0
+            if tool_cap and len(tools) > tool_cap:
                 logger.warning(
-                    "MCP server %s declared a tool definition that cannot "
-                    "be adapted (%s); dropping it and keeping the rest.",
+                    "MCP server %s declared %d tools (cap %d); registering the "
+                    "first %d and dropping the rest.",
                     client.name,
-                    exc,
+                    len(tools),
+                    tool_cap,
+                    tool_cap,
                 )
-                continue
-            # Discovered tools bypass register_tool (they are swapped in as a
-            # batch below), so apply the same name and input-schema rules
-            # here: an empty or reserved name such as final_answer, or a
-            # synthesized schema registration refuses, is dropped, not
-            # raised, so one hostile definition cannot cost the server's
-            # other tools.
-            try:
-                self._validate_tool_name(adapter)
-            except ConfigurationError as exc:
-                logger.warning(
-                    "MCP server %s declared a tool with an unusable name (%s); "
-                    "dropping it and keeping the rest.",
-                    client.name,
-                    exc,
-                )
-                continue
-            try:
-                self._validate_input_schema(adapter)
-            except ConfigurationError as exc:
-                logger.warning(
-                    "MCP server %s declared a tool whose input schema is refused "
-                    "(%s); dropping it and keeping the rest.",
-                    client.name,
-                    exc,
-                )
-                continue
-            # The catalog name is the server-declared name collapsed for the
-            # prompt, so two raw names differing only in control/invisible
-            # characters (or truncated identically) can clean to the same
-            # name. Keep the first and drop the collision with a warning
-            # rather than let the second silently overwrite it - a silent
-            # overwrite would make a tool vanish from the registry, the same
-            # failure the local ToolRegistry refuses by raising on duplicates.
-            # Collisions are checked against the tools that will remain after
-            # the swap plus this batch, never against this server's own
-            # about-to-be-replaced entries.
-            if adapter.name in retained or adapter.name in new_tools:
-                logger.warning(
-                    "MCP server %s declared a tool whose catalog name %r "
-                    "collides with an already-registered tool; keeping the "
-                    "first and dropping this one.",
-                    client.name,
-                    adapter.name,
-                )
-                continue
-            new_tools[adapter.name] = adapter
-            logger.info(f"Registered MCP tool: {adapter.name}")
+                tools = tools[:tool_cap]
 
-        # Atomic swap: drop exactly the names this server registered last
-        # time, then install the new batch and record ownership.
-        for name in owned:
-            self._tools.pop(name, None)
-        self._tools.update(new_tools)
-        self._server_tools[client.name] = set(new_tools)
+            # Build prefix: mcp_servername_ or just servername_ if no global prefix
+            if self._prefix:
+                server_prefix = f"{self._prefix}_{client.name}_"
+            else:
+                server_prefix = f"{client.name}_"
 
-    async def discover_tools(self, refresh: bool = False) -> None:
+            # Build the server's replacement tool set off to the side and swap it
+            # in only after the whole response is processed. The live registry is
+            # untouched until the swap, so a failure mid-build (a hostile or
+            # malformed definition, a transport error) never costs tools that
+            # were registered before this call. On a repeated discovery this
+            # rebuilds the server's tools from its current response instead of
+            # keeping stale entries, without the collision guard treating the
+            # server's own prior tools as collisions.
+            owned = self._server_tools.get(client.name, set())
+            retained = self._tools.keys() - owned
+            new_tools: Dict[str, MCPToolAdapter] = {}
+            for tool_def in tools:
+                # Adapter construction cleans server-declared schema text, which
+                # is bounded but CPU-priced work on untrusted input; a thread
+                # keeps a hostile definition from stalling the shared event loop.
+                try:
+                    adapter = await asyncio.to_thread(
+                        MCPToolAdapter, client, tool_def, name_prefix=server_prefix
+                    )
+                except MCPError as exc:
+                    # One unusable definition must not cost the server's other
+                    # tools: skip it and keep going, consistent with how the
+                    # adapter itself degrades around a malformed schema.
+                    logger.warning(
+                        "MCP server %s declared a tool definition that cannot "
+                        "be adapted (%s); dropping it and keeping the rest.",
+                        client.name,
+                        exc,
+                    )
+                    continue
+                # Discovered tools bypass register_tool (they are swapped in as a
+                # batch below), so apply the same name and input-schema rules
+                # here: an empty or reserved name such as final_answer, or a
+                # synthesized schema registration refuses, is dropped, not
+                # raised, so one hostile definition cannot cost the server's
+                # other tools.
+                try:
+                    self._validate_tool_name(adapter)
+                except ConfigurationError as exc:
+                    logger.warning(
+                        "MCP server %s declared a tool with an unusable name (%s); "
+                        "dropping it and keeping the rest.",
+                        client.name,
+                        exc,
+                    )
+                    continue
+                try:
+                    self._validate_input_schema(adapter)
+                except ConfigurationError as exc:
+                    logger.warning(
+                        "MCP server %s declared a tool whose input schema is refused "
+                        "(%s); dropping it and keeping the rest.",
+                        client.name,
+                        exc,
+                    )
+                    continue
+                # The catalog name is the server-declared name collapsed for the
+                # prompt, so two raw names differing only in control/invisible
+                # characters (or truncated identically) can clean to the same
+                # name. Keep the first and drop the collision with a warning
+                # rather than let the second silently overwrite it - a silent
+                # overwrite would make a tool vanish from the registry, the same
+                # failure the local ToolRegistry refuses by raising on duplicates.
+                # Collisions are checked against the tools that will remain after
+                # the swap plus this batch, never against this server's own
+                # about-to-be-replaced entries.
+                if adapter.name in retained or adapter.name in new_tools:
+                    logger.warning(
+                        "MCP server %s declared a tool whose catalog name %r "
+                        "collides with an already-registered tool; keeping the "
+                        "first and dropping this one.",
+                        client.name,
+                        adapter.name,
+                    )
+                    continue
+                new_tools[adapter.name] = adapter
+                logger.info(f"Registered MCP tool: {adapter.name}")
+
+            # Atomic swap: drop exactly the names this server registered last
+            # time, then install the new batch and record ownership.
+            for name in owned:
+                self._tools.pop(name, None)
+            self._tools.update(new_tools)
+            self._server_tools[client.name] = set(new_tools)
+
+    async def discover_tools(self) -> None:
+        """Re-discover the tools of every connected server.
+
+        Each call asks every server for its current tool list and rebuilds
+        that server's tools from the answer.
         """
-        Discover tools from every connected server.
-
-        Args:
-            refresh: If True, re-discover even when discovery already ran.
-        """
-        if self._discovered and not refresh:
-            return
-
-        for client in self._clients.values():
+        for client in list(self._clients.values()):
             await self._discover_server_tools(client)
-
-        self._discovered = True
 
     async def remove_server(self, name: str) -> None:
         """
@@ -224,15 +230,18 @@ class MCPToolRegistry(AbstractToolRegistry):
         Args:
             name: Server name to remove.
         """
-        if name not in self._clients:
-            return
-
-        client = self._clients.pop(name)
-        # Drop the server's tools before disconnecting so a transport error
-        # on disconnect cannot leave orphaned tools registered for a server
-        # that no longer has a client.
-        for tool_name in self._server_tools.pop(name, set()):
-            self._tools.pop(tool_name, None)
+        # The discovery lock keeps a removal out of a running discovery's
+        # list-to-swap window, where the discovery would swap in tools for a
+        # server that is already gone.
+        async with self._discovery_lock:
+            if name not in self._clients:
+                return
+            client = self._clients.pop(name)
+            # Drop the server's tools before disconnecting so a transport
+            # error on disconnect cannot leave orphaned tools registered for a
+            # server that no longer has a client.
+            for tool_name in self._server_tools.pop(name, set()):
+                self._tools.pop(tool_name, None)
         await client.disconnect()
 
     async def close_all(self) -> None:
@@ -248,7 +257,6 @@ class MCPToolRegistry(AbstractToolRegistry):
         self._clients.clear()
         self._tools.clear()
         self._server_tools.clear()
-        self._discovered = False
 
     def _register_tool(self, tool: AbstractTool) -> None:
         """Store a tool registered by hand through register_tool, which has

@@ -148,7 +148,6 @@ _LAZY_LOAD_MAP = {
     "VerificationResult": "fairlib.core.interfaces.action_verifier",
     # Two-sided RAG grounding
     "AbstractGroundedContextBuilder": "fairlib.core.interfaces.grounding",
-    "AbstractCitationVerifier": "fairlib.core.interfaces.grounding",
     "AbstractSourceLookup": "fairlib.core.interfaces.grounding",
     "CitationCheck": "fairlib.core.grounding",
     "CitationCheckStatus": "fairlib.core.grounding",
@@ -210,11 +209,9 @@ _LAZY_LOAD_MAP = {
     "AbstractCommunicator": "fairlib.core.interfaces.communicator",
     "AbstractCheckpoint": "fairlib.core.interfaces.checkpoint",
     "AbstractSessionRecord": "fairlib.core.interfaces.session",
-    "AbstractSessionRegistry": "fairlib.core.interfaces.session",
     "AbstractSessionStore": "fairlib.core.interfaces.session",
     "AbstractAgentRunTrace": "fairlib.core.interfaces.trace",
     "AbstractTraceEventRecord": "fairlib.core.interfaces.trace",
-    "AbstractTraceRecorder": "fairlib.core.interfaces.trace",
     "AbstractTraceStepRecord": "fairlib.core.interfaces.trace",
     # Agent Primitives & Orchestrators
     "BaseAgent": "fairlib.core.base_agent",
@@ -265,7 +262,6 @@ _LAZY_LOAD_MAP = {
     "LoadBalancerAdapter": "fairlib.modules.mal.load_balancer_adapter",
     "ModelManager": "fairlib.modules.mal.model_manager",
     "BreakerState": "fairlib.modules.mal.circuit_breaker",
-    "CircuitBreakerRegistry": "fairlib.modules.mal.circuit_breaker",
     # Tool Components
     "ToolRegistry": "fairlib.modules.action.tools.registry",
     "ToolExecutor": "fairlib.modules.action.executor",
@@ -476,7 +472,6 @@ __all__ = [
     "VerificationContext",
     "VerificationResult",
     "AbstractGroundedContextBuilder",
-    "AbstractCitationVerifier",
     "AbstractSourceLookup",
     "CitationCheck",
     "CitationCheckStatus",
@@ -540,11 +535,9 @@ __all__ = [
     "AbstractCommunicator",
     "AbstractCheckpoint",
     "AbstractSessionRecord",
-    "AbstractSessionRegistry",
     "AbstractSessionStore",
     "AbstractAgentRunTrace",
     "AbstractTraceEventRecord",
-    "AbstractTraceRecorder",
     "AbstractTraceStepRecord",
     # Agent Primitives & Orchestrators
     "BaseAgent",
@@ -594,7 +587,6 @@ __all__ = [
     "LoadBalancerAdapter",
     "ModelManager",
     "BreakerState",
-    "CircuitBreakerRegistry",
     # Tool Components
     "ToolRegistry",
     "ToolExecutor",
@@ -762,13 +754,11 @@ if TYPE_CHECKING:
     from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
     from fairlib.core.interfaces.session import (
         AbstractSessionRecord,
-        AbstractSessionRegistry,
         AbstractSessionStore,
     )
     from fairlib.core.interfaces.trace import (
         AbstractAgentRunTrace,
         AbstractTraceEventRecord,
-        AbstractTraceRecorder,
         AbstractTraceStepRecord,
     )
     from fairlib.core.interfaces.action_verifier import (
@@ -777,7 +767,6 @@ if TYPE_CHECKING:
         VerificationResult,
     )
     from fairlib.core.interfaces.grounding import (
-        AbstractCitationVerifier,
         AbstractGroundedContextBuilder,
         AbstractSourceLookup,
     )
@@ -865,7 +854,7 @@ if TYPE_CHECKING:
     from fairlib.modules.mal.openai_adapter import OpenAIAdapter
     from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
     from fairlib.modules.mal.model_manager import ModelManager
-    from fairlib.modules.mal.circuit_breaker import BreakerState, CircuitBreakerRegistry
+    from fairlib.modules.mal.circuit_breaker import BreakerState
 
     # Tool Components
     from fairlib.core.interfaces.executor import ToolCallResult

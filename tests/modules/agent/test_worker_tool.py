@@ -56,6 +56,21 @@ def _tool(worker=None, **overrides):
     return WorkerAgentTool(worker if worker is not None else _EchoWorker(), **kwargs)
 
 
+def _wired(tool, communicator):
+    """Wire tool's summary communicator the one way fairlib does, through build_worker_manager."""
+    from unittest.mock import MagicMock
+
+    from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+
+    llm = MagicMock(spec=AbstractChatModel)
+    llm.describe_config.return_value = ModelDescription(
+        adapter="Mock", model_name="mock", provider="mal", adapter_kwargs={}
+    )
+    build_worker_manager(llm, [tool], communicator=communicator)
+    return tool
+
+
 def test_acall_returns_worker_answer_as_summary_result():
     worker = _EchoWorker()
     tool = _tool(worker)
@@ -444,10 +459,7 @@ def test_communicator_receives_provenance_tagged_summary():
 
     comm = InMemoryCommunicator()
     comm.register_agent("manager")
-    tool = _tool(
-        communicator=comm,
-        parent_agent_id="manager",
-    )
+    tool = _wired(_tool(), comm)
     result = asyncio.run(tool.acall(WorkerSubtaskInput(subtask="report")))
     msg = comm.receive_message("manager")
     assert msg is not None
@@ -730,7 +742,7 @@ def test_summary_post_failure_still_returns_result(caplog):
         def broadcast(self, message):
             raise ConnectionError("down")
 
-    tool = _tool(communicator=_BoomComm(), parent_agent_id="manager")
+    tool = _wired(_tool(), _BoomComm())
     with caplog.at_level(logging.ERROR):
         result = asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
     assert result.summary == "echo:x"
@@ -1076,3 +1088,115 @@ def test_a_worker_bag_with_no_parent_bag_is_refused_at_delegation():
     with pytest.raises(ConfigurationError, match="echo_worker"):
         asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
     assert worker.seen == []
+
+
+def test_a_nested_worker_is_stamped_with_its_delegators_id():
+    """A nested tool posts its summary to the tool that delegates to it."""
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+    from fairlib.modules.communication.in_memory_communicator import (
+        InMemoryCommunicator,
+    )
+
+    inner = _tool(name="inner_worker")
+
+    class _Mid(BaseAgent):
+        def __init__(self):
+            registry = ToolRegistry()
+            registry.register_tool(inner)
+            self.tool_executor = ToolExecutor(registry)
+            self.planner = type("P", (), {"tool_registry": registry})()
+
+        async def arun(self, user_input):
+            return "mid"
+
+    mid = _tool(_Mid(), name="mid_worker")
+    team = InMemoryCommunicator()
+    build_worker_manager(
+        _mock_manager_llm(), [mid], communicator=team, parent_agent_id="chief"
+    )
+    assert (mid.communicator, mid.parent_agent_id) == (team, "chief")
+    assert (inner.communicator, inner.parent_agent_id) == (team, "mid_worker")
+
+
+def test_a_build_stamps_over_a_hand_set_communicator_and_delegator_id():
+    """The build is the one place a tool's summary wiring comes from."""
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+    from fairlib.modules.communication.in_memory_communicator import (
+        InMemoryCommunicator,
+    )
+
+    tool = _tool()
+    tool.communicator = InMemoryCommunicator()
+    tool.parent_agent_id = "elsewhere"
+    team = InMemoryCommunicator()
+    build_worker_manager(
+        _mock_manager_llm(), [tool], communicator=team, parent_agent_id="boss"
+    )
+    assert (tool.communicator, tool.parent_agent_id) == (team, "boss")
+
+
+@pytest.mark.parametrize(
+    ("first_wired", "second_wired"),
+    [("first", "other"), ("first", None), (None, "other")],
+)
+def test_a_tool_wired_by_an_earlier_build_is_refused_by_another_communicator(
+    first_wired, second_wired
+):
+    """A second build on another communicator is refused and stamps nothing."""
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+    from fairlib.modules.communication.in_memory_communicator import (
+        InMemoryCommunicator,
+    )
+
+    tool = _tool()
+    first = InMemoryCommunicator()
+    other = InMemoryCommunicator()
+    pick = {"first": first, "other": other, None: None}
+    build_worker_manager(_mock_manager_llm(), [tool], communicator=pick[first_wired])
+    with pytest.raises(ConfigurationError, match="echo_worker") as refused:
+        build_worker_manager(
+            _mock_manager_llm(),
+            [tool],
+            communicator=pick[second_wired],
+            parent_agent_id="chief",
+        )
+    assert "own WorkerAgentTool instance" in str(refused.value)
+    assert (tool.communicator, tool.parent_agent_id) == (pick[first_wired], "manager")
+    assert other.receive_message("chief") is None
+
+
+def test_a_later_build_on_the_same_communicator_restamps_the_delegator_id():
+    """The same communicator with a new delegator id is accepted, latest id wins."""
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+    from fairlib.modules.communication.in_memory_communicator import (
+        InMemoryCommunicator,
+    )
+
+    tool = _tool()
+    team = InMemoryCommunicator()
+    build_worker_manager(_mock_manager_llm(), [tool], communicator=team)
+    assert (tool.communicator, tool.parent_agent_id) == (team, "manager")
+    build_worker_manager(
+        _mock_manager_llm(), [tool], communicator=team, parent_agent_id="chief"
+    )
+    assert (tool.communicator, tool.parent_agent_id) == (team, "chief")
+
+
+def test_the_same_wiring_built_again_is_accepted():
+    """Building a tool again with the same communicator and id is allowed."""
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+    from fairlib.modules.communication.in_memory_communicator import (
+        InMemoryCommunicator,
+    )
+
+    tool = _tool()
+    team = InMemoryCommunicator()
+    for _ in range(2):
+        build_worker_manager(
+            _mock_manager_llm(), [tool], communicator=team, parent_agent_id="chief"
+        )
+    assert (tool.communicator, tool.parent_agent_id) == (team, "chief")
+    unwired = _tool(name="plain_worker")
+    for _ in range(2):
+        build_worker_manager(_mock_manager_llm(), [unwired])
+    assert (unwired.communicator, unwired.parent_agent_id) == (None, "manager")

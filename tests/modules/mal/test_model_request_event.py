@@ -591,17 +591,13 @@ def test_every_huggingface_call_path_publishes_exactly_one_request_event(path, v
     assert requests[0].roles == ROLES
 
 
-def _ollama_with_open_breaker(cooldown_seconds: float = 30.0):
-    from fairlib.modules.mal.circuit_breaker import CircuitBreakerRegistry
+def _ollama_with_open_breaker(breaker_settings):
     from fairlib.modules.mal.resilience import Resilience
 
     adapter, client = _ollama(capture_rendered_prompt=True)
-    registry = CircuitBreakerRegistry(
-        enabled=True, failure_threshold=1, cooldown_seconds=cooldown_seconds
-    )
-    adapter._resilience = Resilience(
-        provider="ollama", breaker=registry, emit=adapter._emit_event
-    )
+    breaker_settings(enabled=True, failure_threshold=1, cooldown_seconds=30.0)
+    adapter._resilience = Resilience(provider="ollama", emit=adapter._emit_event)
+    registry = adapter._resilience._breaker_registry
     registry.get("ollama").record_failure("ollama")
     # The /api/show read settled on an earlier tool-turn request, so the
     # render is the only request the open breaker could have skipped.
@@ -610,10 +606,10 @@ def _ollama_with_open_breaker(cooldown_seconds: float = 30.0):
 
 
 class TestOllamaRenderUnderTheBreaker:
-    def test_an_open_breaker_skips_the_render_request(self):
+    def test_an_open_breaker_skips_the_render_request(self, breaker_settings):
         from fairlib.core.errors import DegradedResponse
 
-        adapter, client, _ = _ollama_with_open_breaker()
+        adapter, client, _ = _ollama_with_open_breaker(breaker_settings)
         requests, _ = _bound(adapter)
         with pytest.raises(DegradedResponse):
             asyncio.run(adapter.ainvoke(CONVERSATION))
@@ -621,11 +617,13 @@ class TestOllamaRenderUnderTheBreaker:
         assert len(requests) == 1
         assert requests[0].rendered is None
 
-    def test_an_open_breaker_before_the_first_read_sends_nothing(self):
+    def test_an_open_breaker_before_the_first_read_sends_nothing(
+        self, breaker_settings
+    ):
         """A tool-turn request on a cold adapter needs the read, and the breaker refuses it."""
         from fairlib.core.errors import DegradedResponse
 
-        adapter, client, _ = _ollama_with_open_breaker()
+        adapter, client, _ = _ollama_with_open_breaker(breaker_settings)
         adapter._tool_results = None
         requests, _ = _bound(adapter)
         call = {
@@ -647,16 +645,12 @@ class TestOllamaRenderUnderTheBreaker:
         assert requests == []
         assert adapter._tool_results is None
 
-    def test_a_closed_breaker_still_renders(self):
-        from fairlib.modules.mal.circuit_breaker import CircuitBreakerRegistry
+    def test_a_closed_breaker_still_renders(self, breaker_settings):
         from fairlib.modules.mal.resilience import Resilience
 
         adapter, client = _ollama(capture_rendered_prompt=True)
-        adapter._resilience = Resilience(
-            provider="ollama",
-            breaker=CircuitBreakerRegistry(enabled=True),
-            emit=adapter._emit_event,
-        )
+        breaker_settings(enabled=True)
+        adapter._resilience = Resilience(provider="ollama", emit=adapter._emit_event)
         requests, _ = _bound(adapter)
         asyncio.run(adapter.ainvoke(CONVERSATION))
         assert len(_chat_posts(client)) == 2

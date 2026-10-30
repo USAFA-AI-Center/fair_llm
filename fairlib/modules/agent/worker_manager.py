@@ -264,6 +264,29 @@ def _refuse_unbagged_worker_bags(
             )
 
 
+def _refuse_rewired_worker_tools(
+    ceilings: Sequence[Tuple[WorkerAgentTool, Optional[CapabilityBag], str]],
+    *,
+    communicator: Optional[AbstractCommunicator],
+) -> None:
+    """Refuse a tool an earlier build wired to a different communicator.
+
+    A worker tool posts its summary on one communicator, so a second build
+    that gives it another one (None counts as one) is refused naming the
+    tool, before anything is wired. A build on the same communicator re-stamps
+    the delegator id, so the latest build wins, and the outer build of a
+    nested team names the tool that delegates to each nested tool.
+    """
+    for tool, _, _ in ceilings:
+        if tool._wired_by_build and tool.communicator is not communicator:
+            raise ConfigurationError(
+                f"Worker tool '{tool.name}' was wired by an earlier "
+                "build_worker_manager to a different communicator, and a worker "
+                "tool posts its summary to exactly one team. Give each team its "
+                "own WorkerAgentTool instance."
+            )
+
+
 def _wire_isolation(
     ceilings: Sequence[Tuple[WorkerAgentTool, Optional[CapabilityBag], str]],
     *,
@@ -277,10 +300,9 @@ def _wire_isolation(
     for tool, ceiling, parent_agent_id in ceilings:
         if ceiling is not None and tool.parent_bag is None:
             tool.parent_bag = ceiling
-        if communicator is not None and tool.communicator is None:
-            tool.communicator = communicator
-        if tool.parent_agent_id == "manager":
-            tool.parent_agent_id = parent_agent_id
+        tool.communicator = communicator
+        tool.parent_agent_id = parent_agent_id
+        tool._wired_by_build = True
 
 
 def build_worker_manager(
@@ -364,9 +386,13 @@ def build_worker_manager(
             security manager is changed; leaf tools still raise on first
             acall.
         communicator: Optional AbstractCommunicator for worker summary
-            handoff. Opt-in: when None, summaries are not posted (no
-            default in-memory queue).
-        parent_agent_id: Communicator id for the manager (summary recipient).
+            handoff, stamped on every worker tool the build reaches. Opt-in:
+            when None, summaries are not posted (no default in-memory
+            queue). A tool an earlier build wired to a different
+            communicator is refused with ConfigurationError naming it.
+        parent_agent_id: Communicator id for the manager (summary
+            recipient), stamped on each top-level worker tool; a nested
+            tool gets the name of the tool that delegates to it.
         max_steps: The manager's step ceiling.
         max_actions_per_turn: The planner's per-turn delegation count,
             which the manager takes as its per-turn ceiling. None reads
@@ -423,6 +449,7 @@ def build_worker_manager(
             ) from exc
     ceilings = _worker_ceilings(tools, capability_bag, parent_agent_id)
     _refuse_unbagged_worker_bags(ceilings)
+    _refuse_rewired_worker_tools(ceilings, communicator=communicator)
 
     if capability_bag is not None and security_manager is None:
         security_manager = BasicSecurityManager(capability_bag=capability_bag)

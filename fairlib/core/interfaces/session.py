@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-"""Abstract session persistence and registry contracts."""
+"""Abstract session persistence contracts."""
 
 from __future__ import annotations
 
@@ -206,39 +206,8 @@ class AbstractSessionStore(abc.ABC):
         """
 
 
-class AbstractSessionRegistry(abc.ABC):
-    """Instance-scoped registry of active agents by session id."""
-
-    @abc.abstractmethod
-    def register(
-        self, session_id: str, agent: "BaseAgent", *, recover: bool = False
-    ) -> "BaseAgent": ...
-
-    @abc.abstractmethod
-    def get(self, session_id: str) -> Optional["BaseAgent"]: ...
-
-    @abc.abstractmethod
-    def unregister(self, session_id: str, *, persist: bool = True) -> None: ...
-
-    @abc.abstractmethod
-    def persist(
-        self,
-        session_id: str,
-        *,
-        metadata: Optional[Mapping[str, Any]] = None,
-        status: "SessionStatus",
-    ) -> AbstractSessionRecord: ...
-
-    @abc.abstractmethod
-    def recover(self, session_id: str, agent: "BaseAgent") -> AbstractSessionRecord: ...
-
-    @abc.abstractmethod
-    def list_active(self) -> list[str]: ...
-
-
 __all__ = [
     "AbstractSessionRecord",
-    "AbstractSessionRegistry",
     "AbstractSessionStore",
     "SessionStatus",
 ]

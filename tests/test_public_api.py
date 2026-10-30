@@ -18,7 +18,6 @@ PROMOTED_NAMES = [
     "StringInput",
     "CapabilityBag",
     "BreakerState",
-    "CircuitBreakerRegistry",
     "ModelManager",
     "load_agent",
     "save_agent_config",

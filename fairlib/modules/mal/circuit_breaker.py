@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import threading
 import time
-import weakref
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Awaitable, Callable, Dict, List, Optional, TypeVar
@@ -33,8 +32,6 @@ _HEALTH_KINDS = frozenset(
         DegradedResponse.Kind.RATE_LIMIT,
     }
 )
-
-_all_registries: weakref.WeakSet[CircuitBreakerRegistry] = weakref.WeakSet()
 
 
 def counts_against_breaker(exc: BaseException) -> bool:
@@ -226,18 +223,14 @@ class CircuitBreakerRegistry:
         window_seconds: float = 60.0,
         cooldown_seconds: float = 30.0,
         enabled: bool = False,
-        on_state_change: Optional[StateChangeListener] = None,
     ) -> None:
         self._failure_threshold = failure_threshold
         self._window_seconds = window_seconds
         self._cooldown_seconds = cooldown_seconds
         self.enabled = enabled
         self._state_change_listeners: List[StateChangeListener] = []
-        if on_state_change is not None:
-            self._state_change_listeners.append(on_state_change)
         self._breakers: Dict[str, CircuitBreaker] = {}
         self._lock = threading.Lock()
-        _all_registries.add(self)
 
     @classmethod
     def from_settings(cls, settings) -> "CircuitBreakerRegistry":
@@ -248,16 +241,6 @@ class CircuitBreakerRegistry:
             cooldown_seconds=settings.cooldown_seconds,
             enabled=settings.enabled,
         )
-
-    @classmethod
-    def reset_all(cls) -> None:
-        """Clear every registry created in this process (test isolation)."""
-        for registry in _all_registries:
-            registry.reset()
-
-    def reset(self) -> None:
-        with self._lock:
-            self._breakers.clear()
 
     def get(self, provider: str) -> CircuitBreaker:
         with self._lock:
@@ -271,9 +254,6 @@ class CircuitBreakerRegistry:
                 self._breakers[provider] = breaker
             return self._breakers[provider]
 
-    def state_of(self, provider: str) -> BreakerState:
-        return self.get(provider).state
-
     def refuses(self, provider: str) -> bool:
         """Whether provider's breaker would refuse a call now.
 
@@ -285,11 +265,9 @@ class CircuitBreakerRegistry:
         return breaker is not None and breaker.refuses_calls()
 
     def add_state_change_listener(self, listener: StateChangeListener) -> None:
-        """Append a state-change callback; back-fill existing breakers."""
+        """Append a state-change callback; every breaker shares the registry's list."""
         with self._lock:
             self._state_change_listeners.append(listener)
-            for breaker in self._breakers.values():
-                breaker._listeners_ref = self._state_change_listeners
 
     async def acall(self, provider: str, fn: Callable[[], Awaitable[T]]) -> T:
         """Run fn under the provider breaker (async paths only)."""
@@ -308,18 +286,3 @@ class CircuitBreakerRegistry:
             return result
         finally:
             breaker.release_abandoned_probe()
-
-
-def build_breaker_registry(settings=None) -> CircuitBreakerRegistry:
-    """Construct a registry from fleet settings, or defaults when absent."""
-    if settings is None:
-        try:
-            from fairlib.core.config import settings as app_settings
-
-            settings = app_settings.breaker
-        except (ImportError, FileNotFoundError, AttributeError):
-            settings = None
-
-    if settings is None:
-        return CircuitBreakerRegistry()
-    return CircuitBreakerRegistry.from_settings(settings)

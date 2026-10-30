@@ -26,17 +26,14 @@ from fairlib.core.grounding import (
     extract_citations,
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
-from fairlib.core.interfaces.grounding import (
-    AbstractCitationVerifier,
-    AbstractSourceLookup,
-)
+from fairlib.core.interfaces.grounding import AbstractSourceLookup
 from fairlib.core.limits import exception_text
 from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
 
 
-class CitationVerifier(AbstractCitationVerifier):
+class CitationVerifier:
     """Check extracted citations against injected sources, then optional lookup."""
 
     def __init__(self, event_bus: Optional[AbstractEventBus] = None) -> None:

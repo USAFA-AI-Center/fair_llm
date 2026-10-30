@@ -450,3 +450,21 @@ def test_a_model_value_is_traced_as_its_json_data():
         "expression": "1+1",
         "depth": 2,
     }
+
+
+def test_the_with_block_records_inside_it_and_stops_at_its_end():
+    bus = AgentEventBus()
+    retry = ToolCallRetryEvent(
+        step=0,
+        tool_name="flaky",
+        tool_input="x",
+        call_index=0,
+        retry_attempt=1,
+        max_tool_retries=1,
+        retry_after=None,
+    )
+    with TraceRecorder(bus) as recorder:
+        bus.emit(retry)
+    bus.emit(retry)
+    trace = recorder.finish(input_text="go")
+    assert [record.event_type for record in trace.events] == ["ToolCallRetryEvent"]

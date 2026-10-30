@@ -197,7 +197,6 @@ class MCPClient:
         self.config = config
         self.session: Optional[ClientSession] = None
         self._connected = False
-        self._tools_cache: Optional[List[Dict[str, Any]]] = None
 
         self._connection_task: Optional[asyncio.Task] = None
         self._shutdown_event: Optional[asyncio.Event] = None
@@ -384,16 +383,12 @@ class MCPClient:
             self._shutdown_event = None
             self._ready_event = None
             self._connected = False
-            self._tools_cache = None
         if interrupted is not None:
             raise interrupted
 
-    async def list_tools(self, refresh: bool = False) -> List[Dict[str, Any]]:
+    async def list_tools(self) -> List[Dict[str, Any]]:
         """
-        List the tools the server offers, cached after the first call.
-
-        Args:
-            refresh: If True, bypass the cache and fetch a fresh list.
+        Ask the server for the tools it offers.
 
         Returns:
             Tool definitions with name, description, and inputSchema.
@@ -405,12 +400,9 @@ class MCPClient:
         if not self.is_connected or session is None:
             raise MCPError("Not connected to MCP server")
 
-        if self._tools_cache is not None and not refresh:
-            return self._tools_cache
-
         response = await session.list_tools()
 
-        self._tools_cache = [
+        return [
             {
                 "name": tool.name,
                 "description": tool.description or "",
@@ -420,8 +412,6 @@ class MCPClient:
             }
             for tool in response.tools
         ]
-
-        return self._tools_cache
 
     async def call_tool(self, tool_name: str, arguments: Dict[str, Any]) -> str:
         """

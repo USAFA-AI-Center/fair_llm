@@ -1014,6 +1014,7 @@ class TestMCPToolRegistry:
             mock_client.list_tools = fake_list_tools
 
             registry = MCPToolRegistry(tool_prefix="mcp")
+            registry._clients[mock_client.name] = mock_client
             await registry._discover_server_tools(mock_client)
             # Exactly one tool registered, and it is the FIRST one (kept), not
             # overwritten by the colliding SECOND.
@@ -1025,13 +1026,13 @@ class TestMCPToolRegistry:
             pytest.skip("MCP library not installed")
 
     @pytest.mark.asyncio
-    async def test_refresh_rediscovers_updated_tool_definitions(self):
-        """discover_tools(refresh=True) must pick up a server's updated tool
+    async def test_rediscovery_rebuilds_updated_tool_definitions(self):
+        """A repeated discover_tools must pick up a server's updated tool
         definition, not keep the stale one. The catalog-name-collision guard
-        must not treat a server's own prior tools as collisions on refresh:
-        the registry tracks each server's tool names by exact server
-        identity and swaps that server's set atomically, so a re-declared
-        tool is rebuilt from the current response."""
+        must not treat a server's own prior tools as collisions on a
+        repeated discovery: the registry tracks each server's tool names by
+        exact server identity and swaps that server's set atomically, so a
+        re-declared tool is rebuilt from the current response."""
         try:
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
             from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
@@ -1062,13 +1063,233 @@ class TestMCPToolRegistry:
 
             # The server now advertises an updated definition.
             state["description"] = "second schema"
-            await registry.discover_tools(refresh=True)
+            await registry.discover_tools()
             assert registry.tool_count == 1
             (refreshed,) = registry.get_all_tools().values()
             assert refreshed.description.splitlines()[0] == "second schema"
 
         except ImportError:
             pytest.skip("MCP library not installed")
+
+    @pytest.mark.asyncio
+    async def test_each_discovery_asks_the_server_again(self):
+        """A second discover_tools on a connected MCPClient asks the server
+        again, so a definition the server changed between the two passes is
+        rebuilt from the server's current answer."""
+        from types import SimpleNamespace
+
+        from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED, MCPClient
+        from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
+
+        if not MCP_INSTALLED:
+            pytest.skip("MCP library not installed")
+
+        state = {"description": "first schema"}
+
+        class _Session:
+            async def list_tools(self):
+                tool = SimpleNamespace(
+                    name="search", description=state["description"], inputSchema={}
+                )
+                return SimpleNamespace(tools=[tool])
+
+        client = MCPClient(MCPServerConfig(name="srv", transport="sse", url="http://x"))
+        client.session = _Session()  # type: ignore[assignment]
+        client._connected = True
+        registry = MCPToolRegistry(tool_prefix="mcp")
+        registry._clients["srv"] = client
+
+        await registry.discover_tools()
+        (first,) = registry.get_all_tools().values()
+        assert first.description.splitlines()[0] == "first schema"
+
+        state["description"] = "second schema"
+        await registry.discover_tools()
+        (again,) = registry.get_all_tools().values()
+        assert again.description.splitlines()[0] == "second schema"
+
+    @pytest.mark.asyncio
+    async def test_concurrent_discoveries_leave_one_owned_set(self):
+        """Two discover_tools passes run together against a server that
+        answers differently each time leave exactly the tools of one answer,
+        within the server's tool cap, and remove_server then drops them all."""
+        from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+        from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
+
+        if not MCP_INSTALLED:
+            pytest.skip("MCP library not installed")
+
+        answers = [
+            [
+                {"name": "alpha", "description": "d", "inputSchema": {}},
+                {"name": "gamma", "description": "d", "inputSchema": {}},
+            ],
+            [
+                {"name": "beta", "description": "d", "inputSchema": {}},
+                {"name": "delta", "description": "d", "inputSchema": {}},
+            ],
+        ]
+        calls = {"n": 0}
+
+        async def changing_list_tools():
+            answer = answers[calls["n"] % 2]
+            calls["n"] += 1
+            return answer
+
+        async def disconnect():
+            return None
+
+        client = MagicMock()
+        client.name = "srv"
+        client.config = MCPServerConfig(
+            name="srv", transport="sse", url="http://x", max_tools_per_server=1
+        )
+        client.list_tools = changing_list_tools
+        client.disconnect = disconnect
+        registry = MCPToolRegistry(tool_prefix="mcp")
+        registry._clients["srv"] = client
+
+        await asyncio.gather(registry.discover_tools(), registry.discover_tools())
+
+        registered = set(registry.get_all_tools())
+        assert registered == registry._server_tools["srv"]
+        assert registered in ({"mcp_srv_alpha"}, {"mcp_srv_beta"})
+        await registry.remove_server("srv")
+        assert registry.get_all_tools() == {}
+
+    @pytest.mark.asyncio
+    async def test_remove_during_a_discovery_leaves_no_tool_of_that_server(self):
+        """A remove_server that runs while a discovery waits on the server's
+        list leaves none of that server's tools registered once the list
+        returns."""
+        from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+        from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
+
+        if not MCP_INSTALLED:
+            pytest.skip("MCP library not installed")
+
+        listing = asyncio.Event()
+        release = asyncio.Event()
+
+        async def held_list_tools():
+            listing.set()
+            await release.wait()
+            return [{"name": "alpha", "description": "d", "inputSchema": {}}]
+
+        async def disconnect():
+            return None
+
+        client = MagicMock()
+        client.name = "srv"
+        client.config = MCPServerConfig(name="srv", transport="sse", url="http://x")
+        client.list_tools = held_list_tools
+        client.disconnect = disconnect
+        registry = MCPToolRegistry(tool_prefix="mcp")
+        registry._clients["srv"] = client
+
+        discovery = asyncio.create_task(registry.discover_tools())
+        await listing.wait()
+        removal = asyncio.create_task(registry.remove_server("srv"))
+        await asyncio.sleep(0)
+        release.set()
+        await asyncio.gather(discovery, removal)
+
+        assert registry.get_all_tools() == {}
+        assert registry.get_tools_by_server("srv") == {}
+        assert registry.connected_servers == []
+
+    @pytest.mark.asyncio
+    async def test_a_server_removed_before_its_discovery_runs_gets_no_tools(self):
+        """A discover_tools pass that reaches a server removed after the pass
+        began registers none of that server's tools."""
+        from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+        from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
+
+        if not MCP_INSTALLED:
+            pytest.skip("MCP library not installed")
+
+        listing = asyncio.Event()
+        release = asyncio.Event()
+
+        def server(name, held):
+            async def list_tools():
+                if held:
+                    listing.set()
+                    await release.wait()
+                return [{"name": "alpha", "description": "d", "inputSchema": {}}]
+
+            async def disconnect():
+                return None
+
+            client = MagicMock()
+            client.name = name
+            client.config = MCPServerConfig(name=name, transport="sse", url="http://x")
+            client.list_tools = list_tools
+            client.disconnect = disconnect
+            return client
+
+        registry = MCPToolRegistry(tool_prefix="mcp")
+        registry._clients["first"] = server("first", held=True)
+        registry._clients["second"] = server("second", held=False)
+
+        discovery = asyncio.create_task(registry.discover_tools())
+        await listing.wait()
+        removal = asyncio.create_task(registry.remove_server("second"))
+        await asyncio.sleep(0)
+        release.set()
+        await asyncio.gather(discovery, removal)
+
+        assert set(registry.get_all_tools()) == {"mcp_first_alpha"}
+        assert registry.get_tools_by_server("second") == {}
+
+    @pytest.mark.asyncio
+    async def test_remove_during_a_discovery_build_leaves_no_tool_of_that_server(
+        self, monkeypatch
+    ):
+        """A remove_server that runs while a discovery builds the server's
+        tool adapters, after its list returned, waits for the discovery and
+        then drops every tool it registered."""
+        from fairlib.modules.mcp.client import mcp_tool_registry
+        from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+        from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
+
+        if not MCP_INSTALLED:
+            pytest.skip("MCP library not installed")
+
+        building = asyncio.Event()
+        release = asyncio.Event()
+        to_thread = asyncio.to_thread
+
+        async def held_to_thread(func, *args, **kwargs):
+            building.set()
+            await release.wait()
+            return await to_thread(func, *args, **kwargs)
+
+        monkeypatch.setattr(mcp_tool_registry.asyncio, "to_thread", held_to_thread)
+
+        async def list_tools():
+            return [{"name": "alpha", "description": "d", "inputSchema": {}}]
+
+        async def disconnect():
+            return None
+
+        client = MagicMock()
+        client.name = "srv"
+        client.config = MCPServerConfig(name="srv", transport="sse", url="http://x")
+        client.list_tools = list_tools
+        client.disconnect = disconnect
+        registry = MCPToolRegistry(tool_prefix="mcp")
+        registry._clients["srv"] = client
+
+        discovery = asyncio.create_task(registry.discover_tools())
+        await building.wait()
+        removal = asyncio.create_task(registry.remove_server("srv"))
+        await asyncio.sleep(0)
+        release.set()
+        await asyncio.gather(discovery, removal)
+
+        assert registry.get_all_tools() == {}
+        assert registry.connected_servers == []
 
     @pytest.mark.asyncio
     async def test_discover_preserves_manually_registered_tools(self):
@@ -1131,6 +1352,7 @@ class TestMCPToolRegistry:
             mock_client.list_tools = fake_list_tools
 
             registry = MCPToolRegistry(tool_prefix="mcp")
+            registry._clients[mock_client.name] = mock_client
             await registry._discover_server_tools(mock_client)
             # Only the first `cap` tools registered; the overflow is dropped.
             assert registry.tool_count == cap
@@ -1206,6 +1428,7 @@ class TestMCPToolRegistry:
             )
 
             registry = MCPToolRegistry(tool_prefix="mcp")
+            registry._clients.update(docs=docs, wiki=wiki)
             await registry._discover_server_tools(docs)
             await registry._discover_server_tools(wiki)
             assert "mcp_docs_search" in registry.get_all_tools()
@@ -1224,8 +1447,9 @@ class TestMCPToolRegistry:
         """A definition without a usable name raises the typed MCPError from
         the adapter, and the registry must degrade around it: the server's
         other tools from the same response still register, and tools already
-        registered from a previous discovery survive the refresh. The swap
-        is atomic, so a mid-build failure never evicts working tools."""
+        registered from a previous discovery survive a repeated discovery.
+        The swap is atomic, so a mid-build failure never evicts working
+        tools."""
         try:
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
             from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
@@ -1250,7 +1474,7 @@ class TestMCPToolRegistry:
                 return [good, bad, also_good]
 
             client.list_tools = refreshed_list_tools
-            await registry.discover_tools(refresh=True)
+            await registry.discover_tools()
             # Both good tools survive; only the malformed one is dropped.
             assert set(registry.get_all_tools()) == {
                 "mcp_srv_alpha",
@@ -2140,6 +2364,7 @@ async def test_discovery_drops_a_name_a_reply_format_cannot_write(
 
     client.list_tools = fake_list_tools
     registry = MCPToolRegistry(tool_prefix="mcp")
+    registry._clients["srv"] = client
     with caplog.at_level(logging.WARNING, logger="fairlib.modules.mcp"):
         await registry._discover_server_tools(client)
 

@@ -168,50 +168,41 @@ class TestStreamAsync:
 class TestCircuitOpenQuery:
     """Resilience.circuit_open answers without changing the breaker."""
 
-    def _tripped(self, cooldown_seconds: float):
-        from fairlib.modules.mal.circuit_breaker import (
-            CircuitBreakerRegistry as _Registry,
-        )
-
-        registry = _Registry(
+    def _tripped(self, breaker_settings, cooldown_seconds: float):
+        breaker_settings(
             enabled=True, failure_threshold=1, cooldown_seconds=cooldown_seconds
         )
-        guard = Resilience(provider="p", breaker=registry, emit=_ignore)
+        guard = Resilience(provider="p", emit=_ignore)
+        registry = guard._breaker_registry
         registry.get("p").record_failure("p")
         return guard, registry
 
-    def test_a_disabled_breaker_is_never_open(self):
-        from fairlib.modules.mal.circuit_breaker import (
-            CircuitBreakerRegistry as _Registry,
-        )
-
-        guard = Resilience(provider="p", breaker=_Registry(enabled=False), emit=_ignore)
+    def test_a_disabled_breaker_is_never_open(self, breaker_settings):
+        breaker_settings(enabled=False)
+        guard = Resilience(provider="p", emit=_ignore)
         assert guard.circuit_open() is False
 
-    def test_an_unseen_provider_is_not_open_and_gets_no_breaker(self):
-        from fairlib.modules.mal.circuit_breaker import (
-            CircuitBreakerRegistry as _Registry,
-        )
-
-        registry = _Registry(enabled=True)
-        guard = Resilience(provider="p", breaker=registry, emit=_ignore)
+    def test_an_unseen_provider_is_not_open_and_gets_no_breaker(self, breaker_settings):
+        breaker_settings(enabled=True)
+        guard = Resilience(provider="p", emit=_ignore)
         assert guard.circuit_open() is False
-        assert registry._breakers == {}
+        assert guard._breaker_registry._breakers == {}
 
-    def test_an_open_breaker_in_cooldown_is_open(self):
+    def test_an_open_breaker_in_cooldown_is_open(self, breaker_settings):
         from fairlib.modules.mal.circuit_breaker import BreakerState as _State
 
-        guard, registry = self._tripped(cooldown_seconds=30.0)
+        guard, registry = self._tripped(breaker_settings, cooldown_seconds=30.0)
         assert guard.circuit_open() is True
-        assert registry.state_of("p") is _State.OPEN
+        assert registry.get("p").state is _State.OPEN
 
-    def test_an_elapsed_cooldown_is_not_open_and_stays_unprobed(self):
+    def test_an_elapsed_cooldown_is_not_open_and_stays_unprobed(self, breaker_settings):
         from fairlib.modules.mal.circuit_breaker import BreakerState as _State
 
-        guard, registry = self._tripped(cooldown_seconds=0.0)
+        guard, registry = self._tripped(breaker_settings, cooldown_seconds=0.001)
+        time.sleep(0.01)
         assert guard.circuit_open() is False
         # The query takes no probe slot and moves no state.
-        assert registry.state_of("p") is _State.OPEN
+        assert registry.get("p").state is _State.OPEN
         assert registry.get("p")._probe_in_flight is False
 
 
@@ -227,16 +218,13 @@ class TestEmitContract:
         with pytest.raises(ConfigurationError, match="requires emit"):
             Resilience(provider="test", emit=emit)  # type: ignore[arg-type]
 
-    def test_each_state_change_is_emitted_once(self):
+    def test_each_state_change_is_emitted_once(self, breaker_settings):
         from fairlib.core.errors import DegradedResponse
         from fairlib.core.events import BreakerStateChangeEvent
-        from fairlib.modules.mal.circuit_breaker import CircuitBreakerRegistry
 
         seen = []
-        registry = CircuitBreakerRegistry(
-            enabled=True, failure_threshold=1, cooldown_seconds=30.0
-        )
-        resilience = Resilience(provider="p", breaker=registry, emit=seen.append)
+        breaker_settings(enabled=True, failure_threshold=1, cooldown_seconds=30.0)
+        resilience = Resilience(provider="p", emit=seen.append)
 
         async def fail():
             raise DegradedResponse.for_kind(

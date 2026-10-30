@@ -180,10 +180,12 @@ class WorkerAgentTool(AbstractTool):
         network_egress: Optional[Sequence[Tuple[str, int]]] = None,
         parent_bag: Optional[CapabilityBag] = None,
         worker_bag: Optional[CapabilityBag] = None,
-        communicator: Optional[AbstractCommunicator] = None,
-        parent_agent_id: str = "manager",
     ) -> None:
         """Wrap a worker agent as a tool.
+
+        build_worker_manager wires the communicator the condensed summary is
+        posted on and the delegator's id it is posted to; an unwired tool
+        posts no summary.
 
         Args:
             worker: The agent to delegate to. Any BaseAgent works; a
@@ -211,9 +213,6 @@ class WorkerAgentTool(AbstractTool):
             worker_bag: Requested child grants. Must be a subset of
                 parent_bag when both are set; defaults to intersecting the
                 parent with the worker's registered tool names.
-            communicator: Optional message bus for posting the condensed
-                summary to the parent without the worker transcript.
-            parent_agent_id: Communicator recipient id for the summary.
         """
         if not isinstance(worker, BaseAgent):
             raise ConfigurationError(
@@ -244,8 +243,11 @@ class WorkerAgentTool(AbstractTool):
         self.input_schema = input_schema
         self.parent_bag = parent_bag
         self.worker_bag = worker_bag
-        self.communicator = communicator
-        self.parent_agent_id = parent_agent_id
+        self.communicator: Optional[AbstractCommunicator] = None
+        self.parent_agent_id = "manager"
+        # Set by build_worker_manager when it stamps the two attributes above,
+        # so a later build can refuse to rewire the tool for another team.
+        self._wired_by_build = False
         if network_egress is not None:
             self.network_egress = network_egress
             self.reaches_network = True

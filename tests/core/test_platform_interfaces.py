@@ -16,13 +16,11 @@ from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
 from fairlib.core.interfaces.session import (
     AbstractSessionRecord,
-    AbstractSessionRegistry,
     AbstractSessionStore,
 )
 from fairlib.core.interfaces.trace import (
     AbstractAgentRunTrace,
     AbstractTraceEventRecord,
-    AbstractTraceRecorder,
     AbstractTraceStepRecord,
 )
 from fairlib.core.message import Message
@@ -35,7 +33,6 @@ from fairlib.core.session import (
 from fairlib.core.trace import (
     AgentRunTrace,
     TraceEventRecord,
-    TraceRecorder,
     TraceStepRecord,
 )
 from fairlib.modules.memory.base import WorkingMemory
@@ -139,11 +136,9 @@ def test_concrete_platform_types_implement_abstract_interfaces():
     assert issubclass(AgentCheckpoint, AbstractCheckpoint)
     assert issubclass(SessionRecord, AbstractSessionRecord)
     assert issubclass(JsonSessionStore, AbstractSessionStore)
-    assert issubclass(SessionRegistry, AbstractSessionRegistry)
     assert issubclass(TraceEventRecord, AbstractTraceEventRecord)
     assert issubclass(TraceStepRecord, AbstractTraceStepRecord)
     assert issubclass(AgentRunTrace, AbstractAgentRunTrace)
-    assert issubclass(TraceRecorder, AbstractTraceRecorder)
 
     checkpoint = AgentCheckpoint(history_length=1)
     assert isinstance(checkpoint, AbstractCheckpoint)

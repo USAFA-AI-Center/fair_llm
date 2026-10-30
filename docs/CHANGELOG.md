@@ -11,6 +11,11 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- **Breaking:** `build_worker_manager` always stamps each `WorkerAgentTool`'s communicator and delegator id, and
+  refuses, with `ConfigurationError` naming the tool, a tool an earlier build already wired to a different
+  communicator ("give each team its own WorkerAgentTool instance"); a refused build stamps nothing. A rebuild with
+  the same communicator re-stamps the delegator id, so a manager nested inside another keeps working with default
+  arguments. Migration: build a separate `WorkerAgentTool` for each team that has its own communicator.
 - The demos are grouped into folders by what they teach: `getting_started/`, `models/`, `custom_tools/`, `planner/`,
   `file_tools/`, `memory/`, `reliability/`, `events/`, `usage_telemetry/`, `security/`, `rag/`, `persistence/`,
   `multi_agent/`, `mcp/`, `conformance/` and `autograders/`, and a demo runs as `python demos/<folder>/<demo>.py`.
@@ -2239,6 +2244,9 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Fixed
 
+- `MCPToolRegistry` discovery holds one lock across a server's list, build and swap, and `remove_server` takes the
+  same lock, so concurrent `discover_tools()` calls or a concurrent `remove_server` leave each server exactly one owned
+  set of tools within `max_tools_per_server`, and no tool of a removed server stays registered.
 - `HuggingFaceAdapter` decodes every reply (`invoke`, a `response_schema` call, `stream`, `astream`) with the tokenizer's own `clean_up_tokenization_spaces`, so a Qwen2.5 reply holding `' '` or `a != b` reaches the caller as the model wrote it, not as `''` or `a!= b`.
 - `edit_file` and `grep` number a file's lines as `read_file` does, ending a line wherever `str.splitlines` ends
   one: a form feed, a vertical tab, the separators `\x1c` to `\x1e`, `\x85`, `\u2028` and `\u2029` start a line as a
@@ -3519,6 +3527,30 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Removed
 
+- **Breaking:** the root does not export `CircuitBreakerRegistry`; a breaker is configured through `settings.breaker`
+  (`enabled`, `failure_threshold`, `window_seconds`, `cooldown_seconds`), and its state changes reach the bus as
+  `BreakerStateChangeEvent`. The registry has no `state_of`, `reset`, `reset_all` or `on_state_change`, and `Resilience`
+  takes no `breaker` keyword. Migration: set `breaker.enabled` in settings and subscribe to `BreakerStateChangeEvent`.
+  fairlib-tutorials chapter 07 migrates at its v1 migration.
+- **Breaking:** `AbstractTraceRecorder` is removed; `TraceRecorder` is a context manager of its own
+  (`with TraceRecorder(bus) as recorder:`). Migration: a custom trace subscribes to the event bus.
+- **Breaking:** `AbstractCitationVerifier`, its `averify`, and `AbstractSourceLookup.alookup` are removed;
+  `CitationVerifier.verify(text, context, lookup=)` is the check, and `AbstractSourceLookup.lookup` is the lookup seam.
+  Migration: call `verify`; an async caller runs it with `asyncio.to_thread`.
+- **Breaking:** `AbstractSessionRegistry` is removed; `SessionRegistry(store)` takes any `AbstractSessionStore`.
+  `SessionRegistry.persist` refuses a session id with no registered agent with `ConfigurationError` naming the id.
+  Migration: catch `ConfigurationError` in place of `KeyError`.
+- **Breaking:** `WorkerAgentTool` takes no `communicator` or `parent_agent_id` keyword;
+  `build_worker_manager(communicator=, parent_agent_id=)` wires both. Migration: pass them to `build_worker_manager`.
+- **Breaking:** `MCPToolRegistry.discover_tools()` takes no `refresh` argument: each call asks every connected server
+  for its current tool list and rebuilds that server's tools. Migration: drop `refresh=True`.
+- **Breaking:** `resolve_chunking_strategy` and the `chunking_strategy` config key accept exactly "semantic",
+  "sentence" and "fixed" (no case or whitespace variants); any other name is refused with `ConfigurationError`. Migration: "meaning" and "by-meaning" become
+  "semantic"; "sentences" and "by-sentence" become "sentence"; "fixed-size", "fixed_size", "chars" and "character"
+  become "fixed".
+- **Breaking:** `ResponsePool` takes no `start_index`; its cursor starts at 0. Migration: call `pool.reset(n)` or
+  `load_state(...)`.
+- **Breaking:** `fairlib.modules.mcp.server` re-exports nothing. Migration: import `MCPServer` from `fairlib`.
 - **Breaking:** the root does not export `current_generation_options` or `generation_options_scope`;
   `SimpleAgent.arun(generation_options=)` sets a run's options, and both stay in `fairlib.core.generation_options` for
   fairlib's own use. Migration: pass `generation_options=` to `arun`.

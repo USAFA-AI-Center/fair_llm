@@ -24,7 +24,6 @@ from fairlib.core.limits import type_name
 from fairlib.core.message import Message
 from fairlib.modules.mal.circuit_breaker import (
     CircuitBreakerRegistry,
-    build_breaker_registry,
     counts_against_breaker,
     maybe_record_breaker_failure,
 )
@@ -38,16 +37,16 @@ class Resilience:
     Each adapter constructs one instance with its provider name, timeout and
     its own delivery to its bound buses (emit, AbstractChatModel._emit_event);
     the instance owns timeout validation, the async deadlines, and its own
-    circuit breaker registry, whose state changes it publishes through emit
-    for the adapter's life. emit is required: a Resilience built without a
-    delivery would hold breakers whose changes reach no bus.
+    circuit breaker registry, built from the breaker settings, whose state
+    changes it publishes through emit for the adapter's life. emit is
+    required: a Resilience built without a delivery would hold breakers
+    whose changes reach no bus.
     """
 
     def __init__(
         self,
         provider: str,
         timeout: Optional[float] = None,
-        breaker: Optional[CircuitBreakerRegistry] = None,
         *,
         emit: Callable[[FairlibEvent], None],
     ) -> None:
@@ -63,9 +62,10 @@ class Resilience:
             )
         self.provider = provider
         self.timeout = self.normalize_timeout(timeout)
-        self._breaker_registry = (
-            breaker if breaker is not None else build_breaker_registry()
-        )
+        # The breaker settings are read when the guard is built.
+        from fairlib.core.config import settings
+
+        self._breaker_registry = CircuitBreakerRegistry.from_settings(settings.breaker)
 
         def _listener(provider: str, old_state, new_state, failure_count: int) -> None:
             emit(

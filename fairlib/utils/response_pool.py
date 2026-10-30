@@ -22,9 +22,6 @@ class ResponsePool:
         templates: Ordered response strings.  Empty strings are rejected rather
             than silently skipped, because accidental blank fallbacks are almost
             always a bug.
-        start_index: Zero-based cursor.  Values outside the template range are
-            wrapped with modulo arithmetic, which makes persisted cursors robust
-            to a process restart.
 
     Examples:
         >>> pool = ResponsePool(["Try this", "Let's redirect"])
@@ -36,7 +33,7 @@ class ResponsePool:
         'Try this'
     """
 
-    def __init__(self, templates: Iterable[str], *, start_index: int = 0) -> None:
+    def __init__(self, templates: Iterable[str]) -> None:
         items = tuple(templates)
         if not items:
             raise ConfigurationError("ResponsePool requires at least one template.")
@@ -47,7 +44,7 @@ class ResponsePool:
                 "ResponsePool templates must not be empty strings."
             )
         self._templates: tuple[str, ...] = items
-        self._index = int(start_index) % len(self._templates)
+        self._index = 0
 
     def next(self) -> str:
         """Return the next template and advance the cursor by one."""

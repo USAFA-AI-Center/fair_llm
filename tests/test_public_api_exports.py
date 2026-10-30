@@ -391,6 +391,7 @@ _PLUMBING_NAMES = (
     "CallDeadlineError",
     "ResetHookError",
     "attenuate",
+    "CircuitBreakerRegistry",
 )
 
 

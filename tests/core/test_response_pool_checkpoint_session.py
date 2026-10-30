@@ -81,6 +81,14 @@ def test_json_session_store_roundtrip_and_registry_recovery(tmp_path):
     assert recovered.memory.history[0].metadata == {"k": "v"}
 
 
+def test_registry_persist_refuses_an_unregistered_session(tmp_path):
+    store = JsonSessionStore(tmp_path)
+    registry = SessionRegistry(store)
+    with pytest.raises(ConfigurationError, match="no-such-session"):
+        registry.persist("no-such-session")
+    assert store.list_sessions() == []
+
+
 def test_json_session_store_search_and_interrupt_recovery(tmp_path):
     store = JsonSessionStore(tmp_path)
     agent = _CheckpointAgent()

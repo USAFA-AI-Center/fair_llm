@@ -20,7 +20,6 @@ from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
 from fairlib.core.interfaces.session import (
     AbstractSessionRecord,
-    AbstractSessionRegistry,
     AbstractSessionStore,
     SessionStatus,
 )
@@ -541,7 +540,7 @@ def _record_text(record: SessionRecord) -> str:
     return json_document_text(strict_json_data(record.to_dict(), what="Session record"))
 
 
-class SessionRegistry(AbstractSessionRegistry):
+class SessionRegistry:
     """Instance-scoped registry of active agents by session id."""
 
     def __init__(self, store: Optional[AbstractSessionStore] = None) -> None:
@@ -577,12 +576,23 @@ class SessionRegistry(AbstractSessionRegistry):
         metadata: Optional[Mapping[str, Any]] = None,
         status: SessionStatus = SessionStatus.RUNNING,
     ) -> AbstractSessionRecord:
+        """Save the agent registered under session_id to the store.
+
+        Raises:
+            ConfigurationError: When the registry has no store, or no agent
+                is registered under session_id.
+        """
         if self.store is None:
             raise ConfigurationError(
                 "SessionRegistry.persist requires a session store."
             )
         with self._lock:
-            agent = self._agents[session_id]
+            agent = self._agents.get(session_id)
+            if agent is None:
+                raise ConfigurationError(
+                    "SessionRegistry.persist: no agent is registered under the "
+                    f"session id {session_id!r}."
+                )
             return self.store.save_agent(
                 session_id, agent, metadata=metadata, status=status
             )

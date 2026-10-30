@@ -87,18 +87,20 @@ class _SemanticChunker:
 def resolve_chunking_strategy(
     strategy: str | ChunkingStrategy | None,
 ) -> ChunkingStrategy:
-    """Resolve a strategy name or object into a chunker instance."""
+    """Resolve a strategy name or object into a chunker instance.
+
+    The names are "semantic" (the default), "sentence" and "fixed".
+    """
 
     if strategy is None:
         return _SemanticChunker()
     if not isinstance(strategy, str) and hasattr(strategy, "split_text"):
         return strategy
-    normalized = str(strategy).strip().lower().replace("_", "-")
-    if normalized in {"semantic", "meaning", "by-meaning"}:
+    if strategy == "semantic":
         return _SemanticChunker()
-    if normalized in {"sentence", "sentences", "by-sentence"}:
+    if strategy == "sentence":
         return _SentenceChunker()
-    if normalized in {"fixed", "fixed-size", "fixed_size", "chars", "character"}:
+    if strategy == "fixed":
         return FixedSizeChunker()
     raise ConfigurationError(f"Unknown chunking strategy: {strategy!r}.")
 

@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
+from types import TracebackType
 from typing import Any, Iterable, Optional
 from uuid import uuid4
 
@@ -38,7 +39,6 @@ from fairlib.core.interfaces.event_bus import AbstractEventBus, SubscriptionHand
 from fairlib.core.interfaces.trace import (
     AbstractAgentRunTrace,
     AbstractTraceEventRecord,
-    AbstractTraceRecorder,
     AbstractTraceStepRecord,
 )
 from fairlib.core.json_utils import plain_data
@@ -174,7 +174,7 @@ class AgentRunTrace(AbstractAgentRunTrace[TraceEventRecord, TraceStepRecord]):
         return write_text_atomic(target, text)
 
 
-class TraceRecorder(AbstractTraceRecorder):
+class TraceRecorder:
     """Subscribe to an event bus and build an append-only run trace.
 
     The trace records each event as the bus carries it. A ModelRequestEvent
@@ -199,8 +199,16 @@ class TraceRecorder(AbstractTraceRecorder):
         self._closed = False
 
     def __enter__(self) -> "TraceRecorder":
-        super().__enter__()
+        self.start()
         return self
+
+    def __exit__(
+        self,
+        exc_type: Optional[type[BaseException]],
+        exc: Optional[BaseException],
+        tb: Optional[TracebackType],
+    ) -> None:
+        self.stop()
 
     def start(self) -> None:
         if self._handles:

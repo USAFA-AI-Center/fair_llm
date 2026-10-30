@@ -9,7 +9,6 @@ from typing import Any, Generic, Optional
 
 from typing_extensions import TypeVar
 
-from fairlib.core.events import FairlibEvent
 from fairlib.core.interfaces._read_members import checked_members
 
 
@@ -170,38 +169,8 @@ class AbstractAgentRunTrace(abc.ABC, Generic[EventT, StepT]):
         """Write the to_dict data and return the path; refused data writes nothing."""
 
 
-class AbstractTraceRecorder(abc.ABC):
-    """Subscribe to an event bus and build an append-only run trace."""
-
-    @abc.abstractmethod
-    def start(self) -> None: ...
-
-    @abc.abstractmethod
-    def stop(self) -> None: ...
-
-    @abc.abstractmethod
-    def record(self, event: FairlibEvent) -> None: ...
-
-    @abc.abstractmethod
-    def finish(
-        self,
-        *,
-        input_text: str,
-        output: Optional[str] = None,
-        error: Optional[BaseException] = None,
-    ) -> AbstractAgentRunTrace: ...
-
-    def __enter__(self) -> "AbstractTraceRecorder":
-        self.start()
-        return self
-
-    def __exit__(self, exc_type, exc, tb) -> None:
-        self.stop()
-
-
 __all__ = [
     "AbstractAgentRunTrace",
     "AbstractTraceEventRecord",
-    "AbstractTraceRecorder",
     "AbstractTraceStepRecord",
 ]

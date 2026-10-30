@@ -4,14 +4,26 @@ import ssl
 import pytest
 
 from fairlib.modules.mal import _sync_bridge
-from fairlib.modules.mal.circuit_breaker import CircuitBreakerRegistry
 
 
-@pytest.fixture(autouse=True)
-def _reset_circuit_breaker_registries():
-    """Prevent cross-test and subset-run poisoning from shared breaker state."""
-    yield
-    CircuitBreakerRegistry.reset_all()
+@pytest.fixture
+def breaker_settings(monkeypatch):
+    """A function that sets the breaker settings each Resilience built afterwards reads.
+
+    Its keywords are BreakerSettings fields; the settings come back after
+    the test. A Resilience builds its own breaker registry, so no breaker
+    state outlives the adapter or guard that owns it.
+    """
+    import fairlib.core.config as config_mod
+    from fairlib.core.config_schemas import BreakerSettings
+
+    def configure(**fields) -> None:
+        unknown = sorted(set(fields) - set(BreakerSettings.model_fields))
+        if unknown:
+            pytest.fail(f"breaker_settings got keys BreakerSettings lacks: {unknown}")
+        monkeypatch.setattr(config_mod.settings, "breaker", BreakerSettings(**fields))
+
+    return configure
 
 
 @pytest.fixture(params=["unreadable-pem", "missing-file"])

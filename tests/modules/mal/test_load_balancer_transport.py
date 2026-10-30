@@ -25,7 +25,6 @@ from fairlib.core.budget import CostBudget, CostRates
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.message import Message
 from fairlib.modules.mal import load_balancer_adapter as lb_module
-from fairlib.modules.mal.circuit_breaker import CircuitBreakerRegistry
 from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 from fairlib.modules.mal.resilience import Resilience
 from tests.modules.mal.lb_transport import json_response, patched_transport
@@ -236,16 +235,16 @@ def test_a_cancelled_call_closes_its_request_and_is_not_charged(entry, managers)
     assert budget.reserved_usd == 0.0
 
 
-def test_the_breaker_refuses_every_call_entry_once_open(managers, monkeypatch):
+def test_the_breaker_refuses_every_call_entry_once_open(
+    managers, monkeypatch, breaker_settings
+):
     monkeypatch.setattr(lb_module, "back_off", AsyncMock())
     manager = managers()
     adapter = _adapter(manager)
     manager.stop()
+    breaker_settings(enabled=True, failure_threshold=1)
     adapter._resilience = Resilience(
-        provider="load_balancer",
-        timeout=10.0,
-        breaker=CircuitBreakerRegistry(enabled=True, failure_threshold=1),
-        emit=adapter._emit_event,
+        provider="load_balancer", timeout=10.0, emit=adapter._emit_event
     )
     first = within(10, lambda: _one(adapter, "sync", 0))
     assert _kind(first) == "connection"
