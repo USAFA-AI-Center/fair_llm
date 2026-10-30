@@ -11,6 +11,10 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- `demos/getting_started/demo_settings.py` teaches where settings come from (the packaged `settings.yml`,
+  `FAIR_LLM_SETTINGS`, `configure_settings` loading a file into the singleton in place), how far a `settings_overlay`
+  reaches and its refusal of a misspelled key, and `limits.observation.max_result_chars` truncating a tool result in a
+  real agent run, where the capped run's model answers from the head of the text.
 - `demos/planner/demo_reply_formats.py` teaches the two `ReActPlanner` reply formats under `constrained_decoding=False`:
   one agent's planner is swapped through the `SimpleAgent.planner` setter from `ReplyFormat.KEY_VALUE` to
   `ReplyFormat.JSON_ACTION`, and for each the demo prints the prompt the model read (`capture_rendered_prompt=True`,
