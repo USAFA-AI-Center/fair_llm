@@ -507,9 +507,9 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 
 ### planner
 
-  * `demos/planner/demo_constrained_tool_input.py`: Constrained decoding on an Ollama and a HuggingFace model (`fair-llm[grammar]`): one planner step printing whether the call carried the action schema (`ModelRequestEvent.response_schema_digest`), the raw JSON action object and the executor accepting its input, then a contrast run with `constrained_decoding=False` on the strict key-value text path (`FAIR_LLM_DEMO_MODEL`, `FAIR_LLM_DEMO_OLLAMA`).
+  * `demos/planner/demo_constrained_tool_input.py`: Constrained decoding on an Ollama and a HuggingFace model (`fair-llm[grammar]`): one planner step printing the action schema's digest (`ModelRequestEvent.response_schema_digest`), the raw JSON action object and the executor accepting its input; a contrast run with `constrained_decoding=False` on the strict key-value text path; and a tool whose input carries a vendor keyword the grammar dialect cannot express, so each call declines with `ConstrainedDecodingDeclinedEvent` (`FAIR_LLM_DEMO_MODEL`, `FAIR_LLM_DEMO_OLLAMA`).
   * `demos/planner/demo_custom_planner.py`: Write your own planner by implementing `AbstractPlanner`: a one-line CALL / ANSWER reply format, a tool catalog generated with `PromptBuilder`, the run's `generation_options` forwarded to the model, and a `SimpleAgent` run on it (Qwen2.5-7B).
-  * `demos/planner/demo_multi_tool_turn.py`: Let a model issue several tool calls in one turn and run them in parallel.
+  * `demos/planner/demo_multi_tool_turn.py`: Let a model issue several tool calls in one turn and run them in parallel, under `ToolExecutor(parallel_read_only=, max_parallel_tools=)`, with each `ScheduledGroup` printed (Qwen2.5-14B, greedy).
   * `demos/planner/demo_named_prompt_instructions.py`: Name prompt instructions and examples so one can be replaced or removed.
   * `demos/planner/demo_reply_formats.py`: What each `ReActPlanner` reply format (`ReplyFormat.KEY_VALUE`, `ReplyFormat.JSON_ACTION`) asks the model to write, read off the rendered prompt (`capture_rendered_prompt=True`), and the `ToolCallBatch` a reply parses into; the planner is swapped through the `SimpleAgent.planner` setter (Qwen2.5-7B, `constrained_decoding=False`).
 

@@ -11,6 +11,11 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- `demos/planner/demo_multi_tool_turn.py` runs qwen25-14b under greedy decoding, so the model batches its lookups, and
+  contrasts `ToolExecutor(max_parallel_tools=)` with `parallel_read_only=False` through each `ScheduledGroup`;
+  `demos/planner/demo_named_prompt_instructions.py` shows `remove_format_instruction`, `ReActPlanner.validate_examples`,
+  `PromptCapture` and `PromptsReloadedEvent` with its `PromptContent`; `demos/planner/demo_constrained_tool_input.py`
+  provokes `ConstrainedDecodingDeclinedEvent` with a tool schema keyword the grammar dialect cannot express.
 - `demos/multi_agent/demo_worker_fanout.py` gives each worker a role through `SimpleAgent(role_description=)` and its
   setter, uses that role as the description the manager sees, and builds the manager over its own memory with
   `build_worker_manager(memory=, max_actions_per_turn=2)`. `demos/multi_agent/demo_multi_agent_isolation.py` addresses

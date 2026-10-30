@@ -5,21 +5,28 @@ Name prompt instructions and examples so one can be replaced or removed.
 Overview:
     A calculator agent answers a question, then one named instruction is
     edited in its saved config file and loaded back, changing the answer
-    style. An example written in another reply format is then added, refused,
-    and removed by name.
+    style. An example written in another reply format is then added and
+    refused before any model call. Removing it, and the edited instruction,
+    by name returns the agent to its first prompt.
 
 Teaches:
-    - PromptBuilder: set_format_instruction, set_example and remove_example
-        address an entry by name
+    - PromptBuilder: set_format_instruction, set_example,
+        remove_format_instruction and remove_example address an entry by name
+    - PromptCapture: what capture_prompt_configuration hands
+        save_agent_config, the named content apart from the planner's own
+        mandatory_instructions
     - save_agent_config and load_prompts_into_agent: the names travel through
         the config file
-    - ConfigurationError: the planner refuses an example its parser would
-        reject, when it prepares the prompt
+    - PromptsReloadedEvent: fired on the agent's bus by
+        load_prompts_into_agent, carrying the PromptContent it applied
+    - ReActPlanner.validate_examples: raises ConfigurationError for an
+        example its parser would reject, before any model call
 
 You will see:
-    The named instructions and an answer in digits, then the edited
-    instruction and the answer spelled out in words, the refusal naming the
-    bad example, and a final answer once it is removed.
+    The named instructions and an answer in digits; the planner's mandatory
+    instructions the capture keeps apart; the reload event with the edited
+    instruction and an answer spelled out in words; the refusal naming the
+    bad example; and, with both entries removed, an answer in digits again.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -42,6 +49,9 @@ from fairlib import (
     ConfigurationError,
     HuggingFaceAdapter,
     PromptBuilder,
+    PromptCapture,
+    PromptContent,
+    PromptsReloadedEvent,
     ReActPlanner,
     RoleDefinition,
     SafeCalculatorTool,
@@ -102,24 +112,38 @@ def build_prompt() -> PromptBuilder:
     return builder
 
 
-def build_agent(llm) -> SimpleAgent:
-    """A calculator agent whose planner starts from build_prompt()."""
+def build_planner(llm) -> ReActPlanner:
+    """A calculator planner that starts from build_prompt()."""
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
-    planner = ReActPlanner(llm, registry, prompt_builder=build_prompt())
+    return ReActPlanner(llm, registry, prompt_builder=build_prompt())
+
+
+def build_agent(llm, planner: ReActPlanner) -> SimpleAgent:
+    """A calculator agent around planner, running the planner's tools."""
     return SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(registry),
+        tool_executor=ToolExecutor(planner.tool_registry),
         memory=WorkingMemory(),
         max_steps=5,
     )
 
 
-def show_instructions(agent: SimpleAgent) -> None:
+def show_instructions(planner: ReActPlanner) -> None:
     """Print the builder's format instructions with their names."""
-    for instruction in agent.planner.prompt_builder.format_instructions:
+    for instruction in planner.prompt_builder.format_instructions:
         print(f"  [{instruction.name}] {instruction.text}")
+
+
+def on_prompts_reloaded(event: PromptsReloadedEvent) -> None:
+    """Print what load_prompts_into_agent applied, read from its event."""
+    content: PromptContent = event.content
+    print(f"  [event] PromptsReloadedEvent from {Path(event.source_path).name}")
+    print(f"    agent_type: {event.agent_type}")
+    print(f"    agent_role: {event.agent_role}")
+    for entry in content.model_dump()["format_instructions"]:
+        print(f"    format instruction: {entry}")
 
 
 async def ask(agent: SimpleAgent, question: str) -> None:
@@ -133,14 +157,22 @@ async def main() -> None:
     print("=" * 70)
     print("FAIR-LLM: Named prompt instructions and example validation")
     print("=" * 70)
-    llm = HuggingFaceAdapter(MODEL_NAME)
-    agent = build_agent(llm)
+    llm = HuggingFaceAdapter(
+        MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+    )
+    planner = build_planner(llm)
+    agent = build_agent(llm, planner)
+    agent.events.subscribe(PromptsReloadedEvent, on_prompts_reloaded)
 
     print("\n1. The prompt's named instructions")
-    show_instructions(agent)
+    show_instructions(planner)
     await ask(agent, "What is 12 times 7?")
 
     print("\n2. Override one instruction by name, through the config file")
+    capture: PromptCapture = planner.capture_prompt_configuration()
+    print("  the planner's own format rules, kept apart from the named content:")
+    for text in capture.mandatory_instructions:
+        print(f"    {text.splitlines()[0][:90]}")
     path = SCRATCH_DIR / "calculator.json"
     save_agent_config(agent, str(path))
     config = json.loads(path.read_text(encoding="utf-8"))
@@ -152,22 +184,22 @@ async def main() -> None:
                 "words only, with no digits, such as: forty-two."
             )
     path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
-    load_prompts_into_agent(str(path), agent)
     print("  edited only 'answer_style' in the file and loaded it back:")
-    show_instructions(agent)
+    load_prompts_into_agent(str(path), agent)
     await ask(agent, "What is 12 times 7?")
 
     print("\n3. An example written in another reply format")
-    agent.planner.prompt_builder.set_example("wrong_format", WRONG_FORMAT_EXAMPLE)
-    agent.planner.invalidate_prompt_cache()
+    planner.prompt_builder.set_example("wrong_format", WRONG_FORMAT_EXAMPLE)
     try:
-        await ask(agent, "What is 9 plus 10?")
+        planner.validate_examples()
     except ConfigurationError as exc:
-        print(f"  refused when the prompt was prepared: {exc}")
+        print(f"  refused before any model call: {exc}")
 
-    print("\n4. Remove it by name and ask again")
-    agent.planner.prompt_builder.remove_example("wrong_format")
-    agent.planner.invalidate_prompt_cache()
+    print("\n4. Remove the example and the edited instruction by name")
+    planner.prompt_builder.remove_example("wrong_format")
+    planner.prompt_builder.remove_format_instruction("answer_style")
+    planner.invalidate_prompt_cache()
+    show_instructions(planner)
     await ask(agent, "What is 9 plus 10?")
 
 
