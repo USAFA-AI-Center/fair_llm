@@ -11,6 +11,15 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- `demos/mcp/demo_mcp_server.py` teaches serving fairlib tools over MCP: `demos/mcp/notebook_mcp_server.py`, spawned
+  by path over a stdio `MCPServerConfig`, serves `save_note` with `MCPServer(ToolExecutor(registry,
+  BasicSecurityManager()))`; an agent calls it through `MCPToolRegistry`, and a note holding a prompt-injection pattern
+  is refused by the server's security manager and reaches the client as a failed tool call.
+  `demos/models/demo_custom_chat_model.py` teaches implementing `AbstractChatModel` over Ollama's `/api/chat` with
+  httpx: the protected helpers each entry calls in order, `control_token_texts` read from `/api/show`, Ollama's terminal
+  frame mapped to `Usage` and `DoneReason`, a `ChatModelConformanceCase` with `deterministic=False`, a
+  `recorded_request` that reads the model's own payload and a closed-port `failure_mode`, and the passing
+  `check_chat_model_conformance` report; then a `SimpleAgent` runs on the model.
 - `demos/getting_started/demo_settings.py` teaches where settings come from (the packaged `settings.yml`,
   `FAIR_LLM_SETTINGS`, `configure_settings` loading a file into the singleton in place), how far a `settings_overlay`
   reaches and its refusal of a misspelled key, and `limits.observation.max_result_chars` truncating a tool result in a

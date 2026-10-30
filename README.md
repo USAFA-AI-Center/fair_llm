@@ -493,6 +493,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
   * `demos/models/demo_anthropic_adapter.py`: Build AnthropicAdapter and chat with it through ainvoke and astream.
   * `demos/models/demo_gemini_adapter.py`: Build GeminiAdapter and chat with it through ainvoke and astream.
   * `demos/models/demo_load_balancer_adapter.py`: Build LoadBalancerAdapter and chat with it through ainvoke and astream.
+  * `demos/models/demo_custom_chat_model.py`: Write a minimal `AbstractChatModel` over Ollama's HTTP API with httpx, prove it with `check_chat_model_conformance`, then run a `SimpleAgent` on it (Ollama, llama3.1:8b).
   * `demos/models/demo_model_manager.py`: Three role aliases (tutor, student, judge) from a temp settings YAML via `ModelManager` / `load_settings`, then the same app against a complete lab settings file where the student role moves to HuggingFace. Uses `FAIR_LLM_DEMO_MODEL` and `FAIR_LLM_DEMO_HF_MODEL`; run `python demos/models/demo_model_manager.py` with no arguments.
   * `demos/models/demo_request_shape_across_routes.py`: One calculator agent on a HuggingFace, an Ollama and (when `GEMINI_API_KEY` is set) a Gemini model, where only the adapter construction names a provider, printing each route's answer and run time, each request's role sequence from `ModelRequestEvent` (the same on every route) and whether the call carried the planner's action schema, and the exact prompt the local models read, with the observation a user turn in position (`FAIR_LLM_DEMO_MODEL`, `FAIR_LLM_DEMO_OLLAMA`, `FAIR_LLM_DEMO_GEMINI`, optional `GEMINI_API_KEY`).
   * `demos/models/demo_model_capabilities.py`: Branch on what a model declares it can do, without naming its provider.
@@ -578,6 +579,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
   * `demos/mcp/demo_multi_agent_research_team.py`: The most advanced agent demo. A manager delegates to researcher, analyst and writer workers through `WorkerAgentTool` and `build_worker_manager`; the researcher's web search comes from a Brave Search MCP server merged in through `CompositeToolRegistry`.
   * `demos/mcp/demo_mcp_agent_tool_calling.py`: Local tools and MCP tools in one agent.
   * `demos/mcp/demo_mcp_hostile_server.py`: A hostile MCP server: what reaches the model by default, and when hardened.
+  * `demos/mcp/demo_mcp_server.py`: Serve your own tool over MCP with `MCPServer`, under the server's own `BasicSecurityManager`, and call it back through `MCPToolRegistry` over a stdio `MCPServerConfig`; a note quoting a prompt-injection pattern is refused by the server and reaches the model as a failed call (Qwen2.5-7B; it spawns `demos/mcp/notebook_mcp_server.py`).
 
 ### conformance
 
