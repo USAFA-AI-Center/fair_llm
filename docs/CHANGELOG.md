@@ -11,6 +11,10 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- `demos/reliability/demo_loop_guard.py` teaches SimpleAgent's repeated-call loop guard on a small model that
+  re-checks an order status that has not changed: `repeated_call_threshold`, `LoopGuardTrippedEvent`, the note committed
+  after a repeated call, and `agent.loop_guard.stop_on_trip` set through `settings_overlay` around the agent's
+  construction, which ends the run in `LoopGuardStoppedError`.
 - `demos/events/demo_event_bus.py` shows `EventBusError` refusing a subscription to an event name given as text, and
   runs on qwen25-7b with greedy decoding; `demos/events/demo_structured_trace_export.py` reads a run that raised
   `MaxStepsExceeded` from `agent.last_trace`, whose steps are `TraceStepRecord`s of `TraceEventRecord`s.
