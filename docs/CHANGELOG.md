@@ -11,6 +11,9 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- New demo: `demos/persistence/demo_work_queue.py` implements `AbstractWorkQueue` in memory and runs
+  `CheckpointWorkRunner` over it with a real agent: one claim takes the job back from a worker whose lease expired,
+  the run completes it with its answer as the result, and the stalled worker's renew raises `LeaseLostError`.
 - New demo: `demos/evaluation/demo_evaluation_grid.py` evaluates a calculator agent and a no-tools agent on three
   arithmetic tasks of the demo's own (an `AbstractEvaluationComposition`, `TaskSpec`s whose checkers read only the
   answer) with `arun_cell`, prints each cell's evidence directory and `TaskResult`s, and prints the `SUMMARY.md` that
