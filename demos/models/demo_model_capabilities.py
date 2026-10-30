@@ -4,18 +4,28 @@ Branch on what a model declares it can do, without naming its provider.
 
 Overview:
     Three chat models (an Ollama vision model, a Hugging Face text model and a
-    Gemini model) answer the same questions. Each gets an image, a seed and a
-    response_schema only when it declares them, and a conversation carrying a
-    tool turn.
+    Gemini model) answer the same questions. Each gets an image, a seed, the
+    sampling and stop options and a response_schema only when it declares
+    them, a schema only after the model says it can carry that schema, and a
+    conversation carrying a tool turn.
 
 Teaches:
     - AbstractChatModel.get_model_capabilities: the ModelCapabilities record,
         with the same fields on every adapter
+    - ModelCapabilities.generation_options: stop, top_p, top_k,
+        frequency_penalty and presence_penalty are each sent only to a model
+        that declares them
+    - AbstractChatModel.response_schema_refusal: asked before a schema is
+        sent; None when the model can constrain its reply to the schema,
+        otherwise the reason it cannot
     - ConfigurationError: the refusal for an input or option the model does
         not declare
 
 You will see:
-    Each model's record, then its replies or typed refusals. tool_results can
+    Each model's record, then its replies or typed refusals: the options each
+    model was sent and the ones left out, a count cut at the stop sequence,
+    and each schema's reply or the model's reason for refusing it before
+    anything is sent. tool_results can
     change after the tool-turn request, because the Ollama model reads it from
     its server when first needed: read the record for each decision.
 
@@ -59,11 +69,30 @@ GEMINI_MODEL = os.environ.get("FAIR_LLM_DEMO_GEMINI", "gemini-3.6-flash")
 # its end of turn well before this budget.
 REPLY_BUDGET = 1024
 
+# Sampling and stop options, sent only to a model that declares each one;
+# the stop sequence cuts the count short of 9.
+SAMPLING_OPTIONS = {
+    "stop": ["6"],
+    "top_p": 0.9,
+    "top_k": 40,
+    "frequency_penalty": 0.1,
+    "presence_penalty": 0.1,
+}
+
 # A closed object schema: the reply must be exactly this object.
 COLOR_SCHEMA = {
     "type": "object",
     "properties": {"color": {"type": "string"}},
     "required": ["color"],
+    "additionalProperties": False,
+}
+
+# The same object with a fixed field. const is a JSON Schema keyword that
+# not every provider can constrain a reply to, so a model may refuse it.
+FIXED_KIND_SCHEMA = {
+    "type": "object",
+    "properties": {"kind": {"const": "primary"}, "color": {"type": "string"}},
+    "required": ["kind", "color"],
     "additionalProperties": False,
 }
 
@@ -157,25 +186,42 @@ def ask_with_a_seed(model: AbstractChatModel) -> None:
     print(f"  without the seed, reply: {reply.content.strip()}")
 
 
-def ask_with_a_schema(model: AbstractChatModel) -> None:
+def ask_with_sampling_options(model: AbstractChatModel) -> None:
+    prompt = "Count from 1 to 9 in digits, separated by commas."
+    message = Message(role="user", content=prompt)
+    declared = model.get_model_capabilities().generation_options
+    sent = {}
+    left_out = []
+    for name, value in SAMPLING_OPTIONS.items():
+        if name in declared:
+            sent[name] = value
+        else:
+            left_out.append(name)
+    reply = model.invoke([message], max_tokens=REPLY_BUDGET, **sent)
+    print(f"  options sent: {sent}")
+    print(f"  options left out, not declared: {', '.join(left_out) or 'none'}")
+    print(f"  reply: {reply.content.strip()}")
+
+
+def ask_with_a_schema(model: AbstractChatModel, schema: dict) -> None:
     prompt = "Name one primary color."
     message = Message(role="user", content=prompt)
-    if "response_schema" in model.get_model_capabilities().generation_options:
-        reply = model.invoke(
-            [message], max_tokens=REPLY_BUDGET, response_schema=COLOR_SCHEMA
-        )
+    reason = model.response_schema_refusal(schema)
+    if reason is None:
+        reply = model.invoke([message], max_tokens=REPLY_BUDGET, response_schema=schema)
         text = reply.content.strip()
-        print(f"  response_schema declared, so the schema was sent; reply: {text}")
+        print(f"  the model can carry the schema, so it was sent; reply: {text}")
         try:
             print(f"  the reply reads as one JSON object: {json.loads(text)}")
         except json.JSONDecodeError:
             print("  the reply is not one JSON object")
         return
+    print(f"  the model refuses the schema before it is sent: {reason}")
     try:
-        model.invoke([message], max_tokens=REPLY_BUDGET, response_schema=COLOR_SCHEMA)
-        print("  response_schema not declared, yet it was accepted (unexpected)")
+        model.invoke([message], max_tokens=REPLY_BUDGET, response_schema=schema)
+        print("  sent anyway, the schema was accepted (unexpected)")
     except ConfigurationError as exc:
-        print(f"  response_schema not declared, so the call is refused: {exc}")
+        print(f"  sent anyway, the call is refused: {exc}")
 
 
 def send_a_tool_turn(model: AbstractChatModel) -> None:
@@ -186,7 +232,7 @@ def send_a_tool_turn(model: AbstractChatModel) -> None:
     }
     history = [
         Message(role="user", content="What is 2 + 3? Use the add tool."),
-        Message(role="assistant", content="", tool_calls=[call]),
+        Message(role="assistant", content="", tool_calls=(call,)),
         Message(role="tool", content="5", tool_call_id="call-1"),
         Message(role="user", content="State the result in one short sentence."),
     ]
@@ -209,7 +255,9 @@ def main() -> int:
         before = model.get_model_capabilities().tool_results
         ask_about_the_image(model)
         ask_with_a_seed(model)
-        ask_with_a_schema(model)
+        ask_with_sampling_options(model)
+        ask_with_a_schema(model, COLOR_SCHEMA)
+        ask_with_a_schema(model, FIXED_KIND_SCHEMA)
         plain = model.get_model_capabilities().tool_results
         send_a_tool_turn(model)
         after = model.get_model_capabilities().tool_results

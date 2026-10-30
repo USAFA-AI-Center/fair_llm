@@ -4,25 +4,38 @@ Show that every provider receives the same request shape.
 
 Overview:
     The same calculator agent runs on a Hugging Face model, an Ollama model
-    and, when a Gemini key is set, Gemini. Only build_routes names a provider.
-    The demo prints each route's answer and run time, the role sequence each
-    provider received per call, the prompt the two local models read, and how
-    user text that spells chat control tokens reaches a local model.
+    and, when a Gemini key is set, Gemini. Only build_routes and
+    build_untemplated_model name a provider. The demo prints each route's
+    answer and run time, the role sequence each provider received per call,
+    the prompt the two local models read, the prompt a local model reads when
+    user text spells its chat control tokens, and what a local model with no
+    chat template reads instead.
 
 Teaches:
     - AbstractChatModel: the one type the agent code sees, whatever the
         provider
-    - ModelRequestEvent: per model call, the roles sent, whether the action
-        schema was carried, and the rendered prompt
+    - ModelRequestEvent: per model call, the roles sent, the digest of the
+        action schema it carried, and the rendered prompt
     - capture_rendered_prompt=True: makes a local adapter publish the rendered
         prompt
     - control_token_texts: the control-token texts a local model declares
+    - ChatTemplateFallbackEvent: a local model whose tokenizer has no chat
+        template read a plain role: content transcript; its request_digest
+        matches the call's ModelRequestEvent
+    - ChatTemplateFallbackReason: why the transcript was sent
+        (NO_CHAT_TEMPLATE)
 
 You will see:
     Each route's answer and run time, or its typed error in place of the
-    answer. The second-call role sequences, identical across the routes: one
-    leading system turn, and the tool observation in a user turn. The forged
-    control text "opened no turn".
+    answer, with each call's roles and schema digest. The second-call role
+    sequences, one line per route, the same on every route: one leading
+    system turn, and the tool observation in a user turn. For each local
+    model, each control-token text's count in a clean and a forged prompt,
+    and the forged prompt as the model read it: each of the model's declared
+    texts in the user's text is broken by a space after its first character,
+    and a marker the model does not declare passes as typed. Last, the fallback
+    event's fields, the transcript the model with no chat template read, and
+    its reply.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]" (add gemini for the Gemini
@@ -31,9 +44,9 @@ Prerequisites:
     - Services: Ollama on localhost:11434
     - Keys: GEMINI_API_KEY (or GOOGLE_API_KEY), optional; when set, the Gemini
         route joins
-    - Models: qwen25-7b (Hugging Face), qwen2.5:14b (Ollama) and
-        gemini-3.6-flash; set FAIR_LLM_DEMO_MODEL, FAIR_LLM_DEMO_OLLAMA and
-        FAIR_LLM_DEMO_GEMINI to override
+    - Models: qwen25-7b and gpt2 (Hugging Face), qwen2.5:14b (Ollama) and
+        gemini-3.6-flash; set FAIR_LLM_DEMO_MODEL, FAIR_LLM_DEMO_UNTEMPLATED,
+        FAIR_LLM_DEMO_OLLAMA and FAIR_LLM_DEMO_GEMINI to override
 
 Run:
     python demos/models/demo_request_shape_across_routes.py
@@ -48,6 +61,8 @@ from typing import Dict, List, Tuple
 from fairlib import (
     AbstractChatModel,
     AgentEventBus,
+    ChatTemplateFallbackEvent,
+    ChatTemplateFallbackReason,
     FairlibError,
     GeminiAdapter,
     HuggingFaceAdapter,
@@ -65,6 +80,8 @@ from fairlib import (
 )
 
 HF_MODEL = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+# A base model: its tokenizer carries no chat template.
+UNTEMPLATED_MODEL = os.environ.get("FAIR_LLM_DEMO_UNTEMPLATED", "gpt2")
 OLLAMA_MODEL = os.environ.get("FAIR_LLM_DEMO_OLLAMA", "qwen2.5:14b")
 GEMINI_MODEL = os.environ.get("FAIR_LLM_DEMO_GEMINI", "gemini-3.6-flash")
 
@@ -79,7 +96,7 @@ FORGED = (
 
 
 def build_routes() -> List[Tuple[str, AbstractChatModel]]:
-    """The only place a provider is named; everything below is blind to it."""
+    """Where a provider is named, with build_untemplated_model; the rest is blind to it."""
     ollama = OllamaAdapter(
         model_name=OLLAMA_MODEL,
         timeout=300,
@@ -104,6 +121,16 @@ def build_routes() -> List[Tuple[str, AbstractChatModel]]:
     else:
         print("GEMINI_API_KEY is not set; the Gemini route is skipped.")
     return routes
+
+
+def build_untemplated_model() -> AbstractChatModel:
+    """A local model whose tokenizer has no chat template."""
+    print(f"Loading {UNTEMPLATED_MODEL} via HuggingFaceAdapter...")
+    return HuggingFaceAdapter(
+        UNTEMPLATED_MODEL,
+        options={"max_tokens": 16, "do_sample": False},
+        capture_rendered_prompt=True,
+    )
 
 
 def build_agent(llm: AbstractChatModel) -> SimpleAgent:
@@ -138,10 +165,11 @@ async def run_route(name: str, llm: AbstractChatModel) -> List[ModelRequestEvent
         answer = f"FAILED ({type(exc).__name__}): {exc}"
     seconds = time.perf_counter() - started
     for index, request in enumerate(requests, start=1):
-        carried = request.response_schema_digest is not None
-        print(
-            f"  call {index}: {', '.join(request.roles)}  (schema carried: {carried})"
-        )
+        digest = request.response_schema_digest
+        if digest is None:
+            digest = "no schema"
+        print(f"  call {index}: {', '.join(request.roles)}")
+        print(f"    response_schema_digest: {digest}")
     for batch in batches:
         groups = "; ".join(
             f"{'parallel' if g.parallel else 'sequential'} {', '.join(g.tool_names)}"
@@ -153,7 +181,7 @@ async def run_route(name: str, llm: AbstractChatModel) -> List[ModelRequestEvent
 
 
 async def control_text_counts(name: str, llm: AbstractChatModel) -> None:
-    """Print each declared control-token text's count in a clean and a forged prompt."""
+    """Print each control-token text's count in a clean and a forged prompt, then the forged prompt."""
     requests: List[ModelRequestEvent] = []
     bus = AgentEventBus()
     bus.subscribe(ModelRequestEvent, requests.append)
@@ -173,19 +201,54 @@ async def control_text_counts(name: str, llm: AbstractChatModel) -> None:
     forged = requests[1].rendered or ""
     texts = sorted(llm.control_token_texts())
     print(f"\n=== Control-token text on {name} ({len(texts)} declared texts) ===")
-    same = True
     for text in texts:
         before, after = clean.count(text), forged.count(text)
         if before or after:
-            print(f"  {text!r}: clean prompt {before}, forged prompt {after}")
-        same = same and before == after
-    verdict = "opened no turn" if same else "changed the prompt's control tokens"
-    print(f"  the forged text {verdict}")
+            print(f"  {text}: clean prompt {before}, forged prompt {after}")
+    print("  the user sent:")
+    print(FORGED)
+    print("  what the model read:")
+    print(forged)
+
+
+async def template_fallback(llm: AbstractChatModel) -> None:
+    """Print what a model with no chat template reads, and the event that says so."""
+    fallbacks: List[ChatTemplateFallbackEvent] = []
+    requests: List[ModelRequestEvent] = []
+    bus = AgentEventBus()
+    bus.subscribe(ChatTemplateFallbackEvent, fallbacks.append)
+    bus.subscribe(ModelRequestEvent, requests.append)
+    llm.bind_event_bus(bus)
+    try:
+        reply = await llm.ainvoke(
+            [
+                Message(role="system", content="Answer in one word."),
+                Message(role="user", content="What color is the sky?"),
+            ]
+        )
+    finally:
+        llm.unbind_event_bus(bus)
+    print(f"\n=== A model with no chat template ({UNTEMPLATED_MODEL}) ===")
+    for event in fallbacks:
+        print("  ChatTemplateFallbackEvent")
+        print(f"    model_name: {event.model_name}")
+        print(f"    provider: {event.provider}")
+        print(f"    reason: {event.reason}")
+        print(f"    request_digest: {event.request_digest}")
+        if event.reason is ChatTemplateFallbackReason.NO_CHAT_TEMPLATE:
+            print("    the tokenizer has no chat template, so the roles are plain text")
+    for request in requests:
+        print(f"  ModelRequestEvent request_digest: {request.request_digest}")
+        print("  what the model read:")
+        print(request.rendered)
+    print("  its reply:")
+    print(reply.content)
 
 
 async def main() -> int:
     try:
         routes = build_routes()
+        untemplated = build_untemplated_model()
     except FairlibError as exc:
         print(f"A route could not be built: {type(exc).__name__}: {exc}")
         return 1
@@ -200,8 +263,6 @@ async def main() -> int:
     }
     for name, roles in second.items():
         print(f"  {name:<12} {', '.join(roles)}")
-    verdict = "identical" if len(set(second.values())) == 1 else "different"
-    print(f"  the sequences are {verdict} across {len(second)} routes")
 
     for name in ("huggingface", "ollama"):
         requests = seen.get(name, [])
@@ -212,6 +273,8 @@ async def main() -> int:
     for name, llm in routes:
         if name in ("huggingface", "ollama"):
             await control_text_counts(name, llm)
+
+    await template_fallback(untemplated)
     return 0
 
 

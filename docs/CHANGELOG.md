@@ -11,6 +11,12 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- The models demos show the sampling and stop options sent only where a model declares them and
+  `response_schema_refusal` asked before a schema is sent (`demos/models/demo_model_capabilities.py`); `llm.timeout`,
+  per-row `kwargs` and an optional `api_keys.gemini_api_key` in ModelManager settings files
+  (`demos/models/demo_model_manager.py`); and `ChatTemplateFallbackEvent` from a model with no chat template
+  (`demos/models/demo_request_shape_across_routes.py`). Their prints show what reached the model in place of computed
+  verdicts.
 - `demos/mcp/demo_mcp_agent_tool_calling.py` shows `get_tools_by_server`, `discover_tools` and `remove_server`, and
   builds and shrinks its `CompositeToolRegistry` with `add_registry`, `insert_registry` and `remove_registry`;
   `demos/mcp/demo_mcp_hostile_server.py` caps observations with `ToolExecutor(max_observation_chars=)` in its hardened

@@ -5,27 +5,37 @@ Ask for models by role; a settings file picks the provider and model.
 Overview:
     One small tutoring app asks ModelManager for three roles (tutor, student,
     judge) and never names a provider. It runs unchanged on a laptop settings
-    file (all Ollama) and a lab file (the student moves to Hugging Face), then
+    file (all Ollama), a lab file (the student moves to Hugging Face) and,
+    when a Gemini key is set, a cloud file (the judge moves to Gemini), then
     a file with a typo in one row.
 
 Teaches:
     - ModelManager: get_model(role) builds and caches the adapter a settings
         row names
     - load_settings: reads a settings YAML file into AppSettings
+    - llm.timeout: the per-call deadline ModelManager gives every adapter it
+        builds
+    - models.<alias>.kwargs: adapter arguments a row passes beside its flat
+        fields, here the Hugging Face options that turn sampling off
+    - api_keys.gemini_api_key: the key ModelManager passes to the Gemini
+        adapter; only ModelManager reads api_keys
     - ConfigurationError: a bad row is refused by role name before any model is
         contacted
 
 You will see:
-    Each settings file (or its diff from the laptop file), the role table, and
-    one student, tutor and judge reply. The typo file's judge prints the
-    ConfigurationError while the other roles still resolve.
+    Each settings file (or its diff from the laptop file, with the key shown
+    as a placeholder), the role table with the arguments each adapter was
+    built with, and one student, tutor and judge reply. The typo file's judge
+    prints the ConfigurationError while the other roles still resolve.
 
 Prerequisites:
-    - Packages: pip install "fair-llm[local]"
+    - Packages: pip install "fair-llm[local]" (add gemini for the cloud file)
     - Hardware: a GPU with about 16 GB (for the Hugging Face model)
     - Services: Ollama on localhost:11434
-    - Models: qwen3-vl-instruct-16k (Ollama) and qwen25-7b (Hugging Face); set
-        FAIR_LLM_DEMO_MODEL and FAIR_LLM_DEMO_HF_MODEL to override
+    - Keys: GEMINI_API_KEY, optional; when set, the cloud file runs
+    - Models: qwen3-vl-instruct-16k (Ollama), qwen25-7b (Hugging Face) and
+        gemini-3.6-flash; set FAIR_LLM_DEMO_MODEL, FAIR_LLM_DEMO_HF_MODEL and
+        FAIR_LLM_DEMO_GEMINI to override
 
 Run:
     python demos/models/demo_model_manager.py
@@ -50,37 +60,71 @@ from fairlib import (
 
 OLLAMA_MODEL = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen3-vl-instruct-16k")
 HF_MODEL = os.environ.get("FAIR_LLM_DEMO_HF_MODEL", "qwen25-7b")
+GEMINI_MODEL = os.environ.get("FAIR_LLM_DEMO_GEMINI", "gemini-3.6-flash")
 
 ROLES = ("tutor", "student", "judge")
 
 
+# The rows the laptop file starts from; the other files change one of them.
+TUTOR_ROW = f"""  tutor:
+    provider: ollama
+    model_name: "{OLLAMA_MODEL}"
+    temperature: 0.4
+    max_tokens: 200
+"""
+
+OLLAMA_STUDENT_ROW = f"""  student:
+    provider: ollama
+    model_name: "{OLLAMA_MODEL}"
+    temperature: 0.9
+    max_tokens: 120
+"""
+
+# do_sample is not a flat field of a row, so it travels under kwargs.
+HF_STUDENT_ROW = f"""  student:
+    provider: huggingface
+    model_name: "{HF_MODEL}"
+    max_tokens: 120
+    kwargs:
+      options:
+        do_sample: false
+"""
+
+OLLAMA_JUDGE_ROW = f"""  judge:
+    provider: ollama
+    model_name: "{OLLAMA_MODEL}"
+    temperature: 0.0
+    max_tokens: 120
+"""
+
+# A thinking model spends part of its output budget on its thoughts.
+GEMINI_JUDGE_ROW = f"""  judge:
+    provider: gemini
+    model_name: "{GEMINI_MODEL}"
+    temperature: 0.0
+    max_tokens: 1024
+"""
+
+TYPO_JUDGE_ROW = (
+    OLLAMA_JUDGE_ROW + '    kwargs:\n      hots: "http://localhost:11434"\n'
+)
+
+
 def _settings_yaml(
-    *, student_provider: str, student_model: str, judge_kwargs: str = ""
+    *, student_row: str, judge_row: str, gemini_api_key: str | None = None
 ) -> str:
-    """AppSettings YAML: api_keys, default_model, and three role rows."""
-    judge_block = (
-        f"  judge:\n"
-        f"    provider: ollama\n"
-        f'    model_name: "{OLLAMA_MODEL}"\n'
-        f"    temperature: 0.0\n"
-        f"    max_tokens: 120\n"
-        f"{judge_kwargs}"
-    )
+    """AppSettings YAML: api_keys, default_model, llm, and three role rows."""
+    if gemini_api_key is None:
+        api_keys = "api_keys: {}\n"
+    else:
+        api_keys = f'api_keys:\n  gemini_api_key: "{gemini_api_key}"\n'
     return (
-        "api_keys: {}\n"
+        f"{api_keys}"
         "default_model: tutor\n"
+        "llm:\n"
+        "  timeout: 60\n"
         "models:\n"
-        f"  tutor:\n"
-        f"    provider: ollama\n"
-        f'    model_name: "{OLLAMA_MODEL}"\n'
-        f"    temperature: 0.4\n"
-        f"    max_tokens: 200\n"
-        f"  student:\n"
-        f"    provider: {student_provider}\n"
-        f'    model_name: "{student_model}"\n'
-        f"    temperature: 0.9\n"
-        f"    max_tokens: 120\n"
-        f"{judge_block}"
+        f"{TUTOR_ROW}{student_row}{judge_row}"
     )
 
 
@@ -90,7 +134,8 @@ def _write_settings(directory: Path, name: str, body: str) -> Path:
     return path
 
 
-def _print_diff(before: Path, after: Path) -> None:
+def _print_diff(before: Path, after: Path, secret: str | None = None) -> None:
+    """Print the diff, with secret (an API key the file holds) as a placeholder."""
     before_lines = before.read_text(encoding="utf-8").splitlines()
     after_lines = after.read_text(encoding="utf-8").splitlines()
     for line in difflib.unified_diff(
@@ -100,6 +145,8 @@ def _print_diff(before: Path, after: Path) -> None:
         tofile=after.name,
         lineterm="",
     ):
+        if secret:
+            line = line.replace(secret, "<GEMINI_API_KEY>")
         print(line)
 
 
@@ -121,8 +168,9 @@ def _print_role_table(manager: ModelManager) -> None:
         desc = model.describe_config()
         print(
             f"  {role:8} -> {desc.adapter:20} "
-            f"model_name={desc.model_name!r} provider={desc.provider!r}"
+            f"model_name={desc.model_name} provider={desc.provider}"
         )
+        print(f"  {'':8}    built with {desc.adapter_kwargs}")
 
 
 async def tutoring_review(manager: ModelManager, *, cache_role: str = "tutor") -> None:
@@ -154,14 +202,21 @@ async def tutoring_review(manager: ModelManager, *, cache_role: str = "tutor") -
 
     first = manager.get_model(cache_role)
     again = manager.get_model(cache_role)
-    if cache_role == "student":
-        note = "(one copy of the weights however many agents ask for it)"
-    else:
-        note = "(same cached adapter object)"
     print(
-        f"  cache  : second get_model({cache_role!r}) is the same object: "
-        f"{again is first} {note}"
+        f'  cache  : get_model("{cache_role}") returned {type(first).__name__} '
+        f"model_name={first.describe_config().model_name} id={id(first)}"
     )
+    print(
+        f'           get_model("{cache_role}") again returned {type(again).__name__} '
+        f"model_name={again.describe_config().model_name} id={id(again)}"
+    )
+    if cache_role == "student":
+        print(
+            "           the second request reused the first adapter, so one copy "
+            "of the weights serves every agent that asks for the role"
+        )
+    else:
+        print("           the second request reused the first adapter")
 
 
 async def _run_named(
@@ -170,13 +225,14 @@ async def _run_named(
     intro: str,
     diff_from: Path | None = None,
     cache_role: str = "tutor",
+    secret: str | None = None,
 ) -> None:
     print(f"\n=== {path.name} ===")
     print(intro)
     if diff_from is None:
         print(path.read_text(encoding="utf-8").rstrip())
     else:
-        _print_diff(diff_from, path)
+        _print_diff(diff_from, path, secret)
     manager = ModelManager(load_settings(path))
     print(f"  aliases: {manager.list_models()}")
     await tutoring_review(manager, cache_role=cache_role)
@@ -189,20 +245,21 @@ async def main() -> None:
         laptop = _write_settings(
             directory,
             "laptop.yml",
-            _settings_yaml(student_provider="ollama", student_model=OLLAMA_MODEL),
+            _settings_yaml(student_row=OLLAMA_STUDENT_ROW, judge_row=OLLAMA_JUDGE_ROW),
         )
         await _run_named(
             laptop,
             intro=(
                 "One application names roles only (tutor, student, judge). "
-                "This laptop settings file wires all three to Ollama."
+                "This laptop settings file wires all three to Ollama, each "
+                "call with a 60 second deadline."
             ),
         )
 
         lab = _write_settings(
             directory,
             "lab.yml",
-            _settings_yaml(student_provider="huggingface", student_model=HF_MODEL),
+            _settings_yaml(student_row=HF_STUDENT_ROW, judge_row=OLLAMA_JUDGE_ROW),
         )
         await _run_named(
             lab,
@@ -214,14 +271,33 @@ async def main() -> None:
             cache_role="student",
         )
 
+        gemini_api_key = os.environ.get("GEMINI_API_KEY")
+        if gemini_api_key:
+            cloud = _write_settings(
+                directory,
+                "cloud.yml",
+                _settings_yaml(
+                    student_row=OLLAMA_STUDENT_ROW,
+                    judge_row=GEMINI_JUDGE_ROW,
+                    gemini_api_key=gemini_api_key,
+                ),
+            )
+            await _run_named(
+                cloud,
+                intro=(
+                    "The judge moves to a hosted model; its key goes under "
+                    "api_keys, and the application is still not edited:"
+                ),
+                diff_from=laptop,
+                secret=gemini_api_key,
+            )
+        else:
+            print("\nGEMINI_API_KEY is not set; the cloud file is skipped.")
+
         typo = _write_settings(
             directory,
             "typo.yml",
-            _settings_yaml(
-                student_provider="ollama",
-                student_model=OLLAMA_MODEL,
-                judge_kwargs='    kwargs:\n      hots: "http://localhost:11434"\n',
-            ),
+            _settings_yaml(student_row=OLLAMA_STUDENT_ROW, judge_row=TYPO_JUDGE_ROW),
         )
         print("\n=== typo.yml ===")
         print(
