@@ -3,20 +3,30 @@
 Save an agent to a file, edit the file, and load it back as a changed agent.
 
 Overview:
-    A calculator agent answers a question, then is saved to a YAML file. The
-    demo edits the role in that file the way a person would in an editor,
-    loads the file as a new agent, and asks the same question: the answer
-    comes back in words instead of digits, because the file is the agent.
+    A calculator agent with a multiply tool of the demo's own answers a
+    question, then is saved to a YAML file. The demo edits the role in that
+    file the way a person would in an editor, loads the file as a new agent
+    through an AgentFactory given the tool's class, and asks the same
+    question: the answer comes back in words instead of digits, because the
+    file is the agent.
 
 Teaches:
     - save_agent_config: an agent to a YAML or JSON file
-    - load_agent: a file back to a working agent, on the model you pass
     - The saved file: the agent and prompts.content sections a person edits,
         and the prompts.rendered and model sections kept as a record
+    - load_agent: a file back to a working agent, on the model you pass; it
+        builds only the shipped tools, so it refuses a file that names a
+        tool of your own
+    - AgentFactory(llm, tool_classes=): load a file whose tools include your
+        own, given each class under the name the file records
+    - AgentFactory.export: the loaded agent read back as an
+        AgentConfigDocument, its agent.tools and prompts.content by type
 
 You will see:
-    The first answer, the file's path and the sections a person edits, the
-    edited role line, and the loaded agent's answer to the same question.
+    The multiply tool's call and the first answer, the file's path and the
+    sections a person edits, the edited role line, load_agent's refusal
+    naming the unknown tool, the loaded agent's tools and role read from its
+    AgentConfigDocument, and its tool call and answer to the same question.
     The file stays in demos/persistence/outputs/ to open after the run.
 
 Prerequisites:
@@ -32,14 +42,21 @@ import asyncio
 from pathlib import Path
 
 import yaml
+from pydantic import BaseModel, Field
 
 from fairlib import (
+    AbstractTool,
+    AgentFactory,
+    ConfigurationError,
     HuggingFaceAdapter,
     ReActPlanner,
     RoleDefinition,
-    SafeCalculatorTool,
+    SideEffect,
     SimpleAgent,
+    TextResult,
+    ToolCallPostEvent,
     ToolExecutor,
+    ToolOutput,
     ToolRegistry,
     WorkingMemory,
     load_agent,
@@ -55,10 +72,33 @@ WORDS_ROLE = (
 OUTPUTS = Path(__file__).parent / "outputs"
 
 
+class MultiplyInput(BaseModel):
+    a: float = Field(description="The first number.")
+    b: float = Field(description="The second number.")
+
+
+class MultiplyTool(AbstractTool):
+    """A tool of the demo's own: the product of two numbers."""
+
+    name = "multiply"
+    description = "Multiplies two numbers and returns the product."
+    input_schema = MultiplyInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    async def acall(self, tool_input: MultiplyInput) -> ToolOutput:
+        return TextResult(result=f"{tool_input.a * tool_input.b:g}")
+
+
+def on_tool_call(event: ToolCallPostEvent) -> None:
+    """Print one tool call: the tool, its input, and what it returned."""
+    print(f"  [{event.tool_name}] {event.tool_input} -> {event.observation}")
+
+
 def build_agent(llm: HuggingFaceAdapter) -> SimpleAgent:
     """A calculator agent with a one-sentence role."""
     registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(MultiplyTool())
     planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a calculator assistant."
@@ -75,9 +115,12 @@ def build_agent(llm: HuggingFaceAdapter) -> SimpleAgent:
 async def main() -> None:
     OUTPUTS.mkdir(exist_ok=True)
     path = OUTPUTS / "calculator_agent.yaml"
-    llm = HuggingFaceAdapter("qwen25-7b")
+    llm = HuggingFaceAdapter(
+        "qwen25-7b", options={"max_tokens": 512, "do_sample": False}
+    )
 
     agent = build_agent(llm)
+    agent.events.subscribe(ToolCallPostEvent, on_tool_call)
     print(f"Question: {QUESTION}")
     print(f"Answer: {await agent.arun(QUESTION)}")
 
@@ -103,8 +146,22 @@ async def main() -> None:
     print("\nEdited in the file:")
     print(f"  role_definition: {WORDS_ROLE}")
 
-    loaded = load_agent(str(path), llm)
-    print(f"\nLoaded {path.name} as a new agent.")
+    try:
+        load_agent(str(path), llm)
+    except ConfigurationError as exc:
+        print(f"\nload_agent refused the file: {exc}")
+
+    # The file records each tool by its class name. The factory builds each
+    # one from tool_classes, a map that replaces the shipped default.
+    factory = AgentFactory(llm, tool_classes={"MultiplyTool": MultiplyTool})
+    loaded = factory.load(str(path))
+    loaded.events.subscribe(ToolCallPostEvent, on_tool_call)
+    print(f"\nLoaded {path.name} as a new agent through AgentFactory.")
+    exported = factory.export(loaded)
+    print(f"Its {type(exported).__name__}:")
+    print(f"  agent.tools: {exported.agent.tools}")
+    role = exported.prompts.content.role_definition
+    print(f"  prompts.content.role_definition: {role}")
     print(f"Question: {QUESTION}")
     print(f"Answer: {await loaded.arun(QUESTION)}")
 

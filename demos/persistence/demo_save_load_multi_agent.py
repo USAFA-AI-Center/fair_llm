@@ -5,21 +5,25 @@ Save a manager and its workers to one file and load the whole team back.
 Overview:
     A manager delegates to two workers: a Calculator with SafeCalculatorTool
     and a Calculus worker with AdvancedCalculusTool. The team is saved to one
-    YAML file, an outline of the file is printed, and the team is loaded back
-    from it. The loaded manager answers an arithmetic question and a calculus
-    question, handing each to the worker that fits it.
+    YAML file, the file is read back as a typed MultiAgentConfigDocument and
+    an outline of it is printed, and the team is loaded back from it. The
+    loaded manager answers an arithmetic question and a calculus question,
+    handing each to the worker that fits it.
 
 Teaches:
     - save_multi_agent_config: a manager and its workers to one file
     - load_multi_agent: the file back to a working team, on the model you pass
     - The team file: the manager section, with each worker under
         manager.workers by name
+    - AgentFactory.read_document: a file parsed into a typed document, a
+        MultiAgentConfigDocument for a team, read by its fields
 
 You will see:
-    The file's path and, for each worker, its name, description, tools and
-    role as the file holds them. Then each delegation the loaded manager
-    makes (the worker, the task it was given, what came back) and the answer
-    to each question. The file stays in demos/persistence/outputs/.
+    The file's path, the document type read_document gives it, and, for each
+    worker, its name, description, tools and role as the file holds them.
+    Then each delegation the loaded manager makes (the worker, the task it
+    was given, what came back) and the answer to each question. The file
+    stays in demos/persistence/outputs/.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local,math]"
@@ -33,12 +37,12 @@ Run:
 import asyncio
 from pathlib import Path
 
-import yaml
-
 from fairlib import (
     AbstractTool,
     AdvancedCalculusTool,
+    AgentFactory,
     HuggingFaceAdapter,
+    MultiAgentConfigDocument,
     PromptBuilder,
     ReActPlanner,
     RoleDefinition,
@@ -87,7 +91,9 @@ def on_delegation(event: ToolCallPostEvent) -> None:
 async def main() -> None:
     OUTPUTS.mkdir(exist_ok=True)
     path = OUTPUTS / "math_team.yaml"
-    llm = HuggingFaceAdapter("qwen25-7b")
+    llm = HuggingFaceAdapter(
+        "qwen25-7b", options={"max_tokens": 512, "do_sample": False}
+    )
 
     calculator = build_worker(
         llm, SafeCalculatorTool(), "You are a calculator who does arithmetic."
@@ -114,15 +120,18 @@ async def main() -> None:
 
     save_multi_agent_config(manager, str(path))
     print(f"Saved the team to {path}\n")
-    with path.open(encoding="utf-8") as file:
-        document = yaml.safe_load(file)
-    print("manager.workers in the file:")
-    for name, worker in document["manager"]["workers"].items():
-        print(f"  {name}")
-        print(f"    description: {worker['description']}")
-        print(f"    agent.tools: {worker['agent']['tools']}")
-        role = worker["prompts"]["content"]["role_definition"]
-        print(f"    prompts.content.role_definition: {role}")
+    # read_document gives an AgentConfigDocument for one agent's file and a
+    # MultiAgentConfigDocument for a team's.
+    document = AgentFactory.read_document(str(path))
+    print(f"{path.name} reads as a {type(document).__name__}.")
+    if isinstance(document, MultiAgentConfigDocument):
+        print("manager.workers in the file:")
+        for name, worker in document.manager.workers.items():
+            print(f"  {name}")
+            print(f"    description: {worker.description}")
+            print(f"    agent.tools: {worker.agent.tools}")
+            role = worker.prompts.content.role_definition
+            print(f"    prompts.content.role_definition: {role}")
 
     # A tool of your own is loaded through AgentFactory(llm, tool_classes=...),
     # which lists every class a file may build.

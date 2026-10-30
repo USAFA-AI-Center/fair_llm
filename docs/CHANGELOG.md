@@ -11,6 +11,10 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- `demos/persistence/demo_save_load_single_agent.py` saves an agent with a tool of its own, shows `load_agent`
+  refusing the unknown tool, loads it through `AgentFactory(llm, tool_classes=)` and reads the loaded agent back as an
+  `AgentConfigDocument`; `demos/persistence/demo_save_load_multi_agent.py` reads the team file as a
+  `MultiAgentConfigDocument` with `AgentFactory.read_document`. Both decode greedily.
 - `demos/reliability/demo_loop_guard.py` teaches SimpleAgent's repeated-call loop guard on a small model that
   re-checks an order status that has not changed: `repeated_call_threshold`, `LoopGuardTrippedEvent`, the note committed
   after a repeated call, and `agent.loop_guard.stop_on_trip` set through `settings_overlay` around the agent's
