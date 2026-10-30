@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 """Abstract contract for the agent event bus.
 
 The bus is the typed observability substrate for SimpleAgent and the
