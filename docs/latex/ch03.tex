@@ -23,7 +23,7 @@ families: decomposition, grounding, structure, and guardrails.
 The best demos to pair with this chapter are
 \texttt{demo\_worker\_fanout.py}, \texttt{demo\_rag\_from\_documents.py},
 \texttt{demo\_faiss\_rag\_from\_readme.py}, and
-\texttt{demo\_structured\_output.py}.
+\texttt{demo\_arun\_validator.py}.
 
 
 Once you understand the single-agent loop, FAIR starts to open up in exciting
@@ -299,83 +299,61 @@ in the right format. You must compel it. This is essential for any task
 involving data extraction, API calls, or interactions that require a
 predictable, machine-readable output.
 
-\subsection{Technical Implementation (demo\_structured\_output.py):}\label{technical-implementation-demo_structured_output.py}
+\subsection{Technical Implementation (demo\_arun\_validator.py):}\label{technical-implementation-demo_arun_validator.py}
 
-The framework demonstrates a powerful and robust pattern for achieving
-this, centered on Pydantic and a self-correction loop.
+The framework demonstrates a robust pattern for achieving this, centered on
+Pydantic and the validator SimpleAgent.arun accepts.
 
 \begin{itemize}
 \item
   \textbf{Step 1: Define the Schema with Pydantic:} You first define
   your target data structure as a Pydantic BaseModel. This class, like
-  UserProfile in the demo, acts as the canonical schema, defining the
-  exact fields, data types, and descriptions for the data you want to
-  extract.
+  HelpDeskAnswer in the demo, acts as the canonical schema, defining the
+  exact fields, data types, and descriptions of the answer you want.
 \end{itemize}
 
 
 \begin{lstlisting}[language=Python]
-class UserProfile(BaseModel):
-    name: str = Field(..., description="The full name of the user.")
-    age: int = Field(..., description="The age of the user.")
-    interests: List[str] = Field(..., description="A list of the user's hobbies.")
+class HelpDeskAnswer(BaseModel):
+    expression: str = Field(..., description="The arithmetic that was evaluated.")
+    result: float = Field(..., description="The value of the expression.")
 \end{lstlisting}
 
 \begin{itemize}
 \item
-  \textbf{Step 2: Engineer a Hyper-Specific Prompt:} A generic prompt
-  will not work. You must create a prompt that acts as a strict contract
-  with the LLM. The EXTRACTION\_PROMPT\_TEMPLATE in the demo is a
-  masterclass in this, containing several key instructions:
-
-  \begin{itemize}
-  \item
-    \textbf{Role Definition:} "You are a highly efficient information
-    extraction assistant."
-  \item
-    \textbf{Negative Constraints:} "Do NOT include any commentary,
-    explanation, or extra text."
-  \item
-    \textbf{Format Rules:} "Only return the raw JSON object---no
-    Markdown, no preamble."
-  \item
-    \textbf{Schema Injection:} The prompt dynamically includes the JSON
-    schema generated from your Pydantic model, telling the LLM the exact
-    structure it must produce.
-  \end{itemize}
+  \textbf{Step 2: State the Shape in the Role:} The role definition tells
+  the model that its final answer is only a JSON object of that shape.
 \item
-  \textbf{Step 3: The Self-Correction Loop:} This is the most critical
-  part of the pattern. The ExtractionAgent in the demo
-  doesn't just call the LLM once; it tries, validates,
-  and retries on failure.
+  \textbf{Step 3: Validate on arun:} A validator is an async callable that
+  takes the final answer and returns a Verdict. It parses the answer with
+  the schema and approves it, or rejects it with the schema's error as
+  feedback. SimpleAgent.arun owns the retries: a rejected answer is
+  rewritten with that feedback, the tool work already done is kept, and
+  ValidatorRejectedError is raised when no attempt passes within
+  max\_retries.
 \end{itemize}
 
 
 \begin{lstlisting}[language=Python]
-# Inside the agent's extraction method...
-for attempt in range(max_retries):
+async def answer_schema_policy(response: str) -> Verdict:
     try:
-        # Call the LLM with the engineered prompt
-        response_text = self.llm.invoke(...).content
-        # Attempt to validate the response against the Pydantic model
-        validated_output = UserProfile.model_validate_json(response_text)
-        # If successful, return the validated data
-        return validated_output
-    except ValidationError as e:
-        # If validation fails, the Pydantic error is a perfect
-        # piece of feedback for the LLM.
-        print(f"Validation Failed: {e}")
-        # Append the error to the prompt and retry
-        prompt += f"\n\nERROR MESSAGE:\n{e}\nPlease correct the output and try again."
+        HelpDeskAnswer.model_validate_json(response.strip())
+    except ValidationError as exc:
+        error = exc.errors()[0]
+        return Verdict.reject(f"Validation error: {error['msg']}.")
+    return Verdict.approve()
+
+response = await agent.arun(
+    question, validator=answer_schema_policy, max_retries=2
+)
 \end{lstlisting}
 
 When validation fails, the ValidationError from Pydantic provides a
 detailed, machine-readable explanation of what went wrong (e.g., "Field
-' age'is not a valid integer"). By
-feeding this precise error message back to the LLM in the next attempt,
-the agent asks the model to correct its own mistake, dramatically
-increasing the probability of getting valid JSON on the second or third
-try.
+required"). Because the rejection feedback reaches the model verbatim,
+the rewrite is asked to correct exactly that mistake, which makes valid
+JSON on the second or third try far more likely. The retry loop belongs
+to the framework, so application code never writes its own.
 
 \section{Practical Security Considerations}\label{practical-security-considerations}
 

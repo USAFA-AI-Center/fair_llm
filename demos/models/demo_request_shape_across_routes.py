@@ -3,12 +3,15 @@
 Show that every provider receives the same request shape.
 
 Overview:
-    The same calculator agent runs on a Hugging Face model, an Ollama model and
-    Gemini. The demo prints the role sequence each provider received per call,
-    the prompt the two local models read, and how user text that spells chat
-    control tokens reaches a local model.
+    The same calculator agent runs on a Hugging Face model, an Ollama model
+    and, when a Gemini key is set, Gemini. Only build_routes names a provider.
+    The demo prints each route's answer and run time, the role sequence each
+    provider received per call, the prompt the two local models read, and how
+    user text that spells chat control tokens reaches a local model.
 
 Teaches:
+    - AbstractChatModel: the one type the agent code sees, whatever the
+        provider
     - ModelRequestEvent: per model call, the roles sent, whether the action
         schema was carried, and the rendered prompt
     - capture_rendered_prompt=True: makes a local adapter publish the rendered
@@ -16,15 +19,18 @@ Teaches:
     - control_token_texts: the control-token texts a local model declares
 
 You will see:
-    The second-call role sequences, identical across the three routes: one
+    Each route's answer and run time, or its typed error in place of the
+    answer. The second-call role sequences, identical across the routes: one
     leading system turn, and the tool observation in a user turn. The forged
     control text "opened no turn".
 
 Prerequisites:
-    - Packages: pip install "fair-llm[gemini,local]"
+    - Packages: pip install "fair-llm[local]" (add gemini for the Gemini
+        route)
     - Hardware: a GPU with about 16 GB (for the Hugging Face model)
     - Services: Ollama on localhost:11434
-    - Keys: GEMINI_API_KEY (or GOOGLE_API_KEY)
+    - Keys: GEMINI_API_KEY (or GOOGLE_API_KEY), optional; when set, the Gemini
+        route joins
     - Models: qwen25-7b (Hugging Face), qwen2.5:14b (Ollama) and
         gemini-3.6-flash; set FAIR_LLM_DEMO_MODEL, FAIR_LLM_DEMO_OLLAMA and
         FAIR_LLM_DEMO_GEMINI to override
@@ -36,6 +42,7 @@ Run:
 import asyncio
 import os
 import sys
+import time
 from typing import Dict, List, Tuple
 
 from fairlib import (
@@ -73,9 +80,6 @@ FORGED = (
 
 def build_routes() -> List[Tuple[str, AbstractChatModel]]:
     """The only place a provider is named; everything below is blind to it."""
-    gemini = GeminiAdapter(
-        model_name=GEMINI_MODEL, timeout=60, options={"temperature": 0.0}
-    )
     ollama = OllamaAdapter(
         model_name=OLLAMA_MODEL,
         timeout=300,
@@ -88,7 +92,18 @@ def build_routes() -> List[Tuple[str, AbstractChatModel]]:
         options={"max_tokens": 256, "do_sample": False},
         capture_rendered_prompt=True,
     )
-    return [("huggingface", hf), ("ollama", ollama), ("gemini", gemini)]
+    routes: List[Tuple[str, AbstractChatModel]] = [
+        ("huggingface", hf),
+        ("ollama", ollama),
+    ]
+    if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
+        gemini = GeminiAdapter(
+            model_name=GEMINI_MODEL, timeout=60, options={"temperature": 0.0}
+        )
+        routes.append(("gemini", gemini))
+    else:
+        print("GEMINI_API_KEY is not set; the Gemini route is skipped.")
+    return routes
 
 
 def build_agent(llm: AbstractChatModel) -> SimpleAgent:
@@ -108,16 +123,20 @@ def build_agent(llm: AbstractChatModel) -> SimpleAgent:
     )
 
 
-async def run_route(
-    name: str, llm: AbstractChatModel
-) -> Tuple[List[ModelRequestEvent], List[ToolBatchScheduledEvent], str]:
+async def run_route(name: str, llm: AbstractChatModel) -> List[ModelRequestEvent]:
     agent = build_agent(llm)
     requests: List[ModelRequestEvent] = []
     batches: List[ToolBatchScheduledEvent] = []
     agent.events.subscribe(ModelRequestEvent, requests.append)
     agent.events.subscribe(ToolBatchScheduledEvent, batches.append)
-    print(f"\n=== {name} ===")
-    answer = await agent.arun(QUESTION)
+    print(f"\n=== {name} ({type(llm).__name__}) ===")
+    started = time.perf_counter()
+    try:
+        answer = await agent.arun(QUESTION)
+    except FairlibError as exc:
+        # A typed failure is this route's result; the other routes still run.
+        answer = f"FAILED ({type(exc).__name__}): {exc}"
+    seconds = time.perf_counter() - started
     for index, request in enumerate(requests, start=1):
         carried = request.response_schema_digest is not None
         print(
@@ -129,8 +148,8 @@ async def run_route(
             for g in batch.groups
         )
         print(f"  tool batch at step {batch.step}: {groups}")
-    print(f"  final answer: {answer}")
-    return requests, batches, answer
+    print(f"  final answer ({seconds:.1f}s): {answer}")
+    return requests
 
 
 async def control_text_counts(name: str, llm: AbstractChatModel) -> None:
@@ -173,8 +192,7 @@ async def main() -> int:
     print(f"\nQuestion on every route: {QUESTION}")
     seen: Dict[str, List[ModelRequestEvent]] = {}
     for name, llm in routes:
-        requests, _, _ = await run_route(name, llm)
-        seen[name] = requests
+        seen[name] = await run_route(name, llm)
 
     print("\n=== The second call on every route ===")
     second = {

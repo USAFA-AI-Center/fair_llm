@@ -5,17 +5,22 @@ Record an agent run as a trace of typed events, grouped by agent step.
 Overview:
     A calculator agent answers "What is 18 + 27?" through arun_with_trace, which
     returns the run's trace. The demo prints the recorded events in order, then
-    grouped by step, and saves the trace as JSON.
+    grouped by step, and saves the trace as JSON. Then a TraceRecorder records
+    a session of two more questions as one trace.
 
 Teaches:
     - SimpleAgent.arun_with_trace: runs like arun and returns the run's trace
     - AbstractAgentRunTrace: the trace's output, status, events, steps and save()
     - AbstractTraceEventRecord: one recorded event, its event_type and payload
+    - TraceRecorder: records the bus while it is open, for what one
+        arun_with_trace call does not cover: a session of several runs, or a
+        run fairlib starts itself, such as an orchestration runner's arun
 
 You will see:
     Every event in order, then each step's events: the roles the model
     received, the model call with its token usage, and the tool call with its
-    observation; last, the size of the saved JSON.
+    observation; then the size of the saved JSON. Last, the session's two
+    answers and the calculator calls its one trace recorded.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -41,6 +46,7 @@ from fairlib import (
     SimpleAgent,
     ToolExecutor,
     ToolRegistry,
+    TraceRecorder,
     WorkingMemory,
 )
 
@@ -146,6 +152,23 @@ async def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         saved = trace.save(Path(tmp) / "run_trace.json")
         print(f"\nSaved the full trace as JSON: {saved.stat().st_size} bytes.")
+
+    # Record a session of several runs.
+    # arun_with_trace records one run. Several runs, or a run fairlib starts
+    # itself, are recorded by a TraceRecorder on the agent's bus: it records
+    # every event the bus carries while the with block is open.
+    questions = ("What is 6 * 7?", "Now add 8 to that result.")
+    with TraceRecorder(agent.events, metadata={"demo": "session"}) as recorder:
+        for question in questions:
+            print(f"\nUser: {question}")
+            print("Agent:", await agent.arun(question))
+    session = recorder.finish(input_text=" / ".join(questions))
+
+    print(f"\nThe session trace holds {len(session.events)} events from both runs.")
+    print("Its calculator calls:")
+    for record in session.events:
+        if record.event_type == "ToolCallPostEvent":
+            print(f"  {describe(record.event_type, record.payload)}")
 
 
 if __name__ == "__main__":

@@ -23,7 +23,7 @@ The FAIR framework is built on four core principles that guide its architecture 
   * **MCP (Model Context Protocol) Integration**: A full `modules/mcp/` package provides first-class support for MCP tool servers. Agents can combine local FAIR tools with tools from any MCP-compatible server (stdio or SSE transport) by connecting an `MCPToolRegistry` to each server with `add_server(MCPServerConfig(...))` and combining it with a local `ToolRegistry` in a `CompositeToolRegistry`. MCP connections are configured in code through `MCPServerConfig`.
   * **Streaming Responses**: Opt-in end-to-end token streaming through the agent loop. Enable `streaming.enabled` (or pass `stream=True` to a planner or `SimpleAgent`) and every model call is consumed incrementally and published as typed events (`ModelStreamStartEvent`, `ModelStreamChunkEvent`, `ModelStreamEndEvent`) on the agent event bus, and the planner states each stream's wire format on `ModelStreamStartEvent.reply_format`. A chat surface builds one filter per planner stream with `final_answer_stream_filter(event.reply_format)` (a key-value filter for the text path of a `reply_format=KEY_VALUE` planner, a JSON filter for the text path of a `reply_format=JSON_ACTION` planner at any per-turn count and for every constrained call) to extract just the final-answer text; a stream that states no format gets no filter and the surface prints the returned answer. The run's return value is unchanged. See `demos/events/demo_streaming_agent.py`.
   * **Secure by Design**: The `BasicSecurityManager` screens input, enforces opt-in capability grants and an egress allowlist, and runs tools and model-written code in child processes: a tool declares `IsolationLevel.BOUNDED` to run under compute bounds, or `IsolationLevel.ISOLATED` to run in a child confined by Landlock and seccomp on Linux, and `asandbox_code_execution` runs model-written code only in an isolated child. `ShellTool` runs every command, and `CodeExecutionTool` and `RunPythonTool` every run of a file, in an isolated child. See [Security](#security).
-  * **Reliable Structured Output**: Comes with patterns and demos (see `demo_structured_output.py`) for compelling LLMs to return clean, Pydantic-validated JSON, which is essential for reliable data extraction and tool integration.
+  * **Reliable Structured Output**: Comes with patterns and demos (see `demo_arun_validator.py`) for compelling LLMs to return clean, Pydantic-validated JSON, which is essential for reliable data extraction and tool integration.
   * **Agent Evaluation**: Measure your own agent on your own tasks. Implement `build_agent(task, workspace)` on an `AbstractEvaluationComposition`, declare each task as a `TaskSpec` with a checker that reads the final answer after the run, and `arun_cell` runs them as one cell: a new agent for every run, every count read from the typed events on the agent's own bus, and the evidence written per task and per call. `write_report` turns the cells into a `SUMMARY.md` table with one row per label. See [Evaluate Your Agent](#evaluate-your-agent).
   * **Agent Configuration Persistence**: Save and reload complete agent configurations - including prompt definitions, tool setup, and model settings - via utilities in `fairlib.modules.agent.factory`. Enables reproducible agent setups, team sharing, and prompt optimization workflows.
 
@@ -493,8 +493,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
   * `demos/models/demo_gemini_adapter.py`: Build GeminiAdapter and chat with it through ainvoke and astream.
   * `demos/models/demo_load_balancer_adapter.py`: Build LoadBalancerAdapter and chat with it through ainvoke and astream.
   * `demos/models/demo_model_manager.py`: Three role aliases (tutor, student, judge) from a temp settings YAML via `ModelManager` / `load_settings`, then the same app against a complete lab settings file where the student role moves to HuggingFace. Uses `FAIR_LLM_DEMO_MODEL` and `FAIR_LLM_DEMO_HF_MODEL`; run `python demos/models/demo_model_manager.py` with no arguments.
-  * `demos/models/demo_model_comparison.py`: See the Model Abstraction Layer in action by comparing responses from different LLMs side-by-side.
-  * `demos/models/demo_request_shape_across_routes.py`: One calculator agent on a HuggingFace, an Ollama and a Gemini model, printing each request's role sequence from `ModelRequestEvent` (the same on all three) and whether the call carried the planner's action schema, and the exact prompt the local models read, with the observation a user turn in position (`FAIR_LLM_DEMO_MODEL`, `FAIR_LLM_DEMO_OLLAMA`, `FAIR_LLM_DEMO_GEMINI`, `GEMINI_API_KEY`).
+  * `demos/models/demo_request_shape_across_routes.py`: One calculator agent on a HuggingFace, an Ollama and (when `GEMINI_API_KEY` is set) a Gemini model, where only the adapter construction names a provider, printing each route's answer and run time, each request's role sequence from `ModelRequestEvent` (the same on every route) and whether the call carried the planner's action schema, and the exact prompt the local models read, with the observation a user turn in position (`FAIR_LLM_DEMO_MODEL`, `FAIR_LLM_DEMO_OLLAMA`, `FAIR_LLM_DEMO_GEMINI`, optional `GEMINI_API_KEY`).
   * `demos/models/demo_model_capabilities.py`: Branch on what a model declares it can do, without naming its provider.
   * `demos/models/demo_vision_message.py`: Ask a local vision model about an image carried on a Message.
 
@@ -519,15 +518,13 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 ### memory
 
   * `demos/memory/demo_checkpoint_resume.py`: Bookmark an agent's history with save_state and rewind it with load_state.
-  * `demos/memory/demo_immutable_history.py`: A MemorySummarizedEvent subscriber cannot rewrite an agent's memory.
-  * `demos/memory/demo_memory_pinning_events.py`: Pinned messages survive memory compaction verbatim, and each compaction is an event.
+  * `demos/memory/demo_pinned_messages.py`: Pinned messages survive memory compaction verbatim, and each compaction is a `MemorySummarizedEvent` with its `SummarizationReason`.
   * `demos/memory/demo_smarter_compaction.py`: SummarizingMemory keeps a live agent's history inside a token budget.
 
 ### reliability
 
-  * `demos/reliability/demo_structured_output.py`: Learn how to reliably extract structured JSON data from unstructured text, complete with Pydantic validation and a self-correction loop.
   * `demos/reliability/demo_action_verifier.py`: An action verifier checks the file an edit left on disk.
-  * `demos/reliability/demo_arun_validator.py`: A validator on arun holds every answer to a fixed format.
+  * `demos/reliability/demo_arun_validator.py`: A validator on arun holds every answer to a JSON schema: a Pydantic model parses each final answer, and a rejected one is rewritten with the schema's error as feedback.
   * `demos/reliability/demo_hard_timeout.py`: A hard wall-clock timeout turns a hung provider call into a typed error.
   * `demos/reliability/demo_lifecycle_hooks.py`: Lifecycle hooks veto or modify a tool call inside the agent loop.
 
@@ -535,7 +532,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 
   * `demos/events/demo_event_bus.py`: Build a live activity monitor for an agent from event-bus subscriptions alone.
   * `demos/events/demo_streaming_agent.py`: Stream an agent's model calls as typed events and pick out the final answer.
-  * `demos/events/demo_structured_trace_export.py`: Record an agent run as a trace of typed events, grouped by agent step.
+  * `demos/events/demo_structured_trace_export.py`: Record an agent run as a trace of typed events, grouped by agent step, then a session of several runs with `TraceRecorder`.
 
 ### usage_telemetry
 

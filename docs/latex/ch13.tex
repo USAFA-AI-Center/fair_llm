@@ -269,14 +269,14 @@ friendlier if you sort the scripts into a rough difficulty ladder.
   \textbf{Tier 2 -- Understanding configuration and backend swapping:}
   \texttt{save\_load/demo\_save\_load\_single\_agent.py},
   \texttt{save\_load/demo\_save\_load\_multi\_agent.py},
-  \texttt{demo\_model\_comparison.py}, and the Hugging Face / load-balancer
+  \texttt{demo\_request\_shape\_across\_routes.py}, and the Hugging Face / load-balancer
   variants.
 \item
   \textbf{Tier 3 -- Architectural growth:}
   \texttt{demo\_worker\_fanout.py},
   \texttt{demo\_rag\_from\_documents.py},
   \texttt{demo\_faiss\_rag\_from\_readme.py}, and
-  \texttt{demo\_structured\_output.py}.
+  \texttt{demo\_arun\_validator.py}.
 \item
   \textbf{Tier 4 -- Richer, more integrated examples:}
   the autograder committees, Streamlit demos, and the MCP-backed research
@@ -422,18 +422,20 @@ not have to be rewritten every time a backend library changes behavior.
 not academic decoration. They are what allow an agentic framework to stay usable
 while models and inference libraries continue to change rapidly.
 
-\subsection{\texttt{demo\_model\_comparison.py}}
+\subsection{\texttt{demo\_request\_shape\_across\_routes.py}}
 
 \textbf{Focus.} This demo shows one of the clearest advantages of FAIR's model
-abstraction layer: the same agent pattern can be used across multiple models so their
-outputs can be compared side-by-side.
+abstraction layer: the same agent runs across multiple models, and every provider
+receives the same request shape.
 
-\textbf{What it teaches.} The script creates the same basic text-generation agent
-around different model instances and gives each one the same creative prompt. This
-is pedagogically useful because it isolates the variable you care about---the
-model---while keeping the surrounding agent structure constant. Students can therefore
-compare tone, quality, latency, and stylistic behavior without confusing those
-changes with unrelated architectural differences.
+\textbf{What it teaches.} The script builds the same calculator agent around a
+Hugging Face model, an Ollama model and, when a Gemini key is set, a Gemini model,
+and gives each one the same question. Only the function that constructs the
+adapters names a provider; the agent code sees one type, AbstractChatModel. This is
+pedagogically useful because it isolates the variable you care about---the
+model---while keeping the surrounding agent structure constant. Students compare each
+route's answer and run time, then read the role sequence each provider received and
+the exact prompt the local models read.
 
 \textbf{Why it matters.} In real development, model selection is rarely settled once
 and forever. Teams compare options. They benchmark. They trade off size, cost,
@@ -534,20 +536,21 @@ matter.
 
 \section{Structured Output and Evaluation Demos}
 
-\subsection{\texttt{demo\_structured\_output.py}}
+\subsection{\texttt{demo\_arun\_validator.py}}
 
-\textbf{Focus.} This demo shows how FAIR can be used for reliable information
-extraction rather than only free-form chat. It walks through a pattern in which an
-LLM is asked to produce JSON that conforms to a Pydantic schema, and the output is
-validated before being accepted.
+\textbf{Focus.} This demo shows how FAIR holds a model's answer to a contract rather
+than accepting free-form chat. A math help desk agent must answer with JSON that
+conforms to a Pydantic schema, and every answer is validated before it is accepted.
 
-\textbf{What it teaches.} The script defines a schema, builds an extraction-oriented
-agent around that schema, and then applies the pattern to unstructured text. The
-result is a very important lesson for students: in serious applications, the model's
-job is often not to ``sound smart,'' but to return structured data that another
-system can trust. By including validation in the loop, the demo reinforces the idea
-that model output should be checked and normalized before it is handed to downstream
-code.
+\textbf{What it teaches.} The script defines a schema, states its shape in the
+agent's role, and passes a validator to SimpleAgent.arun. The validator parses each
+final answer with the schema and rejects one that does not fit, with the schema's
+error as feedback; the framework has the answer rewritten and keeps the calculator
+work already done. The result is a very important lesson for students: in serious
+applications, the model's job is often not to ``sound smart,'' but to return
+structured data that another system can trust. By including validation in the loop,
+the demo reinforces the idea that model output should be checked before it is handed
+to downstream code.
 
 \textbf{Why it matters.} This pattern is foundational for document extraction,
 workflow automation, API integration, grading pipelines, and any setting where
@@ -702,13 +705,13 @@ self-instruction, the following order tends to work well:
 \item
   \texttt{demo\_huggingface\_v4.py} or \texttt{demo\_huggingface\_v5.py}
 \item
-  \texttt{demo\_model\_comparison.py}
+  \texttt{demo\_request\_shape\_across\_routes.py}
 \item
   \texttt{demo\_worker\_fanout.py}
 \item
   \texttt{demo\_rag\_from\_documents.py}
 \item
-  \texttt{demo\_structured\_output.py}
+  \texttt{demo\_arun\_validator.py}
 \item
   The autograder and Streamlit examples once the earlier ideas feel familiar.
 \end{enumerate}

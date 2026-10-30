@@ -14,6 +14,14 @@ project follows Semantic Versioning 2.0.0 as
 - `demos/models/demo_vision_message.py` teaches a vision message to a real model and the typed refusal of an image
   sent to a model without vision; `demos/conformance/demo_chat_model_conformance.py` names its tokenizer and pipeline
   hooks as the case-owned recording the suite asks for.
+- `demos/memory/demo_pinned_messages.py` teaches that a pinned message survives compaction verbatim and that each
+  compaction is a `MemorySummarizedEvent` whose `reason` is a `SummarizationReason`.
+  `demos/reliability/demo_arun_validator.py` holds every final answer to a Pydantic JSON schema through
+  `arun(validator=)`. `demos/models/demo_request_shape_across_routes.py` prints each route's answer and run time, a
+  failed route's typed error in its place, and runs the Gemini route only when `GEMINI_API_KEY` (or `GOOGLE_API_KEY`)
+  is set. `demos/events/demo_structured_trace_export.py` records a session of several runs with `TraceRecorder`.
+  `demo_immutable_history.py`, `demo_memory_pinning_events.py`, `demo_structured_output.py` and
+  `demo_model_comparison.py` are removed.
 - **Breaking:** `MCPServer` takes the `AbstractToolExecutor` that dispatches its tool calls as its required first
   argument, `tool_executor`, in place of `tool_registry`: it serves the tools in `tool_executor.tool_registry`, and
   every call a client makes goes through that executor, so its security manager's input scan, egress check and
