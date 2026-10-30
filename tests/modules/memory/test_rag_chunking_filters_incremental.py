@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 import fairlib.modules.memory.vector_faiss as vf_mod
+import fairlib.utils.chunking as chunking_mod
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.types import Document
 from fairlib.modules.memory.retriever import SimpleRetriever
@@ -119,9 +120,26 @@ def test_document_processor_supports_pluggable_chunkers(tmp_path):
     assert any("Gamma" in chunk for chunk in semantic_chunks)
 
 
-@pytest.mark.parametrize("name", ["semantic", "sentence", "fixed"])
-def test_each_strategy_name_resolves_to_its_chunker(name):
-    assert resolve_chunking_strategy(name).name == name
+@pytest.mark.parametrize(
+    ("name", "chunker_type"),
+    [
+        ("semantic", chunking_mod._SemanticChunker),
+        ("sentence", chunking_mod._SentenceChunker),
+        ("fixed", FixedSizeChunker),
+    ],
+)
+def test_each_strategy_name_resolves_to_its_chunker(name, chunker_type):
+    assert type(resolve_chunking_strategy(name)) is chunker_type
+
+
+def test_the_chunking_contract_asks_for_split_text_alone():
+    """A chunker is any object with split_text: neither the protocol nor a
+    built-in chunker carries a name label."""
+    from fairlib.core.interfaces.chunking import ChunkingStrategy
+
+    assert not hasattr(ChunkingStrategy, "name")
+    for name in ("semantic", "sentence", "fixed"):
+        assert not hasattr(resolve_chunking_strategy(name), "name")
 
 
 @pytest.mark.parametrize("name", ["paragraph", "Semantic", " fixed ", ""])

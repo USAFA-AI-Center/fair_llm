@@ -73,7 +73,7 @@ empty bag when the intent is to deny everything.
 | Model proposes an ungranted registered tool | Executor checks tool name or required capability before dispatch | `ToolInvocationError(CAPABILITY_DENIED)` caused by `CapabilityDeniedError(TOOL)` |
 | A tool name that would read as reply syntax | Registry refuses a name that is not one line, has surrounding whitespace, holds a lone surrogate or holds a `KEY_VALUE` label | `ConfigurationError` at `register_tool`; MCP discovery drops the tool with a warning |
 | Granted rooted tool requests an ungranted path | Resolved path checked before file access | Same wrapper caused by `CapabilityDeniedError(PATH)` |
-| Granted tool declares an ungranted host, or a cooperating tool checks a runtime target | Security manager checks host and port | `CapabilityDeniedError(HOST)`; dispatch preserves it as the cause of a typed tool error |
+| Granted tool declares an ungranted host | Security manager checks each declared host and port before dispatch | `CapabilityDeniedError(HOST)`; dispatch preserves it as the cause of a typed tool error |
 | Planner or another cooperating caller invokes an ungranted model | Adapter checks the ambient bag before the provider call | `CapabilityDeniedError(MODEL)` |
 | A tool runs a sub-agent, or a caller runs an agent, whose executor holds a manager with no bag or a wider bag inside a bagged `security_manager_scope` | The run's effective manager is held to the enclosing bag before any model call or dispatch (an executor with no manager of its own runs under the enclosing one) | `CapabilityAttenuationError`; inside a batch the call settles failed carrying it as `ToolCallResult.security_refusal`, and the agent raises it before the model or memory sees it |
 | A tool binds a security manager of its own (a delegation tool running a worker under `security_manager_scope`) with no bag or a wider bag than the one already bound | `set_security_manager` and `security_manager_scope` hold every binding to the bound bag before the block runs | `CapabilityAttenuationError` naming both managers; inside a batch it settles and ends the agent's run as above |
@@ -310,12 +310,12 @@ What stays open:
   that manager. Such a manager also resolves and grants an isolated
   request's `executables` itself, or refuses the run with
   `ConfigurationError` before the child starts; fairlib's runner does both.
-- Host checks validate declared or explicitly checked targets. They do not
-  intercept sockets, provider SDK traffic, redirects, DNS changes, or
-  undeclared connections automatically. Model grants authorize model identity;
-  they do not constrain the provider's endpoint. Use OS/network controls where
-  complete egress confinement is required. Tools that derive targets from
-  input must validate the actual target before connecting.
+- Host checks validate declared targets. They do not intercept sockets,
+  provider SDK traffic, redirects, DNS changes, or undeclared connections
+  automatically. Model grants authorize model identity; they do not constrain
+  the provider's endpoint. Use OS/network controls where complete egress
+  confinement is required. A destination a tool takes from its input is not
+  checked.
 - Rooted file checks and normalized path grants do not provide kernel-enforced
   filesystem isolation in-process or in a bounded child, and they do not
   eliminate filesystem races with hostile local code; an isolated child's

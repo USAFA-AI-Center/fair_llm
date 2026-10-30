@@ -122,8 +122,9 @@ distribution.
 
 **Network egress allowlist:** `BasicSecurityManager(allowed_egress=...)` and tool
 `network_egress` declarations validate declared targets only. This is NOT a network
-sandbox: tools must call `validate_network_egress` inside `acall` for input-derived
-hosts. Without a capability bag or an allowlist, egress checks permit all targets.
+sandbox: a destination a tool takes from its input is not checked against the
+allowlist or the capability bag. Without a capability bag or an allowlist, egress
+checks permit all targets.
 
 Configure the allowlist in YAML (`security.allowed_egress`) or at construction:
 
@@ -285,17 +286,22 @@ class CalculatorAgents(AbstractEvaluationComposition):
 
 
 async def main() -> None:
-    llm = HuggingFaceAdapter("qwen25-7b", options={"max_tokens": 512, "do_sample": False})
+    llm = HuggingFaceAdapter(
+        "qwen25-7b", options={"max_tokens": 512, "do_sample": False}
+    )
     prompt = (
         "A notebook costs 3 dollars and a pen costs 1 dollar. "
         "How much change do you get from 60 dollars after buying 3 notebooks and 2 pens?"
     )
     tasks = [TaskSpec(task_id="change", prompt=prompt, check=change_is_correct)]
     out = Path("evaluation_out")
-    cell = await arun_cell(CalculatorAgents(llm), tasks, out_dir=out, label="calculator")
+    cell = await arun_cell(
+        CalculatorAgents(llm), tasks, out_dir=out, label="calculator"
+    )
     with settings_overlay({"planner.constrained_decoding": False}):
         await arun_cell(CalculatorAgents(llm), tasks, out_dir=out, label="text-path")
-    print(cell.successes, "of", len(cell.tasks), "tasks passed; evidence in", cell.directory)
+    print(cell.successes, "of", len(cell.tasks), "tasks passed")
+    print("evidence in", cell.directory)
     write_report(out)
 
 
@@ -307,9 +313,9 @@ if __name__ == "__main__":
 
 Network egress policy is opt-in and layered; it is **not** a sandbox.
 
-**What the allowlist checks:** static `network_egress` tuples declared on each tool
-at registration time (when `reaches_network=True`), plus any runtime
-`validate_network_egress` calls tools make for input-derived hosts inside `acall`.
+**What the allowlist checks:** the static `network_egress` tuples declared on each tool.
+The declared tuples are checked before dispatch whatever `reaches_network` says;
+`reaches_network=True` with no declaration is refused while an allowlist is configured.
 
 **`SideEffect.EXTERNAL_READ`:** idempotent network reads
 may run concurrently when `tool_dispatch.parallel_read_only` is enabled. Tools must
@@ -614,6 +620,7 @@ fair_llm/
 |   |   `-- settings.yml
 |   |-- core/
 |   |   |-- interfaces/
+|   |   |   |-- chunking.py        (ChunkingStrategy)
 |   |   |   |-- communicator.py
 |   |   |   |-- embedder.py
 |   |   |   |-- evaluation.py      (TaskSpec, AbstractEvaluationComposition)
@@ -626,6 +633,7 @@ fair_llm/
 |   |   |-- base_agent.py
 |   |   |-- config.py
 |   |   |-- config_schemas.py      (includes MCPServerConfig)
+|   |   |-- mcp_specs.py           (MCPPromptArgument, MCPPromptSpec, MCPResourceSpec)
 |   |   |-- message.py
 |   |   |-- prompts/               (prompt items + builders + wire models)
 |   |   `-- types.py

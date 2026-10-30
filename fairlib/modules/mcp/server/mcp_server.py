@@ -7,8 +7,7 @@ agent uses, so a tool behaves the same in process and over MCP.
 """
 
 import asyncio
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence
 
 from pydantic import AnyUrl, ValidationError
 
@@ -61,6 +60,7 @@ from fairlib.core.errors import ConfigurationError, FairlibError, ToolInvocation
 from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.limits import bounded, exception_text
 from fairlib.core.log import get_logger
+from fairlib.core.mcp_specs import MCPPromptSpec, MCPResourceSpec
 from fairlib.core.tool_input_schema import input_json_schema
 from fairlib.modules.action.executor import ToolExecutor
 
@@ -69,57 +69,6 @@ logger = get_logger(__name__)
 # A failed call's text returns to the client, which may have sent a large
 # input that the error message echoes, so it is cut to this many characters.
 _ERROR_TEXT_CHARS = 4000
-
-# The two roles MCP allows on a prompt message.
-_PromptRole = Literal["user", "assistant"]
-
-
-@dataclass(frozen=True)
-class MCPPromptArgument:
-    """One argument a prompt accepts, advertised to the client."""
-
-    name: str
-    description: str = ""
-    required: bool = False
-
-
-@dataclass(frozen=True)
-class MCPPromptSpec:
-    """A prompt the server exposes. messages holds (role, text) pairs with role
-    "user" or "assistant"; each text may contain {name} placeholders filled
-    from the arguments the client passes to prompts/get."""
-
-    name: str
-    description: str
-    messages: Tuple[Tuple[_PromptRole, str], ...]
-    arguments: Tuple[MCPPromptArgument, ...] = field(default_factory=tuple)
-
-    def render(
-        self, arguments: Optional[Dict[str, str]]
-    ) -> Tuple[Tuple[_PromptRole, str], ...]:
-        """Return the messages with placeholders filled from arguments. A
-        placeholder with no matching argument leaves that text unchanged."""
-        values = arguments or {}
-        rendered: List[Tuple[_PromptRole, str]] = []
-        for role, text in self.messages:
-            try:
-                rendered.append((role, text.format(**values)))
-            except (KeyError, IndexError, ValueError):
-                rendered.append((role, text))
-        return tuple(rendered)
-
-
-@dataclass(frozen=True)
-class MCPResourceSpec:
-    """A text resource the server exposes. uri must include a scheme, for
-    example "fairlib://policy/grading", because MCP identifies a resource by
-    its URI."""
-
-    uri: str
-    name: str
-    text: str
-    description: str = ""
-    mime_type: str = "text/plain"
 
 
 def _prompts_by_name(prompts: Sequence[MCPPromptSpec]) -> Dict[str, MCPPromptSpec]:

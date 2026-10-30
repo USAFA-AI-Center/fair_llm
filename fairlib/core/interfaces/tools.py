@@ -316,13 +316,14 @@ class AbstractTool(ABC):
     side_effect: SideEffect
     required_capability: Optional[str] = None
     # True when acall may open outbound network connections, independent of
-    # the side_effect dispatch class. When False, the executor skips network
-    # egress enforcement for this tool entirely.
+    # the side_effect dispatch class. The declared network_egress tuples are
+    # checked before dispatch whatever reaches_network says; reaches_network
+    # True with no declaration is refused while an allowlist is configured.
     reaches_network: bool = False
     # Declared outbound targets for network-reaching tools. The executor
-    # validates these tuples against the security manager before dispatch;
-    # tools call validate_network_egress again inside acall for input-derived
-    # hosts. Use VERIFIED_NO_AGENT_SIDE_EGRESS for stdio MCP.
+    # validates each declared (host, port) against the security manager
+    # before dispatch; it checks the declaration, not a destination the tool
+    # takes from its input. Use VERIFIED_NO_AGENT_SIDE_EGRESS for stdio MCP.
     network_egress: Optional[Union[Sequence[Tuple[str, int]], object]] = None
     # The isolation a dispatch of this tool runs under through an executor
     # that holds a security manager. None, the default, runs in-process
@@ -456,10 +457,12 @@ class AbstractTool(ABC):
                 reaching the model as an observation.
 
         The executor wraps untyped exceptions into ToolInvocationError on the
-        agent path and applies input validation, security scans, and egress
-        checks; a direct acall in a unit test sees raw exceptions and none of
-        those checks. Tools that open sockets to input-derived hosts call
-        security_manager.validate_network_egress inside acall.
+        agent path. Before dispatch it applies input validation, the
+        capability bag's tool grant, the external-tool budget check, the
+        security manager's input scan and the egress check of the declared
+        network_egress targets, and it runs the tool bounded as its isolation
+        declaration or its limits.compute.tools entry asks; a direct acall in
+        a unit test sees raw exceptions and none of those checks.
         """
         ...
 

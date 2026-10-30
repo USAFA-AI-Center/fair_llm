@@ -253,6 +253,7 @@ _LAZY_LOAD_MAP = {
     "HybridRetrievalResult": "fairlib.modules.memory.retriever",
     "CrossEncoderRerankingRetriever": "fairlib.modules.memory.retriever_rerank",
     "FixedSizeChunker": "fairlib.utils.chunking",
+    "ChunkingStrategy": "fairlib.core.interfaces.chunking",
     # Model Adapters (MAL)
     "OpenAIAdapter": "fairlib.modules.mal.openai_adapter",
     "AnthropicAdapter": "fairlib.modules.mal.anthropic_adapter",
@@ -261,10 +262,10 @@ _LAZY_LOAD_MAP = {
     "HuggingFaceAdapter": "fairlib.modules.mal.huggingface_adapter",
     "LoadBalancerAdapter": "fairlib.modules.mal.load_balancer_adapter",
     "ModelManager": "fairlib.modules.mal.model_manager",
-    "BreakerState": "fairlib.modules.mal.circuit_breaker",
     # Tool Components
     "ToolRegistry": "fairlib.modules.action.tools.registry",
     "ToolExecutor": "fairlib.modules.action.executor",
+    "AbstractToolExecutor": "fairlib.core.interfaces.executor",
     "ToolCallResult": "fairlib.core.interfaces.executor",
     "ToolOutput": "fairlib.core.interfaces.tools",
     "TextResult": "fairlib.core.interfaces.tools",
@@ -279,6 +280,7 @@ _LAZY_LOAD_MAP = {
     "ComputeBounds": "fairlib.core.sandbox",
     "BoundedDispatch": "fairlib.core.sandbox",
     "DeniedGrant": "fairlib.core.sandbox",
+    "GrantKind": "fairlib.core.errors",
     "PathGrants": "fairlib.core.sandbox",
     "RaisedInChild": "fairlib.core.sandbox",
     "BoundedResult": "fairlib.core.sandbox",
@@ -321,9 +323,14 @@ _LAZY_LOAD_MAP = {
     # MCP (Model Context Protocol) Components
     "MCPToolRegistry": "fairlib.modules.mcp.client.mcp_tool_registry",
     "MCPServer": "fairlib.modules.mcp.server.mcp_server",
+    "MCPPromptArgument": "fairlib.core.mcp_specs",
+    "MCPPromptSpec": "fairlib.core.mcp_specs",
+    "MCPResourceSpec": "fairlib.core.mcp_specs",
     "CompositeToolRegistry": "fairlib.modules.action.tools.composite_registry",
     # MCP Configuration Schemas
     "MCPServerConfig": "fairlib.core.config_schemas",
+    # Settings schemas
+    "AppSettings": "fairlib.core.config_schemas",
     # Document ingestion
     "DocumentProcessor": "fairlib.utils.document_processor",
     # Conformance suites
@@ -585,6 +592,7 @@ __all__ = [
     "HybridRetrievalResult",
     "CrossEncoderRerankingRetriever",
     "FixedSizeChunker",
+    "ChunkingStrategy",
     # Model Adapters (MAL)
     "OpenAIAdapter",
     "AnthropicAdapter",
@@ -593,10 +601,10 @@ __all__ = [
     "HuggingFaceAdapter",
     "LoadBalancerAdapter",
     "ModelManager",
-    "BreakerState",
     # Tool Components
     "ToolRegistry",
     "ToolExecutor",
+    "AbstractToolExecutor",
     "ToolCallResult",
     # Bounded subprocess seam
     "JsonValue",
@@ -606,6 +614,7 @@ __all__ = [
     "ComputeBounds",
     "BoundedDispatch",
     "DeniedGrant",
+    "GrantKind",
     "PathGrants",
     "RaisedInChild",
     "BoundedResult",
@@ -648,9 +657,14 @@ __all__ = [
     # MCP (Model Context Protocol) Components
     "MCPToolRegistry",
     "MCPServer",
+    "MCPPromptArgument",
+    "MCPPromptSpec",
+    "MCPResourceSpec",
     "CompositeToolRegistry",
     # MCP Configuration Schemas
     "MCPServerConfig",
+    # Settings schemas
+    "AppSettings",
     # Document ingestion
     "DocumentProcessor",
     # Conformance suites
@@ -746,6 +760,7 @@ if TYPE_CHECKING:
     from fairlib.core.errors import (
         CapabilityAttenuationError,
         CapabilityDeniedError,
+        GrantKind,
         BudgetExceededError,
         DayLedgerBusyError,
         LeaseLostError,
@@ -856,6 +871,7 @@ if TYPE_CHECKING:
     from fairlib.modules.memory.grounding import GroundedContextBuilder
     from fairlib.modules.memory.citation_verifier import CitationVerifier
     from fairlib.utils.chunking import FixedSizeChunker
+    from fairlib.core.interfaces.chunking import ChunkingStrategy
     from fairlib.modules.memory.vector_chroma import ChromaDBVectorStore
     from fairlib.modules.memory.vector_faiss import FaissVectorStore
     from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
@@ -868,10 +884,9 @@ if TYPE_CHECKING:
     from fairlib.modules.mal.openai_adapter import OpenAIAdapter
     from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
     from fairlib.modules.mal.model_manager import ModelManager
-    from fairlib.modules.mal.circuit_breaker import BreakerState
 
     # Tool Components
-    from fairlib.core.interfaces.executor import ToolCallResult
+    from fairlib.core.interfaces.executor import AbstractToolExecutor, ToolCallResult
     from fairlib.modules.action.executor import ToolExecutor
     from fairlib.modules.action.tools.registry import ToolRegistry
 
@@ -941,10 +956,18 @@ if TYPE_CHECKING:
     # MCP (Model Context Protocol) Components
     from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
     from fairlib.modules.mcp.server.mcp_server import MCPServer
+    from fairlib.core.mcp_specs import (
+        MCPPromptArgument,
+        MCPPromptSpec,
+        MCPResourceSpec,
+    )
     from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
 
     # MCP Configuration Schemas
     from fairlib.core.config_schemas import MCPServerConfig
+
+    # Settings schemas
+    from fairlib.core.config_schemas import AppSettings
 
     # Document ingestion
     from fairlib.utils.document_processor import DocumentProcessor

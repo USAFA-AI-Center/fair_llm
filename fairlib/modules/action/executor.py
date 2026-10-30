@@ -1029,9 +1029,7 @@ class ToolExecutor(AbstractToolExecutor):
         """Validate static network_egress declarations against the security manager.
 
         This checks the tool's declared (host, port) tuples, not runtime
-        destinations derived from tool_input. Tools that connect to hosts named
-        in their input must call security_manager.validate_network_egress with
-        the actual target inside acall. manager is the call's effective
+        destinations derived from tool_input. manager is the call's effective
         security manager. A security refusal the manager's host check raises
         (a CapabilityAttenuationError, or a refused read of its bag) is
         passed on unchanged, never logged or reported as an egress denial.

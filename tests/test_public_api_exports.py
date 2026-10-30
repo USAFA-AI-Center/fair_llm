@@ -91,6 +91,44 @@ def test_all_public_names_resolve_via_getattr() -> None:
             assert value is not None
 
 
+def _fairlib_module_names() -> list[str]:
+    """Every importable module under the fairlib package, by its dotted name."""
+    import fairlib
+
+    root = Path(fairlib.__file__).parent
+    names = []
+    for path in sorted(root.rglob("*.py")):
+        if path.name == "__main__.py":
+            continue
+        parts = list(path.relative_to(root.parent).with_suffix("").parts)
+        if parts[-1] == "__init__":
+            parts = parts[:-1]
+        names.append(".".join(parts))
+    return names
+
+
+def test_every_module_all_resolves_at_runtime() -> None:
+    """Each name a fairlib module lists in __all__ is bound when the module
+    runs, not only under TYPE_CHECKING; a module or a name whose optional
+    extra is absent is skipped."""
+    import importlib
+
+    unbound = []
+    for module_name in _fairlib_module_names():
+        try:
+            module = importlib.import_module(module_name)
+        except MissingExtraError:
+            continue
+        for name in getattr(module, "__all__", ()):
+            try:
+                getattr(module, name)
+            except MissingExtraError:
+                continue
+            except AttributeError:
+                unbound.append(f"{module_name}.{name}")
+    assert unbound == []
+
+
 def test_a_star_import_needs_the_extras_of_the_gated_exports() -> None:
     """A star import resolves every name in fairlib.__all__, so it succeeds
     only where every gated export's extra is installed (fair-llm[all] covers
@@ -162,6 +200,29 @@ def test_all_is_the_lazy_map_plus_the_eager_imports() -> None:
         f"Listed but never bound: {sorted(exported - (lazy | eager))}; "
         f"bound but not listed: {sorted((lazy | eager) - exported)}"
     )
+
+
+def test_the_mcp_specs_and_the_chunking_protocol_load_without_their_extras() -> None:
+    """An adopter builds MCP prompt and resource specs, and a chunker of their
+    own, on the base install: resolving them imports neither the mcp package,
+    the MCP server module, nor numpy or torch."""
+    import subprocess
+    import sys
+
+    probe = (
+        "import sys, fairlib\n"
+        "names = ('MCPPromptArgument', 'MCPPromptSpec', 'MCPResourceSpec', "
+        "'ChunkingStrategy')\n"
+        "for name in names:\n"
+        "    getattr(fairlib, name)\n"
+        "heavy = ('mcp', 'fairlib.modules.mcp', 'numpy', 'torch')\n"
+        "print(sorted(m for m in heavy if m in sys.modules))\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", probe], capture_output=True, text=True, timeout=300
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert done.stdout.strip() == "[]", done.stdout
 
 
 def test_conformance_suite_importable_from_fairlib() -> None:
@@ -392,6 +453,7 @@ _PLUMBING_NAMES = (
     "ResetHookError",
     "attenuate",
     "CircuitBreakerRegistry",
+    "BreakerState",
 )
 
 

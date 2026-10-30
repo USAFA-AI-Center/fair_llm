@@ -2650,6 +2650,9 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Added
 
+- `AbstractToolExecutor`, `AppSettings`, `ChunkingStrategy`, `GrantKind`, `MCPPromptSpec`, `MCPResourceSpec` and
+  `MCPPromptArgument` are exported from `fairlib`. The three MCP spec types are defined in `fairlib.core.mcp_specs` and
+  `ChunkingStrategy` in `fairlib.core.interfaces.chunking`; resolving them needs no `mcp` extra.
 - `from fairlib import TaskSpec, AbstractEvaluationComposition, arun_cell, CellResult, TaskResult, write_report`: the
   evaluation contracts, the runner and the report are root exports. An adopter implements
   `build_agent(task, workspace) -> BaseAgent`, lists `TaskSpec`s, awaits `arun_cell(composition, tasks, out_dir=,
@@ -3595,6 +3598,14 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Removed
 
+- **Breaking:** the root does not export `BreakerState`; no public surface returns or takes it, and
+  `BreakerStateChangeEvent.old_state` and `.new_state` are the strings "closed", "open" and "half_open". Migration:
+  compare the event's fields with those strings. fairlib-tutorials chapter 07 migrates at its v1 migration.
+- **Breaking:** `MCPPromptArgument`, `MCPPromptSpec` and `MCPResourceSpec` live in `fairlib.core.mcp_specs`, and
+  `ChunkingStrategy` in `fairlib.core.interfaces.chunking` (with no `name` member: a chunker of your own needs only
+  `split_text`); the old paths in `fairlib.modules.mcp.server.mcp_server` and `fairlib.utils.chunking` do not export
+  them, and `FixedSizeChunker` and the built-in chunkers carry no `name` field. Migration: import them from `fairlib`,
+  and identify a chunker by its type.
 - **Breaking:** the root does not export `CircuitBreakerRegistry`; a breaker is configured through `settings.breaker`
   (`enabled`, `failure_threshold`, `window_seconds`, `cooldown_seconds`), and its state changes reach the bus as
   `BreakerStateChangeEvent`. The registry has no `state_of`, `reset`, `reset_all` or `on_state_change`, and `Resilience`

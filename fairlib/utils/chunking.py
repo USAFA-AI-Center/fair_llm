@@ -5,22 +5,12 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Iterable, Protocol
+from typing import TYPE_CHECKING, Iterable
 
 from fairlib.core.errors import ConfigurationError
 
-
-class ChunkingStrategy(Protocol):
-    """Protocol implemented by document chunkers."""
-
-    @property
-    def name(self) -> str:
-        """Short label identifying the strategy."""
-        ...
-
-    def split_text(self, text: str, *, max_chars: int) -> list[str]:
-        """Split text into chunks whose size is bounded where possible."""
-        ...
+if TYPE_CHECKING:
+    from fairlib.core.interfaces.chunking import ChunkingStrategy
 
 
 def _clean_chunks(chunks: Iterable[str]) -> list[str]:
@@ -32,7 +22,6 @@ class FixedSizeChunker:
     """Chunk by fixed character width with optional overlap."""
 
     overlap: int = 0
-    name: str = "fixed"
 
     def split_text(self, text: str, *, max_chars: int) -> list[str]:
         if max_chars <= 0:
@@ -54,8 +43,6 @@ class FixedSizeChunker:
 class _SentenceChunker:
     """The "sentence" strategy: sentence boundaries within a maximum size."""
 
-    name: str = "sentence"
-
     def split_text(self, text: str, *, max_chars: int) -> list[str]:
         if max_chars <= 0:
             raise ConfigurationError("max_chars must be > 0.")
@@ -66,8 +53,6 @@ class _SentenceChunker:
 @dataclass(frozen=True)
 class _SemanticChunker:
     """The "semantic" strategy: paragraphs first, then sentences, keeping topics together."""
-
-    name: str = "semantic"
 
     def split_text(self, text: str, *, max_chars: int) -> list[str]:
         if max_chars <= 0:
@@ -136,7 +121,6 @@ def _pack_units(units: Iterable[str], *, max_chars: int) -> list[str]:
 
 
 __all__ = [
-    "ChunkingStrategy",
     "FixedSizeChunker",
     "resolve_chunking_strategy",
 ]

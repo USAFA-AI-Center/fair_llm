@@ -320,8 +320,8 @@ class BreakerStateChangeEvent(FairlibEvent):
 
     Attributes:
         provider: Short adapter name.
-        old_state: Previous BreakerState value string.
-        new_state: New BreakerState value string.
+        old_state: The state left: "closed", "open" or "half_open".
+        new_state: The state entered, from the same three.
         failure_count: Failures in the rolling window at transition time.
     """
 

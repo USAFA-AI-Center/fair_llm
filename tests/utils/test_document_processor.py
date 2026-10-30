@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+import fairlib.utils.chunking as chunking_mod
 import fairlib.utils.document_processor as dp_mod
 from fairlib.core.errors import DocumentProcessingError
 from fairlib.core.optional_deps import MissingExtraError
@@ -319,7 +320,7 @@ def test_the_chunking_strategy_key_selects_the_strategy(tmp_path):
 
     chosen = dp_mod.DocumentProcessor({**base, "chunking_strategy": "sentence"})
 
-    assert chosen.chunking_strategy.name == "sentence"
+    assert type(chosen.chunking_strategy) is chunking_mod._SentenceChunker
 
 
 def test_process_file_builds_documents_and_metadata(tmp_path):

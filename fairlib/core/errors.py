@@ -838,7 +838,12 @@ _RETRYABLE_SANDBOX_KINDS = frozenset(
 
 
 class GrantKind(Enum):
-    """Closed taxonomy for capability-bag denial axes."""
+    """Closed taxonomy for capability-bag denial axes.
+
+    DeniedGrant.grant_kind is the member; CapabilityDeniedError.grant_kind
+    and CapabilityDeniedEvent.grant_kind carry its value (compare with
+    GrantKind.PATH.value).
+    """
 
     TOOL = "tool"
     PATH = "path"
@@ -908,6 +913,12 @@ class CapabilityDeniedError(FairlibError):
     publishes its denial as a CapabilityDeniedEvent on every bus bound to
     the model before it raises, and records those buses on the error, so a
     dispatcher that catches it publishes only on a bus the model did not.
+
+    Attributes:
+        grant_kind: The denied axis as a GrantKind value string ("tool",
+            "path", "host" or "model"); a GrantKind passed in is stored as
+            its value, so compare with GrantKind.PATH.value.
+        resource: The denied tool name, path, host:port or model.
     """
 
     def __init__(

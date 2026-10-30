@@ -13,15 +13,15 @@ returns the output_schema value as JSON. The tool writes none of this.
 The child is a clean interpreter. When the dispatching manager holds a
 capability bag, the bag crosses with the request and the child binds a
 manager built from that bag alone around acall: no settings are read for
-it, and it holds no key, no bounds, no allowlist and no bus. A grant the
-tool checks through current_security_manager() is then checked against the
-same bag it would meet in-process; with no bag, no manager is bound. In an
-isolated child the tool's declared path grants, cut to the bag's path
-prefixes when there is a bag, are the only host paths it reaches beyond its
-code and working directory, so a rooted file tool reaches its root. What
-the tool raises is the outcome the worker reports, a ToolInvocationError
-keeps its kind on the way back, and a capability denial carries the grant
-that was denied.
+it, and it holds no key, no bounds, no allowlist and no bus. A grant
+checked against the bound manager inside acall, as fairlib's rooted file
+tools check an input-derived path, meets the same bag it would meet
+in-process; with no bag, no manager is bound. In an isolated child the
+tool's declared path grants, cut to the bag's path prefixes when there is
+a bag, are the only host paths it reaches beyond its code and working
+directory, so a rooted file tool reaches its root. What the tool raises is
+the outcome the worker reports, a ToolInvocationError keeps its kind on
+the way back, and a capability denial carries the grant that was denied.
 """
 
 import asyncio

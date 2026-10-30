@@ -192,7 +192,7 @@ async def _with_session(server: MCPServer, use):
 
 @pytest.mark.asyncio
 async def test_a_resource_is_listed_and_read_by_the_uri_it_is_listed_under():
-    from fairlib.modules.mcp.server.mcp_server import MCPResourceSpec
+    from fairlib import MCPResourceSpec
 
     server = MCPServer(
         ToolRegistry(),
@@ -211,7 +211,7 @@ async def test_a_resource_is_listed_and_read_by_the_uri_it_is_listed_under():
 
 
 def test_two_resources_whose_uris_normalize_to_one_are_refused():
-    from fairlib.modules.mcp.server.mcp_server import MCPResourceSpec
+    from fairlib import MCPResourceSpec
 
     with pytest.raises(ConfigurationError, match="http://example.com"):
         MCPServer(
@@ -225,7 +225,7 @@ def test_two_resources_whose_uris_normalize_to_one_are_refused():
 
 @pytest.mark.asyncio
 async def test_a_prompt_is_listed_and_rendered():
-    from fairlib.modules.mcp.server.mcp_server import MCPPromptArgument, MCPPromptSpec
+    from fairlib import MCPPromptArgument, MCPPromptSpec
 
     server = MCPServer(
         ToolRegistry(),
@@ -250,7 +250,7 @@ async def test_a_prompt_is_listed_and_rendered():
 
 
 def test_two_prompts_with_one_name_are_refused():
-    from fairlib.modules.mcp.server.mcp_server import MCPPromptSpec
+    from fairlib import MCPPromptSpec
 
     spec = MCPPromptSpec(name="greet", description="d", messages=(("user", "hi"),))
     with pytest.raises(ConfigurationError, match="greet"):

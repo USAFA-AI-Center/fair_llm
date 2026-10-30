@@ -254,10 +254,9 @@ class AbstractSecurityManager(abc.ABC):
 
         This is not a network sandbox: it validates declared (host, port)
         tuples only. The executor calls it for each entry in a tool's static
-        network_egress declaration before dispatch; a tool that connects to an
-        input-derived host must call it again inside acall with the actual
-        runtime target. Enforcement is opt-in by design. A manager with
-        neither a bag nor an allowlist permits all targets.
+        network_egress declaration before dispatch; a destination a tool takes
+        from its input is not checked. Enforcement is opt-in by design. A
+        manager with neither a bag nor an allowlist permits all targets.
 
         Returns None when the egress is allowed. Denial is signaled by raising
         EgressPolicyDeniedError for an allowlist denial or CapabilityDeniedError
@@ -299,10 +298,10 @@ class AbstractSecurityManager(abc.ABC):
         are never enforced in-process.
 
         A tool that reaches the network is refused with ConfigurationError
-        rather than run in a child: its egress check runs in acall, and the
-        child holds no egress allowlist to check against. A capability bag
-        this manager holds travels with the dispatch, as dispatch_bounds
-        says.
+        rather than run in a child: the child's manager holds no egress
+        allowlist, so a host checked there would be held to the bag alone. A
+        capability bag this manager holds travels with the dispatch, as
+        dispatch_bounds says.
 
         tool_name is the name the registry dispatches the tool under, which
         the executor passes; an override keys its policy on it, because a
@@ -343,13 +342,14 @@ class AbstractSecurityManager(abc.ABC):
         """Run a registered entry point in a child process under resource bounds.
 
         The direct path for compute that is not a tool, and the primitive
-        arun_tool_bounded is built on. A tool does not call it to run itself
-        bounded, because the executor does that from the tool's isolation
-        declaration; a tool may call it for compute of its own. The call
-        blocks until the child has ended and returns what its entry point
-        produced: a BoundedResult carrying the returned JSON value, or the
-        exception the entry point raised inside the child. A refusal and a
-        tripped bound raise instead of returning.
+        arun_tool_bounded is built on. A tool is run bounded by the executor,
+        from its isolation declaration or its limits.compute.tools entry;
+        fairlib's own code-running tools run the code they are given through
+        the manager the executor binds. The call blocks until the child has
+        ended and returns what its entry point produced: a BoundedResult
+        carrying the returned JSON value, or the exception the entry point
+        raised inside the child. A refusal and a tripped bound raise instead
+        of returning.
 
         A bounded child does not start another: a run requested where
         current_isolation() is not None (inside a bounded child) is refused
@@ -810,12 +810,11 @@ def dispatch_bounds(
 
     The policy every manager applies (ComputeBounds.for_tool on the tool's
     declaration and name, under the ceiling and the named map, answering
-    the bounds and the required level together), with one refusal that
-    keeps a run in a child from silently dropping enforcement the tool does
-    inside acall: a tool that reaches the network validates its egress
-    there, and the child holds no allowlist to validate it with, so such a
-    tool is refused with ConfigurationError naming the fix. A tool that
-    runs in-process by the policy is never refused.
+    the bounds and the required level together), with one refusal: a tool
+    that reaches the network is refused with ConfigurationError naming the
+    fix rather than run in a child, because the child's manager holds no
+    egress allowlist, so a host checked there would be held to the bag
+    alone. A tool that runs in-process by the policy is never refused.
 
     A capability bag is not a reason to refuse. The manager's bag travels
     with the request, and the child binds a manager built from that bag

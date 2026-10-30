@@ -40,6 +40,7 @@ else:
 from fairlib.core.config import settings
 from fairlib.core.config_schemas import RAGSystemSettings
 from fairlib.core.errors import DocumentProcessingError
+from fairlib.core.interfaces.chunking import ChunkingStrategy
 from fairlib.core.limits import (
     exact_bytes,
     exact_isinstance,
@@ -54,7 +55,7 @@ from fairlib.core.log import get_logger
 from fairlib.core.optional_deps import MissingExtraError, missing_extra_error
 from fairlib.core.text_hygiene import collapse_untrusted_text
 from fairlib.core.types import Document
-from fairlib.utils.chunking import ChunkingStrategy, resolve_chunking_strategy
+from fairlib.utils.chunking import resolve_chunking_strategy
 
 # The documents extra: each library's guard names the distribution it misses.
 try:
@@ -742,7 +743,7 @@ class DocumentProcessor:
         logger.debug(
             "Splitting text (length %d) with strategy=%s, max_chars=%d",
             len(text),
-            getattr(chunker, "name", type(chunker).__name__),
+            type_name(chunker),
             max_chars,
         )
         result = chunker.split_text(text, max_chars=max_chars)

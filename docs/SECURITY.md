@@ -88,8 +88,7 @@ bare hostname grants every port.
 
 The agent binds its executor's security manager while planning and executing.
 The executor checks tool grants and declared network targets; rooted file tools
-check resolved paths; cooperating runtime network tools check their actual
-targets; model adapters check model grants before provider calls.
+check resolved paths; model adapters check model grants before provider calls.
 
 A custom `AbstractSecurityManager` that holds capability bags implements
 `get_capability_bag`, `set_capability_bag` and `with_capability_bag`; the
