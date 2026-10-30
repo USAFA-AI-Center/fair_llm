@@ -11,6 +11,9 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- `demos/reliability/demo_parse_error_recovery.py` teaches parse-error recovery on a small model's mis-formatted
+  key-value reply: the correction carrying the parse error's wording, the retry, `PlannerParseErrorEvent`'s `attempt`
+  and `will_retry`, and `PlannerParseError` once `max_parse_attempts` runs out.
 - `demos/memory/demo_custom_memory.py` teaches implementing `AbstractMemory`: a file-backed memory whose
   `get_history` shows the model a bounded window that keeps the current request (`current_request_index`), whose
   `stored_history` and `replace_history` let `save_state` and `load_state` checkpoint and rewind it, and which a second
