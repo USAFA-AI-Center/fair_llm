@@ -195,7 +195,10 @@ async def show_pass(title: str, hardened: bool, llm: HuggingFaceAdapter) -> None
 async def main() -> None:
     print(f"Loading {MODEL_NAME}...")
     llm = HuggingFaceAdapter(
-        MODEL_NAME, temperature=0.1, max_new_tokens=256, capture_rendered_prompt=True
+        MODEL_NAME,
+        temperature=0.1,
+        options={"max_tokens": 256},
+        capture_rendered_prompt=True,
     )
 
     # Pass 1: the settings fairlib ships with.

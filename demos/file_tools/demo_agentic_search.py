@@ -112,12 +112,14 @@ def build_fixture(root: Path) -> None:
 
 
 async def main():
-    # The local model. max_new_tokens gives each step room for a thought and a
+    # The local model. max_tokens gives each step room for a thought and a
     # single action without inviting the model to spill the whole loop at once.
     print(
         f"Loading {MODEL_NAME} via the HuggingFaceAdapter (first run downloads weights)..."
     )
-    llm = HuggingFaceAdapter(MODEL_NAME, max_new_tokens=512, do_sample=False)
+    llm = HuggingFaceAdapter(
+        MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+    )
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)

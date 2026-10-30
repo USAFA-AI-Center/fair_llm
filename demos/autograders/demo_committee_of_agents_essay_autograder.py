@@ -600,7 +600,7 @@ async def main(
     # FAIR_LLM_DEMO_MODEL to experiment.
     llm = HuggingFaceAdapter(
         os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-14B-Instruct"),
-        max_new_tokens=2048,
+        options={"max_tokens": 2048, "do_sample": False},
     )
 
     # The committee grades anonymous labels and a case folder that holds the
