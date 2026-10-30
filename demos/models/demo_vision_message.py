@@ -5,18 +5,15 @@ Ask a local vision model about an image carried on a Message.
 Overview:
     The demo puts a small embedded JPEG on a Message and asks an Ollama vision
     model two questions about it. It then sends the same image to an adapter
-    built with vision=False, and runs the chat-model conformance suite on the
-    live model with vision declared and undeclared.
+    built with vision=False, which refuses the image with a typed error.
 
 Teaches:
     - Message images: raw image bytes carried on the message
     - get_model_capabilities().vision: the flag code checks, never the adapter class
     - ConfigurationError: raised when an image goes to a model without vision
-    - check_chat_model_conformance: checks that an adapter carries or refuses images
 
 You will see:
-    The model's two answers, the typed refusal from the text-only adapter, and
-    the two conformance reports.
+    The model's two answers and the typed refusal from the text-only adapter.
 
 Prerequisites:
     - Packages: pip install fair-llm
@@ -30,13 +27,7 @@ Run:
 import base64
 import os
 
-from fairlib import (
-    ChatModelConformanceCase,
-    ConfigurationError,
-    Message,
-    OllamaAdapter,
-    check_chat_model_conformance,
-)
+from fairlib import ConfigurationError, Message, OllamaAdapter
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_VLM", "qwen3-vl-instruct-16k")
 
@@ -68,32 +59,6 @@ SAMPLE_JPEG = base64.b64decode(
     "mb/wjuh/9AXT/wDwFT/Cj/hHdD/6Aun/APgKn+FaVFHKuwe1qfzP7zN/4R3Q/wDoC6f/AOAq"
     "f4Uf8I7of/QF0/8A8BU/wrSoo5V2D2tT+Z/eMjjjhiSKJFjjRQqoowFA6ADsKfRRTMz/2Q=="
 )
-
-
-def build_recording_adapter(vision: bool) -> ChatModelConformanceCase:
-    """One live adapter, hooked to record the payload each call builds."""
-    adapter = OllamaAdapter(model_name=MODEL_NAME, vision=vision)
-    recorded = {}
-    original_body = adapter._payload_body
-
-    def recording_body(messages, stream, options, schema=None):
-        payload = original_body(messages, stream, options, schema)
-        recorded["json"] = payload
-        return payload
-
-    adapter._payload_body = recording_body
-
-    return ChatModelConformanceCase(
-        model=adapter,
-        recorded_request=lambda: recorded.get("json"),
-        vision_sample=Message(
-            role="user",
-            content="What shapes and colors are in this image?",
-            images=(SAMPLE_JPEG,),
-        ),
-        deterministic=False,
-        label=f"{MODEL_NAME} (vision={vision})",
-    )
 
 
 def ask(adapter: OllamaAdapter, question: str) -> str:
@@ -134,14 +99,7 @@ def main() -> None:
         print("  no refusal (this line should never print)")
     except ConfigurationError as exc:
         print(f"  typed refusal: {exc}")
-    print("  (a misrouted pipeline fails loudly instead of captioning thin air)\n")
-
-    print("And carry-or-refuse is a tested contract every adapter meets,")
-    print("checked here on the live wire by the conformance suite:\n")
-    for declared in (True, False):
-        report = check_chat_model_conformance(build_recording_adapter(declared))
-        print(report.render())
-        print()
+    print("  (a misrouted pipeline fails loudly instead of captioning thin air)")
 
 
 if __name__ == "__main__":

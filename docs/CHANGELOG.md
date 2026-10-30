@@ -11,6 +11,9 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- `demos/models/demo_vision_message.py` teaches a vision message to a real model and the typed refusal of an image
+  sent to a model without vision; `demos/conformance/demo_chat_model_conformance.py` names its tokenizer and pipeline
+  hooks as the case-owned recording the suite asks for.
 - **Breaking:** `MCPServer` takes the `AbstractToolExecutor` that dispatches its tool calls as its required first
   argument, `tool_executor`, in place of `tool_registry`: it serves the tools in `tool_executor.tool_registry`, and
   every call a client makes goes through that executor, so its security manager's input scan, egress check and

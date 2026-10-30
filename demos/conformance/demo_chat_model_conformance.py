@@ -4,7 +4,10 @@ Run the chat-model conformance suite over a real adapter and a broken twin.
 
 Overview:
     The demo loads one local Hugging Face model, records what each call sends
-    to it, and prints the suite's report. It then wraps the same model in
+    to it, and prints the suite's report. The suite never reads a transport
+    itself; it asks the case for the request each call sent, so the demo's
+    hooks on the adapter's tokenizer and generation pipeline are the
+    case-owned recording the suite asks for. It then wraps the same model in
     SystemDroppingTwin, which silently drops system turns and does not
     forward the event bus, and prints that report too.
 
@@ -12,7 +15,8 @@ Teaches:
     - check_chat_model_conformance: checks a model against the
         AbstractChatModel contract and returns a report; it never raises
     - ChatModelConformanceCase: the model under test plus the hooks
-        (recorded_request, failure_mode) the suite observes it through
+        (recorded_request, failure_mode) the suite observes it through;
+        the case owns them and builds them for its own transport
 
 You will see:
     Two reports. The real adapter passes. The twin's header counts its
@@ -98,6 +102,13 @@ def build_case(
 ) -> ChatModelConformanceCase:
     """A full case over a live model: every hook set, determinism declared off.
 
+    The suite asks the case for the transport-level request of the latest
+    call, however the case's transport records it, and for a context under
+    which that transport fails. These hooks are that case-owned recording
+    and failure, built for a local Hugging Face transport by wrapping the
+    adapter's tokenizer and generation pipeline; a case over another
+    transport records at its own wire.
+
     On this adapter one request has two halves: the chat template call
     carries the messages, and the generation pipeline call carries the
     output budget, the sampling options and the grammar a response_schema
@@ -125,6 +136,8 @@ def build_case(
         generations.append({"options": kwargs, "grammars": grammars})
         return pipeline(*args, **kwargs)
 
+    # The case installs its recording on the transport it was built for;
+    # the suite reads only what recorded_request returns.
     adapter.tokenizer.apply_chat_template = recording_template
     adapter.generator = recording_generator
 
