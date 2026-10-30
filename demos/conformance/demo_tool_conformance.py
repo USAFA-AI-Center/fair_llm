@@ -11,7 +11,10 @@ Overview:
 Teaches:
     - ToolConformanceCase: the sample input, failing input and settings for one
         tool's checks
-    - check_tool_conformance: runs the suite and returns a report; it never raises
+    - acheck_tool_conformance: the suite's async entry, awaited inside the
+        demo's event loop; it runs every check and returns a report, and it
+        never raises (check_tool_conformance is its synchronous form for a
+        caller with no event loop)
     - ToolInvocationError: the typed way a tool reports a failure
 
 You will see:
@@ -37,6 +40,7 @@ from pydantic import BaseModel, Field
 from fairlib import (
     AbstractTool,
     BasicSecurityManager,
+    ConformanceReport,
     HuggingFaceAdapter,
     ReActPlanner,
     RoleDefinition,
@@ -49,7 +53,7 @@ from fairlib import (
     ToolOutput,
     ToolRegistry,
     WorkingMemory,
-    check_tool_conformance,
+    acheck_tool_conformance,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
@@ -124,26 +128,29 @@ class ErrorStringConverterTool(UnitConverterTool):
         return await super().acall(tool_input)
 
 
-def run_suite(tool: AbstractTool, label: str) -> None:
-    # Every field of ToolConformanceCase, set: the sample and the fragment
-    # its observation must contain, a failing input the tool must refuse on
-    # the typed channel, a directory this READ_ONLY tool must leave
-    # untouched, the reset hook, a wall-clock bound on each call, the
-    # label the report header carries, and the security manager the
-    # tool's dispatch meets.
-    with tempfile.TemporaryDirectory(prefix="conformance_watched_") as watched:
-        case = ToolConformanceCase(
-            tool,
-            sample_input=ConvertInput(value=26.2, from_unit="mi", to_unit="km"),
-            expected_fragment="42.1648 km",
-            failing_input=ConvertInput(value=1, from_unit="furlong", to_unit="km"),
-            watched_root=Path(watched),
-            reset=reset_conversion_log,
-            timeout_seconds=5.0,
-            label=label,
-            security_manager=SECURITY_MANAGER,
-        )
-        report = check_tool_conformance(case)
+def build_case(tool: AbstractTool, watched: Path, label: str) -> ToolConformanceCase:
+    """Every field of ToolConformanceCase, set for one tool.
+
+    The sample and the fragment its observation must contain, a failing
+    input the tool must refuse on the typed channel, a directory this
+    READ_ONLY tool must leave untouched, the reset hook, a wall-clock bound
+    on each call, the label the report header carries, and the security
+    manager the tool's dispatch meets.
+    """
+    return ToolConformanceCase(
+        tool,
+        sample_input=ConvertInput(value=26.2, from_unit="mi", to_unit="km"),
+        expected_fragment="42.1648 km",
+        failing_input=ConvertInput(value=1, from_unit="furlong", to_unit="km"),
+        watched_root=watched,
+        reset=reset_conversion_log,
+        timeout_seconds=5.0,
+        label=label,
+        security_manager=SECURITY_MANAGER,
+    )
+
+
+def print_report(report: ConformanceReport) -> None:
     print(report.render())
     if report.skipped:
         print(
@@ -153,8 +160,10 @@ def run_suite(tool: AbstractTool, label: str) -> None:
     print()
 
 
-async def ask_the_agent() -> None:
-    llm = HuggingFaceAdapter(MODEL_NAME)
+def build_agent() -> SimpleAgent:
+    llm = HuggingFaceAdapter(
+        MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+    )
     registry = ToolRegistry()
     registry.register_tool(UnitConverterTool())
     planner = ReActPlanner(llm, registry)
@@ -163,31 +172,41 @@ async def ask_the_agent() -> None:
         "any unit conversion you MUST call the convert_length tool first, then "
         "give the figure it returned as your final answer."
     )
-    agent = SimpleAgent(
+    return SimpleAgent(
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(registry, security_manager=SECURITY_MANAGER),
         memory=WorkingMemory(),
         max_steps=6,
     )
+
+
+async def main() -> None:
+    print("=" * 70)
+    print("FAIR-LLM: Tool Conformance Suite Demo")
+    print("=" * 70)
+    with tempfile.TemporaryDirectory(prefix="conformance_watched_") as watched:
+        print("\n--- A conforming tool ---")
+        case = build_case(
+            UnitConverterTool(), Path(watched), label="unit_converter (capstone build)"
+        )
+        print_report(await acheck_tool_conformance(case))
+        print("--- The same tool returning an error string instead of raising ---")
+        case = build_case(
+            ErrorStringConverterTool(),
+            Path(watched),
+            label="unit_converter (error-string twin)",
+        )
+        print_report(await acheck_tool_conformance(case))
+
+    print("--- The conforming tool inside a real agent ---")
+    reset_conversion_log()
+    agent = build_agent()
     question = "How many kilometers is a 26.2 mile marathon?"
     print(f"You: {question}")
     print(f"Agent: {await agent.arun(question)}")
     print(f"Conversions the tool logged for the agent: {_CONVERSION_LOG}")
 
 
-def main() -> None:
-    print("=" * 70)
-    print("FAIR-LLM: Tool Conformance Suite Demo")
-    print("=" * 70)
-    print("\n--- A conforming tool ---")
-    run_suite(UnitConverterTool(), label="unit_converter (capstone build)")
-    print("--- The same tool returning an error string instead of raising ---")
-    run_suite(ErrorStringConverterTool(), label="unit_converter (error-string twin)")
-    print("--- The conforming tool inside a real agent ---")
-    reset_conversion_log()
-    asyncio.run(ask_the_agent())
-
-
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())

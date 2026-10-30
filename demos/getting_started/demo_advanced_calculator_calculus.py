@@ -16,10 +16,13 @@ Teaches:
     - ToolRegistry: one agent with several tools; the model picks one per
         question
     - ToolCallPostEvent: each tool call as it happens
+    - CalculusResult: the calculus tool's typed result, read from the
+        event's output field rather than parsed from the observation text
 
 You will see:
     For each question, one [tool] line per call with its input and result,
-    and the agent's answer. Type exit or quit to end.
+    a [calculus] line with the CalculusResult fields when the calculus tool
+    answered, and the agent's answer. Type exit or quit to end.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local,math]"
@@ -35,6 +38,7 @@ import sys
 
 from fairlib import (
     AdvancedCalculusTool,
+    CalculusResult,
     HuggingFaceAdapter,
     ReActPlanner,
     RoleDefinition,
@@ -53,6 +57,15 @@ def on_tool_call(event: ToolCallPostEvent) -> None:
     print(
         f"  [tool] {event.tool_name}({event.tool_input!r}) -> {status}: {event.observation}"
     )
+    # The typed result rides on the event as output: read its fields, not
+    # the observation text the model reads.
+    if isinstance(event.output, CalculusResult):
+        result = event.output
+        print(
+            f"  [calculus] operation={result.operation} expression={result.expression} "
+            f"variable={result.variable} lower={result.lower} upper={result.upper} "
+            f"value={result.value}"
+        )
 
 
 async def main():

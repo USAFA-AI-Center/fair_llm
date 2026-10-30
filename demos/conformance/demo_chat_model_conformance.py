@@ -12,11 +12,18 @@ Overview:
     forward the event bus, and prints that report too.
 
 Teaches:
-    - check_chat_model_conformance: checks a model against the
-        AbstractChatModel contract and returns a report; it never raises
+    - acheck_chat_model_conformance: the suite's async entry, awaited inside
+        the demo's event loop; it checks a model against the
+        AbstractChatModel contract and returns a report, and it never raises
+        (check_chat_model_conformance is its synchronous form for a caller
+        with no event loop)
+    - ConformanceReport, ConformanceFinding and CheckStatus: the report is
+        typed data; the demo walks its findings and branches on each
+        finding's CheckStatus member instead of parsing the rendered text
     - ChatModelConformanceCase: the model under test plus the hooks
         (recorded_request, failure_mode) the suite observes it through;
-        the case owns them and builds them for its own transport
+        the case owns them and builds them for its own transport, and
+        deterministic, declared on here because the model decodes greedily
 
 You will see:
     Two reports. The real adapter passes. The twin's header counts its
@@ -24,9 +31,11 @@ You will see:
     among them) for the dropped turns, the event checks for the bus it does
     not forward, construction because settings cannot build a wrapper, and
     response_schema_handling because it forwards the capabilities that
-    declare response_schema but not the schema dialect behind them. A
-    skipped line is never a pass: a live model is not deterministic, so
-    content comparisons report skipped.
+    declare response_schema but not the schema dialect behind them. Each
+    report is printed from its findings: a passed check by name, a failed
+    or skipped one with its detail. A skipped line is never a pass. Because
+    the case declares the greedy model deterministic, sync_async_parity and
+    streaming_consistency compare reply content instead of skipping.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -37,6 +46,7 @@ Run:
     python demos/conformance/demo_chat_model_conformance.py
 """
 
+import asyncio
 import contextlib
 import os
 from typing import Any, AsyncIterator, Iterator, List
@@ -44,11 +54,14 @@ from typing import Any, AsyncIterator, Iterator, List
 from fairlib import (
     AbstractChatModel,
     ChatModelConformanceCase,
+    CheckStatus,
+    ConformanceFinding,
+    ConformanceReport,
     HuggingFaceAdapter,
     Message,
     ModelCapabilities,
     ModelDescription,
-    check_chat_model_conformance,
+    acheck_chat_model_conformance,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
@@ -100,7 +113,7 @@ class SystemDroppingTwin(AbstractChatModel):
 def build_case(
     model: AbstractChatModel, adapter: HuggingFaceAdapter, label: str
 ) -> ChatModelConformanceCase:
-    """A full case over a live model: every hook set, determinism declared off.
+    """A full case over a live model: every hook set, determinism declared on.
 
     The suite asks the case for the transport-level request of the latest
     call, however the case's transport records it, and for a context under
@@ -115,6 +128,12 @@ def build_case(
     compiles to. The recorded-request hook returns both, so the suite sees
     everything the adapter sends. The failure hook swaps the generation
     pipeline for one that fails the way a real out-of-memory does.
+
+    The adapter decodes greedily (do_sample is False), so the same
+    conversation yields the same reply on every entry, and the case
+    declares deterministic. That turns on the two checks that compare reply
+    content: sync_async_parity (invoke against ainvoke) and
+    streaming_consistency (the astream chunks joined against ainvoke).
     """
     prompts: list = []
     generations: list = []
@@ -169,23 +188,31 @@ def build_case(
         model=model,
         recorded_request=recorded_request,
         failure_mode=failure_mode,
-        deterministic=False,
+        deterministic=True,
         label=label,
     )
 
 
-def run_suite(case: ChatModelConformanceCase) -> None:
-    report = check_chat_model_conformance(case)
-    print(report.render())
-    if report.skipped:
-        print(
-            "(skipped means the suite could not observe that property on this "
-            "transport; a skipped line is never a pass)"
-        )
+def print_report(report: ConformanceReport) -> None:
+    """Print a report from its typed findings, one line per check."""
+    print(
+        f"{report.subject}: {len(report.findings)} checks, "
+        f"{len(report.failures)} failed, {len(report.skipped)} skipped"
+    )
+    finding: ConformanceFinding
+    for finding in report.findings:
+        if finding.status is CheckStatus.FAILED:
+            print(f"  FAILED  {finding.check}: {finding.detail}")
+        elif finding.status is CheckStatus.SKIPPED:
+            # A skipped check is one the suite could not observe on this
+            # transport; it is never a pass.
+            print(f"  skipped {finding.check}: {finding.detail}")
+        else:
+            print(f"  passed  {finding.check}")
     print()
 
 
-def main() -> None:
+async def main() -> None:
     print("=" * 70)
     print("FAIR-LLM: Chat-Model Conformance Suite Demo")
     print("=" * 70)
@@ -194,16 +221,16 @@ def main() -> None:
         MODEL_NAME, options={"max_tokens": 32, "do_sample": False}
     )
     print("\n--- The real adapter ---")
-    run_suite(build_case(adapter, adapter, label=f"{MODEL_NAME} (real adapter)"))
+    case = build_case(adapter, adapter, label=f"{MODEL_NAME} (real adapter)")
+    print_report(await acheck_chat_model_conformance(case))
     print("--- The same model behind a twin that drops system turns ---")
-    run_suite(
-        build_case(
-            SystemDroppingTwin(adapter),
-            adapter,
-            label=f"{MODEL_NAME} (system-dropping twin)",
-        )
+    case = build_case(
+        SystemDroppingTwin(adapter),
+        adapter,
+        label=f"{MODEL_NAME} (system-dropping twin)",
     )
+    print_report(await acheck_chat_model_conformance(case))
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())

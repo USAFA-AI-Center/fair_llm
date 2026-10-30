@@ -11,6 +11,12 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- The conformance demos await the suites' async entries (`acheck_chat_model_conformance`,
+  `acheck_tool_conformance`). `demos/conformance/demo_chat_model_conformance.py` prints its report from the typed
+  `ConformanceFinding` and `CheckStatus` values and declares its greedy model deterministic, so `sync_async_parity`
+  and `streaming_consistency` compare reply content; `demos/conformance/demo_tool_conformance.py` decodes greedily.
+  `demos/getting_started/demo_advanced_calculator_calculus.py` prints the `CalculusResult` it reads from
+  `ToolCallPostEvent.output`.
 - `demos/persistence/demo_session_crash_recovery.py` finds the interrupted session with `search` and shows
   `SessionRegistry.list_active` across a real restart; `demos/persistence/demo_orchestration_layer.py` provokes
   lease-expiry reclaim (`JobReclaimedEvent`), quarantine of a corrupt job file (`JobQuarantinedEvent`) and
