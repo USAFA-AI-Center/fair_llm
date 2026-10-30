@@ -11,6 +11,11 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- New demos: `demos/rag/demo_document_upload.py` shows a document upload end to end (upload settings set through
+  `settings_overlay`, OCR of a scanned PDF at two `ocr_dpi` values, `DocumentProcessingError` for an unsupported type
+  and for an upload over `limits.documents.max_upload_mb`, and an agent answering from the uploads);
+  `demos/rag/demo_custom_grounding.py` implements `AbstractGroundedContextBuilder` with a one-line-per-source block and
+  verifies the answer's citations with `CitationVerifier`.
 - **Breaking:** `repeated_call_threshold` of 1 is refused with `ConfigurationError`, in
   `agent.loop_guard.repeated_call_threshold` and in the `SimpleAgent` keyword: one call is not a repeat, so the guard
   would trip on the first call of every tool. Valid values are 0 (off) or at least 2. Migration: use 2 for the
