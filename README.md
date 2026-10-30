@@ -24,6 +24,7 @@ The FAIR framework is built on four core principles that guide its architecture 
   * **Streaming Responses**: Opt-in end-to-end token streaming through the agent loop. Enable `streaming.enabled` (or pass `stream=True` to a planner or `SimpleAgent`) and every model call is consumed incrementally and published as typed events (`ModelStreamStartEvent`, `ModelStreamChunkEvent`, `ModelStreamEndEvent`) on the agent event bus, and the planner states each stream's wire format on `ModelStreamStartEvent.reply_format`. A chat surface builds one filter per planner stream with `final_answer_stream_filter(event.reply_format)` (a key-value filter for the text path of a `reply_format=KEY_VALUE` planner, a JSON filter for the text path of a `reply_format=JSON_ACTION` planner at any per-turn count and for every constrained call) to extract just the final-answer text; a stream that states no format gets no filter and the surface prints the returned answer. The run's return value is unchanged. See `demos/events/demo_streaming_agent.py`.
   * **Secure by Design**: The `BasicSecurityManager` screens input, enforces opt-in capability grants and an egress allowlist, and runs tools and model-written code in child processes: a tool declares `IsolationLevel.BOUNDED` to run under compute bounds, or `IsolationLevel.ISOLATED` to run in a child confined by Landlock and seccomp on Linux, and `asandbox_code_execution` runs model-written code only in an isolated child. `ShellTool` runs every command, and `CodeExecutionTool` and `RunPythonTool` every run of a file, in an isolated child. See [Security](#security).
   * **Reliable Structured Output**: Comes with patterns and demos (see `demo_structured_output.py`) for compelling LLMs to return clean, Pydantic-validated JSON, which is essential for reliable data extraction and tool integration.
+  * **Agent Evaluation**: Measure your own agent on your own tasks. Implement `build_agent(task, workspace)` on an `AbstractEvaluationComposition`, declare each task as a `TaskSpec` with a checker that reads the final answer after the run, and `arun_cell` runs them as one cell: a new agent for every run, every count read from the typed events on the agent's own bus, and the evidence written per task and per call. `write_report` turns the cells into a `SUMMARY.md` table with one row per label. See [Evaluate Your Agent](#evaluate-your-agent).
   * **Agent Configuration Persistence**: Save and reload complete agent configurations - including prompt definitions, tool setup, and model settings - via utilities in `fairlib.modules.agent.factory`. Enables reproducible agent setups, team sharing, and prompt optimization workflows.
 
 ## Getting Started: Your First Agent (5-Minute Quickstart)
@@ -241,6 +242,65 @@ Run the agent from your terminal:
 
 ```bash
 python main.py
+```
+
+## Evaluate Your Agent
+
+An evaluation runs your agent on tasks you declare and records what happened. You implement one method, `build_agent(task, workspace)`, on an `AbstractEvaluationComposition`, and list each task as a `TaskSpec`: the prompt the agent receives and a checker that decides success from the final answer after the run (the agent never sees it). `arun_cell` builds a new agent for every run of a task, counts the typed events the run publishes on the agent's own bus (`agent.events`), and writes the cell's evidence (`tasks.jsonl`, `calls.jsonl` and `cell.json`) under `out_dir/<label>/rep1`. `write_report(out_dir)` writes `SUMMARY.md`, one row per label and condition. A variant is a second composition, or a `settings_overlay` entered around the call.
+
+```python
+import asyncio
+from pathlib import Path
+
+from fairlib import (
+    AbstractEvaluationComposition,
+    BaseAgent,
+    HuggingFaceAdapter,
+    ReActPlanner,
+    SafeCalculatorTool,
+    SimpleAgent,
+    TaskSpec,
+    ToolRegistry,
+    WorkingMemory,
+    arun_cell,
+    settings_overlay,
+    write_report,
+)
+
+
+def change_is_correct(answer: str, workspace: Path) -> bool:
+    """The verdict, read after the run; the agent never sees it."""
+    return "49" in answer
+
+
+class CalculatorAgents(AbstractEvaluationComposition):
+    def __init__(self, llm):
+        self.llm = llm
+
+    def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+        registry = ToolRegistry()
+        registry.register_tool(SafeCalculatorTool())
+        planner = ReActPlanner(self.llm, registry)
+        return SimpleAgent(llm=self.llm, planner=planner, memory=WorkingMemory())
+
+
+async def main() -> None:
+    llm = HuggingFaceAdapter("qwen25-7b", options={"max_tokens": 512, "do_sample": False})
+    prompt = (
+        "A notebook costs 3 dollars and a pen costs 1 dollar. "
+        "How much change do you get from 60 dollars after buying 3 notebooks and 2 pens?"
+    )
+    tasks = [TaskSpec(task_id="change", prompt=prompt, check=change_is_correct)]
+    out = Path("evaluation_out")
+    cell = await arun_cell(CalculatorAgents(llm), tasks, out_dir=out, label="calculator")
+    with settings_overlay({"planner.constrained_decoding": False}):
+        await arun_cell(CalculatorAgents(llm), tasks, out_dir=out, label="text-path")
+    print(cell.successes, "of", len(cell.tasks), "tasks passed; evidence in", cell.directory)
+    write_report(out)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
 ```
 
 ## Security
@@ -556,6 +616,7 @@ fair_llm/
 |   |   |-- interfaces/
 |   |   |   |-- communicator.py
 |   |   |   |-- embedder.py
+|   |   |   |-- evaluation.py      (TaskSpec, AbstractEvaluationComposition)
 |   |   |   |-- executor.py
 |   |   |   |-- llm.py
 |   |   |   |-- memory.py
@@ -568,6 +629,7 @@ fair_llm/
 |   |   |-- message.py
 |   |   |-- prompts/               (prompt items + builders + wire models)
 |   |   `-- types.py
+|   |-- evaluation/                (arun_cell, write_report, the grid command line)
 |   |-- modules/
 |   |   |-- action/
 |   |   |   |-- tools/

@@ -2650,6 +2650,10 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Added
 
+- `from fairlib import TaskSpec, AbstractEvaluationComposition, arun_cell, CellResult, TaskResult, write_report`: the
+  evaluation contracts, the runner and the report are root exports. An adopter implements
+  `build_agent(task, workspace) -> BaseAgent`, lists `TaskSpec`s, awaits `arun_cell(composition, tasks, out_dir=,
+  label=)` and calls `write_report(out_dir)`; the README's "Evaluate Your Agent" section shows a calculator example.
 - Each model adapter has a demo in `demos/models/` that builds it and chats with it through `ainvoke` and `astream`,
   the second call streaming the conversation's next turn: `demo_huggingface_adapter.py`, `demo_ollama_adapter.py`,
   `demo_openai_adapter.py`, `demo_anthropic_adapter.py`, `demo_gemini_adapter.py` and `demo_load_balancer_adapter.py`.

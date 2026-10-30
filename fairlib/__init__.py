@@ -341,6 +341,13 @@ _LAZY_LOAD_MAP = {
     "check_vector_store_conformance": "fairlib.conformance",
     "SecurityManagerConformanceCase": "fairlib.conformance",
     "check_security_manager_conformance": "fairlib.conformance",
+    # Evaluation
+    "TaskSpec": "fairlib.core.interfaces.evaluation",
+    "AbstractEvaluationComposition": "fairlib.core.interfaces.evaluation",
+    "arun_cell": "fairlib.evaluation.runner",
+    "CellResult": "fairlib.evaluation.runner",
+    "TaskResult": "fairlib.evaluation.runner",
+    "write_report": "fairlib.evaluation.report",
 }
 
 # A literal list rather than one computed from _LAZY_LOAD_MAP, because static
@@ -661,6 +668,13 @@ __all__ = [
     "check_vector_store_conformance",
     "SecurityManagerConformanceCase",
     "check_security_manager_conformance",
+    # Evaluation
+    "TaskSpec",
+    "AbstractEvaluationComposition",
+    "arun_cell",
+    "CellResult",
+    "TaskResult",
+    "write_report",
 ]
 
 
@@ -952,6 +966,14 @@ if TYPE_CHECKING:
         SecurityManagerConformanceCase,
         check_security_manager_conformance,
     )
+
+    # Evaluation
+    from fairlib.core.interfaces.evaluation import (
+        TaskSpec,
+        AbstractEvaluationComposition,
+    )
+    from fairlib.evaluation.runner import arun_cell, CellResult, TaskResult
+    from fairlib.evaluation.report import write_report
 
     # isort: on
 

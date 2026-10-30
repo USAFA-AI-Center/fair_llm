@@ -1624,3 +1624,69 @@ def test_a_link_raced_in_after_the_check_is_never_written_through(
     with pytest.raises(ConfigurationError, match="became a link or a special file"):
         _run_with(_RecordingComposition(), [_calc_task()], out)
     assert victim.read_text() == "precious\n"
+
+
+def test_the_adopters_path_imports_from_the_root_alone(
+    tmp_path: Path, restore_settings_singleton
+) -> None:
+    """The README's calculator path runs on names the package root exports."""
+    from fairlib import (
+        AbstractEvaluationComposition,
+        ReActPlanner,
+        ReplyFormat,
+        SafeCalculatorTool,
+        SimpleAgent,
+        TaskSpec,
+        ToolRegistry,
+        WorkingMemory,
+        arun_cell,
+        settings_overlay,
+        write_report,
+    )
+
+    def change_is_correct(answer: str, workspace: Path) -> bool:
+        return "49" in answer
+
+    class CalculatorAgents(AbstractEvaluationComposition):
+        def __init__(self, llm: AbstractChatModel) -> None:
+            self.llm = llm
+
+        def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+            registry = ToolRegistry()
+            registry.register_tool(SafeCalculatorTool())
+            planner = ReActPlanner(
+                self.llm, registry, reply_format=ReplyFormat.KEY_VALUE, stream=False
+            )
+            return SimpleAgent(llm=self.llm, planner=planner, memory=WorkingMemory())
+
+    async def main() -> object:
+        tasks = [
+            TaskSpec(task_id="change", prompt="How much?", check=change_is_correct)
+        ]
+        script = [_call("60 - 3 * 3 - 2 * 1"), _final("49")]
+        cell = await arun_cell(
+            CalculatorAgents(ScriptedChatModel(script)),
+            tasks,
+            out_dir=tmp_path,
+            label="calculator",
+        )
+        with settings_overlay({"planner.constrained_decoding": False}):
+            await arun_cell(
+                CalculatorAgents(ScriptedChatModel(script)),
+                tasks,
+                out_dir=tmp_path,
+                label="text-path",
+            )
+        return cell
+
+    cell = asyncio.run(main())
+    assert cell.directory == tmp_path / "calculator" / "rep1"
+    (result,) = cell.tasks
+    assert (result.success, result.answer, result.tool_calls) == (True, "49", 1)
+    (summary,) = write_report(tmp_path)
+    labels = [
+        line.strip("|").split("|")[0].strip()
+        for line in summary.read_text().splitlines()
+        if line.startswith("| ")
+    ][1:]
+    assert sorted(labels) == ["calculator", "text-path"]

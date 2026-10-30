@@ -38,6 +38,12 @@ PROMOTED_NAMES = [
     "CodeTestReport",
     "GradeResult",
     "require_reached_level",
+    "TaskSpec",
+    "AbstractEvaluationComposition",
+    "arun_cell",
+    "CellResult",
+    "TaskResult",
+    "write_report",
 ]
 
 
@@ -92,3 +98,18 @@ def test_the_code_and_grading_results_are_exported_from_the_root():
     assert fairlib.RunPythonTool.output_schema is fairlib.PythonRunResult
     assert fairlib.CodeExecutionTool.output_schema is fairlib.CodeTestReport
     assert fairlib.GradeCodeFromRubricTool.output_schema is fairlib.GradeResult
+
+
+def test_the_evaluation_names_are_exported_from_the_root():
+    """Each evaluation name at the root is the object its module defines."""
+    from fairlib.core.interfaces import evaluation as interface
+    from fairlib.evaluation import report, runner
+
+    assert fairlib.TaskSpec is interface.TaskSpec
+    assert (
+        fairlib.AbstractEvaluationComposition is interface.AbstractEvaluationComposition
+    )
+    assert fairlib.arun_cell is runner.arun_cell
+    assert fairlib.CellResult is runner.CellResult
+    assert fairlib.TaskResult is runner.TaskResult
+    assert fairlib.write_report is report.write_report
