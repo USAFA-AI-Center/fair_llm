@@ -11,8 +11,8 @@ from typing import TYPE_CHECKING, List, Optional, Sequence
 
 from fairlib.core.errors import FairlibError, ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.message import Action
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ToolCallResult, ToolRunContext
 
 if TYPE_CHECKING:
@@ -124,7 +124,7 @@ class AbstractToolExecutor(ABC):
 
     @property
     @abstractmethod
-    def tool_registry(self) -> AbstractToolRegistry:
+    def tool_registry(self) -> ToolRegistry:
         """The registry this executor dispatches tool calls from."""
 
     def start_run(self, context: ToolRunContext) -> None:
@@ -215,10 +215,10 @@ class AbstractToolExecutor(ABC):
         directly, is not recognized as a security refusal and would reach
         the model as an observation. Each result
         copies its call's call_id, and a succeeded result carries as output
-        the ToolOutput its observation was rendered from. An implementer reads each tool's member
-        through scheduling_side_effect and treats a call whose tool it cannot
-        find as MUTATING. Adjacent calls run at the same time only when every
-        member's SideEffect.parallel_safe holds and the setting
+        the ToolOutput its observation was rendered from. An implementer reads
+        each tool's side_effect and treats a call whose tool it cannot find as
+        MUTATING. Adjacent calls run at the same time only when every member's
+        SideEffect.parallel_safe holds and the setting
         tool_dispatch.parallel_read_only is on; every other call is a
         sequential barrier. Text generated from the same two reads, such as
         a prompt catalog, does not describe an executor given an explicit

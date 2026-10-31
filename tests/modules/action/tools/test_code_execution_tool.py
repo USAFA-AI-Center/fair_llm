@@ -52,6 +52,7 @@ from fairlib.core.sandbox import (
     is_bounded_entry_point,
 )
 from fairlib.core.security_context import security_manager_scope
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools import code_execution_tool as cet
@@ -60,7 +61,6 @@ from fairlib.modules.action.tools.code_execution_tool import (
     CodeExecutionTool,
     CodeTestReport,
 )
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.security import code_drivers
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from fairlib.modules.security.code_drivers import (

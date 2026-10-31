@@ -8,8 +8,8 @@ import asyncio
 import pytest
 
 from fairlib.core.errors import PlannerParseError
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ReplyFormat
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.react_planner import ReActPlanner
 from tests.modules.planning.scripted_model import ReplyModel, SchemaReplyModel
 

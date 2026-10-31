@@ -45,7 +45,6 @@ import time
 from typing import Dict, List, Optional, Tuple
 
 from fairlib import (
-    AbstractToolRegistry,
     AgentEventBus,
     FairlibError,
     HuggingFaceAdapter,
@@ -95,7 +94,7 @@ def print_section(title: str, width: int = 70):
 
 def create_worker_agent(
     llm,
-    registry: Optional[AbstractToolRegistry] = None,
+    registry: Optional[ToolRegistry] = None,
     max_steps: int = 5,
     role: Optional[str] = None,
 ):
@@ -103,9 +102,9 @@ def create_worker_agent(
     Factory function to create a specialized worker agent.
 
     This function demonstrates the standard pattern for building an agent:
-        1. Take the registry that holds the worker's tools (any
-           AbstractToolRegistry: a ToolRegistry of local tools, or an
-           MCPToolRegistry of the tools an MCP server declares)
+        1. Take the registry that holds the worker's tools (a ToolRegistry
+           of local tools, or an MCPToolRegistry of the tools an MCP server
+           declares)
         2. Create a Planner with the registry
         3. Create a ToolExecutor with the planner's registry
         4. Create WorkingMemory

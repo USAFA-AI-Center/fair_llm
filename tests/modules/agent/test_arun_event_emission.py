@@ -721,8 +721,8 @@ class TestRunScopedModelBus:
         self,
     ):
         from fairlib.core.events import ModelInvocationEvent
+        from fairlib.core.tool_registry import ToolRegistry
         from fairlib.modules.action.executor import ToolExecutor
-        from fairlib.modules.action.tools.registry import ToolRegistry
         from fairlib.modules.agent.simple_agent import SimpleAgent
         from fairlib.modules.memory.base import WorkingMemory
         from tests.conformance.test_chat_model_conformance import ConformingFakeModel

@@ -55,7 +55,6 @@ from typing import Any, List, Mapping, Optional, Union
 from fairlib import (
     AbstractChatModel,
     AbstractPlanner,
-    AbstractToolRegistry,
     Action,
     FinalAnswer,
     HuggingFaceAdapter,
@@ -79,9 +78,7 @@ QUESTION = "What is 4821 * 37?"
 class LinePlanner(AbstractPlanner):
     """A planner whose model replies with one line: CALL <tool> <input>, or ANSWER <text>."""
 
-    def __init__(
-        self, llm: AbstractChatModel, tool_registry: AbstractToolRegistry
-    ) -> None:
+    def __init__(self, llm: AbstractChatModel, tool_registry: ToolRegistry) -> None:
         self._llm = llm
         self._tool_registry = tool_registry
 
@@ -90,7 +87,7 @@ class LinePlanner(AbstractPlanner):
         return self._llm
 
     @property
-    def tool_registry(self) -> AbstractToolRegistry:
+    def tool_registry(self) -> ToolRegistry:
         return self._tool_registry
 
     def system_prompt(self) -> str:

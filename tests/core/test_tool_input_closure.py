@@ -117,9 +117,9 @@ from fairlib.core.tool_input_schema import (
     input_wire_dump,
     validate_tool_input,
 )
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, TextResult
 from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.mal.schema_dialects import (
     _ANNOTATIONS,
     _CARRIED,

@@ -32,19 +32,19 @@ Copy this construction to start an agent with default-deny:
 ```python
 from fairlib import (
     AbstractChatModel,
-    AbstractToolRegistry,
     BasicSecurityManager,
     CapabilityBag,
     ReActPlanner,
     SimpleAgent,
     ToolExecutor,
+    ToolRegistry,
     WorkingMemory,
 )
 
 
 def build_secure_agent(
     llm: AbstractChatModel,
-    registry: AbstractToolRegistry,
+    registry: ToolRegistry,
     *,
     grants: CapabilityBag = CapabilityBag(),
 ) -> SimpleAgent:

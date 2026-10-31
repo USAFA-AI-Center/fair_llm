@@ -15,6 +15,7 @@ from typing import Tuple, Union
 import pytest
 
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, ToolOutput
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.edit_file import (
@@ -34,7 +35,6 @@ from fairlib.modules.action.tools.builtin_tools.write_file import (
     WriteFileInput,
     WriteFileTool,
 )
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 

@@ -31,8 +31,8 @@ from fairlib.core.limits import exact_isinstance, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.prompts import PromptBuilder
 from fairlib.core.security_context import _bag_of
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.memory.base import WorkingMemory

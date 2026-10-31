@@ -59,20 +59,6 @@ def declares_network_reach(tool: object) -> bool:
     )
 
 
-def scheduling_side_effect(tool: object) -> SideEffect:
-    """The side-effect member a tool is scheduled by.
-
-    The declared member, else MUTATING (missing, None, or any other value),
-    the most conservative class, so a tool that declares no member never
-    runs at the same time as another call. This is the one read an executor
-    and a prompt catalog make of a tool's side_effect.
-    """
-    value = getattr(tool, "side_effect", None)
-    if exact_isinstance(value, SideEffect):
-        return value
-    return SideEffect.MUTATING
-
-
 def validate_network_egress_declaration(
     egress: Optional[Union[Sequence[Tuple[str, int]], object]],
     *,

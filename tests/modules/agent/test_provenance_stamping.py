@@ -22,6 +22,7 @@ from fairlib.core.message import (
     current_request_index,
     observation_text,
 )
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     ModelCapabilities,
     ModelDescription,
@@ -31,7 +32,6 @@ from fairlib.core.types import (
     ToolOutput,
 )
 from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.turn_normalize import normalize_user_input
 from fairlib.modules.memory.base import WorkingMemory

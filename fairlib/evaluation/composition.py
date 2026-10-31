@@ -29,7 +29,8 @@ from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.evaluation import AbstractEvaluationComposition
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ReplyFormat, TaskSpec
 from fairlib.evaluation.runner import cell_directory
 from fairlib.modules.action.executor import ToolExecutor
@@ -43,7 +44,6 @@ from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
 )
 from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellTool
 from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileTool
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.mal.model_manager import ModelManager
 from fairlib.modules.memory.base import WorkingMemory
@@ -75,17 +75,15 @@ logging, ...) comes from the live settings singleton, loaded from
 FAIR_LLM_SETTINGS or the packaged settings.yml.
 """
 
-PlannerFactory = Callable[[AbstractChatModel, AbstractToolRegistry], AbstractPlanner]
+PlannerFactory = Callable[[AbstractChatModel, ToolRegistry], AbstractPlanner]
 
 
-def _key_value(llm: AbstractChatModel, registry: AbstractToolRegistry) -> ReActPlanner:
+def _key_value(llm: AbstractChatModel, registry: ToolRegistry) -> ReActPlanner:
     """Key-value replies, one action per turn."""
     return ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE)
 
 
-def _json_action_batch(
-    llm: AbstractChatModel, registry: AbstractToolRegistry
-) -> ReActPlanner:
+def _json_action_batch(llm: AbstractChatModel, registry: ToolRegistry) -> ReActPlanner:
     """JSON replies at the count tool_dispatch.max_actions_per_turn sets.
 
     The live settings singleton is read when the agent is built, so a

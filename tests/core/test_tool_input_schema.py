@@ -64,8 +64,8 @@ from fairlib.core.tool_input_schema import (
     resolve_ref,
     validate_tool_input,
 )
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, TextResult
-from fairlib.modules.action.tools.registry import ToolRegistry
 
 
 def _refusal(schema: object) -> str:

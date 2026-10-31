@@ -22,6 +22,7 @@ from fairlib.core.message import (
 )
 from fairlib.core.prompts import RoleDefinition
 from fairlib.core.prompts.models import PromptCapture, PromptContent
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     ModelDescription,
     ReplyFormat,
@@ -30,7 +31,6 @@ from fairlib.core.types import (
     ToolOutput,
 )
 from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.factory import (
     AgentFactory,
     _resolved_settings_from_capture,

@@ -21,6 +21,7 @@ from fairlib.core.message import (
     TextBlock,
     observation_text,
 )
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     ReplyFormat,
     SideEffect,
@@ -29,7 +30,6 @@ from fairlib.core.types import (
     ToolOutput,
 )
 from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.memory.summarization import _is_observation, _sanitize_history
 from fairlib.modules.planning.react_planner import ReActPlanner
 

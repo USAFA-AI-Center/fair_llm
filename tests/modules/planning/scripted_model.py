@@ -13,6 +13,7 @@ from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import FinalAnswer, Message, ToolCallBatch
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     ModelCapabilities,
     ModelDescription,
@@ -20,7 +21,6 @@ from fairlib.core.types import (
     TextResult,
     ToolOutput,
 )
-from fairlib.modules.action.tools.registry import ToolRegistry
 
 # A one-message history, for a planner call that is not the first turn.
 HISTORY = [Message.user("hello")]

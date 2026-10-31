@@ -132,7 +132,7 @@ def _committed_answer(reply: str) -> str:
     """The final-answer text ReActPlanner commits for reply, or "" when it reads no answer."""
     from fairlib.core.errors import PlannerParseError
     from fairlib.core.message import FinalAnswer
-    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.planning.react_planner import ReActPlanner
     from tests.modules.planning.scripted_model import ReplyModel
 
@@ -291,7 +291,7 @@ def test_the_json_filter_streams_a_name_exactly_when_the_parse_reads_a_final_ans
     name,
 ):
     from fairlib.core.message import FinalAnswer
-    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.planning.react_planner import ReActPlanner
 
     reply = _react(name, {"text": ANSWER})

@@ -363,7 +363,7 @@ should study:
   writes only the paths its capability bag grants.
 \item
   \textbf{\texttt{CompositeToolRegistry}:} not a tool itself, but a registry that
-  merges multiple \texttt{AbstractToolRegistry} instances into one. It is the
+  merges multiple \texttt{ToolRegistry} instances into one. It is the
   standard pattern for combining local tools with MCP-backed tools so the executor
   and planner see a single unified toolbelt. See the MCP section below for usage.
 \end{itemize}
@@ -409,13 +409,13 @@ The MCP components an application uses are importable from \texttt{fairlib}:
   subprocess servers or \texttt{"sse"} for HTTP servers. For stdio servers,
   provide \texttt{command} and \texttt{args}; for SSE servers, provide \texttt{url}.
 \item
-  \textbf{\texttt{MCPToolRegistry}} --- an \texttt{AbstractToolRegistry} implementation
+  \textbf{\texttt{MCPToolRegistry}} --- a \texttt{ToolRegistry}
   that connects to one or more MCP servers and wraps each discovered tool so it
   satisfies \texttt{AbstractTool}. Use an
   optional \texttt{tool\_prefix} to prevent name collisions with local tools.
 \item
   \textbf{\texttt{CompositeToolRegistry}} --- merges any number of
-  \texttt{AbstractToolRegistry} instances into one. Hand this to the
+  \texttt{ToolRegistry} instances into one. Hand this to the
   \texttt{ToolExecutor} and the planner sees a unified tool list regardless of
   whether each tool comes from a local class or a remote MCP server.
 \item
@@ -466,7 +466,7 @@ finally:
 
 The combined registry is one the planner and executor use identically to a
 plain \texttt{ToolRegistry}. The MCP complexity is entirely encapsulated behind
-the \texttt{AbstractToolRegistry} interface.
+the \texttt{ToolRegistry} surface.
 
 \subsection{Why This Matters Architecturally}\label{why-this-matters-architecturally}
 

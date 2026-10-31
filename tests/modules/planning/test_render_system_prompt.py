@@ -10,6 +10,7 @@ reassemble the prompt from code and content by hand.
 import pytest
 
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     ReplyFormat,
     SideEffect,
@@ -17,7 +18,6 @@ from fairlib.core.types import (
     TextResult,
     ToolOutput,
 )
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.react_planner import ReActPlanner
 
 

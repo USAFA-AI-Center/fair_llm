@@ -1,21 +1,16 @@
 # <NOT_REVIEWED>
-"""SideEffect.parallel_safe is the one predicate batch dispatch schedules by.
-
-The executor reads a tool's side effect through scheduling_side_effect, so a
-tool that declares no SideEffect member (missing, None, or any other value)
-is scheduled, and reported, as a MUTATING barrier.
-"""
+"""SideEffect.parallel_safe is the one predicate batch dispatch schedules by."""
 
 import re
-from typing import Dict, List
+from typing import List
 
 import pytest
 
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolBatchScheduledEvent
-from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Action
-from fairlib.core.tool_declarations import scheduling_side_effect
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     SideEffect,
     StringInput,
@@ -24,7 +19,6 @@ from fairlib.core.types import (
     ToolOutput,
 )
 from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
 
 
 class _DeclaringTool(AbstractTool):
@@ -42,25 +36,12 @@ class _DeclaringTool(AbstractTool):
         return TextResult(result=f"{self.name}:{tool_input.input}")
 
 
-class _HoldingRegistry(AbstractToolRegistry):
-    """A custom registry that stores whatever it is given, unchecked."""
-
-    def __init__(self) -> None:
-        self._tools: Dict[str, AbstractTool] = {}
-
-    def _register_tool(self, tool: AbstractTool) -> None:
-        self._tools[tool.name] = tool
-
-    def get_all_tools(self) -> Dict[str, AbstractTool]:
-        return dict(self._tools)
-
-
 def _calls(*names: str) -> List[Action]:
     return [Action(tool_name=name, tool_input={"input": "x"}) for name in names]
 
 
 async def _dispatch(
-    registry: AbstractToolRegistry, *, parallel_read_only: bool
+    registry: ToolRegistry, *, parallel_read_only: bool
 ) -> tuple[List[ToolCallResult], List[ToolBatchScheduledEvent]]:
     bus = AgentEventBus()
     scheduled: List[ToolBatchScheduledEvent] = []
@@ -110,48 +91,12 @@ async def test_scheduler_groups_follow_parallel_safe(
     assert [r.side_effect for r in results] == [member, member]
 
 
-async def _assert_runs_as_a_barrier(registry: AbstractToolRegistry) -> None:
-    results, scheduled = await _dispatch(registry, parallel_read_only=True)
-
-    assert len(scheduled) == 1
-    assert [(g.parallel, g.tool_names, g.side_effect) for g in scheduled[0].groups] == [
-        (False, ("a",), SideEffect.MUTATING),
-        (False, ("b",), SideEffect.MUTATING),
-    ]
-    assert all(r.succeeded for r in results)
-    assert [r.side_effect for r in results] == [
-        SideEffect.MUTATING,
-        SideEffect.MUTATING,
-    ]
-
-
-@pytest.mark.asyncio
-async def test_a_tool_declaring_side_effect_none_runs_as_a_barrier() -> None:
-    registry = _HoldingRegistry()
-    registry.register_tool(_DeclaringTool("a", None))
-    registry.register_tool(_DeclaringTool("b", None))
-
-    await _assert_runs_as_a_barrier(registry)
-
-
-@pytest.mark.asyncio
-async def test_a_non_member_side_effect_from_a_custom_registry_runs_as_a_barrier() -> (
-    None
-):
-    registry = _HoldingRegistry()
-    registry.register_tool(_DeclaringTool("a", "read_only"))
-    registry.register_tool(_DeclaringTool("b", "read_only"))
-
-    await _assert_runs_as_a_barrier(registry)
-    assert scheduling_side_effect(registry.get_by_name("a")) is SideEffect.MUTATING
-
-
 # The catalog states the same schedule: a batching planner's catalog renders
-# each tool's declared effect through scheduling_side_effect and the setting
+# each tool's declared effect and the setting
 # tool_dispatch.parallel_read_only, the rule the executor schedules by.
 
 
-def _catalog(registry: AbstractToolRegistry) -> str:
+def _catalog(registry: ToolRegistry) -> str:
     from fairlib.core.prompts import PromptBuilder
 
     builder = PromptBuilder()
@@ -215,34 +160,6 @@ def test_scheduling_rule_when_parallel_read_only_is_off() -> None:
     rule = render_scheduling_rule(False)
     assert rule == "Calls run one at a time, in the order you list them."
     assert not any(re.search(rf"\b{m.value}\b", rule) for m in SideEffect)
-
-
-class _UndeclaredTool(AbstractTool):
-    """A tool that declares no side_effect at all."""
-
-    name = "a"
-    description = "declares nothing"
-    input_schema = StringInput
-    output_schema = TextResult
-
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
-        return TextResult(result=tool_input.input)
-
-
-def test_a_tool_without_side_effect_renders_as_mutating() -> None:
-    registry = _HoldingRegistry()
-    registry.register_tool(_UndeclaredTool())
-
-    entry = _entry(_catalog(registry), "a")
-    assert entry.splitlines()[-1] == f"    Effect: mutating; {_ALONE}"
-
-
-def test_a_tool_declaring_side_effect_none_renders_as_running_alone() -> None:
-    registry = _HoldingRegistry()
-    registry.register_tool(_DeclaringTool("a", None))
-
-    entry = _entry(_catalog(registry), "a")
-    assert entry.splitlines()[-1] == f"    Effect: mutating; {_ALONE}"
 
 
 def test_a_catalog_entry_refuses_a_side_effect_that_is_not_a_member() -> None:

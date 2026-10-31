@@ -20,6 +20,7 @@ from fairlib.core.interfaces.llm import (
     AbstractChatModel,
 )
 from fairlib.core.message import DoneReason, Message, Usage
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ReplyFormat, TaskSpec
 from fairlib.evaluation.composition import GridComposition, GridRoutes, load_routes
 from fairlib.evaluation.conditions import applied, condition_by_name
@@ -29,7 +30,6 @@ from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
     SafeCalculatorTool,
 )
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner

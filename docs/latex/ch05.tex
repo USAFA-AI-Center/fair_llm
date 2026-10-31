@@ -280,7 +280,7 @@ from \texttt{fairlib}.
 \begin{itemize}
 \item
   \textbf{\texttt{modules/mcp/client/mcp\_tool\_registry.py} --- \texttt{MCPToolRegistry}:}
-  A full \texttt{AbstractToolRegistry} implementation that connects to one or more
+  A \texttt{ToolRegistry} that connects to one or more
   MCP servers (either \texttt{stdio} subprocess or \texttt{SSE} HTTP transport),
   discovers the tools each one exposes, and wraps each tool so it satisfies the
   \texttt{AbstractTool} interface. Supports an optional \texttt{tool\_prefix}
@@ -294,7 +294,7 @@ from \texttt{fairlib}.
   executor, so its security manager applies.
 \item
   \textbf{\texttt{CompositeToolRegistry}} (in \texttt{modules/action/tools/composite\_registry.py}):
-  Merges multiple \texttt{AbstractToolRegistry} instances into a single interface
+  Merges multiple \texttt{ToolRegistry} instances into a single interface
   for the \texttt{ToolExecutor}. This is the standard way to combine a local
   \texttt{ToolRegistry} with an \texttt{MCPToolRegistry} so the planner can
   address both transparently.

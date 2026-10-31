@@ -291,9 +291,9 @@ def test_a_traced_run_records_a_refused_reply_as_one_parse_error_event():
     from pydantic import BaseModel
 
     from fairlib.core.interfaces.tools import AbstractTool
+    from fairlib.core.tool_registry import ToolRegistry
     from fairlib.core.types import SideEffect, TextResult
     from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.action.tools.registry import ToolRegistry
     from fairlib.modules.agent.simple_agent import SimpleAgent
     from fairlib.modules.memory.base import WorkingMemory
     from fairlib.modules.planning.react_planner import ReActPlanner
@@ -353,8 +353,8 @@ def test_a_traced_react_run_over_a_key_value_reply_records_its_refusal():
     import asyncio
     import json
 
+    from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.action.tools.registry import ToolRegistry
     from fairlib.modules.agent.simple_agent import SimpleAgent
     from fairlib.modules.memory.base import WorkingMemory
     from fairlib.modules.planning.react_planner import ReActPlanner

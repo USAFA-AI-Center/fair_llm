@@ -8,28 +8,29 @@ be used together.
 from typing import Dict, List, Optional, Sequence
 
 from fairlib.core.errors import ConfigurationError, ToolNotFoundError
-from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import exact_isinstance, type_name
+from fairlib.core.tool_registry import ToolRegistry
 
 
-def _require_registry(registry: object) -> AbstractToolRegistry:
-    """registry itself when it is an AbstractToolRegistry.
+def _require_registry(registry: object) -> ToolRegistry:
+    """registry itself when it is a ToolRegistry.
 
     Raises:
-        ConfigurationError: If registry is not an AbstractToolRegistry.
+        ConfigurationError: If registry is not a ToolRegistry.
     """
-    if not exact_isinstance(registry, AbstractToolRegistry):
+    if not exact_isinstance(registry, ToolRegistry):
         raise ConfigurationError(
-            "CompositeToolRegistry combines AbstractToolRegistry instances, not a "
+            "CompositeToolRegistry combines ToolRegistry instances, not a "
             f"{type_name(registry)}."
         )
     return registry
 
 
-class CompositeToolRegistry(AbstractToolRegistry):
+class CompositeToolRegistry(ToolRegistry):
     """
-    Combines multiple tool registries behind the AbstractToolRegistry
-    interface, so the executor sees one registry. Tools are looked up in
+    Combines multiple tool registries behind the ToolRegistry surface, so
+    the executor sees one registry. Tools are looked up in
     order across the registries; an earlier registry wins a duplicate name.
 
     Usage:
@@ -37,7 +38,7 @@ class CompositeToolRegistry(AbstractToolRegistry):
         executor = ToolExecutor(composite)
     """
 
-    def __init__(self, registries: Optional[Sequence[AbstractToolRegistry]] = None):
+    def __init__(self, registries: Optional[Sequence[ToolRegistry]] = None):
         """
         Args:
             registries: A list or tuple of registries to combine, highest
@@ -46,41 +47,42 @@ class CompositeToolRegistry(AbstractToolRegistry):
 
         Raises:
             ConfigurationError: If registries is not a list or tuple, or a
-                member is not an AbstractToolRegistry.
+                member is not a ToolRegistry.
         """
+        super().__init__()
         if registries is None:
             registries = []
         if not exact_isinstance(registries, (list, tuple)):
             hint = (
                 ": pass [registry]"
-                if exact_isinstance(registries, AbstractToolRegistry)
+                if exact_isinstance(registries, ToolRegistry)
                 else ""
             )
             raise ConfigurationError(
                 "CompositeToolRegistry takes a list of registries, not a "
                 f"{type_name(registries)}{hint}."
             )
-        self._registries: List[AbstractToolRegistry] = [
+        self._registries: List[ToolRegistry] = [
             _require_registry(registry) for registry in registries
         ]
 
-    def add_registry(self, registry: AbstractToolRegistry) -> None:
+    def add_registry(self, registry: ToolRegistry) -> None:
         """Append a registry at the lowest priority.
 
         Raises:
-            ConfigurationError: If registry is not an AbstractToolRegistry.
+            ConfigurationError: If registry is not a ToolRegistry.
         """
         self._registries.append(_require_registry(registry))
 
-    def insert_registry(self, index: int, registry: AbstractToolRegistry) -> None:
+    def insert_registry(self, index: int, registry: ToolRegistry) -> None:
         """Insert a registry at index, where 0 is the highest priority.
 
         Raises:
-            ConfigurationError: If registry is not an AbstractToolRegistry.
+            ConfigurationError: If registry is not a ToolRegistry.
         """
         self._registries.insert(index, _require_registry(registry))
 
-    def remove_registry(self, registry: AbstractToolRegistry) -> None:
+    def remove_registry(self, registry: ToolRegistry) -> None:
         """Remove a registry from the composite.
 
         Raises:

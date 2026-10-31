@@ -16,8 +16,8 @@ from fairlib.core.prompts.schema_render import (
     NO_FIELDS_UNLISTED_LINE,
 )
 from fairlib.core.tool_input_schema import UnlistedKeysInput, input_json_schema
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
 
 

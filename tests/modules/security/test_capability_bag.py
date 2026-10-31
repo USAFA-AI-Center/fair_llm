@@ -22,9 +22,9 @@ from fairlib.core.errors import (
 )
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, StringInput, TextResult
 from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 

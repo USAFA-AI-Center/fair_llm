@@ -1,8 +1,8 @@
 # <NOT_REVIEWED>
 # fairlib/modules/mcp/client/mcp_tool_registry.py
 """
-Tool registry that discovers and manages tools from MCP servers, implementing
-AbstractToolRegistry so ToolExecutor can use it directly.
+Tool registry that discovers and manages tools from MCP servers, a ToolRegistry
+that ToolExecutor can use directly.
 """
 
 import asyncio
@@ -10,8 +10,9 @@ from typing import Dict, List, Set
 
 from fairlib.core.config_schemas import MCPServerConfig
 from fairlib.core.errors import ConfigurationError, MCPError
-from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.log import get_logger
+from fairlib.core.tool_registry import ToolRegistry
 
 from .mcp_client import MCPClient
 from .mcp_tool_adapter import MCPToolAdapter
@@ -19,7 +20,7 @@ from .mcp_tool_adapter import MCPToolAdapter
 logger = get_logger(__name__)
 
 
-class MCPToolRegistry(AbstractToolRegistry):
+class MCPToolRegistry(ToolRegistry):
     """
     A tool registry that manages MCPClient connections and exposes the tools
     discovered on each server as AbstractTool instances.
@@ -36,8 +37,8 @@ class MCPToolRegistry(AbstractToolRegistry):
             tool_prefix: Prefix added to every MCP tool name so it cannot
                 collide with a local tool. An empty string disables it.
         """
+        super().__init__()
         self._clients: Dict[str, MCPClient] = {}
-        self._tools: Dict[str, AbstractTool] = {}
         # Catalog names owned by each server, keyed by exact server name.
         # This map is the only predicate for "does this tool belong to
         # server X". Deriving ownership by string-matching the composite
@@ -256,27 +257,8 @@ class MCPToolRegistry(AbstractToolRegistry):
 
         self._clients.clear()
         self._tools.clear()
+        self._groups.clear()
         self._server_tools.clear()
-
-    def _register_tool(self, tool: AbstractTool) -> None:
-        """Store a tool registered by hand through register_tool, which has
-        already validated its name. Tools normally arrive through discovery;
-        this exists to satisfy the AbstractToolRegistry contract."""
-        # A manual registration that reuses a live name would silently
-        # shadow the existing tool while the ownership map still credits it
-        # to its server, so lookups by server would return the impostor.
-        # Refuse loudly, matching the local ToolRegistry's duplicate rule.
-        if tool.name in self._tools:
-            raise ConfigurationError(
-                f"A tool named '{tool.name}' is already registered; manual "
-                "registration must not shadow or overwrite it."
-            )
-        logger.info(f"Registering tool: {tool.name}")
-        self._tools[tool.name] = tool
-
-    def get_all_tools(self) -> Dict[str, AbstractTool]:
-        """Get all registered tools."""
-        return dict(self._tools)
 
     def get_tools_by_server(self, server_name: str) -> Dict[str, AbstractTool]:
         """

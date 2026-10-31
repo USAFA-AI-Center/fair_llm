@@ -133,6 +133,7 @@ from fairlib.core.tool_input_schema import (
     input_wire_dump,
     validate_tool_input,
 )
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, ToolOutput, ToolRunContext
 from fairlib.modules.action.executor import (
     OBSERVATION_TRUNCATION_MARKER,
@@ -140,7 +141,6 @@ from fairlib.modules.action.executor import (
     _hold_to_class,
 )
 from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
-from fairlib.modules.action.tools.registry import ToolRegistry
 
 _SNIPPET_CHARS = 80
 

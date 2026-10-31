@@ -24,10 +24,10 @@ from fairlib.core.events import (
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.trace import TraceRecorder
 from fairlib.core.types import ModelCapabilities, ModelDescription, ReplyFormat
 from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner

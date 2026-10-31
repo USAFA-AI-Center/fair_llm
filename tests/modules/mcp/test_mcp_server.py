@@ -17,16 +17,16 @@ from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.security import AbstractSecurityManager
-from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.mcp_specs import MCPPromptArgument, MCPPromptSpec, MCPResourceSpec
 from fairlib.core.message import Action
 from fairlib.core.sandbox import IsolationLevel
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, TextResult, ToolCallResult
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
     SafeCalculatorTool,
 )
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.mcp.server.mcp_server import MCPServer
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
@@ -282,13 +282,13 @@ def test_two_prompts_with_one_name_are_refused():
 class _RecordingExecutor(AbstractToolExecutor):
     """An executor of the adopter's own: it records each call and answers it."""
 
-    def __init__(self, registry: AbstractToolRegistry) -> None:
+    def __init__(self, registry: ToolRegistry) -> None:
         self._registry = registry
         self.security_manager = BasicSecurityManager()
         self.calls: List[Tuple[str, object]] = []
 
     @property
-    def tool_registry(self) -> AbstractToolRegistry:
+    def tool_registry(self) -> ToolRegistry:
         return self._registry
 
     async def aexecute(self, tool_name: str, tool_input: object) -> str:
@@ -314,7 +314,7 @@ class _RegistryReadsAs(_RecordingExecutor):
         self._answer = answer
 
     @property
-    def tool_registry(self) -> AbstractToolRegistry:
+    def tool_registry(self) -> ToolRegistry:
         return self._answer
 
 
@@ -325,7 +325,7 @@ class _RegistryRaises(_RecordingExecutor):
         super().__init__(ToolRegistry())
 
     @property
-    def tool_registry(self) -> AbstractToolRegistry:
+    def tool_registry(self) -> ToolRegistry:
         raise RuntimeError("the registry is gone")
 
 
@@ -336,7 +336,7 @@ class _RegistryRaisesTyped(_RecordingExecutor):
         super().__init__(ToolRegistry())
 
     @property
-    def tool_registry(self) -> AbstractToolRegistry:
+    def tool_registry(self) -> ToolRegistry:
         raise ToolInvocationError("the registry is locked", tool_name="registry")
 
 

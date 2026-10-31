@@ -1,6 +1,6 @@
 # <NOT_REVIEWED>
 """
-Abstract base classes for Tools and Tool Registries.
+The abstract base class for tools.
 
 A tool is the framework's effector: the unit that lets an agent act on the
 world. The contract is typed end to end. A tool declares a Pydantic input
@@ -13,37 +13,17 @@ strings themselves and never hand-format error strings.
 from abc import ABC, abstractmethod
 from typing import (
     Any,
-    Dict,
-    List,
     Mapping,
     Optional,
     Sequence,
     Tuple,
     Type,
-    TypeVar,
     Union,
-    cast,
 )
 
 from pydantic import BaseModel
 
-from fairlib.core.errors import (
-    AmbiguousToolError,
-    ConfigurationError,
-    ToolNotFoundError,
-)
-from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
-from fairlib.core.limits import (
-    bounded,
-    exact_isinstance,
-    exact_str,
-    exception_text,
-    type_name,
-)
-from fairlib.core.message import FINAL_ANSWER_TOOL
 from fairlib.core.sandbox import IsolationLevel, JsonValue, PathGrants
-from fairlib.core.tool_declarations import tool_name_refusal
-from fairlib.core.tool_input_schema import input_json_schema
 from fairlib.core.types import SideEffect, ToolOutput, ToolRunContext
 
 
@@ -250,151 +230,3 @@ class AbstractTool(ABC):
         a unit test sees raw exceptions and none of those checks.
         """
         ...
-
-
-_T = TypeVar("_T", bound=AbstractTool)
-
-
-class AbstractToolRegistry(ABC):
-    """An interface for a class that manages a collection of tools.
-
-    A concrete registry implements two methods: store a tool (_register_tool),
-    and expose every registered tool as a name-to-tool mapping. Name is the
-    key the planner dispatches on, so get_all_tools and get_by_name are the
-    name-keyed surface. On top of that, this base provides type-safe lookup:
-    get and try_get resolve a tool by its class and return a correctly-typed
-    result, so a rename surfaces at the type checker rather than as a
-    runtime miss.
-
-    Tool names: a name is one line with no surrounding whitespace, no lone
-    surrogate and no key-value reply label (KEY_VALUE_LABELS, in any ASCII
-    letter case), so every reply format can write it, as AbstractTool
-    states; final_answer (FINAL_ANSWER_TOOL) is the planner final-answer
-    sentinel and must not be registered as a tool. register_tool is a
-    template method that enforces both (_validate_tool_name), and the
-    input_schema contract AbstractTool states (_validate_input_schema), on
-    every concrete registry before calling _register_tool. A registry that
-    adds tools another way (discovery) applies both checks to each tool it
-    adds.
-    """
-
-    def _validate_tool_name(self, tool: AbstractTool) -> None:
-        """Refuse a tool whose name is missing, empty, reserved, or not writable in every reply format.
-
-        A name is one line with no surrounding whitespace, holds no lone
-        surrogate, and holds none of KEY_VALUE_LABELS under fold_label_case,
-        also inside a word, so a JSON reply and a key-value reply can both
-        write it and read it back whole.
-
-        Raises:
-            ConfigurationError: Naming the name, quoted and bounded, and the
-                reason.
-        """
-        name = getattr(tool, "name", None)
-        if not isinstance(name, str) or not name.strip():
-            raise ConfigurationError("Tool must have a non-empty str name.")
-        if name.strip().lower() == FINAL_ANSWER_TOOL:
-            raise ConfigurationError(
-                f"Tool name {name!r} is reserved; it shadows the planner "
-                f"final-answer sentinel {FINAL_ANSWER_TOOL!r}."
-            )
-        reason = tool_name_refusal(name)
-        if reason is not None:
-            raise ConfigurationError(
-                f"Tool name {repr(bounded(name, MAX_QUOTED_KEY_CHARS))} is "
-                f"refused: {reason}. A tool name is one line with no "
-                "surrounding whitespace, no lone surrogate and no key-value "
-                "reply label, so every reply format can write it."
-            )
-
-    def _validate_input_schema(self, tool: AbstractTool) -> None:
-        """Refuse a tool whose input_schema has no input JSON Schema (input_json_schema).
-
-        Raises:
-            ConfigurationError: naming the tool and the reason: the schema is
-                not a BaseModel with named fields (a RootModel is not), it
-                uses a shape outside the tool input grammar (naming the
-                class, the field and the construct), or pydantic cannot
-                generate its JSON Schema.
-        """
-        name = getattr(tool, "name", None)
-        label = exact_str(name) if exact_isinstance(name, str) else type_name(tool)
-        try:
-            input_json_schema(getattr(tool, "input_schema", None))
-        except ConfigurationError as exc:
-            raise ConfigurationError(
-                f"Tool '{label}' input_schema is refused: {exception_text(exc)}"
-            ) from exc
-
-    def register_tool(self, tool: AbstractTool) -> None:
-        """Add a tool to the registry, keyed by its name."""
-        self._validate_tool_name(tool)
-        self._validate_input_schema(tool)
-        self._register_tool(tool)
-
-    @abstractmethod
-    def _register_tool(self, tool: AbstractTool) -> None:
-        """Store tool after name validation (subclass hook)."""
-        ...
-
-    @abstractmethod
-    def get_all_tools(self) -> Dict[str, AbstractTool]:
-        """Return all registered tools as a name-to-tool mapping."""
-        ...
-
-    def _match_by_type(self, tool_type: Type[_T]) -> List[_T]:
-        """Return every registered tool that is an instance of tool_type.
-
-        Shared resolver for get and try_get: it raises on ambiguity so both
-        getters reject a non-unique type identically, and they differ only in
-        how they treat zero matches. Tool names may be empty on a registry
-        that does not enforce them, so the ambiguity message sorts on a
-        non-None key.
-        """
-        matches = [t for t in self.get_all_tools().values() if isinstance(t, tool_type)]
-        if len(matches) > 1:
-            names = ", ".join(sorted(t.name or "" for t in matches))
-            raise AmbiguousToolError(
-                f"{len(matches)} registered tools are instances of "
-                f"{tool_type.__name__} ({names}); look up by name instead."
-            )
-        return [cast(_T, t) for t in matches]
-
-    def get(self, tool_type: Type[_T]) -> _T:
-        """Return the single registered tool that is an instance of tool_type,
-        typed as tool_type.
-
-        Raises:
-            ToolNotFoundError: no registered tool is an instance of tool_type.
-            AmbiguousToolError: more than one is; tool_type is not a unique key,
-                so look the tool up by name instead.
-        """
-        matches = self._match_by_type(tool_type)
-        if not matches:
-            raise ToolNotFoundError(
-                f"No registered tool is an instance of {tool_type.__name__}."
-            )
-        return matches[0]
-
-    def try_get(self, tool_type: Type[_T]) -> Optional[_T]:
-        """Like get, but return None when no tool matches tool_type.
-
-        Still raises AmbiguousToolError when more than one matches: an ambiguous
-        type is a wiring error regardless of whether the caller treated absence
-        as optional.
-        """
-        matches = self._match_by_type(tool_type)
-        return matches[0] if matches else None
-
-    def get_by_name(self, name: str) -> AbstractTool:
-        """Return the registered tool with this name, the lookup the planner
-        dispatches on. Raises rather than returning None so a missing tool is
-        a typed failure on the same channel as the type-safe getters.
-
-        Raises:
-            ToolNotFoundError: no tool is registered under name.
-        """
-        tool = self.get_all_tools().get(name)
-        if tool is None:
-            raise ToolNotFoundError(f"No tool is registered under the name '{name}'.")
-        return tool

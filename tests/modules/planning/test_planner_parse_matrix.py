@@ -17,8 +17,8 @@ from pydantic import BaseModel, Field
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import ToolCallBatch
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, TextResult, ToolOutput
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.key_value_reply import match_key_value_reply
 from fairlib.modules.planning.react_planner import ReActPlanner
 

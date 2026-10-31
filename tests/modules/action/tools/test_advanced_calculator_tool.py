@@ -622,9 +622,9 @@ from fairlib.core.sandbox import (
     ComputeBounds,
     IsolationLevel,
 )
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ModelDescription
 from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.factory import AgentFactory
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from tests.modules.conftest import _wait_group_gone, linux_only

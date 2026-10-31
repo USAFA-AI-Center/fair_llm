@@ -6,9 +6,9 @@ from typing import List
 from pydantic import BaseModel
 
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, TextResult, ToolOutput, ToolRunContext
 from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
 
 
 class _Input(BaseModel):

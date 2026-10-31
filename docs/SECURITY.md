@@ -21,19 +21,19 @@ the agent through `ToolExecutor`. This builder defaults to that empty bag.
 ```python
 from fairlib import (
     AbstractChatModel,
-    AbstractToolRegistry,
     BasicSecurityManager,
     CapabilityBag,
     ReActPlanner,
     SimpleAgent,
     ToolExecutor,
+    ToolRegistry,
     WorkingMemory,
 )
 
 
 def build_secure_agent(
     llm: AbstractChatModel,
-    registry: AbstractToolRegistry,
+    registry: ToolRegistry,
     *,
     grants: CapabilityBag = CapabilityBag(),
 ) -> SimpleAgent:

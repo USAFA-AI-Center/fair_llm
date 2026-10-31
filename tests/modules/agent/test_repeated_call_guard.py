@@ -39,6 +39,7 @@ from fairlib.core.message import (
     tool_turn_violation,
 )
 from fairlib.core.tool_observations import repeated_call_note
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     ModelCapabilities,
     ModelDescription,
@@ -52,7 +53,6 @@ from fairlib.core.types import (
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileTool
 from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 

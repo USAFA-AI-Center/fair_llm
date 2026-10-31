@@ -17,9 +17,9 @@ from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolCallPostEvent
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Action
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, ToolCallResult, ToolOutput
 from fairlib.modules.action.executor import OBSERVATION_TRUNCATION_MARKER, ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
 
 
 class _CountInput(BaseModel):

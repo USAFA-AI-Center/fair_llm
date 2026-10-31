@@ -659,6 +659,7 @@ fair_llm/
 |   |   |-- config_schemas.py      (includes MCPServerConfig)
 |   |   |-- mcp_specs.py           (MCPPromptArgument, MCPPromptSpec, MCPResourceSpec)
 |   |   |-- message.py
+|   |   |-- tool_registry.py
 |   |   |-- prompts/               (prompt items + builders + wire models)
 |   |   `-- types.py
 |   |-- evaluation/                (arun_cell, write_report, the grid command line)
@@ -673,7 +674,6 @@ fair_llm/
 |   |   |   |   |-- composite_registry.py  (CompositeToolRegistry)
 |   |   |   |   |-- grading_tool.py
 |   |   |   |   |-- rag_tool.py
-|   |   |   |   |-- registry.py
 |   |   |   |   `-- run_python_tool.py     (RunPythonTool, PythonRunResult)
 |   |   |   `-- executor.py
 |   |   |-- agent/

@@ -25,7 +25,7 @@ from fairlib.core.prompts.schema_render import (
     NO_FIELDS_UNLISTED_LINE,
 )
 from fairlib.core.tool_input_schema import FinalAnswerInput, UnlistedKeysInput
-from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.modules.planning.key_value_reply import key_value_example_call
 from fairlib.modules.planning.react_planner import _json_example_call
 from tests.core.test_prompt_builder import _SHIPPED_HINTS

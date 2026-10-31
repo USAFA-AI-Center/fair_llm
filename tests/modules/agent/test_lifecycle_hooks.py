@@ -826,11 +826,11 @@ async def test_pre_tool_hook_survives_bad_repr_tool_input(agent_components):
 
 @pytest.mark.asyncio
 async def test_batch_partial_veto_preserves_original_step_indices(agent_components):
+    from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.action.executor import ToolExecutor
     from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
         SafeCalculatorTool,
     )
-    from fairlib.modules.action.tools.registry import ToolRegistry
 
     async def block_first(ctx: PreToolHookContext) -> HookResult:
         if ctx.tool_name == "blocked":

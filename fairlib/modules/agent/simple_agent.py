@@ -105,9 +105,9 @@ from fairlib.core.tool_observations import (
     repeated_call_note,
     synthetic_tool_observation,
 )
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ToolCallResult, ToolRunContext
 from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.hooks import (
     apply_post_tool_hook,
     run_pre_model_hook,

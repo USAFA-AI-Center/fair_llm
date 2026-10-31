@@ -16,8 +16,8 @@ from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Message
 from fairlib.core.prompts import PromptBuilder
 from fairlib.core.prompts.items import ToolInstruction
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ReplyFormat, SideEffect, TextResult, ToolOutput
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.react_planner import ReActPlanner
 from tests.modules.planning.scripted_model import (
     HISTORY,

@@ -110,8 +110,7 @@ class SideEffect(Enum):
 
         True for READ_ONLY and EXTERNAL_READ, False for MUTATING and EXTERNAL.
         This is the one predicate an executor schedules by and a prompt
-        catalog renders from; read a tool's member through
-        scheduling_side_effect.
+        catalog renders from.
         """
         return self in (SideEffect.READ_ONLY, SideEffect.EXTERNAL_READ)
 
@@ -209,11 +208,10 @@ class ToolCallResult:
         observation: The rendered observation string - the tool's output on
             success, or the human-readable failure text on failure.
         succeeded: True iff the tool returned without raising.
-        side_effect: The side-effect member used to schedule this call, read
-            through scheduling_side_effect: a member whose
-            SideEffect.parallel_safe holds may run with its neighbours,
-            every other member is a sequential barrier. An unknown tool, and
-            a tool that declares no SideEffect member, is MUTATING.
+        side_effect: The side-effect member used to schedule this call: a
+            member whose SideEffect.parallel_safe holds may run with its
+            neighbours, every other member is a sequential barrier. An unknown
+            tool is MUTATING.
         error: The typed ToolInvocationError when succeeded is False, else None.
         call_id: The provider call id copied from the Action that produced
             this result, when the planner supplied one. None for text

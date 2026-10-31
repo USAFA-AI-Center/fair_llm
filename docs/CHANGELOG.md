@@ -11,6 +11,19 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- **Breaking:** the tool registry is one concrete class, `ToolRegistry` in `fairlib.core.tool_registry`;
+  `AbstractToolRegistry` and `fairlib.modules.action.tools.registry` do not exist, and every signature that takes a
+  registry names `ToolRegistry`. `CompositeToolRegistry` and `MCPToolRegistry` subclass it, and so hold `register_group`
+  and `get_group`. Migration: replace `AbstractToolRegistry` with `ToolRegistry`; `from fairlib import ToolRegistry` is
+  unchanged, and a deep import is `from fairlib.core.tool_registry import ToolRegistry`.
+- **Breaking:** `ToolRegistry.register_group` validates every member against everything `register_tool` checks (the name
+  rule, the input-schema grammar, the required declarations and `network_egress`) before it registers any, so a refused
+  member leaves the registry untouched.
+- **Breaking:** `scheduling_side_effect` does not exist. `ToolRegistry` refuses a tool whose `side_effect` is not a
+  `SideEffect` member at registration, and the executor and the prompt catalog read `tool.side_effect`. The executor
+  schedules a non-member, such as a value reassigned after registration, as MUTATING, as it does a call whose tool cannot
+  be found; a catalog that shows scheduling refuses a non-member with `ConfigurationError`. Migration: read
+  `tool.side_effect`.
 - **Breaking:** the event bus is one concrete class, `AgentEventBus` in `fairlib.core.event_bus`; `AbstractEventBus` and
   `fairlib.core.interfaces.event_bus` do not exist, and every signature that takes a bus names `AgentEventBus`. Migration:
   replace `AbstractEventBus` with `AgentEventBus`; a bus of your own becomes a subscriber to `AgentEventBus`.
@@ -90,8 +103,7 @@ project follows Semantic Versioning 2.0.0 as
   interface module only when that module defines it or holds it from a sibling interface.
 - **Breaking:** the helpers that read and check a tool's declarations are in `fairlib.core.tool_declarations`:
   `VERIFIED_NO_AGENT_SIDE_EGRESS`, `is_verified_no_agent_side_egress`, `declares_network_reach`,
-  `scheduling_side_effect`, `validate_network_egress_declaration`, `validate_tool_declarations` and
-  `tool_name_refusal`. The reply labels `KEY_VALUE_LABELS` and `fold_label_case` are in `fairlib.core.types`, beside
+  `validate_network_egress_declaration`, `validate_tool_declarations` and `tool_name_refusal`. The reply labels `KEY_VALUE_LABELS` and `fold_label_case` are in `fairlib.core.types`, beside
   `ReplyFormat`. Migration: `from fairlib.core.interfaces.tools import tool_name_refusal` is
   `from fairlib.core.tool_declarations import tool_name_refusal`, and
   `from fairlib.core.interfaces.planner import KEY_VALUE_LABELS` is `from fairlib.core.types import KEY_VALUE_LABELS`.
@@ -156,8 +168,8 @@ project follows Semantic Versioning 2.0.0 as
   would trip on the first call of every tool. Valid values are 0 (off) or at least 2. Migration: use 2 for the
   earliest trip, or 0 to turn the guard off.
 - **Breaking:** `CompositeToolRegistry` refuses, with `ConfigurationError` naming the type, a constructor argument
-  that is not a list or tuple (a bare registry: "pass [registry]") and a member that is not an
-  `AbstractToolRegistry` in `__init__`, `add_registry` and `insert_registry`; `remove_registry` refuses a registry it
+  that is not a list or tuple (a bare registry: "pass [registry]") and a member that is not a
+  `ToolRegistry` in `__init__`, `add_registry` and `insert_registry`; `remove_registry` refuses a registry it
   does not hold (a raw ValueError before). It keeps its own copy of the list it is given. Migration: pass
   `[registry]`, and catch `ConfigurationError`.
 - `DEFAULT_SHELL_EXECUTABLES` is exported from `fairlib`, so `ShellTool(root, executables=(*DEFAULT_SHELL_EXECUTABLES,
@@ -338,8 +350,8 @@ project follows Semantic Versioning 2.0.0 as
 - **Breaking:** `MCPServer` takes the `AbstractToolExecutor` that dispatches its tool calls as its required first
   argument, `tool_executor`, in place of `tool_registry`: it serves the tools in `tool_executor.tool_registry`, and
   every call a client makes goes through that executor, so its security manager's input scan, egress check and
-  capability bag apply. A value that is not an `AbstractToolExecutor`, or an executor whose `tool_registry` is not an
-  `AbstractToolRegistry`, is refused with `ConfigurationError` (its message names the migration), and so is an
+  capability bag apply. A value that is not an `AbstractToolExecutor`, or an executor whose `tool_registry` is not a
+  `ToolRegistry`, is refused with `ConfigurationError` (its message names the migration), and so is an
   executor whose `security_manager` is None, since an MCP server faces external clients. A call the executor fails
   with an untyped exception, or answers with a value that is not a str, reaches the client as a tool error bounded to
   4000 characters (the untyped raise is logged once with its traceback); a call refused by the server's security
@@ -1596,8 +1608,7 @@ project follows Semantic Versioning 2.0.0 as
 
 - **Breaking:** `register_tool` refuses, with `ConfigurationError` naming the
   tool, the class and field, and the construct, a tool whose `input_schema`
-  is outside the tool input grammar (`AbstractToolRegistry._validate_input_schema`,
-  a concrete template step after the name check; the grammar is checked on
+  is outside the tool input grammar (a step after the name check; the grammar is checked on
   pydantic's core schema, the object validation runs). Accepted: a
   `BaseModel` with named fields made of models, TypedDicts, stdlib and
   pydantic dataclasses; lists, tuples, sets, frozensets and deques; maps
@@ -3221,10 +3232,6 @@ project follows Semantic Versioning 2.0.0 as
 
 - `SideEffect.parallel_safe`: true for `READ_ONLY` and `EXTERNAL_READ`; the one
   predicate `ToolExecutor` schedules by and the catalog renders from.
-  `scheduling_side_effect(tool)` (fairlib.core.interfaces.tools): the declared
-  SideEffect member, else MUTATING (missing, None or any other value), the one
-  read the executor and the catalog use; `ToolCallResult.side_effect` and the
-  scheduled groups carry MUTATING for a tool declaring no member.
 
 - `render_side_effect_hint` and `render_scheduling_rule` in
   `fairlib.core.prompts`.

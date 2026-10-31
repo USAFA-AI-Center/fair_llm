@@ -85,7 +85,6 @@ from fairlib.core.generation_options import (
 )
 from fairlib.core.interfaces.llm import AbstractChatModel, declares_response_schema
 from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS, read_json_strict
 from fairlib.core.limits import (
     bounded,
@@ -116,8 +115,8 @@ from fairlib.core.prompts.schema_render import render_schema_hint
 from fairlib.core.streaming import consume_model_stream
 from fairlib.core.tool_declarations import tool_name_refusal
 from fairlib.core.tool_input_schema import FinalAnswerInput, action_json_schema
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ReplyFormat
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.example_turns import (
     json_example_turns,
     strip_assistant_labels,
@@ -317,7 +316,7 @@ class ReActPlanner(AbstractPlanner):
     def __init__(
         self,
         llm: AbstractChatModel,
-        tool_registry: Optional[AbstractToolRegistry] = None,
+        tool_registry: Optional[ToolRegistry] = None,
         prompt_builder: Optional[PromptBuilder] = None,
         *,
         reply_format: ReplyFormat = ReplyFormat.JSON_ACTION,
@@ -725,7 +724,7 @@ class ReActPlanner(AbstractPlanner):
         self._schema_cache = None
 
     @property
-    def tool_registry(self) -> AbstractToolRegistry:
+    def tool_registry(self) -> ToolRegistry:
         """The attached tool registry.
 
         Assignment invalidates the prepared-prompt cache so a swapped
@@ -736,7 +735,7 @@ class ReActPlanner(AbstractPlanner):
         return self._tool_registry
 
     @tool_registry.setter
-    def tool_registry(self, value: Optional[AbstractToolRegistry]):
+    def tool_registry(self, value: Optional[ToolRegistry]):
         self._tool_registry = ToolRegistry() if value is None else value
         self._prepared_cache = None
         self._schema_cache = None

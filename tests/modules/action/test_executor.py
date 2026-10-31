@@ -20,10 +20,10 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.interfaces.security import AbstractSecurityManager
-from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
 from fairlib.modules.action.executor import OBSERVATION_TRUNCATION_MARKER, ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
 
 
 class _StringOnlyManager(AbstractSecurityManager):
@@ -1026,17 +1026,11 @@ class _OutputSchemaReadRefused(_ReturnsTool):
         raise ValueError("output_schema read refused")
 
 
-class _UncheckedRegistry(AbstractToolRegistry):
-    """A custom registry that stores a tool without the concrete registry's checks."""
-
-    def __init__(self) -> None:
-        self._tools: dict[str, AbstractTool] = {}
+class _UncheckedRegistry(ToolRegistry):
+    """A registry that stores a tool without its declaration checks."""
 
     def _register_tool(self, tool: AbstractTool) -> None:
         self._tools[tool.name] = tool
-
-    def get_all_tools(self) -> dict[str, AbstractTool]:
-        return dict(self._tools)
 
 
 @pytest.mark.parametrize("tool_class", [_NoOutputSchemaTool, _OutputSchemaReadRefused])

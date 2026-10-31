@@ -70,9 +70,9 @@ def test_agent_calls_aget_history_not_get_history(mock_components):
 
 
 def _real_agent(role_description=None, **overrides):
+    from fairlib.core.tool_registry import ToolRegistry
     from fairlib.core.types import ReplyFormat
     from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.action.tools.registry import ToolRegistry
     from fairlib.modules.memory.base import WorkingMemory
     from fairlib.modules.planning.react_planner import ReActPlanner
     from tests.modules.planning.scripted_model import ReplyModel
@@ -146,8 +146,8 @@ def test_an_executor_over_another_registry_is_refused_at_assignment():
     import pytest
 
     from fairlib.core.errors import ConfigurationError
+    from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.action.tools.registry import ToolRegistry
 
     agent = _real_agent()
     kept = agent.tool_executor
@@ -231,8 +231,8 @@ def test_the_agent_binds_its_bus_on_any_abstract_security_manager():
 
     from fairlib.core.event_bus import AgentEventBus
     from fairlib.core.interfaces.security import AbstractSecurityManager
+    from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.action.tools.registry import ToolRegistry
     from fairlib.modules.memory.base import WorkingMemory
     from fairlib.modules.planning.react_planner import ReActPlanner
     from tests.modules.planning.scripted_model import ReplyModel
@@ -260,9 +260,9 @@ def test_the_agent_binds_its_bus_on_any_abstract_security_manager():
 
 
 def _gated_agent(llm, *tools, manager=None):
+    from fairlib.core.tool_registry import ToolRegistry
     from fairlib.core.types import ReplyFormat
     from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.action.tools.registry import ToolRegistry
     from fairlib.modules.memory.base import WorkingMemory
     from fairlib.modules.planning.react_planner import ReActPlanner
 
@@ -376,8 +376,8 @@ def test_an_agent_built_without_a_memory_is_refused():
 def test_an_executor_in_the_memory_position_is_refused_naming_its_type():
     """An executor where memory goes fails typed, before anything binds."""
     from fairlib.core.errors import ConfigurationError
+    from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.action.tools.registry import ToolRegistry
     from fairlib.modules.memory.base import WorkingMemory
     from fairlib.modules.planning.react_planner import ReActPlanner
     from tests.modules.planning.scripted_model import ReplyModel
@@ -433,7 +433,7 @@ def test_a_planner_that_offers_no_registry_gets_an_executor_over_an_empty_one():
 
     from fairlib.core.interfaces.planner import AbstractPlanner
     from fairlib.core.message import FinalAnswer, Message, ToolCallBatch
-    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.memory.base import WorkingMemory
     from tests.modules.planning.scripted_model import ReplyModel
 
@@ -461,8 +461,8 @@ def test_a_planner_that_offers_no_registry_gets_an_executor_over_an_empty_one():
 
 def test_an_explicit_executor_and_memory_are_kept():
     """Given collaborators are used as given."""
+    from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.action.tools.registry import ToolRegistry
     from fairlib.modules.memory.base import WorkingMemory
     from fairlib.modules.planning.react_planner import ReActPlanner
     from tests.modules.planning.scripted_model import ReplyModel
@@ -481,8 +481,8 @@ def test_an_explicit_executor_and_memory_are_kept():
 def test_a_mismatched_explicit_executor_is_still_refused():
     """The same-registry check holds an explicit executor to the planner's registry."""
     from fairlib.core.errors import ConfigurationError
+    from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.action.tools.registry import ToolRegistry
     from fairlib.modules.memory.base import WorkingMemory
     from fairlib.modules.planning.react_planner import ReActPlanner
     from tests.modules.planning.scripted_model import ReplyModel
@@ -499,8 +499,8 @@ def test_a_mismatched_explicit_executor_is_still_refused():
 
 def test_assigning_none_to_tool_executor_installs_one_over_the_planners_registry():
     """The setter follows the constructor's rule for None."""
+    from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.action.tools.registry import ToolRegistry
     from fairlib.modules.memory.base import WorkingMemory
     from fairlib.modules.planning.react_planner import ReActPlanner
     from tests.modules.planning.scripted_model import ReplyModel

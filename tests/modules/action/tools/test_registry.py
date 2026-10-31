@@ -9,9 +9,8 @@ dispatch path, and groups let related tools be wired and fetched as a unit.
 
 from __future__ import annotations
 
-from typing import Dict
-
 import pytest
+from pydantic import RootModel
 
 from fairlib.core.errors import (
     AmbiguousToolError,
@@ -20,14 +19,15 @@ from fairlib.core.errors import (
     ToolLookupError,
     ToolNotFoundError,
 )
-from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.tool_declarations import validate_tool_declarations
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
 from fairlib.modules.action.tools._rooted import RootedFileTool
 from fairlib.modules.action.tools.builtin_tools.glob_tool import GlobTool
 from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepTool
 from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
-from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
 
 
 class _NamedTool(AbstractTool):
@@ -43,20 +43,6 @@ class _NamedTool(AbstractTool):
 
     async def acall(self, tool_input: StringInput) -> ToolOutput:
         return TextResult(result=tool_input.input)
-
-
-class _MiniRegistry(AbstractToolRegistry):
-    """Minimal registry implementing only the abstract contract, to prove the
-    type-safe getters are inherited (this is what MCP / composite registries get)."""
-
-    def __init__(self) -> None:
-        self._t: Dict[str, AbstractTool] = {}
-
-    def _register_tool(self, tool: AbstractTool) -> None:
-        self._t[tool.name] = tool
-
-    def get_all_tools(self) -> Dict[str, AbstractTool]:
-        return self._t
 
 
 # --- type-safe lookup ------------------------------------------------------
@@ -213,6 +199,50 @@ def test_register_group_is_atomic_on_failure(tmp_path):
         reg.get_group("search")  # group not recorded
 
 
+class _RootModelInput(RootModel[str]):
+    """A schema the tool input grammar refuses: it has no named fields."""
+
+
+class _RefusedSchemaTool(_NamedTool):
+    input_schema = _RootModelInput  # type: ignore[assignment]
+
+
+class _MalformedEgressTool(_NamedTool):
+    network_egress = "example.com:443"  # type: ignore[assignment]
+
+
+@pytest.mark.parametrize(
+    ("later_member", "reason"),
+    [
+        (_NamedTool("final_answer"), "reserved"),
+        (_NamedTool("Lookup TOOL_INPUT: {}"), "label"),
+        (_RefusedSchemaTool("refused_schema"), "input_schema is refused"),
+        (_MalformedEgressTool("bad_egress"), "network_egress"),
+    ],
+)
+def test_register_group_refusing_a_later_member_registers_no_earlier_one(
+    later_member: _NamedTool, reason: str
+) -> None:
+    registry = ToolRegistry()
+    with pytest.raises(ConfigurationError, match=reason):
+        registry.register_group("search", [_NamedTool("first"), later_member])
+    assert registry.get_all_tools() == {}
+    with pytest.raises(ToolGroupNotFoundError):
+        registry.get_group("search")
+
+
+def test_register_group_refused_on_a_composite_leaves_its_registries_untouched() -> (
+    None
+):
+    local = ToolRegistry()
+    composite = CompositeToolRegistry([local])
+    with pytest.raises(ConfigurationError, match="reserved"):
+        composite.register_group(
+            "search", [_NamedTool("first"), _NamedTool("final_answer")]
+        )
+    assert local.get_all_tools() == {}
+
+
 def test_get_all_tools_returns_a_snapshot():
     # mutating the returned mapping must not change the registry
     reg = ToolRegistry()
@@ -222,9 +252,9 @@ def test_get_all_tools_returns_a_snapshot():
     assert "b" not in reg.get_all_tools()
 
 
-# --- inherited contract on a minimal implementer ---------------------------
-def test_typed_getters_inherited_by_any_implementer():
-    reg = _MiniRegistry()
+# What a composite takes from the concrete class.
+def test_typed_getters_reach_a_composite():
+    reg = CompositeToolRegistry([ToolRegistry()])
     reg.register_tool(_NamedTool("x"))
     assert reg.get(_NamedTool).name == "x"
     assert reg.get_by_name("x").name == "x"
@@ -233,16 +263,32 @@ def test_typed_getters_inherited_by_any_implementer():
         reg.get_by_name("missing")
 
 
-def test_minimal_registry_rejects_final_answer_via_template_method():
-    reg = _MiniRegistry()
+def test_a_composite_rejects_final_answer():
+    reg = CompositeToolRegistry([ToolRegistry()])
     with pytest.raises(ConfigurationError, match="reserved"):
         reg.register_tool(_NamedTool("final_answer"))
 
 
+def test_a_group_on_a_composite_lands_in_its_first_registry_and_reads_back():
+    local = ToolRegistry()
+    composite = CompositeToolRegistry([local])
+    tool = _NamedTool("first")
+    composite.register_group("search", [tool])
+    assert local.get_by_name("first") is tool
+    assert composite.get_group("search").get_by_name("first") is tool
+
+
+def test_a_group_member_a_lower_registry_holds_under_its_name_is_refused():
+    composite = CompositeToolRegistry([ToolRegistry()])
+    lower = ToolRegistry()
+    lower.register_tool(_NamedTool("first"))
+    composite.add_registry(lower)
+    with pytest.raises(ConfigurationError, match="different tool"):
+        composite.register_group("search", [_NamedTool("first")])
+
+
 # --- composite priority lookup ---------------------------------------------
 def test_composite_get_by_name_prefers_earlier_registry():
-    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
-
     primary, secondary = ToolRegistry(), ToolRegistry()
     primary.register_tool(_NamedTool("dup"))
     secondary.register_tool(_NamedTool("dup"))  # same name, different instance
@@ -255,15 +301,11 @@ def test_composite_get_by_name_prefers_earlier_registry():
 
 
 def test_composite_get_by_name_missing_raises():
-    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
-
     with pytest.raises(ToolNotFoundError):
         CompositeToolRegistry([ToolRegistry()]).get_by_name("nope")
 
 
 def test_composite_refuses_removing_a_registry_it_does_not_hold():
-    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
-
     held = ToolRegistry()
     held.register_tool(_NamedTool("kept"))
     composite = CompositeToolRegistry([held])
@@ -273,8 +315,6 @@ def test_composite_refuses_removing_a_registry_it_does_not_hold():
 
 
 def test_composite_refuses_a_second_removal_of_one_registry():
-    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
-
     held = ToolRegistry()
     composite = CompositeToolRegistry([held])
     composite.remove_registry(held)
@@ -286,8 +326,6 @@ def test_composite_refuses_a_second_removal_of_one_registry():
 
 
 def test_composite_keeps_its_own_list_of_the_registries_it_is_given():
-    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
-
     first, added, inserted = ToolRegistry(), ToolRegistry(), ToolRegistry()
     first.register_tool(_NamedTool("first"))
     added.register_tool(_NamedTool("added"))
@@ -302,16 +340,12 @@ def test_composite_keeps_its_own_list_of_the_registries_it_is_given():
 
 
 def test_composite_takes_a_tuple_of_registries():
-    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
-
     held = ToolRegistry()
     held.register_tool(_NamedTool("from_tuple"))
     assert CompositeToolRegistry((held,)).get_by_name("from_tuple").name == "from_tuple"
 
 
 def test_composite_refuses_a_bare_registry_in_place_of_a_list():
-    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
-
     with pytest.raises(ConfigurationError) as caught:
         CompositeToolRegistry(ToolRegistry())  # type: ignore[arg-type]
     assert type(caught.value) is ConfigurationError
@@ -322,8 +356,6 @@ def test_composite_refuses_a_bare_registry_in_place_of_a_list():
 
 
 def test_composite_refuses_a_constructor_argument_that_is_not_a_list():
-    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
-
     with pytest.raises(
         ConfigurationError,
         match="CompositeToolRegistry takes a list of registries, not a dict.",
@@ -332,20 +364,14 @@ def test_composite_refuses_a_constructor_argument_that_is_not_a_list():
 
 
 def _refuse_a_member_through_init(member: object) -> None:
-    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
-
     CompositeToolRegistry([ToolRegistry(), member])  # type: ignore[list-item]
 
 
 def _refuse_a_member_through_add(member: object) -> None:
-    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
-
     CompositeToolRegistry().add_registry(member)  # type: ignore[arg-type]
 
 
 def _refuse_a_member_through_insert(member: object) -> None:
-    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
-
     CompositeToolRegistry().insert_registry(0, member)  # type: ignore[arg-type]
 
 
@@ -363,14 +389,11 @@ def test_composite_refuses_a_member_that_is_not_a_registry(entry):
         entry(_NamedTool("not_a_registry"))
     assert type(caught.value) is ConfigurationError
     assert str(caught.value) == (
-        "CompositeToolRegistry combines AbstractToolRegistry instances, not a "
-        "_NamedTool."
+        "CompositeToolRegistry combines ToolRegistry instances, not a _NamedTool."
     )
 
 
 def test_composite_refused_member_leaves_it_unchanged():
-    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
-
     held = ToolRegistry()
     held.register_tool(_NamedTool("kept"))
     composite = CompositeToolRegistry([held])
@@ -432,8 +455,8 @@ def test_register_tool_refuses_a_name_a_reply_format_cannot_write(name, reason):
     assert registry.get_all_tools() == {}
 
 
-def test_the_template_method_refuses_a_label_name_on_any_registry():
-    registry = _MiniRegistry()
+def test_a_composite_refuses_a_label_name():
+    registry = CompositeToolRegistry([ToolRegistry()])
     with pytest.raises(ConfigurationError, match="label"):
         registry.register_tool(_NamedTool("Lookup TOOL_INPUT: {}"))
     assert registry.get_all_tools() == {}

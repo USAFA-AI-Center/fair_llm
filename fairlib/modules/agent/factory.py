@@ -45,19 +45,18 @@ from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.events import PromptsReloadedEvent
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.limits import exception_text, limit, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.persistence import write_text_atomic
 from fairlib.core.prompts import PromptBuilder
 from fairlib.core.prompts.models import PromptCapture, PromptContent, PromptsSection
 from fairlib.core.security_context import _bag_of
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ReplyFormat
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
     SafeCalculatorTool,
 )
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import (
     SimpleAgent,
     require_shared_llm,
@@ -235,7 +234,7 @@ def _exportable_worker(name: str, tool: WorkerAgentTool) -> SimpleAgent:
     return worker
 
 
-def _export_tool_registry(agent: SimpleAgent) -> AbstractToolRegistry:
+def _export_tool_registry(agent: SimpleAgent) -> ToolRegistry:
     """Return the executor registry after verifying planner alignment."""
     require_shared_tool_registry(agent.planner, agent.tool_executor)
     return agent.tool_executor.tool_registry

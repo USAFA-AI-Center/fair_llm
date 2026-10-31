@@ -258,8 +258,8 @@ def test_load_prompts_into_agent_reaches_model_after_first_plan(tmp_path) -> Non
     appear in the next built prompt. apply_prompt_configuration invalidates the
     prepared-prompt cache so the next plan sees the new content."""
     from fairlib.core.message import Message
+    from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.action.tools.registry import ToolRegistry
     from fairlib.modules.agent.factory import load_prompts_into_agent
     from fairlib.modules.agent.simple_agent import SimpleAgent
     from fairlib.modules.memory.base import WorkingMemory
@@ -490,8 +490,8 @@ def test_the_default_tool_map_is_every_exported_tool_that_builds_with_no_argumen
 
 
 def _worker(tool):
+    from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.action.tools.registry import ToolRegistry
     from fairlib.modules.agent.simple_agent import SimpleAgent
     from fairlib.modules.memory.base import WorkingMemory
     from fairlib.modules.planning.react_planner import ReActPlanner

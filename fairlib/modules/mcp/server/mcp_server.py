@@ -63,7 +63,7 @@ else:
 
 from fairlib.core.errors import ConfigurationError, FairlibError, ToolInvocationError
 from fairlib.core.interfaces.executor import AbstractToolExecutor
-from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
 from fairlib.core.limits import (
     bounded,
@@ -76,6 +76,7 @@ from fairlib.core.limits import (
 from fairlib.core.log import get_logger
 from fairlib.core.mcp_specs import MCPPromptSpec, MCPResourceSpec
 from fairlib.core.tool_input_schema import input_json_schema
+from fairlib.core.tool_registry import ToolRegistry
 
 logger = get_logger(__name__)
 
@@ -89,7 +90,7 @@ _ERROR_TEXT_CHARS = 4000
 _SECURITY_REFUSAL_TEXT = "refused by the server's security configuration"
 
 
-def _registry_of(tool_executor: AbstractToolExecutor) -> AbstractToolRegistry:
+def _registry_of(tool_executor: AbstractToolExecutor) -> ToolRegistry:
     """The registry the executor dispatches from, read once and checked.
 
     The property belongs to whoever wrote the executor, so its answer is
@@ -105,10 +106,10 @@ def _registry_of(tool_executor: AbstractToolExecutor) -> AbstractToolRegistry:
             "MCPServer reads the tools it serves from tool_executor.tool_registry, "
             f"which raised {exception_type_name(exc)}: {exception_text(exc)}"
         ) from exc
-    if not exact_isinstance(registry, AbstractToolRegistry):
+    if not exact_isinstance(registry, ToolRegistry):
         raise ConfigurationError(
             "MCPServer reads the tools it serves from tool_executor.tool_registry, "
-            f"which must be an AbstractToolRegistry, not a {type_name(registry)}."
+            f"which must be a ToolRegistry, not a {type_name(registry)}."
         )
     return registry
 
@@ -239,8 +240,8 @@ class MCPServer:
         Raises:
             MissingExtraError: If mcp is not installed (the mcp extra).
             ConfigurationError: If tool_executor is not an
-                AbstractToolExecutor, its tool_registry is not an
-                AbstractToolRegistry, its security_manager is None, prompts
+                AbstractToolExecutor, its tool_registry is not a
+                ToolRegistry, its security_manager is None, prompts
                 or resources is not a list or tuple of its spec type, two
                 prompts share a name, two resources share a URI once
                 normalized, or a resource URI does not parse.

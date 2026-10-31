@@ -17,7 +17,7 @@ import pytest
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.message import Message
-from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.modules.planning.react_planner import ReActPlanner
 
 REQUEST = Message.user("Fix the failing check and confirm it passes.")

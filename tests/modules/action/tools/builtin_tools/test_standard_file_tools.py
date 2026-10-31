@@ -20,6 +20,7 @@ from fairlib.core.errors import (
 )
 from fairlib.core.interfaces.security import bounded_tool_request
 from fairlib.core.sandbox import is_json_value
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, StringInput, ToolOutput
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileTool
@@ -38,7 +39,6 @@ from fairlib.modules.action.tools.builtin_tools.replace_file import (
     ReplaceFileTool,
 )
 from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileTool
-from fairlib.modules.action.tools.registry import ToolRegistry
 
 
 @pytest.fixture
@@ -547,8 +547,8 @@ def _rooted_tools(tree: Path) -> dict:
 
 
 def _executor_for(tool):
+    from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.action.tools.registry import ToolRegistry
 
     registry = ToolRegistry()
     registry.register_tool(tool)

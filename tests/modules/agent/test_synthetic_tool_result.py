@@ -17,6 +17,7 @@ from fairlib.core.message import (
     ToolCallBatch,
 )
 from fairlib.core.tool_observations import synthetic_tool_observation
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     SideEffect,
     StringInput,
@@ -25,7 +26,6 @@ from fairlib.core.types import (
     ToolOutput,
 )
 from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
 
 
 def test_a_call_that_never_ran_says_so_and_that_no_result_exists():

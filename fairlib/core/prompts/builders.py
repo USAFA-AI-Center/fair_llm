@@ -8,7 +8,6 @@ from datetime import datetime
 from typing import Callable, Iterable, List, Optional, Type, Union
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.limits import exact_isinstance, exact_str, type_name
 from fairlib.core.message import Message, coalesce_user_turns
 from fairlib.core.prompts.items import (
@@ -21,7 +20,7 @@ from fairlib.core.prompts.items import (
     repeated_names,
 )
 from fairlib.core.prompts.schema_render import render_scheduling_rule
-from fairlib.core.tool_declarations import scheduling_side_effect
+from fairlib.core.tool_registry import ToolRegistry
 
 _NamedItem = Union[FormatInstruction, Example]
 
@@ -191,7 +190,7 @@ class PromptBuilder:
 
     def add_tool_registry(
         self,
-        tool_registry: AbstractToolRegistry,
+        tool_registry: ToolRegistry,
         *,
         show_scheduling: bool = False,
         example_call: Optional[Callable[[str, str], str]] = None,
@@ -199,9 +198,9 @@ class PromptBuilder:
         """Add a ToolCatalogEntry for every registered tool, derived from its input schema.
 
         show_scheduling is for a planner that issues several calls per turn:
-        each entry then states the tool's side effect, read through
-        scheduling_side_effect, and the catalog opens with the one rule
-        sentence saying which adjacent calls run at the same time. Both
+        each entry then states the tool's side effect, and the catalog opens
+        with the one rule sentence saying which adjacent calls run at the same
+        time. Both
         follow the rule AbstractToolExecutor states, with the setting
         tool_dispatch.parallel_read_only read here; an executor built with an
         explicit parallel_read_only that differs from the setting is not
@@ -233,9 +232,7 @@ class PromptBuilder:
                     name,
                     tool.description,
                     tool.input_schema,
-                    side_effect=(
-                        scheduling_side_effect(tool) if show_scheduling else None
-                    ),
+                    side_effect=tool.side_effect if show_scheduling else None,
                     parallel_read_only=parallel_read_only,
                     example_call=example_call,
                 )

@@ -27,6 +27,7 @@ from fairlib.core.message import (
     ToolCallBatch,
 )
 from fairlib.core.tool_observations import rejected_tool_observation
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     SideEffect,
     TextResult,
@@ -36,7 +37,6 @@ from fairlib.core.types import (
     VerificationResult,
 )
 from fairlib.modules.action.executor import OBSERVATION_TRUNCATION_MARKER, ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
 
 

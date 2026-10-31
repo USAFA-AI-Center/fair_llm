@@ -43,7 +43,7 @@ from fairlib.core.events import (
 )
 from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.security import AbstractSecurityManager, dispatch_bounds
-from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS, read_json_strict
 from fairlib.core.limits import (
     bounded,
@@ -68,7 +68,6 @@ from fairlib.core.security_context import (
 )
 from fairlib.core.tool_declarations import (
     is_verified_no_agent_side_egress,
-    scheduling_side_effect,
     validate_network_egress_declaration,
 )
 from fairlib.core.tool_input_schema import (
@@ -77,6 +76,7 @@ from fairlib.core.tool_input_schema import (
     validate_tool_input,
 )
 from fairlib.core.tool_observations import synthetic_tool_observation
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, StringInput, ToolCallResult, ToolOutput
 
 logger = get_logger(__name__)
@@ -301,7 +301,7 @@ class ToolExecutor(AbstractToolExecutor):
     observation.
 
     A turn's batch of tool calls goes through aexecute_batch, which schedules
-    by each tool's side-effect member read through scheduling_side_effect:
+    by each tool's side_effect member:
     contiguous calls whose member is SideEffect.parallel_safe (READ_ONLY,
     EXTERNAL_READ) run concurrently (bounded by max_parallel_tools), while
     every other call runs as a sequential barrier. Results come back in the
@@ -311,7 +311,7 @@ class ToolExecutor(AbstractToolExecutor):
 
     def __init__(
         self,
-        tool_registry: AbstractToolRegistry,
+        tool_registry: ToolRegistry,
         security_manager: Optional[AbstractSecurityManager] = None,
         *,
         events: Optional[AgentEventBus] = None,
@@ -395,7 +395,7 @@ class ToolExecutor(AbstractToolExecutor):
         )
 
     @property
-    def tool_registry(self) -> AbstractToolRegistry:
+    def tool_registry(self) -> ToolRegistry:
         """The registry this executor dispatches tool calls from."""
         return self._tool_registry
 
@@ -524,7 +524,7 @@ class ToolExecutor(AbstractToolExecutor):
         # recorded only after pre-dispatch checks pass so a failed scan does
         # not burn the counter. Duck-typed managers omit the hooks safely; a
         # hook a manager holds that is not callable is refused, never skipped.
-        side_effect = scheduling_side_effect(tool)
+        side_effect = tool.side_effect
         external_budgeted = side_effect in (
             SideEffect.EXTERNAL,
             SideEffect.EXTERNAL_READ,
@@ -1007,21 +1007,21 @@ class ToolExecutor(AbstractToolExecutor):
     def _scheduling_side_effect(self, action: Action) -> SideEffect:
         """The side-effect class used to schedule a call.
 
-        An unknown tool name, or a lookup the registry fails with any other
-        exception, is scheduled as MUTATING, the most conservative class; a
-        registered tool is read through scheduling_side_effect, so one that
-        declares no SideEffect member (missing, None, or any other value) is
-        MUTATING too and never runs concurrently. Scheduling runs before
-        _arun_one and outside its capture, so the lookup's failure is not
-        raised here: it surfaces, typed, when _arun_one runs the call. Only
-        an exception that is not an Exception (KeyboardInterrupt, SystemExit)
-        propagates.
+        An unknown tool name, a lookup the registry fails with any other
+        exception, or a side_effect that is not a SideEffect member (one
+        reassigned after registration) is scheduled as MUTATING, the most
+        conservative class. Scheduling runs before _arun_one and outside its
+        capture, so the lookup's failure is not raised here: it surfaces,
+        typed, when _arun_one runs the call. Only an exception that is not an
+        Exception (KeyboardInterrupt, SystemExit) propagates.
         """
         try:
-            tool = self.tool_registry.get_by_name(action.tool_name)
+            declared = self.tool_registry.get_by_name(action.tool_name).side_effect
         except Exception:
             return SideEffect.MUTATING
-        return scheduling_side_effect(tool)
+        if exact_isinstance(declared, SideEffect):
+            return declared
+        return SideEffect.MUTATING
 
     def _is_parallel_safe(self, side_effect: SideEffect) -> bool:
         return side_effect.parallel_safe

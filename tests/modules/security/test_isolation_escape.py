@@ -46,10 +46,10 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.sandbox import BoundedDispatch, ComputeBounds, IsolationLevel
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import StringInput, TextResult
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellTool
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.security import bounded_runner, confinement
 from fairlib.modules.security import sandbox_worker as protocol
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager

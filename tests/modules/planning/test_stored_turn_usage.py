@@ -17,8 +17,8 @@ from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import DoneReason, FinalAnswer, Message, ToolCallBatch, Usage
 from fairlib.core.model_invocation import StreamBudgetHold
 from fairlib.core.streaming import StreamResult, consume_model_stream
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ModelCapabilities, ModelDescription, ReplyFormat
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.react_planner import ReActPlanner
 
 _USAGE = Usage(

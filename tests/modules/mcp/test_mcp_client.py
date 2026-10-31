@@ -699,8 +699,8 @@ class TestMCPToolAdapter:
             from pydantic import ValidationError
 
             from fairlib.core.errors import ToolInputValidationError
+            from fairlib.core.tool_registry import ToolRegistry
             from fairlib.modules.action.executor import ToolExecutor
-            from fairlib.modules.action.tools.registry import ToolRegistry
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
             from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
 
@@ -1526,6 +1526,23 @@ class TestMCPToolRegistry:
 
         except ImportError:
             pytest.skip("MCP library not installed")
+
+    @pytest.mark.asyncio
+    async def test_close_all_drops_the_groups_with_the_tools(self):
+        from fairlib import SafeCalculatorTool
+        from fairlib.core.errors import ToolGroupNotFoundError
+        from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
+        from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
+
+        if not MCP_INSTALLED:
+            pytest.skip("MCP library not installed")
+
+        registry = MCPToolRegistry(tool_prefix="mcp")
+        registry.register_group("calc", [SafeCalculatorTool()])
+        await registry.close_all()
+        assert registry.get_all_tools() == {}
+        with pytest.raises(ToolGroupNotFoundError):
+            registry.get_group("calc")
 
     def test_register_tool_rejects_duplicate_name(self):
         """A manual registration that reuses a live name would silently

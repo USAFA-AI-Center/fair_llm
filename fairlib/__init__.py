@@ -198,7 +198,6 @@ _LAZY_LOAD_MAP = {
     "AbstractPlanner": "fairlib.core.interfaces.planner",
     "AbstractStreamFilter": "fairlib.core.interfaces.streaming",
     "AbstractTool": "fairlib.core.interfaces.tools",
-    "AbstractToolRegistry": "fairlib.core.interfaces.tools",
     "ToolRunContext": "fairlib.core.types",
     "AbstractMemory": "fairlib.core.interfaces.memory",
     "AbstractArtifactReGrounder": "fairlib.core.interfaces.memory",
@@ -264,7 +263,7 @@ _LAZY_LOAD_MAP = {
     "LoadBalancerAdapter": "fairlib.modules.mal.load_balancer_adapter",
     "ModelManager": "fairlib.modules.mal.model_manager",
     # Tool Components
-    "ToolRegistry": "fairlib.modules.action.tools.registry",
+    "ToolRegistry": "fairlib.core.tool_registry",
     "ToolExecutor": "fairlib.modules.action.executor",
     "AbstractToolExecutor": "fairlib.core.interfaces.executor",
     "ToolCallResult": "fairlib.core.types",
@@ -538,7 +537,6 @@ __all__ = [
     "AbstractPlanner",
     "AbstractStreamFilter",
     "AbstractTool",
-    "AbstractToolRegistry",
     "ToolRunContext",
     "AbstractMemory",
     "AbstractArtifactReGrounder",
@@ -731,7 +729,7 @@ if TYPE_CHECKING:
     from fairlib.core.types import ModelCapabilities, ModelDescription
     from fairlib.core.interfaces.planner import AbstractPlanner
     from fairlib.core.interfaces.streaming import AbstractStreamFilter
-    from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+    from fairlib.core.interfaces.tools import AbstractTool
     from fairlib.core.types import (
         ToolRunContext,
         StringInput,
@@ -880,7 +878,7 @@ if TYPE_CHECKING:
     from fairlib.core.interfaces.executor import AbstractToolExecutor
     from fairlib.core.types import ToolCallResult
     from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.core.tool_registry import ToolRegistry
 
     # Built-in & Custom Tools
     from fairlib.modules.action.tools.builtin_tools.safe_calculator import (

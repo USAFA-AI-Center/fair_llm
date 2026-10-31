@@ -21,8 +21,9 @@ from fairlib.core.events import (
     ToolCallPreEvent,
 )
 from fairlib.core.interfaces.executor import AbstractToolExecutor
-from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Action
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     SideEffect,
     StringInput,
@@ -31,7 +32,6 @@ from fairlib.core.types import (
     ToolOutput,
 )
 from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
 
 
 class _Tracker:
@@ -249,34 +249,28 @@ async def test_unknown_tool_is_a_barrier_and_typed_failure():
 
 
 @pytest.mark.asyncio
-async def test_registered_tool_missing_side_effect_does_not_raise_across_batch():
-    # Scheduling reads side_effect before _arun_one's capture, so a tool a
-    # custom registry holds without the required attribute must not raise
-    # across the batch boundary; it falls back to the conservative MUTATING
-    # barrier and its own call still runs and succeeds.
-    class _Holding(AbstractToolRegistry):
-        def __init__(self) -> None:
-            self._tools: dict[str, AbstractTool] = {}
-
-        def _register_tool(self, tool: AbstractTool) -> None:
-            self._tools[tool.name] = tool
-
-        def get_all_tools(self) -> dict[str, AbstractTool]:
-            return dict(self._tools)
-
+async def test_side_effect_reassigned_after_registration_is_a_barrier():
+    """A registered tool whose side_effect is no longer a member runs alone."""
     tracker = _Tracker()
-    malformed = _InstrumentedTool("noattr", SideEffect.READ_ONLY, tracker)
-    del malformed.side_effect
-    registry = _Holding()
-    registry.register_tool(_InstrumentedTool("r0", SideEffect.READ_ONLY, tracker))
-    registry.register_tool(malformed)
-    ex = ToolExecutor(registry, parallel_read_only=True, max_parallel_tools=8)
+    reassigned = _InstrumentedTool("m", SideEffect.READ_ONLY, tracker)
+    tools = [
+        _InstrumentedTool("r0", SideEffect.READ_ONLY, tracker),
+        _InstrumentedTool("r1", SideEffect.READ_ONLY, tracker),
+        reassigned,
+        _InstrumentedTool("r2", SideEffect.READ_ONLY, tracker),
+        _InstrumentedTool("r3", SideEffect.READ_ONLY, tracker),
+    ]
+    ex = _executor(*tools, tracker=tracker)
+    reassigned.side_effect = "oops"  # type: ignore[assignment]
 
-    results = await ex.aexecute_batch(_calls("r0", "noattr"))
+    results = await ex.aexecute_batch(_calls("r0", "r1", "m", "r2", "r3"))
 
-    assert [r.tool_name for r in results] == ["r0", "noattr"]
+    assert [r.tool_name for r in results] == ["r0", "r1", "m", "r2", "r3"]
     assert all(r.succeeded for r in results)
-    assert results[1].side_effect == SideEffect.MUTATING
+    assert results[2].side_effect is SideEffect.MUTATING
+    # Two read groups of two with the reassigned call alone between them: any
+    # overlap with a read would push the high-water mark to 3 or more.
+    assert tracker.max_in_flight == 2
 
 
 @pytest.mark.asyncio

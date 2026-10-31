@@ -37,7 +37,7 @@ _SUITE_IMPORTS: Mapping[str, Set[str]] = {
     "tools.py": {
         "fairlib.modules.action.executor",
         "fairlib.modules.action.tools.composite_registry",
-        "fairlib.modules.action.tools.registry",
+        "fairlib.core.tool_registry",
         "fairlib.modules.security",
     },
     "chat_models.py": {"fairlib.modules.security.basic_security_manager"},

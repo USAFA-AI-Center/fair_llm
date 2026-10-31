@@ -16,6 +16,7 @@ from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.prompts import Example, PromptBuilder
 from fairlib.core.prompts.models import PromptContent
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     ReplyFormat,
     SideEffect,
@@ -23,7 +24,6 @@ from fairlib.core.types import (
     TextResult,
     ToolOutput,
 )
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.example_turns import (
     json_example_turns,
     strip_assistant_labels,

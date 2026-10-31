@@ -56,7 +56,6 @@ from pydantic import BaseModel, Field
 from fairlib import (
     AbstractChatModel,
     AbstractTool,
-    AbstractToolRegistry,
     BasicSecurityManager,
     BoundedRunEvent,
     CapabilityBag,
@@ -113,7 +112,7 @@ class ShareNoteTool(AbstractTool):
 
 def build_secure_agent(
     llm: AbstractChatModel,
-    registry: AbstractToolRegistry,
+    registry: ToolRegistry,
     *,
     grants: CapabilityBag = CapabilityBag(),
 ) -> SimpleAgent:
@@ -130,7 +129,7 @@ def build_secure_agent(
 
 def build_isolated_agent(
     llm: AbstractChatModel,
-    registry: AbstractToolRegistry,
+    registry: ToolRegistry,
     manager: Optional[BasicSecurityManager],
 ) -> SimpleAgent:
     """Run the registry's tools under manager, or under no security manager at all."""

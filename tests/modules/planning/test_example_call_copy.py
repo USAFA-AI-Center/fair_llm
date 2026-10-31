@@ -14,8 +14,8 @@ from fairlib.core.errors import PlannerParseError
 from fairlib.core.message import ToolCallBatch
 from fairlib.core.prompts import render_schema_example, render_schema_hint
 from fairlib.core.tool_input_schema import FinalAnswerInput
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ReplyFormat
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.key_value_reply import key_value_example_call
 from fairlib.modules.planning.react_planner import ReActPlanner, _json_example_call
 from tests.core.test_prompt_builder import _SHIPPED_HINTS

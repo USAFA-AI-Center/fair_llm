@@ -26,8 +26,8 @@ from fairlib.core.events import (
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import FinalAnswer, Message
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ModelCapabilities, ModelDescription, ReplyFormat
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.react_planner import ReActPlanner
 
 KV_COMPLETION = (

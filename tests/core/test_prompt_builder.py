@@ -25,8 +25,8 @@ from fairlib.core.prompts import (
     PromptBuilder,
     RoleDefinition,
 )
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
-from fairlib.modules.action.tools.registry import ToolRegistry
 
 
 class _EchoTool(AbstractTool):

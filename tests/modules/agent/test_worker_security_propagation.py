@@ -31,6 +31,7 @@ from fairlib.core.message import Message
 from fairlib.core.sandbox import CODE_RUN_ENTRY_POINT, IsolationLevel
 from fairlib.core.security_context import current_security_manager
 from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     ModelCapabilities,
     ModelDescription,
@@ -40,7 +41,6 @@ from fairlib.core.types import (
     ToolOutput,
 )
 from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.factory import AgentFactory
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_manager import build_worker_manager

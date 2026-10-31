@@ -13,8 +13,8 @@ from fairlib.core.message import (
 if TYPE_CHECKING:
     from fairlib.core.event_bus import AgentEventBus
     from fairlib.core.interfaces.llm import AbstractChatModel
-    from fairlib.core.interfaces.tools import AbstractToolRegistry
     from fairlib.core.prompts.models import PromptCapture, PromptContent
+    from fairlib.core.tool_registry import ToolRegistry
 
 
 class AbstractPlanner(abc.ABC):
@@ -65,7 +65,7 @@ class AbstractPlanner(abc.ABC):
         return None
 
     @property
-    def tool_registry(self) -> Optional["AbstractToolRegistry"]:
+    def tool_registry(self) -> Optional["ToolRegistry"]:
         """The registry whose tool catalog this planner offers the model.
 
         When present, the executor paired with this planner must dispatch

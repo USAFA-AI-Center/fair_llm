@@ -2361,7 +2361,7 @@ _UNWRITABLE_IDS = [
 
 @pytest.mark.parametrize("name", _UNWRITABLE_NAMES, ids=_UNWRITABLE_IDS)
 def test_the_name_check_refuses_the_names_register_tool_refuses(name):
-    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.core.tool_registry import ToolRegistry
 
     report = check_tool_conformance(_case(_NamedEcho(name)))
     # No rendered report in the message: a lone surrogate cannot cross to
@@ -2400,7 +2400,7 @@ def test_the_name_check_passes_a_name_the_registry_accepts(name):
 
 
 def test_the_name_check_and_register_tool_agree():
-    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.core.tool_registry import ToolRegistry
 
     def registers(name: str) -> bool:
         try:

@@ -12,6 +12,7 @@ from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolBatchScheduledEvent, ToolCallRetryEvent
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Action, FinalAnswer, Thought, ToolCallBatch
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     SideEffect,
     StringInput,
@@ -20,7 +21,6 @@ from fairlib.core.types import (
     ToolOutput,
 )
 from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
 
 _MAX_TOOL_RETRY_AFTER_SECONDS = 60.0
 

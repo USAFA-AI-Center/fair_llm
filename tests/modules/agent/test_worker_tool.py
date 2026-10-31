@@ -28,9 +28,9 @@ from fairlib.core.errors import (
 )
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.message import Action
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, WorkerSummaryResult
 from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.worker_tool import WorkerAgentTool, WorkerSubtaskInput
 
 
@@ -483,9 +483,9 @@ def test_attenuation_rejects_widening_worker_bag():
 def test_attenuation_installs_child_bag_on_worker_executor():
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.interfaces.tools import AbstractTool
+    from fairlib.core.tool_registry import ToolRegistry
     from fairlib.core.types import StringInput, TextResult
     from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.action.tools.registry import ToolRegistry
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
     class _OkTool(AbstractTool):
@@ -532,9 +532,9 @@ def test_attenuation_does_not_mutate_shared_parent_security_manager():
     """Regression: child bag install must not rewrite the parent's grants."""
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.interfaces.tools import AbstractTool
+    from fairlib.core.tool_registry import ToolRegistry
     from fairlib.core.types import StringInput, TextResult
     from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.action.tools.registry import ToolRegistry
     from fairlib.modules.agent.worker_manager import _propagate_security_manager
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
@@ -604,6 +604,7 @@ def test_default_requested_bag_empty_paths_hosts_and_worker_model():
     from fairlib.core.interfaces.llm import AbstractChatModel
     from fairlib.core.interfaces.tools import AbstractTool
     from fairlib.core.message import Message
+    from fairlib.core.tool_registry import ToolRegistry
     from fairlib.core.types import (
         ModelCapabilities,
         ModelDescription,
@@ -611,7 +612,6 @@ def test_default_requested_bag_empty_paths_hosts_and_worker_model():
         TextResult,
     )
     from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.action.tools.registry import ToolRegistry
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
     class _Echo(AbstractTool):
@@ -872,9 +872,9 @@ def test_nested_worker_cannot_recover_tool_absent_from_delegator():
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.errors import CapabilityAttenuationError
     from fairlib.core.interfaces.tools import AbstractTool
+    from fairlib.core.tool_registry import ToolRegistry
     from fairlib.core.types import StringInput, TextResult
     from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.action.tools.registry import ToolRegistry
     from fairlib.modules.agent.worker_manager import _wire_isolation, _worker_ceilings
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 

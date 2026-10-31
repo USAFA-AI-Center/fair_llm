@@ -999,8 +999,8 @@ def _through_executor(
     tool: AbstractTool, manager: Any, tool_input: Any, bus: Any = None
 ) -> str:
     """Dispatch one call the way an agent does, with the executor on bus."""
+    from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.action.tools.registry import ToolRegistry
 
     registry = ToolRegistry()
     registry.register_tool(tool)

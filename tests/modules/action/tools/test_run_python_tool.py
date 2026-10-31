@@ -45,10 +45,10 @@ from fairlib.core.sandbox import (
     is_bounded_entry_point,
 )
 from fairlib.core.security_context import security_manager_scope
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools import run_python_tool as rpt
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.action.tools.run_python_tool import (
     PythonRunResult,
     RunPythonInput,
