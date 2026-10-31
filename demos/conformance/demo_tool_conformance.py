@@ -152,10 +152,10 @@ def build_case(tool: AbstractTool, watched: Path, label: str) -> ToolConformance
 
 def print_report(report: ConformanceReport) -> None:
     print(report.render())
-    if report.skipped:
+    if report.not_observed:
         print(
-            "(skipped means the suite could not observe that property on this "
-            "sample; a skipped line is never a pass)"
+            "(not_observed means the suite could not see that property on this "
+            "sample; such a line is never a pass)"
         )
     print()
 

@@ -303,7 +303,7 @@ What stays open:
   `validate_network_egress` asks `check_host_capability`. A manager that
   overrides `validate_network_egress` (to add an allowlist) or a `check_*`
   method keeps the bag rule itself; the security-manager conformance suite
-  (`check_security_manager_conformance`) fails one that does not.
+  (`check_conformance` with a `SecurityManagerCase`) fails one that does not.
 - A custom manager whose `arun_bounded` runs tool children without
   fairlib's bounded worker does not bind the level `current_isolation()`
   reads in the child: it stays `None` there, so `ShellTool` refuses under

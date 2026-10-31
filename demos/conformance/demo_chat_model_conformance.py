@@ -32,10 +32,10 @@ You will see:
     not forward, construction because settings cannot build a wrapper, and
     response_schema_handling because it forwards the capabilities that
     declare response_schema but not the schema dialect behind them. Each
-    report is printed from its findings: a passed check by name, a failed
-    or skipped one with its detail. A skipped line is never a pass. Because
-    the case declares the greedy model deterministic, sync_async_parity and
-    streaming_consistency compare reply content instead of skipping.
+    report is printed from its findings: a passed check by name, any other
+    with its detail. A not-observed line is never a pass. Because the case
+    declares the greedy model deterministic, sync_async_parity and
+    streaming_consistency compare reply content.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -197,16 +197,19 @@ def print_report(report: ConformanceReport) -> None:
     """Print a report from its typed findings, one line per check."""
     print(
         f"{report.subject}: {len(report.findings)} checks, "
-        f"{len(report.failures)} failed, {len(report.skipped)} skipped"
+        f"{len(report.failures)} failed, {len(report.not_observed)} not observed"
     )
     finding: ConformanceFinding
     for finding in report.findings:
         if finding.status is CheckStatus.FAILED:
             print(f"  FAILED  {finding.check}: {finding.detail}")
-        elif finding.status is CheckStatus.SKIPPED:
-            # A skipped check is one the suite could not observe on this
-            # transport; it is never a pass.
-            print(f"  skipped {finding.check}: {finding.detail}")
+        elif finding.status is CheckStatus.NOT_OBSERVED:
+            # A check the suite could not see on this transport; it is never
+            # a pass, and the report is not proven while one stands.
+            print(f"  not observed {finding.check}: {finding.detail}")
+        elif finding.status is CheckStatus.NOT_APPLICABLE:
+            # The model's own declaration rules this check out.
+            print(f"  not applicable {finding.check}: {finding.detail}")
         else:
             print(f"  passed  {finding.check}")
     print()

@@ -3,14 +3,12 @@
 
 Every check is written against the AbstractSecurityManager contract in
 fairlib.core.interfaces.security, never against a particular manager. A
-case names the manager and gives a factory; the suite calls the factory
-once per check, so each check holds a fresh manager and none sees another
-check's bag. A check never raises: its verdict is a ConformanceFinding, and
-the findings for one manager form a ConformanceReport, as in the tool
-suite. The suite is pytest-free, opens no socket and starts no process: a
-bounded run is asked only for a level the manager says it does not reach,
-or inside a bounded child, which the contract refuses before anything
-starts.
+case gives a factory; the suite calls it once per check, so each check holds
+a fresh manager and none sees another check's bag. The suite opens no socket
+and starts no process: a bounded run is asked only for a level the manager
+says it does not reach, or inside a bounded child, which the contract refuses
+before anything starts. A check touches the manager synchronously, so each
+one runs whole off the loop, under the case's bound.
 """
 
 from __future__ import annotations
@@ -21,11 +19,8 @@ import threading
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Tuple
 
-from fairlib.conformance.tools import (
-    CheckStatus,
-    ConformanceFinding,
-    ConformanceReport,
-)
+from fairlib.conformance._report import CheckStatus, ConformanceFinding
+from fairlib.conformance._runner import Check, ConformanceCase, Suite, touch
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
     CapabilityDeniedError,
@@ -46,26 +41,13 @@ from fairlib.core.sandbox import IsolationLevel, isolation_satisfies
 from fairlib.core.security_context import _bind_isolation
 
 
-@dataclass(frozen=True)
-class SecurityManagerConformanceCase:
-    """A manager to check: a name for the report and a factory for a fresh manager.
+@dataclass(frozen=True, kw_only=True)
+class SecurityManagerCase(ConformanceCase[AbstractSecurityManager]):
+    """A manager to check.
 
-    make_manager returns a new manager each time it is called, built as the
-    application builds it; the suite fails the case when two calls return
-    the same object. A make_manager that is not callable is refused with
-    ConfigurationError when the case is built.
+    make returns a new manager each time it is called, built as the
+    application builds it.
     """
-
-    name: str
-    make_manager: Callable[[], AbstractSecurityManager]
-
-    def __post_init__(self) -> None:
-        if not callable(self.make_manager):
-            raise ConfigurationError(
-                f"SecurityManagerConformanceCase.make_manager is a "
-                f"{type_name(self.make_manager)}; it is a callable that returns a "
-                "new manager each time it is called."
-            )
 
 
 # A probe for each axis: the check's name, the call, its grant kind and the
@@ -114,8 +96,12 @@ def _failed(check: str, detail: str) -> ConformanceFinding:
     return ConformanceFinding(check, CheckStatus.FAILED, detail)
 
 
-def _skipped(check: str, detail: str) -> ConformanceFinding:
-    return ConformanceFinding(check, CheckStatus.SKIPPED, detail)
+def _not_applicable(check: str, detail: str) -> ConformanceFinding:
+    return ConformanceFinding(check, CheckStatus.NOT_APPLICABLE, detail)
+
+
+def _not_observed(check: str, detail: str) -> ConformanceFinding:
+    return ConformanceFinding(check, CheckStatus.NOT_OBSERVED, detail)
 
 
 def _raised(exc: BaseException) -> str:
@@ -182,7 +168,7 @@ def _check_none_permits_every_axis(
 ) -> ConformanceFinding:
     check = "none_permits_every_axis"
     if manager.get_capability_bag() is not None:
-        return _skipped(check, "the manager is built holding a bag")
+        return _not_observed(check, "the manager is built holding a bag")
     for axis, call, _, _ in _AXES:
         try:
             call(manager)
@@ -197,7 +183,7 @@ def _check_empty_bag_denies_every_axis(
     check = "empty_bag_denies_every_axis"
     bagged = _bagged(manager, CapabilityBag())
     if bagged is None:
-        return _skipped(check, "the manager holds no bag")
+        return _not_applicable(check, "the manager holds no bag")
     for axis, call, kind, resource in _AXES:
         try:
             call(bagged)
@@ -233,12 +219,14 @@ def _check_egress_reaches_host_check(
     try:
         manager.check_host_capability = recording  # type: ignore[method-assign]
     except (AttributeError, TypeError):
-        return _skipped(check, "the manager's check_host_capability cannot be observed")
+        return _not_observed(
+            check, "the manager's check_host_capability cannot be observed"
+        )
     try:
         manager.validate_network_egress(_PROBE_HOST, _PROBE_PORT)
     except EgressPolicyDeniedError:
         if not seen:
-            return _skipped(
+            return _not_observed(
                 check,
                 f"the manager's allowlist refused the probe address "
                 f"{_PROBE_HOST}:{_PROBE_PORT} before its host check, so whether "
@@ -332,7 +320,9 @@ def _check_levels_and_bounded_runs_consistent(
             "refused",
         )
     if not missing:
-        return _passed(check, "every level is reachable; no run was asked for")
+        return _not_applicable(
+            check, "every level is reachable, so there is no refusal to prove"
+        )
     return _passed(
         check,
         "a run at each unreached level is refused: "
@@ -357,7 +347,7 @@ def _check_nested_bounded_run_refused(
 ) -> ConformanceFinding:
     """Every bounded-run entry refuses a run requested inside a bounded child.
 
-    Run in-process on every platform: the check binds the bounded level in
+    Run in this process on every platform: the check binds the bounded level in
     a copy of its context, as fairlib's child worker does, and asks each of
     the four entries for a run of fairlib's own echo there. A refusal from
     a manager that runs nothing bounded passes too: it never nests.
@@ -408,72 +398,75 @@ def _in_a_bounded_child(call: Callable[[], object]) -> Optional[str]:
     return verdict[0]
 
 
-_CHECKS: Tuple[
-    Tuple[str, Callable[[AbstractSecurityManager], ConformanceFinding]], ...
-] = (
-    ("bag_refused_or_stored", _check_bag_refused_or_stored),
-    ("none_permits_every_axis", _check_none_permits_every_axis),
-    ("empty_bag_denies_every_axis", _check_empty_bag_denies_every_axis),
-    ("egress_reaches_host_check", _check_egress_reaches_host_check),
-    ("with_capability_bag_derives", _check_with_capability_bag_derives),
-    ("validate_input_returns_bool", _check_validate_input_returns_bool),
-    ("levels_and_bounded_runs_consistent", _check_levels_and_bounded_runs_consistent),
-    ("bind_event_bus_accepts", _check_bind_event_bus_accepts),
-    ("nested_bounded_run_refused", _check_nested_bounded_run_refused),
+_ManagerCheck = Callable[[AbstractSecurityManager], ConformanceFinding]
+
+
+def _off_loop(
+    name: str, duty: str, check: _ManagerCheck
+) -> Check[SecurityManagerCase, AbstractSecurityManager]:
+    """A check of the table, run whole on a worker thread under the case's bound."""
+
+    async def run(
+        case: SecurityManagerCase, manager: AbstractSecurityManager
+    ) -> ConformanceFinding:
+        return await touch(case, lambda: check(manager))
+
+    return Check(name=name, duty=duty, run=run)
+
+
+_CHECKS: Tuple[Check[SecurityManagerCase, AbstractSecurityManager], ...] = (
+    _off_loop(
+        "bag_refused_or_stored",
+        "AbstractSecurityManager.set_capability_bag",
+        _check_bag_refused_or_stored,
+    ),
+    _off_loop(
+        "none_permits_every_axis",
+        "AbstractSecurityManager.check_tool_capability",
+        _check_none_permits_every_axis,
+    ),
+    _off_loop(
+        "empty_bag_denies_every_axis",
+        "AbstractSecurityManager.check_tool_capability",
+        _check_empty_bag_denies_every_axis,
+    ),
+    _off_loop(
+        "egress_reaches_host_check",
+        "AbstractSecurityManager.validate_network_egress",
+        _check_egress_reaches_host_check,
+    ),
+    _off_loop(
+        "with_capability_bag_derives",
+        "AbstractSecurityManager.with_capability_bag",
+        _check_with_capability_bag_derives,
+    ),
+    _off_loop(
+        "validate_input_returns_bool",
+        "AbstractSecurityManager.validate_input",
+        _check_validate_input_returns_bool,
+    ),
+    _off_loop(
+        "levels_and_bounded_runs_consistent",
+        "AbstractSecurityManager.available_levels",
+        _check_levels_and_bounded_runs_consistent,
+    ),
+    _off_loop(
+        "bind_event_bus_accepts",
+        "AbstractSecurityManager.bind_event_bus",
+        _check_bind_event_bus_accepts,
+    ),
+    _off_loop(
+        "nested_bounded_run_refused",
+        "AbstractSecurityManager.run_bounded",
+        _check_nested_bounded_run_refused,
+    ),
+)
+
+SUITE: Suite[SecurityManagerCase, AbstractSecurityManager] = Suite(
+    interface="AbstractSecurityManager",
+    checks=_CHECKS,
+    subject_type=AbstractSecurityManager,
 )
 
 
-def _run(
-    case: SecurityManagerConformanceCase,
-    name: str,
-    check: Callable[[AbstractSecurityManager], ConformanceFinding],
-) -> ConformanceFinding:
-    try:
-        manager = case.make_manager()
-    except Exception as exc:
-        return _failed(name, f"make_manager raised {_raised(exc)}")
-    if not exact_isinstance(manager, AbstractSecurityManager):
-        return _failed(name, f"make_manager returned a {type_name(manager)}")
-    try:
-        return check(manager)
-    except Exception as exc:
-        return _failed(name, f"the check raised {_raised(exc)}")
-
-
-def check_security_manager_conformance(
-    case: SecurityManagerConformanceCase,
-) -> ConformanceReport:
-    """Run every check, each on a fresh manager from the case, and return the report.
-
-    The factory is called twice first: when both calls return the same
-    object, every check fails, since a check would see another's bag.
-    Nothing the manager raises escapes, except KeyboardInterrupt and
-    SystemExit.
-    """
-    try:
-        first = case.make_manager()
-        second = case.make_manager()
-    except Exception as exc:
-        detail = f"make_manager raised {_raised(exc)}"
-        return ConformanceReport(
-            case.name,
-            tuple(_failed(name, detail) for name, _ in _CHECKS),
-        )
-    if first is second:
-        detail = (
-            "make_manager returned the same object twice; each check needs a "
-            "fresh manager"
-        )
-        return ConformanceReport(
-            case.name,
-            tuple(_failed(name, detail) for name, _ in _CHECKS),
-        )
-    return ConformanceReport(
-        case.name, tuple(_run(case, name, check) for name, check in _CHECKS)
-    )
-
-
-__all__ = [
-    "SecurityManagerConformanceCase",
-    "check_security_manager_conformance",
-]
+__all__ = ["SecurityManagerCase"]

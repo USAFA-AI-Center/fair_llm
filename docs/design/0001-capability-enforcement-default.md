@@ -27,7 +27,8 @@ is `None` and deny anything a bag does not grant, and its
 no bag: its `set_capability_bag` refuses one with `ConfigurationError`, so a
 manager that holds bags implements `get_capability_bag`, `set_capability_bag`
 and `with_capability_bag` and inherits the checks. The security-manager
-conformance suite (`fairlib.conformance.check_security_manager_conformance`)
+conformance suite (`fairlib.conformance.check_conformance` with a
+`SecurityManagerCase`)
 checks a manager against this contract. An empty bag is an enforcement policy,
 never shorthand for `None`.
 Other configured controls, such as the egress allowlist and input validation,

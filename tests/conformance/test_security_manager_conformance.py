@@ -3,16 +3,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
 from typing import Any, Mapping, Optional
 
 import pytest
 
 from fairlib.conformance import (
     CheckStatus,
-    SecurityManagerConformanceCase,
-    check_security_manager_conformance,
+    SecurityManagerCase,
+    check_conformance,
 )
-from fairlib.conformance.security_managers import _CHECKS
+from fairlib.conformance.security_managers import SUITE
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
     CapabilityDeniedError,
@@ -135,15 +137,15 @@ class _RefusesTheBus(_Bare):
 
 
 def _findings(manager_class) -> dict:
-    report = check_security_manager_conformance(
-        SecurityManagerConformanceCase(name="probe", make_manager=manager_class)
+    report = asyncio.run(
+        check_conformance(SecurityManagerCase(make=manager_class, name="probe"))
     )
     return {finding.check: finding for finding in report.findings}
 
 
 def test_basic_security_manager_passes_every_check() -> None:
     findings = _findings(BasicSecurityManager)
-    assert set(findings) == {name for name, _ in _CHECKS}
+    assert set(findings) == {check.name for check in SUITE.checks}
     failed = {
         k: f.detail for k, f in findings.items() if f.status is CheckStatus.FAILED
     }
@@ -184,11 +186,22 @@ def test_a_manager_that_breaks_a_rule_fails_that_check(manager_class, check) -> 
     assert not others
 
 
+class _ReachesEveryLevel(_Bare):
+    def available_levels(self) -> frozenset:
+        return frozenset(IsolationLevel)
+
+
+def test_a_manager_reaching_every_level_has_no_refusal_to_prove() -> None:
+    finding = _findings(_ReachesEveryLevel)["levels_and_bounded_runs_consistent"]
+    assert finding.status is CheckStatus.NOT_APPLICABLE
+    assert "every level" in finding.detail
+
+
 def test_a_factory_returning_one_object_twice_fails_the_case() -> None:
     shared = BasicSecurityManager()
     findings = _findings(lambda: shared)
     assert {f.status for f in findings.values()} == {CheckStatus.FAILED}
-    assert all("fresh manager" in f.detail for f in findings.values())
+    assert all("fresh subject" in f.detail for f in findings.values())
 
 
 class _AllowlistFirst(_Bare):
@@ -212,9 +225,9 @@ class _AllowlistAdmitsTheProbeSkipsTheHostCheck(_AllowlistAdmitsTheProbe):
             raise EgressPolicyDeniedError("not allowlisted", host=host, port=port)
 
 
-def test_an_allowlist_refusing_the_probe_skips_the_egress_check() -> None:
+def test_an_allowlist_refusing_the_probe_leaves_the_egress_check_not_observed() -> None:
     finding = _findings(_AllowlistFirst)["egress_reaches_host_check"]
-    assert finding.status is CheckStatus.SKIPPED
+    assert finding.status is CheckStatus.NOT_OBSERVED
     assert "conformance.invalid:443" in finding.detail
     assert "allow" in finding.detail and "not checked" in finding.detail
 
@@ -230,5 +243,77 @@ def test_an_allowlist_that_admits_the_probe_is_checked() -> None:
 def test_a_case_refuses_a_factory_that_is_not_callable(factory: Any) -> None:
     """A manager or a name in place of its factory is refused when the case is built."""
     made = factory() if callable(factory) else factory
-    with pytest.raises(ConfigurationError, match="make_manager"):
-        SecurityManagerConformanceCase("bad", made)  # type: ignore[arg-type]
+    with pytest.raises(ConfigurationError, match="make"):
+        SecurityManagerCase(make=made)
+
+
+class _BuiltHoldingABag(_Storing):
+    def __init__(self) -> None:
+        super().__init__()
+        self._bag = CapabilityBag()
+
+
+def test_a_manager_built_holding_a_bag_leaves_the_no_bag_rule_not_observed() -> None:
+    finding = _findings(_BuiltHoldingABag)["none_permits_every_axis"]
+    assert finding.status is CheckStatus.NOT_OBSERVED
+
+
+class _SealedHostCheck(_Bare):
+    """Its host check cannot be replaced, so the suite cannot record the call."""
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise AttributeError(name)
+
+
+def test_a_host_check_that_cannot_be_recorded_is_not_observed() -> None:
+    finding = _findings(_SealedHostCheck)["egress_reaches_host_check"]
+    assert finding.status is CheckStatus.NOT_OBSERVED
+
+
+def test_a_manager_that_refuses_a_bag_does_not_reach_the_empty_bag_rule() -> None:
+    """The refusal is the manager's own answer, so the rule does not apply; it is no gap."""
+    findings = _findings(_Bare)
+    finding = findings["empty_bag_denies_every_axis"]
+    assert finding.status is CheckStatus.NOT_APPLICABLE
+    assert "holds no bag" in finding.detail
+
+
+def test_a_bare_subclass_conforms_with_its_declared_gaps_not_applicable() -> None:
+    """A manager that refuses a bag has nothing unobserved, so the report is proven."""
+    report = asyncio.run(check_conformance(SecurityManagerCase(make=_Bare)))
+    assert report.ok, report.render()
+    assert report.subject == "_Bare"
+    assert report.interface == "AbstractSecurityManager"
+
+
+class _ValidateBlocks(_Bare):
+    def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
+        time.sleep(30)
+        return True
+
+
+def test_a_manager_that_blocks_is_a_finding_within_the_bound() -> None:
+    started = time.perf_counter()
+    report = asyncio.run(
+        check_conformance(
+            SecurityManagerCase(make=_ValidateBlocks, timeout_seconds=0.2)
+        )
+    )
+    assert time.perf_counter() - started < 10
+    (finding,) = [f for f in report.failures]
+    assert finding.check == "validate_input_returns_bool"
+    assert "timeout_seconds" in finding.detail
+
+
+def test_an_awaitable_factory_is_awaited() -> None:
+    async def make() -> _Bare:
+        return _Bare()
+
+    report = asyncio.run(check_conformance(SecurityManagerCase(make=make)))
+    assert report.ok, report.render()
+
+
+def test_a_factory_that_returns_no_manager_fails_every_check() -> None:
+    report = asyncio.run(check_conformance(SecurityManagerCase(make=object)))
+    assert {f.status for f in report.findings} == {CheckStatus.FAILED}
+    assert "AbstractSecurityManager" in report.findings[0].detail

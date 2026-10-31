@@ -11,10 +11,11 @@ so it can be imported from any test runner, a notebook, or a demo.
 Static checks read the declared contract attributes and the catalog entry
 the prompt builder renders from the input schema. Behavioral checks run the
 tool on the sample input a ToolConformanceCase supplies and are reported as
-skipped when the case supplies none, so a tool that needs a live service
+not observed when the case supplies none, so a tool that needs a live service
 still gets its declaration checked. A check that could not observe the
-property it names reports skipped, never passed, so a green line is always
-evidence.
+property it names reports not observed, never passed, so a green line is
+always evidence and a report holding one is not proven. A check the tool's
+own declaration rules out reports not applicable.
 
 The tool under test is untrusted: every attribute is read under a guard,
 every rendered text is measured as an exact str, and a case may set
@@ -24,8 +25,8 @@ reads, runs on a worker thread under the same bound, so a property that
 blocks (time.sleep, a synchronous socket, a spin) is a timed-out finding,
 never a hung loop. A tool body that blocks the thread without ever yielding
 cannot be preempted from inside the loop; that hang is a property of
-running the tool at all, and the loop check reports the shape when it can
-see it.
+running the tool at all, and the loop check finds the shape when the call
+returns.
 
 The executor the backstop check builds carries the case's security
 manager, or the one bound where the suite runs (security_manager_scope)
@@ -41,7 +42,7 @@ in-process: every behavioral check dispatches it through a ToolExecutor
 built with the case's security manager, the way an agent does, and reads
 the rendered observation. Where that manager does not reach the level the
 dispatch requires on this host, or the case has no manager, those checks
-are skipped with the reason, since the tool cannot run here at all. The
+are not observed with the reason, since the tool cannot run here at all. The
 suite applies the executor's class rule first: an instance whose isolation
 does not satisfy its class's declared level fails the isolation check with
 the executor's reason, and its behavioral checks meet the executor's
@@ -52,15 +53,12 @@ likewise left to the executor, whose refusal is reported.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import inspect
 import json
 import os
 import sys
-import time
 import uuid
 from dataclasses import dataclass, field
-from enum import Enum
 from pathlib import Path
 from typing import (
     Awaitable,
@@ -79,7 +77,18 @@ from typing import (
 from pydantic import BaseModel, ValidationError
 from pydantic_core.core_schema import ErrorType
 
-from fairlib.conformance._bounded import CallDeadlineError, bounded_await, off_loop
+from fairlib.conformance._bounded import (
+    CallDeadlineError,
+    bounded_await,
+    largest_loop_gap,
+    loop_cooperation,
+    off_loop,
+)
+from fairlib.conformance._report import (
+    CheckStatus,
+    ConformanceFinding,
+    ConformanceReport,
+)
 from fairlib.core.errors import (
     ConfigurationError,
     SandboxUnavailableError,
@@ -120,7 +129,6 @@ from fairlib.core.security_context import (
     current_security_manager,
     security_manager_scope,
 )
-from fairlib.core.text_hygiene import log_safe
 from fairlib.core.tool_input_schema import (
     input_json_schema,
     input_schema_keys,
@@ -136,69 +144,9 @@ from fairlib.modules.action.executor import (
 from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
 from fairlib.modules.action.tools.registry import ToolRegistry
 
-# Wall-clock budget past which a call that never yields to the event loop is
-# a blocking body; shorter calls cannot be told apart from a cooperative one.
-_BLOCKING_BUDGET_SECONDS = 0.05
-_TICK_SECONDS = 0.005
 _SNIPPET_CHARS = 80
 
 _R = TypeVar("_R")
-
-
-class CheckStatus(Enum):
-    """The verdict of one check on one tool."""
-
-    PASSED = "passed"
-    FAILED = "failed"
-    SKIPPED = "skipped"
-
-
-@dataclass(frozen=True)
-class ConformanceFinding:
-    """One check's verdict and the detail that explains it."""
-
-    check: str
-    status: CheckStatus
-    detail: str = ""
-
-    def render(self) -> str:
-        # The detail can carry tool-authored text (a name, a capability, an
-        # exception message); log_safe keeps it one visible line so a control
-        # byte or newline cannot forge a report line on the reader's terminal.
-        line = f"{self.status.value:7} {self.check}"
-        return f"{line}: {log_safe(self.detail, 0)}" if self.detail else line
-
-
-@dataclass(frozen=True)
-class ConformanceReport:
-    """Every finding for one subject, in check order.
-
-    The subject is the name of what was checked: a tool for the tool
-    suite, a chat model for the adapter suite.
-    """
-
-    subject: str
-    findings: Tuple[ConformanceFinding, ...]
-
-    @property
-    def ok(self) -> bool:
-        """True when no check failed; skipped checks do not count against a tool."""
-        return not self.failures
-
-    @property
-    def failures(self) -> Tuple[ConformanceFinding, ...]:
-        return tuple(f for f in self.findings if f.status is CheckStatus.FAILED)
-
-    @property
-    def skipped(self) -> Tuple[ConformanceFinding, ...]:
-        return tuple(f for f in self.findings if f.status is CheckStatus.SKIPPED)
-
-    def render(self) -> str:
-        """One header line and one line per finding."""
-        verdict = "conforms" if self.ok else f"{len(self.failures)} failure(s)"
-        lines = [f"{log_safe(self.subject, 0)}: {verdict}"]
-        lines.extend("  " + f.render() for f in self.findings)
-        return "\n".join(lines)
 
 
 @dataclass(frozen=True)
@@ -213,14 +161,16 @@ class ToolConformanceCase:
     Attributes:
         tool: The tool under test, fully constructed.
         sample_input: A valid instance of the tool's input schema whose call
-            succeeds. None runs the static checks only.
+            succeeds. None runs the static checks only, and the behavioral
+            ones report not observed.
         expected_fragment: Text the rendered observation for sample_input must
-            contain; None skips that assertion.
+            contain; None leaves that assertion out.
         failing_input: A valid instance of the input schema the tool must
-            refuse with a ToolInvocationError. None skips the typed-failure
-            check.
+            refuse with a ToolInvocationError. None leaves the typed-failure
+            check not observed.
         watched_root: A directory a READ_ONLY or EXTERNAL_READ call must leave
-            unchanged. None skips the filesystem part of the side-effect check.
+            unchanged. None leaves out the filesystem part of the side-effect
+            check.
             The walk is linear in the tree and runs twice per check.
         reset: Called before every behavioral call of the tool, after the
             tool's own on_run_start, so a MUTATING tool whose sample can only
@@ -237,7 +187,7 @@ class ToolConformanceCase:
         label: A name for the report; the tool's name when None.
         security_manager: The manager the tool's dispatch meets. A tool that
             runs in a child is dispatched through a ToolExecutor built with
-            it, and its behavioral checks are skipped when it is None or
+            it, and its behavioral checks are not observed when it is None or
             does not reach the level the dispatch requires on this host. An
             in-process tool's acall runs with it bound, and the backstop
             check's executors carry it. None leaves an in-process tool as
@@ -359,7 +309,8 @@ class _Route:
     dispatched through a ToolExecutor rather than called in-process;
     in_child is True when the dispatch policy answered a child dispatch,
     and in_process is True only when it answered an in-process run;
-    unreachable is the skip reason when the dispatch cannot run here;
+    unreachable is the reason nothing is observed when the dispatch cannot
+    run here;
     undecided says why the policy gave no answer (the executor could not
     be built, or the class rule or the policy raised), so whether the tool
     runs in a child is unknown.
@@ -388,11 +339,11 @@ def _route(case: ToolConformanceCase) -> _Route:
     tool, with the case's executor manager) answers its own routing
     decision, under the name the tool is registered by, as every check
     dispatches it; the case's label only names the report. A
-    BoundedDispatch is a child run, skipped with the reason when the
+    BoundedDispatch is a child run, not observed with the reason when the
     manager does not reach its level; None is an in-process run, checked
     through the executor when the tool declares a level. When no manager is
     bound, a SandboxUnavailableError is the executor saying the dispatch
-    needs one, so the checks are skipped with its reason. The class rule
+    needs one, so the checks are not observed with its reason. The class rule
     the executor applies first, a refusal with a manager bound, and any
     other raise are left to the executor's dispatch, which reports them;
     each, and an executor that could not be built, is also recorded as
@@ -459,10 +410,10 @@ def _route(case: ToolConformanceCase) -> _Route:
 def _unreached(
     manager: AbstractSecurityManager, required: IsolationLevel, name: str
 ) -> str:
-    """The skip reason when manager does not reach required on this host, else empty.
+    """Why nothing is observed when manager does not reach required on this host, else empty.
 
-    An answer that is not a frozenset of levels is not a reason to skip:
-    the dispatch then meets the manager's own refusal, which is reported.
+    An answer that is not a frozenset of levels is no such reason: the
+    dispatch then meets the manager's own refusal, which is reported.
     """
     try:
         levels = manager.available_levels()
@@ -535,15 +486,19 @@ def _failed(check: str, detail: str) -> ConformanceFinding:
     return ConformanceFinding(check, CheckStatus.FAILED, detail)
 
 
-def _skipped(check: str, detail: str) -> ConformanceFinding:
-    return ConformanceFinding(check, CheckStatus.SKIPPED, detail)
+def _not_applicable(check: str, detail: str) -> ConformanceFinding:
+    return ConformanceFinding(check, CheckStatus.NOT_APPLICABLE, detail)
+
+
+def _not_observed(check: str, detail: str) -> ConformanceFinding:
+    return ConformanceFinding(check, CheckStatus.NOT_OBSERVED, detail)
 
 
 def _failure_text(exc: BaseException) -> str:
     if exact_isinstance(exc, asyncio.TimeoutError) or exact_isinstance(
         exc, CallDeadlineError
     ):
-        return "the call exceeded timeout_seconds"
+        return "a timeout: the call exceeded timeout_seconds"
     if exact_isinstance(exc, ResetHookError):
         return exception_text(exc)
     return f"{exception_type_name(exc)}: {exception_text(exc)}"
@@ -652,8 +607,8 @@ def _check_input_schema(case: ToolConformanceCase) -> ConformanceFinding:
 
 
 # The key the undeclared-key check adds; no schema declares it, since a
-# field's key is an identifier or its alias, and the check skips a schema
-# that does.
+# field's key is an identifier or its alias, and the check reports a schema
+# that does as not observed.
 _UNDECLARED_PROBE_KEY = "conformance probe: undeclared key"
 
 
@@ -668,11 +623,11 @@ def _check_undeclared_key(case: ToolConformanceCase) -> ConformanceFinding:
     except ConfigurationError as exc:
         return _failed(check, exception_text(exc))
     if declared.get("additionalProperties") is not False:
-        return _skipped(
+        return _not_applicable(
             check, "the input declares extra='allow'; the tool decides on other keys"
         )
     if _UNDECLARED_PROBE_KEY in input_schema_keys(schema):
-        return _skipped(check, "the input declares the probe's key")
+        return _not_observed(check, "the input declares the probe's key")
     base: object = {}
     if case.sample_input is not None:
         try:
@@ -799,8 +754,8 @@ def _check_isolation_declaration(case: ToolConformanceCase) -> ConformanceFindin
 def _check_executables(case: ToolConformanceCase) -> ConformanceFinding:
     """The host programs a tool declares resolve here, and only an isolated tool declares any.
 
-    A program this host lacks is a skip naming it, since another host may
-    have it; one that is found and refused is a failure. The resolution is
+    A program this host lacks is not observed, naming it, since another host
+    may have it; one that is found and refused is a failure. The resolution is
     fairlib's own backend's, on this host.
     """
     check = "executables"
@@ -817,12 +772,12 @@ def _check_executables(case: ToolConformanceCase) -> ConformanceFinding:
             "= IsolationLevel.ISOLATED or remove them",
         )
     if not sys.platform.startswith("linux"):
-        return _skipped(check, "declared programs resolve on Linux only")
+        return _not_observed(check, "declared programs resolve on Linux only")
     from fairlib.modules.security import bounded_runner
 
     missing = bounded_runner.missing_executables(tuple(declared))
     if missing:
-        return _skipped(check, f"not installed on this host: {', '.join(missing)}")
+        return _not_observed(check, f"not installed on this host: {', '.join(missing)}")
     try:
         bounded_runner.resolve_executables(list(declared), f"tool {case.tool.name!r}")
     except ConfigurationError as exc:
@@ -1047,7 +1002,7 @@ async def _check_returns_output_schema(case: ToolConformanceCase) -> Conformance
     check = "returns_output_schema"
     given = case.sample_input
     if given is None:
-        return _skipped(check, "no sample_input")
+        return _not_observed(check, "no sample_input")
     case_error = await off_loop(
         lambda: _case_input_error(case, given, "sample_input"), case.bounded
     )
@@ -1055,7 +1010,7 @@ async def _check_returns_output_schema(case: ToolConformanceCase) -> Conformance
         return _failed(check, case_error)
     route = await off_loop(lambda: _route(case), case.bounded)
     if route.unreachable:
-        return _skipped(check, route.unreachable)
+        return _not_observed(check, route.unreachable)
     if route.through_executor:
         return await _dispatched_output(case, given, check)
     try:
@@ -1112,7 +1067,7 @@ async def _check_typed_failure(case: ToolConformanceCase) -> ConformanceFinding:
     check = "typed_failure"
     given = case.failing_input
     if given is None:
-        return _skipped(check, "no failing_input")
+        return _not_observed(check, "no failing_input")
     case_error = await off_loop(
         lambda: _case_input_error(case, given, "failing_input"), case.bounded
     )
@@ -1120,7 +1075,7 @@ async def _check_typed_failure(case: ToolConformanceCase) -> ConformanceFinding:
         return _failed(check, case_error)
     route = await off_loop(lambda: _route(case), case.bounded)
     if route.unreachable:
-        return _skipped(check, route.unreachable)
+        return _not_observed(check, route.unreachable)
     # acall, not invoke, for a tool the dispatch policy runs in-process,
     # whether or not it declares a level: the executor would wrap a raw
     # exception at the boundary, and the tool's own typed error may chain
@@ -1230,7 +1185,7 @@ async def _check_side_effect_behaviour(case: ToolConformanceCase) -> Conformance
         lambda: getattr(case.tool, "side_effect", None), case.bounded
     )
     if not exact_isinstance(side_effect, SideEffect):
-        return _skipped(check, "side_effect not declared")
+        return _not_observed(check, "side_effect not declared")
     reaches = await off_loop(
         lambda: getattr(case.tool, "reaches_network", False), case.bounded
     )
@@ -1238,13 +1193,15 @@ async def _check_side_effect_behaviour(case: ToolConformanceCase) -> Conformance
         return _failed(
             check, "READ_ONLY but reaches_network is True; EXTERNAL_READ names that"
         )
-    if case.sample_input is None:
-        return _skipped(check, "no sample_input")
     if side_effect in (SideEffect.MUTATING, SideEffect.EXTERNAL):
-        return _skipped(check, f"{side_effect.value}: idempotence is not required")
+        return _not_applicable(
+            check, f"{side_effect.value}: idempotence is not required"
+        )
+    if case.sample_input is None:
+        return _not_observed(check, "no sample_input")
     route = await off_loop(lambda: _route(case), case.bounded)
     if route.unreachable:
-        return _skipped(check, route.unreachable)
+        return _not_observed(check, route.unreachable)
     watched_root = case.watched_root
     before = _fingerprint(watched_root) if watched_root is not None else None
     try:
@@ -1273,63 +1230,42 @@ async def _check_side_effect_behaviour(case: ToolConformanceCase) -> Conformance
 
 async def _check_cooperates_with_loop(case: ToolConformanceCase) -> ConformanceFinding:
     check = "acall_cooperates_with_the_loop"
-    if case.sample_input is None:
-        return _skipped(check, "no sample_input")
+    sample = case.sample_input
+    if sample is None:
+        return _not_observed(check, "no sample_input")
     route = await off_loop(lambda: _route(case), case.bounded)
     if route.unreachable:
-        return _skipped(check, route.unreachable)
-    ticks = 0
+        return _not_observed(check, route.unreachable)
 
-    async def ticker() -> None:
-        nonlocal ticks
-        while True:
-            await asyncio.sleep(_TICK_SECONDS)
-            ticks += 1
+    async def the_call() -> None:
+        # Inside the measure, so a plain def that blocks before it hands back
+        # its awaitable counts as well.
+        if route.through_executor:
+            await case._dispatch(sample, reset=False)
+        elif case.security_manager is None:
+            await case.bounded(case.tool.acall(sample))
+        else:
+            with security_manager_scope(case.security_manager):
+                await case.bounded(case.tool.acall(sample))
 
     try:
         case.prepare()
     except ResetHookError as exc:
         return _failed(check, _failure_text(exc))
-    task = asyncio.create_task(ticker())
-    started = time.perf_counter()
     try:
-        if route.through_executor:
-            await case._dispatch(case.sample_input, reset=False)
-        elif case.security_manager is None:
-            await case.bounded(case.tool.acall(case.sample_input))
-        else:
-            with security_manager_scope(case.security_manager):
-                await case.bounded(case.tool.acall(case.sample_input))
+        gap = await largest_loop_gap(the_call())
     except Exception as exc:
         return _failed(check, f"{_caller(route)} raised {_failure_text(exc)}")
-    finally:
-        elapsed = time.perf_counter() - started
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
-    if ticks == 0 and elapsed >= _BLOCKING_BUDGET_SECONDS:
-        return _failed(
-            check,
-            f"acall held the event loop for {elapsed * 1000:.0f} ms; "
-            "hand blocking work to a thread",
-        )
-    if ticks == 0:
-        return _skipped(
-            check,
-            f"{elapsed * 1000:.0f} ms is too fast to tell a blocking body from a cooperative one",
-        )
-    return _passed(
-        check, f"{elapsed * 1000:.0f} ms, {ticks} loop tick(s) during the call"
-    )
+    return loop_cooperation(check, "acall", gap)
 
 
 async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceFinding:
     check = "observation_backstop"
     if case.sample_input is None:
-        return _skipped(check, "no sample_input")
+        return _not_observed(check, "no sample_input")
     route = await off_loop(lambda: _route(case), case.bounded)
     if route.unreachable:
-        return _skipped(check, route.unreachable)
+        return _not_observed(check, route.unreachable)
     try:
         full, render_error = await _observe(case, route)
     except ResetHookError as exc:
@@ -1342,7 +1278,7 @@ async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceF
     # the cap sits above the marker's length and below the full observation.
     floor = len(OBSERVATION_TRUNCATION_MARKER) + 1
     if len(full) <= floor:
-        return _skipped(
+        return _not_observed(
             check, f"observation of {len(full)} chars is too short to cut with a marker"
         )
     cap = max(floor, len(full) // 2)
@@ -1499,7 +1435,7 @@ async def acheck_tool_conformance(case: ToolConformanceCase) -> ConformanceRepor
         subject = type_name(case.tool, "tool")
     except BaseException:
         subject = type_name(case.tool, "tool")
-    return ConformanceReport(subject, tuple(findings))
+    return ConformanceReport("AbstractTool", subject, tuple(findings))
 
 
 def check_tool_conformance(case: ToolConformanceCase) -> ConformanceReport:
@@ -1520,9 +1456,6 @@ def check_tool_conformance(case: ToolConformanceCase) -> ConformanceReport:
 
 
 __all__ = [
-    "CheckStatus",
-    "ConformanceFinding",
-    "ConformanceReport",
     "ResetHookError",
     "ToolConformanceCase",
     "acheck_tool_conformance",

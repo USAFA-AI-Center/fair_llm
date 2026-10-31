@@ -137,8 +137,9 @@ def test_contributing_carries_the_design_checklist_and_the_conformance_rules() -
     for name in (
         "check_chat_model_conformance",
         "check_tool_conformance",
-        "check_vector_store_conformance",
-        "check_security_manager_conformance",
+        "check_conformance",
+        "VectorStoreCase",
+        "SecurityManagerCase",
         "tests/modules/mal/conformance/",
     ):
         assert name in conformance, name

@@ -1,0 +1,44 @@
+# <NOT_REVIEWED>
+"""The one entry to conformance: a case goes in, a report comes out."""
+
+from __future__ import annotations
+
+from typing import Dict
+
+from fairlib.conformance._report import ConformanceReport
+from fairlib.conformance._runner import ConformanceCase, Suite, run_suite
+from fairlib.conformance.security_managers import SUITE as _SECURITY_MANAGERS
+from fairlib.conformance.security_managers import SecurityManagerCase
+from fairlib.conformance.vector_stores import SUITE as _VECTOR_STORES
+from fairlib.conformance.vector_stores import VectorStoreCase
+from fairlib.core.errors import ConfigurationError
+from fairlib.core.limits import type_name
+
+_SUITES: Dict[type, Suite] = {
+    SecurityManagerCase: _SECURITY_MANAGERS,
+    VectorStoreCase: _VECTOR_STORES,
+}
+
+
+async def check_conformance(case: ConformanceCase) -> ConformanceReport:
+    """Run the suite the case's type names and return its report.
+
+    A check never raises: its verdict is a finding, and only the caller's
+    own interrupts (KeyboardInterrupt, SystemExit, a cancellation of this
+    task) propagate. A sync caller writes asyncio.run(check_conformance(case)).
+
+    Raises:
+        ConfigurationError: when no suite answers the case's type.
+    """
+    for kind in type(case).__mro__:
+        suite = _SUITES.get(kind)
+        if suite is not None:
+            return await run_suite(suite, case)
+    known = ", ".join(sorted(kind.__name__ for kind in _SUITES))
+    raise ConfigurationError(
+        f"check_conformance has no suite for a {type_name(case)}; "
+        f"the case types it runs are {known}."
+    )
+
+
+__all__ = ["check_conformance"]

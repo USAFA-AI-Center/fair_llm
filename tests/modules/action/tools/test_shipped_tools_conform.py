@@ -415,6 +415,11 @@ ISOLATED_CASES = {"shell"}
 ISOLATED_CHILD_CALLERS = {"code_execution", "run_python"}
 
 
+# What a sample cannot show: its observation can be too short to cut with a
+# marker.
+CANNOT_SHOW = {"sandbox_selftest": {"observation_backstop"}}
+
+
 @pytest.mark.parametrize("key", sorted(CASES))
 def test_shipped_tool_conforms(key, tmp_path, monkeypatch):
     if key in ISOLATED_CHILD_CALLERS and not _HOST_SUPPORT.verified:
@@ -430,15 +435,12 @@ def test_shipped_tool_conforms(key, tmp_path, monkeypatch):
             config_mod.settings.limits.shell, "max_timeout_seconds", _SHELL_MAX_TIMEOUT
         )
     report = check_tool_conformance(case)
-    assert report.ok, report.render()
-    skipped = {f.check for f in report.skipped}
+    assert not report.failures, report.render()
     # A tool that runs in an isolated child is checked only where the host
-    # can confine one; elsewhere its behavioral checks skip with the reason.
-    unconfinable = set() if _HOST_SUPPORT.verified else ISOLATED_CASES
-    assert "returns_output_schema" not in skipped or key in unconfinable, (
-        report.render()
-    )
-    assert "typed_failure" not in skipped or key in unconfinable, report.render()
+    # can confine one; elsewhere its behavioral checks are not observed.
+    if key not in (set() if _HOST_SUPPORT.verified else ISOLATED_CASES):
+        unobserved = {f.check for f in report.not_observed}
+        assert unobserved == CANNOT_SHOW.get(key, set()), report.render()
 
 
 def _shipped_tool_classes():

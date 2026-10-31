@@ -229,16 +229,24 @@ def test_conformance_suite_importable_from_fairlib() -> None:
     from fairlib import (
         ChatModelConformanceCase,
         CheckStatus,
+        ConformanceCase,
         ConformanceFinding,
         ConformanceReport,
+        SecurityManagerCase,
         ToolConformanceCase,
+        VectorStoreCase,
         acheck_chat_model_conformance,
         acheck_tool_conformance,
         check_chat_model_conformance,
+        check_conformance,
         check_tool_conformance,
     )
 
-    assert CheckStatus.SKIPPED.value == "skipped"
+    assert CheckStatus.NOT_OBSERVED.value == "not_observed"
+    assert callable(check_conformance)
+    assert ConformanceCase is not None
+    assert SecurityManagerCase is not None
+    assert VectorStoreCase is not None
     assert callable(check_tool_conformance)
     assert callable(acheck_tool_conformance)
     assert callable(check_chat_model_conformance)

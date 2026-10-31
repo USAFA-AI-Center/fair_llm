@@ -11,6 +11,34 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- **Breaking:** `fairlib.conformance` has one entry, `async check_conformance(case) -> ConformanceReport`, dispatching
+  on the case's type and refusing an unknown type with `ConfigurationError`. A case is a frozen, keyword-only
+  `ConformanceCase` holding `make` (a fresh subject per check, sync or async), `name` and `timeout_seconds` (positive
+  and finite, 30 seconds by default). The vector-store and security-manager suites run on it: each check gets a fresh
+  subject, every touch of the subject runs off the loop under the bound, and two `make` calls returning one object
+  fail every check. Migration: `check_vector_store_conformance(VectorStoreConformanceCase(name=n, make_store=f))` is
+  `await check_conformance(VectorStoreCase(make=f, name=n))`, and
+  `check_security_manager_conformance(SecurityManagerConformanceCase(name=n, make_manager=f))` is
+  `await check_conformance(SecurityManagerCase(make=f, name=n))`; a sync caller wraps it in `asyncio.run`. The tool and
+  chat-model suites keep their own entries.
+- **Breaking:** a conformance check has four statuses: `CheckStatus.PASSED`, `FAILED`, `NOT_APPLICABLE` (the subject's
+  declaration rules the check out) and `NOT_OBSERVED` (the check had no way to see the property). `ConformanceReport.ok`
+  is True only with no `FAILED` and no `NOT_OBSERVED`, and `render()` says "not proven" for a report holding a
+  not-observed check. `ConformanceReport` carries `interface` beside `subject`, and its header reads
+  `subject (interface): verdict`. Migration: `CheckStatus.SKIPPED` is one of the two new statuses, `report.skipped` is
+  `report.not_observed`, and an `assert report.ok` over a tool or chat model whose case gives no way to see a check
+  reads `report.failures` or supplies what the check needs.
+- A conformance suite's loop check measures the largest gap between the event loop's turns across a call, the wall from
+  the start to the first turn and from the last turn to the end included. A gap over the budget fails the row and
+  anything else passes it, with the gap in the detail: a body that blocks and then awaits fails, and a fast body passes.
+- A blown deadline is not a typed refusal in a conformance suite: a call that overran `timeout_seconds` and then
+  returned or raised is reported as a timeout, whatever it raised. `KeyboardInterrupt`, `SystemExit`, `GeneratorExit` or
+  `StopIteration` raised by a subject during a synchronous touch is a failed finding naming it. A coroutine raising
+  `KeyboardInterrupt` or `SystemExit` on the loop still escapes, and an async body that blocks and never returns hangs
+  the suite.
+- New: `fairlib.conformance.callables` holds the shared rows of a callable contract's suite, and
+  `fairlib.conformance.partners` holds the minimal partners a suite runs a subject against, starting with
+  `MinimalEmbedder`; a sweep test holds every partner to the partner rules.
 - New demos: `demos/rag/demo_document_upload.py` shows a document upload end to end (upload settings set through
   `settings_overlay`, OCR of a scanned PDF at two `ocr_dpi` values, `DocumentProcessingError` for an unsupported type
   and for an upload over `limits.documents.max_upload_mb`, and an agent answering from the uploads);

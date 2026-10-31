@@ -8,16 +8,19 @@ reaches the network or a GPU. Each check is one row, with the three stores
 inside it.
 """
 
+import asyncio
+import time
 import uuid
 
 import pytest
 
 from fairlib.conformance import (
     CheckStatus,
-    VectorStoreConformanceCase,
-    check_vector_store_conformance,
+    VectorStoreCase,
+    check_conformance,
 )
-from fairlib.conformance.vector_stores import _SEARCHES
+from fairlib.conformance.partners import MinimalEmbedder
+from fairlib.conformance.vector_stores import SUITE
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.memory import AbstractVectorStore
 from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
@@ -31,6 +34,10 @@ from fairlib.modules.memory.vector_chroma import ChromaDBVectorStore  # noqa: E4
 from fairlib.modules.memory.vector_faiss import FaissVectorStore  # noqa: E402
 
 
+def _check(case: VectorStoreCase):
+    return asyncio.run(check_conformance(case))
+
+
 def _chroma(embedder):
     client = chromadb.EphemeralClient(Settings(anonymized_telemetry=False))
     return ChromaDBVectorStore(
@@ -42,21 +49,19 @@ def _chroma(embedder):
 def reports(tmp_path_factory):
     root = tmp_path_factory.mktemp("faiss")
     cases = [
-        VectorStoreConformanceCase(name="chroma", make_store=_chroma),
-        VectorStoreConformanceCase(
-            name="faiss",
-            make_store=lambda embedder: FaissVectorStore(
+        VectorStoreCase(make=_chroma, name="chroma"),
+        VectorStoreCase(
+            make=lambda embedder: FaissVectorStore(
                 embedder, index_dir=str(root / uuid.uuid4().hex)
             ),
+            name="faiss",
         ),
-        VectorStoreConformanceCase(
-            name="inmemory", make_store=lambda embedder: InMemoryVectorStore()
-        ),
+        VectorStoreCase(make=lambda embedder: InMemoryVectorStore(), name="inmemory"),
     ]
-    return [check_vector_store_conformance(case) for case in cases]
+    return [_check(case) for case in cases]
 
 
-@pytest.mark.parametrize("check", [name for name, _ in _SEARCHES])
+@pytest.mark.parametrize("check", [check.name for check in SUITE.checks])
 def test_every_shipped_store_passes(reports, check):
     for report in reports:
         (finding,) = [f for f in report.findings if f.check == check]
@@ -92,9 +97,7 @@ class _AcceptsACallable(InMemoryVectorStore):
 
 
 def test_the_suite_fails_a_store_that_ignores_the_filter():
-    report = check_vector_store_conformance(
-        VectorStoreConformanceCase(name="lax", make_store=lambda e: _IgnoresTheFilter())
-    )
+    report = _check(VectorStoreCase(make=lambda e: _IgnoresTheFilter(), name="lax"))
 
     failed = {f.check for f in report.failures}
     assert "equality" in failed
@@ -103,12 +106,60 @@ def test_the_suite_fails_a_store_that_ignores_the_filter():
 
 
 def test_the_suite_fails_a_store_that_accepts_a_callable():
-    report = check_vector_store_conformance(
-        VectorStoreConformanceCase(name="lax", make_store=lambda e: _AcceptsACallable())
-    )
+    report = _check(VectorStoreCase(make=lambda e: _AcceptsACallable(), name="lax"))
 
     failed = {f.check for f in report.failures}
     assert failed == {"refuses_callable"}
+
+
+def test_each_check_holds_its_own_store_given_the_minimal_embedder():
+    built = []
+
+    def make(embedder):
+        assert type(embedder) is MinimalEmbedder
+        built.append(InMemoryVectorStore())
+        return built[-1]
+
+    report = _check(VectorStoreCase(make=make))
+    assert report.ok, report.render()
+    assert report.subject == "InMemoryVectorStore"
+    assert report.interface == "AbstractVectorStore"
+    assert len(built) == len(SUITE.checks) + 2
+    assert len({id(store) for store in built}) == len(built)
+
+
+def test_a_factory_returning_one_store_twice_fails_every_check():
+    shared = InMemoryVectorStore()
+    report = _check(VectorStoreCase(make=lambda e: shared))
+    assert {f.status for f in report.findings} == {CheckStatus.FAILED}
+    assert all("fresh subject" in f.detail for f in report.findings)
+
+
+class _RefusesToAdd(InMemoryVectorStore):
+    def add_documents(self, documents, **kwargs):
+        raise ValueError("read only")
+
+
+def test_a_store_that_cannot_add_fails_every_check_with_the_reason():
+    report = _check(VectorStoreCase(make=lambda e: _RefusesToAdd()))
+    assert {f.status for f in report.findings} == {CheckStatus.FAILED}
+    assert all("add_documents raised ValueError" in f.detail for f in report.findings)
+
+
+class _SearchBlocks(InMemoryVectorStore):
+    def similarity_search(self, query, k=5, *, metadata_filter=None, **kwargs):
+        time.sleep(30)
+        return []
+
+
+def test_a_store_that_blocks_is_a_finding_within_the_bound():
+    started = time.perf_counter()
+    report = _check(
+        VectorStoreCase(make=lambda e: _SearchBlocks(), timeout_seconds=0.05)
+    )
+    assert time.perf_counter() - started < 20
+    assert {f.status for f in report.findings} == {CheckStatus.FAILED}
+    assert "timeout_seconds" in report.findings[0].detail
 
 
 def test_the_store_checker_reads_the_vocabulary():

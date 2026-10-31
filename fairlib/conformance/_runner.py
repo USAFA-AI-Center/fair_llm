@@ -1,0 +1,271 @@
+# <NOT_REVIEWED>
+"""The one loop every conformance suite runs on, and the case form it reads.
+
+A subject under test is untrusted code. The runner builds a fresh one for
+each check, and every synchronous touch of it runs off the loop under the
+case's bound. An await of it runs on the loop, under the same bound, and only
+a body that yields can be stopped there: an async body that blocks holds the
+timer too. The cooperate check finds that body when it returns, so one that
+never returns hangs the suite.
+
+What the subject raises is a failed finding, an interrupt raised during a
+touch included. Two things escape: a cancellation of the suite's own task,
+and a coroutine raising KeyboardInterrupt or SystemExit on the loop itself,
+which cannot be caught and cannot be told from the caller's own.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import math
+from dataclasses import dataclass
+from typing import Awaitable, Callable, Generic, Optional, Tuple, TypeVar, cast
+
+from fairlib.conformance._bounded import (
+    CallDeadlineError,
+    bounded_await,
+    close_stray,
+    off_loop,
+)
+from fairlib.conformance._report import (
+    CheckStatus,
+    ConformanceFinding,
+    ConformanceReport,
+)
+from fairlib.core.errors import ConfigurationError
+from fairlib.core.limits import (
+    exact_isinstance,
+    exception_text,
+    exception_type_name,
+    type_name,
+)
+
+_S = TypeVar("_S")
+_T = TypeVar("_T")
+
+_BLOWN_BOUND = (asyncio.TimeoutError, CallDeadlineError)
+
+
+def _positive_and_finite(seconds: object) -> bool:
+    """A number of seconds as an exact int or float; True and huge ints are refused."""
+    if type(seconds) is not int and type(seconds) is not float:
+        return False
+    try:
+        return math.isfinite(seconds) and seconds > 0
+    except OverflowError:
+        return False
+
+
+@dataclass(frozen=True, kw_only=True)
+class ConformanceCase(Generic[_S]):
+    """What one conformance check needs: a way to make the subject.
+
+    Attributes:
+        make: Returns a fresh subject each time it is called, sync or async.
+            Its arguments are fixed by the case type. Each check gets its own
+            subject, so no check sees another's state.
+        name: The report's subject; the subject's type name when None.
+        timeout_seconds: The bound on every touch of the subject: a positive
+            finite number of seconds. A touch that overruns it is a failed
+            finding. A subject that hangs costs up to this much per check.
+
+    Each case type adds only what its suite cannot make itself.
+    """
+
+    make: Callable[..., _S | Awaitable[_S]]
+    name: Optional[str] = None
+    timeout_seconds: float = 30.0
+
+    def __post_init__(self) -> None:
+        kind = type(self).__name__
+        if not callable(self.make):
+            raise ConfigurationError(
+                f"{kind}.make is a {type_name(self.make)}; it is a callable that "
+                "returns a fresh subject each time it is called."
+            )
+        if self.name is not None and type(self.name) is not str:
+            raise ConfigurationError(
+                f"{kind}.name is a {type_name(self.name)}; it is a str or None."
+            )
+        if not _positive_and_finite(self.timeout_seconds):
+            raise ConfigurationError(
+                f"{kind}.timeout_seconds, a {type_name(self.timeout_seconds)}, is "
+                "not a positive finite number of seconds."
+            )
+
+
+_C = TypeVar("_C", bound=ConformanceCase)
+
+
+@dataclass(frozen=True)
+class Check(Generic[_C, _S]):
+    """One named check of a suite.
+
+    duty names the contract member it proves, such as
+    AbstractVectorStore.similarity_search.
+    """
+
+    name: str
+    duty: str
+    run: Callable[[_C, _S], Awaitable[ConformanceFinding]]
+
+
+def _no_arguments(case: object) -> Tuple[object, ...]:
+    return ()
+
+
+@dataclass(frozen=True)
+class Suite(Generic[_C, _S]):
+    """A suite's check table and what its runner needs to make a subject.
+
+    subject_type is the type make must return, or None when the suite's own
+    checks judge what make returned. make_arguments gives make its arguments.
+    fresh is False only for a subject with no state to leak, such as a
+    function, which may be the same object every time.
+    """
+
+    interface: str
+    checks: Tuple[Check[_C, _S], ...]
+    subject_type: Optional[type] = None
+    make_arguments: Callable[[_C], Tuple[object, ...]] = _no_arguments
+    fresh: bool = True
+
+
+async def touch(case: ConformanceCase, read: Callable[[], _T]) -> _T:
+    """One synchronous touch of the subject, off the loop, under the case's bound.
+
+    A coroutine it hands back is one nobody will await, as when an async def
+    stands where a sync call was expected, so it is closed; the caller can
+    still see what it was.
+    """
+    answer = await start(case, read)
+    close_stray(answer)
+    return answer
+
+
+async def start(case: ConformanceCase, begin: Callable[[], _T]) -> _T:
+    """Begin a call of the subject off the loop, for a caller that awaits what comes back."""
+    return await off_loop(begin, lambda awaited: bound(case, awaited))
+
+
+async def bound(case: ConformanceCase, awaited: Awaitable[_T]) -> _T:
+    """Await a call of the subject under the case's bound."""
+    return await bounded_await(awaited, case.timeout_seconds)
+
+
+async def answered(case: ConformanceCase, begin: Callable[[], object]) -> object:
+    """Call the subject off the loop, and await the answer under the bound when it can be."""
+    answer = await start(case, begin)
+    if await touch(case, lambda: inspect.isawaitable(answer)):
+        return await bound(case, cast(Awaitable[object], answer))
+    return answer
+
+
+def _is_the_callers(exc: BaseException) -> bool:
+    """Whether exc is an interrupt, or a cancellation of the suite's own task."""
+    if exact_isinstance(exc, (KeyboardInterrupt, SystemExit)):
+        return True
+    if exact_isinstance(exc, asyncio.CancelledError):
+        task = asyncio.current_task()
+        return task is not None and bool(task.cancelling())
+    return False
+
+
+def blew_the_bound(exc: BaseException) -> bool:
+    """Whether exc says the call ran out of time, which refuses nothing."""
+    return exact_isinstance(exc, _BLOWN_BOUND)
+
+
+async def failure_text(case: ConformanceCase, exc: BaseException) -> str:
+    """What the subject raised, as text; a blown bound is named plainly.
+
+    The message is the subject's own code, so it is read off the loop.
+    """
+    if blew_the_bound(exc):
+        return "a timeout: the call exceeded timeout_seconds"
+    try:
+        return await touch(
+            case, lambda: f"{exception_type_name(exc)}: {exception_text(exc)}"
+        )
+    except BaseException as unread:
+        if _is_the_callers(unread):
+            raise
+        return "an exception whose message could not be read"
+
+
+async def _subject_raised(case: ConformanceCase, exc: BaseException) -> str:
+    """The finding text for what reached the runner; re-raises what is the caller's."""
+    if _is_the_callers(exc):
+        raise exc
+    if exact_isinstance(exc, asyncio.CancelledError):
+        return "the subject let a cancellation escape that was not the suite's"
+    return f"the check raised {await failure_text(case, exc)}"
+
+
+async def _made(suite: Suite, case: ConformanceCase) -> Tuple[object, str]:
+    """A subject from the case, and why there is none when the text is not empty."""
+    arguments = suite.make_arguments(case)
+    try:
+        made = await answered(case, lambda: case.make(*arguments))
+    except Exception as exc:
+        return None, f"make raised {await failure_text(case, exc)}"
+    wanted = suite.subject_type
+    if wanted is not None and not exact_isinstance(made, wanted):
+        shown = await touch(case, lambda: type_name(made))
+        return None, f"make returned a {shown}, not a {wanted.__name__}"
+    return made, ""
+
+
+async def _prepared(suite: Suite, case: ConformanceCase) -> Tuple[str, str]:
+    """The report's subject, and why no check can run when the second text is not empty.
+
+    make is called before any check: when it cannot make a subject, or two
+    calls return one object, a check would see another's state, so every
+    check fails with the reason.
+    """
+    subject = case.name if case.name is not None else suite.interface
+    first, problem = await _made(suite, case)
+    if problem:
+        return subject, problem
+    if case.name is None and suite.subject_type is not None:
+        subject = await touch(case, lambda: type_name(first, suite.interface))
+    if suite.fresh:
+        second, problem = await _made(suite, case)
+        if problem:
+            return subject, problem
+        if first is second:
+            return subject, (
+                "make returned the same object twice; each check needs a fresh subject"
+            )
+    return subject, ""
+
+
+async def _finding(
+    suite: Suite, case: ConformanceCase, check: Check
+) -> ConformanceFinding:
+    try:
+        subject, problem = await _made(suite, case)
+        if problem:
+            return ConformanceFinding(check.name, CheckStatus.FAILED, problem)
+        return await check.run(case, subject)
+    except BaseException as exc:
+        return ConformanceFinding(
+            check.name, CheckStatus.FAILED, await _subject_raised(case, exc)
+        )
+
+
+async def run_suite(suite: Suite[_C, _S], case: _C) -> ConformanceReport:
+    """Run every check of the suite, in table order, and return the report."""
+    try:
+        subject, problem = await _prepared(suite, case)
+    except BaseException as exc:
+        subject = case.name if case.name is not None else suite.interface
+        problem = await _subject_raised(case, exc)
+    findings = []
+    for check in suite.checks:
+        if problem:
+            findings.append(ConformanceFinding(check.name, CheckStatus.FAILED, problem))
+        else:
+            findings.append(await _finding(suite, case, check))
+    return ConformanceReport(suite.interface, subject, tuple(findings))

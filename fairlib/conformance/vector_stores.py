@@ -3,17 +3,13 @@
 
 Every check is written against the metadata_filter vocabulary that
 AbstractVectorStore states in fairlib.core.interfaces.memory, never against
-a particular store. A case builds a fresh store from the suite's own
-deterministic embedder; the suite adds a fixed set of documents to it once
-and runs each check as searches whose answer the vocabulary fixes: the
-names of the documents that match, or a ConfigurationError for a filter
-outside the vocabulary. A check never raises: its verdict is a
-ConformanceFinding, and the findings for one store form a
-ConformanceReport, as in the tool suite. The suite is pytest-free.
+a particular store. Each check gets a fresh store built with the minimal
+embedder, adds a fixed set of documents to it, and runs searches whose answer
+the vocabulary fixes: the names of the documents that match, or a
+ConfigurationError for a filter outside the vocabulary.
 
 Each search asks for every stored document (k is the number of documents),
-so a store that ranks by similarity still returns every match. The store
-under test runs in the caller's thread without a time bound.
+so a store that ranks by similarity still returns every match.
 """
 
 from __future__ import annotations
@@ -21,15 +17,14 @@ from __future__ import annotations
 import datetime
 import enum
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, Optional, Tuple
 
-from fairlib.conformance.tools import (
-    CheckStatus,
-    ConformanceFinding,
-    ConformanceReport,
-)
+from fairlib.conformance._bounded import close_stray
+from fairlib.conformance._report import CheckStatus, ConformanceFinding
+from fairlib.conformance._runner import Check, ConformanceCase, Suite, touch
+from fairlib.conformance.partners import MinimalEmbedder
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.memory import AbstractEmbedder, AbstractVectorStore
+from fairlib.core.interfaces.memory import AbstractVectorStore
 from fairlib.core.limits import (
     exact_isinstance,
     exception_text,
@@ -39,27 +34,13 @@ from fairlib.core.limits import (
 from fairlib.core.types import Document
 
 
-@dataclass(frozen=True)
-class VectorStoreConformanceCase:
-    """A store to check: a name for the report and a factory for a fresh, empty store.
+@dataclass(frozen=True, kw_only=True)
+class VectorStoreCase(ConformanceCase[AbstractVectorStore]):
+    """A store to check.
 
-    make_store receives the embedder the suite's documents and queries are
-    embedded with, and returns a store that holds nothing yet.
+    make receives the embedder the suite's documents and queries are embedded
+    with, and returns a store that holds nothing yet.
     """
-
-    name: str
-    make_store: Callable[[AbstractEmbedder], AbstractVectorStore]
-
-
-class _SuiteEmbedder(AbstractEmbedder):
-    """A fixed embedding per text, so every store sees the same vectors."""
-
-    def embed_documents(self, texts: List[str]) -> List[List[float]]:
-        return [self.embed_query(text) for text in texts]
-
-    def embed_query(self, text: str) -> List[float]:
-        codes = [ord(c) for c in text] or [0]
-        return [1.0, len(text) / 16.0, (sum(codes) % 97) / 97.0, 0.5]
 
 
 class _Effect(enum.Enum):
@@ -86,7 +67,8 @@ _DOCUMENTS: Tuple[Tuple[str, Dict[str, Any]], ...] = (
 )
 
 # A search and its answer: the names that match, or None for a refusal.
-_Search = Tuple[Dict[Any, Any], Optional[FrozenSet[str]]]
+_Answer = Optional[FrozenSet[str]]
+_Search = Tuple[Dict[Any, Any], _Answer]
 
 
 def _names(*names: str) -> FrozenSet[str]:
@@ -263,7 +245,22 @@ def _filter_text(metadata_filter: Dict[Any, Any]) -> str:
     return ascii(metadata_filter)
 
 
-def _run(
+def _add_documents(store: AbstractVectorStore) -> str:
+    """Give the store the suite's documents; the text says why that failed."""
+    try:
+        added = store.add_documents(
+            [
+                Document(page_content=name, metadata=dict(meta))
+                for name, meta in _DOCUMENTS
+            ]
+        )
+    except Exception as exc:
+        return f"add_documents raised {exception_type_name(exc)}: {exception_text(exc)}"
+    close_stray(added)
+    return ""
+
+
+def _search(
     store: AbstractVectorStore, metadata_filter: Dict[Any, Any]
 ) -> Tuple[Optional[FrozenSet[str]], str]:
     """The names a search returns, or None and why there are none.
@@ -280,6 +277,7 @@ def _run(
         if exact_isinstance(exc, ConfigurationError):
             return None, f"refused: {exception_text(exc)}"
         return None, f"raised {exception_type_name(exc)}: {exception_text(exc)}"
+    close_stray(hits)
     names = []
     for hit in hits:
         if not exact_isinstance(hit, Document):
@@ -288,64 +286,59 @@ def _run(
     return frozenset(names), ""
 
 
-def _check(
-    name: str, store: AbstractVectorStore, searches: Tuple[_Search, ...]
-) -> ConformanceFinding:
-    for metadata_filter, expected in searches:
-        where = _filter_text(metadata_filter)
-        found, reason = _run(store, metadata_filter)
-        if found is None and not (expected is None and reason.startswith("refused")):
-            return ConformanceFinding(name, CheckStatus.FAILED, f"{where} {reason}")
-        if expected is None and found is not None:
-            return ConformanceFinding(
-                name,
-                CheckStatus.FAILED,
-                f"{where} answered {sorted(found)}; it is refused with "
-                "ConfigurationError",
-            )
-        if expected is not None and found != expected:
-            return ConformanceFinding(
-                name,
-                CheckStatus.FAILED,
-                f"{where} answered {sorted(found or ())}; the vocabulary answers "
-                f"{sorted(expected)}",
-            )
-    return ConformanceFinding(name, CheckStatus.PASSED)
-
-
-def check_vector_store_conformance(
-    case: VectorStoreConformanceCase,
-) -> ConformanceReport:
-    """Run every check over a fresh store from the case and return the report.
-
-    The store is built and given the suite's documents once; a failure
-    there fails every check with its text. Nothing the store raises
-    escapes, except KeyboardInterrupt and SystemExit.
-    """
-    try:
-        store = case.make_store(_SuiteEmbedder())
-        store.add_documents(
-            [
-                Document(page_content=name, metadata=dict(meta))
-                for name, meta in _DOCUMENTS
-            ]
+def _problem(
+    store: AbstractVectorStore, metadata_filter: Dict[Any, Any], expected: _Answer
+) -> str:
+    """What is wrong with one search's answer; empty when the vocabulary agrees."""
+    where = _filter_text(metadata_filter)
+    found, reason = _search(store, metadata_filter)
+    if found is None and not (expected is None and reason.startswith("refused")):
+        return f"{where} {reason}"
+    if expected is None and found is not None:
+        return (
+            f"{where} answered {sorted(found)}; it is refused with ConfigurationError"
         )
-    except Exception as exc:
-        detail = f"building the store raised {exception_type_name(exc)}: {exception_text(exc)}"
-        return ConformanceReport(
-            case.name,
-            tuple(
-                ConformanceFinding(name, CheckStatus.FAILED, detail)
-                for name, _ in _SEARCHES
-            ),
+    if expected is not None and found != expected:
+        return (
+            f"{where} answered {sorted(found or ())}; the vocabulary answers "
+            f"{sorted(expected)}"
         )
-    return ConformanceReport(
-        case.name,
-        tuple(_check(name, store, searches) for name, searches in _SEARCHES),
-    )
+    return ""
 
 
-__all__ = [
-    "VectorStoreConformanceCase",
-    "check_vector_store_conformance",
-]
+def _search_check(
+    name: str, searches: Tuple[_Search, ...]
+) -> Check[VectorStoreCase, AbstractVectorStore]:
+    async def run(
+        case: VectorStoreCase, store: AbstractVectorStore
+    ) -> ConformanceFinding:
+        problem = await touch(case, lambda: _add_documents(store))
+        if problem:
+            return ConformanceFinding(name, CheckStatus.FAILED, problem)
+        for metadata_filter, expected in searches:
+            problem = await touch(
+                case,
+                lambda given=metadata_filter, answer=expected: _problem(
+                    store, given, answer
+                ),
+            )
+            if problem:
+                return ConformanceFinding(name, CheckStatus.FAILED, problem)
+        return ConformanceFinding(name, CheckStatus.PASSED)
+
+    return Check(name=name, duty="AbstractVectorStore.similarity_search", run=run)
+
+
+def _embedder_for(case: VectorStoreCase) -> Tuple[object, ...]:
+    return (MinimalEmbedder(),)
+
+
+SUITE: Suite[VectorStoreCase, AbstractVectorStore] = Suite(
+    interface="AbstractVectorStore",
+    checks=tuple(_search_check(name, searches) for name, searches in _SEARCHES),
+    subject_type=AbstractVectorStore,
+    make_arguments=_embedder_for,
+)
+
+
+__all__ = ["VectorStoreCase"]

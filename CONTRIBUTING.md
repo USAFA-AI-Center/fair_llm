@@ -134,8 +134,8 @@ it ships:
 |---|---|---|
 | Chat models | `check_chat_model_conformance` (and `acheck_chat_model_conformance`) with a `ChatModelConformanceCase` | `tests/modules/mal/conformance/` (every shipped adapter, on a recording fake transport) |
 | Tools | `check_tool_conformance` (and `acheck_tool_conformance`) with a `ToolConformanceCase` | `tests/conformance/test_tool_conformance.py`, `tests/modules/action/tools/test_shipped_tools_conform.py` |
-| Vector stores | `check_vector_store_conformance` with a `VectorStoreConformanceCase` | `tests/modules/memory/conformance/` |
-| Security managers | `check_security_manager_conformance` with a `SecurityManagerConformanceCase` | `tests/conformance/test_security_manager_conformance.py` |
+| Vector stores | `check_conformance` with a `VectorStoreCase` | `tests/modules/memory/conformance/` |
+| Security managers | `check_conformance` with a `SecurityManagerCase` | `tests/conformance/test_security_manager_conformance.py` |
 
 - A new adapter implements `AbstractChatModel` from
   `fairlib/core/interfaces/llm.py`, gets its own suite

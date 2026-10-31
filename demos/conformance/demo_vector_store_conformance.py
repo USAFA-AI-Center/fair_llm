@@ -15,8 +15,8 @@ Teaches:
         methods a store implements
     - AbstractVectorStore.checked_metadata_filter: refuses a filter outside
         the shared vocabulary and hands the store plain values to match
-    - VectorStoreConformanceCase and check_vector_store_conformance: build
-        a fresh store from the suite's embedder and check every filter rule;
+    - VectorStoreCase and check_conformance: make builds a fresh store from
+        the suite's embedder for each check, and every filter rule is checked;
         the report's findings carry each check's status
     - SimpleRetriever and RAGQueryTool: the seams a store is passed to
 
@@ -54,9 +54,9 @@ from fairlib import (
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
-    VectorStoreConformanceCase,
+    VectorStoreCase,
     WorkingMemory,
-    check_vector_store_conformance,
+    check_conformance,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
@@ -162,15 +162,14 @@ def on_tool_call(event: ToolCallPostEvent) -> None:
 
 async def main() -> None:
     print("The conformance suite")
-    report = check_vector_store_conformance(
-        VectorStoreConformanceCase("CosineVectorStore", CosineVectorStore)
-    )
+    report = await check_conformance(VectorStoreCase(make=CosineVectorStore))
     print(
         f"{report.subject}: {len(report.findings)} checks, "
-        f"{len(report.failures)} failed, {len(report.skipped)} skipped"
+        f"{len(report.failures)} failed, {len(report.not_observed)} not observed"
     )
+    width = max(len(finding.status.value) for finding in report.findings)
     for finding in report.findings:
-        line = f"  {finding.status.value:7} {finding.check}"
+        line = f"  {finding.status.value:{width}} {finding.check}"
         print(f"{line}: {finding.detail}" if finding.detail else line)
 
     print("\nThe handbook in the same store, with a real embedder")

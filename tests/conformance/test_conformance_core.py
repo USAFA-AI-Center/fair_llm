@@ -1,0 +1,616 @@
+# <NOT_REVIEWED>
+"""The base every conformance suite stands on: statuses, report, case, runner, entry."""
+
+from __future__ import annotations
+
+import asyncio
+import gc
+import inspect
+import threading
+import time
+from dataclasses import FrozenInstanceError, dataclass, fields
+from typing import Any, Awaitable, Callable, Tuple
+
+import pytest
+
+import fairlib
+import fairlib.conformance
+from fairlib.conformance import (
+    CheckStatus,
+    ConformanceCase,
+    ConformanceFinding,
+    ConformanceReport,
+    SecurityManagerCase,
+    VectorStoreCase,
+    check_conformance,
+)
+from fairlib.conformance import _entry as entry
+from fairlib.conformance._bounded import CallDeadlineError, bounded_await
+from fairlib.conformance._runner import Check, Suite, run_suite, touch
+from fairlib.conformance.security_managers import SUITE as SECURITY_SUITE
+from fairlib.conformance.vector_stores import SUITE as VECTOR_SUITE
+from fairlib.core.errors import ConfigurationError, FairlibError
+from fairlib.core.interfaces.memory import AbstractVectorStore
+from fairlib.core.interfaces.security import AbstractSecurityManager
+from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
+
+
+def _finding(check: str, status: CheckStatus, detail: str = "") -> ConformanceFinding:
+    return ConformanceFinding(check, status, detail)
+
+
+def _report(*statuses: CheckStatus) -> ConformanceReport:
+    return ConformanceReport(
+        "AbstractThing",
+        "thing",
+        tuple(_finding(f"c{i}", s) for i, s in enumerate(statuses)),
+    )
+
+
+def test_there_are_four_statuses_and_no_skip() -> None:
+    assert {member.name for member in CheckStatus} == {
+        "PASSED",
+        "FAILED",
+        "NOT_APPLICABLE",
+        "NOT_OBSERVED",
+    }
+
+
+@pytest.mark.parametrize(
+    ("statuses", "ok"),
+    [
+        ((CheckStatus.PASSED,), True),
+        ((CheckStatus.PASSED, CheckStatus.NOT_APPLICABLE), True),
+        ((CheckStatus.PASSED, CheckStatus.NOT_OBSERVED), False),
+        ((CheckStatus.PASSED, CheckStatus.FAILED), False),
+    ],
+)
+def test_ok_means_no_failure_and_nothing_unobserved(statuses, ok) -> None:
+    assert _report(*statuses).ok is ok
+
+
+def test_the_report_names_its_failures_and_what_it_did_not_observe() -> None:
+    report = _report(
+        CheckStatus.FAILED,
+        CheckStatus.NOT_OBSERVED,
+        CheckStatus.NOT_APPLICABLE,
+        CheckStatus.PASSED,
+    )
+    assert [f.check for f in report.failures] == ["c0"]
+    assert [f.check for f in report.not_observed] == ["c1"]
+
+
+def test_render_says_conforms_only_when_everything_was_seen() -> None:
+    assert (
+        _report(CheckStatus.PASSED)
+        .render()
+        .startswith("thing (AbstractThing): conforms")
+    )
+    assert (
+        _report(CheckStatus.NOT_APPLICABLE)
+        .render()
+        .startswith("thing (AbstractThing): conforms")
+    )
+
+
+def test_render_states_a_not_observed_check_so_the_report_is_not_taken_as_proven() -> (
+    None
+):
+    report = ConformanceReport(
+        "AbstractThing",
+        "thing",
+        (
+            _finding("seen", CheckStatus.PASSED),
+            _finding("unseen", CheckStatus.NOT_OBSERVED, "no hook"),
+        ),
+    )
+    header, *lines = report.render().splitlines()
+    assert "conforms" not in header
+    assert "not proven" in header and "1 check(s) not observed" in header
+    assert any("not_observed" in line and "unseen: no hook" in line for line in lines)
+
+
+def test_render_counts_failures_beside_what_was_not_observed() -> None:
+    header = _report(CheckStatus.FAILED, CheckStatus.NOT_OBSERVED).render().splitlines()
+    assert "1 failure(s)" in header[0]
+    assert "1 check(s) not observed" in header[0]
+
+
+def test_a_finding_detail_cannot_forge_a_report_line() -> None:
+    finding = _finding("c", CheckStatus.FAILED, "one\npassed  forged")
+    assert "\n" not in finding.render()
+
+
+def test_the_tool_and_chat_suites_share_the_report_types() -> None:
+    from fairlib.conformance import _report as report_module
+    from fairlib.conformance import chat_models, tools
+
+    assert tools.ConformanceReport is report_module.ConformanceReport
+    assert chat_models.ConformanceReport is report_module.ConformanceReport
+    assert "ConformanceReport" not in tools.__all__
+    assert "CheckStatus" not in tools.__all__
+    assert "ConformanceFinding" not in tools.__all__
+
+
+class _Thing:
+    """A subject the runner tests build; it has no contract of its own."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def touched(self) -> str:
+        self.calls += 1
+        return "touched"
+
+
+@dataclass(frozen=True, kw_only=True)
+class _ThingCase(ConformanceCase[_Thing]):
+    """A case type no suite ships, for proving the runner and the entry."""
+
+
+def _passing(name: str) -> Check:
+    async def run(case: _ThingCase, subject: _Thing) -> ConformanceFinding:
+        return _finding(name, CheckStatus.PASSED, await touch(case, subject.touched))
+
+    return Check(name=name, duty="_Thing.touched", run=run)
+
+
+def _raising(name: str, error: Callable[[], BaseException]) -> Check:
+    async def run(case: _ThingCase, subject: _Thing) -> ConformanceFinding:
+        raise error()
+
+    return Check(name=name, duty="_Thing.touched", run=run)
+
+
+def _suite(*checks: Check) -> Suite:
+    return Suite(interface="AbstractThing", checks=checks, subject_type=_Thing)
+
+
+@pytest.mark.parametrize(
+    "make", [None, "VectorStore", InMemoryVectorStore()], ids=["none", "text", "store"]
+)
+def test_a_case_refuses_a_make_that_is_not_callable(make: Any) -> None:
+    with pytest.raises(ConfigurationError, match="make"):
+        _ThingCase(make=make)
+
+
+@pytest.mark.parametrize(
+    "seconds",
+    [0, -1, -0.5, float("nan"), float("inf"), True, "30", None, 10**400],
+    ids=[
+        "zero",
+        "negative",
+        "negative_float",
+        "nan",
+        "inf",
+        "bool",
+        "str",
+        "none",
+        "huge",
+    ],
+)
+def test_a_case_refuses_a_timeout_that_is_not_positive_and_finite(seconds: Any) -> None:
+    with pytest.raises(ConfigurationError, match="timeout_seconds"):
+        _ThingCase(make=_Thing, timeout_seconds=seconds)
+
+
+def test_a_case_refuses_a_name_that_is_not_text() -> None:
+    with pytest.raises(ConfigurationError, match="name"):
+        _ThingCase(make=_Thing, name=3)  # type: ignore[arg-type]
+
+
+def test_a_case_is_frozen_and_keyword_only() -> None:
+    case = _ThingCase(make=_Thing)
+    with pytest.raises(FrozenInstanceError):
+        case.name = "other"  # type: ignore[misc]
+    with pytest.raises(TypeError):
+        _ThingCase(_Thing)  # type: ignore[misc]
+    assert case.name is None
+    assert case.timeout_seconds == 30.0
+
+
+def test_the_entry_is_one_async_function_with_no_sync_twin() -> None:
+    assert inspect.iscoroutinefunction(check_conformance)
+    assert fairlib.check_conformance is check_conformance
+    assert fairlib.VectorStoreCase is VectorStoreCase
+    assert fairlib.SecurityManagerCase is SecurityManagerCase
+    assert fairlib.ConformanceCase is ConformanceCase
+    for retired in (
+        "check_vector_store_conformance",
+        "check_security_manager_conformance",
+        "VectorStoreConformanceCase",
+        "SecurityManagerConformanceCase",
+    ):
+        assert retired not in fairlib.__all__
+        assert retired not in fairlib.conformance.__all__
+        assert not hasattr(fairlib.conformance, retired)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [object(), "VectorStoreCase", None, _ThingCase(make=_Thing)],
+    ids=["object", "text", "none", "foreign"],
+)
+async def test_the_entry_refuses_an_unknown_case_type_typed(case: Any) -> None:
+    with pytest.raises(ConfigurationError, match="check_conformance"):
+        await check_conformance(case)
+
+
+@pytest.mark.asyncio
+async def test_the_entry_refuses_the_bare_base_case() -> None:
+    with pytest.raises(ConfigurationError, match="ConformanceCase"):
+        await check_conformance(ConformanceCase(make=_Thing))
+
+
+@pytest.mark.asyncio
+async def test_the_entry_dispatches_on_the_case_type(monkeypatch) -> None:
+    monkeypatch.setitem(entry._SUITES, _ThingCase, _suite(_passing("a")))
+    report = await check_conformance(_ThingCase(make=_Thing))
+    assert report.interface == "AbstractThing"
+    assert report.ok, report.render()
+
+
+@pytest.mark.asyncio
+async def test_the_entry_accepts_a_subclass_of_a_known_case() -> None:
+    @dataclass(frozen=True, kw_only=True)
+    class MyStoreCase(VectorStoreCase):
+        """An adopter's own case holding its defaults."""
+
+    report = await check_conformance(
+        MyStoreCase(make=lambda embedder: InMemoryVectorStore())
+    )
+    assert report.interface == "AbstractVectorStore"
+    assert report.ok, report.render()
+
+
+@pytest.mark.asyncio
+async def test_each_check_gets_a_fresh_subject_in_table_order() -> None:
+    made: list[_Thing] = []
+
+    def make() -> _Thing:
+        made.append(_Thing())
+        return made[-1]
+
+    report = await run_suite(
+        _suite(_passing("a"), _passing("b")), _ThingCase(make=make)
+    )
+    assert [f.check for f in report.findings] == ["a", "b"]
+    assert len({id(thing) for thing in made}) == len(made) >= 2
+    assert all(thing.calls <= 1 for thing in made)
+
+
+@pytest.mark.asyncio
+async def test_an_async_make_is_awaited() -> None:
+    async def make() -> _Thing:
+        await asyncio.sleep(0)
+        return _Thing()
+
+    report = await run_suite(_suite(_passing("a")), _ThingCase(make=make))
+    assert report.ok, report.render()
+
+
+@pytest.mark.asyncio
+async def test_make_runs_off_the_loop_thread() -> None:
+    threads: list[int] = []
+
+    def make() -> _Thing:
+        threads.append(threading.get_ident())
+        return _Thing()
+
+    await run_suite(_suite(_passing("a")), _ThingCase(make=make))
+    assert threads and threading.get_ident() not in threads
+
+
+@pytest.mark.asyncio
+async def test_two_makes_returning_one_object_fail_every_check() -> None:
+    shared = _Thing()
+    report = await run_suite(
+        _suite(_passing("a"), _passing("b")), _ThingCase(make=lambda: shared)
+    )
+    assert [f.status for f in report.findings] == [CheckStatus.FAILED] * 2
+    assert all("same object" in f.detail for f in report.findings)
+    assert shared.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_a_make_that_raises_fails_every_check_and_nothing_escapes() -> None:
+    def make() -> _Thing:
+        raise ValueError("no database")
+
+    report = await run_suite(_suite(_passing("a")), _ThingCase(make=make))
+    (finding,) = report.findings
+    assert finding.status is CheckStatus.FAILED
+    assert "make raised ValueError: no database" in finding.detail
+
+
+@pytest.mark.asyncio
+async def test_a_make_that_fails_on_a_later_call_fails_only_that_check() -> None:
+    calls = 0
+
+    def make() -> _Thing:
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            raise ValueError("third time")
+        return _Thing()
+
+    report = await run_suite(
+        _suite(_passing("a"), _passing("b")), _ThingCase(make=make)
+    )
+    assert [f.status for f in report.findings] == [
+        CheckStatus.FAILED,
+        CheckStatus.PASSED,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_make_returning_the_wrong_type_fails_naming_the_type() -> None:
+    report = await run_suite(_suite(_passing("a")), _ThingCase(make=lambda: object()))
+    (finding,) = report.findings
+    assert finding.status is CheckStatus.FAILED
+    assert "object" in finding.detail and "_Thing" in finding.detail
+
+
+@pytest.mark.asyncio
+async def test_a_make_that_blocks_is_bounded() -> None:
+    def make() -> _Thing:
+        time.sleep(30)
+        return _Thing()
+
+    started = time.perf_counter()
+    report = await run_suite(
+        _suite(_passing("a")), _ThingCase(make=make, timeout_seconds=0.1)
+    )
+    assert time.perf_counter() - started < 10
+    (finding,) = report.findings
+    assert finding.status is CheckStatus.FAILED
+    assert "timeout_seconds" in finding.detail
+
+
+@pytest.mark.asyncio
+async def test_a_touch_that_blocks_is_bounded_and_the_loop_stays_free() -> None:
+    def blocking(case: _ThingCase, subject: _Thing) -> Awaitable[ConformanceFinding]:
+        async def run() -> ConformanceFinding:
+            await touch(case, lambda: time.sleep(30))
+            return _finding("blocks", CheckStatus.PASSED)
+
+        return run()
+
+    ticks = 0
+
+    async def ticker() -> None:
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.005)
+            ticks += 1
+
+    task = asyncio.create_task(ticker())
+    report = await run_suite(
+        _suite(Check(name="blocks", duty="_Thing.touched", run=blocking)),
+        _ThingCase(make=_Thing, timeout_seconds=0.2),
+    )
+    task.cancel()
+    (finding,) = report.findings
+    assert finding.status is CheckStatus.FAILED
+    assert "timeout_seconds" in finding.detail
+    assert ticks > 2
+
+
+class _HostileError(Exception):
+    def __str__(self) -> str:
+        raise RuntimeError("no text for you")
+
+
+class _OddBase(BaseException):
+    """A BaseException that is neither an interrupt nor a cancellation."""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [ValueError, _HostileError, _OddBase, GeneratorExit],
+    ids=lambda error: error.__name__,
+)
+async def test_nothing_a_check_raises_escapes(error) -> None:
+    report = await run_suite(
+        _suite(_raising("a", error), _passing("b")), _ThingCase(make=_Thing)
+    )
+    assert [f.status for f in report.findings] == [
+        CheckStatus.FAILED,
+        CheckStatus.PASSED,
+    ]
+    assert error.__name__ in report.findings[0].detail
+
+
+class _SlowTextError(Exception):
+    def __str__(self) -> str:
+        time.sleep(30)
+        return "late"
+
+
+@pytest.mark.asyncio
+async def test_an_error_whose_message_blocks_does_not_hold_the_loop() -> None:
+    ticks = 0
+
+    async def ticker() -> None:
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.005)
+            ticks += 1
+
+    task = asyncio.create_task(ticker())
+    started = time.perf_counter()
+    report = await run_suite(
+        _suite(_raising("a", _SlowTextError)),
+        _ThingCase(make=_Thing, timeout_seconds=0.2),
+    )
+    task.cancel()
+    assert time.perf_counter() - started < 10
+    (finding,) = report.findings
+    assert finding.status is CheckStatus.FAILED
+    assert "could not be read" in finding.detail
+    assert ticks > 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [KeyboardInterrupt, SystemExit])
+async def test_interrupts_escape(error) -> None:
+    with pytest.raises(error):
+        await run_suite(_suite(_raising("a", error)), _ThingCase(make=_Thing))
+
+
+@pytest.mark.asyncio
+async def test_a_cancellation_the_subject_raised_is_a_finding() -> None:
+    report = await run_suite(
+        _suite(_raising("a", asyncio.CancelledError)), _ThingCase(make=_Thing)
+    )
+    (finding,) = report.findings
+    assert finding.status is CheckStatus.FAILED
+    assert "cancellation" in finding.detail
+
+
+@pytest.mark.asyncio
+async def test_the_suites_own_cancellation_escapes() -> None:
+    started = asyncio.Event()
+
+    async def hang(case: _ThingCase, subject: _Thing) -> ConformanceFinding:
+        started.set()
+        await asyncio.sleep(30)
+        return _finding("hang", CheckStatus.PASSED)
+
+    task = asyncio.create_task(
+        run_suite(
+            _suite(Check(name="hang", duty="_Thing.touched", run=hang)),
+            _ThingCase(make=_Thing),
+        )
+    )
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+@pytest.mark.asyncio
+async def test_the_subject_is_the_case_name_or_the_type_name() -> None:
+    named = await run_suite(_suite(_passing("a")), _ThingCase(make=_Thing, name="mine"))
+    assert named.subject == "mine"
+    unnamed = await run_suite(_suite(_passing("a")), _ThingCase(make=_Thing))
+    assert unnamed.subject == "_Thing"
+
+
+@pytest.mark.asyncio
+async def test_a_case_whose_make_fails_still_names_a_subject() -> None:
+    def make() -> _Thing:
+        raise ValueError("no")
+
+    report = await run_suite(_suite(_passing("a")), _ThingCase(make=make))
+    assert report.subject == "AbstractThing"
+
+
+def _members(suite: Suite) -> Tuple[Tuple[str, str, type], ...]:
+    owners = {
+        "AbstractVectorStore": AbstractVectorStore,
+        "AbstractSecurityManager": AbstractSecurityManager,
+    }
+    rows = []
+    for check in suite.checks:
+        owner, member = check.duty.split(".")
+        rows.append((check.name, member, owners[owner]))
+    return tuple(rows)
+
+
+@pytest.mark.parametrize(
+    "suite", [VECTOR_SUITE, SECURITY_SUITE], ids=lambda s: s.interface
+)
+def test_every_check_names_a_real_contract_member_as_its_duty(suite: Suite) -> None:
+    for name, member, owner in _members(suite):
+        assert hasattr(owner, member), f"{name}: {owner.__name__}.{member}"
+        assert owner.__name__ == suite.interface
+
+
+def test_a_check_holds_only_what_is_read() -> None:
+    assert [field.name for field in fields(Check)] == ["name", "duty", "run"]
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_overran_and_then_raised_is_over_the_deadline() -> None:
+    async def blocks_then_raises() -> None:
+        time.sleep(0.2)
+        raise ConfigurationError("a refusal after the bound")
+
+    with pytest.raises(CallDeadlineError) as raised:
+        await bounded_await(blocks_then_raises(), 0.05)
+    assert "ConfigurationError" in str(raised.value)
+    assert type(raised.value.__cause__) is ConfigurationError
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_raised_inside_the_bound_keeps_its_own_error() -> None:
+    async def raises() -> None:
+        raise ConfigurationError("a refusal in time")
+
+    with pytest.raises(ConfigurationError):
+        await bounded_await(raises(), 5.0)
+
+
+@pytest.mark.asyncio
+async def test_a_call_past_the_bound_is_still_named_a_timeout() -> None:
+    with pytest.raises(asyncio.TimeoutError):
+        await bounded_await(asyncio.sleep(30), 0.01)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [KeyboardInterrupt, SystemExit, GeneratorExit, StopIteration],
+    ids=lambda value: value.__name__,
+)
+async def test_a_touch_turns_a_subjects_interrupt_into_a_typed_error(error) -> None:
+    def raises() -> None:
+        raise error()
+
+    case = _ThingCase(make=_Thing, timeout_seconds=2.0)
+    with pytest.raises(FairlibError, match=error.__name__):
+        await touch(case, raises)
+
+
+@pytest.mark.asyncio
+async def test_a_make_that_raises_an_interrupt_fails_every_check() -> None:
+    def make() -> _Thing:
+        raise SystemExit(3)
+
+    report = await run_suite(
+        _suite(_passing("a"), _passing("b")), _ThingCase(make=make)
+    )
+    assert {f.status for f in report.findings} == {CheckStatus.FAILED}
+    assert all("SystemExit" in f.detail for f in report.findings)
+
+
+@pytest.mark.asyncio
+async def test_a_touch_closes_a_coroutine_nobody_asked_for() -> None:
+    async def stray() -> int:
+        return 1
+
+    case = _ThingCase(make=_Thing)
+    answer = await touch(case, stray)
+    assert inspect.getcoroutinestate(answer) == inspect.CORO_CLOSED
+
+
+class _AsyncStore(InMemoryVectorStore):
+    """Both members a sync contract names are written async."""
+
+    async def add_documents(self, documents):  # type: ignore[override]
+        return None
+
+    async def similarity_search(self, query, k=4, metadata_filter=None):  # type: ignore[override]
+        return []
+
+
+@pytest.mark.asyncio
+async def test_a_store_with_async_members_fails_and_leaves_no_warning(recwarn) -> None:
+    report = await check_conformance(VectorStoreCase(make=_AsyncStore))
+    assert report.failures, report.render()
+    del report
+    gc.collect()
+    assert [str(w.message) for w in recwarn if "never awaited" in str(w.message)] == []

@@ -8,7 +8,7 @@ import os
 import sys
 import time
 import uuid
-from typing import Annotated, Mapping, Optional
+from typing import Annotated, Any, Mapping, Optional
 
 import pytest
 from pydantic import (
@@ -65,8 +65,7 @@ from fairlib.modules.security.sandbox_selftest import SelftestTool
 class EchoTool(AbstractTool):
     """A tool that honors every rule: the baseline every broken tool derives from.
 
-    The body yields to the loop for longer than the loop check's budget, so
-    cooperation is observed rather than assumed.
+    The body yields to the loop, so the loop check sees it run beside the call.
     """
 
     name = "echo"
@@ -115,21 +114,21 @@ def test_conforming_tool_passes_every_check(tmp_path):
     assert report.ok, report.render()
     assert [f.check for f in report.findings] == [name for name, _ in _CHECKS]
     assert all(f.status is CheckStatus.PASSED for f in report.findings), report.render()
-    assert report.render().startswith("echo: conforms")
+    assert report.render().startswith("echo (AbstractTool): conforms")
 
 
-def test_static_only_case_skips_behaviour_and_still_conforms():
+def test_static_only_case_leaves_behaviour_not_observed_and_not_proven():
     report = check_tool_conformance(ToolConformanceCase(tool=EchoTool()))
-    assert report.ok
-    skipped = {f.check for f in report.skipped}
-    assert skipped == {
+    assert not report.ok
+    unobserved = {f.check for f in report.not_observed}
+    assert unobserved == {
         "returns_output_schema",
         "typed_failure",
         "side_effect_matches_behaviour",
         "acall_cooperates_with_the_loop",
         "observation_backstop",
     }
-    assert "skipped" in report.render()
+    assert "not proven" in report.render()
 
 
 def test_sync_entry_refuses_a_running_loop():
@@ -327,11 +326,13 @@ class _MutatingTool(_WritingReadTool):
 
 
 def test_mutating_tool_is_not_held_to_idempotence(tmp_path):
-    # Nothing was observed, so the line is skipped, never a green on no evidence.
+    # Nothing was observed, so the line says so, never a green on no evidence.
     report = check_tool_conformance(
         _case(_MutatingTool(tmp_path), watched_root=tmp_path)
     )
-    assert _status(report, "side_effect_matches_behaviour") is CheckStatus.SKIPPED
+    assert (
+        _status(report, "side_effect_matches_behaviour") is CheckStatus.NOT_APPLICABLE
+    )
     assert "not required" in _detail(report, "side_effect_matches_behaviour")
     assert report.ok, report.render()
 
@@ -354,6 +355,68 @@ def test_blocking_body_is_caught_and_a_threaded_one_passes():
     assert "held the event loop" in _detail(blocking, "acall_cooperates_with_the_loop")
     threaded = check_tool_conformance(_case(_ThreadedTool()))
     assert _status(threaded, "acall_cooperates_with_the_loop") is CheckStatus.PASSED
+
+
+class _BlocksThenAwaitsTool(EchoTool):
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        time.sleep(0.2)
+        await asyncio.sleep(0.02)
+        return self._reply(tool_input)
+
+
+class _AwaitsThenBlocksTool(EchoTool):
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        await asyncio.sleep(0.02)
+        time.sleep(0.2)
+        return self._reply(tool_input)
+
+
+class _SyncDefBlocksTool(EchoTool):
+    """A plain def that blocks before it hands back its awaitable."""
+
+    def acall(self, tool_input: StringInput) -> Any:  # type: ignore[override]
+        time.sleep(0.2)
+        return super().acall(tool_input)
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [_BlocksThenAwaitsTool, _AwaitsThenBlocksTool, _SyncDefBlocksTool],
+    ids=lambda kind: kind.__name__,
+)
+def test_a_body_that_stalls_the_loop_fails_even_with_ticks_around_the_stall(tool):
+    report = check_tool_conformance(_case(tool()))
+    assert _status(report, "acall_cooperates_with_the_loop") is CheckStatus.FAILED
+    assert "held the event loop for" in _detail(
+        report, "acall_cooperates_with_the_loop"
+    )
+
+
+class _RefusesAfterTheBoundTool(EchoTool):
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        if tool_input.input == "fail":
+            time.sleep(0.2)
+            raise ToolInvocationError("asked to fail, late", tool_name=self.name)
+        return self._reply(tool_input)
+
+
+def test_a_typed_failure_after_the_bound_is_not_a_typed_failure():
+    report = check_tool_conformance(
+        _case(_RefusesAfterTheBoundTool(), timeout_seconds=0.05)
+    )
+    assert _status(report, "typed_failure") is CheckStatus.FAILED
+    detail = _detail(report, "typed_failure")
+    assert "exceeded timeout_seconds" in detail
+    assert "raised a timeout" in detail
+
+
+def test_a_mutating_tool_with_no_sample_does_not_apply_rather_than_goes_unobserved(
+    tmp_path,
+):
+    report = check_tool_conformance(_case(_MutatingTool(tmp_path), sample_input=None))
+    assert (
+        _status(report, "side_effect_matches_behaviour") is CheckStatus.NOT_APPLICABLE
+    )
 
 
 class _RaisingCheckTool(EchoTool):
@@ -467,7 +530,7 @@ def test_rendered_text_is_measured_as_an_exact_str():
     assert _status(report, "returns_output_schema") is CheckStatus.FAILED
     assert "lacks 'echo: hello'" in _detail(report, "returns_output_schema")
     # The lying length cannot switch the backstop check off.
-    assert _status(report, "observation_backstop") is not CheckStatus.SKIPPED
+    assert _status(report, "observation_backstop") is not CheckStatus.NOT_OBSERVED
 
 
 class _FastBlockingTool(EchoTool):
@@ -476,10 +539,11 @@ class _FastBlockingTool(EchoTool):
         return self._reply(tool_input)
 
 
-def test_a_call_too_fast_to_observe_is_skipped_not_passed():
+def test_a_call_inside_the_budget_passes_and_states_its_largest_gap():
     report = check_tool_conformance(_case(_FastBlockingTool()))
-    assert _status(report, "acall_cooperates_with_the_loop") is CheckStatus.SKIPPED
-    assert "too fast" in _detail(report, "acall_cooperates_with_the_loop")
+    assert _status(report, "acall_cooperates_with_the_loop") is CheckStatus.PASSED
+    assert "largest gap" in _detail(report, "acall_cooperates_with_the_loop")
+    assert report.ok, report.render()
 
 
 class _HangingTool(EchoTool):
@@ -635,8 +699,7 @@ def test_a_slow_reset_hook_is_not_charged_to_the_tool():
         time.sleep(0.12)
 
     report = check_tool_conformance(_case(_InstantTool(), reset=slow_reset))
-    assert _status(report, "acall_cooperates_with_the_loop") is CheckStatus.SKIPPED
-    assert "too fast" in _detail(report, "acall_cooperates_with_the_loop")
+    assert _status(report, "acall_cooperates_with_the_loop") is CheckStatus.PASSED
     assert report.ok, report.render()
 
 
@@ -974,7 +1037,7 @@ class _OpenBagTool(EchoTool):
     input_schema = _OpenBagInput
 
 
-def test_an_undeclared_key_is_refused_before_dispatch_and_an_open_bag_is_skipped():
+def test_an_undeclared_key_is_refused_before_dispatch_and_an_open_bag_does_not_apply():
     closed = check_tool_conformance(
         _case(
             _AliasedTool(),
@@ -993,7 +1056,7 @@ def test_an_undeclared_key_is_refused_before_dispatch_and_an_open_bag_is_skipped
             failing_input=None,
         )
     )
-    assert _status(open_bag, "undeclared_key_refused") is CheckStatus.SKIPPED
+    assert _status(open_bag, "undeclared_key_refused") is CheckStatus.NOT_APPLICABLE
 
 
 class _WhenInput(BaseModel):
@@ -1304,10 +1367,10 @@ def test_executables_pass_when_each_resolves_on_this_host():
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux programs")
-def test_executables_skip_naming_a_program_absent_from_this_host():
+def test_executables_are_not_observed_naming_a_program_absent_from_this_host():
     tool = _declaring(_IsolatedEchoTool, "python3", "fairlib-no-such-program")
     report = check_tool_conformance(_case(tool))
-    assert _status(report, "executables") is CheckStatus.SKIPPED
+    assert _status(report, "executables") is CheckStatus.NOT_OBSERVED
     assert "fairlib-no-such-program" in _detail(report, "executables")
 
 
@@ -1407,7 +1470,9 @@ class _BoundedOnlyManager(BasicSecurityManager):
 def test_an_isolated_tool_conforms_through_its_child():
     report = _report_within(_isolated_case(BasicSecurityManager()), 600)
     assert report.ok, report.render()
-    assert not {f.check for f in report.skipped} & _BEHAVIOURAL_CHECKS, report.render()
+    assert not {f.check for f in report.not_observed} & _BEHAVIOURAL_CHECKS, (
+        report.render()
+    )
     assert "executor" in _detail(report, "returns_output_schema")
 
 
@@ -1434,20 +1499,22 @@ def test_an_untyped_failure_in_the_child_fails_the_typed_failure_check():
     assert "ConfigurationError" in _detail(report, "typed_failure")
 
 
-def test_an_isolated_tool_skips_under_a_manager_that_lacks_the_level():
+def test_an_isolated_tool_is_not_observed_under_a_manager_that_lacks_the_level():
     report = _report_within(_isolated_case(_BoundedOnlyManager()), 60)
-    assert report.ok, report.render()
-    skipped = {f.check for f in report.skipped}
-    assert _BEHAVIOURAL_CHECKS <= skipped, report.render()
+    assert not report.failures, report.render()
+    unobserved = {f.check for f in report.not_observed}
+    assert _BEHAVIOURAL_CHECKS <= unobserved, report.render()
     for check in _BEHAVIOURAL_CHECKS:
         detail = _detail(report, check)
         assert "isolated" in detail and "_BoundedOnlyManager" in detail, detail
 
 
-def test_an_isolated_tool_with_no_manager_skips_naming_the_fix():
+def test_an_isolated_tool_with_no_manager_is_not_observed_naming_the_fix():
     report = _report_within(_isolated_case(None), 60)
-    assert report.ok, report.render()
-    assert _BEHAVIOURAL_CHECKS <= {f.check for f in report.skipped}, report.render()
+    assert not report.failures, report.render()
+    assert _BEHAVIOURAL_CHECKS <= {f.check for f in report.not_observed}, (
+        report.render()
+    )
     assert "security_manager" in _detail(report, "returns_output_schema")
 
 
@@ -1467,13 +1534,13 @@ def _plainly_can_confine() -> bool:
     )
 
 
-def test_a_host_that_can_confine_never_skips_an_isolated_case():
+def test_a_host_that_can_confine_always_observes_an_isolated_case():
     """Fails when the kernel plainly offers the isolated level but the suite would skip."""
     if not _plainly_can_confine():
         return
     levels = BasicSecurityManager().available_levels()
     assert IsolationLevel.ISOLATED in levels, (
-        "this host plainly confines, yet the conformance suite would skip an "
+        "this host plainly confines, yet the conformance suite would not observe an "
         f"isolated tool: {_HOST_SUPPORT.reason}"
     )
 
@@ -1483,7 +1550,9 @@ def test_a_bounded_tool_with_a_manager_is_checked_through_the_executor():
         _case(_BoundedEchoTool(), security_manager=BasicSecurityManager())
     )
     assert report.ok, report.render()
-    assert not {f.check for f in report.skipped} & _BEHAVIOURAL_CHECKS, report.render()
+    assert not {f.check for f in report.not_observed} & _BEHAVIOURAL_CHECKS, (
+        report.render()
+    )
     assert "executor" in _detail(report, "returns_output_schema")
 
 
@@ -1520,7 +1589,9 @@ def test_an_in_process_tool_meets_the_case_manager_in_its_acall():
     )
     report = check_tool_conformance(case)
     assert report.ok, report.render()
-    assert not {f.check for f in report.skipped} & _BEHAVIOURAL_CHECKS, report.render()
+    assert not {f.check for f in report.not_observed} & _BEHAVIOURAL_CHECKS, (
+        report.render()
+    )
     assert "executor" not in _detail(report, "returns_output_schema")
 
 
@@ -1596,7 +1667,9 @@ def test_a_typed_failure_reported_by_the_child_passes_the_typed_failure_check():
         _case(_IsolatedEchoTool(), security_manager=manager)
     )
     assert report.ok, report.render()
-    assert not {f.check for f in report.skipped} & _BEHAVIOURAL_CHECKS, report.render()
+    assert not {f.check for f in report.not_observed} & _BEHAVIOURAL_CHECKS, (
+        report.render()
+    )
     detail = _detail(report, "typed_failure")
     assert detail == "ToolInvocationError kind=unknown, raised in the tool's child"
 
@@ -1656,7 +1729,9 @@ def test_a_tool_running_compute_through_its_manager_meets_the_suite_bound_one():
             _case(_ManagerComputeTool(), expected_fragment="child read hello")
         )
     assert report.ok, report.render()
-    assert not {f.check for f in report.skipped} & _BEHAVIOURAL_CHECKS, report.render()
+    assert not {f.check for f in report.not_observed} & _BEHAVIOURAL_CHECKS, (
+        report.render()
+    )
     # Every direct call and every executor call reached the one bound manager.
     assert len(manager.calls) >= 2
 
@@ -1785,8 +1860,8 @@ def test_the_route_follows_the_executor_answer_of_no_manager(monkeypatch):
 
     monkeypatch.setattr(executor_module.ToolExecutor, "_dispatch_for", refusing)
     report = _report_within(_case(EchoTool()), 60)
-    skipped = {f.check for f in report.skipped}
-    assert _BEHAVIOURAL_CHECKS <= skipped, report.render()
+    unobserved = {f.check for f in report.not_observed}
+    assert _BEHAVIOURAL_CHECKS <= unobserved, report.render()
     detail = _detail(report, "returns_output_schema")
     assert "fairlib-route-probe" in detail and "security_manager" in detail, detail
 
@@ -1794,7 +1869,7 @@ def test_the_route_follows_the_executor_answer_of_no_manager(monkeypatch):
 def test_a_manager_that_refuses_the_dispatch_fails_the_behavioural_checks(
     monkeypatch,
 ):
-    """With a manager bound, its refusal is the dispatch's to report, never a skip."""
+    """With a manager bound, its refusal is the dispatch's to report, never a gap."""
 
     def refusing(self, tool, tool_name, manager):
         raise SandboxUnavailableError(
@@ -1875,8 +1950,8 @@ def test_the_route_follows_the_executor_answer_of_a_child(monkeypatch):
     report = _report_within(
         _case(EchoTool(), security_manager=_BoundedOnlyManager()), 60
     )
-    skipped = {f.check for f in report.skipped}
-    assert _BEHAVIOURAL_CHECKS <= skipped, report.render()
+    unobserved = {f.check for f in report.not_observed}
+    assert _BEHAVIOURAL_CHECKS <= unobserved, report.render()
     assert "isolated" in _detail(report, "returns_output_schema")
 
 

@@ -27,14 +27,14 @@ Teaches:
     - ChatModelConformanceCase: deterministic=False for a live model, a
         recorded_request that reads the model's own payload, and a
         failure_mode that points the model at a closed port
-    - check_chat_model_conformance: every check passed or skipped with its
-        reason
+    - check_chat_model_conformance: every check says what it saw, with its
+        reason when it passed nothing
     - SimpleAgent(llm=...): the agent takes any AbstractChatModel
 
 You will see:
     The model's control-token texts as Ollama's /api/show names them, the
-    conformance report (one line per check, passed or skipped with the
-    reason), then the question, the calculator call the agent made and its
+    conformance report (one line per check, with the reason for any that
+    did not pass), then the question, the calculator call the agent made and its
     answer.
 
 Prerequisites:
@@ -376,7 +376,7 @@ def main() -> None:
     print("  ...")
 
     # The case is how the suite observes this model. A live model does not
-    # answer identically twice, so content comparisons are skipped. The
+    # answer identically twice, so content comparisons are not observed. The
     # recorded request is the model's own last_payload, and the failure mode
     # points it at a closed port; both are the case's, built for this
     # transport.

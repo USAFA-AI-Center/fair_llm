@@ -195,7 +195,12 @@ def test_huggingface_adapter_conforms(do_sample):
             concurrency_gate=install_gate,
         )
         report = asyncio.run(asyncio.wait_for(acheck_chat_model_conformance(case), 60))
-        assert report.ok, report.render()
+        assert not report.failures, report.render()
+        # The case gives no billed_failure_mode hook: a local transport has no
+        # billed reply to answer with.
+        assert [f.check for f in report.not_observed] == [
+            "billed_failure_accounting"
+        ], report.render()
         schema = next(
             f for f in report.findings if f.check == "response_schema_handling"
         )

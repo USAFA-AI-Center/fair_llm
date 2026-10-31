@@ -21,9 +21,9 @@ Teaches:
     - AbstractSecurityManager: implemented with validate_input, the one
         abstract method, plus get_capability_bag, set_capability_bag and
         with_capability_bag to hold a CapabilityBag
-    - SecurityManagerConformanceCase and check_security_manager_conformance:
-        the case names the manager and gives a factory for a fresh one, and
-        the suite runs every check on its own manager and never raises
+    - SecurityManagerCase and check_conformance: the case gives a factory for
+        a fresh manager, and the suite runs every check on its own manager and
+        never raises
     - ConformanceReport, ConformanceFinding and CheckStatus: the report is
         typed data; the demo walks its findings and branches on each
         finding's CheckStatus member
@@ -68,7 +68,7 @@ from fairlib import (
     ConformanceReport,
     HuggingFaceAdapter,
     ReActPlanner,
-    SecurityManagerConformanceCase,
+    SecurityManagerCase,
     SideEffect,
     SimpleAgent,
     TextResult,
@@ -77,7 +77,7 @@ from fairlib import (
     ToolOutput,
     ToolRegistry,
     WorkingMemory,
-    check_security_manager_conformance,
+    check_conformance,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
@@ -143,18 +143,18 @@ def print_report(report: ConformanceReport) -> None:
     """Print a report from its typed findings, one line per check."""
     print(
         f"{report.subject}: {len(report.findings)} checks, "
-        f"{len(report.failures)} failed, {len(report.skipped)} skipped"
+        f"{len(report.failures)} failed, {len(report.not_observed)} not observed"
     )
     finding: ConformanceFinding
     for finding in report.findings:
         if finding.status is CheckStatus.FAILED:
             print(f"  FAILED  {finding.check}: {finding.detail}")
-        elif finding.status is CheckStatus.SKIPPED:
-            # A skipped check is one the suite could not observe on this
-            # manager; it is never a pass.
-            print(f"  skipped {finding.check}: {finding.detail}")
+        elif finding.status is CheckStatus.NOT_OBSERVED:
+            # A check the suite could not see on this manager; it is never a
+            # pass, and the report is not proven while one stands.
+            print(f"  not observed {finding.check}: {finding.detail}")
         else:
-            print(f"  passed  {finding.check}: {finding.detail}")
+            print(f"  {finding.status.value} {finding.check}: {finding.detail}")
 
 
 def on_tool_call(event: ToolCallPostEvent) -> None:
@@ -167,8 +167,8 @@ async def main() -> None:
     print("--- The conformance suite over SsnScreen ---")
     # The suite builds a fresh manager for each check, so no check sees
     # another check's bag.
-    case = SecurityManagerConformanceCase(name="SsnScreen", make_manager=SsnScreen)
-    print_report(check_security_manager_conformance(case))
+    report = await check_conformance(SecurityManagerCase(make=SsnScreen))
+    print_report(report)
 
     print(f"\nLoading {MODEL_NAME} via the HuggingFaceAdapter...")
     llm = HuggingFaceAdapter(

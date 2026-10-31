@@ -11,10 +11,12 @@ runner, a notebook, or a demo.
 Static checks read the declared surface: the call methods, the capability
 dict, the config description, and the token estimator. Behavioral checks
 call the adapter on the sample messages a ChatModelConformanceCase supplies
-and are reported as skipped when the case supplies no way to observe them,
-so an adapter without a recording transport still gets its declaration
-checked. A check that could not observe the property it names reports
-skipped, never passed, so a green line is always evidence.
+and are reported as not observed when the case supplies no way to observe
+them, so an adapter without a recording transport still gets its declaration
+checked. A check that could not observe the property it names reports not
+observed, never passed, so a green line is always evidence and a report
+holding one is not proven. A check the model's own declaration rules out
+reports not applicable.
 
 The adapter under test is untrusted: every attribute is read under a
 guard, every rendered text is measured as an exact str, and a case may set
@@ -27,7 +29,7 @@ interpreter exit. The case's hooks, the recorded payload's repr, and the
 reads of the replies and chunks the model returns are equally under the
 model's control, so they run off the loop the same way; an async body
 that never yields to the loop cannot be preempted from inside it, and
-the loop check reports the shape when it can see it.
+the loop check finds the shape when the call returns.
 
 Evidence for the wire-level checks (system-message delivery, message order,
 statelessness, vision image carriage, tool-turn carriage) comes from the
@@ -70,8 +72,14 @@ from typing import (
     cast,
 )
 
-from fairlib.conformance._bounded import CallDeadlineError, bounded_await, off_loop
-from fairlib.conformance.tools import (
+from fairlib.conformance._bounded import (
+    CallDeadlineError,
+    bounded_await,
+    largest_loop_gap,
+    loop_cooperation,
+    off_loop,
+)
+from fairlib.conformance._report import (
     CheckStatus,
     ConformanceFinding,
     ConformanceReport,
@@ -126,10 +134,6 @@ from fairlib.core.security_context import security_manager_scope
 from fairlib.core.streaming import consume_model_stream
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
-# Wall-clock budget past which a call that never yields to the event loop is
-# a blocking body; shorter calls cannot be told apart from a cooperative one.
-_BLOCKING_BUDGET_SECONDS = 0.05
-_TICK_SECONDS = 0.005
 _SNIPPET_CHARS = 80
 
 _T = TypeVar("_T")
@@ -337,31 +341,34 @@ class ChatModelConformanceCase:
         model: The chat model under test, fully constructed.
         sample_messages: The conversation every behavioral check sends.
             None uses default_sample_messages(). The system-message
-            delivery check traces the first system turn's content, and
-            skips when the sample has no system turn or that turn's
+            delivery check traces the first system turn's content, and is
+            not observed when the sample has no system turn or that turn's
             content is empty.
         recorded_request: Returns the transport-level payload of the most
             recent call, however the case's transport records it. None
-            skips the wire-level checks (delivery, statelessness).
+            leaves the wire-level checks (delivery, statelessness) not
+            observed.
         failure_mode: A context manager under which every transport call
             fails with the provider's native error, so the typed-failure
-            check can observe the error channel. None skips that check.
+            check can observe the error channel. None leaves that check not
+            observed.
         billed_failure_mode: A context manager under which every transport
             call answers with a reply the provider billed and the model
             must refuse (a refusal, or a body with no text); entering it
             yields the Usage that reply reports. The billed-failure check
             requires the raised DegradedResponse to carry that usage and a
             CostBudget the check binds to be charged for it once. None, or
-            a model with no such refusal, skips that check.
+            a model with no such refusal, leaves that check not observed.
         vision_sample: A user Message carrying at least one image, sent
             by the vision image-handling check. A model declaring the
             vision capability must carry the images into its payload; a
             model not declaring it must refuse them on the typed channel.
-            None or an image-free sample skips the check. The sample is
-            case-author data, like sample_messages.
+            None or an image-free sample leaves the check not observed. The
+            sample is case-author data, like sample_messages.
         deterministic: Whether identical calls produce identical response
             text on this transport. A recording fake is; a live model is
-            not, and the parity and streaming-content comparisons skip.
+            not, and the parity and streaming-content comparisons are not
+            observed.
         timeout_seconds: Wall-clock bound on each call of the model; a
             call that overruns it is a failed finding. 0 means unbounded.
         label: A name for the report; the described model_name when None.
@@ -374,7 +381,7 @@ class ChatModelConformanceCase:
             stop-sequence limit, the construction stop plus a call list
             filling the limit is refused typed on every entry. That case's
             model spends up to five calls (one carried, then the refusal on
-            each entry). None skips the check.
+            each entry). None leaves the check not observed.
         expected_control_texts: The model's real control-token texts (from
             its tokenizer or its server), which the model's declaration must
             hold; control_token_text_inert fails a declaration that misses
@@ -486,15 +493,19 @@ def _failed(check: str, detail: str) -> ConformanceFinding:
     return ConformanceFinding(check, CheckStatus.FAILED, detail)
 
 
-def _skipped(check: str, detail: str) -> ConformanceFinding:
-    return ConformanceFinding(check, CheckStatus.SKIPPED, detail)
+def _not_applicable(check: str, detail: str) -> ConformanceFinding:
+    return ConformanceFinding(check, CheckStatus.NOT_APPLICABLE, detail)
+
+
+def _not_observed(check: str, detail: str) -> ConformanceFinding:
+    return ConformanceFinding(check, CheckStatus.NOT_OBSERVED, detail)
 
 
 def _failure_text(exc: BaseException) -> str:
     if exact_isinstance(exc, asyncio.TimeoutError) or exact_isinstance(
         exc, CallDeadlineError
     ):
-        return "the call exceeded timeout_seconds"
+        return "a timeout: the call exceeded timeout_seconds"
     return f"{exception_type_name(exc)}: {exception_text(exc)}"
 
 
@@ -823,7 +834,7 @@ async def _check_control_token_text_inert(
     A recorded request holding any forged span verbatim fails; so does a
     declaration that misses a text the case expects, and a clean message
     that does not reach the request byte for byte. An empty declaration
-    with no expected set is skipped with no request sent, and so is a case
+    with no expected set is not applicable with no request sent, and a case
     without a recording hook.
     """
     check = "control_token_text_inert"
@@ -845,13 +856,13 @@ async def _check_control_token_text_inert(
             )
     texts = sorted(declared)
     if not texts:
-        return _skipped(
+        return _not_applicable(
             check,
             "the model declares no control-token texts and the case expects none",
         )
     hook = case.recorded_request
     if hook is None:
-        return _skipped(check, "no recorded_request hook to read the request from")
+        return _not_observed(check, "no recorded_request hook to read the request from")
     spans = [_forged(text, index) for index, text in enumerate(texts)]
     joined = " ".join(spans)
     samples = [
@@ -926,14 +937,14 @@ async def _check_system_delivery(case: ChatModelConformanceCase) -> ConformanceF
     check = "system_message_delivery"
     needle = _system_needle(case)
     if needle is None:
-        return _skipped(check, "the sample has no system turn to trace")
+        return _not_observed(check, "the sample has no system turn to trace")
     if not needle.strip():
         # An empty needle is found in every payload, so searching for it
         # would report delivery that was never observed.
-        return _skipped(check, "the sample's system turn has no content to trace")
+        return _not_observed(check, "the sample's system turn has no content to trace")
     hook = case.recorded_request
     if hook is None:
-        return _skipped(check, "no recorded_request hook to observe the payload")
+        return _not_observed(check, "no recorded_request hook to observe the payload")
     try:
         await _acall(case, lambda: case.model.ainvoke(case.messages))
     except Exception as exc:
@@ -957,7 +968,7 @@ async def _check_stateless_calls(case: ChatModelConformanceCase) -> ConformanceF
     check = "stateless_calls"
     hook = case.recorded_request
     if hook is None:
-        return _skipped(check, "no recorded_request hook to observe the payload")
+        return _not_observed(check, "no recorded_request hook to observe the payload")
     # exact_str normalizes each payload's repr to a plain str inside the
     # closure, so a hostile str subclass cannot carry a blocking __eq__ or
     # __ne__ back onto the loop for the comparison below.
@@ -990,13 +1001,13 @@ async def _check_vision_handling(case: ChatModelConformanceCase) -> ConformanceF
 
     sample = case.vision_sample
     if sample is None:
-        return _skipped(check, "no vision sample to send")
+        return _not_observed(check, "no vision sample to send")
     # The sample is case-author data; its images are read on the loop the
     # way sample_messages are. An image with no bytes would match every
-    # payload, so an image-free sample skips rather than passes.
+    # payload, so an image-free sample is not observed rather than passed.
     images = tuple(image for image in sample.images if image)
     if not images:
-        return _skipped(check, "the vision sample carries no image bytes")
+        return _not_observed(check, "the vision sample carries no image bytes")
     if not await _off_loop(case, _declares_vision):
         # A model that does not declare vision must refuse the images on
         # the typed channel; accepting them means the bytes were silently
@@ -1045,7 +1056,7 @@ async def _check_vision_handling(case: ChatModelConformanceCase) -> ConformanceF
         raise caught
     hook = case.recorded_request
     if hook is None:
-        return _skipped(check, "no recorded_request hook to observe the payload")
+        return _not_observed(check, "no recorded_request hook to observe the payload")
     try:
         await _acall(case, lambda: case.model.ainvoke([sample]))
     except Exception as exc:
@@ -1190,7 +1201,9 @@ async def _check_generation_option_handling(
                 f"{name} is not declared but the call accepted it; an option "
                 "the provider has no field for is refused, never dropped",
             )
-        if exact_isinstance(caught, FairlibError):
+        if exact_isinstance(caught, FairlibError) and not exact_isinstance(
+            caught, CallDeadlineError
+        ):
             continue
         if exact_isinstance(caught, Exception):
             return _failed(
@@ -1320,7 +1333,7 @@ async def _check_option_synonym_handling(
     if error:
         return _failed(check, error)
     if not aliases:
-        return _skipped(check, "the model declares no provider option synonym")
+        return _not_applicable(check, "the model declares no provider option synonym")
     for synonym, target in sorted(aliases.items()):
         if target not in carried:
             return _failed(
@@ -1373,7 +1386,7 @@ def _stop_declaration(model: AbstractChatModel) -> Tuple[str, Optional[int], boo
 
 
 # The largest declared stop-count limit the check probes; a list one longer
-# is built and sent, so a larger declaration is skipped, never allocated.
+# is built and sent, so a larger declaration is not observed, never allocated.
 _MAX_PROBED_STOP_LIMIT = 256
 
 
@@ -1392,11 +1405,11 @@ async def _check_stop_sequence_limit(
     if error:
         return _failed(check, error)
     if not carries:
-        return _skipped(check, "the model does not carry stop")
+        return _not_applicable(check, "the model does not carry stop")
     if limit is None:
-        return _skipped(check, "the model declares no stop-sequence limit")
+        return _not_applicable(check, "the model declares no stop-sequence limit")
     if limit > _MAX_PROBED_STOP_LIMIT:
-        return _skipped(
+        return _not_observed(
             check,
             f"the declared limit is too large to probe (over {_MAX_PROBED_STOP_LIMIT})",
         )
@@ -1450,7 +1463,7 @@ async def _check_construction_stop_merge(
     check = "construction_stop_merge"
     factory = case.construction_stop_case
     if factory is None:
-        return _skipped(
+        return _not_observed(
             check, "the case supplies no model built with a construction stop"
         )
     try:
@@ -1482,10 +1495,10 @@ async def _check_construction_stop_merge(
     if error:
         return _failed(check, error)
     if not carries:
-        return _skipped(check, "the model does not carry stop")
+        return _not_applicable(check, "the model does not carry stop")
     hook = subject.recorded_request
     if hook is None and limit is None:
-        return _skipped(
+        return _not_observed(
             check,
             "the construction_stop_case has no recorded_request and the model "
             "declares no stop-sequence limit, so nothing is observable",
@@ -1523,7 +1536,7 @@ async def _check_construction_stop_merge(
             "the model declares no stop-sequence limit",
         )
     if limit > _MAX_PROBED_STOP_LIMIT:
-        return _skipped(
+        return _not_observed(
             check,
             f"the declared limit is too large to probe (over {_MAX_PROBED_STOP_LIMIT})",
         )
@@ -1567,7 +1580,7 @@ async def _check_sync_async_parity(
     if async_error:
         return _failed(check, f"ainvoke {async_error}")
     if not case.deterministic:
-        return _skipped(check, "responses are not deterministic on this transport")
+        return _not_observed(check, "responses are not deterministic on this transport")
     if sync_content != async_content:
         return _failed(check, "invoke and ainvoke return different content")
     return _passed(check, "invoke and ainvoke agree")
@@ -1601,7 +1614,7 @@ async def _check_streaming(case: ChatModelConformanceCase) -> ConformanceFinding
                     f"{name} yielded {type(chunk).__name__}, not a Message",
                 )
     if not case.deterministic:
-        return _skipped(check, "responses are not deterministic on this transport")
+        return _not_observed(check, "responses are not deterministic on this transport")
     joined = await _off_loop(
         case, lambda: "".join(exact_str(chunk.content) for chunk in async_chunks)
     )
@@ -1630,7 +1643,7 @@ async def _check_typed_failure(case: ChatModelConformanceCase) -> ConformanceFin
     check = "typed_failure"
     hook = case.failure_mode
     if hook is None:
-        return _skipped(check, "no failure_mode hook to observe the error channel")
+        return _not_observed(check, "no failure_mode hook to observe the error channel")
     # The hook is wired to the transport under test, so each stage of its
     # context-manager protocol is a touch and runs off the loop like one.
     cm = await _off_loop(case, hook)
@@ -1804,43 +1817,14 @@ async def _check_cooperates_with_loop(
     case: ChatModelConformanceCase,
 ) -> ConformanceFinding:
     check = "ainvoke_cooperates_with_the_loop"
-    ticks = 0
-
-    async def ticker() -> None:
-        nonlocal ticks
-        while True:
-            await asyncio.sleep(_TICK_SECONDS)
-            ticks += 1
-
-    # The coroutine is constructed off the loop first, so the ticker times
-    # only the await itself.
+    # The coroutine is constructed off the loop first, so the measure is of
+    # the await itself.
     awaitable = await _off_loop(case, lambda: case.model.ainvoke(case.messages))
-    task = asyncio.create_task(ticker())
-    started = time.perf_counter()
     try:
-        await case.call(awaitable)
+        gap = await largest_loop_gap(case.call(awaitable))
     except Exception as exc:
         return _failed(check, f"ainvoke raised {_failure_text(exc)}")
-    finally:
-        elapsed = time.perf_counter() - started
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
-    if ticks == 0 and elapsed >= _BLOCKING_BUDGET_SECONDS:
-        return _failed(
-            check,
-            f"ainvoke held the event loop for {elapsed * 1000:.0f} ms; "
-            "hand blocking work to a thread",
-        )
-    if ticks == 0:
-        return _skipped(
-            check,
-            f"{elapsed * 1000:.0f} ms is too fast to tell a blocking body "
-            "from a cooperative one",
-        )
-    return _passed(
-        check, f"{elapsed * 1000:.0f} ms, {ticks} loop tick(s) during the call"
-    )
+    return loop_cooperation(check, "ainvoke", gap)
 
 
 async def _check_output_budget(case: ChatModelConformanceCase) -> ConformanceFinding:
@@ -1855,7 +1839,7 @@ async def _check_output_budget(case: ChatModelConformanceCase) -> ConformanceFin
     check = "output_budget_accepted"
     hook = case.recorded_request
     if hook is None:
-        return _skipped(check, "no recorded_request hook to observe the payload")
+        return _not_observed(check, "no recorded_request hook to observe the payload")
     # An unusual value so a match in the payload is the budget and not
     # some unrelated field that happens to carry a round number.
     budget = 4242
@@ -2045,7 +2029,9 @@ async def _check_budget_steps_off_loop(
     except Exception as exc:
         return _failed(check, f"cost_budget raised {_failure_text(exc)}")
     if bound is not None:
-        return _skipped(check, "the case bound a CostBudget; the check binds its own")
+        return _not_observed(
+            check, "the case bound a CostBudget; the check binds its own"
+        )
     loop_thread = threading.get_ident()
     with tempfile.TemporaryDirectory(prefix="fairlib-conformance-") as folder:
         budget = _ThreadRecordingBudget(Path(folder) / "day.json")
@@ -2062,7 +2048,7 @@ async def _check_budget_steps_off_loop(
     steps = list(budget.steps)
     if not any(name == "reserve" for name, _ in steps):
         # Opening the invocation at all is model_invocation_event's to check.
-        return _skipped(
+        return _not_observed(
             check,
             "ainvoke reserved nothing against the bound CostBudget, so there "
             "was no budget step to observe (model_invocation_event checks that "
@@ -2151,7 +2137,7 @@ async def _check_billed_failure(case: ChatModelConformanceCase) -> ConformanceFi
     hook = case.billed_failure_mode
     stream_hook = case.billed_stream_failure_mode
     if hook is None and stream_hook is None:
-        return _skipped(
+        return _not_observed(
             check, "no billed_failure_mode hook to answer with a billed reply"
         )
     try:
@@ -2159,7 +2145,9 @@ async def _check_billed_failure(case: ChatModelConformanceCase) -> ConformanceFi
     except Exception as exc:
         return _failed(check, f"cost_budget raised {_failure_text(exc)}")
     if bound is not None:
-        return _skipped(check, "the case bound a CostBudget; the check binds its own")
+        return _not_observed(
+            check, "the case bound a CostBudget; the check binds its own"
+        )
     if hook is None:
         one_shot: Tuple[str, str] = (
             "passed",
@@ -2170,8 +2158,8 @@ async def _check_billed_failure(case: ChatModelConformanceCase) -> ConformanceFi
     if one_shot[0] == "failed":
         return _failed(check, one_shot[1])
     if stream_hook is None:
-        if one_shot[0] == "skipped":
-            return _skipped(check, one_shot[1])
+        if one_shot[0] == "not_observed":
+            return _not_observed(check, one_shot[1])
         return _passed(
             check,
             f"{one_shot[1]}; stream arm not checked: no billed_stream_failure_mode",
@@ -2184,7 +2172,7 @@ async def _check_billed_failure(case: ChatModelConformanceCase) -> ConformanceFi
 async def _billed_one_shot_arm(
     case: ChatModelConformanceCase, hook: Callable[[], ContextManager[Usage]]
 ) -> Tuple[str, str]:
-    """The one-shot arm: "passed", "failed" or "skipped", and the detail."""
+    """The one-shot arm: "passed", "failed" or "not_observed", and the detail."""
     budget = CostBudget(rates=_BILLED_RATES)
     try:
         await _off_loop(case, lambda: case.model.bind_cost_budget(budget))
@@ -2216,7 +2204,7 @@ async def _billed_one_shot_arm(
             return "failed", "the billed_failure_mode hook yielded no Usage to compare"
         billed = _token_counts(expected)
         if not (billed[0] or billed[1]):
-            return "skipped", "the billed reply reports no tokens to charge"
+            return "not_observed", "the billed reply reports no tokens to charge"
         passed, detail = await _off_loop(
             case, lambda: _billed_failure_verdict(caught, handled, billed, budget)
         )
@@ -2394,7 +2382,7 @@ async def _check_request_event(case: ChatModelConformanceCase) -> ConformanceFin
         if len(invocations) != 1:
             # The join is unobservable; model_invocation_event reports the
             # missing or doubled accounting event.
-            return _skipped(
+            return _not_observed(
                 check,
                 f"the call emitted {len(invocations)} ModelInvocationEvent(s), so "
                 "the request event has nothing to join",
@@ -2701,7 +2689,7 @@ async def _check_response_schema_handling(
     if hook is None and any(verdict.endswith("carried") for verdict in verdicts):
         # The request events state the digest, but the payload half of the
         # check cannot run, so the check does not pass on half its evidence.
-        return _skipped(
+        return _not_observed(
             check,
             f"the request events state the digest under {len(spellings)} "
             f"spelling(s) ({probes}); no recorded_request hook to observe the "
@@ -2850,7 +2838,7 @@ async def _check_message_order_delivery(
     check = "message_order_delivery"
     hook = case.recorded_request
     if hook is None:
-        return _skipped(check, "no recorded_request hook to observe the payload")
+        return _not_observed(check, "no recorded_request hook to observe the payload")
     sample = [Message(role="system", content=_ORDER_SYSTEM)] + [
         Message(role=role, content=text)  # type: ignore[arg-type]
         for role, text in _ORDER_TURNS
@@ -3133,7 +3121,7 @@ async def _check_bus_fan_out(case: ChatModelConformanceCase) -> ConformanceFindi
             return _failed(check, f"ainvoke raised {_failure_text(exc)}")
         one, two = heard[id(first)], heard[id(second)]
         if not one and not two:
-            return _skipped(check, "the model published no event to observe")
+            return _not_observed(check, "the model published no event to observe")
         if [id(e) for e in one] != [id(e) for e in two]:
             return _failed(
                 check,
@@ -3216,7 +3204,7 @@ async def _check_streaming_usage(case: ChatModelConformanceCase) -> ConformanceF
     """
     check = "streaming_usage"
     if not await _off_loop(case, _declares(case, "streaming")):
-        return _skipped(check, "the model declares no streaming")
+        return _not_applicable(check, "the model declares no streaming")
 
     def _drain_sync() -> List[Message]:
         return list(case.model.stream(case.messages))
@@ -3542,7 +3530,7 @@ async def acheck_chat_model_conformance(
         subject = type(case.model).__name__
     except BaseException:
         subject = type(case.model).__name__
-    return ConformanceReport(subject, tuple(findings))
+    return ConformanceReport("AbstractChatModel", subject, tuple(findings))
 
 
 def check_chat_model_conformance(case: ChatModelConformanceCase) -> ConformanceReport:

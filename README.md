@@ -594,9 +594,9 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 ### conformance
 
   * `demos/conformance/demo_chat_model_conformance.py`: Run the chat-model conformance suite over a real adapter and a broken twin.
-  * `demos/conformance/demo_security_manager_conformance.py`: Write your own `AbstractSecurityManager` (an SSN screen that holds a capability bag), prove it with `check_security_manager_conformance`, and run an agent under it through `ToolExecutor`.
+  * `demos/conformance/demo_security_manager_conformance.py`: Write your own `AbstractSecurityManager` (an SSN screen that holds a capability bag), prove it with `check_conformance`, and run an agent under it through `ToolExecutor`.
   * `demos/conformance/demo_tool_conformance.py`: Check a tool you wrote with the tool conformance suite, then use it in an agent.
-  * `demos/conformance/demo_vector_store_conformance.py`: Write your own vector store, prove it with `check_vector_store_conformance`, then search it from an agent through `RAGQueryTool(SimpleRetriever(store))`.
+  * `demos/conformance/demo_vector_store_conformance.py`: Write your own vector store, prove it with `check_conformance`, then search it from an agent through `RAGQueryTool(SimpleRetriever(store))`.
 
 ### evaluation
 

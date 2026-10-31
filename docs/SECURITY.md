@@ -97,8 +97,8 @@ inherited `check_tool_capability`, `check_path_capability`,
 `get_capability_bag` returns, and the inherited `validate_network_egress` asks
 `check_host_capability`, so an override that adds an allowlist keeps that
 call. The base class refuses a bag it cannot store with `ConfigurationError`.
-`fairlib.conformance.check_security_manager_conformance` checks a manager
-against this contract.
+`fairlib.conformance.check_conformance` with a `SecurityManagerCase` checks a
+manager against this contract.
 
 The security manager raises the typed `CapabilityDeniedError` with `grant_kind`
 (`"tool"`, `"path"`, `"host"`, or `"model"`) and `resource`.

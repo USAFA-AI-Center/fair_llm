@@ -17,6 +17,7 @@ import pytest
 from fairlib.conformance import (
     ChatModelConformanceCase,
     CheckStatus,
+    ConformanceReport,
     acheck_chat_model_conformance,
     check_chat_model_conformance,
 )
@@ -38,8 +39,7 @@ _BILLED_USAGE = Usage(prompt_tokens=1000, completion_tokens=50)
 class ConformingFakeModel(AbstractChatModel):
     """A recording fake that honors every rule: the baseline the broken twins derive from.
 
-    The async body yields to the loop for longer than the loop check's
-    budget, so cooperation is observed rather than assumed.
+    The async body yields to the loop, so the loop check sees it run beside the call.
     """
 
     reply_text = "ready."
@@ -221,6 +221,14 @@ def _construction_stop_factory(model: ConformingFakeModel):
     return build
 
 
+def _assert_conforms_but_for_the_billed_row(report: ConformanceReport) -> None:
+    """_case gives no billed_failure_mode hook, so that one row has nothing to see."""
+    assert not report.failures, report.render()
+    assert [f.check for f in report.not_observed] == ["billed_failure_accounting"], (
+        report.render()
+    )
+
+
 def _case(model: ConformingFakeModel, **overrides) -> ChatModelConformanceCase:
     fields = dict(
         model=model,
@@ -270,24 +278,24 @@ def test_report_subject_prefers_the_label_then_the_described_name():
     assert named.subject == "fake-conforming-1"
 
 
-def test_wire_checks_skip_without_a_recording_hook():
+def test_wire_checks_are_not_observed_without_a_recording_hook():
     report = check_chat_model_conformance(
         _case(ConformingFakeModel(), recorded_request=None, failure_mode=None)
     )
-    assert _status(report, "system_message_delivery") is CheckStatus.SKIPPED
-    assert _status(report, "stateless_calls") is CheckStatus.SKIPPED
-    assert _status(report, "typed_failure") is CheckStatus.SKIPPED
-    assert report.ok
+    assert _status(report, "system_message_delivery") is CheckStatus.NOT_OBSERVED
+    assert _status(report, "stateless_calls") is CheckStatus.NOT_OBSERVED
+    assert _status(report, "typed_failure") is CheckStatus.NOT_OBSERVED
+    assert not report.ok
 
 
-def test_delivery_skips_when_the_sample_has_no_system_turn():
+def test_delivery_is_not_observed_when_the_sample_has_no_system_turn():
     report = check_chat_model_conformance(
         _case(
             ConformingFakeModel(),
             sample_messages=[Message(role="user", content="hi")],
         )
     )
-    assert _status(report, "system_message_delivery") is CheckStatus.SKIPPED
+    assert _status(report, "system_message_delivery") is CheckStatus.NOT_OBSERVED
     assert "no system turn" in _detail(report, "system_message_delivery")
 
 
@@ -393,12 +401,12 @@ def test_sync_and_async_disagreement_is_a_finding():
     assert "different content" in _detail(report, "sync_async_parity")
 
 
-def test_a_live_transport_skips_the_content_comparisons():
+def test_a_live_transport_leaves_the_content_comparisons_not_observed():
     report = check_chat_model_conformance(
         _case(_MismatchedSyncModel(), deterministic=False)
     )
-    assert _status(report, "sync_async_parity") is CheckStatus.SKIPPED
-    assert _status(report, "streaming_consistency") is CheckStatus.SKIPPED
+    assert _status(report, "sync_async_parity") is CheckStatus.NOT_OBSERVED
+    assert _status(report, "streaming_consistency") is CheckStatus.NOT_OBSERVED
 
 
 class _BlockingModel(ConformingFakeModel):
@@ -413,6 +421,29 @@ def test_an_ainvoke_that_blocks_the_loop_is_a_finding():
     report = check_chat_model_conformance(_case(_BlockingModel()))
     assert _status(report, "ainvoke_cooperates_with_the_loop") is CheckStatus.FAILED
     assert "held the event loop" in _detail(report, "ainvoke_cooperates_with_the_loop")
+
+
+class _BlocksThenAwaitsModel(ConformingFakeModel):
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        with self._invocation(messages) as call:
+            time.sleep(0.12)
+            await asyncio.sleep(0.02)
+            self._record(messages, kwargs)
+            return call.completed(self._reply())
+
+
+def test_an_ainvoke_that_stalls_the_loop_fails_even_with_ticks_after_the_stall():
+    report = check_chat_model_conformance(_case(_BlocksThenAwaitsModel()))
+    assert _status(report, "ainvoke_cooperates_with_the_loop") is CheckStatus.FAILED
+    assert "held the event loop for" in _detail(
+        report, "ainvoke_cooperates_with_the_loop"
+    )
+
+
+def test_a_fake_transport_inside_the_budget_passes_the_loop_check():
+    report = check_chat_model_conformance(_case(ConformingFakeModel()))
+    assert _status(report, "ainvoke_cooperates_with_the_loop") is CheckStatus.PASSED
+    assert "largest gap" in _detail(report, "ainvoke_cooperates_with_the_loop")
 
 
 class _ShrinkingEstimateModel(ConformingFakeModel):
@@ -460,9 +491,9 @@ def test_the_sync_wrapper_refuses_a_running_loop():
     asyncio.run(scenario())
 
 
-def test_an_empty_system_turn_is_skipped_not_passed():
+def test_an_empty_system_turn_is_not_observed_not_passed():
     # An empty needle is a substring of every payload, so a search for it
-    # can only ever report delivery; the honest verdict is a skip.
+    # can only ever report delivery; the honest verdict is not observed.
     for content in ("", "  \n"):
         case = _case(
             ConformingFakeModel(),
@@ -472,7 +503,7 @@ def test_an_empty_system_turn_is_skipped_not_passed():
             ],
         )
         report = check_chat_model_conformance(case)
-        assert _status(report, "system_message_delivery") is CheckStatus.SKIPPED
+        assert _status(report, "system_message_delivery") is CheckStatus.NOT_OBSERVED
         assert "no content to trace" in _detail(report, "system_message_delivery")
 
 
@@ -797,29 +828,29 @@ def test_vision_check_fails_when_the_refusal_is_a_degradation():
     assert "never a provider degradation" in _detail(report, "vision_image_handling")
 
 
-def test_vision_check_skips_without_a_vision_sample():
+def test_vision_check_is_not_observed_without_a_vision_sample():
     report = check_chat_model_conformance(
         _case(ConformingFakeModel(), vision_sample=None)
     )
-    assert _status(report, "vision_image_handling") is CheckStatus.SKIPPED
+    assert _status(report, "vision_image_handling") is CheckStatus.NOT_OBSERVED
     assert "sample" in _detail(report, "vision_image_handling")
 
 
-def test_vision_check_skips_when_the_sample_carries_no_image_bytes():
+def test_vision_check_is_not_observed_when_the_sample_carries_no_image_bytes():
     report = check_chat_model_conformance(
         _case(
             ConformingFakeModel(),
             vision_sample=Message(role="user", content="look", images=(b"",)),
         )
     )
-    assert _status(report, "vision_image_handling") is CheckStatus.SKIPPED
+    assert _status(report, "vision_image_handling") is CheckStatus.NOT_OBSERVED
 
 
-def test_vision_check_skips_without_a_recording_hook():
+def test_vision_check_is_not_observed_without_a_recording_hook():
     report = check_chat_model_conformance(
         _case(ConformingFakeModel(), recorded_request=None, failure_mode=None)
     )
-    assert _status(report, "vision_image_handling") is CheckStatus.SKIPPED
+    assert _status(report, "vision_image_handling") is CheckStatus.NOT_OBSERVED
 
 
 def test_vision_check_fails_when_the_adapter_drops_the_images():
@@ -964,6 +995,31 @@ def test_generation_option_check_fails_a_raw_refusal():
     assert "the contract is a FairlibError subclass" in _detail(
         report, "generation_option_handling"
     )
+
+
+class _RefusesAfterTheBoundModel(_RawRefusalModel):
+    """A model whose typed refusal of a generation option comes after the case's bound.
+
+    Every other name is refused in time, so the option loop is what must notice.
+    """
+
+    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+        for name in kwargs:
+            if name != "max_tokens":
+                if name in GENERATION_OPTION_NAMES:
+                    time.sleep(0.2)
+                raise ConfigurationError(f"this model does not carry {name}")
+        return await ConformingFakeModel.ainvoke(self, messages, **kwargs)
+
+
+def test_generation_option_check_fails_a_refusal_after_the_bound():
+    report = check_chat_model_conformance(
+        _case(_RefusesAfterTheBoundModel(), timeout_seconds=0.1)
+    )
+    assert _status(report, "generation_option_handling") is CheckStatus.FAILED
+    detail = _detail(report, "generation_option_handling")
+    assert "escaped as a timeout" in detail
+    assert "exceeded timeout_seconds" in detail
 
 
 def test_generation_option_check_passes_a_typed_refusal():
@@ -1148,9 +1204,9 @@ def test_a_billed_refusal_that_is_not_charged_as_billed_is_a_finding(model, frag
     assert model.cost_budget is None
 
 
-def test_the_billed_failure_check_is_skipped_without_its_hook():
+def test_the_billed_failure_check_is_not_observed_without_its_hook():
     report = check_chat_model_conformance(_case(ConformingFakeModel()))
-    assert _status(report, "billed_failure_accounting") is CheckStatus.SKIPPED
+    assert _status(report, "billed_failure_accounting") is CheckStatus.NOT_OBSERVED
     assert "no billed_failure_mode hook" in _detail(report, "billed_failure_accounting")
 
 
@@ -1161,7 +1217,7 @@ def test_the_billed_failure_check_leaves_a_budget_the_case_bound():
     mine = CostBudget()
     model.bind_cost_budget(mine)
     report = _billed_report(model)
-    assert _status(report, "billed_failure_accounting") is CheckStatus.SKIPPED
+    assert _status(report, "billed_failure_accounting") is CheckStatus.NOT_OBSERVED
     assert model.cost_budget is mine
 
 
@@ -1287,7 +1343,7 @@ def test_a_model_with_no_stop_limit_spends_five_calls_fewer():
     model = _CountingModel()
     model.max_stop = None
     report = check_chat_model_conformance(_case(model))
-    assert report.ok, report.render()
+    _assert_conforms_but_for_the_billed_row(report)
     assert sum(model.calls.values()) == 100
 
 
@@ -1582,7 +1638,7 @@ def test_request_event_names_the_stream_half_it_checked():
     assert "astream" in _detail(report, "request_event")
 
 
-def test_request_event_skips_the_stream_half_without_streaming():
+def test_request_event_leaves_out_the_stream_half_without_streaming():
     report = check_chat_model_conformance(_case(_NoStreamingModel()))
     assert _status(report, "request_event") is CheckStatus.PASSED
     assert "declares no streaming" in _detail(report, "request_event")
@@ -1664,11 +1720,11 @@ def test_message_order_delivery_fails_a_broken_twin(model_class, fragment):
     assert fragment in finding.detail
 
 
-def test_message_order_delivery_skips_without_a_recording_hook():
+def test_message_order_delivery_is_not_observed_without_a_recording_hook():
     finding = _finding(
         "message_order_delivery", _case(ConformingFakeModel(), recorded_request=None)
     )
-    assert finding.status is CheckStatus.SKIPPED
+    assert finding.status is CheckStatus.NOT_OBSERVED
 
 
 class _HoistsLateSystemModel(_SkipsRoleCheck):
@@ -1949,9 +2005,9 @@ def test_streaming_usage_fails_a_broken_twin(model_class, fragment):
     assert fragment in finding.detail
 
 
-def test_streaming_usage_skips_a_model_that_does_not_stream():
+def test_streaming_usage_does_not_apply_to_a_model_that_does_not_stream():
     finding = _finding("streaming_usage", _case(_NoStreamingModel()))
-    assert finding.status is CheckStatus.SKIPPED
+    assert finding.status is CheckStatus.NOT_APPLICABLE
 
 
 class _SkipsOptionCheckOnAstreamModel(ConformingFakeModel):
@@ -2043,11 +2099,11 @@ def test_the_declared_limit_itself_is_carried_to_the_request():
     assert carried
 
 
-def test_no_declared_stop_limit_is_skipped_with_the_reason():
+def test_no_declared_stop_limit_does_not_apply_and_says_why():
     model = ConformingFakeModel()
     model.max_stop = None
     finding = _finding("stop_sequence_limit", _case(model))
-    assert finding.status is CheckStatus.SKIPPED
+    assert finding.status is CheckStatus.NOT_APPLICABLE
     assert "no stop-sequence limit" in finding.detail
 
 
@@ -2065,9 +2121,9 @@ class _NoStopModel(ConformingFakeModel):
         )
 
 
-def test_a_model_that_does_not_carry_stop_is_skipped():
+def test_the_limit_does_not_apply_to_a_model_that_does_not_carry_stop():
     finding = _finding("stop_sequence_limit", _case(_NoStopModel()))
-    assert finding.status is CheckStatus.SKIPPED
+    assert finding.status is CheckStatus.NOT_APPLICABLE
     assert "does not carry stop" in finding.detail
 
 
@@ -2114,9 +2170,9 @@ class _HugeStopLimitModel(ConformingFakeModel):
     max_stop = 2**40
 
 
-def test_a_limit_too_large_to_probe_is_skipped_without_building_the_list():
+def test_a_limit_too_large_to_probe_is_not_observed_without_building_the_list():
     finding = _finding("stop_sequence_limit", _case(_HugeStopLimitModel()))
-    assert finding.status is CheckStatus.SKIPPED
+    assert finding.status is CheckStatus.NOT_OBSERVED
     assert "too large to probe" in finding.detail
 
 
@@ -2196,9 +2252,9 @@ class _MalformedSynonymModel(ConformingFakeModel):
     provider_option_aliases = [("fake_budget", "max_tokens")]  # type: ignore[assignment]
 
 
-def test_option_synonym_handling_skips_a_model_without_synonyms():
+def test_option_synonym_handling_does_not_apply_to_a_model_without_synonyms():
     finding = _finding("option_synonym_handling", _case(_NoSynonymModel()))
-    assert finding.status is CheckStatus.SKIPPED
+    assert finding.status is CheckStatus.NOT_APPLICABLE
 
 
 def test_option_synonym_handling_passes_a_model_whose_synonyms_are_refused_beside_their_option():
@@ -2223,7 +2279,7 @@ def test_option_synonym_handling_fails_a_broken_twin(model_class, fragment):
 def test_a_model_without_synonyms_spends_four_calls_fewer():
     model = _CountingNoSynonymModel()
     report = check_chat_model_conformance(_case(model))
-    assert report.ok, report.render()
+    _assert_conforms_but_for_the_billed_row(report)
     assert sum(model.calls.values()) == 101
     assert model.refusals == 45
 
@@ -2287,16 +2343,16 @@ def test_construction_stop_merge_fails_a_broken_twin(model_class, fragment):
     assert fragment in finding.detail
 
 
-def test_construction_stop_merge_skips_without_a_construction_stop_case():
+def test_construction_stop_merge_is_not_observed_without_a_construction_stop_case():
     case = _case(ConformingFakeModel(), construction_stop_case=None)
     finding = _finding("construction_stop_merge", case)
-    assert finding.status is CheckStatus.SKIPPED
+    assert finding.status is CheckStatus.NOT_OBSERVED
     assert "construction stop" in finding.detail
 
 
-def test_construction_stop_merge_skips_a_model_that_does_not_carry_stop():
+def test_construction_stop_merge_does_not_apply_to_a_model_that_does_not_carry_stop():
     finding = _finding("construction_stop_merge", _case(_NoStopModel()))
-    assert finding.status is CheckStatus.SKIPPED
+    assert finding.status is CheckStatus.NOT_APPLICABLE
     assert "does not carry stop" in finding.detail
 
 
@@ -2346,7 +2402,7 @@ def test_the_construction_stop_model_spends_five_calls():
 
     model = _CountingModel()
     report = check_chat_model_conformance(_case(model, construction_stop_case=build))
-    assert report.ok, report.render()
+    _assert_conforms_but_for_the_billed_row(report)
     (subject,) = built
     # One carried call, then the over-long pair refused on every entry.
     assert subject.calls == {"invoke": 1, "ainvoke": 2, "stream": 1, "astream": 1}
@@ -2455,10 +2511,10 @@ def test_response_schema_handling_passes_a_declarer_with_a_dialect():
     assert "recursion carried" in finding.detail
 
 
-def test_response_schema_handling_is_skipped_without_a_payload_hook():
+def test_response_schema_handling_is_not_observed_without_a_payload_hook():
     model = _SchemaDroppedModel()
     finding = _finding("response_schema_handling", _case(model, recorded_request=None))
-    assert finding.status is CheckStatus.SKIPPED
+    assert finding.status is CheckStatus.NOT_OBSERVED
     assert "no recorded_request hook to observe the payload" in finding.detail
 
 
@@ -2470,7 +2526,7 @@ def test_response_schema_handling_passes_a_model_that_refuses_it_everywhere():
 
 def test_a_full_report_on_a_schema_declarer_passes():
     report = check_chat_model_conformance(_case(_SchemaDeclaringModel()))
-    assert report.ok, report.render()
+    _assert_conforms_but_for_the_billed_row(report)
 
 
 @pytest.mark.parametrize(
@@ -2529,20 +2585,20 @@ def test_ainvoke_budget_steps_off_loop_fails_an_invocation_opened_with_with():
     assert "async with" in finding.detail
 
 
-def test_ainvoke_budget_steps_off_loop_skips_a_case_that_bound_a_budget():
+def test_ainvoke_budget_steps_off_loop_is_not_observed_for_a_case_that_bound_a_budget():
     from fairlib.core.budget import CostBudget
 
     model = ConformingFakeModel()
     budget = CostBudget()
     model.bind_cost_budget(budget)
     finding = _finding("ainvoke_budget_steps_off_loop", _case(model))
-    assert finding.status is CheckStatus.SKIPPED
+    assert finding.status is CheckStatus.NOT_OBSERVED
     assert model.cost_budget is budget
 
 
-def test_ainvoke_budget_steps_off_loop_skips_a_model_that_never_reserves():
+def test_ainvoke_budget_steps_off_loop_is_not_observed_for_a_model_that_never_reserves():
     finding = _finding("ainvoke_budget_steps_off_loop", _case(_SilentModel()))
-    assert finding.status is CheckStatus.SKIPPED
+    assert finding.status is CheckStatus.NOT_OBSERVED
     assert "model_invocation_event" in finding.detail
 
 
