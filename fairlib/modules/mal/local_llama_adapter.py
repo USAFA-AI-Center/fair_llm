@@ -24,6 +24,7 @@ from typing import (
 )
 from urllib.parse import urlsplit, urlunsplit
 
+from fairlib.core._sync_worker import run_sync
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.llm import AbstractChatModel
@@ -36,7 +37,6 @@ from fairlib.modules.mal._sync_bridge import (
     LoopBoundClient,
     built_client,
     call_client,
-    run_sync,
     tls_context,
     uncapped_limits,
 )

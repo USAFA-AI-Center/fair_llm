@@ -1846,11 +1846,17 @@ class SimpleAgent(AbstractAgent):
         if observation.role == "user":
             return dataclasses.replace(observation, provenance=Provenance.OBSERVATION)
         if observation.role == "tool":
-            if self.llm.get_model_capabilities().tool_results is not True:
+            declared = self.llm.get_model_capabilities().tool_results
+            if declared is not True:
+                stated = (
+                    "has not yet stated whether it carries tool results"
+                    if declared is None
+                    else "does not declare tool_results"
+                )
                 raise ConfigurationError(
                     f"{planner_name}.format_observation_for_memory returned a role "
-                    f"'tool' observation, but {type_name(self.llm)} does not "
-                    "declare tool_results; return a role 'user' observation."
+                    f"'tool' observation, but {type_name(self.llm)} {stated}; return "
+                    "a role 'user' observation."
                 )
             violation = tool_turn_violation([step_turn, observation])
             if violation is not None:

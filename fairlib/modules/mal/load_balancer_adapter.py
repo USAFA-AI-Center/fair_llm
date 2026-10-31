@@ -30,6 +30,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from fairlib.core._sync_worker import run_sync
 from fairlib.core.errors import (
     AdapterError,
     ConfigurationError,
@@ -53,7 +54,6 @@ from fairlib.modules.mal._sync_bridge import (
     back_off,
     built_client,
     call_client,
-    run_sync,
     tls_context,
     uncapped_limits,
 )

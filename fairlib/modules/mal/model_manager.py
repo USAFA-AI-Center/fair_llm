@@ -11,8 +11,9 @@ optional kwargs. Providers are registered lazily in _PROVIDERS as
 (module, class) pairs so unused adapter stacks are not imported at process
 start.
 
-Adapters are built on first get_model for an alias, checked to implement
-AbstractChatModel, then cached. The map lock and the cache belong to this
+Adapters are built on first get_model for an alias. A built
+AbstractModelAdapter is wrapped in a ChatModel, the result is checked to
+implement AbstractChatModel, then cached. The map lock and the cache belong to this
 manager instance; share one manager to share adapters. Each alias also has
 its own lock so concurrent first lookups for different aliases do not
 serialize, while a double-checked pattern prevents duplicate construction for
@@ -28,11 +29,13 @@ from inspect import signature
 from threading import Lock
 from typing import Callable, Dict, List, Optional, Tuple, Union
 
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.config import settings
 from fairlib.core.config_schemas import AppSettings, ModelSettings
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.limits import exception_text
+from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
+from fairlib.core.limits import exact_isinstance, exception_text
 
 AdapterFactory = Callable[..., object]
 LazyFactory = Tuple[str, str]
@@ -54,6 +57,17 @@ _PROVIDERS: Dict[str, Union[AdapterFactory, LazyFactory]] = {
         "LoadBalancerAdapter",
     ),
 }
+
+_CAPTURE_KEY = "capture_rendered_prompt"
+
+
+def _takes_capture(factory: AdapterFactory) -> bool:
+    """Whether a factory's own signature takes a row's capture key."""
+    try:
+        signature(factory).bind_partial(**{_CAPTURE_KEY: True})
+    except TypeError:
+        return False
+    return True
 
 
 class ModelManager:
@@ -183,7 +197,13 @@ class ModelManager:
         return kwargs
 
     def _build_model(self, model_id: str, config: ModelSettings) -> object:
-        """Construct one adapter; the caller stores the result in the cache."""
+        """Construct one adapter, wrapped when it needs a ChatModel; the caller caches it.
+
+        A row's capture_rendered_prompt reaches the factory when its signature
+        takes it, and the ChatModel around any AbstractModelAdapter it builds. A
+        factory that does not take it is refused like any other unknown key,
+        unless it is an AbstractModelAdapter class, whose ChatModel reads the key.
+        """
         provider = config.provider.lower()
         factory = self._resolve_factory(provider)
         try:
@@ -192,6 +212,13 @@ class ModelManager:
             raise ConfigurationError(
                 f"Invalid configuration for model {model_id!r}: {exc}"
             ) from exc
+        capture = kwargs.get(_CAPTURE_KEY, False)
+        if (
+            isinstance(factory, type)
+            and issubclass(factory, AbstractModelAdapter)
+            and not _takes_capture(factory)
+        ):
+            kwargs.pop(_CAPTURE_KEY, None)
         try:
             # Refuse a typo in the settings row before any client, socket, or
             # model weight is created.
@@ -201,7 +228,10 @@ class ModelManager:
                 f"Invalid configuration for model {model_id!r}: {exception_text(exc)}"
             ) from exc
         try:
-            return factory(**kwargs)
+            built = factory(**kwargs)
+            if exact_isinstance(built, AbstractModelAdapter):
+                return ChatModel(built, capture_rendered_prompt=capture)
+            return built
         except ConfigurationError as exc:
             raise ConfigurationError(
                 f"Invalid configuration for model {model_id!r}: {exc}"

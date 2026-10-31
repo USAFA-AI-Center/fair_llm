@@ -122,9 +122,7 @@ def test_an_unknown_field_is_refused():
         _record(supports_async=True)
 
 
-@pytest.mark.parametrize(
-    "name", ["streaming", "tool_calling", "vision", "tool_results"]
-)
+@pytest.mark.parametrize("name", ["streaming", "tool_calling", "vision"])
 @pytest.mark.parametrize("value", [1, "yes", None])
 def test_a_flag_that_is_not_a_bool_is_refused(name, value):
     with pytest.raises(ConfigurationError, match=f"{name} must be a bool"):
@@ -148,10 +146,14 @@ class _BoolLike(int):
     """An int subclass that claims to be a bool; bool itself cannot be subclassed."""
 
 
-@pytest.mark.parametrize("value", [1, 0, "yes", None, _BoolLike(1)])
-def test_tool_results_must_be_exactly_bool(value):
-    with pytest.raises(ConfigurationError, match="tool_results must be a bool"):
+@pytest.mark.parametrize("value", [1, 0, "yes", _BoolLike(1)])
+def test_tool_results_must_be_exactly_bool_or_none(value):
+    with pytest.raises(ConfigurationError, match="tool_results must be a bool or None"):
         _record(tool_results=value)
+
+
+def test_tool_results_none_means_not_yet_known():
+    assert _record(tool_results=None).tool_results is None
 
 
 def test_provider_option_names_defaults_to_the_empty_frozenset():

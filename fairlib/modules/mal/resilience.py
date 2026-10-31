@@ -4,7 +4,7 @@
 Sync adapter paths rely on their transport's own deadline (SDK timeout
 kwargs, httpx timeouts, transformers max_time) because a wrapper thread
 cannot cancel a running call; an adapter whose sync entries run its async
-path to the end on an event loop of their own (the MAL's run_sync) gets
+path to the end on an event loop of their own (run_sync) gets
 the async deadline and breaker on them too. Resilience validates the
 timeout, applies an asyncio.wait_for deadline to ainvoke and a per-chunk
 deadline to astream, and owns an optional per-provider circuit breaker

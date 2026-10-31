@@ -9,8 +9,36 @@ project follows Semantic Versioning 2.0.0 as
 
 ## [Unreleased]
 
+### Added
+
+- `AbstractModelAdapter`, in `fairlib.core.interfaces.model_adapter`: `prepare(request, *, stream)` is pure and returns
+  `PreparedRequest(payload, roles)`, and `generate(payload)` is the one transport call, yielding an optional `RenderedPrompt`, any
+  deltas (`TextDelta`, `ThinkingDelta`, `ToolCallDelta`, `UsageDelta`) and one `ModelFinished`. `ChatModel(adapter, *, capture_rendered_prompt=False)`
+  in `fairlib.core.chat_model` drives one and is an `AbstractChatModel`, so an adapter needs no helper call and no ordering rule. The
+  values live in `fairlib.core.model_events` with `ModelRequest(messages, tools, options, capture)`, and all export from `fairlib`.
+- `ToolSpec(name, description, input_schema)` in `fairlib.core.model_events` is one tool a native tool call may name, its schema held
+  read-only, and it is the one way to state a tool. `ModelRequest.tools` is a tuple of `ToolSpec`, and a call's `tools` keyword is a
+  list or tuple of `ToolSpec`; any other entry is refused with `ConfigurationError`.
+- `UsageDelta(usage)` in `fairlib.core.model_events` is the provider's running total before a reply's end. `ChatModel.astream` gives
+  it as a chunk with no content, so `consume_model_stream` charges a stream that fails after one, and a reply whose finish and message
+  hold no usage takes the last one.
+- `ModelCapabilities.input_media`, a frozenset of media types such as `image/png`, default None. The media gate reads it first and
+  reads `vision` when it is None.
+- `ScriptedAdapter` in `fairlib.conformance.partners`: replies from a list, and a call beyond the list raises `ConfigurationError`.
+
 ### Changed
 
+- **Breaking:** `ModelCapabilities.tool_results` is `Optional[bool]`, where None means the model has not yet stated whether it
+  carries tool results. A tool turn is refused under None as it is under False, by a refusal that says the model has not yet stated
+  it. Migration: a reader that tested for False tests `is not True`.
+- `ModelRequestEvent` is published once per call. `ChatModel` publishes it from its adapter's prepared roles and any
+  `RenderedPrompt`, at the first event of `generate` or when `generate` fails before one; a `prepare` that fails publishes none.
+  Under capture `rendered` is filled on every `ChatModel` adapter, remote included, from the prepared payload as JSON text when the
+  adapter renders nothing.
+- `ModelManager` wraps a built `AbstractModelAdapter` in `ChatModel`, from a class factory or a function, and a settings row's
+  `capture_rendered_prompt` reaches that `ChatModel`, and the factory too when its signature takes the key. A row holding the key is
+  refused before anything is built unless the factory takes it or is an `AbstractModelAdapter` class, so a function returning an
+  adapter takes the key to hold it.
 - **Breaking:** a chunker is an async callable, `Chunker = Callable[[str, int], Awaitable[list[str]]]` in
   `fairlib.core.interfaces.chunking`, taking `text` and `max_chars`. `ChunkingStrategy` and `FixedSizeChunker` are removed, and
   `fixed_size_chunks(text, max_chars)` is the "fixed" strategy. Settings names stay "semantic", "sentence" and "fixed". An object

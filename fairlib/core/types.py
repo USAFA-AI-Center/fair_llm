@@ -350,7 +350,7 @@ class ModelDescription:
     adapter_kwargs: Dict[str, Any]
 
 
-_CAPABILITY_FLAGS = ("streaming", "tool_calling", "vision", "tool_results")
+_CAPABILITY_FLAGS = ("streaming", "tool_calling", "vision")
 
 # The neutral names a model may declare and a call may carry: the run's
 # generation options and the call-only ones.
@@ -380,10 +380,18 @@ class ModelCapabilities:
     tool-result turn in position, after that assistant turn rendered with
     its calls. False means the model refuses a role "tool" message and an
     assistant message carrying tool_calls: such a message is never dropped
-    and never sent as text. The field has no default, so an adapter decides
-    it. A value may settle while the model is in use (a local server whose
-    template is read on the first request that carries a tool turn), so a
-    caller reads the record for each decision and never caches it.
+    and never sent as text. None means the model has not yet stated it, and
+    such a message is refused as it is under False, by a refusal that says so.
+    The field has no default, so an adapter decides it.
+
+    A value may settle while the model is in use, so a caller reads the record
+    for each decision and never caches it. A local server's template is read on
+    the first request that needs the read: one that carries a tool turn, which
+    is then checked against the value it settled, one with no tool turn whose
+    text could spell a control token, or any request once a read in the process
+    has found a control token that text check misses. Until that read, a check
+    made outside a request, such as the agent's check of a planner's observation,
+    reads the value as it stands and refuses a tool turn.
 
     max_stop_sequences is the most stop sequences the provider takes in one
     request, or None when it states no limit. The field has no default, so
@@ -403,6 +411,10 @@ class ModelCapabilities:
     has no default, so an adapter decides it, and a call that waits on the
     bound ends in a typed outcome within its timeout.
 
+    input_media is the media types the payload path carries, such as image/png,
+    each a non-empty str. None means the adapter has not declared them, and the
+    media gate reads vision instead.
+
     A value of the wrong type, a window, a stop limit or a concurrency
     floor that is not a positive int, or an option name outside the neutral
     vocabulary is refused with ConfigurationError at construction; an
@@ -416,9 +428,10 @@ class ModelCapabilities:
     vision: bool
     max_context_window: Optional[int]
     generation_options: frozenset[str]
-    tool_results: bool
+    tool_results: Optional[bool]
     max_stop_sequences: Optional[int]
     guaranteed_concurrent_calls: Optional[int]
+    input_media: Optional[frozenset[str]] = None
 
     def __post_init__(self) -> None:
         for name in _CAPABILITY_FLAGS:
@@ -427,6 +440,21 @@ class ModelCapabilities:
                 raise ConfigurationError(
                     f"ModelCapabilities.{name} must be a bool, got {type_name(value)}"
                 )
+        results = self.tool_results
+        if results is not None and type(results) is not bool:
+            raise ConfigurationError(
+                "ModelCapabilities.tool_results must be a bool or None, got "
+                f"{type_name(results)}"
+            )
+        media = self.input_media
+        if media is not None and (
+            type(media) is not frozenset
+            or not all(type(name) is str and name for name in media)
+        ):
+            raise ConfigurationError(
+                "ModelCapabilities.input_media must be a frozenset of non-empty str "
+                f"media types or None, got {type_name(media)}"
+            )
         window = self.max_context_window
         if window is not None and type(window) is not int:
             raise ConfigurationError(

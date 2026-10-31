@@ -46,7 +46,7 @@ class _Stub:
     script maps a call id to an outcome: ok, busy (503), rate (429),
     error (500), malformed (a body that is not JSON), refusal (a billed
     refusal), drop (the connection closes with no reply) or stall (no reply
-    until the stub stops or two seconds pass). together, when set, holds
+    until the stub stops or ten seconds pass). together, when set, holds
     every chat request until that many are inside the stub at once.
     """
 
@@ -135,7 +135,7 @@ class _Stub:
             handler.close_connection = True
             return
         if outcome == "stall":
-            self._released.wait(2.0)
+            self._released.wait(10.0)
             outcome = "ok"
         if outcome == "ok":
             self._reply(
@@ -305,7 +305,10 @@ def test_a_fault_mix_ends_every_call_in_its_reply_or_its_typed_kind(mode, stubs)
         return _FAULT_NAMES[call_id % len(_FAULT_NAMES)]
 
     stub = stubs(script=script)
-    adapter = _adapter(stub, timeout=0.3)
+    # The budget is what a stalled call spends, so it stays well inside the wall
+    # clock limit below, and long beside a healthy batch on a loaded box (under
+    # 0.6 s with four busy processes per core).
+    adapter = _adapter(stub, timeout=3.0)
     call_ids = list(range(32))
     outcomes = within(10, lambda: _call_all(adapter, mode, call_ids))
     expected = [_FAULTS[script(i)] or f"reply {i}" for i in call_ids]

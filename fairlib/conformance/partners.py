@@ -14,8 +14,21 @@ does as a courtesy. They are public, so an adopter's own test can use them too.
 from __future__ import annotations
 
 import asyncio
+import re
+from collections import deque
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    AsyncIterator,
+    Deque,
+    Dict,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 from fairlib.core.errors import ConfigurationError, DocumentProcessingError
 from fairlib.core.event_bus import AgentEventBus
@@ -30,17 +43,28 @@ from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.communicator import AbstractCommunicator
 from fairlib.core.interfaces.embedder import AbstractEmbedder
 from fairlib.core.interfaces.memory import AbstractRetriever, AbstractVectorStore
+from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
 from fairlib.core.interfaces.tools import AbstractTool, ToolSource
-from fairlib.core.message import Message
+from fairlib.core.limits import exact_isinstance
+from fairlib.core.message import DoneReason, Message, Usage
 from fairlib.core.metadata_filter import (
     checked_document_metadata,
     checked_metadata_filter,
     metadata_matches,
 )
+from fairlib.core.model_events import (
+    ModelEvent,
+    ModelFinished,
+    ModelRequest,
+    PreparedRequest,
+    TextDelta,
+)
 from fairlib.core.types import (
     CheckContext,
     CheckResult,
     Document,
+    ModelCapabilities,
+    ModelDescription,
     TaskSpec,
     ToolSourceContext,
     VerificationContext,
@@ -170,6 +194,80 @@ class MinimalRetriever(AbstractRetriever):
         return await self._store.asimilarity_search(query, k=top_k)
 
 
+class ScriptedAdapter(AbstractModelAdapter):
+    """Answers from a list of replies, each once, and refuses a call beyond them.
+
+    A reply is text or a whole assistant Message. prepare returns the request as
+    the payload, so it reads nothing and carries no rendered prompt. generate
+    splits a reply's text into word deltas whether or not a caller streams, and
+    puts a Usage on the finish unless the reply carries its own. It declares the
+    least by default; capabilities widens that.
+    """
+
+    def __init__(
+        self,
+        replies: Sequence[Union[str, Message]],
+        *,
+        capabilities: Optional[ModelCapabilities] = None,
+    ) -> None:
+        self._replies: Deque[Message] = deque()
+        for reply in replies:
+            if exact_isinstance(reply, Message):
+                self._replies.append(reply)
+            elif exact_isinstance(reply, str):
+                self._replies.append(Message.assistant(reply))
+            else:
+                raise ConfigurationError(
+                    "ScriptedAdapter: a reply is a str or a Message."
+                )
+        self._capabilities = capabilities or ModelCapabilities(
+            streaming=True,
+            tool_calling=False,
+            vision=False,
+            max_context_window=None,
+            generation_options=frozenset(),
+            tool_results=False,
+            max_stop_sequences=None,
+            guaranteed_concurrent_calls=None,
+            input_media=frozenset(),
+        )
+
+    def prepare(self, request: ModelRequest, *, stream: bool) -> PreparedRequest:
+        return PreparedRequest(request, tuple(m.role for m in request.messages))
+
+    async def generate(self, payload: object) -> AsyncIterator[ModelEvent]:
+        try:
+            message = self._replies.popleft()
+        except IndexError:
+            raise ConfigurationError(
+                "ScriptedAdapter: a call beyond the script, which has run out."
+            ) from None
+        pieces = re.findall(r"\S+\s*|\s+", message.text)
+        for piece in pieces:
+            yield TextDelta(piece)
+        yield ModelFinished(
+            message,
+            message.usage
+            or Usage(
+                prompt_tokens=1,
+                completion_tokens=len(pieces),
+                done_reason=DoneReason.STOP,
+            ),
+        )
+
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return self._capabilities
+
+    def describe_config(self) -> ModelDescription:
+        return ModelDescription("ScriptedAdapter", "scripted", "scripted", {})
+
+    def estimate_token_count(self, text: str) -> int:
+        return len(text) // 4
+
+    def control_token_texts(self) -> frozenset[str]:
+        return frozenset()
+
+
 class MinimalToolSource(ToolSource):
     """The tools it was given, the same at every step; it opens and closes nothing."""
 
@@ -271,6 +369,7 @@ __all__ = [
     "MinimalRetriever",
     "MinimalToolSource",
     "MinimalVectorStore",
+    "ScriptedAdapter",
     "minimal_action_verifier",
     "minimal_agent_builder",
     "minimal_checker",

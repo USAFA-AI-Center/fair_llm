@@ -912,6 +912,26 @@ def test_a_tool_observation_check_names_a_model_whose_type_name_raises():
         SimpleAgent._checked_observation(fake, step, observation)
 
 
+def test_a_role_tool_observation_names_a_model_that_has_not_yet_stated():
+    """The refusal says the model has not stated, not that it declared it does not."""
+    import dataclasses
+    from types import SimpleNamespace
+
+    from fairlib.core.errors import ConfigurationError
+
+    class _NotYetStated(_DummyLLM):
+        def get_model_capabilities(self):
+            return dataclasses.replace(
+                super().get_model_capabilities(), tool_results=None
+            )
+
+    fake = SimpleNamespace(planner=object(), llm=_NotYetStated())
+    observation = Message.tool_result("c1", "x")
+    with pytest.raises(ConfigurationError, match="has not yet stated") as caught:
+        SimpleAgent._checked_observation(fake, Message.assistant(""), observation)
+    assert "does not declare" not in str(caught.value)
+
+
 class _CountingPlanner(_FakePlanner):
     """A fake planner that states a per-turn count and records the bus bound into it."""
 

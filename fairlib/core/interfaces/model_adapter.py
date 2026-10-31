@@ -1,0 +1,96 @@
+# <NOT_REVIEWED>
+"""The model adapter contract: one provider's wire format and one transport call."""
+
+import abc
+from typing import Any, AsyncIterator, Mapping, Optional
+
+from fairlib.core.errors import ConfigurationError
+from fairlib.core.model_events import ModelEvent, ModelRequest, PreparedRequest
+from fairlib.core.types import ModelCapabilities, ModelDescription
+
+
+class AbstractModelAdapter(abc.ABC):
+    """Turns a request into a provider's payload, and that payload into events.
+
+    Adopters implement this and pass it to ChatModel, which owns the rest. An
+    adapter holds no state of one call, so one instance serves concurrent calls
+    from several tasks and threads. It keeps its credential to itself, out of
+    the payload and out of what it declares.
+    """
+
+    @abc.abstractmethod
+    def prepare(self, request: ModelRequest, *, stream: bool) -> PreparedRequest:
+        """Return the provider's payload for request, with its role order.
+
+        Pure: no I/O and no state, so the same request gives the same payload.
+        The payload holds no credential, since capture publishes it. stream
+        says whether a caller reads the reply as it arrives. When request.capture
+        is True and the adapter can render its prompt, the payload says so, for
+        generate to yield RenderedPrompt.
+        """
+        ...
+
+    @abc.abstractmethod
+    def generate(self, payload: object) -> AsyncIterator[ModelEvent]:
+        """Make the one transport call for payload, and yield what it gives.
+
+        Written as an async generator. It yields an optional RenderedPrompt
+        first, only when the prepared request asked for capture, then any number
+        of deltas, then exactly one ModelFinished, last. A provider with no native
+        stream yields one TextDelta and the finish. A UsageDelta holds the running
+        total of usage reported before the end, and a stream that fails after one
+        is charged the last. It does not retry. A provider failure raises a
+        provider-tagged AdapterError, usually a DegradedResponse.
+        """
+        ...
+
+    @abc.abstractmethod
+    def get_model_capabilities(self) -> ModelCapabilities:
+        """Return what the model can do; a caller reads it for each decision. No I/O."""
+        ...
+
+    @abc.abstractmethod
+    def describe_config(self) -> ModelDescription:
+        """Return the model's identity and construction kwargs, with no credential. No I/O."""
+        ...
+
+    @abc.abstractmethod
+    def estimate_token_count(self, text: str) -> int:
+        """Return a non-negative token estimate that does not shrink as text grows.
+
+        No I/O: a provider's counting endpoint is not called here.
+        """
+        ...
+
+    provider_option_names: frozenset[str] = frozenset()
+    """The provider-specific option names this adapter accepts; never a transport setting."""
+
+    provider_option_aliases: Mapping[str, str] = {}
+    """Provider names that spell a neutral option, synonym to neutral name.
+
+    Each synonym is one of provider_option_names and each target a neutral option
+    name a call may carry. The value is a dict or a read-only mapping proxy of str.
+    """
+
+    def control_token_texts(self) -> frozenset[str]:
+        """Return the model's control-token texts, or frozenset() for a structured wire.
+
+        A templated model returns its turn, tool and special token texts, each of
+        at least two characters and no whitespace. A provider whose wire carries
+        roles as structure returns frozenset(). No I/O. The default refuses, so an
+        adapter that has not declared is never read as having none.
+        """
+        raise ConfigurationError(
+            "This adapter declares no control-token texts: return the model's "
+            "control-token texts, or frozenset() when the provider's wire carries "
+            "roles as structure and never as text."
+        )
+
+    def response_schema_refusal(self, schema: Mapping[str, Any]) -> Optional[str]:
+        """Return why the model cannot constrain its reply to schema, or None when it can.
+
+        A model that declares response_schema in its capabilities overrides this
+        with its dialect. The reason names the keyword and where it sits, never a
+        value. No I/O. The default answers that the adapter names no dialect.
+        """
+        return "this adapter names no response_schema dialect"

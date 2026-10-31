@@ -38,7 +38,26 @@ _EMBEDDED_IMPORT = re.compile(
 # Plain sync members a contract keeps on purpose, because they are pure and do no
 # I/O. Each key is file::qualname and each value is a one-line reason. It stays
 # apart from the allowed list, which must end empty while this need not.
-SYNC_BY_CONTRACT: dict[str, str] = {}
+SYNC_BY_CONTRACT: dict[str, str] = {
+    "model_adapter.py::AbstractModelAdapter.control_token_texts": (
+        "No I/O by its docstring: a declaration read before a request is built."
+    ),
+    "model_adapter.py::AbstractModelAdapter.describe_config": (
+        "No I/O by its docstring: a declaration of the adapter's identity."
+    ),
+    "model_adapter.py::AbstractModelAdapter.estimate_token_count": (
+        "No I/O by its docstring: a provider's counting endpoint is not called here."
+    ),
+    "model_adapter.py::AbstractModelAdapter.get_model_capabilities": (
+        "No I/O by its docstring: a declaration a caller reads for each decision."
+    ),
+    "model_adapter.py::AbstractModelAdapter.prepare": (
+        "Pure by contract: the same request gives the same payload, with no I/O."
+    ),
+    "model_adapter.py::AbstractModelAdapter.response_schema_refusal": (
+        "No I/O by its docstring: an answer read before a request is built."
+    ),
+}
 
 MODULE = "<module>"
 

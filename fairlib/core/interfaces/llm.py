@@ -73,6 +73,7 @@ if TYPE_CHECKING:
 from ..message import (
     ROLE_VOCABULARY,
     Block,
+    MediaBlock,
     Message,
     Role,
     TextBlock,
@@ -1166,23 +1167,40 @@ class AbstractChatModel(abc.ABC):
 
         An adapter whose payload path cannot place images calls this where
         it builds provider messages, so image bytes are refused on the
-        typed channel instead of silently dropped. A model whose
-        capabilities declare vision never refuses here; its payload path
-        carries the images instead.
+        typed channel instead of silently dropped. input_media, when the
+        capabilities declare it, names the media types the payload path
+        carries, and any other is refused. Otherwise a model whose capabilities
+        declare vision never refuses here; its payload path carries the images.
 
         Raises:
-            ConfigurationError: When a message carries images and the
-                capabilities do not declare vision. The caller fixes the
-                setup: a vision-capable model, or messages without images.
-                Also when reading a message's images raises anything other
-                than a fairlib error, which passes unchanged.
+            ConfigurationError: When a message carries media the capabilities
+                do not declare. The caller fixes the setup: a model that carries
+                that media, or messages without it. Also when reading a
+                message's media raises anything other than a fairlib error,
+                which passes unchanged.
         """
-        # Only an exact True declares vision, so a forged record's value
-        # never has its own truth method run here.
-        if self.get_model_capabilities().vision is True:
+        capabilities = self.get_model_capabilities()
+        # Only an exact frozenset declares media and an exact True declares
+        # vision, so a forged record's value never has its own methods run here.
+        declared = capabilities.input_media
+        if type(declared) is not frozenset:
+            declared = None
+        if declared is None and capabilities.vision is True:
             return
         for message in messages:
             try:
+                if declared is not None:
+                    for block in message.content:
+                        if exact_isinstance(block, MediaBlock) and (
+                            block.media_type not in declared
+                        ):
+                            raise ConfigurationError(
+                                f"{type(self).__name__} received a message carrying "
+                                f"{bounded(block.media_type, 80)} media, which its "
+                                "input_media does not declare; use a model that "
+                                "carries it or send messages without it."
+                            )
+                    continue
                 images = message.images
             except Exception as exc:  # noqa: BLE001 - a Message subclass is caller code
                 # A fairlib error from the read is trusted as it is; anything
@@ -1214,9 +1232,10 @@ class AbstractChatModel(abc.ABC):
         after any non-system message is refused, never moved or sent in
         place; and the tool-turn rule of the model's capabilities holds.
 
-        A model that declares tool_results False refuses every role "tool"
-        message and every assistant message carrying tool_calls; a model
-        that declares it True refuses what tool_turn_violation reports (an
+        A model whose tool_results is False or None refuses every role "tool"
+        message and every assistant message carrying tool_calls, and the
+        refusal says which of the two it is; a model that declares it True
+        refuses what tool_turn_violation reports (an
         unkeyed or unpaired tool turn, a malformed tool_calls entry).
         Nothing is reordered, merged or dropped. Adjacent same-role turns, a
         history ending on an assistant turn and an assistant call left
@@ -1260,16 +1279,22 @@ class AbstractChatModel(abc.ABC):
             return messages
         # Only an exact True declares native tool results, so a forged
         # record's value never has its own truth method run here.
-        if self.get_model_capabilities().tool_results is not True:
+        declared = self.get_model_capabilities().tool_results
+        if declared is not True:
+            stated = (
+                "has not yet stated whether it carries tool results, so until it "
+                "does it takes"
+                if declared is None
+                else "does not declare the tool_results capability, so it carries"
+            )
             for index, message in enumerate(messages):
                 if message.role == "tool" or (
                     message.role == "assistant" and message.tool_calls
                 ):
                     raise ConfigurationError(
-                        f"{adapter} refused message {index}: the model does not "
-                        "declare the tool_results capability, so it carries no role "
-                        "'tool' message and no assistant tool_calls; send the "
-                        "result as user text."
+                        f"{adapter} refused message {index}: the model {stated} "
+                        "no role 'tool' message and no assistant tool_calls; send "
+                        "the result as user text."
                     )
         violation = tool_turn_violation(messages)
         if violation is not None:
@@ -1639,11 +1664,11 @@ class AbstractChatModel(abc.ABC):
 
     Off by default, and _emit_request publishes rendered as None unless this
     is exactly True: the text carries tool output and user data to every
-    subscriber and into any trace export. An adapter that can render its
-    prompt takes the flag as a constructor argument (settings
-    models.<alias>.kwargs.capture_rendered_prompt), sets it through
-    _init_capture_rendered_prompt, and reports it in describe_config through
-    _capture_rendered_prompt_kwargs; that argument is the one opt-in. On a
+    subscriber and into any trace export. ChatModel, or an implementation of
+    this class that can render its prompt, takes the flag as a constructor
+    argument (settings models.<alias>.kwargs.capture_rendered_prompt), sets it
+    through _init_capture_rendered_prompt, and reports it in describe_config
+    through _capture_rendered_prompt_kwargs; that argument is the one opt-in. On a
     model shared by concurrently running agents, the rendered prompt of
     every call reaches every bound bus, so each agent's subscribers read the
     others' prompts too.
@@ -1828,7 +1853,8 @@ class AbstractChatModel(abc.ABC):
         into another is left out. messages are the fairlib messages of the
         call, so the event's request_digest equals the ModelInvocationEvent
         digest of the same call. rendered is the exact text a local model
-        reads; it is published only when capture_rendered_prompt is True
+        reads, or on ChatModel the text of a prepared payload; it is published
+        only when capture_rendered_prompt is True
         (otherwise the event carries None whatever is passed) and is
         bounded by limits.mal.max_rendered_prompt_chars. response_schema is
         the schema the call carries (_call_response_schema), as the caller

@@ -203,6 +203,18 @@ _LAZY_LOAD_MAP = {
     "PromptContent": "fairlib.core.prompts.models",
     # Core Interfaces (for type hinting and custom implementations)
     "AbstractChatModel": "fairlib.core.interfaces.llm",
+    "AbstractModelAdapter": "fairlib.core.interfaces.model_adapter",
+    "ChatModel": "fairlib.core.chat_model",
+    "ModelEvent": "fairlib.core.model_events",
+    "ModelFinished": "fairlib.core.model_events",
+    "ModelRequest": "fairlib.core.model_events",
+    "PreparedRequest": "fairlib.core.model_events",
+    "RenderedPrompt": "fairlib.core.model_events",
+    "TextDelta": "fairlib.core.model_events",
+    "ThinkingDelta": "fairlib.core.model_events",
+    "ToolCallDelta": "fairlib.core.model_events",
+    "ToolSpec": "fairlib.core.model_events",
+    "UsageDelta": "fairlib.core.model_events",
     "ModelDescription": "fairlib.core.types",
     "ModelCapabilities": "fairlib.core.types",
     "AbstractPlanner": "fairlib.core.interfaces.planner",
@@ -568,6 +580,18 @@ __all__ = [
     "PromptContent",
     # Core Interfaces
     "AbstractChatModel",
+    "AbstractModelAdapter",
+    "ChatModel",
+    "ModelEvent",
+    "ModelFinished",
+    "ModelRequest",
+    "PreparedRequest",
+    "RenderedPrompt",
+    "TextDelta",
+    "ThinkingDelta",
+    "ToolCallDelta",
+    "ToolSpec",
+    "UsageDelta",
     "ModelDescription",
     "ModelCapabilities",
     "AbstractPlanner",
@@ -786,7 +810,21 @@ if TYPE_CHECKING:
     from fairlib.core.prompts.models import PromptCapture, PromptContent
 
     # Core Interfaces
+    from fairlib.core.chat_model import ChatModel
     from fairlib.core.interfaces.llm import AbstractChatModel
+    from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
+    from fairlib.core.model_events import (
+        ModelEvent,
+        ModelFinished,
+        ModelRequest,
+        PreparedRequest,
+        RenderedPrompt,
+        TextDelta,
+        ThinkingDelta,
+        ToolCallDelta,
+        ToolSpec,
+        UsageDelta,
+    )
     from fairlib.core.types import ModelCapabilities, ModelDescription
     from fairlib.core.interfaces.planner import AbstractPlanner
     from fairlib.core.interfaces.streaming import AbstractStreamFilter

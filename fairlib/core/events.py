@@ -529,11 +529,14 @@ class ModelInvocationEvent(FairlibEvent):
 
 @dataclass(frozen=True)
 class ModelRequestEvent(FairlibEvent):
-    """One request an adapter built for its provider, published before it is sent.
+    """One request a model sent to its provider.
 
-    Every adapter publishes exactly one of these per call it sends (a
-    one-shot call or a stream), after it has turned fairlib's messages into
-    the provider's payload. It carries the order of roles as the provider
+    Every model publishes exactly one of these per call it sends (a one-shot
+    call or a stream), after fairlib's messages became the provider's payload.
+    ChatModel publishes it from its adapter's prepared roles and any
+    RenderedPrompt, at the first event generate yields, or when generate fails
+    before yielding one, never twice. A prepare that fails sends nothing, so it
+    publishes none. The event carries the order of roles as the provider
     receives them, in fairlib's Role vocabulary (system, user, assistant,
     tool): a provider's own name for a role is mapped back (Gemini's model
     is assistant), a system instruction the provider takes outside its
@@ -542,15 +545,19 @@ class ModelRequestEvent(FairlibEvent):
     ModelInvocationEvent digest of the same one-shot call, so a subscriber
     joins the two.
 
-    rendered is the exact text a local model reads, filled only when the
-    adapter was constructed with capture_rendered_prompt=True (off by
-    default: the text carries tool output and user data to every
-    subscriber and to any trace export); it is bounded by
-    limits.mal.max_rendered_prompt_chars (0 = unlimited). A remote API
-    adapter never fills it. Under capture it is None when the render was
-    unavailable (an Ollama server that refused or could not answer the
-    render request), and the adapter logs why; OllamaAdapter's render round
-    trip is part of the call's ModelInvocationEvent duration.
+    rendered is what the provider receives, filled only under capture
+    (capture_rendered_prompt=True, off by default: the text carries tool
+    output and user data to every subscriber and to any trace export); it
+    is bounded by limits.mal.max_rendered_prompt_chars (0 = unlimited). On
+    ChatModel, remote adapters included, it is the text of a RenderedPrompt
+    the adapter yields, or else the prepared payload written as JSON text with
+    a value JSON cannot hold shown as its type name, and None when the payload
+    cannot be written (ChatModel logs why). On a model that implements
+    AbstractChatModel itself, it is the exact text a local model reads, a
+    remote API model never fills it, and it is None when the render was
+    unavailable (an Ollama server that refused or could not answer the render
+    request), and the adapter logs why; OllamaAdapter's render round trip is
+    part of the call's ModelInvocationEvent duration.
 
     response_schema_digest states that the call carried a response_schema
     option: a hex digest of the schema as the caller passed it, before any
