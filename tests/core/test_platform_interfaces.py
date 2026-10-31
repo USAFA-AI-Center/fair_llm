@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Iterable, Mapping, Optional
@@ -17,11 +16,6 @@ from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
 from fairlib.core.interfaces.session import (
     AbstractSessionRecord,
     AbstractSessionStore,
-)
-from fairlib.core.interfaces.trace import (
-    AbstractAgentRunTrace,
-    AbstractTraceEventRecord,
-    AbstractTraceStepRecord,
 )
 from fairlib.core.message import Message
 from fairlib.core.session import (
@@ -136,21 +130,9 @@ def test_concrete_platform_types_implement_abstract_interfaces():
     assert issubclass(AgentCheckpoint, AbstractCheckpoint)
     assert issubclass(SessionRecord, AbstractSessionRecord)
     assert issubclass(JsonSessionStore, AbstractSessionStore)
-    assert issubclass(TraceEventRecord, AbstractTraceEventRecord)
-    assert issubclass(TraceStepRecord, AbstractTraceStepRecord)
-    assert issubclass(AgentRunTrace, AbstractAgentRunTrace)
 
     checkpoint = AgentCheckpoint(history_length=1)
     assert isinstance(checkpoint, AbstractCheckpoint)
-
-    trace = AgentRunTrace(
-        run_id="run",
-        status="ok",
-        started_at="t0",
-        ended_at="t1",
-        input="hello",
-    )
-    assert isinstance(trace, AbstractAgentRunTrace)
 
 
 def test_session_registry_accepts_custom_session_store():
@@ -226,24 +208,6 @@ def _run_trace(**changes: Any) -> AgentRunTrace:
     return AgentRunTrace(**fields)
 
 
-class _ForeignTrace(AbstractAgentRunTrace):
-    def __init__(self, **members: Any) -> None:
-        for name, value in members.items():
-            object.__setattr__(self, name, value)
-
-    def to_dict(self) -> dict[str, Any]:
-        raise RuntimeError("to_dict is not the read surface")
-
-    def save(self, path: str | Path) -> Path:
-        return Path(path)
-
-
-class _ForeignEvent(AbstractTraceEventRecord):
-    def __init__(self, **members: Any) -> None:
-        for name, value in members.items():
-            object.__setattr__(self, name, value)
-
-
 class _ForeignCheckpointMembers(AbstractCheckpoint):
     def __init__(self, **members: Any) -> None:
         for name, value in members.items():
@@ -276,22 +240,10 @@ def _checkpoint_members(**changes: Any) -> dict[str, Any]:
     return members
 
 
-def _trace_members(**changes: Any) -> dict[str, Any]:
-    members = {
-        field.name: getattr(_run_trace(), field.name)
-        for field in dataclasses.fields(AgentRunTrace)
-    }
-    members.update(changes)
-    return members
-
-
 @pytest.mark.parametrize(
     ("abc_class", "make"),
     [
         (AbstractCheckpoint, lambda: AgentCheckpoint(history_length=2)),
-        (AbstractTraceEventRecord, _event),
-        (AbstractTraceStepRecord, lambda: TraceStepRecord(step=1, events=(_event(),))),
-        (AbstractAgentRunTrace, _run_trace),
         (
             AbstractSessionRecord,
             lambda: SessionRecord(
@@ -301,7 +253,7 @@ def _trace_members(**changes: Any) -> dict[str, Any]:
             ),
         ),
     ],
-    ids=["checkpoint", "trace-event", "trace-step", "run-trace", "session-record"],
+    ids=["checkpoint", "session-record"],
 )
 def test_the_shipped_records_carry_their_abc_read_members(
     abc_class: Any, make: Any
@@ -330,21 +282,10 @@ def test_a_foreign_checkpoint_missing_a_member_is_refused_at_both_seams(
     assert not store.exists("s1")
 
 
-def test_a_foreign_trace_missing_a_member_is_refused_where_the_evaluation_runner_reads_it() -> (
-    None
-):
-    from fairlib.evaluation.runner import _trace_records
-
-    members = _trace_members()
-    del members["events"]
-    with pytest.raises(ConfigurationError, match="events"):
-        _trace_records(_ForeignTrace(**members))
-
-
 def test_the_evaluation_runner_reads_a_trace_through_its_members() -> None:
     from fairlib.evaluation.runner import _trace_records
 
-    records = _trace_records(_ForeignTrace(**_trace_members()))
+    records = _trace_records(_run_trace())
     assert [(r["sequence"], r["event_type"]) for r in records] == [
         (0, "AgentStepEvent")
     ]
@@ -356,22 +297,8 @@ def test_a_member_of_the_wrong_exact_type_is_refused_naming_it() -> None:
         AbstractCheckpoint.checked_read_members(foreign)
 
 
-def test_a_trace_whose_step_holds_a_foreign_event_lacking_a_member_names_it() -> None:
-    event = _ForeignEvent(sequence=0, event_type="X", timestamp=_WHEN)
-    step = TraceStepRecord(step=1, events=(event,))  # type: ignore[arg-type]
-    trace = _ForeignTrace(**_trace_members(steps=(step,)))
-    with pytest.raises(ConfigurationError, match=r"steps\[0\].*events\[0\].*payload"):
-        AbstractAgentRunTrace.checked_read_members(trace)
-
-
-def test_checked_read_members_is_public_on_the_five_record_abcs() -> None:
-    for abc_class in (
-        AbstractCheckpoint,
-        AbstractTraceEventRecord,
-        AbstractTraceStepRecord,
-        AbstractAgentRunTrace,
-        AbstractSessionRecord,
-    ):
+def test_checked_read_members_is_public_on_the_two_record_abcs() -> None:
+    for abc_class in (AbstractCheckpoint, AbstractSessionRecord):
         assert "checked_read_members" in abc_class.__dict__
         with pytest.raises(ConfigurationError):
             abc_class.checked_read_members(object())

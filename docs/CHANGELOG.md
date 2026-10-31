@@ -11,6 +11,16 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- **Breaking:** the trace records are concrete classes fairlib owns: `AgentRunTrace`, `TraceStepRecord` and
+  `TraceEventRecord` in `fairlib.core.trace`. `AbstractAgentRunTrace`, `AbstractTraceEventRecord`,
+  `AbstractTraceStepRecord` and `fairlib.core.interfaces.trace` do not exist, and `BaseAgent.last_trace`,
+  `arun_with_trace` and `TraceRecorder.finish` name `AgentRunTrace`. An adopter reads a trace, or subscribes to the bus,
+  and does not write a trace class. Migration: annotate with the concrete names, which `fairlib` exports, and turn a custom
+  trace class into a subscriber. `arun_cell` records an agent that returns, or leaves on `last_trace`, anything else as
+  that task's failure, a `ConfigurationError` naming the type on the task's row, and the cell goes on to its next task.
+- **Breaking:** `AgentRunTrace.save` is async and does its work in a worker thread. It stays atomic and still refuses
+  metadata that is not JSON with `ConfigurationError`, writing nothing. Migration: `trace.save(path)` is
+  `await trace.save(path)`, and a sync caller writes `asyncio.run(trace.save(path))`.
 - **Breaking:** `ToolSource` (`fairlib.core.interfaces.tools`) is a collection of tools an adopter writes: `id`, an async
   abstract `tools(context)` that may answer differently per step, and async `open(context)` and `close()` that default to
   doing nothing. `ToolSourceContext` holds its run id and step. `ToolRegistry.add_source(source)` feeds a registry from one.
@@ -234,8 +244,8 @@ project follows Semantic Versioning 2.0.0 as
   `[registry]`, and catch `ConfigurationError`.
 - `DEFAULT_SHELL_EXECUTABLES` is exported from `fairlib`, so `ShellTool(root, executables=(*DEFAULT_SHELL_EXECUTABLES,
   "git"))` works with a root import.
-- `AbstractAgentRunTrace.status` documents the values `TraceRecorder` writes: "ok" for a run that returned and
-  "error" for one that raised.
+- `AgentRunTrace.status` documents the values `TraceRecorder` writes: "ok" for a run that returned and "error" for one
+  that raised.
 - New demo: `demos/persistence/demo_work_queue.py` implements `AbstractWorkQueue` in memory and runs
   `CheckpointWorkRunner` over it with a real agent: one claim takes the job back from a worker whose lease expired,
   the run completes it with its answer as the result, and the stalled worker's renew raises `LeaseLostError`.
@@ -905,14 +915,12 @@ project follows Semantic Versioning 2.0.0 as
   its next save refuses that value, so a restored session whose messages carry NaN metadata fails its next save
   until the value is cleaned. Migration: clean non-JSON metadata, NaN included (a running session holding NaN is
   left running by `recover_interrupted_sessions` until cleaned).
-- **Breaking:** `AbstractAgentRunTrace`, `AbstractTraceEventRecord`, `AbstractTraceStepRecord`, `AbstractCheckpoint`
-  and `AbstractSessionRecord` declare their read members, and `AbstractAgentRunTrace[EventT, StepT]`,
-  `AbstractTraceStepRecord[EventT]` and `AbstractSessionRecord[CheckpointT]` take their record types as type
-  parameters (each defaults to the abstract record). An implementation declares the members (a frozen dataclass with
-  the fields does); fairlib checks a record it receives with `checked_read_members` and refuses one that lacks a
-  member or has one of the wrong type, with `ConfigurationError`. A checkpoint fairlib did not build is read through
-  its members, never its `to_dict`. Migration: declare the read members on a custom trace, checkpoint or session
-  record (and its record types as type arguments).
+- **Breaking:** `AbstractCheckpoint` and `AbstractSessionRecord` declare their read members, and
+  `AbstractSessionRecord[CheckpointT]` takes its record type as a type parameter (it defaults to the abstract record). An
+  implementation declares the members (a frozen dataclass with the fields does); fairlib checks a record it receives with
+  `checked_read_members` and refuses one that lacks a member or has one of the wrong type, with `ConfigurationError`. A
+  checkpoint fairlib did not build is read through its members, never its `to_dict`. Migration: declare the read members on
+  a custom checkpoint or session record (and its record type as a type argument).
 - **Breaking:** a new session, checkpoint, trace or budget-ledger file is created with mode 0600 (readable by its
   owner only; the umask applies); a rewritten file keeps its mode. A new work-queue file is 0600 too; a new
   agent-config export takes the mode a plain write gives, and a new FAISS `mapping.json` takes that mode too, the
@@ -3211,8 +3219,7 @@ project follows Semantic Versioning 2.0.0 as
 - `CrossEncoderScorer` protocol (`fairlib.core.interfaces.memory`); `AbstractVectorStore.checked_metadata_filter`.
 - `fairlib.conformance.vector_stores` (`VectorStoreConformanceCase`, `VECTOR_STORE_CHECKS`,
   `check_vector_store_conformance`); Chroma, FAISS and InMemory pass it.
-- `checked_read_members` on `AbstractAgentRunTrace`, `AbstractTraceEventRecord`, `AbstractTraceStepRecord`,
-  `AbstractCheckpoint` and `AbstractSessionRecord`.
+- `checked_read_members` on `AbstractCheckpoint` and `AbstractSessionRecord`.
 - `AbstractMemory.stored_history()` and `AbstractMemory.replace_history(messages)`; `BaseAgent.checkpoints`.
 - The `agent` settings section (`AgentSettings`, `LoopGuardSettings`): `max_parse_attempts`,
   `loop_guard.repeated_call_threshold` and `loop_guard.stop_on_trip` (off: a trip signals and commits its note), and

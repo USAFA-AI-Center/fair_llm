@@ -412,7 +412,7 @@ def test_a_live_transport_leaves_the_content_comparisons_not_observed():
 class _BlockingModel(ConformingFakeModel):
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         with self._invocation(messages) as call:
-            time.sleep(0.12)
+            time.sleep(0.25)
             self._record(messages, kwargs)
             return call.completed(self._reply())
 
@@ -426,7 +426,7 @@ def test_an_ainvoke_that_blocks_the_loop_is_a_finding():
 class _BlocksThenAwaitsModel(ConformingFakeModel):
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         with self._invocation(messages) as call:
-            time.sleep(0.12)
+            time.sleep(0.25)
             await asyncio.sleep(0.02)
             self._record(messages, kwargs)
             return call.completed(self._reply())

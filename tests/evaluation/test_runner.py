@@ -8,12 +8,17 @@ import dataclasses
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, List, Optional
 
 import pytest
 
 from fairlib.core.base_agent import BaseAgent
-from fairlib.core.errors import ConfigurationError, DegradedResponse
+from fairlib.core.errors import (
+    ConfigurationError,
+    DegradedResponse,
+    InvalidAgentInputError,
+)
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.evaluation import AbstractEvaluationComposition
 from fairlib.core.interfaces.llm import (
@@ -1324,6 +1329,87 @@ def test_an_agent_without_an_event_bus_is_refused(tmp_path: Path) -> None:
 
     with pytest.raises(ConfigurationError, match="no event bus"):
         _run_with(BuildsBusless(), [_calc_task()], tmp_path)
+
+
+class _TraceAgent(_NoExecutorAgent):
+    """Its traced run returns, or raises after leaving, what the test gives it."""
+
+    def __init__(
+        self,
+        *,
+        returns: object = None,
+        raises: Optional[Exception] = None,
+        leaves: object = None,
+    ) -> None:
+        super().__init__()
+        self._returns = returns
+        self._raises = raises
+        self.last_trace = leaves  # type: ignore[assignment]  # the wrong type is the point
+
+    async def arun_with_trace(self, user_input, **kwargs) -> Any:
+        if self._raises is not None:
+            raise self._raises
+        return self._returns
+
+
+class _FirstTaskAgent(AbstractEvaluationComposition):
+    """Builds the given agent for T01 and a plain working agent for the rest."""
+
+    def __init__(self, first: BaseAgent) -> None:
+        self._first = first
+
+    def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+        return self._first if task.task_id == "T01" else _NoExecutorAgent()
+
+
+_TWO_TASKS = [_calc_task("T01"), _calc_task("T02")]
+
+
+def test_a_run_that_returns_no_trace_is_that_tasks_failure(tmp_path: Path) -> None:
+    # It reads like a trace up to its events, which the runner reads last.
+    agent = _TraceAgent(returns=SimpleNamespace(output="49"))
+
+    cell = _run_with(_FirstTaskAgent(agent), _TWO_TASKS, tmp_path)
+
+    first, second = _lines(cell.directory / "tasks.jsonl")
+    assert first["success"] is False
+    assert first["answer"] is None
+    assert first["error_type"] == "ConfigurationError"
+    assert "_TraceAgent" in first["error_text"]
+    assert "SimpleNamespace" in first["error_text"]
+    assert "AgentRunTrace" in first["error_text"]
+    assert second["success"] is True
+    assert second["error_type"] is None
+
+
+def test_a_failed_run_that_leaves_no_trace_is_that_tasks_failure(
+    tmp_path: Path,
+) -> None:
+    agent = _TraceAgent(raises=InvalidAgentInputError("boom"), leaves={"events": []})
+
+    cell = _run_with(_FirstTaskAgent(agent), _TWO_TASKS, tmp_path)
+
+    first, second = _lines(cell.directory / "tasks.jsonl")
+    assert first["success"] is False
+    assert first["error_type"] == "ConfigurationError"
+    assert "dict" in first["error_text"]
+    assert "AgentRunTrace" in first["error_text"]
+    # The run's own failure stays on the row beside the refusal.
+    assert "InvalidAgentInputError" in first["error_text"]
+    assert "boom" in first["error_text"]
+    assert second["success"] is True
+
+
+def test_a_failed_run_with_no_stored_trace_records_its_own_failure(
+    tmp_path: Path,
+) -> None:
+    agent = _TraceAgent(raises=InvalidAgentInputError("boom"))
+
+    cell = _run_with(_FirstTaskAgent(agent), [_calc_task("T01")], tmp_path)
+
+    (row,) = _lines(cell.directory / "tasks.jsonl")
+    assert row["error_type"] == "InvalidAgentInputError"
+    assert row["error_text"] == "boom"
 
 
 def test_a_composition_that_does_not_implement_the_interface_is_refused(

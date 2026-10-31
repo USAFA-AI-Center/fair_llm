@@ -26,8 +26,9 @@ from fairlib.core.limits import exact_isinstance, exception_type_name
 _T = TypeVar("_T")
 
 # The longest the event loop may go without a turn during a call. A gap over
-# it is a body that held the loop.
-_LOOP_BUDGET_SECONDS = 0.05
+# it is a body that held the loop. It sits above what a busy machine's scheduler
+# stalls a healthy loop for, measured at 81 ms under a parallel test run.
+_LOOP_BUDGET_SECONDS = 0.15
 _TICK_SECONDS = 0.005
 
 # Raised by the subject on a touch's own thread, these say nothing about the

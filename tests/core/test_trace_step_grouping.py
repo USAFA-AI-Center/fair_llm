@@ -11,6 +11,7 @@ before_first_step. An event that carries its own step stays in that step.
 The flat event list is the full record either way.
 """
 
+import asyncio
 import json
 from unittest.mock import AsyncMock, MagicMock
 
@@ -134,7 +135,7 @@ def test_grouping_partitions_the_unchanged_flat_record():
 
 def test_the_saved_trace_carries_the_grouping(tmp_path):
     trace = _record(_invocation(), _step(0), _invocation())
-    saved = json.loads(trace.save(tmp_path / "trace.json").read_text())
+    saved = json.loads(asyncio.run(trace.save(tmp_path / "trace.json")).read_text())
     assert [e["sequence"] for e in saved["before_first_step"]] == [0]
     assert [e["event_type"] for e in saved["steps"][0]["events"]] == [
         "AgentStepEvent",

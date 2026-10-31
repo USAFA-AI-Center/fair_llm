@@ -16,10 +16,9 @@ from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.generation_options import generation_options_scope
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
 from fairlib.core.interfaces.memory import AbstractMemory
-from fairlib.core.interfaces.trace import AbstractAgentRunTrace
 from fairlib.core.limits import exact_isinstance, exact_str, exception_text, type_name
 from fairlib.core.message import Message
-from fairlib.core.trace import TraceRecorder
+from fairlib.core.trace import AgentRunTrace, TraceRecorder
 
 
 def _read_foreign_checkpoint(checkpoint: AbstractCheckpoint) -> AgentCheckpoint:
@@ -263,7 +262,7 @@ class BaseAgent(ABC):
             )
         self._events = bus
 
-    last_trace: Optional[AbstractAgentRunTrace] = None
+    last_trace: Optional[AgentRunTrace] = None
 
     async def arun_with_trace(
         self,
@@ -271,7 +270,7 @@ class BaseAgent(ABC):
         *,
         trace_metadata: Optional[Mapping[str, Any]] = None,
         **arun_kwargs: Any,
-    ) -> AbstractAgentRunTrace:
+    ) -> AgentRunTrace:
         """Run the agent with a TraceRecorder subscribed to self.events and return the trace.
 
         The trace is also stored on last_trace. On failure, including the

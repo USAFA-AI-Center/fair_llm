@@ -11,12 +11,11 @@ Overview:
 
 Teaches:
     - SimpleAgent.arun_with_trace: runs like arun and returns the run's trace
-    - AbstractAgentRunTrace: the trace's output, status, events, steps and save()
-    - AbstractTraceEventRecord: one recorded event, its event_type and payload
+    - AgentRunTrace: the trace's output, status, events, steps and async save()
+    - TraceEventRecord: one recorded event, its event_type and payload
     - SimpleAgent.last_trace: the latest arun_with_trace run's trace, stored
         also when the run raises, so a failed run stays readable
-    - TraceStepRecord, TraceEventRecord: the step and event records fairlib's
-        own trace holds behind the two interfaces
+    - TraceStepRecord: one step's records, grouped from the same events
     - TraceRecorder: records the bus while it is open, for what one
         arun_with_trace call does not cover: a session of several runs, or a
         run fairlib starts itself, such as an orchestration runner's arun
@@ -45,7 +44,6 @@ from pathlib import Path
 from typing import Any
 
 from fairlib import (
-    AbstractTraceEventRecord,
     HuggingFaceAdapter,
     MaxStepsExceeded,
     ReActPlanner,
@@ -54,6 +52,7 @@ from fairlib import (
     SimpleAgent,
     ToolExecutor,
     ToolRegistry,
+    TraceEventRecord,
     TraceRecorder,
     WorkingMemory,
 )
@@ -129,8 +128,6 @@ async def main() -> None:
         trace_metadata={"demo": "structured-trace-export"},
     )
 
-    # Every AbstractAgentRunTrace declares its read members, so the demo
-    # reads the trace through them rather than through one class.
     print("\n--- Trace summary ---")
     print("Run id:", trace.run_id)
     print("Final output:", trace.output)
@@ -139,7 +136,7 @@ async def main() -> None:
     for record in trace.events:
         print(f"  #{record.sequence:<3} {record.event_type}")
 
-    def show(record: AbstractTraceEventRecord, indent: str) -> None:
+    def show(record: TraceEventRecord, indent: str) -> None:
         detail = describe(record.event_type, record.payload)
         print(f"{indent}#{record.sequence:<3} {record.event_type:<20} {detail}")
 
@@ -158,7 +155,7 @@ async def main() -> None:
     print(f"{placed} of {len(trace.events)} recorded events placed in the view.")
 
     with tempfile.TemporaryDirectory() as tmp:
-        saved = trace.save(Path(tmp) / "run_trace.json")
+        saved = await trace.save(Path(tmp) / "run_trace.json")
         print(f"\nSaved the full trace as JSON: {saved.stat().st_size} bytes.")
 
     # Record a session of several runs.
@@ -194,8 +191,8 @@ async def main() -> None:
         print(f"agent.last_trace: status={failed.status}")
         print(f"  error_type={failed.error_type}")
         print(f"  error_message={failed.error_message}")
-        # fairlib's trace holds each step as a TraceStepRecord and each event
-        # as a TraceEventRecord, frozen dataclasses behind the interfaces.
+        # The trace holds each step as a TraceStepRecord and each event as a
+        # TraceEventRecord, both frozen dataclasses.
         for step in failed.steps:
             print(f"  Step {step.step}, a {type(step).__name__}:")
             for record in step.events:

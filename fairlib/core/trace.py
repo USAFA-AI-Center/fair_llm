@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -36,11 +37,6 @@ from fairlib.core.events import (
     ToolCallPreEvent,
     ToolCallRetryEvent,
     TruncatedFinalAnswerEvent,
-)
-from fairlib.core.interfaces.trace import (
-    AbstractAgentRunTrace,
-    AbstractTraceEventRecord,
-    AbstractTraceStepRecord,
 )
 from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import exact_isinstance, exception_text, exception_type_name
@@ -99,8 +95,13 @@ _TRACE_EVENT_TYPES: tuple[type[FairlibEvent], ...] = (
 
 
 @dataclass(frozen=True)
-class TraceEventRecord(AbstractTraceEventRecord):
-    """Append-only record of one event observed during a run."""
+class TraceEventRecord:
+    """Append-only record of one event observed during a run.
+
+    sequence is the event's position in the run, counting from 0; event_type
+    is the event's class name; timestamp is when it was recorded, as ISO 8601
+    text; payload holds the event's fields as JSON data.
+    """
 
     sequence: int
     event_type: str
@@ -109,16 +110,26 @@ class TraceEventRecord(AbstractTraceEventRecord):
 
 
 @dataclass(frozen=True)
-class TraceStepRecord(AbstractTraceStepRecord[TraceEventRecord]):
-    """Causal view of events grouped by agent step."""
+class TraceStepRecord:
+    """Causal view of events grouped by agent step.
+
+    step is the agent step the events belong to; events holds its records in
+    sequence order.
+    """
 
     step: int
     events: tuple[TraceEventRecord, ...] = ()
 
 
 @dataclass(frozen=True)
-class AgentRunTrace(AbstractAgentRunTrace[TraceEventRecord, TraceStepRecord]):
+class AgentRunTrace:
     """Structured trace for one agent run.
+
+    status is how the run ended: "ok" for a run that returned and "error" for
+    one that raised. started_at and ended_at are ISO 8601 text. output is the
+    run's answer, or None when it failed; error_type and error_message name
+    the failure, or are None. metadata is the caller's data stored with the
+    trace.
 
     events is the full append-only record in sequence order. steps groups
     the same records by agent step, and before_first_step holds the records
@@ -141,6 +152,7 @@ class AgentRunTrace(AbstractAgentRunTrace[TraceEventRecord, TraceStepRecord]):
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        """Return the trace as plain data, the document save writes."""
         return {
             "run_id": self.run_id,
             "status": self.status,
@@ -162,14 +174,21 @@ class AgentRunTrace(AbstractAgentRunTrace[TraceEventRecord, TraceStepRecord]):
             "before_first_step": [asdict(event) for event in self.before_first_step],
         }
 
-    def save(self, path: str | Path) -> Path:
+    async def save(self, path: str | Path) -> Path:
         """Write this trace as strict, stable JSON, atomically, and return the path.
+
+        The document is built and written in a worker thread, so a long trace
+        does not hold the event loop. Cancelling the await does not stop a write
+        already started; the file is replaced whole or left as it was. Do not
+        mutate the trace while a save is pending.
 
         Raises:
             ConfigurationError: When the metadata is not JSON data, naming
                 the key path (see strict_json_data); nothing is written.
         """
-        target = Path(path)
+        return await asyncio.to_thread(self._write, Path(path))
+
+    def _write(self, target: Path) -> Path:
         text = json_document_text(strict_json_data(self.to_dict(), what="Trace"))
         target.parent.mkdir(parents=True, exist_ok=True)
         return write_text_atomic(target, text)
@@ -241,7 +260,7 @@ class TraceRecorder:
         input_text: str,
         output: Optional[str] = None,
         error: Optional[BaseException] = None,
-    ) -> AbstractAgentRunTrace:
+    ) -> AgentRunTrace:
         self.stop()
         status = "error" if error is not None else "ok"
         before_first_step, steps = _group_steps(self._records)

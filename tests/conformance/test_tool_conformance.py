@@ -336,7 +336,7 @@ def test_mutating_tool_is_not_held_to_idempotence(tmp_path):
 
 class _BlockingTool(EchoTool):
     async def acall(self, tool_input: StringInput) -> ToolOutput:
-        time.sleep(0.12)
+        time.sleep(0.25)
         return self._reply(tool_input)
 
 
@@ -691,7 +691,7 @@ class _InstantTool(EchoTool):
 
 def test_a_slow_reset_hook_is_not_charged_to_the_tool():
     def slow_reset():
-        time.sleep(0.12)
+        time.sleep(0.25)
 
     report = check_tool_conformance(_case(_InstantTool(), reset=slow_reset))
     assert _status(report, "acall_cooperates_with_the_loop") is CheckStatus.PASSED

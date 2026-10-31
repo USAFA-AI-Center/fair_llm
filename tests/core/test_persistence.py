@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import errno
 import json
 import logging
@@ -144,10 +145,10 @@ def test_a_trace_save_that_fails_mid_write_leaves_the_previous_file(
         )
 
     target = tmp_path / "trace.json"
-    trace("first").save(target)
+    asyncio.run(trace("first").save(target))
 
     with torn_writes(), pytest.raises(OSError):
-        trace("second " * 200).save(target)
+        asyncio.run(trace("second " * 200).save(target))
 
     assert json.loads(target.read_text(encoding="utf-8"))["output"] == "first"
     assert _temps(tmp_path) == []
@@ -237,7 +238,7 @@ def test_the_queue_refuses_a_tuple_payload_naming_the_key(tmp_path: Path) -> Non
 def test_a_trace_save_refuses_non_json_metadata(tmp_path: Path, value: object) -> None:
     target = tmp_path / "trace.json"
     with pytest.raises(ConfigurationError, match=r"\$\.metadata\.bad"):
-        _trace(bad=value).save(target)
+        asyncio.run(_trace(bad=value).save(target))
     assert not target.exists()
 
 

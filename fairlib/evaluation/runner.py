@@ -92,7 +92,6 @@ from fairlib.core.events import (
     TruncatedFinalAnswerEvent,
 )
 from fairlib.core.interfaces.evaluation import AbstractEvaluationComposition
-from fairlib.core.interfaces.trace import AbstractAgentRunTrace
 from fairlib.core.json_utils import plain_data, read_json_strict
 from fairlib.core.limits import (
     exact_isinstance,
@@ -107,6 +106,7 @@ from fairlib.core.persistence import write_text_atomic
 from fairlib.core.prompts.schema_render import example_placeholder
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_input_schema import input_json_schema
+from fairlib.core.trace import AgentRunTrace
 from fairlib.core.types import TaskSpec, _plain_name
 
 __all__ = [
@@ -369,11 +369,10 @@ def _group_calls(records: Sequence[Mapping[str, Any]]) -> List[Dict[str, Any]]:
     return calls
 
 
-def _trace_records(trace: Optional[AbstractAgentRunTrace]) -> List[Mapping[str, Any]]:
+def _trace_records(trace: Optional[AgentRunTrace]) -> List[Mapping[str, Any]]:
     """The event records of trace in sequence order, or none without a trace."""
     if trace is None:
         return []
-    checked = AbstractAgentRunTrace.checked_read_members(trace)
     return [
         {
             "sequence": record.sequence,
@@ -381,7 +380,7 @@ def _trace_records(trace: Optional[AbstractAgentRunTrace]) -> List[Mapping[str, 
             "timestamp": record.timestamp,
             "payload": plain_data(record.payload),
         }
-        for record in checked.events
+        for record in trace.events
     ]
 
 
@@ -722,9 +721,11 @@ async def _run_task(
     counts come from the agent's own bus, subscribed after the agent is
     built and unsubscribed when the run and its checker are done. A failure
     of the run, or of the checker, is a recorded result (its type and text
-    on the row, and a warning); a failure to build the workspace or the
-    agent, or a refused agent (_built_agent, _agent_bus), is the harness's
-    own and propagates.
+    on the row, and a warning), and so is a ConfigurationError for a run
+    that returns, or leaves on last_trace, something that is not an
+    AgentRunTrace; a failure to build the workspace or the agent, or a
+    refused agent (_built_agent, _agent_bus), is the harness's own and
+    propagates.
     """
     counted: List[FairlibEvent] = []
     with tempfile.TemporaryDirectory(prefix="fairlib-eval-") as tmp:
@@ -734,7 +735,7 @@ async def _run_task(
         tool_fields = _tool_fields(agent)
         answer: Optional[str] = None
         error: Optional[BaseException] = None
-        trace: Optional[AbstractAgentRunTrace] = None
+        trace: Optional[AgentRunTrace] = None
         handles: List[SubscriptionHandle] = []
         wall = 0.0
         success = False
@@ -748,17 +749,31 @@ async def _run_task(
                     trace = await asyncio.wait_for(run, timeout=task_timeout_seconds)
                 else:
                     trace = await run
-                answer = AbstractAgentRunTrace.checked_read_members(trace).output
+                if not exact_isinstance(trace, AgentRunTrace):
+                    raise ConfigurationError(
+                        f"{type_name(agent)}.arun_with_trace returned "
+                        f"{type_name(trace)}, not an AgentRunTrace."
+                    )
+                answer = trace.output
             except Exception as exc:  # noqa: BLE001 - a failed task is a recorded result
                 error = exc
                 # The run stores its trace on last_trace before the failure, or
                 # the deadline's cancellation, propagates.
                 trace = agent.last_trace
+                if trace is not None and not exact_isinstance(trace, AgentRunTrace):
+                    # The refusal is the row's error, and its text keeps the
+                    # run's failure, because a row holds one error.
+                    error = ConfigurationError(
+                        f"{type_name(agent)}.last_trace is {type_name(trace)}, not "
+                        "an AgentRunTrace, after the run ended with "
+                        f"{exception_type_name(exc)}: {exception_text(exc)}"
+                    )
+                    trace = None
                 logger.warning(
                     "task %s ended with %s: %s",
                     task.task_id,
-                    exception_type_name(exc),
-                    exception_text(exc),
+                    exception_type_name(error),
+                    exception_text(error),
                 )
             wall = time.monotonic() - started
             if answer is not None:

@@ -214,9 +214,6 @@ _LAZY_LOAD_MAP = {
     "AbstractCheckpoint": "fairlib.core.interfaces.checkpoint",
     "AbstractSessionRecord": "fairlib.core.interfaces.session",
     "AbstractSessionStore": "fairlib.core.interfaces.session",
-    "AbstractAgentRunTrace": "fairlib.core.interfaces.trace",
-    "AbstractTraceEventRecord": "fairlib.core.interfaces.trace",
-    "AbstractTraceStepRecord": "fairlib.core.interfaces.trace",
     # Agent Primitives & Orchestrators
     "BaseAgent": "fairlib.core.base_agent",
     "SimpleAgent": "fairlib.modules.agent.simple_agent",
@@ -554,9 +551,6 @@ __all__ = [
     "AbstractCheckpoint",
     "AbstractSessionRecord",
     "AbstractSessionStore",
-    "AbstractAgentRunTrace",
-    "AbstractTraceEventRecord",
-    "AbstractTraceStepRecord",
     # Agent Primitives & Orchestrators
     "BaseAgent",
     "SimpleAgent",
@@ -784,11 +778,6 @@ if TYPE_CHECKING:
     from fairlib.core.interfaces.session import (
         AbstractSessionRecord,
         AbstractSessionStore,
-    )
-    from fairlib.core.interfaces.trace import (
-        AbstractAgentRunTrace,
-        AbstractTraceEventRecord,
-        AbstractTraceStepRecord,
     )
     from fairlib.core.interfaces.action_verifier import ActionVerifier
     from fairlib.core.types import VerificationContext, VerificationResult

@@ -1,6 +1,10 @@
 # <NOT_REVIEWED>
 """Trace recorder registration for agent lifecycle events."""
 
+import asyncio
+
+import pytest
+
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolCallRetryEvent
 from fairlib.core.trace import _TRACE_EVENT_TYPES, TraceRecorder
@@ -92,7 +96,7 @@ def test_an_enum_in_run_trace_metadata_saves_as_its_value(tmp_path):
     bus = AgentEventBus()
     recorder = TraceRecorder(bus, metadata={"reason": DoneReason.LENGTH})
     recorder.start()
-    path = recorder.finish(input_text="go").save(tmp_path / "trace.json")
+    path = asyncio.run(recorder.finish(input_text="go").save(tmp_path / "trace.json"))
     assert json.loads(path.read_text())["metadata"] == {"reason": "length"}
 
 
@@ -256,7 +260,7 @@ def test_a_hostile_exception_on_an_event_does_not_break_the_trace(tmp_path):
     assert isinstance(rendered["message"], str)
     assert trace.error_type == "_HostileError"
     assert isinstance(trace.error_message, str)
-    trace.save(tmp_path / "trace.json")
+    asyncio.run(trace.save(tmp_path / "trace.json"))
 
 
 class _ClassLyingError(Exception):
@@ -433,7 +437,7 @@ def test_a_post_events_typed_output_is_traced_as_json_data(tmp_path):
         "files": ["a.py"],
     }
     assert payloads[1]["output"] is None
-    saved = json.loads(trace.save(tmp_path / "trace.json").read_text())
+    saved = json.loads(asyncio.run(trace.save(tmp_path / "trace.json")).read_text())
     assert saved["events"][0]["payload"]["output"]["exit_code"] == 1
 
 
@@ -468,3 +472,57 @@ def test_the_with_block_records_inside_it_and_stops_at_its_end():
     bus.emit(retry)
     trace = recorder.finish(input_text="go")
     assert [record.event_type for record in trace.events] == ["ToolCallRetryEvent"]
+
+
+@pytest.mark.asyncio
+async def test_a_trace_save_does_its_work_off_the_event_loop(tmp_path, monkeypatch):
+    import inspect
+    import json
+    import threading
+
+    import fairlib.core.trace as trace_module
+
+    assert inspect.iscoroutinefunction(trace_module.AgentRunTrace.save)
+    threads: list[int] = []
+
+    def recorded(real):
+        def call(*args, **kwargs):
+            threads.append(threading.get_ident())
+            return real(*args, **kwargs)
+
+        return call
+
+    monkeypatch.setattr(
+        trace_module, "strict_json_data", recorded(trace_module.strict_json_data)
+    )
+    monkeypatch.setattr(
+        trace_module, "write_text_atomic", recorded(trace_module.write_text_atomic)
+    )
+    trace = TraceRecorder(AgentEventBus()).finish(input_text="go", output="done")
+
+    path = await trace.save(tmp_path / "nested" / "trace.json")
+
+    assert json.loads(path.read_text())["output"] == "done"
+    assert len(threads) == 2
+    assert threading.get_ident() not in threads
+
+
+def test_the_trace_records_are_plain_concrete_classes():
+    import dataclasses
+    import importlib
+
+    import fairlib
+    from fairlib.core.trace import AgentRunTrace, TraceEventRecord, TraceStepRecord
+
+    for record_class in (AgentRunTrace, TraceEventRecord, TraceStepRecord):
+        assert record_class.__mro__ == (record_class, object)
+        assert dataclasses.is_dataclass(record_class)
+    for name in (
+        "AbstractAgentRunTrace",
+        "AbstractTraceEventRecord",
+        "AbstractTraceStepRecord",
+    ):
+        assert not hasattr(fairlib, name)
+        assert name not in fairlib.__all__
+    with pytest.raises(ImportError):
+        importlib.import_module("fairlib.core.interfaces.trace")
