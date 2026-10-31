@@ -181,7 +181,7 @@ async def main() -> None:
     print("manager answer:", answer)
 
     print("\n--- Communicator summary handoff to 'lead' ---")
-    msg = communicator.receive_message("lead")
+    msg = await communicator.areceive_message("lead")
     if msg is None:
         print("communicator: no summary for 'lead' (the manager did not delegate)")
     else:

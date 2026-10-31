@@ -39,11 +39,6 @@ checkpoint.py::AbstractCheckpoint.save::sync-method
 checkpoint.py::AbstractCheckpoint.to_dict::sync-method
 checkpoint.py::import:fairlib.core.interfaces._read_members.checked_members::private-name
 chunking.py::ChunkingStrategy.split_text::sync-method
-communicator.py::AbstractCommunicator.broadcast::sync-method
-communicator.py::AbstractCommunicator.receive_message+areceive_message::sync-twin
-communicator.py::AbstractCommunicator.receive_message::sync-method
-communicator.py::AbstractCommunicator.send_message+asend_message::sync-twin
-communicator.py::AbstractCommunicator.send_message::sync-method
 lifecycle_hooks.py::<module>::file-length
 lifecycle_hooks.py::AbstractLifecycleHooks.post_tool::method-docstring
 lifecycle_hooks.py::AbstractLifecycleHooks.post_tool::working-body

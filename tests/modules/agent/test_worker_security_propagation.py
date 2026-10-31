@@ -15,6 +15,7 @@ from typing import AsyncGenerator, Generator, List, Optional
 
 import pytest
 
+from fairlib.conformance.partners import MinimalCommunicator
 from fairlib.core.budget import BudgetScope
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
@@ -480,12 +481,14 @@ def test_a_capability_bag_inside_the_managers_bag_is_accepted() -> None:
     assert manager.tool_executor.security_manager is bagged
 
 
-class _RecordingCommunicator:
+class _RecordingCommunicator(MinimalCommunicator):
     def __init__(self) -> None:
+        super().__init__()
         self.registered: List[str] = []
 
-    def register_agent(self, agent_id: str) -> None:
+    async def aregister_agent(self, agent_id: str) -> None:
         self.registered.append(agent_id)
+        await super().aregister_agent(agent_id)
 
 
 def test_a_refused_build_leaves_every_caller_object_unchanged() -> None:
@@ -505,7 +508,7 @@ def test_a_refused_build_leaves_every_caller_object_unchanged() -> None:
             llm,
             [first, second],
             security_manager=BasicSecurityManager(),
-            communicator=communicator,  # type: ignore[arg-type]
+            communicator=communicator,
         )
     assert communicator.registered == []
     assert first.communicator is None and second.communicator is None

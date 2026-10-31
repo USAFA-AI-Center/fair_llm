@@ -368,6 +368,7 @@ _LAZY_LOAD_MAP = {
     "AgentBuilderCase": "fairlib.conformance",
     "SourceLookupCase": "fairlib.conformance",
     "GroundedContextBuilderCase": "fairlib.conformance",
+    "CommunicatorCase": "fairlib.conformance",
     "check_conformance": "fairlib.conformance",
     # Evaluation
     "TaskSpec": "fairlib.core.types",
@@ -724,6 +725,7 @@ __all__ = [
     "AgentBuilderCase",
     "SourceLookupCase",
     "GroundedContextBuilderCase",
+    "CommunicatorCase",
     "check_conformance",
     # Evaluation
     "TaskSpec",
@@ -1045,6 +1047,7 @@ if TYPE_CHECKING:
         AgentBuilderCase,
         SourceLookupCase,
         GroundedContextBuilderCase,
+        CommunicatorCase,
         check_conformance,
     )
 

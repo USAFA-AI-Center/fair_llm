@@ -50,6 +50,7 @@ PROMOTED_NAMES = [
     "AgentBuilderCase",
     "SourceLookupCase",
     "GroundedContextBuilderCase",
+    "CommunicatorCase",
     "arun_cell",
     "CellResult",
     "TaskResult",

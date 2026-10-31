@@ -146,7 +146,10 @@ class WorkerAgentTool(AbstractTool):
 
     Isolation: each acall clears the worker's memory before arun, applies
     capability attenuation when a parent bag is set, and optionally posts
-    the summary on an AbstractCommunicator.
+    the summary on an AbstractCommunicator, registering the delegator and
+    the worker on it at the start of the delegation. The worker's id there
+    is its declared agent_id, else the tool name, and the summary's
+    sender_id carries the same id, so a reader can reply to it.
 
     acall deliberately does not catch worker failures: the executor
     boundary converts any raise, typed or not, into a failed
@@ -532,6 +535,13 @@ class WorkerAgentTool(AbstractTool):
         if memory is not None and hasattr(memory, "clear"):
             memory.clear()
 
+    async def _register_ids(self, worker_agent_id: str) -> None:
+        """Make the delegator and this worker recipients on the communicator, if wired."""
+        if self.communicator is None:
+            return
+        await self.communicator.aregister_agent(self.parent_agent_id)
+        await self.communicator.aregister_agent(worker_agent_id)
+
     async def _post_summary(self, result: WorkerSummaryResult) -> None:
         """Deliver the condensed summary on the communicator, if wired."""
         if self.communicator is None:
@@ -577,6 +587,16 @@ class WorkerAgentTool(AbstractTool):
         # Read before any side effect: an agent_id that fails to read ends the
         # call here, never after the worker has answered.
         worker_agent_id = _agent_id(self.worker, self.name)
+        # Registration is observability like the summary post: never discard a
+        # delegation or mark the failure retryable.
+        try:
+            await self._register_ids(worker_agent_id)
+        except Exception:
+            logger.exception(
+                "Worker tool '%s': communicator registration failed; "
+                "running the delegation anyway.",
+                self.name,
+            )
         token = _DELEGATION_CHAIN.set(chain | {id(self)})
         previous_sm: _BagRestoreToken = _NO_BAG_RESTORE
         try:

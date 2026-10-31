@@ -11,6 +11,24 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- **Breaking:** `AbstractCommunicator` is async only, with four members: `aregister_agent(agent_id)`,
+  `asend_message(recipient_agent_id, message)`, `areceive_message(agent_id)` and `abroadcast(message, *, sender_id)`. A recipient
+  that is not registered is refused with a `FairlibError`. A receive answers the oldest undelivered message, FIFO per recipient
+  and at most once, or None without waiting, for a registered id or any other. A broadcast reaches every registered agent except
+  the explicit `sender_id`, which need not be registered. Registering an id again changes nothing, and its waiting mail stays. A
+  delivered message holds the fields of the one sent and need not be the same object. Migration: `send_message(id, m)` is
+  `await asend_message(id, m)`, `receive_message(id)` is `await areceive_message(id)`, `broadcast(m)` is
+  `await abroadcast(m, sender_id=sender)`, and a custom communicator implements the four members.
+- **Breaking:** `InMemoryCommunicator` implements that contract and reads no metadata: the `sender_id` key routes nothing and is
+  not logged. `asend_message` to an unregistered id raises `ConfigurationError` naming it. Migration: `register_agent(id)` is
+  `await aregister_agent(id)`, called before the first send to that id, and a broadcast names its sender by argument.
+- **Breaking:** `build_worker_manager` registers nobody on a communicator; it only wires. `WorkerAgentTool` awaits
+  `aregister_agent` for its delegator's id and its worker's id (the worker's declared `agent_id`, else the tool name) at the start of
+  each delegation, and a failed registration is logged and never discards the delegation or marks it retryable. The summary it
+  posts keeps its metadata keys, and its `sender_id` is that same worker id, so a reader can reply to it. Migration: a send to the
+  manager's id or a worker's id before the first delegation registers that id first.
+- `fairlib.conformance.CommunicatorCase`, at the root, runs the communicator suite through `check_conformance`, and
+  `MinimalCommunicator` in `fairlib.conformance.partners` is its partner. Migration: none; a custom communicator gains a suite.
 - **Breaking:** `AbstractGroundedContextBuilder` does not exist. `GroundedContextBuilder` in `fairlib.core.interfaces.grounding`,
   and at the root, is `Callable[[Sequence[Document], int], Awaitable[GroundedContext]]`, called with `documents` and
   `start_index`. Its docstring holds a builder's rules: one `GroundedSource` per document in order, markers that are distinct

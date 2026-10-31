@@ -21,6 +21,7 @@ from unittest.mock import MagicMock
 import pytest
 from pydantic import BaseModel, Field
 
+from fairlib.conformance.partners import MinimalCommunicator
 from fairlib.core.errors import (
     ConfigurationError,
     ToolInputValidationError,
@@ -483,16 +484,15 @@ def test_communicator_receives_provenance_tagged_summary():
     )
 
     comm = InMemoryCommunicator()
-    comm.register_agent("manager")
     tool = _wired(_tool(), comm)
     result = asyncio.run(tool.acall(WorkerSubtaskInput(subtask="report")))
-    msg = comm.receive_message("manager")
+    msg = asyncio.run(comm.areceive_message("manager"))
     assert msg is not None
     assert msg.text == result.summary == "echo:report"
     assert msg.content == (ToolResultBlock(None, "echo_worker", "echo:report"),)
     assert msg.metadata.get("delegation_id") == result.delegation_id
     assert msg.metadata.get("worker_name") == "echo_worker"
-    assert comm.receive_message("manager") is None
+    assert asyncio.run(comm.areceive_message("manager")) is None
 
 
 def test_attenuation_rejects_widening_worker_bag():
@@ -756,19 +756,16 @@ def test_summary_post_failure_still_returns_result(caplog):
     from fairlib.core.interfaces.communicator import AbstractCommunicator
 
     class _BoomComm(AbstractCommunicator):
-        def send_message(self, agent_id, message):
-            raise ConnectionError("down")
-
-        async def asend_message(self, agent_id, message):
-            raise ConnectionError("down")
-
-        def receive_message(self, agent_id):
+        async def aregister_agent(self, agent_id):
             return None
+
+        async def asend_message(self, recipient_agent_id, message):
+            raise ConnectionError("down")
 
         async def areceive_message(self, agent_id):
             return None
 
-        def broadcast(self, message):
+        async def abroadcast(self, message, *, sender_id):
             raise ConnectionError("down")
 
     tool = _wired(_tool(), _BoomComm())
@@ -776,6 +773,100 @@ def test_summary_post_failure_still_returns_result(caplog):
         result = asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
     assert result.summary == "echo:x"
     assert "summary post failed" in caplog.text
+
+
+class _RecordsRegistrations(MinimalCommunicator):
+    """The least a communicator is, noting each id it is asked to register."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.registered = []
+
+    async def aregister_agent(self, agent_id):
+        self.registered.append(agent_id)
+        await super().aregister_agent(agent_id)
+
+
+def test_a_build_only_wires_and_registers_nobody():
+    """Registration runs at the first delegation, since a build cannot await.
+
+    A build reaches a communicator only through its contract, so a sync member
+    the contract does not declare goes uncalled.
+    """
+
+    class _HasASyncRegister(_RecordsRegistrations):
+        def register_agent(self, agent_id):
+            self.registered.append(agent_id)
+
+    comm = _HasASyncRegister()
+    tool = _wired(_tool(), comm)
+    assert tool.communicator is comm
+    assert comm.registered == []
+
+
+def test_a_delegation_registers_the_delegator_and_the_worker_before_the_worker_runs():
+    comm = _RecordsRegistrations()
+    seen_by_the_worker = []
+
+    class _Sees(AbstractAgent):
+        async def arun(self, user_input):
+            seen_by_the_worker.extend(comm.registered)
+            return "done"
+
+    tool = _wired(_tool(_Sees()), comm)
+    asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+    assert seen_by_the_worker == ["manager", "echo_worker"]
+
+
+def test_every_delegation_registers_again_and_a_waiting_summary_survives_it():
+    """Registering is idempotent by contract, so the tool holds no flag."""
+    comm = _RecordsRegistrations()
+    tool = _wired(_tool(), comm)
+    asyncio.run(tool.acall(WorkerSubtaskInput(subtask="one")))
+    asyncio.run(tool.acall(WorkerSubtaskInput(subtask="two")))
+    assert comm.registered == ["manager", "echo_worker"] * 2
+    first = asyncio.run(comm.areceive_message("manager"))
+    second = asyncio.run(comm.areceive_message("manager"))
+    assert (first.text, second.text) == ("echo:one", "echo:two")
+
+
+def test_a_reply_to_the_summary_sender_reaches_a_worker_with_a_declared_id():
+    """The id a summary names as its sender is the id the worker is registered under."""
+    from fairlib.core.message import Message
+
+    class _Declares(_EchoWorker):
+        agent_id = "analyst-7"
+
+    comm = _RecordsRegistrations()
+    tool = _wired(_tool(_Declares()), comm)
+    asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+    assert comm.registered == ["manager", "analyst-7"]
+
+    summary = asyncio.run(comm.areceive_message("manager"))
+    asyncio.run(comm.asend_message(summary.metadata["sender_id"], Message.user("more")))
+    assert asyncio.run(comm.areceive_message("analyst-7")).text == "more"
+
+
+def test_a_failed_registration_never_discards_the_delegation(caplog):
+    """Registration is observability like the summary post, so the worker still runs."""
+    import logging
+
+    class _RegistrationDown(_RecordsRegistrations):
+        async def aregister_agent(self, agent_id):
+            raise ConnectionError("down")
+
+    tool = _wired(_tool(), _RegistrationDown())
+    with caplog.at_level(logging.ERROR):
+        result = asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+    assert result.summary == "echo:x"
+    assert "registration failed" in caplog.text
+
+
+def test_a_tool_with_no_communicator_registers_nothing_and_answers():
+    tool = _tool()
+    assert tool.communicator is None
+    result = asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+    assert result.summary == "echo:x"
 
 
 def test_build_worker_manager_does_not_mutate_caller_security_manager():
@@ -1183,7 +1274,7 @@ def test_a_tool_wired_by_an_earlier_build_is_refused_by_another_communicator(
         )
     assert "own WorkerAgentTool instance" in str(refused.value)
     assert (tool.communicator, tool.parent_agent_id) == (pick[first_wired], "manager")
-    assert other.receive_message("chief") is None
+    assert asyncio.run(other.areceive_message("chief")) is None
 
 
 def test_a_later_build_on_the_same_communicator_restamps_the_delegator_id():

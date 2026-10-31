@@ -23,6 +23,8 @@ from fairlib.conformance.callables import (
     SourceLookupCase,
     ValidatorCase,
 )
+from fairlib.conformance.communicators import SUITE as _COMMUNICATORS
+from fairlib.conformance.communicators import CommunicatorCase
 from fairlib.conformance.embedders import SUITE as _EMBEDDERS
 from fairlib.conformance.embedders import EmbedderCase
 from fairlib.conformance.retrievers import RETRIEVER_SUITE as _RETRIEVERS
@@ -41,6 +43,7 @@ _SUITES: Dict[type, Suite] = {
     ActionVerifierCase: _ACTION_VERIFIERS,
     AgentBuilderCase: _AGENT_BUILDERS,
     CheckerCase: _CHECKERS,
+    CommunicatorCase: _COMMUNICATORS,
     CrossEncoderScorerCase: _SCORERS,
     EmbedderCase: _EMBEDDERS,
     GroundedContextBuilderCase: _GROUNDED_CONTEXT_BUILDERS,

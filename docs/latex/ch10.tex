@@ -117,23 +117,37 @@ build such a system, using Redis as an example.
 The first step is to create a new class, RedisCommunicator, that
 implements the AbstractCommunicator interface. Instead of using an
 in-memory dictionary, this class would connect to a Redis server and
-leverage its powerful Pub/Sub (Publish/Subscribe) capabilities.
+keep one Redis list per agent, since a list holds a message until it is
+read. All four members are async, and CommunicatorCase proves the class
+meets the contract.
 
 \begin{itemize}
 \item
-  \textbf{asend\_message(recipient\_agent\_id, message)}: This method
-  would not append to a local list but would instead PUBLISH the message
-  to a specific Redis channel, likely named after the recipient (e.g.,
-  agent\_channel:\textless recipient\_agent\_id\textgreater). The
-  message object itself would be serialized (e.g., to a JSON string)
-  before being sent.
+  \textbf{aregister\_agent(agent\_id)}: This method would add the id to a
+  Redis set of recipients. Adding it again changes nothing, and any mail
+  waiting in the agent's list stays there.
 \item
-  \textbf{areceive\_message(agent\_id)}: This method would involve
-  subscribing to the agent's dedicated channel
-  (agent\_channel:\textless agent\_id\textgreater) and listening for
-  incoming messages. This allows for an event-driven design where agents
-  can react to messages as they arrive.
+  \textbf{asend\_message(recipient\_agent\_id, message)}: This method
+  would not append to a local list but would instead RPUSH the message
+  onto a list named after the recipient (e.g.,
+  agent\_queue:\textless recipient\_agent\_id\textgreater). The
+  message object itself would be serialized (e.g., to a JSON string)
+  before being sent. A recipient outside the set is refused with a
+  FairlibError.
+\item
+  \textbf{areceive\_message(agent\_id)}: This method would LPOP the
+  agent's list (agent\_queue:\textless agent\_id\textgreater) and rebuild
+  the message, answering the oldest undelivered one or None. It never
+  waits, so a caller that wants to wait for mail polls.
+\item
+  \textbf{abroadcast(message, sender\_id=...)}: This method would RPUSH
+  the message onto the list of every id in the set except sender\_id,
+  which is passed explicitly and need not be registered.
 \end{itemize}
+
+An agent never calls aregister\_agent itself: WorkerAgentTool registers
+the manager's id and the worker's id (its declared agent\_id, else the
+tool name) at the start of each delegation.
 
 \subsection{Create Communication Tools}\label{create-communication-tools}
 
@@ -171,8 +185,8 @@ communicate. We would create tools like:
   \end{itemize}
 \end{itemize}
 
-These tools would use the RedisCommunicator instance to publish messages
-to the appropriate Redis channels.
+These tools would use the RedisCommunicator instance to send messages
+to the appropriate Redis lists.
 
 \subsection{Build a CommunicatorAwareAgent}\label{build-a-communicatorawareagent}
 
@@ -183,8 +197,8 @@ SimpleAgent. It would be designed from the ground up to be event-driven.
 \item
   \textbf{Main Listen Loop}: Instead of being passively called by an
   orchestrator, a CommunicatorAwareAgent would have a primary listen
-  loop. This loop would subscribe to its Redis channel and wait for
-  messages.
+  loop. This loop would poll areceive\_message for its agent id,
+  pausing between reads while it answers None.
 \item
   \textbf{Triggered Execution}: The arrival of a message would trigger
   the agent's arun method. The content of the message

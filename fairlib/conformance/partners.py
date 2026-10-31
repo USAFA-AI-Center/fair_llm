@@ -14,7 +14,7 @@ does as a courtesy. They are public, so an adopter's own test can use them too.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
@@ -26,9 +26,11 @@ from fairlib.core.grounding import (
     SourceLookupStatus,
 )
 from fairlib.core.interfaces.agent import AbstractAgent
+from fairlib.core.interfaces.communicator import AbstractCommunicator
 from fairlib.core.interfaces.embedder import AbstractEmbedder
 from fairlib.core.interfaces.memory import AbstractRetriever, AbstractVectorStore
 from fairlib.core.interfaces.tools import AbstractTool, ToolSource
+from fairlib.core.message import Message
 from fairlib.core.metadata_filter import (
     checked_document_metadata,
     checked_metadata_filter,
@@ -44,6 +46,32 @@ from fairlib.core.types import (
     VerificationResult,
 )
 from fairlib.core.vector_checks import checked_embedding_batch, checked_vector_length
+
+
+class MinimalCommunicator(AbstractCommunicator):
+    """A dict of queues, one per registered agent, and nothing else."""
+
+    def __init__(self) -> None:
+        self._queues: Dict[str, List[Message]] = {}
+
+    async def aregister_agent(self, agent_id: str) -> None:
+        self._queues.setdefault(agent_id, [])
+
+    async def asend_message(self, recipient_agent_id: str, message: Message) -> None:
+        if recipient_agent_id not in self._queues:
+            raise ConfigurationError(
+                f"MinimalCommunicator: {recipient_agent_id!r} is not registered."
+            )
+        self._queues[recipient_agent_id].append(message)
+
+    async def areceive_message(self, agent_id: str) -> Optional[Message]:
+        queue = self._queues.get(agent_id)
+        return queue.pop(0) if queue else None
+
+    async def abroadcast(self, message: Message, *, sender_id: str) -> None:
+        for agent_id, queue in self._queues.items():
+            if agent_id != sender_id:
+                queue.append(message)
 
 
 class MinimalEmbedder(AbstractEmbedder):
@@ -219,6 +247,7 @@ async def minimal_grounded_context_builder(
 
 
 __all__ = [
+    "MinimalCommunicator",
     "MinimalEmbedder",
     "MinimalRetriever",
     "MinimalToolSource",

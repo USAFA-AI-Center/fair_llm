@@ -1,9 +1,10 @@
 # <NOT_REVIEWED>
 # fairlib.modules.communication/in_memory_communicator.py
 
-from collections import defaultdict
-from typing import Dict, List, Optional
+from collections import deque
+from typing import Deque, Dict, Optional
 
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.communicator import AbstractCommunicator
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
@@ -15,52 +16,43 @@ class InMemoryCommunicator(AbstractCommunicator):
     """
     An in-memory AbstractCommunicator for agents in one Python process.
 
-    Each agent has a message queue (a list) keyed by its id; sending
-    appends to the recipient's queue and receiving pops the oldest entry.
+    Each registered agent has a message queue keyed by its id; sending
+    appends to the recipient's queue and receiving takes the oldest entry.
     """
 
     def __init__(self) -> None:
-        self._message_queues: Dict[str, List[Message]] = defaultdict(list)
-        self._registered_agents: List[str] = []
+        self._message_queues: Dict[str, Deque[Message]] = {}
 
-    def register_agent(self, agent_id: str) -> None:
-        """Register an agent so broadcasts reach it."""
-        if agent_id not in self._registered_agents:
-            self._registered_agents.append(agent_id)
-
-    def send_message(self, recipient_agent_id: str, message: Message) -> None:
-        """Append a message to the recipient's queue."""
-        sender_id = message.metadata.get("sender_id", "unknown")
-        logger.info(
-            f"COMMUNICATOR: Queuing message from {sender_id} to {recipient_agent_id}"
-        )
-        self._message_queues[recipient_agent_id].append(message)
+    async def aregister_agent(self, agent_id: str) -> None:
+        """Give the agent a queue, keeping the one it already has."""
+        self._message_queues.setdefault(agent_id, deque())
 
     async def asend_message(self, recipient_agent_id: str, message: Message) -> None:
-        """Async form of send_message."""
-        self.send_message(recipient_agent_id, message)
+        """Append a message to the recipient's queue.
 
-    def receive_message(self, agent_id: str) -> Optional[Message]:
-        """Pop and return the oldest message in the agent's queue, or None."""
-        if self._message_queues[agent_id]:
-            message = self._message_queues[agent_id].pop(0)
-            sender_id = message.metadata.get("sender_id", "unknown")
-            logger.info(
-                f"COMMUNICATOR: Agent {agent_id} received message from {sender_id}"
+        Raises:
+            ConfigurationError: When the recipient is not registered.
+        """
+        queue = self._message_queues.get(recipient_agent_id)
+        if queue is None:
+            raise ConfigurationError(
+                f"InMemoryCommunicator: no agent {recipient_agent_id!r} is registered "
+                "to receive this message."
             )
-            return message
-        return None
+        logger.info("COMMUNICATOR: Queuing message to %s", recipient_agent_id)
+        queue.append(message)
 
     async def areceive_message(self, agent_id: str) -> Optional[Message]:
-        """Async form of receive_message."""
-        return self.receive_message(agent_id)
+        """Take the oldest message in the agent's queue, or None when it holds none."""
+        queue = self._message_queues.get(agent_id)
+        if not queue:
+            return None
+        logger.info("COMMUNICATOR: Agent %s received a message", agent_id)
+        return queue.popleft()
 
-    def broadcast(self, message: Message) -> None:
-        """Send a message to every registered agent except the sender."""
-        sender_id = message.metadata.get("sender_id", "unknown")
-        logger.info(
-            f"COMMUNICATOR: Broadcasting message from {sender_id} to all agents."
-        )
-        for agent_id in self._registered_agents:
+    async def abroadcast(self, message: Message, *, sender_id: str) -> None:
+        """Append a message to the queue of every registered agent except the sender."""
+        logger.info("COMMUNICATOR: Broadcasting message from %s", sender_id)
+        for agent_id, queue in self._message_queues.items():
             if agent_id != sender_id:
-                self.send_message(agent_id, message)
+                queue.append(message)

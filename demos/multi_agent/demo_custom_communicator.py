@@ -1,19 +1,23 @@
 # <NOT_REVIEWED>
 """
-Write your own communicator by implementing AbstractCommunicator, then hand it to a manager.
+Write your own communicator by implementing AbstractCommunicator, prove it, then hand it to a manager.
 
 Overview:
-    The demo writes MailboxCommunicator, which keeps one mailbox per agent
-    id in this process and prints each message as it is delivered. It is
-    passed to build_worker_manager, which hands it to every worker tool.
-    When a delegation finishes, fairlib posts the worker's summary on it
-    with asend_message, addressed to the manager's id. After the run, main
-    reads the manager's mailbox back with receive_message.
+    The demo writes MailboxCommunicator, which keeps one mailbox per
+    registered agent id in this process, runs the conformance suite over it
+    and prints the report. It then passes one that prints each delivery to
+    build_worker_manager, which hands it to every worker tool. At the start
+    of a delegation fairlib registers the manager's id and the worker's id
+    on it, so the demo never registers anyone. When the delegation finishes,
+    fairlib posts the worker's summary on it with asend_message, addressed
+    to the manager's id. After the run, main reads the manager's mailbox
+    back with areceive_message.
 
 Teaches:
-    - AbstractCommunicator: send_message, asend_message, receive_message,
-        areceive_message and broadcast, the five methods every communicator
-        implements
+    - AbstractCommunicator: aregister_agent, asend_message, areceive_message
+        and abroadcast, the four async methods every communicator implements
+    - CommunicatorCase and check_conformance: make builds a fresh
+        communicator for each check, so no check sees another's mail
     - build_worker_manager(communicator=, parent_agent_id=): the seam a
         communicator is passed to, and the id the worker summaries are
         addressed to
@@ -21,10 +25,10 @@ Teaches:
         tool, with the delegation's details in its metadata
 
 You will see:
-    The summary arriving in the manager's mailbox while the manager runs,
-    the manager's final answer, then each message read back from the
-    mailbox: whether it is a worker summary, its role, name, content and
-    metadata.
+    The suite's report, thirteen checks with every one passed. Then the
+    summary arriving in the manager's mailbox while the manager runs, the
+    manager's final answer, then each message read back from the mailbox:
+    whether it is a worker summary, its role, name, content and metadata.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -38,11 +42,13 @@ Run:
 import asyncio
 import os
 from collections import deque
-from typing import Deque, Dict, Optional, Sequence
+from typing import Deque, Dict, Optional
 
 from fairlib import (
     AbstractChatModel,
     AbstractCommunicator,
+    CommunicatorCase,
+    ConfigurationError,
     HuggingFaceAdapter,
     Message,
     ReActPlanner,
@@ -53,6 +59,7 @@ from fairlib import (
     WorkerAgentTool,
     WorkingMemory,
     build_worker_manager,
+    check_conformance,
 )
 
 MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
@@ -62,39 +69,42 @@ QUESTION = "What is 37 * 43?"
 
 
 class MailboxCommunicator(AbstractCommunicator):
-    """One mailbox per agent id, kept in this process; each delivery is printed.
+    """One mailbox per registered agent id, kept in this process.
 
-    broadcast reaches the agent ids the communicator is built with.
+    With print_deliveries on, each delivery is printed; the suite's many
+    checks run with it off.
     """
 
-    def __init__(self, agent_ids: Sequence[str]) -> None:
-        self.agent_ids = list(agent_ids)
+    def __init__(self, print_deliveries: bool = False) -> None:
+        self.print_deliveries = print_deliveries
         self.mailboxes: Dict[str, Deque[Message]] = {}
 
-    def send_message(self, recipient_agent_id: str, message: Message) -> None:
-        print(
-            f"  [mailbox] {message.role} message for {recipient_agent_id}: "
-            f"{message.text}"
-        )
-        if recipient_agent_id not in self.mailboxes:
-            self.mailboxes[recipient_agent_id] = deque()
-        self.mailboxes[recipient_agent_id].append(message)
+    def _deliver(self, agent_id: str, message: Message) -> None:
+        if self.print_deliveries:
+            print(f"  [mailbox] {message.role} message for {agent_id}: {message.text}")
+        self.mailboxes[agent_id].append(message)
+
+    async def aregister_agent(self, agent_id: str) -> None:
+        # Registering an id again keeps the mail already in its mailbox.
+        self.mailboxes.setdefault(agent_id, deque())
 
     async def asend_message(self, recipient_agent_id: str, message: Message) -> None:
-        self.send_message(recipient_agent_id, message)
+        if recipient_agent_id not in self.mailboxes:
+            raise ConfigurationError(
+                f"No mailbox is registered for {recipient_agent_id}."
+            )
+        self._deliver(recipient_agent_id, message)
 
-    def receive_message(self, agent_id: str) -> Optional[Message]:
+    async def areceive_message(self, agent_id: str) -> Optional[Message]:
         mailbox = self.mailboxes.get(agent_id)
         if not mailbox:
             return None
         return mailbox.popleft()
 
-    async def areceive_message(self, agent_id: str) -> Optional[Message]:
-        return self.receive_message(agent_id)
-
-    def broadcast(self, message: Message) -> None:
-        for agent_id in self.agent_ids:
-            self.send_message(agent_id, message)
+    async def abroadcast(self, message: Message, *, sender_id: str) -> None:
+        for agent_id in self.mailboxes:
+            if agent_id != sender_id:
+                self._deliver(agent_id, message)
 
 
 def build_analyst(llm: AbstractChatModel) -> SimpleAgent:
@@ -112,7 +122,11 @@ def build_analyst(llm: AbstractChatModel) -> SimpleAgent:
 
 
 async def main() -> None:
-    print(f"Loading {MODEL_NAME} via the HuggingFaceAdapter...")
+    print("--- The conformance suite over MailboxCommunicator ---")
+    report = await check_conformance(CommunicatorCase(make=MailboxCommunicator))
+    print(report.render())
+
+    print(f"\nLoading {MODEL_NAME} via the HuggingFaceAdapter...")
     llm = HuggingFaceAdapter(
         MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
     )
@@ -122,7 +136,7 @@ async def main() -> None:
         analyst, name="analyst", description=analyst.role_description
     )
 
-    mailbox = MailboxCommunicator(agent_ids=[MANAGER_ID, "analyst"])
+    mailbox = MailboxCommunicator(print_deliveries=True)
     manager = build_worker_manager(
         llm, [analyst_tool], communicator=mailbox, parent_agent_id=MANAGER_ID
     )
@@ -132,7 +146,7 @@ async def main() -> None:
     print(f"Manager: {answer}")
 
     print(f"\nThe {MANAGER_ID} mailbox, read back:")
-    message = mailbox.receive_message(MANAGER_ID)
+    message = await mailbox.areceive_message(MANAGER_ID)
     while message is not None:
         # A mailbox may hold other messages too; a worker summary is the
         # role "tool" one, a tool's result posted with no call to answer.
@@ -146,7 +160,7 @@ async def main() -> None:
         print("  metadata:")
         for key, value in message.metadata.items():
             print(f"    {key}: {value}")
-        message = mailbox.receive_message(MANAGER_ID)
+        message = await mailbox.areceive_message(MANAGER_ID)
 
 
 if __name__ == "__main__":

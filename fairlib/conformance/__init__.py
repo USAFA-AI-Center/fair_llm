@@ -32,6 +32,7 @@ from fairlib.conformance.chat_models import (
     check_chat_model_conformance,
     default_sample_messages,
 )
+from fairlib.conformance.communicators import CommunicatorCase
 from fairlib.conformance.embedders import EmbedderCase
 from fairlib.conformance.retrievers import CrossEncoderScorerCase, RetrieverCase
 from fairlib.conformance.security_managers import SecurityManagerCase
@@ -49,6 +50,7 @@ __all__ = [
     "ChatModelConformanceCase",
     "CheckerCase",
     "CheckStatus",
+    "CommunicatorCase",
     "ConcurrencyGate",
     "ConformanceCase",
     "ConformanceFinding",

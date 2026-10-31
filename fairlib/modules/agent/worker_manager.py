@@ -389,9 +389,8 @@ def build_worker_manager(
             source feeds (its default bag has no tools to read), and
             intermediate nested workers whose worker_bag widens the bag they
             attenuate under raise CapabilityAttenuationError named by tool.
-            Every refusal is decided before any tool, communicator or
-            security manager is changed; leaf tools still raise on first
-            acall.
+            Every refusal is decided before any tool or security manager
+            is changed; leaf tools still raise on first acall.
         communicator: Optional AbstractCommunicator for worker summary
             handoff, stamped on every worker tool the build reaches. Opt-in:
             when None, summaries are not posted (no default in-memory
@@ -465,15 +464,8 @@ def build_worker_manager(
         if manager_bag is None:
             security_manager = security_manager.with_capability_bag(capability_bag)
 
-    # Communicator is opt-in: only wire when the caller passes one.
-    if communicator is not None:
-        register = getattr(communicator, "register_agent", None)
-        if callable(register):
-            register(parent_agent_id)
-            for tool in tools:
-                if isinstance(tool, WorkerAgentTool):
-                    register(tool.name)
-
+    # A build is sync and only wires: each worker tool registers its ids at
+    # the start of a delegation.
     _wire_isolation(ceilings, communicator=communicator)
 
     # An omitted count is the setting's, read when the manager is built.
