@@ -4,9 +4,9 @@ Keep a tool's state for one agent run and start it again at the next with on_run
 
 Overview:
     An expense tool of your own keeps the expenses of the current run and
-    answers each call with the run's running total. SimpleAgent calls the
-    tool's on_run_start once at the start of every run, before the run's
-    first model call, with a ToolRunContext that carries the run's id. The
+    answers each call with the run's running total. The executor awaits the
+    tool's on_run_start once per run id, before the run's first model call,
+    with a ToolRunContext that carries the run's id. The
     tool clears its list there, so a new run's total starts from zero. The
     demo runs the agent twice: the first run records two expenses, the
     second records one. After each run it prints the run id the tool was
@@ -15,7 +15,7 @@ Overview:
 
 Teaches:
     - AbstractTool.on_run_start: the hook where a tool starts its per-run
-        state again; synchronous, returns None, does no I/O
+        state again; async, returns None
     - ToolRunContext.run_id: an id unique to the run, the same for every tool
         of that run
     - SideEffect.MUTATING: the declaration of a tool that changes state it
@@ -101,7 +101,7 @@ class ExpenseLogTool(AbstractTool):
         self.run_id: Optional[str] = None
         self.expenses: List[Tuple[str, float]] = []
 
-    def on_run_start(self, context: ToolRunContext) -> None:
+    async def on_run_start(self, context: ToolRunContext) -> None:
         """Start a new expense list for the run that is starting."""
         self.run_id = context.run_id
         self.expenses = []

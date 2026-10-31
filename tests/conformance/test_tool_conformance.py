@@ -434,9 +434,7 @@ def test_a_hostile_tool_never_makes_the_suite_raise():
 def test_backstop_check_cuts_through_both_registries():
     report = check_tool_conformance(_case(EchoTool()))
     assert _status(report, "observation_backstop") is CheckStatus.PASSED
-    assert "identical through the composite registry" in _detail(
-        report, "observation_backstop"
-    )
+    assert "identical through a ToolSource" in _detail(report, "observation_backstop")
 
 
 class _ConsumingEditTool(EchoTool):
@@ -633,7 +631,7 @@ def test_backstop_check_fails_when_the_marker_is_dropped(monkeypatch):
 def test_backstop_check_fails_when_the_composite_path_differs():
     report = check_tool_conformance(_case(_NondeterministicReadTool()))
     assert _status(report, "observation_backstop") is CheckStatus.FAILED
-    assert "CompositeToolRegistry" in _detail(report, "observation_backstop")
+    assert "ToolSource" in _detail(report, "observation_backstop")
 
 
 def test_backstop_check_dispatches_the_dict_shape_a_planner_produces():
@@ -2227,7 +2225,7 @@ def test_the_suite_starts_a_run_before_each_behavioural_call_and_checks_on_run_s
         def __init__(self) -> None:
             self.calls_this_run = 0
 
-        def on_run_start(self, context: ToolRunContext) -> None:
+        async def on_run_start(self, context: ToolRunContext) -> None:
             self.calls_this_run = 0
 
         def _reply(self, tool_input: StringInput) -> ToolOutput:
@@ -2246,13 +2244,21 @@ def test_the_suite_starts_a_run_before_each_behavioural_call_and_checks_on_run_s
     assert report.ok, report.render()
     assert _status(report, "on_run_start") is CheckStatus.PASSED
 
-    class _AsyncRunStart(EchoTool):
-        async def on_run_start(self, context: ToolRunContext) -> None:  # type: ignore[override]
+    class _SyncRunStart(EchoTool):
+        def on_run_start(self, context: ToolRunContext) -> None:  # type: ignore[override]
             return None
 
-    report = check_tool_conformance(_case(_AsyncRunStart()))
+    report = check_tool_conformance(_case(_SyncRunStart()))
     assert _status(report, "on_run_start") is CheckStatus.FAILED
-    assert "None" in _detail(report, "on_run_start")
+    assert "async" in _detail(report, "on_run_start")
+
+    class _AnswersRunStart(EchoTool):
+        async def on_run_start(self, context: ToolRunContext) -> Any:
+            return "started"
+
+    report = check_tool_conformance(_case(_AnswersRunStart()))
+    assert _status(report, "on_run_start") is CheckStatus.FAILED
+    assert "returns None" in _detail(report, "on_run_start")
 
 
 class _DayInput(BaseModel):

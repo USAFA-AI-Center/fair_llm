@@ -666,10 +666,10 @@ class SimpleAgent(BaseAgent):
             LoopGuardStoppedError: when agent.loop_guard.stop_on_trip is
                 on and the loop guard trips on a repeated call, after
                 LoopGuardTrippedEvent.
-            ToolInvocationError: when a registered tool's on_run_start
-                raises something other than a FairlibError at the start of
-                the run, before the first step (a FairlibError it raises
-                propagates as it is).
+            ToolInvocationError: when a tool's on_run_start raises something
+                other than a FairlibError when the tool first becomes visible
+                in the run, at its start or before a later step's planner call
+                (a FairlibError it raises propagates as it is).
             CapabilityAttenuationError: when the executor's security
                 manager carries no bag, or a bag wider than the enclosing
                 security_manager_scope's (raised before any model call), or
@@ -720,12 +720,12 @@ class SimpleAgent(BaseAgent):
         # nothing from another agent's run on a shared model.
         self.llm.bind_event_bus(self.events)
         try:
-            # What the run's entry refuses starts no run: no begin_run and no
-            # on_run_start for a call that never got to run.
+            # What the run's entry refuses starts no run: no begin_run, no
+            # source opened and no on_run_start for a call that never got to run.
             generation_options = checked_generation_options(generation_options)
             user_msg, current_request = normalize_user_input(user_input)
             # The executor owns the run's duties: its id, the security
-            # binding, begin_run and every tool's on_run_start.
+            # binding, begin_run, the tool sources and every tool's on_run_start.
             async with self.tool_executor.run():
                 return await self._arun_in_run(
                     user_msg,
@@ -942,6 +942,10 @@ class SimpleAgent(BaseAgent):
                     turn_messages=turn_messages,
                     veto=True,
                 )
+
+            # What this step plans over and dispatches: a tool source may
+            # answer differently per step.
+            await self.tool_executor.refresh_tools(step)
 
             # A parse error is re-prompted within max_parse_attempts; a
             # degraded model call propagates at once. A malformed plan shape

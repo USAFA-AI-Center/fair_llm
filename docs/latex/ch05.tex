@@ -279,8 +279,8 @@ from \texttt{fairlib}.
 
 \begin{itemize}
 \item
-  \textbf{\texttt{modules/mcp/client/mcp\_tool\_registry.py} --- \texttt{MCPToolRegistry}:}
-  A \texttt{ToolRegistry} that connects to one or more
+  \textbf{\texttt{modules/mcp/client/mcp\_tool\_source.py} --- \texttt{MCPToolSource}:}
+  A \texttt{ToolSource} that connects to one or more
   MCP servers (either \texttt{stdio} subprocess or \texttt{SSE} HTTP transport),
   discovers the tools each one exposes, and wraps each tool so it satisfies the
   \texttt{AbstractTool} interface. Supports an optional \texttt{tool\_prefix}
@@ -292,20 +292,15 @@ from \texttt{fairlib}.
   Exposes the tools of an executor as an MCP server, making them callable by
   other MCP clients such as Claude Desktop. Every call goes through that
   executor, so its security manager applies.
-\item
-  \textbf{\texttt{CompositeToolRegistry}} (in \texttt{modules/action/tools/composite\_registry.py}):
-  Merges multiple \texttt{ToolRegistry} instances into a single interface
-  for the \texttt{ToolExecutor}. This is the standard way to combine a local
-  \texttt{ToolRegistry} with an \texttt{MCPToolRegistry} so the planner can
-  address both transparently.
 \end{itemize}
 
 MCP connections are configured with \texttt{MCPServerConfig} Pydantic objects
 (importable from \texttt{fairlib}). Each config specifies the transport
 (\texttt{stdio} or \texttt{sse}), the command or URL, and any environment
-variables the server needs. Each config is passed to
-\texttt{MCPToolRegistry.add\_server}, which connects to the server and raises
-a typed \texttt{MCPError} when it cannot be reached.
+variables the server needs. The configs are passed to \texttt{MCPToolSource},
+and \texttt{ToolRegistry.add\_source} feeds its tools to a registry, beside any
+tools registered there. A run connects to each server and raises a typed
+\texttt{MCPError} when one cannot be reached.
 
 \section{The Developer's Toolkit: the \texttt{fairlib}
 Import Surface and the

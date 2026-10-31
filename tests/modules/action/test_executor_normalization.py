@@ -897,7 +897,7 @@ def test_a_refused_input_schema_reached_past_registration_fails_the_call():
 
     tool = _recording_tool("probe", _Env)
     registry = ToolRegistry()
-    registry._register_tool(tool)
+    registry._tools[tool.name] = tool
     with pytest.raises(ToolInvocationError) as caught:
         asyncio.run(dispatch_one(ToolExecutor(registry), "probe", {"A": "1"}))
     assert not isinstance(caught.value, ToolInputValidationError)

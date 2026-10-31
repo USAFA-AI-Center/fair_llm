@@ -366,7 +366,10 @@ class BaseAgent(ABC):
         An implementation whose loop dispatches tools through a ToolExecutor
         opens one run around its dispatches, resumed runs included, before the
         first model call (async with self.tool_executor.run():), since a
-        dispatch outside a run is refused; SimpleAgent does. It also reads the
+        dispatch outside a run is refused, and calls
+        self.tool_executor.refresh_tools(step) before each step's planner call,
+        so a tool source's per-step answer reaches it; SimpleAgent does both.
+        It also reads the
         first result's security_refusal (ToolCallResult) and raises it before it
         renders any observation of that batch, dispatching no retry after
         it, so a refused call never reaches the model or memory; SimpleAgent

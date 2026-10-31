@@ -14,7 +14,7 @@ Teaches:
     - WorkerAgentTool: wraps an agent as a tool the manager delegates to
     - build_worker_manager: builds the manager, a plain SimpleAgent over the
         worker tools
-    - MCPToolRegistry: gives a worker the tools an MCP server declares
+    - MCPToolSource: gives a worker the tools an MCP server declares
     - ToolBatchScheduledEvent, ToolCallPreEvent, ToolCallPostEvent: each
         delegation as seen on the event bus
 
@@ -50,7 +50,7 @@ from fairlib import (
     HuggingFaceAdapter,
     MCPError,
     MCPServerConfig,
-    MCPToolRegistry,
+    MCPToolSource,
     PromptBuilder,
     Provenance,
     ReActPlanner,
@@ -103,7 +103,7 @@ def create_worker_agent(
 
     This function demonstrates the standard pattern for building an agent:
         1. Take the registry that holds the worker's tools (a ToolRegistry
-           of local tools, or an MCPToolRegistry of the tools an MCP server
+           of local tools, or one fed by an MCPToolSource of the tools a server
            declares)
         2. Create a Planner with the registry
         3. Create a ToolExecutor with the planner's registry
@@ -192,13 +192,15 @@ class DelegationReporter:
 #  BUILDING THE RESEARCH TEAM
 # =================================================================
 def build_research_team(
-    llm, brave: MCPToolRegistry
+    llm, brave: MCPToolSource
 ) -> Tuple[SimpleAgent, DelegationReporter]:
     """Construct a 3-worker research team behind a fan-out manager."""
     print_section("BUILDING THE RESEARCH TEAM")
 
     # RESEARCHER: its only tools are the Brave Search MCP tools
-    researcher = create_worker_agent(llm, brave, max_steps=3)
+    researcher_tools = ToolRegistry()
+    researcher_tools.add_source(brave)
+    researcher = create_worker_agent(llm, researcher_tools, max_steps=3)
     print("    Researcher agent ready [Brave Search via MCP]")
 
     # ANALYST: Uses SafeCalculatorTool for math
@@ -366,16 +368,29 @@ async def main() -> int:
     """
     print_section("FAIR-LLM SHOWCASE: Multi-Agent Research Team")
 
-    # configure mcp tool registry
-    brave = MCPToolRegistry(tool_prefix="mcp")
+    # Holding the source keeps one connection across the team's delegations.
     sse_url = os.environ.get("BRAVE_MCP_SSE_URL", DEFAULT_BRAVE_SSE_URL)
-
-    try:
-        await brave.add_server(
+    brave = MCPToolSource(
+        [
             MCPServerConfig(
                 name="brave-search", transport="sse", url=sse_url, timeout=30
             )
-        )
+        ],
+        tool_prefix="mcp",
+    )
+    try:
+        async with brave:
+            print(f"    Connected at {sse_url}")
+            for name in brave.get_tools_by_server("brave-search"):
+                print(f"    - {name}")
+
+            llm = HuggingFaceAdapter(
+                "qwen25-14b", options={"max_tokens": 512, "do_sample": False}
+            )
+            manager, reporter = build_research_team(llm, brave)
+            await run_scripted_question(manager, reporter)
+            await run_interactive(manager)
+            print("\n  Closing the MCP connection...")
     except MCPError as exc:
         print(f"\n  Brave Search MCP server not reachable at {sse_url}: {exc}")
         print("  The Researcher's only tools come from this server, so the demo")
@@ -384,24 +399,7 @@ async def main() -> int:
             '    docker run -d -p 8080:8080 -e BRAVE_API_KEY="YOUR_KEY" '
             "--name brave-search-mcp shoofio/brave-search-mcp-sse:latest"
         )
-        await brave.close_all()
         return 1
-    print(f"    Connected at {sse_url}")
-    for name in brave.get_all_tools():
-        print(f"    - {name}")
-
-    # From here on the MCP connection is open; finally closes it.
-    try:
-        llm = HuggingFaceAdapter(
-            "qwen25-14b", options={"max_tokens": 512, "do_sample": False}
-        )
-        manager, reporter = build_research_team(llm, brave)
-        await run_scripted_question(manager, reporter)
-        await run_interactive(manager)
-    finally:
-        print("\n  Closing the MCP connection...")
-        await brave.close_all()
-        print("    Brave Search (SSE) closed.")
 
     print_section("DEMO COMPLETE")
     return 0

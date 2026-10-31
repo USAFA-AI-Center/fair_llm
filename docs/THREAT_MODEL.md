@@ -442,8 +442,13 @@ What stays open:
   child that forks in a loop is ended only by the wall clock.
 - `AbstractTool.on_run_start` is not a dispatch: it runs in the agent's
   process, on the parent's tool instance, outside isolation, egress checks and
-  resource bounds, for an `ISOLATED` tool too. It resets run-scoped state and
-  does no I/O; a tool that needs I/O at run start does it in `acall`.
+  resource bounds, for an `ISOLATED` tool too, so any I/O it awaits has none of
+  those checks; a tool that needs them does that work in `acall`.
+- A `ToolSource` runs in the agent's process with no isolation or egress check
+  on its `open`, `tools` and `close`. Every tool it lists is held to what
+  registration asks, and a name another source or a registered tool holds is
+  refused, so a source cannot shadow a tool. A source that fetches its list
+  from elsewhere, as `MCPToolSource` does, is a trust boundary.
 - `FaissVectorStore` reads and writes no pickle: its `mapping.json` is strict
   JSON read through `read_json_document`, and a directory holding only a
   `mapping.pkl` is refused. The index directory stays trusted input:

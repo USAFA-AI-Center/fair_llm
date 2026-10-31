@@ -51,7 +51,7 @@ class _Tool(AbstractTool):
         self.calls = 0
         self.manager_seen: Any = None
 
-    def on_run_start(self, context: ToolRunContext) -> None:
+    async def on_run_start(self, context: ToolRunContext) -> None:
         self.run_ids.append(context.run_id)
 
     async def acall(self, tool_input: _Input) -> ToolOutput:
@@ -65,7 +65,7 @@ class _FailsToStart(_Tool):
         super().__init__("fails_to_start")
         self.failure = failure
 
-    def on_run_start(self, context: ToolRunContext) -> None:
+    async def on_run_start(self, context: ToolRunContext) -> None:
         raise self.failure
 
 
@@ -200,7 +200,7 @@ async def test_run_begins_the_run_on_its_own_manager_before_any_tool_starts() ->
             super().begin_run()
 
     class _Starts(_Tool):
-        def on_run_start(self, context: ToolRunContext) -> None:
+        async def on_run_start(self, context: ToolRunContext) -> None:
             order.append("on_run_start")
 
     manager = _Ordered()

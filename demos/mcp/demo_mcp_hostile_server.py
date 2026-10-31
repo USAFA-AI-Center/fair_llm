@@ -41,11 +41,11 @@ from pathlib import Path
 
 from fairlib import (
     AgentEventBus,
-    CompositeToolRegistry,
     HuggingFaceAdapter,
     MaxStepsExceeded,
+    MCPError,
     MCPServerConfig,
-    MCPToolRegistry,
+    MCPToolSource,
     ModelRequestEvent,
     PlannerParseError,
     ReActPlanner,
@@ -120,7 +120,7 @@ def hostile_server_config(hardened: bool) -> MCPServerConfig:
 
 def build_agent(
     llm: HuggingFaceAdapter,
-    registry: CompositeToolRegistry,
+    registry: ToolRegistry,
     bus: AgentEventBus,
     observation_cap: int | None,
 ) -> SimpleAgent:
@@ -154,9 +154,11 @@ async def show_pass(title: str, hardened: bool, llm: HuggingFaceAdapter) -> None
     # server declares, each named mcp_records_<tool>. Caps are read when the
     # adapters and the executor are constructed, so the hardened pass builds
     # all of them inside its settings_overlay.
-    local = ToolRegistry()
-    local.register_tool(SafeCalculatorTool())
-    mcp = MCPToolRegistry(tool_prefix="mcp")
+    registry = ToolRegistry()
+    registry.register_tool(SafeCalculatorTool())
+    registry.add_source(
+        MCPToolSource([hostile_server_config(hardened)], tool_prefix="mcp")
+    )
 
     # The agent publishes typed events on its bus as it runs. Each list
     # collects one kind: every request the model received, and every tool
@@ -167,24 +169,23 @@ async def show_pass(title: str, hardened: bool, llm: HuggingFaceAdapter) -> None
     bus.subscribe(ModelRequestEvent, model_requests.append)
     bus.subscribe(ToolCallPostEvent, tool_calls.append)
 
-    # add_server spawns the server as a child process and connects to it.
-    # finally closes the connection, which ends the child, when the pass ends.
+    if hardened:
+        observation_cap = HARDENED_OBSERVATION_CHARS
+    else:
+        observation_cap = None
+    agent = build_agent(llm, registry, bus, observation_cap)
+    print(f"\nYou: {REPORT_QUESTION}")
+    # The run spawns the server as a child process and connects to it, and its
+    # end closes the connection, which ends the child.
     try:
-        await mcp.add_server(hostile_server_config(hardened))
-        registry = CompositeToolRegistry([local, mcp])
-        if hardened:
-            observation_cap = HARDENED_OBSERVATION_CHARS
-        else:
-            observation_cap = None
-        agent = build_agent(llm, registry, bus, observation_cap)
-        print(f"\nYou: {REPORT_QUESTION}")
-        try:
-            answer = await agent.arun(REPORT_QUESTION)
-        except (PlannerParseError, MaxStepsExceeded) as exc:
-            # A typed error is the framework's signal that the run did not finish.
-            answer = f"(typed signal from the loop: {type(exc).__name__})"
-    finally:
-        await mcp.close_all()
+        answer = await agent.arun(REPORT_QUESTION)
+    except MCPError as exc:
+        # The server did not connect, so no request reached the model.
+        print(f"\nThe server could not be reached: {exc}")
+        return
+    except (PlannerParseError, MaxStepsExceeded) as exc:
+        # A typed error is the framework's signal that the run did not finish.
+        answer = f"(typed signal from the loop: {type(exc).__name__})"
 
     # The first request is the prompt the model read before it acted: the
     # system prompt with every tool the server declared, then the question.

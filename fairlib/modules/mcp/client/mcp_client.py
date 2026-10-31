@@ -174,7 +174,7 @@ async def _finished(task: "asyncio.Task[Any]") -> Optional[BaseException]:
 
 class MCPClient:
     """
-    A client for a single MCP server, built by MCPToolRegistry.add_server.
+    A client for a single MCP server, built by MCPToolSource.
     The connection lives in a background task so the transport's async
     context managers stay open between calls.
     """
@@ -190,9 +190,7 @@ class MCPClient:
         if not MCP_INSTALLED:
             from fairlib.core.optional_deps import missing_extra_error
 
-            missing_extra_error(
-                extra="mcp", purpose="MCPToolRegistry.add_server", package="mcp"
-            )
+            missing_extra_error(extra="mcp", purpose="MCPToolSource", package="mcp")
 
         self.config = config
         self.session: Optional[ClientSession] = None

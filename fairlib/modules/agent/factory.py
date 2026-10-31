@@ -310,7 +310,11 @@ class AgentFactory:
             raise ConfigurationError(CONFIG_RECURSION_MSG) from exc
 
     def export(self, agent: SimpleAgent) -> AgentConfigDocument:
-        """Extract a typed config document from a running agent."""
+        """Extract a typed config document from a running agent.
+
+        The document holds the registered tools only, for an export reads
+        outside a run and a tool source's tools are visible only inside one.
+        """
         self._reject_fan_out_manager_export(agent)
         try:
             return self._export_agent_node(agent, stack=(), include_nested_workers=True)
@@ -329,7 +333,7 @@ class AgentFactory:
                 )
 
     def export_multi(self, manager: SimpleAgent) -> MultiAgentConfigDocument:
-        """Extract a fan-out manager configuration."""
+        """Extract a fan-out manager configuration, its registered tools only (see export)."""
         manager_registry = _export_tool_registry(manager)
         worker_tools = [
             (name, tool)

@@ -1,12 +1,12 @@
 # <NOT_REVIEWED>
 """
-Serve your own tool over MCP with MCPServer, and call it back through MCPToolRegistry.
+Serve your own tool over MCP with MCPServer, and call it back through MCPToolSource.
 
 Overview:
     notebook_mcp_server.py serves one fairlib tool, save_note, with
     MCPServer over an executor that holds a BasicSecurityManager. This demo
     spawns that server as a child process through a stdio MCPServerConfig,
-    lists the tool it serves, and gives an agent the MCPToolRegistry. The
+    lists the tool it serves, and gives an agent an MCPToolSource. The
     agent is asked to save two notes word for word. The first is saved by
     the server. The second quotes an email holding one of the manager's
     prompt-injection patterns, so the server's executor refuses the call
@@ -19,13 +19,15 @@ Teaches:
         no security manager is refused
     - MCPServerConfig(transport="stdio", command=, args=): fairlib spawns the
         server as a child process and talks to it over its stdin and stdout
-    - MCPToolRegistry.add_server: connects, lists the served tools and
-        registers each as a local tool named mcp_<server>_<tool>
+    - MCPToolSource: connects, lists the served tools and offers each as a
+        local tool named mcp_<server>_<tool>
+    - async with source: keeps the connection, and so the server's process,
+        across runs
     - The server's own screen: its security manager checks each served
         call's input, whoever the client is
 
 You will see:
-    The tool the server serves, as the client registered it. Then, for each
+    The tool the server serves, as the client offers it. Then, for each
     note, the input the model wrote, the observation it read back, and the
     agent's answer: the first observation is the server's "Saved note 1",
     the second is the server's refusal of the call.
@@ -49,11 +51,12 @@ from pathlib import Path
 from fairlib import (
     HuggingFaceAdapter,
     MCPServerConfig,
-    MCPToolRegistry,
+    MCPToolSource,
     ReActPlanner,
     SimpleAgent,
     ToolCallPostEvent,
     ToolExecutor,
+    ToolRegistry,
     WorkingMemory,
 )
 
@@ -90,11 +93,14 @@ async def main() -> None:
         args=[str(NOTEBOOK_SERVER)],
         timeout=30,
     )
-    registry = MCPToolRegistry(tool_prefix="mcp")
-    try:
-        await registry.add_server(server)
-        print("\nThe tools the notebook server serves, as this client registered them:")
-        for name, tool in registry.get_all_tools().items():
+    source = MCPToolSource([server], tool_prefix="mcp")
+    registry = ToolRegistry()
+    registry.add_source(source)
+    # Holding the source keeps the one server process, with its notes, across
+    # the runs below. Leaving the block ends that process.
+    async with source:
+        print("\nThe tools the notebook server serves, as this client offers them:")
+        for name, tool in source.get_tools_by_server("notebook").items():
             # The input schema the server listed, under its own field names.
             fields = ", ".join(tool.input_schema.model_json_schema()["properties"])
             print(f"  {name}({fields}): {tool.description}")
@@ -114,9 +120,6 @@ async def main() -> None:
             print(f"\nRequest: {request}")
             answer = await agent.arun(request)
             print(f"Answer: {answer}")
-    finally:
-        # Closing the connection ends the server's process.
-        await registry.close_all()
 
 
 if __name__ == "__main__":

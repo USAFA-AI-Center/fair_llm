@@ -220,7 +220,7 @@ def test_cache_invalidates_on_same_name_replacement_after_gc():
         async def acall(self, tool_input) -> ToolOutput:
             return TextResult(result="replaced")
 
-    # Mirror MCPToolRegistry re-discovery ordering: remove first, then build
+    # Mirror MCPToolSource re-discovery ordering: remove first, then build
     # the replacement.
     del registry._tools["tool_00"]
     registry.register_tool(_Replacement())

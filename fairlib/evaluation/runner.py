@@ -392,6 +392,8 @@ def _count(events: Sequence[FairlibEvent], kind: type) -> int:
 def _tool_fields(agent: BaseAgent) -> Optional[Dict[str, FrozenSet[str]]]:
     """Each tool's top-level input keys, read from the agent's executor registry.
 
+    Read outside a run, so it holds the registered tools only: a tool source's
+    tools have no entry, and a call to one is not judged a placeholder copy.
     None when the placeholder copies cannot be judged: the agent has no
     ToolExecutor, or a tool's input schema has no JSON Schema. The
     row then records placeholder_inputs as None (shown as "-"), never as a

@@ -152,7 +152,7 @@ class TestRAGQueryToolSessionGrounding:
         _use(tool, "q1")
         # The previous run's sources stay readable until the next run starts.
         assert tool.grounded_context is not None
-        tool.on_run_start(ToolRunContext(run_id="second-run"))
+        asyncio.run(tool.on_run_start(ToolRunContext(run_id="second-run")))
         assert tool.grounded_context is None
         again = _use(tool, "q2")
         assert "[S1]" in again

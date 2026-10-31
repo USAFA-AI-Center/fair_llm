@@ -1,6 +1,6 @@
 # <NOT_REVIEWED>
 """
-The abstract base class for tools.
+The tool contracts: AbstractTool, and ToolSource for a collection of tools.
 
 A tool is the framework's effector: the unit that lets an agent act on the
 world. The contract is typed end to end. A tool declares a Pydantic input
@@ -24,7 +24,12 @@ from typing import (
 from pydantic import BaseModel
 
 from fairlib.core.sandbox import IsolationLevel, JsonValue, PathGrants
-from fairlib.core.types import SideEffect, ToolOutput, ToolRunContext
+from fairlib.core.types import (
+    SideEffect,
+    ToolOutput,
+    ToolRunContext,
+    ToolSourceContext,
+)
 
 
 class AbstractTool(ABC):
@@ -167,28 +172,16 @@ class AbstractTool(ABC):
         """
         return {}
 
-    def on_run_start(self, context: ToolRunContext) -> None:
-        """Reset the state this tool keeps per agent run; the default does nothing.
+    async def on_run_start(self, context: ToolRunContext) -> None:
+        """Start the state this tool keeps per run; the default does nothing.
 
-        A tool that numbers or gathers across its calls within one run (a
-        grounding tool's [S1], [S2] markers) starts that state again here,
-        and what the previous run left stays readable until then.
-        ToolExecutor.run calls it on every registered tool once at the start
-        of each run, resumed runs included; SimpleAgent opens that run before
-        its first model call, and an agent loop of one's own opens it itself.
-
-        It is not a dispatch: no isolation, egress check or compute bound
-        applies, and the method of an ISOLATED tool runs in the parent on the
-        parent's instance, so it does no I/O. It is synchronous and returns
-        None. One instance registered with two agents that run at once
-        shares its state between them; a tool that must keep runs apart keys
-        that state by context.run_id. Numbering restarts per run, but a
-        stateful agent's memory still holds what earlier runs wrote, labels
-        included, so a check of one run's output reads that run's state, and
-        an agent whose runs are unrelated is built stateless. A FairlibError
-        raised here propagates; any other exception is wrapped as a
-        ToolInvocationError naming the tool. Either fails the run before its
-        first step.
+        Awaited once per tool instance per run id, when the instance first
+        becomes visible under that id. An executor remembers 1024 run ids, so a
+        run id evicted after 1024 others fires it again, as a new executor or
+        process does; a tool that keeps runs apart keys its state by
+        context.run_id. It is no dispatch: it runs in the parent, under no
+        isolation, egress check or bound. A FairlibError propagates, any other
+        failure is a ToolInvocationError naming the tool, and either fails the run.
         """
         return None
 
@@ -229,3 +222,49 @@ class AbstractTool(ABC):
         a unit test sees raw exceptions and none of those checks.
         """
         ...
+
+
+class ToolSource(ABC):
+    """A collection of tools an adopter writes and passes to ToolRegistry.add_source.
+
+    id names the source in refusals and is unique within a registry. MCP
+    servers, tool search and per-step filtering are all sources. Names are
+    unique within a source, and a tool listed for a step is the same object
+    every time that step asks. A name another source or a registered tool
+    holds is refused, typed, at the read that first shows it. A failure of a
+    source raises a FairlibError, which propagates; any other exception is
+    refused as a ConfigurationError naming the source. fairlib does the
+    opening, reading and closing, so a source names no registry method.
+    """
+
+    id: str
+
+    @abstractmethod
+    async def tools(self, context: ToolSourceContext) -> Sequence[AbstractTool]:
+        """Return the tools this source offers for context.step.
+
+        The answer may differ between steps. It is read at the start of each
+        run and before each step's planner call, and possibly more than once
+        for one step, so it counts nothing per read. Each tool is held to what
+        ToolRegistry.register_tool asks.
+        """
+        ...
+
+    async def open(self, context: ToolSourceContext) -> None:
+        """Take what the source holds for its runs, such as a connection; the default does nothing.
+
+        Awaited before the source is first read for a run. It may be awaited
+        once for several overlapping runs, with the context of any one of them,
+        so it takes nothing per run, and it may be awaited again for a later
+        run. An open that raises releases what it took, and no close follows.
+        """
+        return None
+
+    async def close(self) -> None:
+        """Release what open took; the default does nothing.
+
+        Awaited after the last overlapping run ends, on every path, an error
+        included. A failure here is logged and leaves the run's outcome as it
+        is, so a source does not rely on one being seen.
+        """
+        return None

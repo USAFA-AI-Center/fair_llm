@@ -13,9 +13,11 @@ adopter's own test can use them too.
 
 from __future__ import annotations
 
-from typing import List
+from typing import List, Sequence
 
 from fairlib.core.interfaces.embedder import AbstractEmbedder
+from fairlib.core.interfaces.tools import AbstractTool, ToolSource
+from fairlib.core.types import ToolSourceContext
 
 
 class MinimalEmbedder(AbstractEmbedder):
@@ -32,4 +34,15 @@ class MinimalEmbedder(AbstractEmbedder):
         return [1.0, len(text) / 16.0, (sum(codes) % 97) / 97.0, 0.5]
 
 
-__all__ = ["MinimalEmbedder"]
+class MinimalToolSource(ToolSource):
+    """The tools it was given, the same at every step; it opens and closes nothing."""
+
+    def __init__(self, tools: Sequence[AbstractTool] = ()) -> None:
+        self.id = "minimal"
+        self._tools = tuple(tools)
+
+    async def tools(self, context: ToolSourceContext) -> Sequence[AbstractTool]:
+        return self._tools
+
+
+__all__ = ["MinimalEmbedder", "MinimalToolSource"]

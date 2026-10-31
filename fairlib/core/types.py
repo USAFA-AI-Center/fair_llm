@@ -186,6 +186,20 @@ class ToolRunContext:
     run_id: str
 
 
+@dataclass(frozen=True)
+class ToolSourceContext:
+    """What a ToolSource is told when it is opened and when its tools are read.
+
+    Attributes:
+        run_id: The id of the run asking, as ToolExecutor.run holds it.
+        step: The agent loop step the read is for, counted from 0. An open
+            and the read at the start of a run carry 0.
+    """
+
+    run_id: str
+    step: int
+
+
 # The outcome of one tool call, and of the check made on it.
 
 

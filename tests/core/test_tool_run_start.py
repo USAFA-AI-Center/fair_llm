@@ -1,6 +1,7 @@
 # <NOT_REVIEWED>
 """The run boundary on the tool contract: on_run_start and ToolExecutor.run."""
 
+import asyncio
 from typing import List
 
 import pytest
@@ -34,7 +35,7 @@ class _PlainTool(AbstractTool):
 def test_on_run_start_by_default_does_nothing():
     tool = _PlainTool()
     tool.calls = 3
-    assert tool.on_run_start(ToolRunContext(run_id="r1")) is None
+    assert asyncio.run(tool.on_run_start(ToolRunContext(run_id="r1"))) is None
     assert tool.calls == 3
 
 
@@ -46,7 +47,7 @@ async def test_run_calls_every_registered_tool_in_registration_order():
         class _Recording(_PlainTool):
             name = tool_name
 
-            def on_run_start(self, context: ToolRunContext) -> None:
+            async def on_run_start(self, context: ToolRunContext) -> None:
                 started.append((self.name, context.run_id))
 
         return _Recording()

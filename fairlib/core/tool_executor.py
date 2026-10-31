@@ -11,6 +11,7 @@ from dataclasses import fields as dataclass_fields
 from typing import (
     AsyncIterator,
     Callable,
+    Dict,
     List,
     NoReturn,
     Optional,
@@ -87,15 +88,21 @@ from fairlib.core.types import (
     ToolCallResult,
     ToolOutput,
     ToolRunContext,
+    ToolSourceContext,
 )
 
 logger = get_logger(__name__)
 
-# The executors whose runs enclose this context, innermost last. A task a run
-# starts inherits them, and a task started elsewhere does not.
-_ACTIVE_RUNS: ContextVar[Tuple["ToolExecutor", ...]] = ContextVar(
+# The runs that enclose this context, as (executor, run id), innermost last. A
+# task a run starts inherits them, and a task started elsewhere does not.
+_ACTIVE_RUNS: ContextVar[Tuple[Tuple["ToolExecutor", str], ...]] = ContextVar(
     "fairlib_active_tool_runs", default=()
 )
+
+# How many run ids an executor remembers the started tools of. A refresh keeps
+# a live run's id recent, so only an id long out of use is forgotten, and a run
+# under it fires on_run_start again.
+_REMEMBERED_RUNS = 1024
 
 
 @dataclass(frozen=True)
@@ -313,10 +320,14 @@ class ToolExecutor:
     to SimpleAgent, and a custom loop dispatches inside a run of its own:
 
         async with self.tool_executor.run():
+            await self.tool_executor.refresh_tools(step)
+            plan = await self.planner.aplan(history, request, step=step)
             results = await self.tool_executor.aexecute_batch(calls, step=step)
 
     run owns a run's duties; a dispatch outside a run is refused with
-    ConfigurationError. The agent trusts what this class returns, so a subclass
+    ConfigurationError. The loop calls refresh_tools before each step's planner
+    call, and a loop that does not keeps the tools its run started with. The
+    agent trusts what this class returns, so a subclass
     whose aexecute_batch returns a short list or raises has a defect of its own.
 
     The executor owns the seam between the planner's raw tool_input and the
@@ -411,6 +422,9 @@ class ToolExecutor:
         """
         self._tool_registry = tool_registry
         self.security_manager = security_manager
+        # Which tool instances have started under which run id. The tool is
+        # held beside its id, so the id of a dropped tool cannot come back.
+        self._started: Dict[str, Dict[int, AbstractTool]] = {}
         self._events = events
         # Both knobs default to the tool_dispatch config so the scheduling
         # policy lives in the Pydantic schema. required=True turns a missing
@@ -492,29 +506,33 @@ class ToolExecutor:
         Entering binds the run's security manager (this executor's own, held
         under the enclosing scope's bag, or the enclosing one when it has
         none), calls begin_run on the executor's own manager where it holds
-        one, and calls on_run_start on every registered tool, in registration
-        order, with run_id, or with an id minted here when it is None. Leaving
+        one, opens the registry's tool sources, reads them for step 0, and
+        awaits on_run_start on every tool that has not started under run_id, or
+        under an id minted here when it is None. Leaving closes the sources and
         resets the binding on every exit.
 
         A run belongs to the task that entered it and the tasks that task
-        starts, so runs on one executor at once stay apart. A nested run does
-        every duty again, and the run around it stands when it ends. A loop
-        that dispatches tools opens one run per agent run, resumed runs
-        included, before its first model call.
+        starts, so runs on one executor at once stay apart. A source's tools are
+        visible only inside the run that read them: to its registry reads and its
+        dispatches, and to no other run. A nested run does every duty again, and
+        the run around it stands when it ends, its sources still open. A loop
+        that dispatches tools opens one run per agent run, resumed runs included,
+        before its first model call.
 
         A run is entered and left in one task, so it never spans a yield in an
         async generator: its token cannot be reset from another task, and the
         suspended run reads as active to the generator's caller. A task started
-        inside a run keeps the run's context, even if it outlives the run. A
-        body run through loop.run_in_executor gets no context and is refused,
-        where asyncio.to_thread copies it.
+        inside a run keeps the run's context, even if it outlives the run, when
+        it reads the registered tools only. A body run through
+        loop.run_in_executor gets no context and is refused, where
+        asyncio.to_thread copies it.
 
         Raises:
             CapabilityAttenuationError: When the executor's manager carries no
                 bag, or a bag wider than the enclosing scope's. Nothing starts.
-            ConfigurationError: When reading a manager's bag is refused, or
-                the manager holds begin_run as something not callable or
-                reading it raises.
+            ConfigurationError: When reading a manager's bag is refused, the
+                manager holds begin_run as something not callable or reading it
+                raises, or a tool source is refused (add_source, refresh_tools).
             ToolInvocationError: When a tool's on_run_start raises something
                 other than a FairlibError, which propagates as it is. The
                 tools after it are not started, and the body does not run.
@@ -528,29 +546,77 @@ class ToolExecutor:
             if begin is not None:
                 begin()
             run_id = uuid.uuid4().hex if run_id is None else run_id
-            context = ToolRunContext(run_id=run_id)
-            for tool_name, tool in self.tool_registry.get_all_tools().items():
+            context = ToolSourceContext(run_id=run_id, step=0)
+            async with self._tool_registry.hold_sources(context):
+                await self._read_tools(context)
+                run_token = _ACTIVE_RUNS.set((*_ACTIVE_RUNS.get(), (self, run_id)))
                 try:
-                    tool.on_run_start(context)
+                    yield run_id
+                finally:
+                    _ACTIVE_RUNS.reset(run_token)
+        finally:
+            reset_security_manager(security_token)
+
+    async def refresh_tools(self, step: int) -> None:
+        """Read the registry's tool sources for step, inside a run of this executor.
+
+        A loop calls this before each step's planner call: the planner and
+        the dispatches of the step read what it found. A tool it finds first
+        here starts here. A registry with no source reads nothing, and a tool
+        registered since the last call starts too.
+
+        Raises:
+            ConfigurationError: Outside a run; for a tool registration would
+                refuse, a name held twice, or a raw failure of a source. The
+                tools the step had before the call stay in place.
+        """
+        await self._read_tools(
+            ToolSourceContext(run_id=self._current_run_id(), step=step)
+        )
+
+    async def _read_tools(self, context: ToolSourceContext) -> None:
+        """Read the registry's sources for this run, then start each tool first visible."""
+        await self._tool_registry.read_sources(context)
+        run_id = context.run_id
+        started = self._started.pop(run_id, {})
+        self._started[run_id] = started
+        if len(self._started) > _REMEMBERED_RUNS:
+            del self._started[next(iter(self._started))]
+        tool_context = ToolRunContext(run_id=run_id)
+        for tool_name, tool in self.tool_registry.get_all_tools().items():
+            if id(tool) in started:
+                continue
+            # Marked before the await, so runs at once under one id start it
+            # once; a start that fails is unmarked, and the next run tries again.
+            started[id(tool)] = tool
+            try:
+                try:
+                    await tool.on_run_start(tool_context)
                 except FairlibError:
                     raise
                 except Exception as exc:
                     raise ToolInvocationError.wrap(tool_name, exc) from exc
-            run_token = _ACTIVE_RUNS.set((*_ACTIVE_RUNS.get(), self))
-            try:
-                yield run_id
-            finally:
-                _ACTIVE_RUNS.reset(run_token)
-        finally:
-            reset_security_manager(security_token)
+            except BaseException:
+                del started[id(tool)]
+                raise
+
+    def _current_run_id(self) -> str:
+        """The id of this executor's innermost run around this context.
+
+        Raises:
+            ConfigurationError: When no run of this executor encloses it.
+        """
+        for held, run_id in reversed(_ACTIVE_RUNS.get()):
+            if held is self:
+                return run_id
+        raise ConfigurationError(
+            "A tool was dispatched outside a run of this ToolExecutor. "
+            "Dispatch inside: async with executor.run(): ..."
+        )
 
     def _require_run(self) -> None:
         """Refuse a dispatch made outside a run of this executor."""
-        if not any(held is self for held in _ACTIVE_RUNS.get()):
-            raise ConfigurationError(
-                "A tool was dispatched outside a run of this ToolExecutor. "
-                "Dispatch inside: async with executor.run(): ..."
-            )
+        self._current_run_id()
 
     async def aexecute(self, tool_name: str, tool_input: object) -> str:
         """

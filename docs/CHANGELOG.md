@@ -11,6 +11,38 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- **Breaking:** `ToolSource` (`fairlib.core.interfaces.tools`) is a collection of tools an adopter writes: `id`, an async
+  abstract `tools(context)` that may answer differently per step, and async `open(context)` and `close()` that default to
+  doing nothing. `ToolSourceContext` holds its run id and step. `ToolRegistry.add_source(source)` feeds a registry from one.
+  A source's tools belong to the run that read them: inside a run `get_all_tools`, `get_by_name`, `get` and `try_get` read
+  that run's source tools first, then the registered tools, and outside a run they read the registered tools only.
+  Overlapping runs on one registry, and one `SimpleAgent` serving concurrent `arun` calls, each resolve their own tools.
+  `ToolExecutor.run` opens the sources, reads them and closes them on every exit, and `SimpleAgent` reads them before each
+  step's planner call through `ToolExecutor.refresh_tools(step)`. Overlapping runs share one open and one close. A loop of
+  your own calls `refresh_tools(step)` too; one that does not keeps the tools its run started with. `ToolRegistry.sources`
+  lists the sources. `fairlib.conformance.ToolSourceCase` is the suite, and `MinimalToolSource` the partner.
+- **Breaking:** every tool of a source meets what `register_tool` asks at each read, and a name held twice, by two sources,
+  a source and a registered tool, or twice by one source, is refused with `ConfigurationError` at run start or at the read
+  that first shows it. `CompositeToolRegistry` does not exist, so its first-registry-wins shadowing does not either.
+  Migration: `CompositeToolRegistry([local, mcp])` is `local.add_source(mcp_source)`, and a name two sources share is
+  renamed, for MCP through `tool_prefix`. To compose a second registry, a small `ToolSource` lists its tools.
+- **Breaking:** `MCPToolSource` replaces `MCPToolRegistry`, which does not exist, and takes the servers in its constructor:
+  `registry.add_source(MCPToolSource([config]))`. Each run connects and closes, so a stdio server whose state must outlive a
+  run needs `async with source:`, which keeps the connections until it exits and lets the tools be read before a run.
+  `add_server`, `discover_tools`, `remove_server`, `get_tools_by_server`, `connected_servers` and `tool_count` remain, and
+  `close` replaces `close_all`. The source is not a registry, so it has no `register_tool`, `get_all_tools` or tool groups:
+  register on the `ToolRegistry`, and read through `get_tools_by_server`. A server removed or rediscovered reaches the
+  registry at its next read. Under a capability bag a worker's default child bag is computed from its registered tools
+  before its run, and a source's tools are read only inside one, so a worker fed by a source takes a `worker_bag`:
+  without one, `WorkerAgentTool` refuses with `ConfigurationError` where the bag is computed, and `build_worker_manager`
+  refuses the team under a `capability_bag`. A config export and the placeholder count of `fairlib.evaluation` read outside
+  a run, so they see the registered tools only.
+- **Breaking:** `AbstractTool.on_run_start` is async, and fires once per tool instance per run id, tracked on the executor,
+  when the instance first becomes visible under that id: at the run's start for a registered tool, at the read that first
+  lists it for a source's. A later `run()` under the id fires nothing for an instance that has seen it, and a new executor or
+  a new process fires it again. Migration: `def on_run_start` is `async def on_run_start`, and a tool that keeps runs apart
+  keys its state by `context.run_id`.
+- `fairlib.VERIFIED_NO_AGENT_SIDE_EGRESS` is public, the declaration of a tool that makes no agent-side connection.
 - **Breaking:** the tool executor is one concrete class, `ToolExecutor` in `fairlib.core.tool_executor`;
   `AbstractToolExecutor`, `fairlib.core.interfaces.executor` and `fairlib.modules.action.executor` do not exist, and every
   signature that takes an executor names `ToolExecutor`. An adopter passes tools, never a dispatcher, and `SimpleAgent`

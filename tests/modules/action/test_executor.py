@@ -788,19 +788,13 @@ class _OutputSchemaReadRefused(_ReturnsTool):
         raise ValueError("output_schema read refused")
 
 
-class _UncheckedRegistry(ToolRegistry):
-    """A registry that stores a tool without its declaration checks."""
-
-    def _register_tool(self, tool: AbstractTool) -> None:
-        self._tools[tool.name] = tool
-
-
 @pytest.mark.parametrize("tool_class", [_NoOutputSchemaTool, _OutputSchemaReadRefused])
 def test_a_tool_a_custom_registry_holds_without_an_output_schema_is_refused(
     tool_class: type[_ReturnsTool],
 ) -> None:
-    registry = _UncheckedRegistry()
-    registry.register_tool(tool_class(TextResult(result="x")))
+    registry = ToolRegistry()
+    tool = tool_class(TextResult(result="x"))
+    registry._tools[tool.name] = tool
     with pytest.raises(ToolInvocationError) as ei:
         asyncio.run(dispatch_one(ToolExecutor(registry), "returns", {"input": "x"}))
     assert type(ei.value) is ToolInvocationError

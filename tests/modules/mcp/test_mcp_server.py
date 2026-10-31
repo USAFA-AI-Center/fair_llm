@@ -361,7 +361,7 @@ class _RunStartRecorder(SafeCalculatorTool):
         super().__init__()
         self.run_ids: List[str] = []
 
-    def on_run_start(self, context: ToolRunContext) -> None:
+    async def on_run_start(self, context: ToolRunContext) -> None:
         self.run_ids.append(context.run_id)
 
 
@@ -485,7 +485,7 @@ def _no_transport() -> None:
 @pytest.mark.asyncio
 async def test_a_run_that_cannot_start_fails_at_server_start_typed() -> None:
     class _FailsToStart(SafeCalculatorTool):
-        def on_run_start(self, context: ToolRunContext) -> None:
+        async def on_run_start(self, context: ToolRunContext) -> None:
             raise RuntimeError("cannot start")
 
     server = MCPServer(_executor(_FailsToStart()))

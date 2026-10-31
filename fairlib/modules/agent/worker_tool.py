@@ -61,6 +61,7 @@ from fairlib.core.security_context import (
     reset_security_manager,
     set_security_manager,
 )
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, ToolOutput, WorkerSummaryResult
 
 logger = get_logger(__name__)
@@ -152,7 +153,8 @@ class WorkerAgentTool(AbstractTool):
     the run delegating to it, settle the call and end the manager's run
     instead of reaching its model. The raises acall adds are a delegation
     cycle, a worker whose arun violates the str return contract, a
-    worker_bag with no parent_bag, and the delegation-bag refusals: a
+    worker_bag with no parent_bag, a parent_bag with no worker_bag over a
+    worker a tool source feeds, and the delegation-bag refusals: a
     worker_bag that widens parent_bag, and a child bag outside the
     delegating run's bag.
     """
@@ -205,7 +207,8 @@ class WorkerAgentTool(AbstractTool):
                 this bag and installs the child bag on the worker executor.
             worker_bag: Requested child grants. Must be a subset of
                 parent_bag when both are set; defaults to intersecting the
-                parent with the worker's registered tool names.
+                parent with the worker's registered tool names. A worker fed
+                by a tool source has no default and must name its grants here.
         """
         if not isinstance(worker, BaseAgent):
             raise ConfigurationError(
@@ -330,7 +333,14 @@ class WorkerAgentTool(AbstractTool):
     def _requested_bag_under(
         self, parent_bag: Optional[CapabilityBag]
     ) -> Optional[CapabilityBag]:
-        """Child grants a spawn requests when parent_bag is the tool's parent bag."""
+        """Child grants a spawn requests when parent_bag is the tool's parent bag.
+
+        Raises:
+            ConfigurationError: Under a parent bag with no worker_bag, when a tool
+                source feeds the worker's registry. The default is computed from
+                the worker's tools before its run, and a source's tools are read
+                only inside one.
+        """
         if self.worker_bag is not None:
             return self.worker_bag
         if parent_bag is None:
@@ -348,6 +358,14 @@ class WorkerAgentTool(AbstractTool):
                 "Worker tool '%s': executor has no tool_registry; "
                 "default child bag tools will be empty (fail-closed).",
                 self.name,
+            )
+        if isinstance(registry, ToolRegistry) and registry.sources:
+            raise ConfigurationError(
+                f"Worker tool '{self.name}' runs under a parent bag with no "
+                "worker_bag, and a tool source feeds its worker's registry. The "
+                "default child bag cannot be computed from tools nobody has read: "
+                "a source's tools are read only inside the worker's run. Pass "
+                "worker_bag= naming the grants the worker needs."
             )
         tools: Iterable[Any] = ()
         if registry is not None:

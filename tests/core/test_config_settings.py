@@ -671,7 +671,7 @@ def test_an_enabled_mcp_section_in_a_settings_file_is_refused_naming_the_key(
     )
     with pytest.raises(ConfigurationError, match="mcp.enabled") as caught:
         load_settings(settings_file)
-    assert "MCPToolRegistry" in str(caught.value)
+    assert "MCPToolSource" in str(caught.value)
 
 
 @pytest.mark.parametrize(

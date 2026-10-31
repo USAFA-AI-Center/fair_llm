@@ -244,16 +244,22 @@ def _worker_ceilings(
     return walked
 
 
-def _refuse_unbagged_worker_bags(
+def _refuse_unsettled_child_bags(
     ceilings: Sequence[Tuple[WorkerAgentTool, Optional[CapabilityBag], str]],
 ) -> None:
-    """Refuse a tool whose worker_bag wiring would leave with no parent bag.
+    """Refuse a tool whose child bag this wiring cannot settle.
 
-    Such a tool would run its worker with no bag at all, its worker_bag
-    ignored, so the build is refused naming it, before anything is wired.
+    A worker_bag with no parent bag would run its worker with no bag at all, its
+    worker_bag ignored. A parent bag with no worker_bag, over a worker a tool
+    source feeds, leaves no tools to compute the default child bag from. Each is
+    refused naming the tool, before anything is wired, so the model never reads
+    it at a first delegation.
     """
     for tool, ceiling, _ in ceilings:
-        if tool.worker_bag is not None and tool.parent_bag is None and ceiling is None:
+        held = tool.parent_bag if tool.parent_bag is not None else ceiling
+        if held is not None:
+            tool._requested_bag_under(held)
+        elif tool.worker_bag is not None:
             raise ConfigurationError(
                 f"Worker tool '{tool.name}' carries a worker_bag but wiring gives "
                 "it no parent_bag to attenuate it under, so its worker would run "
@@ -378,7 +384,9 @@ def build_worker_manager(
             with CapabilityAttenuationError), and it must lie inside that bag
             (CapabilityAttenuationError naming the excess). A worker tool
             that carries a worker_bag and would get no parent_bag from
-            wiring is refused with ConfigurationError naming it, and
+            wiring is refused with ConfigurationError naming it, as is a
+            worker tool under a bag with no worker_bag whose worker a tool
+            source feeds (its default bag has no tools to read), and
             intermediate nested workers whose worker_bag widens the bag they
             attenuate under raise CapabilityAttenuationError named by tool.
             Every refusal is decided before any tool, communicator or
@@ -447,7 +455,7 @@ def build_worker_manager(
                 requested=capability_bag,
             ) from exc
     ceilings = _worker_ceilings(tools, capability_bag, parent_agent_id)
-    _refuse_unbagged_worker_bags(ceilings)
+    _refuse_unsettled_child_bags(ceilings)
     _refuse_rewired_worker_tools(ceilings, communicator=communicator)
 
     if capability_bag is not None and security_manager is None:

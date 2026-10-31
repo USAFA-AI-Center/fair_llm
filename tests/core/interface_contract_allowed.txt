@@ -425,8 +425,6 @@ streaming.py::AbstractStreamFilter.finish::sync-method
 tools.py::<module>::file-length
 tools.py::AbstractTool.acall::method-docstring
 tools.py::AbstractTool.bounded_construction::sync-method
-tools.py::AbstractTool.on_run_start::method-docstring
-tools.py::AbstractTool.on_run_start::sync-method
 tools.py::AbstractTool::class-docstring
 trace.py::<module>::file-length
 trace.py::AbstractAgentRunTrace.checked_read_members::method-docstring

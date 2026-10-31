@@ -361,11 +361,6 @@ should study:
 \item
   \textbf{\texttt{ShellTool}:} runs shell commands in an isolated child that
   writes only the paths its capability bag grants.
-\item
-  \textbf{\texttt{CompositeToolRegistry}:} not a tool itself, but a registry that
-  merges multiple \texttt{ToolRegistry} instances into one. It is the
-  standard pattern for combining local tools with MCP-backed tools so the executor
-  and planner see a single unified toolbelt. See the MCP section below for usage.
 \end{itemize}
 
 Reading these tools is one of the fastest ways to build intuition for your own.
@@ -374,8 +369,8 @@ and what kind of observation strings they return.
 
 Plotting and web data extraction are not fairlib tools: an agent that needs them
 takes them from an MCP server's tools, described with \texttt{MCPServerConfig}
-and merged into its toolbelt through \texttt{CompositeToolRegistry}, as the next
-section shows.
+and fed to its registry through \texttt{MCPToolSource}, as the next section
+shows.
 
 \section{MCP Tools: Extending FAIR Beyond Local Classes}\label{mcp-tools-extending-fair-beyond-local-classes}
 
@@ -409,15 +404,15 @@ The MCP components an application uses are importable from \texttt{fairlib}:
   subprocess servers or \texttt{"sse"} for HTTP servers. For stdio servers,
   provide \texttt{command} and \texttt{args}; for SSE servers, provide \texttt{url}.
 \item
-  \textbf{\texttt{MCPToolRegistry}} --- a \texttt{ToolRegistry}
+  \textbf{\texttt{MCPToolSource}} --- a \texttt{ToolSource}
   that connects to one or more MCP servers and wraps each discovered tool so it
   satisfies \texttt{AbstractTool}. Use an
   optional \texttt{tool\_prefix} to prevent name collisions with local tools.
 \item
-  \textbf{\texttt{CompositeToolRegistry}} --- merges any number of
-  \texttt{ToolRegistry} instances into one. Hand this to the
-  \texttt{ToolExecutor} and the planner sees a unified tool list regardless of
-  whether each tool comes from a local class or a remote MCP server.
+  \textbf{\texttt{ToolRegistry.add\_source}} --- feeds a registry from a
+  \texttt{ToolSource}. Hand the registry to the \texttt{ToolExecutor} and the
+  planner sees a unified tool list regardless of whether each tool comes from
+  a local class or a remote MCP server. A name held twice is refused.
 \item
   \textbf{\texttt{MCPServer}} --- \emph{serves} the tools of a
   \texttt{ToolExecutor} as an MCP server so that other MCP clients (including
@@ -431,42 +426,36 @@ The MCP components an application uses are importable from \texttt{fairlib}:
 
 \subsection{Composing Local and MCP Tools}\label{two-mcp-integration-patterns}
 
-Build each registry yourself and combine them with
-\texttt{CompositeToolRegistry}. \texttt{add\_server} connects to one server and
-registers its tools; it raises \texttt{MCPError} when the server cannot be
-reached. \texttt{close\_all} closes every connection, which also ends a stdio
-server's child process, so it runs in a \texttt{finally} block once the agent
-is done:
+Register your local tools and add an \texttt{MCPToolSource} to the same
+registry. Each run connects to the servers and raises \texttt{MCPError} when one
+cannot be reached, and closes every connection at its end, which also ends a
+stdio server's child process. Hold the source with \texttt{async with} to keep
+the connections across runs:
 
 \begin{lstlisting}
 from fairlib import (
-    CompositeToolRegistry, MCPServerConfig, MCPToolRegistry,
+    MCPServerConfig, MCPToolSource,
     ReActPlanner, SafeCalculatorTool, ToolExecutor, ToolRegistry
 )
 
-local_registry = ToolRegistry()
-local_registry.register_tool(SafeCalculatorTool())
+registry = ToolRegistry()
+registry.register_tool(SafeCalculatorTool())
 
 # Every MCP tool is named mcp_<server>_<tool>
-mcp_registry = MCPToolRegistry(tool_prefix="mcp")
-try:
-    await mcp_registry.add_server(MCPServerConfig(
-        name="filesystem",
-        transport="stdio",
-        command="python",
-        args=["your_mcp_server.py"]
-    ))
-    combined = CompositeToolRegistry([local_registry, mcp_registry])
-    planner = ReActPlanner(llm, combined)
-    executor = ToolExecutor(combined)
-    # ... build the agent and run it
-finally:
-    await mcp_registry.close_all()
+registry.add_source(MCPToolSource([MCPServerConfig(
+    name="filesystem",
+    transport="stdio",
+    command="python",
+    args=["your_mcp_server.py"]
+)]))
+planner = ReActPlanner(llm, registry)
+executor = ToolExecutor(registry)
+# ... build the agent and run it
 \end{lstlisting}
 
-The combined registry is one the planner and executor use identically to a
-plain \texttt{ToolRegistry}. The MCP complexity is entirely encapsulated behind
-the \texttt{ToolRegistry} surface.
+The planner and executor use this registry identically to one with no source.
+The MCP complexity is entirely encapsulated behind the \texttt{ToolSource}
+contract.
 
 \subsection{Why This Matters Architecturally}\label{why-this-matters-architecturally}
 

@@ -821,8 +821,8 @@ class AppSettings(BaseModel):
                 "mcp_removed",
                 "connects the MCP servers the section lists, which fairlib "
                 "does not read from settings; pass each MCPServerConfig to "
-                "MCPToolRegistry.add_server and combine the registries with "
-                "CompositeToolRegistry",
+                "MCPToolSource and add the source to the ToolRegistry with "
+                "add_source",
             ),
         )
         for key, error_type, effect in retired:

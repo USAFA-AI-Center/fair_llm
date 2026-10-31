@@ -36,7 +36,6 @@ _CLASSIFIES = {"isinstance", "issubclass", "exact_isinstance"}
 _SUITE_IMPORTS: Mapping[str, Set[str]] = {
     "tools.py": {
         "fairlib.core.tool_executor",
-        "fairlib.modules.action.tools.composite_registry",
         "fairlib.core.tool_registry",
         "fairlib.modules.security",
     },

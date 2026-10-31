@@ -1629,23 +1629,6 @@ def test_validate_config_version_rejects_bool_and_oversized():
         validate_config_version({"version": {"x": 1}}, source="t")
 
 
-def test_composite_registry_rejects_nameless_tool():
-    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
-
-    class _NoName(AbstractTool):
-        name = None
-        description = "x"
-        input_schema = _QueryInput
-        output_schema = TextResult
-        side_effect = SideEffect.READ_ONLY
-
-        async def acall(self, tool_input) -> ToolOutput:
-            return TextResult(result="x")
-
-    with pytest.raises(ConfigurationError, match="non-empty str name"):
-        CompositeToolRegistry([ToolRegistry()]).register_tool(_NoName())
-
-
 def test_export_bare_planner_raises_typed_not_attribute_error():
     from fairlib.core.interfaces.planner import AbstractPlanner
 
@@ -1939,10 +1922,7 @@ def test_json_suffix_rejects_invalid_json_without_yaml_fallback(tmp_path):
         _read_config(str(path))
 
 
-def test_composite_and_mcp_registries_reject_final_answer_name():
-    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
-    from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
-
+def test_the_registry_rejects_the_final_answer_name():
     class _NamedTool(AbstractTool):
         name = "final_answer"
         description = "reserved"
@@ -1956,11 +1936,6 @@ def test_composite_and_mcp_registries_reject_final_answer_name():
     tool = _NamedTool()
     with pytest.raises(ConfigurationError, match="reserved"):
         ToolRegistry().register_tool(tool)
-    with pytest.raises(ConfigurationError, match="reserved"):
-        CompositeToolRegistry([ToolRegistry()]).register_tool(tool)
-    mcp = MCPToolRegistry()
-    with pytest.raises(ConfigurationError, match="reserved"):
-        mcp.register_tool(tool)
 
 
 def _named_builder():

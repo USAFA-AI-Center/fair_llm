@@ -89,6 +89,7 @@ from fairlib.conformance._report import (
     ConformanceFinding,
     ConformanceReport,
 )
+from fairlib.conformance.partners import MinimalToolSource
 from fairlib.core.errors import (
     ConfigurationError,
     SandboxUnavailableError,
@@ -140,7 +141,6 @@ from fairlib.core.tool_input_schema import (
 )
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, ToolOutput, ToolRunContext
-from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
 
 _SNIPPET_CHARS = 80
 
@@ -218,17 +218,17 @@ class ToolConformanceCase:
             return exact_str(name)
         return type_name(self.tool, "tool")
 
-    def prepare(self) -> None:
+    async def prepare(self) -> None:
         """Start a run on the tool, as an agent does at each run's start, then run the reset hook.
 
         The tool's on_run_start is the tool's own code, so what it raises is
-        the tool's failure; a reset hook that raises is a ResetHookError.
+        the tool's failure; a reset hook that raises is a ResetHookError. A
+        synchronous override runs and is left for the on_run_start check to
+        report.
         """
         started = self.tool.on_run_start(ToolRunContext(run_id=uuid.uuid4().hex))
-        if inspect.iscoroutine(started):
-            # An async override never runs here; the on_run_start check
-            # reports it, and the coroutine is closed unawaited.
-            started.close()
+        if inspect.isawaitable(started):
+            await self.bounded(started)
         if self.reset is None:
             return
         try:
@@ -251,7 +251,7 @@ class ToolConformanceCase:
         case manager wider than it is refused with
         CapabilityAttenuationError.
         """
-        self.prepare()
+        await self.prepare()
         if self.security_manager is None:
             return await self.bounded(self.tool.acall(tool_input))
         with security_manager_scope(self.security_manager):
@@ -289,7 +289,7 @@ class ToolConformanceCase:
             max_observation_chars=max_observation_chars,
         )
         if reset:
-            self.prepare()
+            await self.prepare()
         return exact_str(
             await self.bounded(_dispatch_in_run(executor, self.tool.name, tool_input))
         )
@@ -988,22 +988,28 @@ def _placeholder_refusals(schema: type[BaseModel], example: str) -> Optional[lis
 # The tool on its sample input.
 
 
-def _check_on_run_start(case: ToolConformanceCase) -> ConformanceFinding:
-    """on_run_start is the tool's run boundary: a synchronous call that returns None.
+async def _check_on_run_start(case: ToolConformanceCase) -> ConformanceFinding:
+    """on_run_start is the tool's run boundary: an async call that returns None.
 
-    An agent calls it at the start of every run and does not await it, so
-    an async override would never run.
+    The executor awaits it once per tool instance per run id, when the tool
+    first becomes visible under that id, so a synchronous override fails the
+    run.
     """
-    started = case.tool.on_run_start(ToolRunContext(run_id=uuid.uuid4().hex))
-    if started is None:
-        return _passed("on_run_start")
-    if inspect.iscoroutine(started):
-        started.close()
-    return _failed(
-        "on_run_start",
-        f"on_run_start returned {type_name(started)}; it is a synchronous "
-        "method that returns None, called once at the start of every run",
-    )
+    check = "on_run_start"
+    context = ToolRunContext(run_id=uuid.uuid4().hex)
+    started = await off_loop(lambda: case.tool.on_run_start(context), case.bounded)
+    if not inspect.isawaitable(started):
+        return _failed(
+            check,
+            f"on_run_start returned {type_name(started)}; it is an async method, "
+            "awaited once per tool instance per run id",
+        )
+    answer = await case.bounded(started)
+    if answer is not None:
+        return _failed(
+            check, f"on_run_start answered {type_name(answer)}; it returns None"
+        )
+    return _passed(check)
 
 
 async def _check_returns_output_schema(case: ToolConformanceCase) -> ConformanceFinding:
@@ -1257,7 +1263,7 @@ async def _check_cooperates_with_loop(case: ToolConformanceCase) -> ConformanceF
                 await case.bounded(case.tool.acall(sample))
 
     try:
-        case.prepare()
+        await case.prepare()
     except ResetHookError as exc:
         return _failed(check, _failure_text(exc))
     try:
@@ -1295,7 +1301,8 @@ async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceF
         local.register_tool(case.tool)
     except ConfigurationError as exc:
         return _failed(check, f"registration refused: {exception_text(exc)}")
-    composite = CompositeToolRegistry([local])
+    sourced = ToolRegistry()
+    sourced.add_source(MinimalToolSource((case.tool,)))
     # The dict shape is what a planner hands the executor, keyed by the wire
     # keys the catalog shows (input_wire_dump), so this arm also proves the
     # declared input schema round-trips through normalization.
@@ -1304,7 +1311,7 @@ async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceF
     except ConfigurationError as exc:
         return _failed(check, f"sample_input cannot be dumped: {exception_text(exc)}")
     try:
-        case.prepare()
+        await case.prepare()
         direct = exact_str(
             await case.bounded(
                 _dispatch_in_run(
@@ -1316,12 +1323,12 @@ async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceF
                 )
             )
         )
-        case.prepare()
-        through_composite = exact_str(
+        await case.prepare()
+        through_source = exact_str(
             await case.bounded(
                 _dispatch_in_run(
                     ToolExecutor(
-                        composite, case._executor_manager(), max_observation_chars=cap
+                        sourced, case._executor_manager(), max_observation_chars=cap
                     ),
                     case.tool.name,
                     payload,
@@ -1332,7 +1339,7 @@ async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceF
         return _failed(check, _failure_text(exc))
     except Exception as exc:
         return _failed(check, f"executor raised {_failure_text(exc)}")
-    for label, observation in (("direct", direct), ("composite", through_composite)):
+    for label, observation in (("direct", direct), ("source", through_source)):
         if len(observation) > cap:
             return _failed(
                 check,
@@ -1348,14 +1355,14 @@ async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceF
     idempotent = side_effect in (SideEffect.READ_ONLY, SideEffect.EXTERNAL_READ)
     if idempotent:
         # The whole observation, uncapped, must be the same whichever
-        # registry the tool is reached through.
+        # way the registry holds the tool.
         try:
-            case.prepare()
-            composite_full = exact_str(
+            await case.prepare()
+            source_full = exact_str(
                 await case.bounded(
                     _dispatch_in_run(
                         ToolExecutor(
-                            composite,
+                            sourced,
                             case._executor_manager(),
                             max_observation_chars=0,
                         ),
@@ -1366,16 +1373,16 @@ async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceF
             )
         except Exception as exc:
             return _failed(check, f"executor raised {_failure_text(exc)}")
-        if composite_full != full:
+        if source_full != full:
             return _failed(
                 check,
-                "observation differs when the tool is reached through CompositeToolRegistry",
+                "observation differs when the tool is reached through a ToolSource",
             )
     where = "identical" if idempotent else "bounded the same way"
     return _passed(
         check,
         f"{len(full)} chars cut to {len(direct)} at cap {cap} from a dict input; "
-        f"{where} through the composite registry",
+        f"{where} through a ToolSource",
     )
 
 
@@ -1410,7 +1417,7 @@ _CHECKS: Tuple[Tuple[str, _Check], ...] = (
     ("path_grants_well_formed", _bounded_static(_check_path_grants)),
     ("child_construction", _bounded_static(_check_child_construction)),
     ("catalog_from_schema", _bounded_static(_check_catalog_from_schema)),
-    ("on_run_start", _bounded_static(_check_on_run_start)),
+    ("on_run_start", _check_on_run_start),
     ("returns_output_schema", _check_returns_output_schema),
     ("typed_failure", _check_typed_failure),
     ("side_effect_matches_behaviour", _check_side_effect_behaviour),

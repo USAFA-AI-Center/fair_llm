@@ -78,7 +78,7 @@ class _RunScopedTool(AbstractTool):
         self.name = name
         self.run_ids: List[str] = []
 
-    def on_run_start(self, context: ToolRunContext) -> None:
+    async def on_run_start(self, context: ToolRunContext) -> None:
         self.run_ids.append(context.run_id)
 
     async def acall(self, tool_input: _Input) -> ToolOutput:
@@ -154,7 +154,7 @@ def test_a_tool_whose_run_start_raises_fails_the_run_before_the_first_model_call
     ):
 
         class _Failing(_RunScopedTool):
-            def on_run_start(self, context: ToolRunContext) -> None:
+            async def on_run_start(self, context: ToolRunContext) -> None:
                 raise raised
 
         model = _ScriptedModel(_final("ok"))

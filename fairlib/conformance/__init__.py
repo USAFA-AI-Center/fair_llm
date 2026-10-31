@@ -4,7 +4,7 @@
 A conformance suite is a fixed set of named checks written against a
 fairlib contract, run over a concrete implementation, and reported as data.
 check_conformance is the one entry: an author declares a case for their
-implementation, such as VectorStoreCase or SecurityManagerCase, and awaits
+implementation, such as VectorStoreCase or ToolSourceCase, and awaits
 the report. The tool suite in fairlib.conformance.tools and the chat-model
 suite in fairlib.conformance.chat_models keep entries of their own for now.
 fairlib runs each over everything it ships.
@@ -25,6 +25,7 @@ from fairlib.conformance.chat_models import (
     default_sample_messages,
 )
 from fairlib.conformance.security_managers import SecurityManagerCase
+from fairlib.conformance.tool_sources import ToolSourceCase
 from fairlib.conformance.tools import (
     ToolConformanceCase,
     acheck_tool_conformance,
@@ -41,6 +42,7 @@ __all__ = [
     "ConformanceReport",
     "SecurityManagerCase",
     "ToolConformanceCase",
+    "ToolSourceCase",
     "VectorStoreCase",
     "acheck_chat_model_conformance",
     "acheck_tool_conformance",

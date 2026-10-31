@@ -14,13 +14,17 @@ from typing import Optional, Tuple, Union
 from pydantic import BaseModel
 
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
 from fairlib.core.limits import (
+    bounded,
     exact_isinstance,
     exact_str,
     exception_text,
     type_name,
 )
+from fairlib.core.message import FINAL_ANSWER_TOOL
 from fairlib.core.text_hygiene import LONE_SURROGATE
+from fairlib.core.tool_input_schema import input_json_schema
 from fairlib.core.types import (
     KEY_VALUE_LABELS,
     SideEffect,
@@ -120,6 +124,56 @@ def tool_name_refusal(name: str) -> Optional[str]:
         if fold_label_case(label) in folded:
             return f"it holds the key-value reply label {label!r} in some letter case"
     return None
+
+
+def validate_tool_name(tool: object) -> None:
+    """Refuse a tool whose name is missing, empty, reserved, or not writable in every reply format.
+
+    A name is one line with no surrounding whitespace, holds no lone
+    surrogate, and holds none of KEY_VALUE_LABELS under fold_label_case,
+    also inside a word, so a JSON reply and a key-value reply can both
+    write it and read it back whole.
+
+    Raises:
+        ConfigurationError: Naming the name, quoted and bounded, and the
+            reason.
+    """
+    name = getattr(tool, "name", None)
+    if not isinstance(name, str) or not name.strip():
+        raise ConfigurationError("Tool must have a non-empty str name.")
+    if name.strip().lower() == FINAL_ANSWER_TOOL:
+        raise ConfigurationError(
+            f"Tool name {name!r} is reserved; it shadows the planner "
+            f"final-answer sentinel {FINAL_ANSWER_TOOL!r}."
+        )
+    reason = tool_name_refusal(name)
+    if reason is not None:
+        raise ConfigurationError(
+            f"Tool name {repr(bounded(name, MAX_QUOTED_KEY_CHARS))} is "
+            f"refused: {reason}. A tool name is one line with no "
+            "surrounding whitespace, no lone surrogate and no key-value "
+            "reply label, so every reply format can write it."
+        )
+
+
+def validate_tool_input_schema(tool: object) -> None:
+    """Refuse a tool whose input_schema has no input JSON Schema (input_json_schema).
+
+    Raises:
+        ConfigurationError: naming the tool and the reason: the schema is
+            not a BaseModel with named fields (a RootModel is not), it
+            uses a shape outside the tool input grammar (naming the
+            class, the field and the construct), or pydantic cannot
+            generate its JSON Schema.
+    """
+    name = getattr(tool, "name", None)
+    label = exact_str(name) if exact_isinstance(name, str) else type_name(tool)
+    try:
+        input_json_schema(getattr(tool, "input_schema", None))
+    except ConfigurationError as exc:
+        raise ConfigurationError(
+            f"Tool '{label}' input_schema is refused: {exception_text(exc)}"
+        ) from exc
 
 
 def _is_tool_name(value: object) -> bool:

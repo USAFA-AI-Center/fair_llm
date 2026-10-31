@@ -7,7 +7,7 @@ behind an AbstractRetriever). It takes a natural language query, retrieves
 the most similar passages, numbers them [S1], [S2], ... in the observation,
 and asks the model to cite only those markers so a CitationVerifier can
 check the answer afterwards. The numbering is run-scoped: on_run_start,
-which SimpleAgent calls at the start of every run, restarts it at [S1].
+which the executor awaits under each new run id, restarts it at [S1].
 """
 
 import threading
@@ -106,7 +106,7 @@ class RAGQueryTool(AbstractTool):
             prompt_block="",
         )
 
-    def on_run_start(self, context: ToolRunContext) -> None:
+    async def on_run_start(self, context: ToolRunContext) -> None:
         """Clear the sources of the previous run, so this run's first retrieval is [S1].
 
         A stateful agent's memory still holds the markers earlier runs

@@ -9,6 +9,8 @@ from fairlib.conformance._report import ConformanceReport
 from fairlib.conformance._runner import ConformanceCase, Suite, run_suite
 from fairlib.conformance.security_managers import SUITE as _SECURITY_MANAGERS
 from fairlib.conformance.security_managers import SecurityManagerCase
+from fairlib.conformance.tool_sources import SUITE as _TOOL_SOURCES
+from fairlib.conformance.tool_sources import ToolSourceCase
 from fairlib.conformance.vector_stores import SUITE as _VECTOR_STORES
 from fairlib.conformance.vector_stores import VectorStoreCase
 from fairlib.core.errors import ConfigurationError
@@ -16,6 +18,7 @@ from fairlib.core.limits import type_name
 
 _SUITES: Dict[type, Suite] = {
     SecurityManagerCase: _SECURITY_MANAGERS,
+    ToolSourceCase: _TOOL_SOURCES,
     VectorStoreCase: _VECTOR_STORES,
 }
 

@@ -27,6 +27,7 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
+from fairlib.core.interfaces.tools import ToolSource
 from fairlib.core.message import Action
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
@@ -1201,3 +1202,104 @@ def test_the_same_wiring_built_again_is_accepted():
     for _ in range(2):
         build_worker_manager(_mock_manager_llm(), [unwired])
     assert (unwired.communicator, unwired.parent_agent_id) == (None, "manager")
+
+
+# A worker whose tools come from a source has no default child bag.
+
+
+class _ListsNothing(ToolSource):
+    id = "lists_nothing"
+
+    async def tools(self, context):
+        return ()
+
+
+def _source_fed_worker():
+    registry = ToolRegistry()
+    registry.add_source(_ListsNothing())
+    worker = _EchoWorker()
+    worker.tool_executor = ToolExecutor(registry)
+    return worker
+
+
+def test_a_source_fed_worker_under_a_parent_bag_is_refused_with_no_worker_bag():
+    """Nobody has read the tools the default bag would be computed from."""
+    from fairlib.core.capability_bag import CapabilityBag
+
+    worker = _source_fed_worker()
+    tool = _tool(worker, parent_bag=CapabilityBag.from_grants(tools=["x"]))
+    with pytest.raises(ConfigurationError, match="worker_bag"):
+        tool.effective_child_bag()
+    with pytest.raises(ConfigurationError, match="echo_worker"):
+        asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+    assert worker.seen == []
+
+
+def test_a_source_fed_worker_takes_an_explicit_worker_bag_under_its_parent():
+    from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.core.errors import CapabilityAttenuationError
+
+    parent = CapabilityBag.from_grants(tools=["x", "y"])
+    named = CapabilityBag.from_grants(tools=["x"])
+    tool = _tool(_source_fed_worker(), parent_bag=parent, worker_bag=named)
+    assert tool.effective_child_bag().tools == frozenset({"x"})
+    wider = CapabilityBag.from_grants(tools=["z"])
+    tool = _tool(_source_fed_worker(), parent_bag=parent, worker_bag=wider)
+    with pytest.raises(CapabilityAttenuationError):
+        tool.effective_child_bag()
+
+
+def test_a_source_fed_worker_under_no_bag_is_not_refused():
+    worker = _source_fed_worker()
+    tool = _tool(worker)
+    assert tool.effective_child_bag() is None
+    asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
+    assert worker.seen == ["x"]
+
+
+def test_a_worker_with_registered_tools_keeps_its_computed_default_bag():
+    from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
+        SafeCalculatorTool,
+    )
+
+    registry = ToolRegistry()
+    registry.register_tool(SafeCalculatorTool())
+    worker = _EchoWorker()
+    worker.tool_executor = ToolExecutor(registry)
+    parent = CapabilityBag.from_grants(tools=["safe_calculator", "other"])
+    tool = _tool(worker, parent_bag=parent)
+    assert tool.effective_child_bag().tools == frozenset({"safe_calculator"})
+
+
+def test_a_build_under_a_bag_refuses_a_source_fed_worker_with_no_worker_bag():
+    """The team is refused while it is wired, not at the model's first delegation."""
+    from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+
+    tool = _tool(_source_fed_worker())
+    bag = CapabilityBag.from_grants(tools=["x"])
+    with pytest.raises(ConfigurationError, match="worker_bag"):
+        build_worker_manager(_mock_manager_llm(), [tool], capability_bag=bag)
+    assert tool.parent_bag is None
+
+
+def test_a_build_under_a_bag_takes_a_source_fed_worker_with_a_worker_bag():
+    from fairlib.core.capability_bag import CapabilityBag
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+
+    bag = CapabilityBag.from_grants(tools=["x", "y"])
+    tool = _tool(
+        _source_fed_worker(), worker_bag=CapabilityBag.from_grants(tools=["x"])
+    )
+    build_worker_manager(_mock_manager_llm(), [tool], capability_bag=bag)
+    assert tool.parent_bag == bag
+    assert tool.effective_child_bag().tools == frozenset({"x"})
+
+
+def test_a_build_with_no_bag_takes_a_source_fed_worker():
+    from fairlib.modules.agent.worker_manager import build_worker_manager
+
+    tool = _tool(_source_fed_worker())
+    build_worker_manager(_mock_manager_llm(), [tool])
+    assert tool.effective_child_bag() is None

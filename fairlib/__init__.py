@@ -198,7 +198,10 @@ _LAZY_LOAD_MAP = {
     "AbstractPlanner": "fairlib.core.interfaces.planner",
     "AbstractStreamFilter": "fairlib.core.interfaces.streaming",
     "AbstractTool": "fairlib.core.interfaces.tools",
+    "ToolSource": "fairlib.core.interfaces.tools",
     "ToolRunContext": "fairlib.core.types",
+    "ToolSourceContext": "fairlib.core.types",
+    "VERIFIED_NO_AGENT_SIDE_EGRESS": "fairlib.core.tool_declarations",
     "AbstractMemory": "fairlib.core.interfaces.memory",
     "AbstractArtifactReGrounder": "fairlib.core.interfaces.memory",
     "AbstractVectorStore": "fairlib.core.interfaces.memory",
@@ -321,12 +324,11 @@ _LAZY_LOAD_MAP = {
     # Security
     "BasicSecurityManager": "fairlib.modules.security.basic_security_manager",
     # MCP (Model Context Protocol) Components
-    "MCPToolRegistry": "fairlib.modules.mcp.client.mcp_tool_registry",
+    "MCPToolSource": "fairlib.modules.mcp.client.mcp_tool_source",
     "MCPServer": "fairlib.modules.mcp.server.mcp_server",
     "MCPPromptArgument": "fairlib.core.mcp_specs",
     "MCPPromptSpec": "fairlib.core.mcp_specs",
     "MCPResourceSpec": "fairlib.core.mcp_specs",
-    "CompositeToolRegistry": "fairlib.modules.action.tools.composite_registry",
     # MCP Configuration Schemas
     "MCPServerConfig": "fairlib.core.config_schemas",
     # Settings schemas
@@ -536,7 +538,10 @@ __all__ = [
     "AbstractPlanner",
     "AbstractStreamFilter",
     "AbstractTool",
+    "ToolSource",
     "ToolRunContext",
+    "ToolSourceContext",
+    "VERIFIED_NO_AGENT_SIDE_EGRESS",
     "AbstractMemory",
     "AbstractArtifactReGrounder",
     "AbstractVectorStore",
@@ -654,12 +659,11 @@ __all__ = [
     # Security
     "BasicSecurityManager",
     # MCP (Model Context Protocol) Components
-    "MCPToolRegistry",
+    "MCPToolSource",
     "MCPServer",
     "MCPPromptArgument",
     "MCPPromptSpec",
     "MCPResourceSpec",
-    "CompositeToolRegistry",
     # MCP Configuration Schemas
     "MCPServerConfig",
     # Settings schemas
@@ -727,9 +731,11 @@ if TYPE_CHECKING:
     from fairlib.core.types import ModelCapabilities, ModelDescription
     from fairlib.core.interfaces.planner import AbstractPlanner
     from fairlib.core.interfaces.streaming import AbstractStreamFilter
-    from fairlib.core.interfaces.tools import AbstractTool
+    from fairlib.core.interfaces.tools import AbstractTool, ToolSource
+    from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
     from fairlib.core.types import (
         ToolRunContext,
+        ToolSourceContext,
         StringInput,
         TextResult,
         ToolOutput,
@@ -942,14 +948,13 @@ if TYPE_CHECKING:
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
     # MCP (Model Context Protocol) Components
-    from fairlib.modules.mcp.client.mcp_tool_registry import MCPToolRegistry
+    from fairlib.modules.mcp.client.mcp_tool_source import MCPToolSource
     from fairlib.modules.mcp.server.mcp_server import MCPServer
     from fairlib.core.mcp_specs import (
         MCPPromptArgument,
         MCPPromptSpec,
         MCPResourceSpec,
     )
-    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
 
     # MCP Configuration Schemas
     from fairlib.core.config_schemas import MCPServerConfig
