@@ -3,30 +3,31 @@
 Record an agent run as a trace of typed events, grouped by agent step.
 
 Overview:
-    A calculator agent answers "What is 18 + 27?" through arun_with_trace, which
-    returns the run's trace. The demo prints the recorded events in order, then
-    grouped by step, and saves the trace as JSON. Then a TraceRecorder records
-    a session of two more questions as one trace. Last, a run allowed one step
-    raises MaxStepsExceeded, and its trace is read from agent.last_trace.
+    A TraceRecorder runs a calculator agent on "What is 18 + 27?" and keeps the
+    run's trace. The demo prints the recorded events in order, then grouped by
+    step, and saves the trace as JSON. Then a TraceRecorder records a session of
+    two more questions as one trace. Last, a run allowed one step raises
+    MaxStepsExceeded, and its recorder still holds its trace.
 
 Teaches:
-    - SimpleAgent.arun_with_trace: runs like arun and returns the run's trace
+    - recorder.arun(agent, question): runs like agent.arun and returns the
+        answer
+    - recorder.trace: the run's trace, stored also when the run raises, so a
+        failed run stays readable
     - AgentRunTrace: the trace's output, status, events, steps and async save()
     - TraceEventRecord: one recorded event, its event_type and payload
-    - SimpleAgent.last_trace: the latest arun_with_trace run's trace, stored
-        also when the run raises, so a failed run stays readable
     - TraceStepRecord: one step's records, grouped from the same events
-    - TraceRecorder: records the bus while it is open, for what one
-        arun_with_trace call does not cover: a session of several runs, or a
-        run fairlib starts itself, such as an orchestration runner's arun
+    - with TraceRecorder(bus): records the bus while it is open, for what one
+        recorder.arun call does not cover: a session of several runs, or a run
+        fairlib starts itself, such as an orchestration runner's arun
 
 You will see:
     Every event in order, then each step's events: the roles the model
     received, the model call with its token usage, and the tool call with its
     observation; then the size of the saved JSON. Then the session's two
     answers and the calculator calls its one trace recorded. Last, the failed
-    run's error, and its trace from agent.last_trace: status, error and its
-    one step's records with their record types.
+    run's error, and its recorder's trace: status, error and its one step's
+    records with their record types.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -119,14 +120,16 @@ async def main() -> None:
     )
 
     # --- Run with trace export enabled ---
-    # arun_with_trace subscribes a TraceRecorder to the agent's event bus for
-    # the duration of the run and returns the finished trace.
+    # A TraceRecorder listens on the agent's event bus for one run. arun runs
+    # the agent and returns its answer, and the finished trace is on the recorder.
     question = "What is 18 + 27?"
     print(f"\nUser: {question}")
-    trace = await agent.arun_with_trace(
-        question,
-        trace_metadata={"demo": "structured-trace-export"},
+    recorder = TraceRecorder(agent.events)
+    answer = await recorder.arun(
+        agent, question, metadata={"demo": "structured-trace-export"}
     )
+    print("Agent:", answer)
+    trace = recorder.trace
 
     print("\n--- Trace summary ---")
     print("Run id:", trace.run_id)
@@ -159,15 +162,15 @@ async def main() -> None:
         print(f"\nSaved the full trace as JSON: {saved.stat().st_size} bytes.")
 
     # Record a session of several runs.
-    # arun_with_trace records one run. Several runs, or a run fairlib starts
-    # itself, are recorded by a TraceRecorder on the agent's bus: it records
-    # every event the bus carries while the with block is open.
+    # recorder.arun records one run. Several runs, or a run fairlib starts
+    # itself, are recorded by a with block: it records every event the bus
+    # carries while it is open, and finish builds the trace.
     questions = ("What is 6 * 7?", "Now add 8 to that result.")
-    with TraceRecorder(agent.events, metadata={"demo": "session"}) as recorder:
+    with TraceRecorder(agent.events, metadata={"demo": "session"}) as session_recorder:
         for question in questions:
             print(f"\nUser: {question}")
             print("Agent:", await agent.arun(question))
-    session = recorder.finish(input_text=" / ".join(questions))
+    session = session_recorder.finish(input_text=" / ".join(questions))
 
     print(f"\nThe session trace holds {len(session.events)} events from both runs.")
     print("Its calculator calls:")
@@ -175,29 +178,30 @@ async def main() -> None:
         if record.event_type == "ToolCallPostEvent":
             print(f"  {describe(record.event_type, record.payload)}")
 
-    # A run that raises returns no trace. arun_with_trace stores the trace on
-    # agent.last_trace before the error propagates, so the failed run stays
-    # readable. One step leaves no room for a tool call and an answer.
+    # A run that raises returns no answer. The recorder stores the trace before
+    # the error propagates, so the failed run stays readable. One step leaves no
+    # room for a tool call and an answer. A recorder records one run, so this
+    # run takes a new one.
     agent.max_steps = 1
     question = "Take 144 divided by 12, then multiply that result by 7."
     print(f"\nUser (max_steps=1): {question}")
+    recorder = TraceRecorder(agent.events)
     try:
-        await agent.arun_with_trace(question)
+        await recorder.arun(agent, question)
     except MaxStepsExceeded as exc:
         print(f"The run raised MaxStepsExceeded: {exc}")
 
-    failed = agent.last_trace
-    if failed is not None:
-        print(f"agent.last_trace: status={failed.status}")
-        print(f"  error_type={failed.error_type}")
-        print(f"  error_message={failed.error_message}")
-        # The trace holds each step as a TraceStepRecord and each event as a
-        # TraceEventRecord, both frozen dataclasses.
-        for step in failed.steps:
-            print(f"  Step {step.step}, a {type(step).__name__}:")
-            for record in step.events:
-                print(f"    a {type(record).__name__}:")
-                show(record, "      ")
+    failed = recorder.trace
+    print(f"recorder.trace: status={failed.status}")
+    print(f"  error_type={failed.error_type}")
+    print(f"  error_message={failed.error_message}")
+    # The trace holds each step as a TraceStepRecord and each event as a
+    # TraceEventRecord, both frozen dataclasses.
+    for step in failed.steps:
+        print(f"  Step {step.step}, a {type(step).__name__}:")
+        for record in step.events:
+            print(f"    a {type(record).__name__}:")
+            show(record, "      ")
 
 
 if __name__ == "__main__":

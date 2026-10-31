@@ -1,21 +1,22 @@
 # <NOT_REVIEWED>
-"""BaseAgent.events: the bus a run publishes on, declared on the agent contract."""
+"""AbstractAgent.events: the bus a run publishes on, declared on the agent contract."""
 
 from unittest.mock import MagicMock
 
 import pytest
 
-from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import AgentStepEvent
+from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.trace import TraceRecorder
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 
 
-class _NoBusAgent(BaseAgent):
+class _NoBusAgent(AbstractAgent):
     def __init__(self):
         self.ran = False
 
@@ -24,7 +25,7 @@ class _NoBusAgent(BaseAgent):
         return "ran"
 
 
-class _BusAgent(BaseAgent):
+class _BusAgent(AbstractAgent):
     def __init__(self):
         self.events = AgentEventBus()
 
@@ -39,36 +40,35 @@ def _planner():
     )
 
 
-def test_reading_events_on_an_agent_without_a_bus_refuses():
+def test_an_agent_that_sets_no_bus_reads_none():
     agent = _NoBusAgent()
-    with pytest.raises(ConfigurationError, match="no event bus"):
-        agent.events
-    with pytest.raises(ConfigurationError):
-        getattr(agent, "events", None)
-    with pytest.raises(ConfigurationError):
-        hasattr(agent, "events")
+    assert agent.events is None
+    assert getattr(agent, "events", "unset") is None
 
 
 @pytest.mark.asyncio
-async def test_arun_with_trace_without_a_bus_refuses_before_arun_runs():
+async def test_a_recorder_for_an_agent_with_no_bus_refuses_before_arun_runs():
     agent = _NoBusAgent()
-    with pytest.raises(ConfigurationError, match="no event bus"):
-        await agent.arun_with_trace("go")
+    with pytest.raises(ConfigurationError, match="AgentEventBus"):
+        TraceRecorder(agent.events)
     assert agent.ran is False
-    assert agent.last_trace is None
 
 
 class _ShadowedEventsAgent(_NoBusAgent):
-    events = None
+    events = "not a bus"
 
 
 @pytest.mark.asyncio
-async def test_arun_with_trace_refuses_an_events_shadowed_by_a_non_bus():
+async def test_a_recorder_refuses_an_events_shadowed_by_a_non_bus():
     agent = _ShadowedEventsAgent()
-    with pytest.raises(ConfigurationError, match="not an AgentEventBus"):
-        await agent.arun_with_trace("go")
+    with pytest.raises(ConfigurationError, match="AgentEventBus"):
+        TraceRecorder(agent.events)
     assert agent.ran is False
-    assert agent.last_trace is None
+    recorder = TraceRecorder(AgentEventBus())
+    with pytest.raises(ConfigurationError, match="AgentEventBus"):
+        await recorder.arun(agent, "go")
+    assert agent.ran is False
+    assert recorder.trace is None
 
 
 @pytest.mark.parametrize(
@@ -77,17 +77,20 @@ async def test_arun_with_trace_refuses_an_events_shadowed_by_a_non_bus():
     ids=["none", "str", "object", "spec-mock"],
 )
 def test_setting_events_to_anything_but_a_bus_refuses(value):
-    agent = _NoBusAgent()
+    bus = AgentEventBus()
+    agent = SimpleAgent(
+        MagicMock(spec=AbstractChatModel), _planner(), WorkingMemory(), events=bus
+    )
     with pytest.raises(ConfigurationError, match="AgentEventBus"):
         agent.events = value
-    with pytest.raises(ConfigurationError, match="no event bus"):
-        agent.events
+    assert agent.events is bus
 
 
 def test_events_is_set_once_and_the_same_bus_again_is_a_no_op():
-    agent = _NoBusAgent()
     bus = AgentEventBus()
-    agent.events = bus
+    agent = SimpleAgent(
+        MagicMock(spec=AbstractChatModel), _planner(), WorkingMemory(), events=bus
+    )
     agent.events = bus
     assert agent.events is bus
     with pytest.raises(ConfigurationError, match="already"):
@@ -101,12 +104,14 @@ def test_events_is_set_once_and_the_same_bus_again_is_a_no_op():
 @pytest.mark.asyncio
 async def test_a_subclass_that_sets_a_bus_traces_the_events_its_run_emits():
     agent = _BusAgent()
-    trace = await agent.arun_with_trace("go", trace_metadata={"source": "subclass"})
+    recorder = TraceRecorder(agent.events)
+    answer = await recorder.arun(agent, "go", metadata={"source": "subclass"})
+    trace = recorder.trace
+    assert answer == "traced"
     assert trace.status == "ok"
     assert trace.output == "traced"
     assert trace.metadata == {"source": "subclass"}
     assert [record.event_type for record in trace.events] == ["AgentStepEvent"]
-    assert agent.last_trace is trace
 
 
 def test_simple_agent_exposes_the_bus_it_was_given():

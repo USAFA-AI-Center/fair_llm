@@ -6,13 +6,16 @@ from __future__ import annotations
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Iterable, Mapping, Optional
+from unittest.mock import MagicMock
 
 import pytest
 
-from fairlib.core.base_agent import BaseAgent
 from fairlib.core.checkpoint import AgentCheckpoint
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
+from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.session import (
     AbstractSessionRecord,
     AbstractSessionStore,
@@ -29,12 +32,24 @@ from fairlib.core.trace import (
     TraceEventRecord,
     TraceStepRecord,
 )
+from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 
 
-class _StubAgent(BaseAgent):
-    async def arun(self, user_input):
-        return str(user_input)
+class _StubAgent(SimpleAgent):
+    """A SimpleAgent that never runs: these tests read its memory and checkpoints."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            MagicMock(spec=AbstractChatModel),
+            MagicMock(
+                spec=AbstractPlanner,
+                tool_registry=None,
+                llm=None,
+                max_actions_per_turn=None,
+            ),
+            WorkingMemory(),
+        )
 
 
 class _InMemorySessionStore(AbstractSessionStore):
@@ -75,7 +90,7 @@ class _InMemorySessionStore(AbstractSessionStore):
     def save_agent(
         self,
         session_id: str,
-        agent: BaseAgent,
+        agent: AbstractAgent,
         *,
         metadata: Optional[Mapping[str, Any]] = None,
         status: SessionStatus = SessionStatus.IDLE,
@@ -90,7 +105,9 @@ class _InMemorySessionStore(AbstractSessionStore):
             status=status,
         )
 
-    def restore_agent(self, session_id: str, agent: BaseAgent) -> AbstractSessionRecord:
+    def restore_agent(
+        self, session_id: str, agent: AbstractAgent
+    ) -> AbstractSessionRecord:
         record = self.load(session_id)
         agent.memory.history = list(record.messages)
         agent.replace_checkpoints(record.checkpoints)
@@ -340,7 +357,7 @@ def test_a_session_record_missing_a_member_is_refused_where_the_runner_resumes(
         def exists(self, session_id: str) -> bool:
             return True
 
-        def restore_agent(self, session_id: str, agent: BaseAgent) -> Any:
+        def restore_agent(self, session_id: str, agent: AbstractAgent) -> Any:
             return _ForeignSessionRecord()
 
     class _ForeignSessionRecord(AbstractSessionRecord):
@@ -351,7 +368,7 @@ def test_a_session_record_missing_a_member_is_refused_where_the_runner_resumes(
         def from_dict(cls, data: Mapping[str, Any]) -> "_ForeignSessionRecord":
             return cls()
 
-    class _Agent(BaseAgent):
+    class _Agent(AbstractAgent):
         def __init__(self) -> None:
             self.memory = WorkingMemory()
 

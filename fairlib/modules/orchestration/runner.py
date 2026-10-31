@@ -14,8 +14,8 @@ import asyncio
 import logging
 from typing import Optional
 
-from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import ConfigurationError, FairlibError, LeaseLostError
+from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.orchestration import AbstractWorkQueue
 from fairlib.core.interfaces.session import AbstractSessionRecord, AbstractSessionStore
 from fairlib.core.limits import (
@@ -25,6 +25,7 @@ from fairlib.core.limits import (
     exception_type_name,
     type_name,
 )
+from fairlib.core.session_records import NeedsInput
 from fairlib.core.types import JobRecord, SessionStatus
 from fairlib.modules.orchestration.limits import (
     backoff_for_attempt,
@@ -75,14 +76,15 @@ class CheckpointWorkRunner:
         self._renew_interval = max(0.05, lease / 2.0)
 
     async def run_one(
-        self, agent: BaseAgent, *, goal_key: str = "goal"
+        self, agent: AbstractAgent, *, goal_key: str = "goal"
     ) -> Optional[JobRecord]:
         """Claim and run one job; return its record, or None when none was run.
 
         A succeeded run completes the job with the answer arun returned as
         the record's result; an arun that returns None completes it with no
-        result, and one that returns anything other than text or None
-        completes it failed with a ConfigurationError naming the type. A
+        result, and one that returns anything other than text or None,
+        NeedsInput included, completes it failed with a ConfigurationError
+        naming the type. A
         typed FairlibError completes it failed, an
         unexpected exception releases it for another attempt, and a lost
         lease returns the record as the queue holds it.
@@ -236,7 +238,9 @@ class CheckpointWorkRunner:
         except LeaseLostError:
             return await asyncio.to_thread(self._queue.get, job.job_id)
 
-    async def _run_agent(self, job: JobRecord, goal_text: str, agent: BaseAgent) -> str:
+    async def _run_agent(
+        self, job: JobRecord, goal_text: str, agent: AbstractAgent
+    ) -> str:
         if job.attempt > 1:
             backoff = (
                 float(job.restart_backoff_seconds)
@@ -261,13 +265,20 @@ class CheckpointWorkRunner:
             status=SessionStatus.RUNNING,
         )
         if resumed:
-            return await agent.arun(goal_text, resume=True)
-        return await agent.arun(goal_text)
+            outcome = await agent.arun(goal_text, resume=True)
+        else:
+            outcome = await agent.arun(goal_text)
+        if isinstance(outcome, NeedsInput):
+            raise ConfigurationError(
+                f"{type_name(agent)}.arun returned NeedsInput for job "
+                f"'{job.job_id}', and this runner holds no job waiting on input."
+            )
+        return outcome
 
     async def _save_session_best_effort(
         self,
         job_id: str,
-        agent: BaseAgent,
+        agent: AbstractAgent,
         *,
         metadata: dict,
         status: SessionStatus,
@@ -300,7 +311,7 @@ class CheckpointWorkRunner:
         token: str,
         work: asyncio.Task,
         lease_lost: asyncio.Event,
-        agent: BaseAgent,
+        agent: AbstractAgent,
     ) -> None:
         while True:
             await asyncio.sleep(self._renew_interval)

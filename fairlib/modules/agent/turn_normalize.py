@@ -1,58 +1,20 @@
 # <NOT_REVIEWED>
 # fairlib/modules/agent/turn_normalize.py
-"""Normalization of what enters the SimpleAgent loop: user input and plan steps."""
+"""Normalization of a plan step entering the SimpleAgent loop."""
 
-from typing import Optional, Tuple, Union
+from typing import Optional, Tuple
 
-from fairlib.core.errors import InvalidAgentInputError, PlannerParseError
+from fairlib.core.errors import PlannerParseError
 from fairlib.core.log import get_logger
 from fairlib.core.message import (
     Action,
-    Message,
     Thought,
     ToolCallBatch,
 )
 
 logger = get_logger(__name__)
 
-__all__ = ["normalize_step", "normalize_user_input"]
-
-
-def normalize_user_input(user_input: Union[str, Message]) -> Tuple[Message, str]:
-    """Return (user Message, request text) for the public user_input.
-
-    Only a role="user" Message or a non-empty string is accepted: None is the
-    planner's continuation signal, so an empty user turn would silently
-    build a prompt with neither a request nor the continuation nudge. A
-    Message holding a provenance is refused, so user input never claims to be
-    an observation, a correction, a summary or a re-grounded artifact.
-    """
-    if isinstance(user_input, Message):
-        if user_input.role != "user":
-            raise InvalidAgentInputError(
-                f"SimpleAgent received a Message with role="
-                f"{user_input.role!r}; the user-turn entry point "
-                f"requires role='user'."
-            )
-        if user_input.provenance is not None:
-            raise InvalidAgentInputError(
-                "SimpleAgent received a user Message with provenance "
-                f"{user_input.provenance.name}; provenance is written by the "
-                "framework only."
-            )
-        content = user_input.text
-        if not isinstance(content, str) or not content.strip():
-            raise InvalidAgentInputError(
-                "SimpleAgent received a user Message with empty "
-                "content; a user turn requires non-empty text."
-            )
-        return user_input, content
-    if not isinstance(user_input, str) or not user_input.strip():
-        raise InvalidAgentInputError(
-            "SimpleAgent received empty user input; a user turn "
-            "requires non-empty text."
-        )
-    return Message.user(user_input), user_input
+__all__ = ["normalize_step"]
 
 
 def normalize_step(

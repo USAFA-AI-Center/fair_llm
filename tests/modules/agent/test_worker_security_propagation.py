@@ -15,7 +15,6 @@ from typing import AsyncGenerator, Generator, List, Optional
 
 import pytest
 
-from fairlib.core.base_agent import BaseAgent
 from fairlib.core.budget import BudgetScope
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
@@ -25,6 +24,7 @@ from fairlib.core.errors import (
 )
 from fairlib.core.events import BoundedRunEvent, BudgetExceededEvent
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
+from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Message
@@ -784,7 +784,7 @@ def test_a_hand_wired_parent_bag_stands_in_a_team_built_with_no_ceiling() -> Non
     assert leaf.parent_bag == _NARROW
 
 
-class _RecordingWorker(BaseAgent):
+class _RecordingWorker(AbstractAgent):
     """A bare worker that records each delegation it runs."""
 
     def __init__(self) -> None:
@@ -858,7 +858,7 @@ class _AdopterDelegate(AbstractTool):
     side_effect = SideEffect.READ_ONLY
     reaches_network = False
 
-    def __init__(self, worker: BaseAgent, child_bag: CapabilityBag) -> None:
+    def __init__(self, worker: AbstractAgent, child_bag: CapabilityBag) -> None:
         self.worker = worker
         self.child_bag = child_bag
 
@@ -969,7 +969,7 @@ def test_a_worker_tool_refusal_carries_the_seams_requested_bag() -> None:
     assert worker.runs == []
 
 
-class _FailingWorker(BaseAgent):
+class _FailingWorker(AbstractAgent):
     """A bare worker whose run fails, recording the manager bound while it runs."""
 
     def __init__(self) -> None:

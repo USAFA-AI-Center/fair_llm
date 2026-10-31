@@ -20,7 +20,7 @@ Teaches:
     - Checker: a function of the final answer and the run's workspace that
         decides success after the run
     - AbstractEvaluationComposition.build_agent: returns a new agent for
-        each run of a task, declared to return BaseAgent
+        each run of a task, declared to return AbstractAgent
     - arun_cell(composition, tasks, out_dir=, label=): runs every task once
         and returns a CellResult
     - CellResult.directory, CellResult.successes and CellResult.tasks: where
@@ -50,9 +50,9 @@ import os
 from pathlib import Path
 
 from fairlib import (
+    AbstractAgent,
     AbstractChatModel,
     AbstractEvaluationComposition,
-    BaseAgent,
     HuggingFaceAdapter,
     ReActPlanner,
     RoleDefinition,
@@ -128,7 +128,7 @@ class ArithmeticAgents(AbstractEvaluationComposition):
         self.llm = llm
         self.with_calculator = with_calculator
 
-    def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+    def build_agent(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
         # A new registry, planner and memory on every call, so no run sees
         # another run's history.
         registry = ToolRegistry()

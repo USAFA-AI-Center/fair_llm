@@ -452,7 +452,6 @@ def test_the_one_react_planner_is_exported_from_its_module() -> None:
 # Plumbing fairlib's own modules use; not part of the package root.
 _PLUMBING_NAMES = (
     "current_generation_options",
-    "generation_options_scope",
     "MCPClient",
     "MCPToolAdapter",
     "JsonFinalAnswerStreamFilter",

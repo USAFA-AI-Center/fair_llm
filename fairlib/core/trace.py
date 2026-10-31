@@ -4,16 +4,18 @@
 from __future__ import annotations
 
 import asyncio
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Iterable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Optional, Union
 from uuid import uuid4
 
 from pydantic import BaseModel
 
+from fairlib.core.errors import ConfigurationError, InvalidAgentInputError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     AddedNullsRemovedEvent,
@@ -38,8 +40,14 @@ from fairlib.core.events import (
     ToolCallRetryEvent,
     TruncatedFinalAnswerEvent,
 )
+from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.json_utils import plain_data
-from fairlib.core.limits import exact_isinstance, exception_text, exception_type_name
+from fairlib.core.limits import (
+    exact_isinstance,
+    exception_text,
+    exception_type_name,
+    type_name,
+)
 from fairlib.core.message import Message
 from fairlib.core.persistence import (
     json_document_text,
@@ -47,10 +55,18 @@ from fairlib.core.persistence import (
     write_text_atomic,
 )
 
+if TYPE_CHECKING:
+    from fairlib.core.interfaces.agent import AbstractAgent
+
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
+
+# The recorders whose run the current context is inside, outermost first.
+_RECORDING: ContextVar[tuple["TraceRecorder", ...]] = ContextVar(
+    "fairlib_trace_recording", default=()
+)
 
 _TRACE_EVENT_TYPES: tuple[type[FairlibEvent], ...] = (
     AgentStepEvent,
@@ -194,32 +210,56 @@ class AgentRunTrace:
         return write_text_atomic(target, text)
 
 
+def _trace_input_text(user_input: Union[str, Message]) -> str:
+    if isinstance(user_input, Message):
+        if user_input.role != "user":
+            raise InvalidAgentInputError(
+                f"Expected a user Message at the agent entry point, got role={user_input.role!r}."
+            )
+        return user_input.text
+    return str(user_input)
+
+
 class TraceRecorder:
     """Subscribe to an event bus and build an append-only run trace.
+
+    A recorder records once and keeps the result on trace, None until then.
+    arun records one run of an agent. A with block records every event the bus
+    carries while it is open, for a session of several runs or a run fairlib
+    starts itself; finish then builds its trace.
 
     The trace records each event as the bus carries it. A ModelRequestEvent
     carries the rendered prompt text only when its adapter was constructed
     with capture_rendered_prompt=True; that adapter flag is the one opt-in
     for prompt text, in the trace as on the bus.
+
+    Raises:
+        ConfigurationError: When bus is not an AgentEventBus.
     """
 
     def __init__(
         self,
         bus: AgentEventBus,
         *,
-        run_id: Optional[str] = None,
         metadata: Optional[dict[str, Any]] = None,
     ) -> None:
+        if not exact_isinstance(bus, AgentEventBus):
+            raise ConfigurationError(
+                f"A TraceRecorder records an AgentEventBus; got {type_name(bus)}, "
+                "so nothing could be recorded."
+            )
         self.bus = bus
-        self.run_id = run_id or uuid4().hex
+        self.run_id = uuid4().hex
         self.metadata = dict(metadata or {})
         self.started_at = _utc_now()
+        self.trace: Optional[AgentRunTrace] = None
         self._records: list[TraceEventRecord] = []
         self._handles: list[SubscriptionHandle] = []
         self._closed = False
 
     def __enter__(self) -> "TraceRecorder":
-        self.start()
+        self._refuse_a_second_recording()
+        self._subscribe(self._record)
         return self
 
     def __exit__(
@@ -228,23 +268,27 @@ class TraceRecorder:
         exc: Optional[BaseException],
         tb: Optional[TracebackType],
     ) -> None:
-        self.stop()
+        self._unsubscribe()
 
-    def start(self) -> None:
-        if self._handles:
-            return
+    def _refuse_a_second_recording(self) -> None:
+        if self._handles or self._closed:
+            raise ConfigurationError(
+                "A TraceRecorder records one run or one with block; this one has "
+                "been used, so build a new one."
+            )
+
+    def _subscribe(self, callback: Callable[[FairlibEvent], None]) -> None:
+        self.started_at = _utc_now()
         for event_type in _TRACE_EVENT_TYPES:
-            self._handles.append(self.bus.subscribe(event_type, self.record))
+            self._handles.append(self.bus.subscribe(event_type, callback))
 
-    def stop(self) -> None:
-        if self._closed:
-            return
-        for handle in list(self._handles):
+    def _unsubscribe(self) -> None:
+        for handle in self._handles:
             self.bus.unsubscribe(handle)
         self._handles.clear()
         self._closed = True
 
-    def record(self, event: FairlibEvent) -> None:
+    def _record(self, event: FairlibEvent) -> None:
         self._records.append(
             TraceEventRecord(
                 sequence=len(self._records),
@@ -254,6 +298,15 @@ class TraceRecorder:
             )
         )
 
+    def _record_own_run(self, event: FairlibEvent) -> None:
+        # Events name no run, so the context they are emitted in does. One
+        # emitted inside another recorded run belongs to that run. One emitted
+        # outside every recorded run (a thread started with no context) cannot
+        # be attributed and is kept, since a trace never loses an event.
+        recording = _RECORDING.get()
+        if not recording or self in recording:
+            self._record(event)
+
     def finish(
         self,
         *,
@@ -261,10 +314,11 @@ class TraceRecorder:
         output: Optional[str] = None,
         error: Optional[BaseException] = None,
     ) -> AgentRunTrace:
-        self.stop()
+        """Stop recording, keep the trace on self.trace and return it."""
+        self._unsubscribe()
         status = "error" if error is not None else "ok"
         before_first_step, steps = _group_steps(self._records)
-        return AgentRunTrace(
+        self.trace = AgentRunTrace(
             run_id=self.run_id,
             status=status,
             started_at=self.started_at,
@@ -278,6 +332,73 @@ class TraceRecorder:
             before_first_step=before_first_step,
             metadata=dict(self.metadata),
         )
+        return self.trace
+
+    async def arun(
+        self,
+        agent: AbstractAgent,
+        user_input: Union[str, Message],
+        *,
+        metadata: Optional[Mapping[str, Any]] = None,
+        **arun_kwargs: Any,
+    ) -> str:
+        """Run agent once, record the run and return its answer.
+
+        self.trace holds the run's trace on every path once the run has started,
+        and a failure, the run's cancellation included (a caller's deadline), is
+        re-raised as it was. Concurrent runs of one agent each take a recorder of
+        their own, and each trace holds its own run's events. The agent's model,
+        when it declares one, delivers its events to the bus for the run. Binding
+        counts, so an agent that binds the same bus around its own run leaves it
+        bound here. metadata is added to what the recorder was built with, and
+        any other keyword goes to the agent's arun.
+
+        Raises:
+            ConfigurationError: Before arun runs, when the agent's events is not
+                this recorder's bus, its llm is not an AbstractChatModel, or the
+                recorder has been used. When arun returns NeedsInput: a traced run
+                ends in an answer or a failure, so the pause is recorded as the
+                failure.
+            InvalidAgentInputError: When user_input is a Message whose role is not
+                user, before arun runs.
+        """
+        if agent.events is not self.bus:
+            raise ConfigurationError(
+                f"{type_name(agent)}.events is not this recorder's AgentEventBus, "
+                "so the run's events would not be recorded."
+            )
+        input_text = _trace_input_text(user_input)
+        llm = agent.llm
+        if llm is not None and not exact_isinstance(llm, AbstractChatModel):
+            raise ConfigurationError(
+                f"{type_name(agent)}.llm is {type_name(llm)}, not an AbstractChatModel, "
+                "so its events cannot reach the agent's bus."
+            )
+        self._refuse_a_second_recording()
+        self.metadata.update(metadata or {})
+        bound: Optional[AbstractChatModel] = None
+        recording = _RECORDING.set((*_RECORDING.get(), self))
+        try:
+            self._subscribe(self._record_own_run)
+            if llm is not None:
+                llm.bind_event_bus(self.bus)
+                bound = llm
+            output = await agent.arun(user_input, **arun_kwargs)
+            if not isinstance(output, str):
+                raise ConfigurationError(
+                    f"{type_name(agent)}.arun returned {type_name(output)} in a traced "
+                    "run, which ends in an answer or a failure."
+                )
+        except BaseException as exc:
+            self.finish(input_text=input_text, error=exc)
+            raise
+        else:
+            self.finish(input_text=input_text, output=output)
+            return output
+        finally:
+            if bound is not None:
+                bound.unbind_event_bus(self.bus)
+            _RECORDING.reset(recording)
 
 
 def _group_steps(

@@ -220,9 +220,8 @@ async def test_trace_records_stream_start_end_but_not_chunks():
     bus = AgentEventBus()
     agent = make_agent(llm, planner_stream=True, bus=bus)
 
-    recorder = TraceRecorder(bus)
-    recorder.start()
-    await agent.arun("hi")
+    with TraceRecorder(bus) as recorder:
+        await agent.arun("hi")
     trace = recorder.finish(input_text="hi", output="done")
 
     event_types = {e.event_type for e in trace.events}

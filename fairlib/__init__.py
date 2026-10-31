@@ -41,6 +41,7 @@ from fairlib.core.message import (
     ToolCallBatch,
     coalesce_user_turns,
     current_request_index,
+    normalize_user_input,
     observation_text,
     tool_turn_violation,
 )
@@ -190,6 +191,7 @@ _LAZY_LOAD_MAP = {
     "TraceEventRecord": "fairlib.core.trace",
     "TraceRecorder": "fairlib.core.trace",
     "TraceStepRecord": "fairlib.core.trace",
+    "generation_options_scope": "fairlib.core.generation_options",
     # Prompt Engineering Infrastructure
     "PromptBuilder": "fairlib.core.prompts",
     "PromptItem": "fairlib.core.prompts",
@@ -222,7 +224,7 @@ _LAZY_LOAD_MAP = {
     "AbstractSessionRecord": "fairlib.core.interfaces.session",
     "AbstractSessionStore": "fairlib.core.interfaces.session",
     # Agent Primitives & Orchestrators
-    "BaseAgent": "fairlib.core.base_agent",
+    "AbstractAgent": "fairlib.core.interfaces.agent",
     "SimpleAgent": "fairlib.modules.agent.simple_agent",
     "WorkerAgentTool": "fairlib.modules.agent.worker_tool",
     "WorkerSubtaskInput": "fairlib.modules.agent.worker_tool",
@@ -533,6 +535,8 @@ __all__ = [
     "TraceEventRecord",
     "TraceRecorder",
     "TraceStepRecord",
+    "generation_options_scope",
+    "normalize_user_input",
     # Prompt Engineering Infrastructure
     "PromptBuilder",
     "PromptItem",
@@ -565,7 +569,7 @@ __all__ = [
     "AbstractSessionRecord",
     "AbstractSessionStore",
     # Agent Primitives & Orchestrators
-    "BaseAgent",
+    "AbstractAgent",
     "SimpleAgent",
     "WorkerAgentTool",
     "WorkerSubtaskInput",
@@ -716,6 +720,7 @@ if TYPE_CHECKING:
         SessionRegistry,
     )
     from fairlib.core.types import SessionStatus
+    from fairlib.core.generation_options import generation_options_scope
     from fairlib.core.session_log import SessionLog, TranscriptView
     from fairlib.core.session_records import (
         InputRequest,
@@ -828,7 +833,7 @@ if TYPE_CHECKING:
     from fairlib.core.types import ResponsePoolState
 
     # Agent Primitives & Orchestrators
-    from fairlib.core.base_agent import BaseAgent
+    from fairlib.core.interfaces.agent import AbstractAgent
     from fairlib.modules.agent.simple_agent import SimpleAgent
     from fairlib.modules.agent.worker_tool import (
         WorkerAgentTool,

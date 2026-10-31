@@ -3,7 +3,7 @@
 """
 Workers as tools: the adapter that makes a worker agent a typed tool.
 
-WorkerAgentTool wraps any BaseAgent as an AbstractTool, so delegating a
+WorkerAgentTool wraps any AbstractAgent as an AbstractTool, so delegating a
 subtask to a worker is an ordinary typed tool call. Register worker tools
 with a manager built by fairlib.modules.agent.worker_manager.
 build_worker_manager and a turn delegating to several independent workers
@@ -41,7 +41,6 @@ from weakref import WeakKeyDictionary
 
 from pydantic import BaseModel, Field
 
-from fairlib.core.base_agent import BaseAgent
 from fairlib.core.capability_bag import CapabilityBag, attenuate
 from fairlib.core.errors import (
     CapabilityAttenuationError,
@@ -50,6 +49,7 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.communicator import AbstractCommunicator
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool
@@ -76,7 +76,7 @@ _DELEGATION_CHAIN: ContextVar[FrozenSet[int]] = ContextVar(
 # One delegation lock per WORKER AGENT, shared by every adapter that wraps
 # it, so wrapping one agent under two tool names cannot run it
 # concurrently. Weak keys: the lock lives exactly as long as the worker.
-_WORKER_LOCKS: "WeakKeyDictionary[BaseAgent, asyncio.Lock]" = WeakKeyDictionary()
+_WORKER_LOCKS: "WeakKeyDictionary[AbstractAgent, asyncio.Lock]" = WeakKeyDictionary()
 
 
 class _NoBagRestore:
@@ -88,7 +88,7 @@ _NO_BAG_RESTORE = _NoBagRestore()
 _BagRestoreToken = Union[AbstractSecurityManager, _NoBagRestore, None]
 
 
-def _worker_lock(worker: BaseAgent) -> asyncio.Lock:
+def _worker_lock(worker: AbstractAgent) -> asyncio.Lock:
     """The delegation lock for a worker agent, created on first wrap."""
     lock = _WORKER_LOCKS.get(worker)
     if lock is None:
@@ -120,7 +120,7 @@ class WorkerSubtaskInput(BaseModel):
 
 
 class WorkerAgentTool(AbstractTool):
-    """Adapts any BaseAgent into a typed tool a manager can call.
+    """Adapts any AbstractAgent into a typed tool a manager can call.
 
     The adapter is the whole workers-as-tools trick: once a worker is a
     tool, the SimpleAgent batch loop is the fan-out engine and no second
@@ -166,7 +166,7 @@ class WorkerAgentTool(AbstractTool):
 
     def __init__(
         self,
-        worker: BaseAgent,
+        worker: AbstractAgent,
         *,
         name: str,
         description: str,
@@ -183,7 +183,7 @@ class WorkerAgentTool(AbstractTool):
         posts no summary.
 
         Args:
-            worker: The agent to delegate to. Any BaseAgent works; a
+            worker: The agent to delegate to. Any AbstractAgent works; a
                 SimpleAgent is the usual worker, and a manager
                 built by build_worker_manager works too (recursion is
                 composition; wire it with isolation).
@@ -210,9 +210,9 @@ class WorkerAgentTool(AbstractTool):
                 parent with the worker's registered tool names. A worker fed
                 by a tool source has no default and must name its grants here.
         """
-        if not isinstance(worker, BaseAgent):
+        if not isinstance(worker, AbstractAgent):
             raise ConfigurationError(
-                f"WorkerAgentTool requires a BaseAgent worker; got "
+                f"WorkerAgentTool requires an AbstractAgent worker; got "
                 f"{type(worker).__name__}."
             )
         if not isinstance(side_effect, SideEffect):
@@ -308,7 +308,7 @@ class WorkerAgentTool(AbstractTool):
 
     def _worker_model_id(self) -> Optional[str]:
         """Resolve the worker LLM model id for default spawn grants."""
-        llm = getattr(self.worker, "llm", None)
+        llm = self.worker.llm
         if llm is None:
             return None
         model = getattr(llm, "model_name", None)
@@ -349,7 +349,7 @@ class WorkerAgentTool(AbstractTool):
         # tools, each granted by name and by its required_capability tag
         # (CapabilityBag.for_tools), plus the worker's own LLM model id.
         # Paths and hosts stay empty (least privilege) unless worker_bag is set.
-        executor = getattr(self.worker, "tool_executor", None)
+        executor = self.worker.tool_executor
         registry = (
             getattr(executor, "tool_registry", None) if executor is not None else None
         )
@@ -416,7 +416,7 @@ class WorkerAgentTool(AbstractTool):
     ) -> Tuple[_BagRestoreToken, AbstractSecurityManager]:
         """Build the child manager and optionally install it on the executor.
 
-        Always returns a child_manager for ambient scoping so bare BaseAgent
+        Always returns a child_manager for ambient scoping so bare AbstractAgent
         workers (no tool_executor) still run under the attenuated bag.
         When an executor exists, its prior manager is returned for restore.
         """
@@ -424,7 +424,7 @@ class WorkerAgentTool(AbstractTool):
             BasicSecurityManager,
         )
 
-        executor = getattr(self.worker, "tool_executor", None)
+        executor = self.worker.tool_executor
         if executor is None:
             ambient = current_security_manager()
             if ambient is not None:
@@ -459,7 +459,7 @@ class WorkerAgentTool(AbstractTool):
         is None when parent_bag is unset. Replaces the whole manager on the
         executor when present rather than mutating a shared parent bag, so
         concurrent fan-out cannot race on grants. Ambient scope in acall
-        binds the child for every worker shape, including bare BaseAgent,
+        binds the child for every worker shape, including bare AbstractAgent,
         and that binding holds the child bag inside the bag of the run
         delegating to it (_child_scope).
 
@@ -525,9 +525,9 @@ class WorkerAgentTool(AbstractTool):
 
     def _restore_bag(self, previous: _BagRestoreToken) -> None:
         """Restore the worker executor's prior security manager after a run."""
-        if previous is _NO_BAG_RESTORE:
+        if isinstance(previous, _NoBagRestore):
             return
-        executor = getattr(self.worker, "tool_executor", None)
+        executor = self.worker.tool_executor
         if executor is None:
             return
         executor.security_manager = previous
@@ -561,10 +561,11 @@ class WorkerAgentTool(AbstractTool):
 
         Clears worker memory, applies capability attenuation when a parent
         bag is set, and returns a condensed WorkerSummaryResult. The answer
-        must be a non-empty str: a non-str or an empty/whitespace-only
-        answer violates the BaseAgent str return contract and raises
-        ToolInvocationError so the delegation surfaces as a named failure
-        rather than a blank observation the manager would reason against.
+        must be a non-empty str, since a delegation is one call: NeedsInput
+        cannot cross it, and anything else or an empty/whitespace-only answer
+        breaks the AbstractAgent contract. Each raises ToolInvocationError so
+        the delegation surfaces as a named failure rather than a blank
+        observation the manager would reason against.
         A child bag outside the bag of the run delegating to it raises
         CapabilityAttenuationError before the worker runs, and a worker's
         own security refusal propagates unchanged; either ends the
@@ -605,8 +606,9 @@ class WorkerAgentTool(AbstractTool):
                 if not isinstance(answer, str):
                     raise ToolInvocationError(
                         f"Worker '{self.name}' returned "
-                        f"{type(answer).__name__} from arun; the BaseAgent "
-                        f"contract requires a str final answer.",
+                        f"{type(answer).__name__} from arun; a delegation is one "
+                        f"call, so a worker's arun returns a str final answer, "
+                        f"and a NeedsInput cannot cross it.",
                         tool_name=self.name,
                         raw_output=bounded(
                             repr(answer),

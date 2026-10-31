@@ -14,10 +14,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping, MutableMapping, Optional, Self
 
-from fairlib.core.base_agent import BaseAgent, _agent_memory, _stored_agent_history
 from fairlib.core.checkpoint import AgentCheckpoint, _agent_checkpoint_from_members
 from fairlib.core.errors import ConfigurationError, FairlibError
+from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
+from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.session import AbstractSessionRecord, AbstractSessionStore
 from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import exact_isinstance, exception_text, type_name
@@ -329,6 +330,39 @@ def _storable_checkpoint(checkpoint: AbstractCheckpoint) -> AgentCheckpoint:
     return _agent_checkpoint_from_members(checkpoint)
 
 
+def _agent_memory(agent: AbstractAgent) -> AbstractMemory:
+    """Return the agent's memory, refusing one that is not an AbstractMemory.
+
+    Raises:
+        ConfigurationError: When agent.memory is missing or is not an
+            AbstractMemory, so its history cannot be read or replaced.
+    """
+    memory = getattr(agent, "memory", None)
+    if not exact_isinstance(memory, AbstractMemory):
+        raise ConfigurationError(
+            f"agent.memory is {type_name(memory)}, not an AbstractMemory, so its "
+            "history cannot be checkpointed, saved or restored."
+        )
+    return memory
+
+
+def _stored_agent_history(agent: AbstractAgent) -> list[Message]:
+    """Return the agent memory's stored_history, refusing a result that is not a list.
+
+    Raises:
+        ConfigurationError: When the memory is not an AbstractMemory, does
+            not implement stored_history, or returns something else.
+    """
+    memory = _agent_memory(agent)
+    history = memory.stored_history()
+    if not exact_isinstance(history, list):
+        raise ConfigurationError(
+            f"{type_name(memory)}.stored_history returned {type_name(history)}; "
+            "it returns a list of messages."
+        )
+    return history
+
+
 class JsonSessionStore(AbstractSessionStore):
     """Small file-backed session store using one JSON file per session.
 
@@ -484,7 +518,7 @@ class JsonSessionStore(AbstractSessionStore):
     def save_agent(
         self,
         session_id: str,
-        agent: BaseAgent,
+        agent: AbstractAgent,
         *,
         metadata: Optional[Mapping[str, Any]] = None,
         status: Optional[SessionStatus] = None,
@@ -493,15 +527,25 @@ class JsonSessionStore(AbstractSessionStore):
         return self.save(
             session_id,
             history,
-            checkpoints=agent.checkpoints,
+            checkpoints=getattr(agent, "checkpoints", ()),
             metadata=metadata,
             status=status,
         )
 
-    def restore_agent(self, session_id: str, agent: BaseAgent) -> AbstractSessionRecord:
+    def restore_agent(
+        self, session_id: str, agent: AbstractAgent
+    ) -> AbstractSessionRecord:
         record = self._load_record(self._path(session_id))
-        _agent_memory(agent).replace_history(list(record.messages))
-        agent.replace_checkpoints(record.checkpoints)
+        memory = _agent_memory(agent)
+        replace_checkpoints = getattr(agent, "replace_checkpoints", None)
+        if replace_checkpoints is None and record.checkpoints:
+            raise ConfigurationError(
+                f"Session {session_id!r} holds checkpoints, and {type_name(agent)} "
+                "has no replace_checkpoints to restore them onto."
+            )
+        memory.replace_history(list(record.messages))
+        if replace_checkpoints is not None:
+            replace_checkpoints(record.checkpoints)
         return record
 
     def search(
@@ -586,12 +630,12 @@ class SessionRegistry:
 
     def __init__(self, store: Optional[AbstractSessionStore] = None) -> None:
         self.store = store
-        self._agents: MutableMapping[str, BaseAgent] = {}
+        self._agents: MutableMapping[str, AbstractAgent] = {}
         self._lock = threading.Lock()
 
     def register(
-        self, session_id: str, agent: BaseAgent, *, recover: bool = False
-    ) -> BaseAgent:
+        self, session_id: str, agent: AbstractAgent, *, recover: bool = False
+    ) -> AbstractAgent:
         with self._lock:
             self._agents[session_id] = agent
             if recover and self.store is not None and self.store.exists(session_id):
@@ -600,7 +644,7 @@ class SessionRegistry:
                 self.store.save_agent(session_id, agent, status=SessionStatus.RUNNING)
         return agent
 
-    def get(self, session_id: str) -> Optional[BaseAgent]:
+    def get(self, session_id: str) -> Optional[AbstractAgent]:
         with self._lock:
             return self._agents.get(session_id)
 
@@ -638,7 +682,7 @@ class SessionRegistry:
                 session_id, agent, metadata=metadata, status=status
             )
 
-    def recover(self, session_id: str, agent: BaseAgent) -> AbstractSessionRecord:
+    def recover(self, session_id: str, agent: AbstractAgent) -> AbstractSessionRecord:
         if self.store is None:
             raise ConfigurationError(
                 "SessionRegistry.recover requires a session store."
@@ -652,7 +696,7 @@ class SessionRegistry:
             return sorted(self._agents)
 
 
-def _read_agent_history(agent: BaseAgent) -> list[Message]:
+def _read_agent_history(agent: AbstractAgent) -> list[Message]:
     """Return the agent memory's stored history; an agent with no memory saves none."""
     if getattr(agent, "memory", None) is None:
         return []

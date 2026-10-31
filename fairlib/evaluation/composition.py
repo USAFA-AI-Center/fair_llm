@@ -21,11 +21,11 @@ from types import MappingProxyType
 from typing import Callable, Dict, Mapping, Tuple, Union
 
 import fairlib.core.config as config_mod
-from fairlib.core.base_agent import BaseAgent
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.config import load_settings
 from fairlib.core.config_schemas import AppSettings
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.evaluation import AbstractEvaluationComposition
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
@@ -212,7 +212,7 @@ class GridComposition(AbstractEvaluationComposition):
         self._llm = llm
         self._build_planner = build_planner
 
-    def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+    def build_agent(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
         """An agent for task: tools rooted at workspace, a bag granting exactly those.
 
         A grid task lists one or more distinct tool names, each one the grid

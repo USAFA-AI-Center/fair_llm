@@ -254,8 +254,8 @@ import asyncio
 from pathlib import Path
 
 from fairlib import (
+    AbstractAgent,
     AbstractEvaluationComposition,
-    BaseAgent,
     HuggingFaceAdapter,
     ReActPlanner,
     SafeCalculatorTool,
@@ -278,7 +278,7 @@ class CalculatorAgents(AbstractEvaluationComposition):
     def __init__(self, llm):
         self.llm = llm
 
-    def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+    def build_agent(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
         registry = ToolRegistry()
         registry.register_tool(SafeCalculatorTool())
         planner = ReActPlanner(self.llm, registry)
@@ -544,7 +544,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
   * `demos/events/demo_subscribe_all.py`: Keep a timeline of every event an agent run carries with `AgentEventBus.subscribe_all`, emit your own `FairlibEvent`, and see the refusal of a subscription to the `FairlibEvent` base class.
   * `demos/events/demo_event_bus.py`: Build a live activity monitor for an agent from event-bus subscriptions alone.
   * `demos/events/demo_streaming_agent.py`: Stream an agent's model calls as typed events and pick out the final answer.
-  * `demos/events/demo_structured_trace_export.py`: Record an agent run as a trace of typed events, grouped by agent step, then a session of several runs with `TraceRecorder`, and read a failed run's trace from `agent.last_trace`.
+  * `demos/events/demo_structured_trace_export.py`: Record an agent run as a trace of typed events, grouped by agent step, then a session of several runs with a `TraceRecorder` block, and read a failed run's trace from `recorder.trace`.
 
 ### usage_telemetry
 
@@ -581,7 +581,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
   * `demos/multi_agent/demo_multi_agent_isolation.py`: Isolate a worker agent and narrow what it may do with a capability bag.
   * `demos/multi_agent/demo_worker_fanout.py`: A manager agent delegates independent subtasks to two worker agents at once.
   * `demos/multi_agent/demo_custom_communicator.py`: Write your own communicator by implementing `AbstractCommunicator`, hand it to `build_worker_manager(communicator=)`, and read the worker summary back with `receive_message`.
-  * `demos/multi_agent/demo_custom_worker_agent.py`: Write your own worker agent by subclassing `BaseAgent` (a tool-free worker, one model call per delegation, its role set through `role_description`), then let a manager delegate to it through `WorkerAgentTool` and `build_worker_manager`.
+  * `demos/multi_agent/demo_custom_worker_agent.py`: Write your own worker agent by subclassing `AbstractAgent` (a tool-free worker, one model call per delegation, its role set through `role_description`), then let a manager delegate to it through `WorkerAgentTool` and `build_worker_manager`.
   * `demos/multi_agent/demo_multi_agent_load_balancer.py`: Run several agents at once against one load-balanced model backend.
 
 ### mcp
@@ -615,11 +615,10 @@ Our comprehensive developer's guide, **"A Guide to the FAIR Agentic Framework"**
 The FAIR Agentic Framework is organized into a modular architecture. Below is an overview of the most critical components:
 
   * `core/`: Contains the architectural DNA of the framework.
-      * `interfaces/`: Abstract Base Classes defining the "contract" for every major component (`AbstractChatModel`, `AbstractPlanner`, `AbstractMemory`, `AbstractTool`, `AbstractEmbedder`, `AbstractSecurityManager`). This is the key to the framework's modularity.
+      * `interfaces/`: Abstract Base Classes defining the "contract" for every major component (`AbstractAgent`, `AbstractChatModel`, `AbstractPlanner`, `AbstractMemory`, `AbstractTool`, `AbstractEmbedder`, `AbstractSecurityManager`). This is the key to the framework's modularity.
       * `message.py`: Core conversational data structures - `Message`, `Thought`, `Action`, `Observation`, and `FinalAnswer` - that flow between all components.
       * `types.py`: Domain data types such as `Document`, `GradingCriterion`, and `FinalGrade`.
       * `prompts/`: The prompt engineering package - prompt item types in `items.py`, builders in `builders.py`, the wire models in `models.py`, and lazy re-exports of every public name from `__init__.py`.
-      * `base_agent.py`: The abstract `BaseAgent` class all agents inherit from.
       * `config.py` / `config_schemas.py`: Pydantic-validated configuration loading, and the `MCPServerConfig` schema.
   * `modules/`: Contains the concrete implementations of the interfaces.
       * `mal/`: The **Model Abstraction Layer**, with adapters for `OpenAIAdapter`, `AnthropicAdapter`, `GeminiAdapter`, `OllamaAdapter`, `HuggingFaceAdapter`, and `LoadBalancerAdapter` (distributed vLLM inference).
@@ -644,6 +643,7 @@ fair_llm/
 |   |   `-- settings.yml
 |   |-- core/
 |   |   |-- interfaces/
+|   |   |   |-- agent.py
 |   |   |   |-- chunking.py        (ChunkingStrategy)
 |   |   |   |-- communicator.py
 |   |   |   |-- embedder.py
@@ -653,7 +653,6 @@ fair_llm/
 |   |   |   |-- planner.py
 |   |   |   |-- security.py
 |   |   |   `-- tools.py
-|   |   |-- base_agent.py
 |   |   |-- config.py
 |   |   |-- config_schemas.py      (includes MCPServerConfig)
 |   |   |-- mcp_specs.py           (MCPPromptArgument, MCPPromptSpec, MCPResourceSpec)

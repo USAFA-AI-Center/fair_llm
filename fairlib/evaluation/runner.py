@@ -10,7 +10,7 @@ condition is a name recorded in the evidence; the runner never applies a
 settings overlay, so a caller that runs a variant enters settings_overlay
 (or fairlib.evaluation.conditions.applied) around the call. The overlay is process-global, so
 variants run one after another, never as concurrent cells. Each task runs through
-BaseAgent.arun_with_trace, and the run trace is the one record of what
+a TraceRecorder of its own, and the run trace is the one record of what
 happened: calls.jsonl groups the trace's event records by model call. A
 ModelRequestEvent record opens a call and carries the role sequence and,
 when the adapter captures it, the rendered prompt; the ModelInvocationEvent
@@ -69,7 +69,6 @@ from typing import (
     cast,
 )
 
-from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import (
     ConfigurationError,
     DegradedResponse,
@@ -91,6 +90,7 @@ from fairlib.core.events import (
     ToolCallPreEvent,
     TruncatedFinalAnswerEvent,
 )
+from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.evaluation import AbstractEvaluationComposition
 from fairlib.core.json_utils import plain_data, read_json_strict
 from fairlib.core.limits import (
@@ -106,7 +106,7 @@ from fairlib.core.persistence import write_text_atomic
 from fairlib.core.prompts.schema_render import example_placeholder
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_input_schema import input_json_schema
-from fairlib.core.trace import AgentRunTrace
+from fairlib.core.trace import AgentRunTrace, TraceRecorder
 from fairlib.core.types import TaskSpec, _plain_name
 
 __all__ = [
@@ -388,7 +388,7 @@ def _count(events: Sequence[FairlibEvent], kind: type) -> int:
     return sum(1 for event in events if isinstance(event, kind))
 
 
-def _tool_fields(agent: BaseAgent) -> Optional[Dict[str, FrozenSet[str]]]:
+def _tool_fields(agent: AbstractAgent) -> Optional[Dict[str, FrozenSet[str]]]:
     """Each tool's top-level input keys, read from the agent's executor registry.
 
     Read outside a run, so it holds the registered tools only: a tool source's
@@ -398,7 +398,7 @@ def _tool_fields(agent: BaseAgent) -> Optional[Dict[str, FrozenSet[str]]]:
     row then records placeholder_inputs as None (shown as "-"), never as a
     measured 0.
     """
-    executor = getattr(agent, "tool_executor", None)
+    executor = agent.tool_executor
     if not isinstance(executor, ToolExecutor):
         return None
     fields: Dict[str, FrozenSet[str]] = {}
@@ -632,8 +632,8 @@ def _built_agent(
     composition: AbstractEvaluationComposition,
     task: TaskSpec,
     workspace: Path,
-    built: weakref.WeakValueDictionary[int, BaseAgent],
-) -> BaseAgent:
+    built: weakref.WeakValueDictionary[int, AbstractAgent],
+) -> AbstractAgent:
     """The new agent composition builds for one run of task, checked.
 
     built holds every agent this cell's composition returned, weakly and by
@@ -643,7 +643,7 @@ def _built_agent(
     Raises:
         ConfigurationError: When build_agent raises an exception that is
             not a FairlibError or an ImportError (it is wrapped, naming its
-            type and text), the result is not a BaseAgent, or it is an agent
+            type and text), the result is not an AbstractAgent, or it is an agent
             the composition returned before in this cell (a reused agent
             carries one run's memory into the next).
         FairlibError: The composition's own, as it raised it.
@@ -658,9 +658,9 @@ def _built_agent(
             f"{type_name(composition)}.build_agent raised "
             f"{exception_type_name(exc)}: {exception_text(exc)}"
         ) from exc
-    if not exact_isinstance(agent, BaseAgent):
+    if not exact_isinstance(agent, AbstractAgent):
         raise ConfigurationError(
-            f"{type_name(composition)}.build_agent must return a BaseAgent; got "
+            f"{type_name(composition)}.build_agent must return an AbstractAgent; got "
             f"{type_name(agent)}."
         )
     if built.get(id(agent)) is agent:
@@ -673,8 +673,8 @@ def _built_agent(
     return agent
 
 
-def _agent_bus(agent: BaseAgent) -> AgentEventBus:
-    """The bus agent's run publishes on (BaseAgent.events), checked.
+def _agent_bus(agent: AbstractAgent) -> AgentEventBus:
+    """The bus agent's run publishes on (AbstractAgent.events), checked.
 
     Raises:
         ConfigurationError: When the agent has no bus, or its events is not
@@ -712,7 +712,7 @@ async def _run_task(
     composition: AbstractEvaluationComposition,
     task: TaskSpec,
     task_timeout_seconds: float,
-    built: weakref.WeakValueDictionary[int, BaseAgent],
+    built: weakref.WeakValueDictionary[int, AbstractAgent],
 ) -> Tuple[TaskResult, List[Dict[str, Any]], float]:
     """Run one task in a fresh workspace.
 
@@ -721,21 +721,19 @@ async def _run_task(
     counts come from the agent's own bus, subscribed after the agent is
     built and unsubscribed when the run and its checker are done. A failure
     of the run, or of the checker, is a recorded result (its type and text
-    on the row, and a warning), and so is a ConfigurationError for a run
-    that returns, or leaves on last_trace, something that is not an
-    AgentRunTrace; a failure to build the workspace or the agent, or a
-    refused agent (_built_agent, _agent_bus), is the harness's own and
-    propagates.
+    on the row, and a warning); a failure to build the workspace or the
+    agent, or a refused agent (_built_agent, _agent_bus), is the harness's
+    own and propagates.
     """
     counted: List[FairlibEvent] = []
     with tempfile.TemporaryDirectory(prefix="fairlib-eval-") as tmp:
         workspace = _fresh_workspace(task, Path(tmp).resolve() / "workspace")
         agent = _built_agent(composition, task, workspace, built)
         bus = _agent_bus(agent)
+        recorder = TraceRecorder(bus)
         tool_fields = _tool_fields(agent)
         answer: Optional[str] = None
         error: Optional[BaseException] = None
-        trace: Optional[AgentRunTrace] = None
         handles: List[SubscriptionHandle] = []
         wall = 0.0
         success = False
@@ -744,31 +742,13 @@ async def _run_task(
                 handles.append(bus.subscribe(kind, counted.append))
             started = time.monotonic()
             try:
-                run = agent.arun_with_trace(task.prompt)
+                run = recorder.arun(agent, task.prompt)
                 if task_timeout_seconds > 0:
-                    trace = await asyncio.wait_for(run, timeout=task_timeout_seconds)
+                    answer = await asyncio.wait_for(run, timeout=task_timeout_seconds)
                 else:
-                    trace = await run
-                if not exact_isinstance(trace, AgentRunTrace):
-                    raise ConfigurationError(
-                        f"{type_name(agent)}.arun_with_trace returned "
-                        f"{type_name(trace)}, not an AgentRunTrace."
-                    )
-                answer = trace.output
+                    answer = await run
             except Exception as exc:  # noqa: BLE001 - a failed task is a recorded result
                 error = exc
-                # The run stores its trace on last_trace before the failure, or
-                # the deadline's cancellation, propagates.
-                trace = agent.last_trace
-                if trace is not None and not exact_isinstance(trace, AgentRunTrace):
-                    # The refusal is the row's error, and its text keeps the
-                    # run's failure, because a row holds one error.
-                    error = ConfigurationError(
-                        f"{type_name(agent)}.last_trace is {type_name(trace)}, not "
-                        "an AgentRunTrace, after the run ended with "
-                        f"{exception_type_name(exc)}: {exception_text(exc)}"
-                    )
-                    trace = None
                 logger.warning(
                     "task %s ended with %s: %s",
                     task.task_id,
@@ -789,7 +769,7 @@ async def _run_task(
                     )
         finally:
             _unsubscribe(bus, handles)
-    calls = _group_calls(_trace_records(trace))
+    calls = _group_calls(_trace_records(recorder.trace))
     retry_after = max(
         (
             float(event.retry_after)
@@ -1012,7 +992,7 @@ async def arun_cell(
             holds an evidence file that is not a regular file; a task's
             fixture tree is refused or holds the cell's evidence directory;
             or build_agent raises an exception that is not a FairlibError or
-            an ImportError, returns something that is not a BaseAgent,
+            an ImportError, returns something that is not an AbstractAgent,
             returns an agent it returned before in this cell, or returns an
             agent with no event bus.
         FairlibError: An error build_agent raised, as it raised it.
@@ -1045,7 +1025,9 @@ async def arun_cell(
         "repetition": repetition,
     }
     where = label if condition is None else f"{condition}/{label}"
-    built: weakref.WeakValueDictionary[int, BaseAgent] = weakref.WeakValueDictionary()
+    built: weakref.WeakValueDictionary[int, AbstractAgent] = (
+        weakref.WeakValueDictionary()
+    )
     results: List[TaskResult] = []
     directory.mkdir(parents=True, exist_ok=True)
     # cell.json is written last and marks a finished cell, so an earlier

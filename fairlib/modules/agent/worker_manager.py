@@ -95,7 +95,7 @@ def _propagate_security_manager(
         visited.add(worker_id)
         executor = getattr(tool.worker, "tool_executor", None)
         if executor is None:
-            # Bare BaseAgent workers have no executor to pre-install onto;
+            # Bare AbstractAgent workers have no executor to pre-install onto;
             # WorkerAgentTool.acall binds the attenuated child via
             # security_manager_scope (ambient contextvar) for that path.
             logger.debug(
@@ -334,7 +334,7 @@ def build_worker_manager(
     over a fresh registry holding worker_tools.
     Multi-worker delegation in one turn is therefore an ordinary
     ToolCallBatch with the loop's usual scheduling, observation, event, and
-    guard behavior. The returned manager is itself a BaseAgent, so it can
+    guard behavior. The returned manager is itself an AbstractAgent, so it can
     be wrapped in a WorkerAgentTool and delegated to by an outer manager.
 
     One event bus is shared between the executor and the agent: the

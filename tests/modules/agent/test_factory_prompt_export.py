@@ -8,8 +8,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from pydantic import BaseModel
 
-from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
@@ -2053,8 +2053,8 @@ def test_checking_entry_names_in_a_large_config_is_linear():
     assert time.perf_counter() - started < 2.0
 
 
-class _BareWorker(BaseAgent):
-    """A worker that is a BaseAgent without being a SimpleAgent."""
+class _BareWorker(AbstractAgent):
+    """A worker that is an AbstractAgent without being a SimpleAgent."""
 
     async def arun(self, user_input: str | Message, *, resume: bool = False) -> str:
         return "done"

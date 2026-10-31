@@ -13,12 +13,13 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from fairlib.core.base_agent import BaseAgent
 from fairlib.core.checkpoint import AgentCheckpoint
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
+from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.session import AbstractSessionStore
 from fairlib.core.message import (
     Message,
@@ -26,18 +27,27 @@ from fairlib.core.message import (
 )
 from fairlib.core.session import JsonSessionStore, SessionRecord
 from fairlib.core.types import SessionStatus
+from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.memory.summarization import SummarizingMemory
 
 _WHEN = "2026-01-01T00:00:00+00:00"
 
 
-class _Agent(BaseAgent):
-    def __init__(self, memory: Any) -> None:
-        self.memory = memory
+class _Agent(SimpleAgent):
+    """A SimpleAgent that never runs: these tests read its memory and checkpoints."""
 
-    async def arun(self, user_input, **kwargs):  # type: ignore[override]
-        return str(user_input)
+    def __init__(self, memory: Any) -> None:
+        super().__init__(
+            MagicMock(spec=AbstractChatModel),
+            MagicMock(
+                spec=AbstractPlanner,
+                tool_registry=None,
+                llm=None,
+                max_actions_per_turn=None,
+            ),
+            memory,
+        )
 
 
 def _turns(count: int) -> list[Message]:
@@ -628,7 +638,7 @@ class _DictSessionStore(AbstractSessionStore):
     def save_agent(
         self,
         session_id: str,
-        agent: BaseAgent,
+        agent: AbstractAgent,
         *,
         metadata: Any = None,
         status: Any = None,
@@ -640,7 +650,7 @@ class _DictSessionStore(AbstractSessionStore):
             metadata=metadata,
         )
 
-    def restore_agent(self, session_id: str, agent: BaseAgent) -> SessionRecord:
+    def restore_agent(self, session_id: str, agent: AbstractAgent) -> SessionRecord:
         record = self.load(session_id)
         agent.memory.replace_history(list(record.messages))  # type: ignore[attr-defined]
         agent.replace_checkpoints(record.checkpoints)

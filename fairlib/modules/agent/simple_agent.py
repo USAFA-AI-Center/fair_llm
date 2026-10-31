@@ -10,16 +10,18 @@ handed to the consumer's async validator and, on rejection, rewritten by a
 direct model call that keeps the run's history; the planner and tools do
 not re-run, and rejected answers never reach memory.
 
-The per-step machinery lives in sibling modules: turn_normalize (input and
-plan shapes), hooks (lifecycle interception), tool_retry (re-dispatch),
+The per-step machinery lives in sibling modules: turn_normalize (plan
+shapes), hooks (lifecycle interception), tool_retry (re-dispatch),
 verification (post-action checks), and screening (the shared outcome shape).
 """
 
 import dataclasses
 import difflib
+from pathlib import Path
 from typing import (
     Any,
     Dict,
+    Iterable,
     List,
     Mapping,
     NamedTuple,
@@ -29,8 +31,8 @@ from typing import (
     Union,
 )
 
-from fairlib.core.base_agent import BaseAgent
 from fairlib.core.budget import CostBudget, require_cost_budget
+from fairlib.core.checkpoint import AgentCheckpoint, _agent_checkpoint_from_members
 from fairlib.core.errors import (
     ConfigurationError,
     DegradedResponse,
@@ -58,8 +60,13 @@ from fairlib.core.events import (
     Validator,
     Verdict,
 )
-from fairlib.core.generation_options import checked_generation_options
+from fairlib.core.generation_options import (
+    checked_generation_options,
+    generation_options_scope,
+)
 from fairlib.core.interfaces.action_verifier import ActionVerifier
+from fairlib.core.interfaces.agent import AbstractAgent
+from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
 from fairlib.core.interfaces.lifecycle_hooks import (
     AbstractLifecycleHooks,
     LifecycleHookRunner,
@@ -89,9 +96,15 @@ from fairlib.core.message import (
     ToolCallBatch,
     Usage,
     coalesce_user_turns,
+    normalize_user_input,
     tool_turn_violation,
 )
 from fairlib.core.model_invocation import reply_usage
+from fairlib.core.session import (
+    _agent_memory,
+    _stored_agent_history,
+)
+from fairlib.core.session_records import ResumeInput
 from fairlib.core.streaming import consume_model_stream
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_observations import (
@@ -108,7 +121,7 @@ from fairlib.modules.agent.hooks import (
 )
 from fairlib.modules.agent.screening import ToolCallScreeningOutcome, feedback_cap
 from fairlib.modules.agent.tool_retry import retry_retryable_tool_failures
-from fairlib.modules.agent.turn_normalize import normalize_step, normalize_user_input
+from fairlib.modules.agent.turn_normalize import normalize_step
 from fairlib.modules.agent.verification import verify_observation
 
 logger = get_logger(__name__)
@@ -228,12 +241,23 @@ def require_shared_llm(planner: AbstractPlanner, llm: AbstractChatModel) -> None
         )
 
 
-class SimpleAgent(BaseAgent):
+class SimpleAgent(AbstractAgent):
     """
     An agent that uses a planner to reason and act in a loop. It can be
     configured to be stateful (for conversations) or stateless (for
     single-task execution as a worker).
     """
+
+    # The bus the events property holds, set once by the constructor.
+    _events: AgentEventBus
+
+    # The value set on this agent, or None while unset; role_description
+    # reads it, and falls back to _default_role_description when unset.
+    _role_description: Optional[str] = None
+
+    # The checkpoints save_state recorded, oldest first; an agent that never
+    # saved one holds this empty default.
+    _checkpoints: Sequence[AbstractCheckpoint] = ()
 
     # Construction
 
@@ -350,9 +374,14 @@ class SimpleAgent(BaseAgent):
             raise ConfigurationError(
                 f"memory must be an AbstractMemory; got {type_name(memory)}."
             )
+        # The contract declares each of these four as optional, as plain
+        # attributes; this agent always has them, and holds three behind
+        # properties whose setters check what they are given.
         # The events setter refuses a non-bus here, before anything binds.
-        self.events = events if events is not None else AgentEventBus()
-        self.llm = llm
+        self.events = (  # pyright: ignore[reportIncompatibleVariableOverride]
+            events if events is not None else AgentEventBus()
+        )
+        self.llm: AbstractChatModel = llm  # pyright: ignore[reportIncompatibleVariableOverride]
         # The planner's count is checked against the operator's limit, so the
         # limit is resolved before the first planner.
         self._max_actions_per_turn_limit = exact_int(
@@ -374,8 +403,8 @@ class SimpleAgent(BaseAgent):
         self.memory = memory
         self.max_steps = max_steps
         self.stateless = stateless
-        self.tool_executor = tool_executor
-        self.role_description = role_description
+        self.tool_executor = tool_executor  # pyright: ignore[reportIncompatibleVariableOverride]
+        self.role_description = role_description  # pyright: ignore[reportIncompatibleVariableOverride]
 
         # The budget is checked first, then bound to the model (which
         # refuses a second budget), and only then attached to the bus, so a
@@ -527,7 +556,48 @@ class SimpleAgent(BaseAgent):
             security.bind_event_bus(self.events)
         self._tool_executor = executor
 
-    @BaseAgent.role_description.setter
+    @property
+    def events(self) -> AgentEventBus:
+        """The bus the agent's run publishes on, which its collaborators bind to.
+
+        It is set once, to an AgentEventBus, since a second bus would leave the
+        collaborators publishing where its subscribers no longer listen.
+        """
+        return self._events
+
+    @events.setter
+    def events(self, bus: AgentEventBus) -> None:
+        """Set the agent's bus once; setting the same bus again changes nothing.
+
+        Raises:
+            ConfigurationError: When bus is not an AgentEventBus, or when the
+                agent already has a different bus; the agent keeps the bus it had.
+        """
+        if not exact_isinstance(bus, AgentEventBus):
+            raise ConfigurationError(
+                f"agent.events must be an AgentEventBus; got {type_name(bus)}."
+            )
+        held = getattr(self, "_events", None)
+        if held is bus:
+            return
+        if held is not None:
+            raise ConfigurationError(
+                f"{type_name(self)} already has an event bus; its events is set "
+                "once and cannot be replaced by another bus."
+            )
+        self._events = bus
+
+    @property
+    def role_description(self) -> str:
+        """The agent's description of itself, shown to a manager for a worker.
+
+        A value the agent holds wins; otherwise it is _default_role_description.
+        """
+        if self._role_description is not None:
+            return self._role_description
+        return self._default_role_description()
+
+    @role_description.setter
     def role_description(self, value: Optional[str]) -> None:
         """Set the agent's role: the planner's role definition and the rewrite's system message.
 
@@ -563,11 +633,81 @@ class SimpleAgent(BaseAgent):
         )
         self._role_description = None
 
+    # Checkpoints
+
+    @property
+    def checkpoints(self) -> Tuple[AbstractCheckpoint, ...]:
+        """The checkpoints save_state recorded on this agent, oldest first."""
+        return tuple(self._checkpoints)
+
+    def replace_checkpoints(self, checkpoints: Iterable[AbstractCheckpoint]) -> None:
+        """Replace the agent's recorded checkpoints with the given ones, oldest first.
+
+        A session store restoring an agent calls it with the stored
+        checkpoints, beside the memory's replace_history for the history.
+        The sequence is read once into a tuple, so a later change to the
+        caller's list does not reach the agent.
+
+        Raises:
+            ConfigurationError: Naming the position and the type, when an
+                entry is not an AbstractCheckpoint; the agent keeps the
+                checkpoints it had.
+        """
+        replaced = tuple(checkpoints)
+        for index, checkpoint in enumerate(replaced):
+            if not exact_isinstance(checkpoint, AbstractCheckpoint):
+                raise ConfigurationError(
+                    f"replace_checkpoints entry {index} is {type_name(checkpoint)}, "
+                    "not an AbstractCheckpoint."
+                )
+        self._checkpoints = replaced
+
+    def save_state(
+        self,
+        path: str | Path | None = None,
+        *,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> AbstractCheckpoint:
+        """Record the current history length as a checkpoint; load_state truncates back to it."""
+
+        checkpoint = AgentCheckpoint(
+            history_length=len(_stored_agent_history(self)),
+            metadata=dict(metadata or {}),
+        )
+        self._checkpoints = (*self._checkpoints, checkpoint)
+        if path is not None:
+            checkpoint.save(path)
+        return checkpoint
+
+    def load_state(
+        self, checkpoint: AbstractCheckpoint | Mapping[str, Any] | str | Path
+    ) -> AbstractCheckpoint:
+        """Rewind this agent's memory to a saved checkpoint position."""
+
+        if isinstance(checkpoint, (str, Path)):
+            loaded = AgentCheckpoint.load(checkpoint)
+        elif isinstance(checkpoint, AgentCheckpoint):
+            loaded = checkpoint
+        elif isinstance(checkpoint, AbstractCheckpoint):
+            loaded = _agent_checkpoint_from_members(checkpoint)
+        else:
+            loaded = AgentCheckpoint.from_dict(checkpoint)
+        self._truncate_history_to(loaded.history_length)
+        return loaded
+
+    def _truncate_history_to(self, history_length: int) -> None:
+        if history_length < 0:
+            raise InvalidAgentInputError(
+                "checkpoint history_length must be non-negative."
+            )
+        history = _stored_agent_history(self)
+        _agent_memory(self).replace_history(history[:history_length])
+
     # Public API - the single entry point
 
     async def arun(
         self,
-        user_input: Union[str, Message],
+        user_input: Union[str, Message, ResumeInput],
         *,
         resume: bool = False,
         validator: Optional[Validator] = None,
@@ -601,6 +741,7 @@ class SimpleAgent(BaseAgent):
                 with role="user". The Message form lets callers attach
                 importance="pinned" or metadata to the user turn so
                 those signals survive summarization in SummarizingMemory.
+                This agent does not pause, so it refuses a ResumeInput.
             resume: When True, continue from existing memory without
                 appending another user turn (orchestration crash resume).
             validator: Optional async callable receiving the final
@@ -644,8 +785,8 @@ class SimpleAgent(BaseAgent):
                 vocabulary is refused before any model call.
 
         Raises:
-            InvalidAgentInputError: when user_input is a Message whose
-                role is not "user", or when validator is set and
+            InvalidAgentInputError: when user_input is a ResumeInput or a
+                Message whose role is not "user", or when validator is set and
                 max_retries < 0. max_retries is not validated when
                 validator is None.
             PlannerParseError: when the planner fails to produce a
@@ -715,31 +856,34 @@ class SimpleAgent(BaseAgent):
             The agent's final answer as a string. Never returns a
             placeholder or apology copy on failure; failures raise.
         """
-        # The model delivers its events to this agent's bus for the run only:
-        # bound on entry, unbound on every exit, so an idle agent's bus hears
-        # nothing from another agent's run on a shared model.
-        self.llm.bind_event_bus(self.events)
-        try:
-            # What the run's entry refuses starts no run: no begin_run, no
-            # source opened and no on_run_start for a call that never got to run.
-            generation_options = checked_generation_options(generation_options)
-            user_msg, current_request = normalize_user_input(user_input)
-            # The executor owns the run's duties: its id, the security
-            # binding, begin_run, the tool sources and every tool's on_run_start.
-            async with self.tool_executor.run():
-                return await self._arun_in_run(
-                    user_msg,
-                    current_request,
-                    resume=resume,
-                    validator=validator,
-                    action_verifier=action_verifier,
-                    lifecycle_hooks=lifecycle_hooks,
-                    max_retries=max_retries,
-                    similarity_threshold=similarity_threshold,
-                    generation_options=generation_options,
-                )
-        finally:
-            self.llm.unbind_event_bus(self.events)
+        # Every model call the run causes reads the options from this scope, a
+        # delegated worker's and a tool's own included.
+        with generation_options_scope(generation_options):
+            # The model delivers its events to this agent's bus for the run only:
+            # bound on entry, unbound on every exit, so an idle agent's bus hears
+            # nothing from another agent's run on a shared model.
+            self.llm.bind_event_bus(self.events)
+            try:
+                # What the run's entry refuses starts no run: no begin_run, no
+                # source opened and no on_run_start for a call that never got to run.
+                generation_options = checked_generation_options(generation_options)
+                user_msg, current_request = normalize_user_input(user_input)
+                # The executor owns the run's duties: its id, the security
+                # binding, begin_run, the tool sources and every tool's on_run_start.
+                async with self.tool_executor.run():
+                    return await self._arun_in_run(
+                        user_msg,
+                        current_request,
+                        resume=resume,
+                        validator=validator,
+                        action_verifier=action_verifier,
+                        lifecycle_hooks=lifecycle_hooks,
+                        max_retries=max_retries,
+                        similarity_threshold=similarity_threshold,
+                        generation_options=generation_options,
+                    )
+            finally:
+                self.llm.unbind_event_bus(self.events)
 
     async def _arun_in_run(
         self,

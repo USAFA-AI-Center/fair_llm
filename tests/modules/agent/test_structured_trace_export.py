@@ -5,9 +5,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from pydantic import BaseModel
 
-from fairlib.core.base_agent import BaseAgent
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool
@@ -22,8 +21,10 @@ from fairlib.core.message import (
 )
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.trace import TraceRecorder
 from fairlib.core.types import SideEffect, TextResult, ToolOutput
 from fairlib.modules.agent.simple_agent import SimpleAgent
+from tests.evaluation.conftest import ScriptedChatModel
 
 
 def _fixed_output_tool(tool_name, schema, output):
@@ -79,7 +80,7 @@ async def test_arun_with_trace_returns_append_only_event_trace():
     tool_executor = _real_executor(
         _fixed_output_tool("lookup", _QueryInput, "observation")
     )
-    llm = MagicMock(spec=AbstractChatModel)
+    llm = ScriptedChatModel([])
     memory = _ListMemory()
 
     calls = iter(
@@ -107,7 +108,11 @@ async def test_arun_with_trace_returns_append_only_event_trace():
     )
 
     agent = SimpleAgent(llm, planner, memory, tool_executor=tool_executor, max_steps=3)
-    trace = await agent.arun_with_trace("explain it", trace_metadata={"demo": True})
+    recorder = TraceRecorder(agent.events)
+    answer = await recorder.arun(agent, "explain it", metadata={"demo": True})
+    trace = recorder.trace
+
+    assert answer == "done"
 
     assert trace.status == "ok"
     assert trace.output == "done"
@@ -143,7 +148,7 @@ async def test_batch_turn_tool_events_bucket_under_the_agent_step():
         _fixed_output_tool("a", StringInput, "obs-a"),
         _fixed_output_tool("b", StringInput, "obs-b"),
     )
-    llm = MagicMock(spec=AbstractChatModel)
+    llm = ScriptedChatModel([])
     memory = _ListMemory()
 
     calls = iter(
@@ -171,7 +176,9 @@ async def test_batch_turn_tool_events_bucket_under_the_agent_step():
     )
 
     agent = SimpleAgent(llm, planner, memory, tool_executor=tool_executor, max_steps=3)
-    trace = await agent.arun_with_trace("go")
+    recorder = TraceRecorder(agent.events)
+    await recorder.arun(agent, "go")
+    trace = recorder.trace
 
     tool_events = [
         e
@@ -215,7 +222,7 @@ async def test_batch_turn_tool_events_bucket_under_the_agent_step():
     assert "step" in PlannerParseErrorEvent.__dataclass_fields__
 
 
-class _StuckAgent(BaseAgent):
+class _StuckAgent(AbstractAgent):
     async def arun(self, user_input):
         from fairlib.core.events import AgentStepEvent
 
@@ -228,9 +235,10 @@ class _StuckAgent(BaseAgent):
 async def test_a_cancelled_run_stores_its_trace_before_the_cancellation_propagates():
     agent = _StuckAgent()
     agent.events = AgentEventBus()
+    recorder = TraceRecorder(agent.events)
     with pytest.raises(asyncio.TimeoutError):
-        await asyncio.wait_for(agent.arun_with_trace("go"), timeout=0.1)
-    trace = agent.last_trace
+        await asyncio.wait_for(recorder.arun(agent, "go"), timeout=0.1)
+    trace = recorder.trace
     assert trace is not None
     assert trace.status == "error"
     assert trace.error_type == "CancelledError"

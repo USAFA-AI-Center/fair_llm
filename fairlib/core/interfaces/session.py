@@ -14,7 +14,7 @@ from fairlib.core.message import Message
 from fairlib.core.types import SessionStatus
 
 if TYPE_CHECKING:
-    from fairlib.core.base_agent import BaseAgent
+    from fairlib.core.interfaces.agent import AbstractAgent
 
 
 CheckpointT = TypeVar(
@@ -159,7 +159,7 @@ class AbstractSessionStore(abc.ABC):
     def save_agent(
         self,
         session_id: str,
-        agent: "BaseAgent",
+        agent: "AbstractAgent",
         *,
         metadata: Optional[Mapping[str, Any]] = None,
         status: Optional[SessionStatus] = None,
@@ -172,7 +172,7 @@ class AbstractSessionStore(abc.ABC):
 
     @abc.abstractmethod
     def restore_agent(
-        self, session_id: str, agent: "BaseAgent"
+        self, session_id: str, agent: "AbstractAgent"
     ) -> AbstractSessionRecord:
         """Replace the agent's history and checkpoints with the stored ones.
 

@@ -11,13 +11,52 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- **Breaking:** `AbstractAgent` in `fairlib.core.interfaces.agent` is the agent contract, and `BaseAgent` and
+  `fairlib.core.base_agent` do not exist. It holds one abstract member, `arun(user_input, *, resume=False)`, and declares
+  plain attributes that default to None: `events`, `tool_executor`, `llm`, `role_description`, `agent_id` and
+  `session_log`. `session_log` holds None on every shipped agent. A bus an agent declares carries one `AgentStepEvent` per
+  step. Migration: subclass `AbstractAgent` for `BaseAgent`, and set what the agent has as plain attributes.
+- **Breaking:** `AbstractAgent.arun` returns a `str` or a `NeedsInput` and takes a `ResumeInput`: an agent that pauses
+  returns `NeedsInput` and takes `ResumeInput` on a later `arun`, and how it stores that is its own. `SimpleAgent.arun` keeps
+  its own `str` return and refuses a `ResumeInput` with `InvalidAgentInputError`, so a caller of `SimpleAgent` reads a
+  `str`. A caller typed on `AbstractAgent` narrows. `TraceRecorder.arun` and `CheckpointWorkRunner.run_one` refuse a
+  `NeedsInput` with `ConfigurationError`, an evaluation records that as the task's failure, and `WorkerAgentTool` raises
+  `ToolInvocationError`. Migration: a function typed on `AbstractAgent` checks `isinstance(outcome, NeedsInput)` before it
+  reads an answer.
+- **Breaking:** `TraceRecorder` owns a run's trace, and fairlib writes nothing on an agent. `await recorder.arun(agent,
+  user_input, *, metadata=None, **arun_kwargs)` runs any `AbstractAgent` on the recorder's bus, carries a declared `llm`'s
+  events to that bus for the run and returns the answer. `recorder.trace` holds the run's trace on every path once the run
+  has started, and a failure or a cancellation is re-raised as it was. `arun_with_trace` and `last_trace` do not exist.
+  A recorder records once, and a second use raises `ConfigurationError`.
+  Concurrent runs of one agent take a recorder each, and each trace holds its own run's events; an event emitted outside
+  every recorded run, as from a thread started with no context, cannot be attributed and reaches each of them.
+  `TraceRecorder(bus)` refuses anything but an `AgentEventBus` with `ConfigurationError`, and `arun` refuses, before the run,
+  an agent whose `events` is not that bus or whose `llm` is not really an `AbstractChatModel`, a mock made with
+  `spec=AbstractChatModel` included. `start`, `stop`, `record` and the `run_id` keyword are off `TraceRecorder`: a
+  `with TraceRecorder(bus)` block records a session of runs, and `finish` builds its trace. Migration:
+  `trace = await agent.arun_with_trace(question)` is `recorder = TraceRecorder(agent.events)`,
+  `answer = await recorder.arun(agent, question)` and `trace = recorder.trace`, and `agent.last_trace` after a failed run
+  is `recorder.trace`.
+- **Breaking:** `generation_options` is off the agent contract, and only `SimpleAgent.arun` takes it. No class wraps an
+  `arun` when it is defined, and a custom agent's `arun` opens no scope. The chat model reads the run's options from
+  `generation_options_scope`, exported from the root, so a delegated worker of any type carries its manager's. Migration:
+  drop the keyword from a custom `arun`, and wrap the call in `with generation_options_scope(options):` where a caller
+  passed it to a custom agent.
+- **Breaking:** `normalize_user_input` is in `fairlib.core.message`, exported from the root, and its messages name no
+  shipped agent. It refuses anything but a non-empty `str` or a user `Message`. `fairlib.modules.agent.turn_normalize` holds
+  `normalize_step` alone. Migration: `from fairlib import normalize_user_input`.
+- **Breaking:** `save_state`, `load_state`, `checkpoints` and `replace_checkpoints` are `SimpleAgent`'s, and so are the
+  one-shot `events` setter and the `role_description` property. On a custom agent `events` and `role_description` are plain
+  attributes, read None when unset, and `agent.events` no longer raises. `JsonSessionStore.save_agent` and `restore_agent`
+  read a custom agent's `memory`, and `restore_agent` refuses a record holding checkpoints with `ConfigurationError` when
+  the agent has no `replace_checkpoints`, before it changes the history. Migration: a custom agent that checkpoints holds
+  those members itself or uses `SimpleAgent`.
 - **Breaking:** the trace records are concrete classes fairlib owns: `AgentRunTrace`, `TraceStepRecord` and
   `TraceEventRecord` in `fairlib.core.trace`. `AbstractAgentRunTrace`, `AbstractTraceEventRecord`,
-  `AbstractTraceStepRecord` and `fairlib.core.interfaces.trace` do not exist, and `BaseAgent.last_trace`,
-  `arun_with_trace` and `TraceRecorder.finish` name `AgentRunTrace`. An adopter reads a trace, or subscribes to the bus,
+  `AbstractTraceStepRecord` and `fairlib.core.interfaces.trace` do not exist, and `TraceRecorder.trace` and
+  `TraceRecorder.finish` name `AgentRunTrace`. An adopter reads a trace, or subscribes to the bus,
   and does not write a trace class. Migration: annotate with the concrete names, which `fairlib` exports, and turn a custom
-  trace class into a subscriber. `arun_cell` records an agent that returns, or leaves on `last_trace`, anything else as
-  that task's failure, a `ConfigurationError` naming the type on the task's row, and the cell goes on to its next task.
+  trace class into a subscriber.
 - **Breaking:** `AgentRunTrace.save` is async and does its work in a worker thread. It stays atomic and still refuses
   metadata that is not JSON with `ConfigurationError`, writing nothing. Migration: `trace.save(path)` is
   `await trace.save(path)`, and a sync caller writes `asyncio.run(trace.save(path))`.
@@ -328,7 +367,7 @@ project follows Semantic Versioning 2.0.0 as
   construction, which ends the run in `LoopGuardStoppedError`.
 - `demos/events/demo_event_bus.py` shows `EventBusError` refusing a subscription to an event name given as text, and
   runs on qwen25-7b with greedy decoding; `demos/events/demo_structured_trace_export.py` reads a run that raised
-  `MaxStepsExceeded` from `agent.last_trace`, whose steps are `TraceStepRecord`s of `TraceEventRecord`s.
+  `MaxStepsExceeded` from `recorder.trace`, whose steps are `TraceStepRecord`s of `TraceEventRecord`s.
 - `demos/usage_telemetry/demo_agent_usage_telemetry.py` shows `TruncatedFinalAnswerEvent` on a whole answer whose
   call stopped on LENGTH, and the `limits.agent.length_retry_max_tokens_step` / `length_retry_max_tokens_ceiling`
   policy asking a cut turn again; the run that ended in `PlannerParseError` is gone (that is
@@ -494,11 +533,11 @@ project follows Semantic Versioning 2.0.0 as
   `python -m fairlib.evaluation run` logs once per route whether its model declares `response_schema`. Migration:
   report older evidence with the tree that wrote it.
 - **Breaking:** `BaseAgent.events` is declared on the agent contract: the bus a run publishes on, which
-  `arun_with_trace` records. Reading it on an agent without a bus raises `ConfigurationError` (so
+  a `TraceRecorder` records. Reading it on an agent without a bus raises `ConfigurationError` (so
   `hasattr(agent, "events")` and `getattr(agent, "events", None)` raise on such an agent); setting it to anything but
   an `AgentEventBus` raises `ConfigurationError`; it is set once, so a different bus when one is set raises
   `ConfigurationError` and the same bus again changes nothing. `SimpleAgent(events=...)` refuses a non-bus before
-  anything is bound, and `arun_with_trace` on an agent with no bus refuses before the run starts. Migration: a
+  anything is bound, and a `TraceRecorder` refuses an agent with no bus before the run starts. Migration: a
   `BaseAgent` subclass that traces sets `self.events = AgentEventBus()` once; code that probed an agent with
   `hasattr(agent, "events")` or `getattr(agent, "events", None)` sets a bus first, or catches `ConfigurationError`.
 - **Breaking:** `build_worker_manager` always stamps each `WorkerAgentTool`'s communicator and delegator id, and
@@ -1576,12 +1615,12 @@ project follows Semantic Versioning 2.0.0 as
   miss in the evaluation grid); 409, 413 and 422 classify as `BAD_REQUEST`
   unless the provider's text reports a context-length overflow.
 
-- The run trace (`TraceRecorder`, `BaseAgent.arun_with_trace`) records
+- The run trace (`TraceRecorder`) records
   `DegradedResponseEvent`, so a degraded run is reproducible from its
   trace, and renders an exception (in an event payload
   and as the run's `error_type` / `error_message`) through
   `exception_type_name` and `exception_text`, classified with
-  `exact_isinstance`. `BaseAgent.arun_with_trace` stores `last_trace` when the
+  `exact_isinstance`. `TraceRecorder.arun` stores `trace` when the
   run is cancelled as well as when it raises, then re-raises.
 
 - The tool conformance suite runs every static check, and every declared
@@ -3443,7 +3482,7 @@ project follows Semantic Versioning 2.0.0 as
   (`fairlib/evaluation/routes.yml`) built by `ModelManager`; and
   `python -m fairlib.evaluation run|report`. `make package-smoke` checks the
   fixtures and routes ship in the wheel. The runner runs each task through
-  `BaseAgent.arun_with_trace`, and `calls.jsonl` groups the run trace's event
+  a `TraceRecorder`, and `calls.jsonl` groups the run trace's event
   records by model call: `call_index`, `request_digest`, `request` (the
   `ModelRequestEvent` record, whose payload carries `roles` and `rendered`,
   or null), `invocation` (the `ModelInvocationEvent` record) and `events`
@@ -4093,9 +4132,9 @@ project follows Semantic Versioning 2.0.0 as
 - **Breaking:** `ResponsePool` takes no `start_index`; its cursor starts at 0. Migration: call `pool.reset(n)` or
   `load_state(...)`.
 - **Breaking:** `fairlib.modules.mcp.server` re-exports nothing. Migration: import `MCPServer` from `fairlib`.
-- **Breaking:** the root does not export `current_generation_options` or `generation_options_scope`;
-  `SimpleAgent.arun(generation_options=)` sets a run's options, and both stay in `fairlib.core.generation_options` for
-  fairlib's own use. Migration: pass `generation_options=` to `arun`.
+- **Breaking:** the root does not export `current_generation_options`; `SimpleAgent.arun(generation_options=)` sets a
+  run's options, and it stays in `fairlib.core.generation_options` for fairlib's own use. Migration: pass
+  `generation_options=` to `arun`.
 - **Breaking:** neither the root, `fairlib.modules.mcp` nor `fairlib.modules.mcp.client` exports `MCPClient` or
   `MCPToolAdapter`; `MCPToolRegistry` builds both itself. Migration: configure an `MCPServerConfig` and call
   `await MCPToolRegistry().add_server(config)`; the registry's tools are `AbstractTool`s.

@@ -3,23 +3,37 @@ from collections.abc import Callable, Iterator, Mapping
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Self
+from unittest.mock import MagicMock
 
 import pytest
 
-from fairlib.core.base_agent import BaseAgent
 from fairlib.core.checkpoint import AgentCheckpoint
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
+from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.message import Message, Provenance
 from fairlib.core.session import JsonSessionStore, SessionRegistry
 from fairlib.core.types import SessionStatus
+from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.utils.response_pool import ResponsePool
 
 
-class _CheckpointAgent(BaseAgent):
-    async def arun(self, user_input):
-        return str(user_input)
+class _CheckpointAgent(SimpleAgent):
+    """A SimpleAgent that never runs: these tests read its memory and checkpoints."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            MagicMock(spec=AbstractChatModel),
+            MagicMock(
+                spec=AbstractPlanner,
+                tool_registry=None,
+                llm=None,
+                max_actions_per_turn=None,
+            ),
+            WorkingMemory(),
+        )
 
 
 def test_response_pool_cycles_deterministically_and_renders():

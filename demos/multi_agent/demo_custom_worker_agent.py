@@ -1,30 +1,31 @@
 # <NOT_REVIEWED>
 """
-Write your own worker agent by subclassing BaseAgent, then let a manager delegate to it.
+Write your own worker agent by subclassing AbstractAgent, then let a manager delegate to it.
 
 Overview:
-    The demo writes GlossaryWriter, a BaseAgent of its own with no tools and
+    The demo writes GlossaryWriter, an AbstractAgent of its own with no tools and
     no planner: each run is one model call that answers the subtask in the
-    role the agent was given. The role is set through the role_description
-    setter, and the same text is the description the manager reads for the
-    worker. WorkerAgentTool wraps the worker as a tool, build_worker_manager
+    role the agent was given. The role is a plain attribute it declares, and
+    the same text is the description the manager reads for the worker. WorkerAgentTool wraps the worker as a tool, build_worker_manager
     builds a manager over it, and the manager delegates a glossary task to
     it.
 
 Teaches:
-    - BaseAgent: subclass it and implement arun, its one abstract method,
+    - AbstractAgent: subclass it and implement arun, its one abstract method,
         which returns the final answer as a non-empty str
-    - BaseAgent.role_description: unset it reads the default; the setter
-        gives the worker its role
+    - normalize_user_input: turns what arun received into a user Message and its
+        text, and refuses anything that is not a user turn
+    - AbstractAgent.role_description: a declared attribute, None until the worker
+        is given its role
     - AbstractChatModel.ainvoke: the worker's one model call per run
-    - WorkerAgentTool(worker, name=, description=): wraps any BaseAgent as a
+    - WorkerAgentTool(worker, name=, description=): wraps any AbstractAgent as a
         tool a manager calls
     - build_worker_manager(llm, worker_tools): the manager, a plain
         SimpleAgent over the worker tools
     - ToolCallPostEvent: the observation each delegation hands the manager
 
 You will see:
-    The worker's role before and after the setter, then the manager's run:
+    The worker's role before and after it is set, then the manager's run:
     each subtask the worker receives and the reply its one model call wrote,
     the observation the manager's model reads for that delegation, and the
     manager's final answer.
@@ -40,17 +41,17 @@ Run:
 
 import asyncio
 import os
-from typing import Any, Mapping, Optional, Union
 
 from fairlib import (
+    AbstractAgent,
     AbstractChatModel,
     AgentEventBus,
-    BaseAgent,
     HuggingFaceAdapter,
     Message,
     ToolCallPostEvent,
     WorkerAgentTool,
     build_worker_manager,
+    normalize_user_input,
 )
 
 MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
@@ -58,26 +59,17 @@ MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 TASK = "Write glossary entries for the terms 'latency' and 'throughput'."
 
 
-class GlossaryWriter(BaseAgent):
+class GlossaryWriter(AbstractAgent):
     """A worker of your own: one model call per run, in the role it was given."""
 
     def __init__(self, llm: AbstractChatModel) -> None:
         self.llm = llm
 
-    async def arun(
-        self,
-        user_input: Union[str, Message],
-        *,
-        resume: bool = False,
-        generation_options: Optional[Mapping[str, Any]] = None,
-    ) -> str:
+    async def arun(self, user_input: object, *, resume: bool = False) -> str:
         # The worker keeps no conversation, so resume has nothing to resume.
-        # generation_options needs no line here: BaseAgent runs this body
-        # inside the options' scope, and the chat model applies them.
-        if isinstance(user_input, Message):
-            subtask = user_input.text
-        else:
-            subtask = user_input
+        # A run's generation options need no line here: the chat model reads
+        # them from the scope the manager's run opened.
+        _, subtask = normalize_user_input(user_input)
         print(f"  [worker] subtask: {subtask}")
         reply = await self.llm.ainvoke(
             [

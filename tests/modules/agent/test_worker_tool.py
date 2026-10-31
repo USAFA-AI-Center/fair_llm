@@ -20,13 +20,13 @@ import logging
 import pytest
 from pydantic import BaseModel, Field
 
-from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import (
     ConfigurationError,
     ToolInputValidationError,
     ToolInvocationError,
 )
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
+from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.tools import ToolSource
 from fairlib.core.message import Action
 from fairlib.core.tool_executor import ToolExecutor
@@ -36,7 +36,7 @@ from fairlib.modules.agent.worker_tool import WorkerAgentTool, WorkerSubtaskInpu
 from tests.dispatching import dispatch_batch
 
 
-class _EchoWorker(BaseAgent):
+class _EchoWorker(AbstractAgent):
     """A worker that records what it was asked and echoes it back."""
 
     def __init__(self):
@@ -47,7 +47,7 @@ class _EchoWorker(BaseAgent):
         return f"echo:{user_input}"
 
 
-class _FailingWorker(BaseAgent):
+class _FailingWorker(AbstractAgent):
     async def arun(self, user_input):
         raise ToolInvocationError("worker blew up", tool_name="inner")
 
@@ -197,7 +197,7 @@ def test_same_worker_delegations_serialize():
     # tools in the same batch do.
     overlap = {"now": 0, "max": 0}
 
-    class _SlowWorker(BaseAgent):
+    class _SlowWorker(AbstractAgent):
         async def arun(self, user_input):
             overlap["now"] += 1
             overlap["max"] = max(overlap["max"], overlap["now"])
@@ -227,7 +227,7 @@ def test_delegation_cycle_raises_typed_error():
     # ceiling terminates it. The adapter fails it with a typed error.
     holder = {}
 
-    class _CyclingWorker(BaseAgent):
+    class _CyclingWorker(AbstractAgent):
         async def arun(self, user_input):
             result = await holder["tool"].acall(WorkerSubtaskInput(subtask="again"))
             return result.render()
@@ -257,18 +257,18 @@ def test_sibling_delegations_are_not_flagged_as_cycles():
 
 
 def test_non_str_worker_return_raises_contract_error():
-    class _NoneWorker(BaseAgent):
+    class _NoneWorker(AbstractAgent):
         async def arun(self, user_input):
             return None
 
     tool = _tool(_NoneWorker(), name="broken")
 
-    with pytest.raises(ToolInvocationError, match="contract"):
+    with pytest.raises(ToolInvocationError, match="a str final answer"):
         asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
 
 
 def test_non_str_return_surfaces_as_failed_result_through_executor():
-    class _NoneWorker(BaseAgent):
+    class _NoneWorker(AbstractAgent):
         async def arun(self, user_input):
             return None
 
@@ -283,12 +283,12 @@ def test_non_str_return_surfaces_as_failed_result_through_executor():
     assert not results[0].succeeded
     # The observation names the worker contract, not an output-schema
     # symptom, so the manager model is coached about the real cause.
-    assert "contract" in results[0].observation
+    assert "a str final answer" in results[0].observation
 
 
 @pytest.mark.parametrize("answer", ["", "   \n\t "])
 def test_empty_worker_answer_raises_contract_error(answer):
-    class _EmptyWorker(BaseAgent):
+    class _EmptyWorker(AbstractAgent):
         async def arun(self, user_input):
             return answer
 
@@ -299,7 +299,7 @@ def test_empty_worker_answer_raises_contract_error(answer):
 
 
 def test_empty_worker_answer_surfaces_as_failed_result_through_executor():
-    class _EmptyWorker(BaseAgent):
+    class _EmptyWorker(AbstractAgent):
         async def arun(self, user_input):
             return "   "
 
@@ -362,7 +362,7 @@ def test_two_adapters_wrapping_one_worker_share_the_delegation_lock():
     # one agent registered under two tool names is still one memory and
     # one loop, so concurrent delegations through both adapters must
     # serialize.
-    class _SlowWorker(BaseAgent):
+    class _SlowWorker(AbstractAgent):
         def __init__(self):
             self.in_flight = 0
             self.max_in_flight = 0
@@ -389,7 +389,7 @@ def test_two_adapters_wrapping_one_worker_share_the_delegation_lock():
 
 
 def test_distinct_workers_do_not_share_the_lock():
-    class _SlowWorker(BaseAgent):
+    class _SlowWorker(AbstractAgent):
         started = []
 
         async def arun(self, user_input):
@@ -419,12 +419,12 @@ def test_rejected_worker_answer_raw_output_is_bounded_by_setting(
 
     config_mod.settings.limits.agent.max_worker_raw_output_chars = 16
 
-    class _ListWorker(BaseAgent):
+    class _ListWorker(AbstractAgent):
         async def arun(self, user_input):
             return ["item"] * 50
 
     tool = _tool(_ListWorker(), name="broken")
-    with pytest.raises(ToolInvocationError, match="contract") as exc_info:
+    with pytest.raises(ToolInvocationError, match="a str final answer") as exc_info:
         asyncio.run(tool.acall(WorkerSubtaskInput(subtask="x")))
     assert len(exc_info.value.raw_output) == 16
     assert exc_info.value.raw_output.endswith("...")
@@ -434,7 +434,7 @@ def test_isolation_clears_worker_memory_between_delegations():
     from fairlib.core.message import Message
     from fairlib.modules.memory.base import WorkingMemory
 
-    class _MemWorker(BaseAgent):
+    class _MemWorker(AbstractAgent):
         def __init__(self):
             self.memory = WorkingMemory()
             self.stateless = False
@@ -501,7 +501,7 @@ def test_attenuation_installs_child_bag_on_worker_executor():
         async def acall(self, tool_input):
             return TextResult(result="4")
 
-    class _Calc(BaseAgent):
+    class _Calc(AbstractAgent):
         def __init__(self):
             registry = ToolRegistry()
             registry.register_tool(_OkTool())
@@ -551,7 +551,7 @@ def test_attenuation_does_not_mutate_shared_parent_security_manager():
         async def acall(self, tool_input):
             return TextResult(result=tool_input.input)
 
-    class _Worker(BaseAgent):
+    class _Worker(AbstractAgent):
         def __init__(self):
             registry = ToolRegistry()
             registry.register_tool(_OkTool())
@@ -586,7 +586,7 @@ def test_failed_delegation_still_clears_worker_memory():
     from fairlib.core.message import Message
     from fairlib.modules.memory.base import WorkingMemory
 
-    class _Boom(BaseAgent):
+    class _Boom(AbstractAgent):
         def __init__(self):
             self.memory = WorkingMemory()
 
@@ -665,7 +665,7 @@ def test_default_requested_bag_empty_paths_hosts_and_worker_model():
                 adapter_kwargs={},
             )
 
-    class _Worker(BaseAgent):
+    class _Worker(AbstractAgent):
         def __init__(self, llm=None):
             registry = ToolRegistry()
             registry.register_tool(_Echo())
@@ -795,7 +795,7 @@ def test_deny_all_with_capability_bag_raises_instead_of_downgrade():
 
 
 def test_bare_baseagent_model_attenuation_binds_ambient_scope():
-    """Bare BaseAgent workers must run under the child model bag."""
+    """Bare AbstractAgent workers must run under the child model bag."""
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.errors import CapabilityDeniedError
     from fairlib.core.interfaces.llm import AbstractChatModel
@@ -844,7 +844,7 @@ def test_bare_baseagent_model_attenuation_binds_ambient_scope():
                 adapter_kwargs={},
             )
 
-    class BareWorker(BaseAgent):
+    class BareWorker(AbstractAgent):
         def __init__(self, llm):
             self.llm = llm
 
@@ -891,7 +891,7 @@ def test_nested_worker_cannot_recover_tool_absent_from_delegator():
         async def acall(self, tool_input):
             return TextResult(result="ran")
 
-    class _InnerWorker(BaseAgent):
+    class _InnerWorker(AbstractAgent):
         def __init__(self):
             registry = ToolRegistry()
             registry.register_tool(_Shell())
@@ -902,7 +902,7 @@ def test_nested_worker_cannot_recover_tool_absent_from_delegator():
         async def arun(self, user_input):
             return "inner"
 
-    class _MidWorker(BaseAgent):
+    class _MidWorker(AbstractAgent):
         def __init__(self, nested_tool: WorkerAgentTool):
             registry = ToolRegistry()
             registry.register_tool(nested_tool)
@@ -951,7 +951,7 @@ def test_compose_task_refuses_an_input_without_a_str_subtask():
 
 
 def test_a_run_s_generation_options_reach_a_delegated_worker_of_any_agent_type():
-    """The worker is a bare BaseAgent that names no options; its model still carries them."""
+    """The worker is a bare AbstractAgent that names no options; its model still carries them."""
     from fairlib.core.message import FinalAnswer, Message, Thought, ToolCallBatch
     from fairlib.modules.agent.simple_agent import SimpleAgent
     from fairlib.modules.memory.base import WorkingMemory
@@ -960,7 +960,7 @@ def test_a_run_s_generation_options_reach_a_delegated_worker_of_any_agent_type()
 
     worker_model = ConformingFakeModel()
 
-    class _ModelWorker(BaseAgent):
+    class _ModelWorker(AbstractAgent):
         stateless = True
 
         async def arun(self, user_input):
@@ -1006,7 +1006,7 @@ def test_a_fresh_child_manager_publishes_on_the_worker_executor_bus():
     seen = []
     bus.subscribe(BoundedRunEvent, seen.append)
 
-    class _Prober(BaseAgent):
+    class _Prober(AbstractAgent):
         def __init__(self):
             self.tool_executor = ToolExecutor(ToolRegistry(), None, events=bus)
 
@@ -1065,7 +1065,7 @@ def test_a_worker_bag_with_no_parent_bag_is_refused_for_a_nested_worker():
         name="inner_worker", worker_bag=CapabilityBag.from_grants(tools=["x"])
     )
 
-    class _Mid(BaseAgent):
+    class _Mid(AbstractAgent):
         def __init__(self):
             registry = ToolRegistry()
             registry.register_tool(inner)
@@ -1101,7 +1101,7 @@ def test_a_nested_worker_is_stamped_with_its_delegators_id():
 
     inner = _tool(name="inner_worker")
 
-    class _Mid(BaseAgent):
+    class _Mid(AbstractAgent):
         def __init__(self):
             registry = ToolRegistry()
             registry.register_tool(inner)

@@ -27,7 +27,12 @@ from typing import (
 )
 
 from fairlib.core._tool_call_data import plain_tool_call_data
-from fairlib.core.errors import ConfigurationError, FairlibError, PlannerParseError
+from fairlib.core.errors import (
+    ConfigurationError,
+    FairlibError,
+    InvalidAgentInputError,
+    PlannerParseError,
+)
 from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS, plain_data
 from fairlib.core.limits import (
     bounded,
@@ -1133,3 +1138,46 @@ def tool_turn_violation(messages: Sequence[Message]) -> Optional[str]:
             open_ids = set()
             answered = set()
     return None
+
+
+def normalize_user_input(user_input: object) -> Tuple[Message, str]:
+    """Return (user Message, request text) for what an agent's arun received.
+
+    Only a role="user" Message or a non-empty str is accepted: an empty turn
+    would give the model neither a request nor anything to continue from. A
+    Message holding a provenance is refused, so user input never claims to be
+    an observation, a correction, a summary or a re-grounded artifact.
+
+    Raises:
+        InvalidAgentInputError: When user_input is anything else.
+    """
+    if isinstance(user_input, Message):
+        if user_input.role != "user":
+            raise InvalidAgentInputError(
+                f"The agent received a Message with role="
+                f"{user_input.role!r}; the user-turn entry point "
+                f"requires role='user'."
+            )
+        if user_input.provenance is not None:
+            raise InvalidAgentInputError(
+                "The agent received a user Message with provenance "
+                f"{user_input.provenance.name}; provenance is written by the "
+                "framework only."
+            )
+        content = user_input.text
+        if not isinstance(content, str) or not content.strip():
+            raise InvalidAgentInputError(
+                "The agent received a user Message with empty "
+                "content; a user turn requires non-empty text."
+            )
+        return user_input, content
+    if not isinstance(user_input, str):
+        raise InvalidAgentInputError(
+            "A user turn is a non-empty str or a user Message; the agent "
+            f"received {type_name(user_input)}."
+        )
+    if not user_input.strip():
+        raise InvalidAgentInputError(
+            "The agent received empty user input; a user turn requires non-empty text."
+        )
+    return Message.user(user_input), user_input

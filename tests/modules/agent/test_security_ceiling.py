@@ -16,7 +16,6 @@ from typing import Any, List
 
 import pytest
 
-from fairlib.core.base_agent import BaseAgent
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
     BudgetExceededError,
@@ -27,6 +26,7 @@ from fairlib.core.errors import (
 )
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolCallPostEvent, ToolCallPreEvent
+from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Action, Message
 from fairlib.core.sandbox import IsolationLevel
@@ -141,7 +141,7 @@ class _RefusedOnRetry(_Recorded):
         raise CapabilityAttenuationError(f"retry {REFUSAL_TEXT}")
 
 
-class _EchoWorker(BaseAgent):
+class _EchoWorker(AbstractAgent):
     def __init__(self) -> None:
         self.seen: List[str] = []
 

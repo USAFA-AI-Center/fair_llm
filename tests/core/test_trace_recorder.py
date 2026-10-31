@@ -14,19 +14,18 @@ def test_tool_call_retry_event_is_traced():
     assert ToolCallRetryEvent in _TRACE_EVENT_TYPES
 
     bus = AgentEventBus()
-    recorder = TraceRecorder(bus)
-    recorder.start()
-    bus.emit(
-        ToolCallRetryEvent(
-            step=0,
-            tool_name="flaky",
-            tool_input="x",
-            call_index=0,
-            retry_attempt=1,
-            max_tool_retries=1,
-            retry_after=1.5,
+    with TraceRecorder(bus) as recorder:
+        bus.emit(
+            ToolCallRetryEvent(
+                step=0,
+                tool_name="flaky",
+                tool_input="x",
+                call_index=0,
+                retry_attempt=1,
+                max_tool_retries=1,
+                retry_after=1.5,
+            )
         )
-    )
     trace = recorder.finish(input_text="go")
 
     assert any(record.event_type == "ToolCallRetryEvent" for record in trace.events)
@@ -94,8 +93,8 @@ def test_an_enum_in_run_trace_metadata_saves_as_its_value(tmp_path):
     from fairlib.core.message import DoneReason
 
     bus = AgentEventBus()
-    recorder = TraceRecorder(bus, metadata={"reason": DoneReason.LENGTH})
-    recorder.start()
+    with TraceRecorder(bus, metadata={"reason": DoneReason.LENGTH}) as recorder:
+        pass
     path = asyncio.run(recorder.finish(input_text="go").save(tmp_path / "trace.json"))
     assert json.loads(path.read_text())["metadata"] == {"reason": "length"}
 
@@ -116,20 +115,19 @@ def test_the_bounded_run_event_is_traced_as_plain_data():
     assert BoundedRunEvent in _TRACE_EVENT_TYPES
 
     bus = AgentEventBus()
-    recorder = TraceRecorder(bus)
-    recorder.start()
-    bus.emit(
-        BoundedRunEvent(
-            entry_point="pkg.module:function",
-            required=IsolationLevel.BOUNDED,
-            achieved=None,
-            bounds=ComputeBounds(cpu_seconds=8, wall_seconds=10),
-            outcome=BoundedRunEvent.Outcome.BOUND_TRIPPED,
-            duration_seconds=10.25,
-            bound=Bound.WALL,
-            tool_name="calculus",
+    with TraceRecorder(bus) as recorder:
+        bus.emit(
+            BoundedRunEvent(
+                entry_point="pkg.module:function",
+                required=IsolationLevel.BOUNDED,
+                achieved=None,
+                bounds=ComputeBounds(cpu_seconds=8, wall_seconds=10),
+                outcome=BoundedRunEvent.Outcome.BOUND_TRIPPED,
+                duration_seconds=10.25,
+                bound=Bound.WALL,
+                tool_name="calculus",
+            )
         )
-    )
     trace = recorder.finish(input_text="go")
 
     records = [r for r in trace.events if r.event_type == "BoundedRunEvent"]
@@ -243,7 +241,7 @@ def test_a_hostile_exception_on_an_event_does_not_break_the_trace(tmp_path):
                 error=None,
             )
         )
-        recorder.record(
+        bus.emit(
             ToolCallPostEvent(
                 step=0,
                 tool_name="t",

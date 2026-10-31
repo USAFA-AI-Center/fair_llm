@@ -14,7 +14,6 @@ from typing import Optional
 import pytest
 
 import fairlib.modules.orchestration.queue as queue_module
-from fairlib.core.base_agent import BaseAgent
 from fairlib.core.config import settings_overlay
 from fairlib.core.errors import (
     ConfigurationError,
@@ -33,6 +32,7 @@ from fairlib.core.events import (
     JobReleasedEvent,
     JobRestartEvent,
 )
+from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.message import Message
 from fairlib.core.session import JsonSessionStore
 from fairlib.core.types import JobStatus, SessionStatus
@@ -53,8 +53,8 @@ class _Mem(WorkingMemory):
         super().__init__(max_size=1000)
 
 
-class _FakeAgent(BaseAgent):
-    """Minimal BaseAgent stub for CheckpointWorkRunner.run_one tests."""
+class _FakeAgent(AbstractAgent):
+    """Minimal AbstractAgent stub for CheckpointWorkRunner.run_one tests."""
 
     def __init__(
         self,
@@ -523,8 +523,8 @@ async def test_run_one_crash_resume_via_session_store(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_run_one_resume_uses_base_agent_contract(tmp_path: Path):
-    class ResumeIgnoringAgent(BaseAgent):
+async def test_run_one_resume_uses_the_agent_contract(tmp_path: Path):
+    class ResumeIgnoringAgent(AbstractAgent):
         def __init__(self):
             self.memory = _Mem()
             self.resume_seen = False

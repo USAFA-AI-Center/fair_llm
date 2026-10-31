@@ -22,7 +22,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
@@ -30,6 +29,7 @@ from fairlib.core.events import (
     ToolCallPostEvent,
     ToolCallPreEvent,
 )
+from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import (
     Message,
@@ -87,7 +87,7 @@ def _final(text):
     return _turn("done", ("final_answer", text))
 
 
-class _TrackedWorker(BaseAgent):
+class _TrackedWorker(AbstractAgent):
     """A worker that records overlap through a shared in-flight counter.
 
     Also snapshots how many other delegations were in flight when it
@@ -113,7 +113,7 @@ class _TrackedWorker(BaseAgent):
             self.tracker["now"] -= 1
 
 
-class _FailingWorker(BaseAgent):
+class _FailingWorker(AbstractAgent):
     stateless = True
 
     async def arun(self, user_input):

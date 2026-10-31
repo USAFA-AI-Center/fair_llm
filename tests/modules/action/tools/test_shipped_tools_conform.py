@@ -20,8 +20,8 @@ import pytest
 
 import fairlib.core.config as config_mod
 from fairlib.conformance import ToolConformanceCase, check_tool_conformance
-from fairlib.core.base_agent import BaseAgent
 from fairlib.core.capability_bag import CapabilityBag
+from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Message
 from fairlib.core.types import Document, StringInput
@@ -144,7 +144,7 @@ class FakeRetriever:
         return await asyncio.to_thread(self.retrieve, query, top_k)
 
 
-class EchoWorker(BaseAgent):
+class EchoWorker(AbstractAgent):
     """A worker agent double that answers with its input."""
 
     async def arun(self, user_input) -> str:

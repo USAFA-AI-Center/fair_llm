@@ -8,23 +8,23 @@ import dataclasses
 import json
 import os
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, List, Optional
 
 import pytest
 
-from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import (
     ConfigurationError,
     DegradedResponse,
     InvalidAgentInputError,
 )
 from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.evaluation import AbstractEvaluationComposition
 from fairlib.core.interfaces.llm import (
     AbstractChatModel,
 )
 from fairlib.core.message import DoneReason, Message, Usage
+from fairlib.core.session_records import InputRequest, NeedsInput
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ReplyFormat, TaskSpec
@@ -54,7 +54,7 @@ class CalculatorComposition(AbstractEvaluationComposition):
     def __init__(self, llm: AbstractChatModel) -> None:
         self.llm = llm
 
-    def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+    def build_agent(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
         registry = ToolRegistry()
         registry.register_tool(SafeCalculatorTool())
         return SimpleAgent(
@@ -214,7 +214,7 @@ def test_an_adopters_overlay_is_live_during_the_build_and_restored_after(
     seen = []
 
     class Probe(CalculatorComposition):
-        def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+        def build_agent(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
             seen.append(config_mod.settings.llm.timeout)
             return super().build_agent(task, workspace)
 
@@ -414,7 +414,7 @@ def test_a_checker_that_raises_is_a_miss_with_the_error_recorded(
 
 def test_a_composition_error_aborts_the_cell(tmp_path: Path) -> None:
     class Broken(CalculatorComposition):
-        def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+        def build_agent(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
             raise ConfigurationError("the composition is wrong")
 
     with pytest.raises(ConfigurationError, match="composition is wrong"):
@@ -493,7 +493,7 @@ def test_the_planner_table_is_read_only() -> None:
         PLANNERS["extra"] = object()  # type: ignore[index]
 
 
-def _grid_agent(tmp_path: Path, planner_name: str) -> BaseAgent:
+def _grid_agent(tmp_path: Path, planner_name: str) -> AbstractAgent:
     routes = tmp_path / "routes.yml"
     routes.write_text(_ROUTES)
     llm = GridRoutes(load_routes(routes)).route("fake-route")
@@ -843,7 +843,7 @@ class _RecordingComposition(CalculatorComposition):
         super().__init__(ScriptedChatModel([_final("49")]))
         self.seen: List[List[str]] = []
 
-    def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+    def build_agent(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
         self.seen.append(
             sorted(p.relative_to(workspace).as_posix() for p in workspace.rglob("*"))
         )
@@ -1145,7 +1145,7 @@ def test_a_fixture_tree_shared_by_tasks_is_walked_once_up_front(
     assert walked == [tree.resolve()] * 4
 
 
-class _NoExecutorAgent(BaseAgent):
+class _NoExecutorAgent(AbstractAgent):
     """An agent with no tool executor: its placeholder copies cannot be judged."""
 
     def __init__(self, bus: Optional[AgentEventBus] = None) -> None:
@@ -1156,7 +1156,7 @@ class _NoExecutorAgent(BaseAgent):
 
 
 class _NoExecutorComposition(AbstractEvaluationComposition):
-    def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+    def build_agent(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
         return _NoExecutorAgent()
 
 
@@ -1184,9 +1184,9 @@ def _change_is_correct(answer: str, workspace: Path) -> bool:
 
 
 class _AnswerAgents(AbstractEvaluationComposition):
-    """An adopter's composition: a plain BaseAgent with no tool executor."""
+    """An adopter's composition: a plain AbstractAgent with no tool executor."""
 
-    def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+    def build_agent(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
         return _NoExecutorAgent()
 
 
@@ -1245,7 +1245,7 @@ def test_a_bus_shared_by_every_agent_is_counted_once_per_task_and_left_clean(
     shared = _TrackingBus()
 
     class SharedBus(CalculatorComposition):
-        def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+        def build_agent(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
             registry = ToolRegistry()
             registry.register_tool(SafeCalculatorTool())
             return SimpleAgent(
@@ -1266,12 +1266,12 @@ def test_a_bus_shared_by_every_agent_is_counted_once_per_task_and_left_clean(
     assert shared.live == set()
 
 
-def test_a_composition_that_returns_no_base_agent_is_refused(tmp_path: Path) -> None:
+def test_a_composition_that_returns_no_agent_is_refused(tmp_path: Path) -> None:
     class NotAnAgent(AbstractEvaluationComposition):
-        def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+        def build_agent(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
             return object()  # type: ignore[return-value]
 
-    with pytest.raises(ConfigurationError, match="BaseAgent; got object"):
+    with pytest.raises(ConfigurationError, match="AbstractAgent; got object"):
         _run_with(NotAnAgent(), [_calc_task()], tmp_path)
 
 
@@ -1282,7 +1282,7 @@ class _Pool(AbstractEvaluationComposition):
         self.agents = [_NoExecutorAgent() for _ in range(size)]
         self.calls = 0
 
-    def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+    def build_agent(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
         agent = self.agents[self.calls % len(self.agents)]
         self.calls += 1
         return agent
@@ -1305,10 +1305,10 @@ def test_the_gap_rerun_refuses_the_agent_of_the_first_attempt(
     _record_sleeps(monkeypatch)
     down = DegradedResponse.classify(ConnectionError("down"), provider="fake")
     llm = ScriptedChatModel([down])
-    first: List[BaseAgent] = []
+    first: List[AbstractAgent] = []
 
     class SameAgentTwice(CalculatorComposition):
-        def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+        def build_agent(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
             if not first:
                 first.append(super().build_agent(task, workspace))
             return first[0]
@@ -1319,34 +1319,32 @@ def test_the_gap_rerun_refuses_the_agent_of_the_first_attempt(
 
 
 def test_an_agent_without_an_event_bus_is_refused(tmp_path: Path) -> None:
-    class Busless(BaseAgent):
+    class Busless(AbstractAgent):
         async def arun(self, user_input, **kwargs) -> str:
             return "49"
 
     class BuildsBusless(AbstractEvaluationComposition):
-        def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+        def build_agent(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
             return Busless()
 
-    with pytest.raises(ConfigurationError, match="no event bus"):
+    with pytest.raises(ConfigurationError, match="not an AgentEventBus"):
         _run_with(BuildsBusless(), [_calc_task()], tmp_path)
 
 
 class _TraceAgent(_NoExecutorAgent):
-    """Its traced run returns, or raises after leaving, what the test gives it."""
+    """Its run returns or raises what the test gives it."""
 
     def __init__(
         self,
         *,
         returns: object = None,
         raises: Optional[Exception] = None,
-        leaves: object = None,
     ) -> None:
         super().__init__()
         self._returns = returns
         self._raises = raises
-        self.last_trace = leaves  # type: ignore[assignment]  # the wrong type is the point
 
-    async def arun_with_trace(self, user_input, **kwargs) -> Any:
+    async def arun(self, user_input, **kwargs) -> Any:
         if self._raises is not None:
             raise self._raises
         return self._returns
@@ -1355,19 +1353,19 @@ class _TraceAgent(_NoExecutorAgent):
 class _FirstTaskAgent(AbstractEvaluationComposition):
     """Builds the given agent for T01 and a plain working agent for the rest."""
 
-    def __init__(self, first: BaseAgent) -> None:
+    def __init__(self, first: AbstractAgent) -> None:
         self._first = first
 
-    def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+    def build_agent(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
         return self._first if task.task_id == "T01" else _NoExecutorAgent()
 
 
 _TWO_TASKS = [_calc_task("T01"), _calc_task("T02")]
 
 
-def test_a_run_that_returns_no_trace_is_that_tasks_failure(tmp_path: Path) -> None:
-    # It reads like a trace up to its events, which the runner reads last.
-    agent = _TraceAgent(returns=SimpleNamespace(output="49"))
+def test_a_run_that_returns_a_pause_is_that_tasks_failure(tmp_path: Path) -> None:
+    pause = NeedsInput((InputRequest(prompt="Which region?"),))
+    agent = _TraceAgent(returns=pause)
 
     cell = _run_with(_FirstTaskAgent(agent), _TWO_TASKS, tmp_path)
 
@@ -1375,35 +1373,32 @@ def test_a_run_that_returns_no_trace_is_that_tasks_failure(tmp_path: Path) -> No
     assert first["success"] is False
     assert first["answer"] is None
     assert first["error_type"] == "ConfigurationError"
-    assert "_TraceAgent" in first["error_text"]
-    assert "SimpleNamespace" in first["error_text"]
-    assert "AgentRunTrace" in first["error_text"]
+    assert "NeedsInput" in first["error_text"]
     assert second["success"] is True
     assert second["error_type"] is None
 
 
-def test_a_failed_run_that_leaves_no_trace_is_that_tasks_failure(
-    tmp_path: Path,
-) -> None:
-    agent = _TraceAgent(raises=InvalidAgentInputError("boom"), leaves={"events": []})
-
-    cell = _run_with(_FirstTaskAgent(agent), _TWO_TASKS, tmp_path)
-
-    first, second = _lines(cell.directory / "tasks.jsonl")
-    assert first["success"] is False
-    assert first["error_type"] == "ConfigurationError"
-    assert "dict" in first["error_text"]
-    assert "AgentRunTrace" in first["error_text"]
-    # The run's own failure stays on the row beside the refusal.
-    assert "InvalidAgentInputError" in first["error_text"]
-    assert "boom" in first["error_text"]
-    assert second["success"] is True
-
-
-def test_a_failed_run_with_no_stored_trace_records_its_own_failure(
+def test_a_failed_run_records_its_own_failure(
     tmp_path: Path,
 ) -> None:
     agent = _TraceAgent(raises=InvalidAgentInputError("boom"))
+
+    cell = _run_with(_FirstTaskAgent(agent), [_calc_task("T01")], tmp_path)
+
+    (row,) = _lines(cell.directory / "tasks.jsonl")
+    assert row["error_type"] == "InvalidAgentInputError"
+    assert row["error_text"] == "boom"
+
+
+def test_an_agent_that_cannot_be_written_on_keeps_its_own_failure(
+    tmp_path: Path,
+) -> None:
+    class _ReadOnlyAgent(_TraceAgent):
+        @property
+        def last_trace(self) -> None:
+            return None
+
+    agent = _ReadOnlyAgent(raises=InvalidAgentInputError("boom"))
 
     cell = _run_with(_FirstTaskAgent(agent), [_calc_task("T01")], tmp_path)
 
@@ -1416,7 +1411,7 @@ def test_a_composition_that_does_not_implement_the_interface_is_refused(
     tmp_path: Path,
 ) -> None:
     class DuckTyped:
-        def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+        def build_agent(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
             return _NoExecutorAgent()
 
     with pytest.raises(ConfigurationError, match="AbstractEvaluationComposition"):
@@ -1511,7 +1506,7 @@ def test_an_unsubscribe_that_raises_is_logged_and_never_masks_the_run(
 
     from fairlib.evaluation.runner import COUNTED_EVENTS
 
-    class FailingRun(BaseAgent):
+    class FailingRun(AbstractAgent):
         def __init__(self) -> None:
             self.events = _BrokenUnsubscribeBus(len(COUNTED_EVENTS))
 
@@ -1519,7 +1514,7 @@ def test_an_unsubscribe_that_raises_is_logged_and_never_masks_the_run(
             raise ConfigurationError("the run failed")
 
     class BuildsFailingRun(AbstractEvaluationComposition):
-        def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+        def build_agent(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
             return FailingRun()
 
     caplog.set_level(logging.WARNING, logger="fairlib.evaluation.runner")
@@ -1560,7 +1555,7 @@ class _RaisesOnBuild(AbstractEvaluationComposition):
     def __init__(self, error: BaseException) -> None:
         self.error = error
 
-    def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+    def build_agent(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
         raise self.error
 
 
@@ -1606,9 +1601,9 @@ def test_an_unhashable_agent_equal_to_every_other_runs_its_cell(
     class BuildsAlwaysEqual(AbstractEvaluationComposition):
         # Holding every agent keeps the runner's weak record of them alive.
         def __init__(self) -> None:
-            self.built: List[BaseAgent] = []
+            self.built: List[AbstractAgent] = []
 
-        def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+        def build_agent(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
             self.built.append(_AlwaysEqualAgent())
             return self.built[-1]
 
@@ -1735,7 +1730,7 @@ def test_the_adopters_path_imports_from_the_root_alone(
         def __init__(self, llm: AbstractChatModel) -> None:
             self.llm = llm
 
-        def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+        def build_agent(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
             registry = ToolRegistry()
             registry.register_tool(SafeCalculatorTool())
             planner = ReActPlanner(

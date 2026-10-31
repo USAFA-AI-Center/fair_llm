@@ -20,6 +20,7 @@ from fairlib.core.message import (
     ToolCallBatch,
     ToolCallBlock,
     current_request_index,
+    normalize_user_input,
     observation_text,
 )
 from fairlib.core.tool_executor import ToolExecutor
@@ -33,7 +34,6 @@ from fairlib.core.types import (
     ToolOutput,
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.agent.turn_normalize import normalize_user_input
 from fairlib.modules.memory.base import WorkingMemory
 
 
