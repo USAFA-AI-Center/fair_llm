@@ -105,10 +105,7 @@ def _summary_defect(reply: Optional[Message]) -> Optional[SummarizationReason]:
 
 def _is_prior_summary_message(msg: Message) -> bool:
     """Whether msg is part of a prior compaction summary exchange."""
-    if msg.provenance is Provenance.SUMMARY:
-        return True
-    content = msg.text or ""
-    return content == _SUMMARY_USER_PROMPT
+    return msg.provenance is Provenance.SUMMARY
 
 
 def _snip_dropped(
@@ -718,8 +715,9 @@ class SummarizingMemory(AbstractMemory):
         # assistant + observation-run turn, and the request of the turn in
         # progress follows the placeholder when it sits before the tail.
         _, request, tail = self._split_history()
-        user_ph = Message.user(_SUMMARY_USER_PROMPT)
-        assistant_ph = Message.assistant("...summary...")
+        origin = Provenance.SUMMARY
+        user_ph = Message.user(_SUMMARY_USER_PROMPT, provenance=origin)
+        assistant_ph = Message.assistant("...summary...", provenance=origin)
         kept_request = [request] if request is not None else []
         placeholder_layout = [user_ph, assistant_ph] + kept_request + tail
         return _sanitize_history(placeholder_layout)

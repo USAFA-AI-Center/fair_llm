@@ -16,11 +16,9 @@ from __future__ import annotations
 import asyncio
 import datetime
 import enum
-import inspect
 from dataclasses import dataclass
 from typing import (
     Any,
-    Awaitable,
     Callable,
     Dict,
     FrozenSet,
@@ -33,21 +31,21 @@ from typing import (
     cast,
 )
 
-from fairlib.conformance._bounded import largest_loop_gap, loop_cooperation
-from fairlib.conformance._report import CheckStatus, ConformanceFinding
+from fairlib.conformance._report import ConformanceFinding, failed, passed
 from fairlib.conformance._runner import (
     Check,
     ConformanceCase,
     Suite,
     answered,
-    blew_the_bound,
-    bound,
+    body_check,
     failure_text,
-    start,
+    members_cooperate,
+    members_give_awaitables,
     touch,
+    typed_refusal,
 )
 from fairlib.conformance.partners import MinimalEmbedder
-from fairlib.core.errors import ConfigurationError, FairlibError
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.embedder import AbstractEmbedder
 from fairlib.core.interfaces.memory import AbstractVectorStore
 from fairlib.core.limits import exact_isinstance, type_name
@@ -313,14 +311,6 @@ def _filter_text(metadata_filter: object) -> str:
     return ascii(metadata_filter)
 
 
-def _passed(check: str, detail: str = "") -> ConformanceFinding:
-    return ConformanceFinding(check, CheckStatus.PASSED, detail)
-
-
-def _failed(check: str, detail: str) -> ConformanceFinding:
-    return ConformanceFinding(check, CheckStatus.FAILED, detail)
-
-
 def _documents(
     pairs: Sequence[Tuple[str, Mapping[str, Any]]],
 ) -> List[Document]:
@@ -427,33 +417,14 @@ def _search_check(
     ) -> ConformanceFinding:
         problem = await _added(case, store, _documents(_DOCUMENTS))
         if problem:
-            return _failed(name, problem)
+            return failed(name, problem)
         for metadata_filter, expected in searches:
             problem = await _problem(case, store, metadata_filter, expected)
             if problem:
-                return _failed(name, problem)
-        return _passed(name)
+                return failed(name, problem)
+        return passed(name)
 
     return Check(name=name, duty=_SEARCH, run=run)
-
-
-def _check(
-    name: str,
-    duty: str,
-    body: Callable[[VectorStoreCase, AbstractVectorStore], Awaitable[str]],
-) -> Check[VectorStoreCase, AbstractVectorStore]:
-    """A check whose body returns what is wrong; what the store raises is wrong too."""
-
-    async def run(
-        case: VectorStoreCase, store: AbstractVectorStore
-    ) -> ConformanceFinding:
-        try:
-            problem = await body(case, store)
-        except Exception as exc:
-            return _failed(name, f"the call raised {await failure_text(case, exc)}")
-        return _failed(name, problem) if problem else _passed(name)
-
-    return Check(name=name, duty=duty, run=run)
 
 
 async def _k_is_a_ceiling(case: VectorStoreCase, store: AbstractVectorStore) -> str:
@@ -745,26 +716,15 @@ async def _embedder_failure_is_typed(
     try:
         await answered(case, lambda: failing.aadd_documents(_ranked_documents()))
     except Exception as exc:
-        return await _typed_failure(case, check, "aadd_documents", exc)
+        return await typed_refusal(case, check, "aadd_documents", exc)
     try:
         hits = await answered(case, lambda: failing.asimilarity_search(_QUERY, k=2))
     except Exception as exc:
-        return await _typed_failure(case, check, "asimilarity_search", exc)
+        return await typed_refusal(case, check, "asimilarity_search", exc)
     shown = await touch(case, lambda: type_name(hits))
-    return _failed(
+    return failed(
         check, f"a store whose embedder is down answered a search with a {shown}"
     )
-
-
-async def _typed_failure(
-    case: VectorStoreCase, check: str, member: str, exc: Exception
-) -> ConformanceFinding:
-    shown = await failure_text(case, exc)
-    if blew_the_bound(exc):
-        return _failed(check, f"{member} gave {shown}, which refuses nothing")
-    if not exact_isinstance(exc, FairlibError):
-        return _failed(check, f"{member} raised {shown}, not a FairlibError")
-    return _passed(check, f"{member} raised {shown}")
 
 
 async def _concurrent_searches(
@@ -785,43 +745,30 @@ async def _concurrent_searches(
 
 
 async def _members_are_async(case: VectorStoreCase, store: AbstractVectorStore) -> str:
-    for member, begin in (
-        ("aadd_documents", lambda: store.aadd_documents(_ranked_documents())),
-        ("asimilarity_search", lambda: store.asimilarity_search(_QUERY, k=1)),
-        ("adelete", lambda: store.adelete({"topic": "fruit"})),
-        ("aclear", lambda: store.aclear()),
-    ):
-        started = await start(case, begin)
-        if not await touch(case, lambda: inspect.isawaitable(started)):
-            return f"calling {member} did not give an awaitable"
-        await bound(case, cast(Awaitable[object], started))
-    return ""
+    return await members_give_awaitables(
+        case,
+        (
+            ("aadd_documents", lambda: store.aadd_documents(_ranked_documents())),
+            ("asimilarity_search", lambda: store.asimilarity_search(_QUERY, k=1)),
+            ("adelete", lambda: store.adelete({"topic": "fruit"})),
+            ("aclear", lambda: store.aclear()),
+        ),
+    )
 
 
 async def _cooperates(
     case: VectorStoreCase, store: AbstractVectorStore
 ) -> ConformanceFinding:
-    check = "cooperates_with_the_loop"
-    verdict = ConformanceFinding(
-        check, CheckStatus.NOT_OBSERVED, "no member gave an awaitable"
+    return await members_cooperate(
+        case,
+        "cooperates_with_the_loop",
+        (
+            ("aadd_documents", lambda: store.aadd_documents(_ranked_documents())),
+            ("asimilarity_search", lambda: store.asimilarity_search(_QUERY, k=2)),
+            ("adelete", lambda: store.adelete({"topic": "fruit"})),
+            ("aclear", lambda: store.aclear()),
+        ),
     )
-    for member, begin in (
-        ("aadd_documents", lambda: store.aadd_documents(_ranked_documents())),
-        ("asimilarity_search", lambda: store.asimilarity_search(_QUERY, k=2)),
-        ("adelete", lambda: store.adelete({"topic": "fruit"})),
-        ("aclear", lambda: store.aclear()),
-    ):
-        started = await start(case, begin)
-        if not await touch(case, lambda: inspect.isawaitable(started)):
-            continue
-        try:
-            gap = await largest_loop_gap(bound(case, cast(Awaitable[object], started)))
-        except Exception as exc:
-            return _failed(check, f"{member} raised {await failure_text(case, exc)}")
-        verdict = loop_cooperation(check, member, gap)
-        if verdict.status is CheckStatus.FAILED:
-            return verdict
-    return verdict
 
 
 async def _refused_with(
@@ -1063,30 +1010,30 @@ async def _add_after_clear(case: VectorStoreCase, store: AbstractVectorStore) ->
 
 
 _CONTRACT_ROWS: Tuple[Check[VectorStoreCase, AbstractVectorStore], ...] = (
-    _check("members_are_async", _SEARCH, _members_are_async),
-    _check("k_is_a_ceiling", _SEARCH, _k_is_a_ceiling),
-    _check("nearest_first", _SEARCH, _nearest_first),
-    _check("document_round_trips", _ADD, _document_round_trips),
-    _check("no_filter_means_all", _SEARCH, _no_filter_means_all),
-    _check("empty_store_answers_empty", _SEARCH, _empty_store_answers_empty),
-    _check("an_empty_query_answers_empty", _SEARCH, _an_empty_query_answers_empty),
-    _check("add_after_search", _ADD, _add_after_search),
-    _check("add_nothing_is_fine", _ADD, _add_nothing_is_fine),
-    _check("duplicate_texts_kept", _ADD, _duplicate_texts_kept),
-    _check("refuses_non_scalar_metadata", _ADD, _refuses_non_scalar_metadata),
-    _check("embedder_contract_only", _ADD, _embedder_contract_only),
+    body_check("members_are_async", _SEARCH, _members_are_async),
+    body_check("k_is_a_ceiling", _SEARCH, _k_is_a_ceiling),
+    body_check("nearest_first", _SEARCH, _nearest_first),
+    body_check("document_round_trips", _ADD, _document_round_trips),
+    body_check("no_filter_means_all", _SEARCH, _no_filter_means_all),
+    body_check("empty_store_answers_empty", _SEARCH, _empty_store_answers_empty),
+    body_check("an_empty_query_answers_empty", _SEARCH, _an_empty_query_answers_empty),
+    body_check("add_after_search", _ADD, _add_after_search),
+    body_check("add_nothing_is_fine", _ADD, _add_nothing_is_fine),
+    body_check("duplicate_texts_kept", _ADD, _duplicate_texts_kept),
+    body_check("refuses_non_scalar_metadata", _ADD, _refuses_non_scalar_metadata),
+    body_check("embedder_contract_only", _ADD, _embedder_contract_only),
     Check(name="embedder_failure_is_typed", duty=_ADD, run=_embedder_failure_is_typed),
-    _check("concurrent_searches", _SEARCH, _concurrent_searches),
-    _check("delete_removes_what_matches", _DELETE, _delete_removes_what_matches),
-    _check(
+    body_check("concurrent_searches", _SEARCH, _concurrent_searches),
+    body_check("delete_removes_what_matches", _DELETE, _delete_removes_what_matches),
+    body_check(
         "delete_matching_nothing_is_zero", _DELETE, _delete_matching_nothing_is_zero
     ),
-    _check("delete_refuses_no_filter", _DELETE, _delete_refuses_no_filter),
-    _check("delete_refuses_a_bad_filter", _DELETE, _delete_refuses_a_bad_filter),
-    _check("add_after_delete", _ADD, _add_after_delete),
-    _check("clear_removes_everything", _CLEAR, _clear_removes_everything),
-    _check("add_after_clear", _ADD, _add_after_clear),
-    _check(
+    body_check("delete_refuses_no_filter", _DELETE, _delete_refuses_no_filter),
+    body_check("delete_refuses_a_bad_filter", _DELETE, _delete_refuses_a_bad_filter),
+    body_check("add_after_delete", _ADD, _add_after_delete),
+    body_check("clear_removes_everything", _CLEAR, _clear_removes_everything),
+    body_check("add_after_clear", _ADD, _add_after_clear),
+    body_check(
         "a_short_embedder_answer_is_refused", _ADD, _a_short_embedder_answer_is_refused
     ),
     Check(name="cooperates_with_the_loop", duty=_SEARCH, run=_cooperates),

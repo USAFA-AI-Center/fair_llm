@@ -72,10 +72,11 @@ from fairlib import (
     WorkingMemory,
 )
 
-logging.basicConfig(
-    level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
-)
+logging.basicConfig(format="%(asctime)s - %(levelname)s - %(message)s")
+# INFO for this demo and fairlib only: every other library stays at WARNING.
 logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
+logging.getLogger("fairlib").setLevel(logging.INFO)
 
 # The 14B is the default: the 7B tends to answer from the README title and
 # name three of the four principles even with the principles passage in its

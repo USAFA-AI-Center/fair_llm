@@ -45,6 +45,10 @@ from fairlib.core.limits import (
     optional_str,
     type_name,
 )
+from fairlib.core.persistence import plain_containers, read_only_containers
+
+# How a refusal of a tool call's arguments names what it judged.
+_A_TOOL_CALL = "A tool call"
 
 # Conversation roles, matching the major provider APIs.
 Role = Literal["user", "assistant", "system", "tool"]
@@ -139,42 +143,6 @@ def _exact_media_bytes(entry: Any, what: str) -> bytes:
         raise ConfigurationError(
             f"{what} could not be read: {exception_text(exc)}"
         ) from exc
-
-
-def _json_lists(value: Any) -> Any:
-    """Return a read-only tool call entry as JSON data: mappings as dicts, tuples as lists."""
-    if exact_isinstance(value, (dict, MappingProxyType)):
-        return {key: _json_lists(item) for key, item in value.items()}
-    if exact_isinstance(value, (list, tuple)):
-        return [_json_lists(item) for item in value]
-    return value
-
-
-def _read_only(value: Any, active: Optional[Set[int]] = None) -> Any:
-    """Return plain data with every dict as a read-only mapping and every list as a tuple.
-
-    Raises:
-        ConfigurationError: When a container holds itself, directly or
-            through another, or nests too deep to copy.
-    """
-    if not exact_isinstance(value, (dict, list, tuple)):
-        return value
-    active = set() if active is None else active
-    if id(value) in active:
-        raise ConfigurationError("A tool call holds a container that contains itself.")
-    active.add(id(value))
-    try:
-        if exact_isinstance(value, dict):
-            return MappingProxyType(
-                {key: _read_only(item, active) for key, item in value.items()}
-            )
-        return tuple([_read_only(item, active) for item in value])
-    except RecursionError as exc:
-        raise ConfigurationError(
-            "A tool call's arguments nest too deep to copy."
-        ) from exc
-    finally:
-        active.discard(id(value))
 
 
 def _materialized(factory: Any, value: Any, field_name: str) -> Any:
@@ -302,7 +270,9 @@ class ToolCallBlock:
         object.__setattr__(self, "id", walked["id"])
         object.__setattr__(self, "name", walked["function"]["name"])
         object.__setattr__(
-            self, "arguments", _read_only(walked["function"]["arguments"])
+            self,
+            "arguments",
+            read_only_containers(walked["function"]["arguments"], what=_A_TOOL_CALL),
         )
 
     def __reduce__(self) -> Tuple[Any, ...]:
@@ -376,7 +346,7 @@ def _block_to_dict(block: Block) -> Dict[str, Any]:
             "type": _TOOL_CALL,
             "id": block.id,
             "name": block.name,
-            "arguments": _json_lists(block.arguments),
+            "arguments": plain_containers(block.arguments, what=_A_TOOL_CALL),
         }
     return {
         "type": _TOOL_RESULT,

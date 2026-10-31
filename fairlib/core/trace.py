@@ -15,7 +15,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel
 
-from fairlib.core.errors import ConfigurationError, InvalidAgentInputError
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     AddedNullsRemovedEvent,
@@ -211,13 +211,7 @@ class AgentRunTrace:
 
 
 def _trace_input_text(user_input: Union[str, Message]) -> str:
-    if isinstance(user_input, Message):
-        if user_input.role != "user":
-            raise InvalidAgentInputError(
-                f"Expected a user Message at the agent entry point, got role={user_input.role!r}."
-            )
-        return user_input.text
-    return str(user_input)
+    return user_input.text if isinstance(user_input, Message) else str(user_input)
 
 
 class TraceRecorder:
@@ -351,7 +345,8 @@ class TraceRecorder:
         when it declares one, delivers its events to the bus for the run. Binding
         counts, so an agent that binds the same bus around its own run leaves it
         bound here. metadata is added to what the recorder was built with, and
-        any other keyword goes to the agent's arun.
+        any other keyword goes to the agent's arun. The recorder judges no input:
+        what the agent refuses is that run's failure, held in self.trace.
 
         Raises:
             ConfigurationError: Before arun runs, when the agent's events is not
@@ -359,8 +354,6 @@ class TraceRecorder:
                 recorder has been used. When arun returns NeedsInput: a traced run
                 ends in an answer or a failure, so the pause is recorded as the
                 failure.
-            InvalidAgentInputError: When user_input is a Message whose role is not
-                user, before arun runs.
         """
         if agent.events is not self.bus:
             raise ConfigurationError(

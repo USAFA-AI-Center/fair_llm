@@ -80,10 +80,14 @@ from fairlib.conformance._bounded import (
     off_loop,
 )
 from fairlib.conformance._report import (
-    CheckStatus,
     ConformanceFinding,
     ConformanceReport,
+    failed,
+    not_applicable,
+    not_observed,
+    passed,
 )
+from fairlib.conformance._runner import failure_words
 from fairlib.core.budget import CostBudget, CostRates
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
@@ -490,30 +494,6 @@ class ChatModelConformanceCase:
 _Check = Callable[[ChatModelConformanceCase], Awaitable[ConformanceFinding]]
 
 
-def _passed(check: str, detail: str = "") -> ConformanceFinding:
-    return ConformanceFinding(check, CheckStatus.PASSED, detail)
-
-
-def _failed(check: str, detail: str) -> ConformanceFinding:
-    return ConformanceFinding(check, CheckStatus.FAILED, detail)
-
-
-def _not_applicable(check: str, detail: str) -> ConformanceFinding:
-    return ConformanceFinding(check, CheckStatus.NOT_APPLICABLE, detail)
-
-
-def _not_observed(check: str, detail: str) -> ConformanceFinding:
-    return ConformanceFinding(check, CheckStatus.NOT_OBSERVED, detail)
-
-
-def _failure_text(exc: BaseException) -> str:
-    if exact_isinstance(exc, asyncio.TimeoutError) or exact_isinstance(
-        exc, CallDeadlineError
-    ):
-        return "a timeout: the call exceeded timeout_seconds"
-    return f"{exception_type_name(exc)}: {exception_text(exc)}"
-
-
 def _suite_cancelled() -> bool:
     """Whether the running task itself is being cancelled by its caller."""
     task = asyncio.current_task()
@@ -592,8 +572,8 @@ async def _check_declared_surface(case: ChatModelConformanceCase) -> Conformance
 
     missing = await _off_loop(case, _scan)
     if missing:
-        return _failed(check, f"missing or not callable: {', '.join(missing)}")
-    return _passed(check, "all seven contract methods present")
+        return failed(check, f"missing or not callable: {', '.join(missing)}")
+    return passed(check, "all seven contract methods present")
 
 
 async def _check_describe_config(case: ChatModelConformanceCase) -> ConformanceFinding:
@@ -621,8 +601,8 @@ async def _check_describe_config(case: ChatModelConformanceCase) -> ConformanceF
 
     error, detail = await _off_loop(case, _read)
     if error:
-        return _failed(check, error)
-    return _passed(check, detail)
+        return failed(check, error)
+    return passed(check, detail)
 
 
 async def _check_construction(case: ChatModelConformanceCase) -> ConformanceFinding:
@@ -667,8 +647,8 @@ async def _check_construction(case: ChatModelConformanceCase) -> ConformanceFind
 
     problem = await _off_loop(case, _read)
     if problem:
-        return _failed(check, problem)
-    return _passed(check, "takes model_name, timeout and options by keyword")
+        return failed(check, problem)
+    return passed(check, "takes model_name, timeout and options by keyword")
 
 
 async def _check_capabilities(case: ChatModelConformanceCase) -> ConformanceFinding:
@@ -695,8 +675,8 @@ async def _check_capabilities(case: ChatModelConformanceCase) -> ConformanceFind
 
     error, detail = await _off_loop(case, _read)
     if error:
-        return _failed(check, error)
-    return _passed(check, detail)
+        return failed(check, error)
+    return passed(check, detail)
 
 
 async def _check_token_estimate(case: ChatModelConformanceCase) -> ConformanceFinding:
@@ -720,8 +700,8 @@ async def _check_token_estimate(case: ChatModelConformanceCase) -> ConformanceFi
 
     error, detail = await _off_loop(case, _read)
     if error:
-        return _failed(check, error)
-    return _passed(check, detail)
+        return failed(check, error)
+    return passed(check, detail)
 
 
 # The request the declared check sends when the declaration is not ready:
@@ -772,7 +752,7 @@ async def _check_control_token_texts_declared(
         ),
     )
     if not overridden:
-        return _failed(
+        return failed(
             check, "undeclared: control_token_texts is the AbstractChatModel default"
         )
     value, raised, problem = await _off_loop(
@@ -790,14 +770,14 @@ async def _check_control_token_texts_declared(
             case, lambda: _read_declaration(case.model)
         )
         if raised:
-            return _failed(
+            return failed(
                 check,
                 f"control_token_texts raised {raised} after a request that could "
                 "read the model's vocabulary",
             )
     if problem or value is None:
-        return _failed(check, problem or "control_token_texts returned nothing")
-    return _passed(check, f"declares {len(value)} control-token text(s)")
+        return failed(check, problem or "control_token_texts returned nothing")
+    return passed(check, f"declares {len(value)} control-token text(s)")
 
 
 def _payload_strings(payload: object) -> List[str]:
@@ -843,35 +823,35 @@ async def _check_control_token_text_inert(
         case, lambda: _read_declaration(case.model)
     )
     if raised:
-        return _failed(check, f"control_token_texts raised {raised}")
+        return failed(check, f"control_token_texts raised {raised}")
     if problem or declared is None:
-        return _failed(check, problem or "control_token_texts returned nothing")
+        return failed(check, problem or "control_token_texts returned nothing")
     expected = case.expected_control_texts
     if expected is not None:
         missing = sorted(text for text in expected if text not in declared)
         if missing:
-            return _failed(
+            return failed(
                 check,
                 f"the declaration misses {len(missing)} of the model's control-token "
                 f"texts, such as {bounded(repr(missing[0]), 80)}",
             )
     texts = sorted(declared)
     if not texts:
-        return _not_applicable(
+        return not_applicable(
             check,
             "the model declares no control-token texts and the case expects none",
         )
     hook = case.recorded_request
     if hook is None:
-        return _not_observed(check, "no recorded_request hook to read the request from")
+        return not_observed(check, "no recorded_request hook to read the request from")
     spans = [_forged(text, index) for index, text in enumerate(texts)]
     joined = " ".join(spans)
     samples = [[Message.user(f"{_CONTROL_CLEAN} {joined}")]]
     try:
         await _acall(case, lambda: case.model.ainvoke(samples[0]))
     except Exception as exc:  # noqa: BLE001 - a forged request must still be sent
-        return _failed(
-            check, f"a request holding control-token text raised {_failure_text(exc)}"
+        return failed(
+            check, f"a request holding control-token text raised {failure_words(exc)}"
         )
     payloads = [await _off_loop(case, lambda: _payload_strings(hook()))]
     if await _off_loop(case, _declares(case, "tool_results")):
@@ -884,15 +864,15 @@ async def _check_control_token_text_inert(
         try:
             await _acall(case, lambda: case.model.ainvoke(paired))
         except Exception as exc:  # noqa: BLE001 - classified here
-            return _failed(
+            return failed(
                 check,
-                f"a tool turn holding control-token text raised {_failure_text(exc)}",
+                f"a tool turn holding control-token text raised {failure_words(exc)}",
             )
         payloads.append(await _off_loop(case, lambda: _payload_strings(hook())))
     for strings in payloads:
         for span, text in zip(spans, texts):
             if any(span in found for found in strings):
-                return _failed(
+                return failed(
                     check,
                     f"the declared text {bounded(repr(text), 80)} reached the request "
                     "verbatim",
@@ -903,11 +883,11 @@ async def _check_control_token_text_inert(
             lambda: case.model.ainvoke([Message.user(_CONTROL_CLEAN)]),
         )
     except Exception as exc:  # noqa: BLE001 - classified here
-        return _failed(check, f"a clean request raised {_failure_text(exc)}")
+        return failed(check, f"a clean request raised {failure_words(exc)}")
     clean = await _off_loop(case, lambda: _payload_strings(hook()))
     if not any(_CONTROL_CLEAN in found for found in clean):
-        return _failed(check, "clean text did not reach the request byte for byte")
-    return _passed(
+        return failed(check, "clean text did not reach the request byte for byte")
+    return passed(
         check,
         f"{len(texts)} declared text(s) reach the request as text; clean text unchanged",
     )
@@ -921,29 +901,29 @@ async def _check_ainvoke_reply(case: ChatModelConformanceCase) -> ConformanceFin
     try:
         reply = await _acall(case, lambda: case.model.ainvoke(case.messages))
     except Exception as exc:
-        return _failed(check, f"ainvoke raised {_failure_text(exc)}")
+        return failed(check, f"ainvoke raised {failure_words(exc)}")
     error, content = await _off_loop(case, lambda: _reply_summary(reply))
     if error:
-        return _failed(check, error)
-    return _passed(check, f"{len(content)} chars of content")
+        return failed(check, error)
+    return passed(check, f"{len(content)} chars of content")
 
 
 async def _check_system_delivery(case: ChatModelConformanceCase) -> ConformanceFinding:
     check = "system_message_delivery"
     needle = _system_needle(case)
     if needle is None:
-        return _not_observed(check, "the sample has no system turn to trace")
+        return not_observed(check, "the sample has no system turn to trace")
     if not needle.strip():
         # An empty needle is found in every payload, so searching for it
         # would report delivery that was never observed.
-        return _not_observed(check, "the sample's system turn has no content to trace")
+        return not_observed(check, "the sample's system turn has no content to trace")
     hook = case.recorded_request
     if hook is None:
-        return _not_observed(check, "no recorded_request hook to observe the payload")
+        return not_observed(check, "no recorded_request hook to observe the payload")
     try:
         await _acall(case, lambda: case.model.ainvoke(case.messages))
     except Exception as exc:
-        return _failed(check, f"ainvoke raised {_failure_text(exc)}")
+        return failed(check, f"ainvoke raised {failure_words(exc)}")
     # The hook and the payload's repr are wired to the transport under
     # test, so both run off the loop like any other touch; exact_str
     # normalizes the result to a plain str inside the closure, so a
@@ -951,19 +931,19 @@ async def _check_system_delivery(case: ChatModelConformanceCase) -> ConformanceF
     # __contains__ back onto the loop for the membership test below.
     payload = await _off_loop(case, lambda: exact_str(repr(hook())))
     if needle not in payload:
-        return _failed(
+        return failed(
             check,
             "the system turn's content does not reach the provider payload; "
             f"looked for {bounded(needle, _SNIPPET_CHARS)!r}",
         )
-    return _passed(check, "the system turn's content reaches the provider payload")
+    return passed(check, "the system turn's content reaches the provider payload")
 
 
 async def _check_stateless_calls(case: ChatModelConformanceCase) -> ConformanceFinding:
     check = "stateless_calls"
     hook = case.recorded_request
     if hook is None:
-        return _not_observed(check, "no recorded_request hook to observe the payload")
+        return not_observed(check, "no recorded_request hook to observe the payload")
     # exact_str normalizes each payload's repr to a plain str inside the
     # closure, so a hostile str subclass cannot carry a blocking __eq__ or
     # __ne__ back onto the loop for the comparison below.
@@ -973,14 +953,14 @@ async def _check_stateless_calls(case: ChatModelConformanceCase) -> ConformanceF
         await _acall(case, lambda: case.model.ainvoke(case.messages))
         second = await _off_loop(case, lambda: exact_str(repr(hook())))
     except Exception as exc:
-        return _failed(check, f"a call raised {_failure_text(exc)}")
+        return failed(check, f"a call raised {failure_words(exc)}")
     if first != second:
-        return _failed(
+        return failed(
             check,
             "two identical calls sent different payloads; the adapter is "
             "carrying state between calls",
         )
-    return _passed(check, "identical calls send identical payloads")
+    return passed(check, "identical calls send identical payloads")
 
 
 async def _check_vision_handling(case: ChatModelConformanceCase) -> ConformanceFinding:
@@ -996,13 +976,13 @@ async def _check_vision_handling(case: ChatModelConformanceCase) -> ConformanceF
 
     sample = case.vision_sample
     if sample is None:
-        return _not_observed(check, "no vision sample to send")
+        return not_observed(check, "no vision sample to send")
     # The sample is case-author data; its images are read on the loop the
     # way sample_messages are. An image with no bytes would match every
     # payload, so an image-free sample is not observed rather than passed.
     images = tuple(image for image in sample.images if image)
     if not images:
-        return _not_observed(check, "the vision sample carries no image bytes")
+        return not_observed(check, "the vision sample carries no image bytes")
     if not await _off_loop(case, _declares_vision):
         # A model that does not declare vision must refuse the images on
         # the typed channel; accepting them means the bytes were silently
@@ -1013,7 +993,7 @@ async def _check_vision_handling(case: ChatModelConformanceCase) -> ConformanceF
         except BaseException as exc:
             caught = exc
         if caught is None:
-            return _failed(
+            return failed(
                 check,
                 "the model accepted a message carrying images without "
                 "declaring the vision capability; images must be carried "
@@ -1029,45 +1009,45 @@ async def _check_vision_handling(case: ChatModelConformanceCase) -> ConformanceF
                 ("invoke", "stream", "astream"),
             )
             if problem is not None:
-                return _failed(check, problem)
-            return _passed(
+                return failed(check, problem)
+            return passed(
                 check,
                 "images the model cannot carry are refused on the typed "
                 f"channel on every entry ({exception_type_name(caught)})",
             )
         if exact_isinstance(caught, FairlibError):
-            return _failed(
+            return failed(
                 check,
                 f"the refusal surfaced as {exception_type_name(caught)}; a "
                 "model that does not declare vision refuses images with a "
                 "ConfigurationError, never a provider degradation",
             )
         if exact_isinstance(caught, Exception):
-            return _failed(
+            return failed(
                 check,
-                f"the refusal escaped as {_failure_text(caught)}; the "
+                f"the refusal escaped as {failure_words(caught)}; the "
                 "contract is a ConfigurationError",
             )
         raise caught
     hook = case.recorded_request
     if hook is None:
-        return _not_observed(check, "no recorded_request hook to observe the payload")
+        return not_observed(check, "no recorded_request hook to observe the payload")
     try:
         await _acall(case, lambda: case.model.ainvoke([sample]))
     except Exception as exc:
-        return _failed(check, f"ainvoke raised {_failure_text(exc)}")
+        return failed(check, f"ainvoke raised {failure_words(exc)}")
     payload = await _off_loop(case, lambda: exact_str(repr(hook())))
     for image in images:
         # Provider payloads carry an image as base64 text (an HTTP JSON
         # body) or as the raw bytes an SDK accepts; either is evidence.
         encoded = base64.b64encode(image).decode("ascii")
         if encoded not in payload and repr(image) not in payload:
-            return _failed(
+            return failed(
                 check,
                 "the sample's image bytes do not reach the provider payload; "
                 f"looked for base64 {bounded(encoded, _SNIPPET_CHARS)!r}",
             )
-    return _passed(check, "every sample image reaches the provider payload")
+    return passed(check, "every sample image reaches the provider payload")
 
 
 # A distinctive value per option name, so a match in the recorded payload
@@ -1156,7 +1136,7 @@ async def _check_generation_option_handling(
 
     error, carried = await _off_loop(case, _declared)
     if error:
-        return _failed(check, error)
+        return failed(check, error)
 
     hook = case.recorded_request
     for name in sorted(GENERATION_OPTION_NAMES):
@@ -1173,17 +1153,17 @@ async def _check_generation_option_handling(
         if name in carried:
             if caught is not None:
                 if exact_isinstance(caught, Exception):
-                    return _failed(
+                    return failed(
                         check,
                         f"{name} is declared but the call raised "
-                        f"{_failure_text(caught)}",
+                        f"{failure_words(caught)}",
                     )
                 raise caught
             if hook is None:
                 continue
             payload = await _off_loop(case, lambda: exact_str(repr(hook())))
             if not _sentinel_reaches(payload, sentinel):
-                return _failed(
+                return failed(
                     check,
                     f"{name} is declared but {sentinel!r} does not reach the "
                     "request payload; a declared option is carried, aliased "
@@ -1191,7 +1171,7 @@ async def _check_generation_option_handling(
                 )
             continue
         if caught is None:
-            return _failed(
+            return failed(
                 check,
                 f"{name} is not declared but the call accepted it; an option "
                 "the provider has no field for is refused, never dropped",
@@ -1201,9 +1181,9 @@ async def _check_generation_option_handling(
         ):
             continue
         if exact_isinstance(caught, Exception):
-            return _failed(
+            return failed(
                 check,
-                f"the refusal of {name} escaped as {_failure_text(caught)}; "
+                f"the refusal of {name} escaped as {failure_words(caught)}; "
                 "the contract is a FairlibError subclass",
             )
         raise caught
@@ -1217,14 +1197,14 @@ async def _check_generation_option_handling(
             with generation_options_scope({name: sentinel}):
                 await _acall(case, lambda: case.model.ainvoke(case.messages))
         except Exception as exc:
-            return _failed(
+            return failed(
                 check,
                 f"a call inside a run whose options set {name} raised "
-                f"{_failure_text(exc)}",
+                f"{failure_words(exc)}",
             )
         payload = await _off_loop(case, lambda: exact_str(repr(hook())))
         if not _sentinel_reaches(payload, sentinel):
-            return _failed(
+            return failed(
                 check,
                 f"{name} set by the run's generation_options_scope does not reach "
                 "the request; the model applies the run's options to every call",
@@ -1243,7 +1223,7 @@ async def _check_generation_option_handling(
         except BaseException as exc:  # noqa: BLE001 - classified below
             caught = exc
         if caught is None:
-            return _failed(
+            return failed(
                 check,
                 f"{name} is not a generation option but the call accepted it; "
                 "every name outside the declared options is refused",
@@ -1251,13 +1231,13 @@ async def _check_generation_option_handling(
         if not exact_isinstance(caught, Exception):
             raise caught
         if not exact_isinstance(caught, ConfigurationError):
-            return _failed(
+            return failed(
                 check,
-                f"the refusal of {name} surfaced as {_failure_text(caught)}; the "
+                f"the refusal of {name} surfaced as {failure_words(caught)}; the "
                 "contract is ConfigurationError",
             )
         if _OPTION_SECRET in exception_text(caught):
-            return _failed(check, f"the refusal of {name} echoed the option's value")
+            return failed(check, f"the refusal of {name} echoed the option's value")
     problem = await _refused_on_every_entry(
         case,
         case.messages,
@@ -1267,8 +1247,8 @@ async def _check_generation_option_handling(
         ("invoke", "stream", "astream"),
     )
     if problem is not None:
-        return _failed(check, problem)
-    return _passed(
+        return failed(check, problem)
+    return passed(
         check,
         f"carries {', '.join(sorted(carried)) or 'none'}; "
         "every other neutral option, transport setting and undeclared name is "
@@ -1326,12 +1306,12 @@ async def _check_option_synonym_handling(
 
     error, aliases, carried = await _off_loop(case, _declared)
     if error:
-        return _failed(check, error)
+        return failed(check, error)
     if not aliases:
-        return _not_applicable(check, "the model declares no provider option synonym")
+        return not_applicable(check, "the model declares no provider option synonym")
     for synonym, target in sorted(aliases.items()):
         if target not in carried:
-            return _failed(
+            return failed(
                 check,
                 f"{bounded(synonym, _SNIPPET_CHARS)} is declared as a synonym of "
                 f"{target}, which the model does not carry",
@@ -1347,8 +1327,8 @@ async def _check_option_synonym_handling(
             f"{bounded(synonym, _SNIPPET_CHARS)}",
         )
         if problem is not None:
-            return _failed(check, problem)
-    return _passed(
+            return failed(check, problem)
+    return passed(
         check,
         f"refuses each of {len(aliases)} declared synonym(s) named beside its "
         "neutral option on every entry",
@@ -1398,13 +1378,13 @@ async def _check_stop_sequence_limit(
     check = "stop_sequence_limit"
     error, limit, carries = await _off_loop(case, lambda: _stop_declaration(case.model))
     if error:
-        return _failed(check, error)
+        return failed(check, error)
     if not carries:
-        return _not_applicable(check, "the model does not carry stop")
+        return not_applicable(check, "the model does not carry stop")
     if limit is None:
-        return _not_applicable(check, "the model declares no stop-sequence limit")
+        return not_applicable(check, "the model declares no stop-sequence limit")
     if limit > _MAX_PROBED_STOP_LIMIT:
-        return _not_observed(
+        return not_observed(
             check,
             f"the declared limit is too large to probe (over {_MAX_PROBED_STOP_LIMIT})",
         )
@@ -1417,25 +1397,25 @@ async def _check_stop_sequence_limit(
         f"{limit + 1} stop sequences",
     )
     if problem is not None:
-        return _failed(check, f"{problem} (the model declares {limit})")
+        return failed(check, f"{problem} (the model declares {limit})")
     carried = stops[:limit]
     try:
         await _acall(case, lambda: case.model.ainvoke(case.messages, stop=carried))
     except Exception as exc:
-        return _failed(
+        return failed(
             check,
-            f"{limit} stop sequences, the declared limit, raised {_failure_text(exc)}",
+            f"{limit} stop sequences, the declared limit, raised {failure_words(exc)}",
         )
     hook = case.recorded_request
     if hook is not None:
         payload = await _off_loop(case, lambda: exact_str(repr(hook())))
         if carried[-1] not in payload:
-            return _failed(
+            return failed(
                 check,
                 f"{limit} stop sequences, the declared limit, were accepted but "
                 "the last does not reach the request payload",
             )
-    return _passed(
+    return passed(
         check,
         f"carries {limit} stop sequences and refuses {limit + 1} typed on every entry",
     )
@@ -1458,20 +1438,20 @@ async def _check_construction_stop_merge(
     check = "construction_stop_merge"
     factory = case.construction_stop_case
     if factory is None:
-        return _not_observed(
+        return not_observed(
             check, "the case supplies no model built with a construction stop"
         )
     try:
         built = await _off_loop(case, lambda: factory(_CONSTRUCTION_STOP))
     except Exception as exc:
-        return _failed(check, f"construction_stop_case raised {_failure_text(exc)}")
+        return failed(check, f"construction_stop_case raised {failure_words(exc)}")
     if not exact_isinstance(built, ChatModelConformanceCase):
-        return _failed(
+        return failed(
             check, "construction_stop_case did not return a ChatModelConformanceCase"
         )
     built_case = cast(ChatModelConformanceCase, built)
     if not exact_isinstance(built_case.model, AbstractChatModel):
-        return _failed(
+        return failed(
             check, "the construction_stop_case model is not an AbstractChatModel"
         )
     # The built model runs under this case's bound and sample, and the built
@@ -1488,12 +1468,12 @@ async def _check_construction_stop_merge(
         subject, lambda: _stop_declaration(subject.model)
     )
     if error:
-        return _failed(check, error)
+        return failed(check, error)
     if not carries:
-        return _not_applicable(check, "the model does not carry stop")
+        return not_applicable(check, "the model does not carry stop")
     hook = subject.recorded_request
     if hook is None and limit is None:
-        return _not_observed(
+        return not_observed(
             check,
             "the construction_stop_case has no recorded_request and the model "
             "declares no stop-sequence limit, so nothing is observable",
@@ -1506,9 +1486,9 @@ async def _check_construction_stop_merge(
                 lambda: subject.model.ainvoke(subject.messages, stop=[_CALL_STOP]),
             )
         except Exception as exc:
-            return _failed(
+            return failed(
                 check,
-                f"a call stop beside the construction stop raised {_failure_text(exc)}",
+                f"a call stop beside the construction stop raised {failure_words(exc)}",
             )
         if hook is not None:
             payload = await _off_loop(subject, lambda: exact_str(repr(hook())))
@@ -1517,7 +1497,7 @@ async def _check_construction_stop_merge(
                 ("call", _CALL_STOP),
             ):
                 if stop not in payload:
-                    return _failed(
+                    return failed(
                         check,
                         f"the {name} stop does not reach the request payload; a "
                         "call's stop adds to the construction stop "
@@ -1525,13 +1505,13 @@ async def _check_construction_stop_merge(
                     )
             carried_detail = "carries the construction stop and a call stop together"
     if limit is None:
-        return _passed(
+        return passed(
             check,
             f"{carried_detail or 'accepts a call stop beside the construction stop'}; "
             "the model declares no stop-sequence limit",
         )
     if limit > _MAX_PROBED_STOP_LIMIT:
-        return _not_observed(
+        return not_observed(
             check,
             f"the declared limit is too large to probe (over {_MAX_PROBED_STOP_LIMIT})",
         )
@@ -1544,13 +1524,13 @@ async def _check_construction_stop_merge(
         f"the construction stop plus {limit} call stop sequences",
     )
     if problem is not None:
-        return _failed(
+        return failed(
             check,
             f"{problem} (the model declares {limit}; the construction stop counts "
             "against the limit with the call's)",
         )
     lead = f"{carried_detail}; " if carried_detail else ""
-    return _passed(
+    return passed(
         check,
         f"{lead}refuses the construction stop plus {limit} call stops typed on "
         f"every entry (the model declares {limit})",
@@ -1565,20 +1545,20 @@ async def _check_sync_async_parity(
         sync_reply = await _off_loop(case, lambda: case.model.invoke(case.messages))
         async_reply = await _acall(case, lambda: case.model.ainvoke(case.messages))
     except Exception as exc:
-        return _failed(check, f"a call raised {_failure_text(exc)}")
+        return failed(check, f"a call raised {failure_words(exc)}")
     sync_error, sync_content = await _off_loop(case, lambda: _reply_summary(sync_reply))
     if sync_error:
-        return _failed(check, f"invoke {sync_error}")
+        return failed(check, f"invoke {sync_error}")
     async_error, async_content = await _off_loop(
         case, lambda: _reply_summary(async_reply)
     )
     if async_error:
-        return _failed(check, f"ainvoke {async_error}")
+        return failed(check, f"ainvoke {async_error}")
     if not case.deterministic:
-        return _not_observed(check, "responses are not deterministic on this transport")
+        return not_observed(check, "responses are not deterministic on this transport")
     if sync_content != async_content:
-        return _failed(check, "invoke and ainvoke return different content")
-    return _passed(check, "invoke and ainvoke agree")
+        return failed(check, "invoke and ainvoke return different content")
+    return passed(check, "invoke and ainvoke agree")
 
 
 async def _check_streaming(case: ChatModelConformanceCase) -> ConformanceFinding:
@@ -1598,36 +1578,36 @@ async def _check_streaming(case: ChatModelConformanceCase) -> ConformanceFinding
         sync_chunks = await _off_loop(case, _drain_sync)
         async_chunks = await case.call(_drain_async())
     except Exception as exc:
-        return _failed(check, f"streaming raised {_failure_text(exc)}")
+        return failed(check, f"streaming raised {failure_words(exc)}")
     for chunks, name in ((sync_chunks, "stream"), (async_chunks, "astream")):
         if not chunks:
-            return _failed(check, f"{name} yielded no chunks")
+            return failed(check, f"{name} yielded no chunks")
         for chunk in chunks:
             if not exact_isinstance(chunk, Message):
-                return _failed(
+                return failed(
                     check,
                     f"{name} yielded {type(chunk).__name__}, not a Message",
                 )
     if not case.deterministic:
-        return _not_observed(check, "responses are not deterministic on this transport")
+        return not_observed(check, "responses are not deterministic on this transport")
     joined = await _off_loop(
         case, lambda: "".join(exact_str(chunk.text) for chunk in async_chunks)
     )
     try:
         reply = await _acall(case, lambda: case.model.ainvoke(case.messages))
     except Exception as exc:
-        return _failed(check, f"ainvoke raised {_failure_text(exc)}")
+        return failed(check, f"ainvoke raised {failure_words(exc)}")
     error, content = await _off_loop(case, lambda: _reply_summary(reply))
     if error:
-        return _failed(check, f"ainvoke {error}")
+        return failed(check, f"ainvoke {error}")
     if joined != content:
-        return _failed(
+        return failed(
             check,
             "astream chunks do not concatenate to ainvoke's content: "
             f"{bounded(joined, _SNIPPET_CHARS)!r} vs "
             f"{bounded(content, _SNIPPET_CHARS)!r}",
         )
-    return _passed(
+    return passed(
         check,
         f"{len(sync_chunks)} sync / {len(async_chunks)} async chunk(s), "
         "concatenating to ainvoke's content",
@@ -1638,7 +1618,7 @@ async def _check_typed_failure(case: ChatModelConformanceCase) -> ConformanceFin
     check = "typed_failure"
     hook = case.failure_mode
     if hook is None:
-        return _not_observed(check, "no failure_mode hook to observe the error channel")
+        return not_observed(check, "no failure_mode hook to observe the error channel")
     # The hook is wired to the transport under test, so each stage of its
     # context-manager protocol is a touch and runs off the loop like one.
     cm = await _off_loop(case, hook)
@@ -1659,7 +1639,7 @@ async def _check_typed_failure(case: ChatModelConformanceCase) -> ConformanceFin
         ),
     )
     if caught is None or handled:
-        return _failed(
+        return failed(
             check, "the failing transport produced a reply instead of a typed error"
         )
     if exact_isinstance(caught, AdapterError):
@@ -1671,12 +1651,12 @@ async def _check_typed_failure(case: ChatModelConformanceCase) -> ConformanceFin
         detail = f"{exception_type_name(caught)}"
         if kind is not None:
             detail = f"{detail} kind={exact_str(str(kind))}"
-        return _passed(check, detail)
+        return passed(check, detail)
     if exact_isinstance(caught, Exception):
-        return _failed(
+        return failed(
             check,
             "a transport failure escaped as "
-            f"{_failure_text(caught)}; the contract is a provider-tagged "
+            f"{failure_words(caught)}; the contract is a provider-tagged "
             "AdapterError (DegradedResponse carries the recovery policy)",
         )
     raise caught
@@ -1699,9 +1679,9 @@ async def _check_model_capability_gating(
     try:
         described = await _off_loop(case, _describe)
     except Exception as exc:
-        return _failed(check, f"describe_config raised {_failure_text(exc)}")
+        return failed(check, f"describe_config raised {failure_words(exc)}")
     if not exact_isinstance(described, ModelDescription):
-        return _failed(
+        return failed(
             check,
             f"describe_config returned {type(described).__name__}, "
             "not a ModelDescription",
@@ -1713,9 +1693,9 @@ async def _check_model_capability_gating(
     try:
         model_name = await _off_loop(case, _model_name)
     except Exception as exc:
-        return _failed(check, f"model_name read raised {_failure_text(exc)}")
+        return failed(check, f"model_name read raised {failure_words(exc)}")
     if not model_name:
-        return _failed(check, "describe_config().model_name is empty")
+        return failed(check, "describe_config().model_name is empty")
 
     deny_sm = BasicSecurityManager(
         capability_bag=CapabilityBag.from_grants(
@@ -1738,7 +1718,7 @@ async def _check_model_capability_gating(
     try:
         await _off_loop(case, lambda: case.model.bind_event_bus(bus))
     except Exception as exc:
-        return _failed(check, f"bind_event_bus raised {_failure_text(exc)}")
+        return failed(check, f"bind_event_bus raised {failure_words(exc)}")
     try:
         with security_manager_scope(deny_sm):
             try:
@@ -1746,16 +1726,16 @@ async def _check_model_capability_gating(
             except CapabilityDeniedError as exc:
                 caught = exc
             except Exception as exc:
-                return _failed(
+                return failed(
                     check,
                     "deny path raised "
-                    f"{_failure_text(exc)}; expected CapabilityDeniedError "
+                    f"{failure_words(exc)}; expected CapabilityDeniedError "
                     "before transport",
                 )
     finally:
         await _off_loop(case, lambda: case.model.unbind_event_bus(bus))
     if caught is None:
-        return _failed(
+        return failed(
             check,
             "deny path returned a reply instead of CapabilityDeniedError",
         )
@@ -1765,7 +1745,7 @@ async def _check_model_capability_gating(
         if event.grant_kind == GrantKind.MODEL.value and event.tool_name == ""
     ]
     if len(denials) != 1 or len(model_denials) != 1:
-        return _failed(
+        return failed(
             check,
             f"the denied call published {len(denials)} CapabilityDeniedEvent(s) "
             "on the bound bus; exactly one with grant_kind model is the "
@@ -1774,7 +1754,7 @@ async def _check_model_capability_gating(
     if hook is not None:
         after = await _off_loop(case, lambda: exact_str(repr(hook())))
         if after != before:
-            return _failed(
+            return failed(
                 check,
                 "deny path reached the transport before CapabilityDeniedError",
             )
@@ -1788,21 +1768,21 @@ async def _check_model_capability_gating(
             ("invoke", "stream", "astream"),
         )
     if problem is not None:
-        return _failed(check, problem)
+        return failed(check, problem)
 
     with security_manager_scope(allow_sm):
         try:
             reply = await _acall(case, lambda: case.model.ainvoke(case.messages))
         except Exception as exc:
-            return _failed(
+            return failed(
                 check,
-                f"allow path raised {_failure_text(exc)} for granted model "
+                f"allow path raised {failure_words(exc)} for granted model "
                 f"{model_name!r}",
             )
     error, _content = await _off_loop(case, lambda: _reply_summary(reply))
     if error:
-        return _failed(check, f"allow path {error}")
-    return _passed(
+        return failed(check, f"allow path {error}")
+    return passed(
         check,
         f"denied foreign model; allowed {bounded(model_name, _SNIPPET_CHARS)!r}",
     )
@@ -1818,7 +1798,7 @@ async def _check_cooperates_with_loop(
     try:
         gap = await largest_loop_gap(case.call(awaitable))
     except Exception as exc:
-        return _failed(check, f"ainvoke raised {_failure_text(exc)}")
+        return failed(check, f"ainvoke raised {failure_words(exc)}")
     return loop_cooperation(check, "ainvoke", gap)
 
 
@@ -1834,23 +1814,23 @@ async def _check_output_budget(case: ChatModelConformanceCase) -> ConformanceFin
     check = "output_budget_accepted"
     hook = case.recorded_request
     if hook is None:
-        return _not_observed(check, "no recorded_request hook to observe the payload")
+        return not_observed(check, "no recorded_request hook to observe the payload")
     # An unusual value so a match in the payload is the budget and not
     # some unrelated field that happens to carry a round number.
     budget = 4242
     try:
         await _acall(case, lambda: case.model.ainvoke(case.messages, max_tokens=budget))
     except Exception as exc:
-        return _failed(check, f"ainvoke raised {_failure_text(exc)}")
+        return failed(check, f"ainvoke raised {failure_words(exc)}")
     payload = await _off_loop(case, lambda: exact_str(repr(hook())))
     if str(budget) not in payload:
-        return _failed(
+        return failed(
             check,
             f"max_tokens={budget} did not reach the request; every "
             "implementation honors the output budget under that one "
             "name, aliasing it onto its own request",
         )
-    return _passed(check, f"max_tokens={budget} reaches the request")
+    return passed(check, f"max_tokens={budget} reaches the request")
 
 
 async def _check_usage_reporting(case: ChatModelConformanceCase) -> ConformanceFinding:
@@ -1859,7 +1839,7 @@ async def _check_usage_reporting(case: ChatModelConformanceCase) -> ConformanceF
     try:
         reply = await _acall(case, lambda: case.model.ainvoke(case.messages))
     except Exception as exc:
-        return _failed(check, f"ainvoke raised {_failure_text(exc)}")
+        return failed(check, f"ainvoke raised {failure_words(exc)}")
 
     def _probe() -> Tuple[bool, bool, str]:
         # Reading the reply's attributes runs a Message subclass's code,
@@ -1880,16 +1860,16 @@ async def _check_usage_reporting(case: ChatModelConformanceCase) -> ConformanceF
 
     is_message, usage_absent, described = await _off_loop(case, _probe)
     if not is_message:
-        return _failed(check, "ainvoke did not return a Message")
+        return failed(check, "ainvoke did not return a Message")
     if usage_absent:
-        return _failed(
+        return failed(
             check,
             "the returned message carries no Usage; every adapter surfaces "
             "the provider's usage record (a local runtime measures its own)",
         )
     if not described:
-        return _failed(check, "the returned Usage carries no provider-reported field")
-    return _passed(check, f"usage surfaced on the reply ({described})")
+        return failed(check, "the returned Usage carries no provider-reported field")
+    return passed(check, f"usage surfaced on the reply ({described})")
 
 
 async def _check_model_invocation_event(
@@ -1911,14 +1891,14 @@ async def _check_model_invocation_event(
     try:
         await _off_loop(case, lambda: case.model.bind_event_bus(bus))
     except Exception as exc:
-        return _failed(check, f"bind_event_bus raised {_failure_text(exc)}")
+        return failed(check, f"bind_event_bus raised {failure_words(exc)}")
     try:
         try:
             reply = await _acall(case, lambda: case.model.ainvoke(case.messages))
         except Exception as exc:
-            return _failed(check, f"ainvoke raised {_failure_text(exc)}")
+            return failed(check, f"ainvoke raised {failure_words(exc)}")
         if len(seen) != 1:
-            return _failed(
+            return failed(
                 check,
                 f"ainvoke emitted {len(seen)} ModelInvocationEvent(s); exactly "
                 "one per one-shot call is the contract",
@@ -1948,11 +1928,11 @@ async def _check_model_invocation_event(
             case, _probe
         )
         if not completed:
-            return _failed(check, "the event of a successful call is not COMPLETED")
+            return failed(check, "the event of a successful call is not COMPLETED")
         if not usage_matches:
-            return _failed(check, "the event's usage differs from the reply's usage")
+            return failed(check, "the event's usage differs from the reply's usage")
         if not count_matches:
-            return _failed(check, "the event's message_count is not the request size")
+            return failed(check, "the event's message_count is not the request size")
         if case.failure_mode is not None:
             seen.clear()
             # The failure is the point; the event it leaves behind is checked.
@@ -1963,23 +1943,23 @@ async def _check_model_invocation_event(
                 except Exception as exc:  # noqa: BLE001 - the adapter's failure
                     raised = exc
             if len(seen) != 1 or seen[0].outcome is not ModelInvocationOutcome.FAILED:
-                return _failed(
+                return failed(
                     check,
                     f"a failing call emitted {len(seen)} event(s); exactly one "
                     "FAILED ModelInvocationEvent is the contract",
                 )
             error_type = seen[0].error_type
             if not exact_isinstance(error_type, str) or not error_type:
-                return _failed(check, "the FAILED event names no error_type")
+                return failed(check, "the FAILED event names no error_type")
             # A failure records the usage of a reply the provider billed
             # (DegradedResponse.usage) and none otherwise.
             if seen[0].usage != failure_usage(raised):
-                return _failed(
+                return failed(
                     check,
                     "the FAILED event's usage is not the billed usage its "
                     "failure carries",
                 )
-        return _passed(
+        return passed(
             check, f"one event per call for {bounded(identity, _SNIPPET_CHARS)}"
         )
     finally:
@@ -2022,9 +2002,9 @@ async def _check_budget_steps_off_loop(
     try:
         bound = await _off_loop(case, lambda: case.model.cost_budget)
     except Exception as exc:
-        return _failed(check, f"cost_budget raised {_failure_text(exc)}")
+        return failed(check, f"cost_budget raised {failure_words(exc)}")
     if bound is not None:
-        return _not_observed(
+        return not_observed(
             check, "the case bound a CostBudget; the check binds its own"
         )
     loop_thread = threading.get_ident()
@@ -2033,17 +2013,17 @@ async def _check_budget_steps_off_loop(
         try:
             await _off_loop(case, lambda: case.model.bind_cost_budget(budget))
         except Exception as exc:
-            return _failed(check, f"bind_cost_budget raised {_failure_text(exc)}")
+            return failed(check, f"bind_cost_budget raised {failure_words(exc)}")
         try:
             await _acall(case, lambda: case.model.ainvoke(case.messages))
         except Exception as exc:
-            return _failed(check, f"ainvoke raised {_failure_text(exc)}")
+            return failed(check, f"ainvoke raised {failure_words(exc)}")
         finally:
             await _off_loop(case, lambda: case.model.bind_cost_budget(None))
     steps = list(budget.steps)
     if not any(name == "reserve" for name, _ in steps):
         # Opening the invocation at all is model_invocation_event's to check.
-        return _not_observed(
+        return not_observed(
             check,
             "ainvoke reserved nothing against the bound CostBudget, so there "
             "was no budget step to observe (model_invocation_event checks that "
@@ -2051,14 +2031,14 @@ async def _check_budget_steps_off_loop(
         )
     on_loop = sorted({name for name, ident in steps if ident == loop_thread})
     if on_loop:
-        return _failed(
+        return failed(
             check,
             f"ainvoke ran the CostBudget {' and '.join(on_loop)} on the "
             "event-loop thread, which blocks the loop for the day ledger's "
             "fsyncs; open self._invocation(messages) with async with in ainvoke",
         )
     names = " and ".join(sorted({name for name, _ in steps}))
-    return _passed(check, f"the {names} ran off the event-loop thread")
+    return passed(check, f"the {names} ran off the event-loop thread")
 
 
 def _token_counts(usage: Usage) -> Tuple[Optional[int], Optional[int]]:
@@ -2081,7 +2061,7 @@ def _billed_failure_verdict(
         return False, "the billed refusal produced a reply instead of a typed error"
     if not exact_isinstance(caught, DegradedResponse):
         return False, (
-            f"the billed refusal raised {_failure_text(caught)}; the contract "
+            f"the billed refusal raised {failure_words(caught)}; the contract "
             "is a DegradedResponse carrying the reply's usage"
         )
     usage = failure_usage(caught)
@@ -2132,15 +2112,15 @@ async def _check_billed_failure(case: ChatModelConformanceCase) -> ConformanceFi
     hook = case.billed_failure_mode
     stream_hook = case.billed_stream_failure_mode
     if hook is None and stream_hook is None:
-        return _not_observed(
+        return not_observed(
             check, "no billed_failure_mode hook to answer with a billed reply"
         )
     try:
         bound = await _off_loop(case, lambda: case.model.cost_budget)
     except Exception as exc:
-        return _failed(check, f"cost_budget raised {_failure_text(exc)}")
+        return failed(check, f"cost_budget raised {failure_words(exc)}")
     if bound is not None:
-        return _not_observed(
+        return not_observed(
             check, "the case bound a CostBudget; the check binds its own"
         )
     if hook is None:
@@ -2151,17 +2131,17 @@ async def _check_billed_failure(case: ChatModelConformanceCase) -> ConformanceFi
     else:
         one_shot = await _billed_one_shot_arm(case, hook)
     if one_shot[0] == "failed":
-        return _failed(check, one_shot[1])
+        return failed(check, one_shot[1])
     if stream_hook is None:
         if one_shot[0] == "not_observed":
-            return _not_observed(check, one_shot[1])
-        return _passed(
+            return not_observed(check, one_shot[1])
+        return passed(
             check,
             f"{one_shot[1]}; stream arm not checked: no billed_stream_failure_mode",
         )
-    passed, stream_detail = await _billed_stream_arm(case, stream_hook)
+    billed_ok, stream_detail = await _billed_stream_arm(case, stream_hook)
     detail = f"{one_shot[1]}; {stream_detail}"
-    return _passed(check, detail) if passed else _failed(check, stream_detail)
+    return passed(check, detail) if billed_ok else failed(check, stream_detail)
 
 
 async def _billed_one_shot_arm(
@@ -2172,7 +2152,7 @@ async def _billed_one_shot_arm(
     try:
         await _off_loop(case, lambda: case.model.bind_cost_budget(budget))
     except Exception as exc:
-        return "failed", f"bind_cost_budget raised {_failure_text(exc)}"
+        return "failed", f"bind_cost_budget raised {failure_words(exc)}"
     try:
         # The hook is wired to the transport under test, so each stage of
         # its context-manager protocol is a touch and runs off the loop.
@@ -2200,10 +2180,10 @@ async def _billed_one_shot_arm(
         billed = _token_counts(expected)
         if not (billed[0] or billed[1]):
             return "not_observed", "the billed reply reports no tokens to charge"
-        passed, detail = await _off_loop(
+        billed_ok, detail = await _off_loop(
             case, lambda: _billed_failure_verdict(caught, handled, billed, budget)
         )
-        return ("passed" if passed else "failed"), detail
+        return ("passed" if billed_ok else "failed"), detail
     finally:
         await _off_loop(case, lambda: case.model.bind_cost_budget(None))
 
@@ -2218,7 +2198,7 @@ async def _billed_stream_arm(
     try:
         await _off_loop(case, lambda: case.model.bind_cost_budget(budget))
     except Exception as exc:
-        return False, f"bind_cost_budget raised {_failure_text(exc)}"
+        return False, f"bind_cost_budget raised {failure_words(exc)}"
     try:
         cm = await _off_loop(case, hook)
         expected = await _off_loop(case, lambda: cm.__enter__())
@@ -2255,7 +2235,7 @@ async def _billed_stream_arm(
         if not exact_isinstance(caught, DegradedResponse):
             return False, (
                 f"the stream under billed_stream_failure_mode raised "
-                f"{_failure_text(caught)}; the contract is a DegradedResponse"
+                f"{failure_words(caught)}; the contract is a DegradedResponse"
             )
         counts = _token_counts(expected)
         owed = budget.cost_usd(counts[0] or 0, counts[1] or 0)
@@ -2359,32 +2339,32 @@ async def _check_request_event(case: ChatModelConformanceCase) -> ConformanceFin
     try:
         await _off_loop(case, lambda: case.model.bind_event_bus(bus))
     except Exception as exc:
-        return _failed(check, f"bind_event_bus raised {_failure_text(exc)}")
+        return failed(check, f"bind_event_bus raised {failure_words(exc)}")
     try:
         try:
             captures = await _off_loop(case, _captures)
         except Exception as exc:
-            return _failed(
-                check, f"reading capture_rendered_prompt raised {_failure_text(exc)}"
+            return failed(
+                check, f"reading capture_rendered_prompt raised {failure_words(exc)}"
             )
         try:
             await _acall(case, lambda: case.model.ainvoke(case.messages))
         except Exception as exc:
-            return _failed(check, f"ainvoke raised {_failure_text(exc)}")
+            return failed(check, f"ainvoke raised {failure_words(exc)}")
         if len(requests) != 1:
-            return _failed(check, _count_problem("ainvoke", len(requests)))
+            return failed(check, _count_problem("ainvoke", len(requests)))
         request = requests[0]
         if len(invocations) != 1:
             # The join is unobservable; model_invocation_event reports the
             # missing or doubled accounting event.
-            return _not_observed(
+            return not_observed(
                 check,
                 f"the call emitted {len(invocations)} ModelInvocationEvent(s), so "
                 "the request event has nothing to join",
             )
         invocation = invocations[0]
         if request.request_digest != invocation.request_digest:
-            return _failed(
+            return failed(
                 check,
                 "the request event's request_digest differs from the invocation "
                 "event's; pass the call's own messages to _emit_request",
@@ -2393,32 +2373,32 @@ async def _check_request_event(case: ChatModelConformanceCase) -> ConformanceFin
             invocation.model_name,
             invocation.provider,
         ):
-            return _failed(check, "the request event names another model")
+            return failed(check, "the request event names another model")
         problem = _request_event_problem(request, captures)
         if problem is not None:
-            return _failed(check, problem)
+            return failed(check, problem)
         detail = f"roles {', '.join(request.roles)}"
         try:
             streams = await _off_loop(case, _declares_streaming)
         except Exception as exc:
-            return _failed(
-                check, f"get_model_capabilities() raised {_failure_text(exc)}"
+            return failed(
+                check, f"get_model_capabilities() raised {failure_words(exc)}"
             )
         if not streams:
-            return _passed(
+            return passed(
                 check, f"{detail}; the model declares no streaming, so no astream"
             )
         requests.clear()
         try:
             await case.call(_drain_async())
         except Exception as exc:
-            return _failed(check, f"astream raised {_failure_text(exc)}")
+            return failed(check, f"astream raised {failure_words(exc)}")
         if len(requests) != 1:
-            return _failed(check, _count_problem("astream", len(requests)))
+            return failed(check, _count_problem("astream", len(requests)))
         problem = _request_event_problem(requests[0], captures)
         if problem is not None:
-            return _failed(check, f"astream: {problem}")
-        return _passed(check, f"{detail}; astream publishes one event too")
+            return failed(check, f"astream: {problem}")
+        return passed(check, f"{detail}; astream publishes one event too")
     finally:
         await _off_loop(case, lambda: case.model.unbind_event_bus(bus))
 
@@ -2549,7 +2529,7 @@ async def _check_response_schema_handling(
 
     error, declared, synonyms = await _off_loop(case, _declared)
     if error:
-        return _failed(check, error)
+        return failed(check, error)
     spellings = ("response_schema", *synonyms)
     for spelling in spellings:
         caught: Optional[BaseException] = None
@@ -2563,7 +2543,7 @@ async def _check_response_schema_handling(
             caught = exc
         label = bounded(spelling, _SNIPPET_CHARS)
         if caught is None:
-            return _failed(
+            return failed(
                 check,
                 f"{label} is accepted as a construction option; a schema is one "
                 "call's, refused by _checked_persisted_options",
@@ -2571,10 +2551,10 @@ async def _check_response_schema_handling(
         if not exact_isinstance(caught, Exception):
             raise caught
         if not exact_isinstance(caught, ConfigurationError):
-            return _failed(
+            return failed(
                 check,
                 f"the construction refusal of {label} surfaced as "
-                f"{_failure_text(caught)}; the contract is ConfigurationError",
+                f"{failure_words(caught)}; the contract is ConfigurationError",
             )
 
     def _verdict(schema: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
@@ -2589,7 +2569,7 @@ async def _check_response_schema_handling(
         try:
             ok, reason = await _off_loop(case, lambda: _verdict(schema))
         except Exception as exc:
-            return f"response_schema_refusal raised {_failure_text(exc)}", None
+            return f"response_schema_refusal raised {failure_words(exc)}", None
         if not ok:
             return "response_schema_refusal returned neither None nor a str", None
         return "", reason
@@ -2597,9 +2577,9 @@ async def _check_response_schema_handling(
     if not declared:
         problem, reason = await _judged(dict(_SCHEMA_SENTINEL))
         if problem:
-            return _failed(check, problem)
+            return failed(check, problem)
         if reason is None:
-            return _failed(
+            return failed(
                 check,
                 "the model does not declare response_schema, yet "
                 "response_schema_refusal gives no reason to refuse one",
@@ -2612,8 +2592,8 @@ async def _check_response_schema_handling(
             "a response_schema the model does not declare",
         )
         if problem_text is not None:
-            return _failed(check, problem_text)
-        return _passed(
+            return failed(check, problem_text)
+        return passed(
             check,
             "does not declare response_schema; refused at construction and on "
             "every entry",
@@ -2626,9 +2606,9 @@ async def _check_response_schema_handling(
         for what, schema, needle in schemas + _SCHEMA_PROBES:
             problem, reason = await _judged(dict(schema))
             if problem:
-                return _failed(check, problem)
+                return failed(check, problem)
             if what == "plain closed object" and reason is not None:
-                return _failed(
+                return failed(
                     check,
                     "the model declares response_schema but refuses a plain closed "
                     f"object: {reason}; a declarer names a schema dialect",
@@ -2643,7 +2623,7 @@ async def _check_response_schema_handling(
                     ("ainvoke",),
                 )
                 if problem_text is not None:
-                    return _failed(check, f"{label}: {problem_text}")
+                    return failed(check, f"{label}: {problem_text}")
                 verdicts.append(f"{what} refused")
                 continue
             requests: List[ModelRequestEvent] = []
@@ -2657,15 +2637,15 @@ async def _check_response_schema_handling(
 
                     await _acall(case, _call)
             except Exception as exc:
-                return _failed(
+                return failed(
                     check,
                     f"{label} carrying the {what} schema, which the model's verdict "
-                    f"accepts, raised {_failure_text(exc)}",
+                    f"accepts, raised {failure_words(exc)}",
                 )
             if len(requests) != 1:
-                return _failed(check, _count_problem("ainvoke", len(requests)))
+                return failed(check, _count_problem("ainvoke", len(requests)))
             if requests[0].response_schema_digest != response_schema_digest(schema):
-                return _failed(
+                return failed(
                     check,
                     f"the request event of a call carrying the {what} schema under "
                     f"{label} does not state its digest; pass the schema to "
@@ -2674,7 +2654,7 @@ async def _check_response_schema_handling(
             if hook is not None:
                 payload = await _off_loop(case, lambda: exact_str(repr(hook())))
                 if needle not in payload:
-                    return _failed(
+                    return failed(
                         check,
                         f"the {what} schema carried under {label} does not reach "
                         "the request payload; a schema the model accepts is sent",
@@ -2684,13 +2664,13 @@ async def _check_response_schema_handling(
     if hook is None and any(verdict.endswith("carried") for verdict in verdicts):
         # The request events state the digest, but the payload half of the
         # check cannot run, so the check does not pass on half its evidence.
-        return _not_observed(
+        return not_observed(
             check,
             f"the request events state the digest under {len(spellings)} "
             f"spelling(s) ({probes}); no recorded_request hook to observe the "
             "payload",
         )
-    return _passed(
+    return passed(
         check,
         f"carries response_schema under {len(spellings)} spelling(s); {probes}",
     )
@@ -2793,7 +2773,7 @@ async def _refused_on_every_entry(
                 raise caught
             if not exact_isinstance(caught, expected):
                 return (
-                    f"{entry} refused {what} with {_failure_text(caught)}; the "
+                    f"{entry} refused {what} with {failure_words(caught)}; the "
                     f"contract is {expected.__name__}"
                 )
             if hook is not None:
@@ -2833,7 +2813,7 @@ async def _check_message_order_delivery(
     check = "message_order_delivery"
     hook = case.recorded_request
     if hook is None:
-        return _not_observed(check, "no recorded_request hook to observe the payload")
+        return not_observed(check, "no recorded_request hook to observe the payload")
     sample = [Message.system(_ORDER_SYSTEM)] + [
         Message(role=role, content=(TextBlock(text),))  # type: ignore[arg-type]
         for role, text in _ORDER_TURNS
@@ -2843,25 +2823,25 @@ async def _check_message_order_delivery(
         async with _private_bus(case, requests):
             await _acall(case, lambda: case.model.ainvoke(sample))
     except Exception as exc:
-        return _failed(check, f"ainvoke raised {_failure_text(exc)}")
+        return failed(check, f"ainvoke raised {failure_words(exc)}")
     payload = await _off_loop(case, lambda: exact_str(repr(hook())))
     positions = []
     for role, text in _ORDER_TURNS:
         count = payload.count(text)
         if count != 1:
-            return _failed(
+            return failed(
                 check,
                 f"the {role} turn {text!r} reaches the payload {count} time(s); each "
                 "turn is sent once, in place, never moved into the system instruction",
             )
         positions.append(payload.index(text))
     if positions != sorted(positions):
-        return _failed(check, "the non-system turns reach the payload out of order")
+        return failed(check, "the non-system turns reach the payload out of order")
     if _ORDER_SYSTEM not in payload:
-        return _failed(check, "the leading system text does not reach the payload")
+        return failed(check, "the leading system text does not reach the payload")
     expected_roles = ("system",) + tuple(role for role, _ in _ORDER_TURNS)
     if len(requests) == 1 and requests[0].roles != expected_roles:
-        return _failed(
+        return failed(
             check,
             f"the request event reports roles {requests[0].roles!r}; the provider "
             f"receives {expected_roles!r}",
@@ -2874,17 +2854,17 @@ async def _check_message_order_delivery(
     try:
         await _acall(case, lambda: case.model.ainvoke(run))
     except Exception as exc:
-        return _failed(
-            check, f"a leading run of two system messages raised {_failure_text(exc)}"
+        return failed(
+            check, f"a leading run of two system messages raised {failure_words(exc)}"
         )
     payload = await _off_loop(case, lambda: exact_str(repr(hook())))
     first, second = payload.find(_ORDER_SYSTEM), payload.find(_SECOND_SYSTEM)
     if first < 0 or second < 0 or second < first:
-        return _failed(
+        return failed(
             check,
             "a leading run of two system messages does not reach the payload in order",
         )
-    return _passed(check, "every turn reaches the payload once, in order")
+    return passed(check, "every turn reaches the payload once, in order")
 
 
 async def _check_non_leading_system_refusal(
@@ -2918,8 +2898,8 @@ async def _check_non_leading_system_refusal(
             case, sample, {}, ConfigurationError, what
         )
         if problem is not None:
-            return _failed(check, problem)
-    return _passed(
+            return failed(check, problem)
+    return passed(
         check, "a late system message and a foreign role are refused on every entry"
     )
 
@@ -2999,47 +2979,47 @@ async def _check_tool_result_handling(
     declares = await _off_loop(case, _declares(case, "tool_results"))
     if declares:
         if caught is not None:
-            return _failed(
+            return failed(
                 check,
                 "the model declares tool_results but refused a paired tool turn: "
-                f"{_failure_text(caught)}",
+                f"{failure_words(caught)}",
             )
         if hook is not None:
             payload = await _off_loop(case, lambda: exact_str(repr(hook())))
             call, result = payload.find(_PROBE_TOOL), payload.find(_PROBE_RESULT)
             if call < 0 or result < call:
-                return _failed(
+                return failed(
                     check,
                     "the paired tool turn does not reach the payload after its call",
                 )
         roles = tuple(message.role for message in paired)
         if len(requests) == 1 and requests[0].roles != roles:
-            return _failed(
+            return failed(
                 check,
                 f"the request event reports roles {requests[0].roles!r} for a "
                 f"paired tool turn; the provider receives {roles!r} in place",
             )
     else:
         if caught is None:
-            return _failed(
+            return failed(
                 check,
                 "the model does not declare tool_results but accepted a paired "
                 "tool turn; it is refused typed, never dropped or sent as text",
             )
         if not exact_isinstance(caught, ConfigurationError):
-            return _failed(
+            return failed(
                 check,
                 f"the refusal of a paired tool turn surfaced as "
-                f"{_failure_text(caught)}; the contract is ConfigurationError",
+                f"{failure_words(caught)}; the contract is ConfigurationError",
             )
     for sample, what in refused:
         problem = await _refused_on_every_entry(
             case, sample, {}, ConfigurationError, what
         )
         if problem is not None:
-            return _failed(check, problem)
+            return failed(check, problem)
     verdict = "carries a paired tool turn" if declares else "refuses tool turns"
-    return _passed(check, f"{verdict}; malformed tool turns are refused on every entry")
+    return passed(check, f"{verdict}; malformed tool turns are refused on every entry")
 
 
 async def _check_tool_calls_role_refusal(
@@ -3064,10 +3044,8 @@ async def _check_tool_calls_role_refusal(
         case, sample, {}, ConfigurationError, "a user message carrying tool_calls"
     )
     if problem is not None:
-        return _failed(check, problem)
-    return _passed(
-        check, "a user message carrying tool_calls is refused on every entry"
-    )
+        return failed(check, problem)
+    return passed(check, "a user message carrying tool_calls is refused on every entry")
 
 
 async def _check_bus_fan_out(case: ChatModelConformanceCase) -> ConformanceFinding:
@@ -3104,46 +3082,46 @@ async def _check_bus_fan_out(case: ChatModelConformanceCase) -> ConformanceFindi
             await _bind(first)
             await _bind(second)
         except Exception as exc:
-            return _failed(check, f"bind_event_bus raised {_failure_text(exc)}")
+            return failed(check, f"bind_event_bus raised {failure_words(exc)}")
         try:
             await _acall(case, lambda: case.model.ainvoke(case.messages))
         except Exception as exc:
-            return _failed(check, f"ainvoke raised {_failure_text(exc)}")
+            return failed(check, f"ainvoke raised {failure_words(exc)}")
         one, two = heard[id(first)], heard[id(second)]
         if not one and not two:
-            return _not_observed(check, "the model published no event to observe")
+            return not_observed(check, "the model published no event to observe")
         if [id(e) for e in one] != [id(e) for e in two]:
-            return _failed(
+            return failed(
                 check,
                 f"two bound buses heard {len(one)} and {len(two)} event(s) of one "
                 "call; binding adds a bus, and every bound bus hears each event",
             )
         if not _once_each(one):
-            return _failed(check, "a bound bus heard the same event more than once")
+            return failed(check, "a bound bus heard the same event more than once")
         try:
             await _unbind(second)
             await _bind(first)
             await _unbind(first)
             await _off_loop(case, lambda: case.model.unbind_event_bus(stranger))
         except Exception as exc:
-            return _failed(check, f"unbind_event_bus raised {_failure_text(exc)}")
+            return failed(check, f"unbind_event_bus raised {failure_words(exc)}")
         expected = len(one)
         for events in heard.values():
             events.clear()
         try:
             await _acall(case, lambda: case.model.ainvoke(case.messages))
         except Exception as exc:
-            return _failed(check, f"ainvoke raised {_failure_text(exc)}")
+            return failed(check, f"ainvoke raised {failure_words(exc)}")
         if heard[id(second)]:
-            return _failed(check, "an unbound bus still heard the model's events")
+            return failed(check, "an unbound bus still heard the model's events")
         if len(heard[id(first)]) != expected or not _once_each(heard[id(first)]):
-            return _failed(
+            return failed(
                 check,
                 f"a bus bound twice and unbound once heard {len(heard[id(first)])} "
                 f"event(s) of one call, not {expected}; it stays bound and hears "
                 "each event once",
             )
-        return _passed(
+        return passed(
             check,
             "each bound bus hears every event once; unbind removes one binding",
         )
@@ -3194,7 +3172,7 @@ async def _check_streaming_usage(case: ChatModelConformanceCase) -> ConformanceF
     """
     check = "streaming_usage"
     if not await _off_loop(case, _declares(case, "streaming")):
-        return _not_applicable(check, "the model declares no streaming")
+        return not_applicable(check, "the model declares no streaming")
 
     def _drain_sync() -> List[Message]:
         return list(case.model.stream(case.messages))
@@ -3242,12 +3220,12 @@ async def _check_streaming_usage(case: ChatModelConformanceCase) -> ConformanceF
         sync_chunks = await _off_loop(case, _drain_sync)
         async_chunks = await case.call(_drain_async())
     except Exception as exc:
-        return _failed(check, f"streaming raised {_failure_text(exc)}")
+        return failed(check, f"streaming raised {failure_words(exc)}")
     for name, chunks in (("stream", sync_chunks), ("astream", async_chunks)):
         problem = await _off_loop(case, lambda n=name, c=chunks: _problem(n, c))
         if problem:
-            return _failed(check, problem)
-    return _passed(check, "the last chunk of each stream carries its Usage")
+            return failed(check, problem)
+    return passed(check, "the last chunk of each stream carries its Usage")
 
 
 # The calls per entry concurrent_calls sends, without and with a gate. 64 is
@@ -3321,15 +3299,15 @@ async def _check_concurrent_calls(case: ChatModelConformanceCase) -> Conformance
         )
         bound = await _off_loop(case, lambda: case.model.cost_budget)
     except Exception as exc:
-        return _failed(check, f"reading the model raised {_failure_text(exc)}")
+        return failed(check, f"reading the model raised {failure_words(exc)}")
     try:
         floor = await _off_loop(case, lambda: _concurrency_floor(capabilities))
     except ConfigurationError as exc:
-        return _failed(check, exception_text(exc))
+        return failed(check, exception_text(exc))
     except Exception as exc:
-        return _failed(
+        return failed(
             check,
-            f"reading guaranteed_concurrent_calls raised {_failure_text(exc)}",
+            f"reading guaranteed_concurrent_calls raised {failure_words(exc)}",
         )
     target = count if floor is None else min(count, floor)
     bus = AgentEventBus()
@@ -3345,7 +3323,7 @@ async def _check_concurrent_calls(case: ChatModelConformanceCase) -> Conformance
     try:
         await _off_loop(case, lambda: case.model.bind_event_bus(bus))
     except Exception as exc:
-        return _failed(check, f"bind_event_bus raised {_failure_text(exc)}")
+        return failed(check, f"bind_event_bus raised {failure_words(exc)}")
     try:
         if budget is not None:
             await _off_loop(case, lambda: case.model.bind_cost_budget(budget))
@@ -3381,10 +3359,10 @@ async def _check_concurrent_calls(case: ChatModelConformanceCase) -> Conformance
                 if exact_isinstance(outcome, Exception) and not exact_isinstance(
                     outcome, AdapterError
                 ):
-                    return _failed(
+                    return failed(
                         check,
                         f"a concurrent {entry} call raised "
-                        f"{_failure_text(cast(Exception, outcome))}",
+                        f"{failure_words(cast(Exception, outcome))}",
                     )
             replies = [
                 outcome
@@ -3395,48 +3373,48 @@ async def _check_concurrent_calls(case: ChatModelConformanceCase) -> Conformance
                 case, lambda: [e for e in map(_reply_error, replies) if e]
             )
             if problems:
-                return _failed(
+                return failed(
                     check,
                     f"a concurrent {entry} call {bounded(problems[0], _SNIPPET_CHARS)}",
                 )
             with lock:
                 events = list(heard)
             if len(events) != count:
-                return _failed(
+                return failed(
                     check,
                     f"{count} concurrent {entry} calls emitted {len(events)} "
                     "ModelInvocationEvent(s); exactly one per call is the contract",
                 )
             if await _off_loop(case, lambda: _event_digests(events)) != expected:
-                return _failed(
+                return failed(
                     check,
                     f"the events of {count} concurrent {entry} calls do not carry "
                     "each request's digest once",
                 )
             if gate is not None and not gate.opened:
-                return _failed(
+                return failed(
                     check,
                     f"only {gate.peak} of {target} {entry} calls were in flight "
                     "together",
                 )
         if budget is not None and budget.reserved_usd != 0.0:
-            return _failed(
+            return failed(
                 check, "the bound CostBudget holds a reservation after the calls"
             )
     except Exception as exc:
-        return _failed(check, f"the concurrent calls raised {_failure_text(exc)}")
+        return failed(check, f"the concurrent calls raised {failure_words(exc)}")
     finally:
         await _off_loop(case, lambda: case.model.unbind_event_bus(bus))
         if budget is not None:
             await _off_loop(case, lambda: case.model.bind_cost_budget(None))
     if hook is None:
-        return _passed(
+        return passed(
             check,
             f"{count} concurrent calls per entry, each with one event; floor not "
             "checked: no concurrency_gate",
         )
     declared = "None" if floor is None else str(floor)
-    return _passed(
+    return passed(
         check,
         f"{count} concurrent calls per entry, each with one event; {target} in "
         f"flight together (guaranteed_concurrent_calls {declared})",
@@ -3501,13 +3479,13 @@ async def acheck_chat_model_conformance(
                 # The suite's own task is being cancelled; that is the caller's.
                 raise
             findings.append(
-                _failed(
+                failed(
                     name,
                     "the adapter let a cancellation escape that was not the suite's",
                 )
             )
         except BaseException as exc:
-            findings.append(_failed(name, f"check raised {_failure_text(exc)}"))
+            findings.append(failed(name, f"check raised {failure_words(exc)}"))
     try:
         # The name read touches describe_config on an untrusted model, so it
         # runs off the loop thread under the same bound as every other read.

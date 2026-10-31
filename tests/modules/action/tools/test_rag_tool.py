@@ -1,9 +1,11 @@
 # <NOT_REVIEWED>
 import asyncio
+from typing import Any, List, Mapping, Optional
 
 import pytest
 
 from fairlib.core.errors import ToolInvocationError
+from fairlib.core.interfaces.memory import AbstractRetriever
 from fairlib.core.types import Document
 from fairlib.modules.action.tools.rag_tool import (
     RAGQueryInput,
@@ -17,10 +19,10 @@ def _use(tool, query: str) -> str:
     return output.render()
 
 
-class _FakeRetriever:
-    """Captures retrieve() calls and returns synthetic Document objects."""
+class _FakeRetriever(AbstractRetriever):
+    """Records the last call and answers from the fixed documents or from answer(query)."""
 
-    def __init__(self, docs=None):
+    def __init__(self, docs=None, answer=None):
         self.last_query = None
         self.last_top_k = None
         self._docs = (
@@ -28,13 +30,19 @@ class _FakeRetriever:
             if docs is not None
             else [Document(page_content="chunk A"), Document(page_content="chunk B")]
         )
+        self._answer = answer
 
-    async def aretrieve(self, *args, **kwargs):
-        return self.retrieve(*args, **kwargs)
-
-    def retrieve(self, query: str, top_k: int = 2, **kwargs):
+    async def aretrieve(
+        self,
+        query: str,
+        top_k: int = 5,
+        *,
+        metadata_filter: Optional[Mapping[str, Any]] = None,
+    ) -> List[Document]:
         self.last_query = query
         self.last_top_k = top_k
+        if self._answer is not None:
+            return self._answer(query)
         return self._docs[:top_k]
 
 
@@ -88,14 +96,10 @@ class TestRAGQueryToolTopK:
         assert "No relevant information" in result
 
     def test_use_raises_on_retriever_exception(self):
-        class _BrokenRetriever:
-            async def aretrieve(self, *args, **kwargs):
-                return self.retrieve(*args, **kwargs)
+        def broken(query):
+            raise RuntimeError("db down")
 
-            def retrieve(self, **kwargs):
-                raise RuntimeError("db down")
-
-        tool = RAGQueryTool(_BrokenRetriever())
+        tool = RAGQueryTool(_FakeRetriever(answer=broken))
         # The error seam: a retriever failure surfaces as a typed
         # ToolInvocationError, not a stringified "Error: ..." observation.
         with pytest.raises(ToolInvocationError):
@@ -104,20 +108,11 @@ class TestRAGQueryToolTopK:
 
 class TestRAGQueryToolSessionGrounding:
     def test_two_acalls_accumulate_unique_markers(self):
-        class _SequencedRetriever:
-            def __init__(self):
-                self.calls = 0
-
-            async def aretrieve(self, *args, **kwargs):
-                return self.retrieve(*args, **kwargs)
-
-            def retrieve(self, query: str, top_k: int = 2, **kwargs):
-                self.calls += 1
-                if self.calls == 1:
-                    return [Document(page_content="first-hit-alpha")]
-                return [Document(page_content="second-hit-beta")]
-
-        tool = RAGQueryTool(_SequencedRetriever(), top_k=1)
+        hits = iter(["first-hit-alpha", "second-hit-beta"])
+        retriever = _FakeRetriever(
+            answer=lambda query: [Document(page_content=next(hits))]
+        )
+        tool = RAGQueryTool(retriever, top_k=1)
         first = _use(tool, "q1")
         second = _use(tool, "q2")
         assert "[S1]" in first
@@ -158,14 +153,10 @@ class TestRAGQueryToolSessionGrounding:
         assert "[S1]" in again
 
     def test_parallel_acalls_get_unique_markers(self):
-        class _PerQueryRetriever:
-            async def aretrieve(self, *args, **kwargs):
-                return self.retrieve(*args, **kwargs)
-
-            def retrieve(self, query: str, top_k: int = 2, **kwargs):
-                return [Document(page_content=f"hit-for-{query}")]
-
-        tool = RAGQueryTool(_PerQueryRetriever(), top_k=1)
+        retriever = _FakeRetriever(
+            answer=lambda query: [Document(page_content=f"hit-for-{query}")]
+        )
+        tool = RAGQueryTool(retriever, top_k=1)
 
         async def _both():
             first, second = await asyncio.gather(
@@ -252,11 +243,10 @@ def test_a_typed_retriever_failure_keeps_its_kind():
         DegradedResponse.Kind.CONNECTION, "embedder unreachable"
     )
 
-    class _DegradedRetriever:
-        async def aretrieve(self, *args, **kwargs):
-            raise error
+    def degraded(query):
+        raise error
 
-    tool = RAGQueryTool(_DegradedRetriever())
+    tool = RAGQueryTool(_FakeRetriever(answer=degraded))
     with pytest.raises(ToolInvocationError) as caught:
         asyncio.run(tool.acall(RAGQueryInput(query="q")))
 

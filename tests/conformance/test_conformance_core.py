@@ -9,7 +9,7 @@ import inspect
 import threading
 import time
 from dataclasses import FrozenInstanceError, dataclass, fields, replace
-from typing import Any, Awaitable, Callable, Tuple
+from typing import Any, Awaitable, Callable, List, Tuple
 
 import pytest
 
@@ -20,12 +20,17 @@ from fairlib.conformance import (
     ConformanceCase,
     ConformanceFinding,
     ConformanceReport,
+    EmbedderCase,
     SecurityManagerCase,
     VectorStoreCase,
     check_conformance,
 )
 from fairlib.conformance import _entry as entry
-from fairlib.conformance._bounded import CallDeadlineError, bounded_await
+from fairlib.conformance._bounded import (
+    CallDeadlineError,
+    bounded_await,
+    loop_cooperation,
+)
 from fairlib.conformance._runner import Check, Suite, run_suite, touch
 from fairlib.conformance.partners import MinimalEmbedder, MinimalVectorStore
 from fairlib.conformance.security_managers import SUITE as SECURITY_SUITE
@@ -646,3 +651,72 @@ async def test_a_store_that_fails_leaves_no_never_awaited_warning(recwarn) -> No
     del report
     gc.collect()
     assert [str(w.message) for w in recwarn if "never awaited" in str(w.message)] == []
+
+
+_COOPERATES = "cooperates_with_the_loop"
+_EMBEDDER_MEMBERS = ("aembed_documents", "aembed_query")
+_STORE_MEMBERS = ("aadd_documents", "asimilarity_search", "adelete", "aclear")
+
+
+def _planted_gaps(monkeypatch, gaps: Tuple[float, ...]) -> List[float]:
+    """Each measured call gets the next gap, so no test waits on the wall clock."""
+    remaining = list(gaps)
+
+    async def measured(awaited: Awaitable[object]) -> float:
+        await awaited
+        return remaining.pop(0)
+
+    monkeypatch.setattr("fairlib.conformance._runner.largest_loop_gap", measured)
+    return remaining
+
+
+def _cooperate_row(report: ConformanceReport) -> ConformanceFinding:
+    return next(f for f in report.findings if f.check == _COOPERATES)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("worst", range(len(_EMBEDDER_MEMBERS)))
+async def test_a_passing_loop_row_names_the_embedder_member_with_the_largest_gap(
+    monkeypatch, worst: int
+) -> None:
+    gaps = tuple(0.09 if at == worst else 0.02 for at in range(2))
+    _planted_gaps(monkeypatch, gaps)
+    row = _cooperate_row(await check_conformance(EmbedderCase(make=MinimalEmbedder)))
+    assert row.status is CheckStatus.PASSED
+    assert "largest gap" in row.detail
+    assert _EMBEDDER_MEMBERS[worst] in row.detail
+    assert "90 ms" in row.detail
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("worst", range(len(_STORE_MEMBERS)))
+async def test_a_passing_loop_row_names_the_store_member_with_the_largest_gap(
+    monkeypatch, worst: int
+) -> None:
+    gaps = tuple(0.09 if at == worst else 0.02 for at in range(4))
+    _planted_gaps(monkeypatch, gaps)
+    row = _cooperate_row(
+        await check_conformance(VectorStoreCase(make=MinimalVectorStore))
+    )
+    assert row.status is CheckStatus.PASSED
+    assert _STORE_MEMBERS[worst] in row.detail
+    assert "90 ms" in row.detail
+    others = set(_STORE_MEMBERS) - {_STORE_MEMBERS[worst]}
+    assert not [member for member in others if member in row.detail]
+
+
+@pytest.mark.asyncio
+async def test_a_member_over_the_budget_fails_at_once_and_is_named(monkeypatch) -> None:
+    remaining = _planted_gaps(monkeypatch, (0.2, 0.01))
+    row = _cooperate_row(await check_conformance(EmbedderCase(make=MinimalEmbedder)))
+    assert row.status is CheckStatus.FAILED
+    assert "aembed_documents held the event loop for 200 ms" in row.detail
+    assert remaining == [0.01]
+
+
+def test_a_passing_loop_verdict_names_its_caller_and_the_gap() -> None:
+    finding = loop_cooperation("row", "acall", 0.012)
+    assert finding.status is CheckStatus.PASSED
+    assert "largest gap" in finding.detail
+    assert "acall" in finding.detail
+    assert "12 ms" in finding.detail

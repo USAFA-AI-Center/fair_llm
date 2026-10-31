@@ -6,8 +6,8 @@ Covers the adapter contract in isolation: the wrapped worker's final answer
 becomes a WorkerSummaryResult, the conservative EXTERNAL default and per-worker
 override, construction-time validation (worker type, side-effect type, and
 the input-schema invariants the delegation depends on: BaseModel subclass,
-subtask required and str, extra fields defaulted), the stateless and
-dropped-fields warnings, the _compose_task extension point, same-worker
+subtask required and str, extra fields defaulted), the dropped-fields
+warning, the _compose_task extension point, same-worker
 serialization, delegation-cycle detection, the str return contract, and
 the executor boundary: a bare planner string normalizes into
 WorkerSubtaskInput, and a raising worker becomes a failed ToolCallResult
@@ -16,6 +16,7 @@ instead of aborting dispatch.
 
 import asyncio
 import logging
+from unittest.mock import MagicMock
 
 import pytest
 from pydantic import BaseModel, Field
@@ -60,8 +61,6 @@ def _tool(worker=None, **overrides):
 
 def _wired(tool, communicator):
     """Wire tool's summary communicator the one way fairlib does, through build_worker_manager."""
-    from unittest.mock import MagicMock
-
     from fairlib.core.interfaces.llm import AbstractChatModel
     from fairlib.core.types import ModelDescription
     from fairlib.modules.agent.worker_manager import build_worker_manager
@@ -171,24 +170,48 @@ def test_compose_task_override_folds_context_fields_without_warning(caplog):
     assert result.render() == "echo:summarize for cadets"
 
 
-def test_stateful_worker_warns_at_construction(caplog):
-    class _StatefulWorker(_EchoWorker):
-        stateless = False
+class _ClaimsToBeAnAgent:
+    """Says it is an AbstractAgent through __class__, as a mock with a spec does."""
 
-    with caplog.at_level(logging.WARNING):
-        _tool(_StatefulWorker())
-
-    assert any("stateless" in record.message for record in caplog.records)
+    @property
+    def __class__(self):  # type: ignore[override]
+        return AbstractAgent
 
 
-def test_stateless_worker_does_not_warn(caplog):
-    class _StatelessWorker(_EchoWorker):
-        stateless = True
+@pytest.mark.parametrize("claimant", [_ClaimsToBeAnAgent(), MagicMock(AbstractAgent)])
+def test_an_object_that_only_claims_the_agent_class_is_refused(claimant):
+    assert isinstance(claimant, AbstractAgent)
+    with pytest.raises(ConfigurationError, match="AbstractAgent worker") as refused:
+        _tool(claimant)
+    assert type(claimant).__name__ in str(refused.value)
 
-    with caplog.at_level(logging.WARNING):
-        _tool(_StatelessWorker())
 
-    assert not any("stateless" in record.message for record in caplog.records)
+@pytest.mark.parametrize(
+    ("agent_id", "shown"),
+    [
+        ("the-declared-id", "the-declared-id"),
+        (None, "echo_worker"),
+        ("", "echo_worker"),
+        (7, "echo_worker"),
+    ],
+)
+def test_the_summary_names_the_declared_agent_id_or_the_tool(agent_id, shown):
+    worker = _EchoWorker()
+    worker.agent_id = agent_id
+    result = asyncio.run(_tool(worker).acall(WorkerSubtaskInput(subtask="go")))
+    assert result.worker_agent_id == shown
+
+
+def test_a_declared_agent_id_that_fails_to_read_is_not_hidden():
+    class _BrokenId(_EchoWorker):
+        @property
+        def agent_id(self):
+            raise AttributeError("not there")
+
+    worker = _BrokenId()
+    with pytest.raises(AttributeError, match="not there"):
+        asyncio.run(_tool(worker).acall(WorkerSubtaskInput(subtask="go")))
+    assert worker.seen == []
 
 
 def test_same_worker_delegations_serialize():
@@ -756,8 +779,6 @@ def test_summary_post_failure_still_returns_result(caplog):
 
 
 def test_build_worker_manager_does_not_mutate_caller_security_manager():
-    from unittest.mock import MagicMock
-
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.interfaces.llm import AbstractChatModel
     from fairlib.core.types import ModelDescription
@@ -1033,8 +1054,6 @@ def test_a_fresh_child_manager_publishes_on_the_worker_executor_bus():
 
 
 def _mock_manager_llm():
-    from unittest.mock import MagicMock
-
     from fairlib.core.interfaces.llm import AbstractChatModel
     from fairlib.core.types import ModelDescription
 

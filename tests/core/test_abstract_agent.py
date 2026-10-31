@@ -616,13 +616,31 @@ class TestTheRecorderRunsAnAgent:
         assert recorder.trace.started_at > built_at
 
     @pytest.mark.asyncio
-    async def test_it_refuses_a_user_turn_that_is_not_a_user_message(self) -> None:
-        agent = _Echo()
-        agent.events = AgentEventBus()
+    async def test_the_agents_refusal_of_a_turn_is_the_traced_runs_failure(
+        self,
+    ) -> None:
+        agent = _simple_agent(ScriptedChatModel(["never asked"]))
         recorder = TraceRecorder(agent.events)
         with pytest.raises(InvalidAgentInputError, match="role"):
             await recorder.arun(agent, Message.assistant("no"))
-        assert recorder.trace is None
+        assert recorder.trace is not None
+        assert recorder.trace.status == "error"
+        assert recorder.trace.input == "no"
+
+    @pytest.mark.asyncio
+    async def test_an_agent_that_accepts_any_role_runs_the_turn(self) -> None:
+        class _AcceptsAnyRole(AbstractAgent):
+            async def arun(self, user_input, *, resume=False) -> str:
+                return f"{user_input.role}: {user_input.text}"
+
+        agent = _AcceptsAnyRole()
+        agent.events = AgentEventBus()
+        recorder = TraceRecorder(agent.events)
+        answer = await recorder.arun(agent, Message.assistant("yes"))
+        assert answer == "assistant: yes"
+        assert recorder.trace is not None
+        assert recorder.trace.status == "ok"
+        assert recorder.trace.input == "yes"
 
     @pytest.mark.asyncio
     async def test_a_pause_is_refused_typed_with_its_trace_stored(self) -> None:

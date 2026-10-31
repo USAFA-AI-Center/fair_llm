@@ -1,10 +1,12 @@
 # <NOT_REVIEWED>
 # tests/modules/memory/test_vector_store.py
 import asyncio
+import threading
 import types
 
 import pytest
 
+import fairlib.modules.memory.vector_inmemory as vector_inmemory_module
 from fairlib.conformance.partners import MinimalEmbedder
 from fairlib.core.types import Document
 from fairlib.modules.memory.vector_chroma import ChromaDBVectorStore
@@ -70,6 +72,74 @@ def test_inmemory_ranks_by_the_embedders_vectors_and_keeps_repeats():
 
     assert [d.page_content for d in nearest] == ["lemon"]
     assert [d.page_content for d in every] == ["lemon", "lemon", "peach"]
+
+
+def test_inmemory_scans_the_filter_off_the_event_loop(monkeypatch):
+    threads = []
+    real_matches = vector_inmemory_module.metadata_matches
+
+    def recording(metadata, wanted):
+        threads.append(threading.get_ident())
+        return real_matches(metadata, wanted)
+
+    monkeypatch.setattr(vector_inmemory_module, "metadata_matches", recording)
+    store = _inmemory()
+
+    async def search():
+        await store.aadd_documents(_docs("one", "two"))
+        return threading.get_ident(), await store.asimilarity_search("q", k=1)
+
+    loop_thread, found = asyncio.run(search())
+    assert len(found) == 1
+    assert threads
+    assert loop_thread not in threads
+
+
+def test_inmemory_search_that_matches_nothing_costs_no_embedding():
+    class _CountsQueries(_FakeEmbedder):
+        queries = 0
+
+        async def aembed_query(self, query):
+            type(self).queries += 1
+            return await super().aembed_query(query)
+
+    store = InMemoryVectorStore(_CountsQueries())
+
+    async def search():
+        await store.aadd_documents([Document("one", {"topic": "a"})])
+        return await store.asimilarity_search(
+            "q", metadata_filter={"topic": "not there"}
+        )
+
+    assert asyncio.run(search()) == []
+    assert _CountsQueries.queries == 0
+
+
+def test_inmemory_scan_reads_a_snapshot_so_a_concurrent_add_does_not_reach_it(
+    monkeypatch,
+):
+    """A document added while the scan is off the loop waits for the next search."""
+    store = _inmemory()
+    started, proceed = threading.Event(), threading.Event()
+    real_matches = vector_inmemory_module.metadata_matches
+
+    def waiting(metadata, wanted):
+        started.set()
+        proceed.wait(timeout=30)
+        return real_matches(metadata, wanted)
+
+    async def search():
+        await store.aadd_documents([Document("one", {"topic": "a"})])
+        monkeypatch.setattr(vector_inmemory_module, "metadata_matches", waiting)
+        searching = asyncio.create_task(
+            store.asimilarity_search("q", metadata_filter={"topic": "a"})
+        )
+        await asyncio.to_thread(started.wait, 30)
+        await store.aadd_documents([Document("two", {"topic": "a"})])
+        proceed.set()
+        return await searching
+
+    assert [document.page_content for document in asyncio.run(search())] == ["one"]
 
 
 def test_inmemory_similarity_empty_store():

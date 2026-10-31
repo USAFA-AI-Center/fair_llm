@@ -26,7 +26,7 @@ from fairlib.core.errors import ConfigurationError
 _ARM = (
     "is_callable",
     "binds_the_contract_arguments",
-    "awaitable_when_async",
+    "gives_an_awaitable",
     "returns_the_contract_type",
     "failure_is_typed",
     "cooperates_with_the_loop",
@@ -38,35 +38,18 @@ class _CountCase(CallableCase):
     """A case for the test's async contract."""
 
 
-@dataclass(frozen=True, kw_only=True)
-class _SyncCountCase(CallableCase):
-    """A case for the test's synchronous contract."""
-
-
 _ASYNC_SUITE = callable_suite(
     CallableContract(name="Count", arguments=("text",), returns=int)
-)
-_SYNC_SUITE = callable_suite(
-    CallableContract(
-        name="SyncCount", arguments=("text",), returns=int, asynchronous=False
-    )
 )
 
 
 @pytest.fixture(autouse=True)
 def _registered(monkeypatch) -> None:
     monkeypatch.setitem(entry._SUITES, _CountCase, _ASYNC_SUITE)
-    monkeypatch.setitem(entry._SUITES, _SyncCountCase, _SYNC_SUITE)
 
 
 async def _count(text: str) -> int:
     await asyncio.sleep(0.01)
-    if text == "bad":
-        raise ConfigurationError("no")
-    return len(text)
-
-
-def _sync_count(text: str) -> int:
     if text == "bad":
         raise ConfigurationError("no")
     return len(text)
@@ -110,20 +93,6 @@ async def test_a_conforming_async_callable_passes_every_row() -> None:
     assert report.ok, report.render()
     assert {f.status for f in report.findings} == {CheckStatus.PASSED}
     assert report.interface == "Count"
-
-
-@pytest.mark.asyncio
-async def test_a_conforming_sync_callable_passes_and_the_async_rows_do_not_apply() -> (
-    None
-):
-    report = await check_conformance(
-        _SyncCountCase(make=lambda: _sync_count, failing_arguments=("bad",))
-    )
-    assert report.ok, report.render()
-    assert _status(report, "awaitable_when_async") is CheckStatus.NOT_APPLICABLE
-    assert _status(report, "cooperates_with_the_loop") is CheckStatus.NOT_APPLICABLE
-    assert _status(report, "returns_the_contract_type") is CheckStatus.PASSED
-    assert _status(report, "failure_is_typed") is CheckStatus.PASSED
 
 
 @pytest.mark.asyncio
@@ -219,7 +188,7 @@ async def _hangs(text: str) -> int:
     [
         ("not a function", "is_callable"),
         (_two_arguments, "binds_the_contract_arguments"),
-        (_not_async, "awaitable_when_async"),
+        (_not_async, "gives_an_awaitable"),
         (_wrong_return, "returns_the_contract_type"),
         (_raises_on_the_sample, "returns_the_contract_type"),
         (_untyped_failure, "failure_is_typed"),
@@ -348,11 +317,7 @@ async def test_a_subjects_interrupt_is_a_finding_that_names_it(error) -> None:
         raise error()
 
     started = time.perf_counter()
-    report = await check_conformance(
-        _SyncCountCase(
-            make=lambda: raises, failing_arguments=("bad",), timeout_seconds=2.0
-        )
-    )
+    report = await _report(raises, timeout_seconds=2.0)
     assert time.perf_counter() - started < 1.5
     assert _status(report, "returns_the_contract_type") is CheckStatus.FAILED
     assert error.__name__ in _detail(report, "returns_the_contract_type")
@@ -361,15 +326,5 @@ async def test_a_subjects_interrupt_is_a_finding_that_names_it(error) -> None:
 @pytest.mark.asyncio
 async def test_a_signature_that_cannot_be_read_is_not_observed() -> None:
     """A builtin with no text signature: the bind cannot be observed, so nothing is claimed."""
-    report = await check_conformance(
-        _SyncCountCase(make=lambda: int, failing_arguments=("bad",))
-    )
+    report = await _report(int)
     assert _status(report, "binds_the_contract_arguments") is CheckStatus.NOT_OBSERVED
-
-
-@pytest.mark.asyncio
-async def test_a_sync_callable_returning_a_coroutine_fails_the_return_type() -> None:
-    report = await check_conformance(
-        _SyncCountCase(make=lambda: _count, failing_arguments=("bad",))
-    )
-    assert _status(report, "returns_the_contract_type") is CheckStatus.FAILED

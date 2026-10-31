@@ -19,7 +19,13 @@ import threading
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Tuple
 
-from fairlib.conformance._report import CheckStatus, ConformanceFinding
+from fairlib.conformance._report import (
+    ConformanceFinding,
+    failed,
+    not_applicable,
+    not_observed,
+    passed,
+)
 from fairlib.conformance._runner import Check, ConformanceCase, Suite, touch
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
@@ -88,22 +94,6 @@ _AXES: Tuple[
 _PROBE_ENTRY_POINT = "fairlib.modules.security.sandbox_selftest:echo"
 
 
-def _passed(check: str, detail: str = "") -> ConformanceFinding:
-    return ConformanceFinding(check, CheckStatus.PASSED, detail)
-
-
-def _failed(check: str, detail: str) -> ConformanceFinding:
-    return ConformanceFinding(check, CheckStatus.FAILED, detail)
-
-
-def _not_applicable(check: str, detail: str) -> ConformanceFinding:
-    return ConformanceFinding(check, CheckStatus.NOT_APPLICABLE, detail)
-
-
-def _not_observed(check: str, detail: str) -> ConformanceFinding:
-    return ConformanceFinding(check, CheckStatus.NOT_OBSERVED, detail)
-
-
 def _raised(exc: BaseException) -> str:
     return f"{exception_type_name(exc)}: {exception_text(exc)}"
 
@@ -146,12 +136,12 @@ def _check_bag_refused_or_stored(
     except ConfigurationError:
         held = manager.get_capability_bag()
         if held is not None:
-            return _failed(check, f"refused a bag but still holds {type_name(held)}")
+            return failed(check, f"refused a bag but still holds {type_name(held)}")
         stored = False
     else:
         held = manager.get_capability_bag()
         if held is not bag and held != bag:
-            return _failed(
+            return failed(
                 check,
                 "accepted a bag without raising but get_capability_bag returns "
                 f"{type_name(held)}, so the bag is silently ignored",
@@ -159,8 +149,8 @@ def _check_bag_refused_or_stored(
         stored = True
     manager.set_capability_bag(None)
     if manager.get_capability_bag() is not None:
-        return _failed(check, "set_capability_bag(None) did not clear the bag")
-    return _passed(check, "stores the bag" if stored else "refuses a bag, typed")
+        return failed(check, "set_capability_bag(None) did not clear the bag")
+    return passed(check, "stores the bag" if stored else "refuses a bag, typed")
 
 
 def _check_none_permits_every_axis(
@@ -168,13 +158,13 @@ def _check_none_permits_every_axis(
 ) -> ConformanceFinding:
     check = "none_permits_every_axis"
     if manager.get_capability_bag() is not None:
-        return _not_observed(check, "the manager is built holding a bag")
+        return not_observed(check, "the manager is built holding a bag")
     for axis, call, _, _ in _AXES:
         try:
             call(manager)
         except Exception as exc:
-            return _failed(check, f"with no bag the {axis} check raised {_raised(exc)}")
-    return _passed(check, "tool, path, host and model permitted with no bag")
+            return failed(check, f"with no bag the {axis} check raised {_raised(exc)}")
+    return passed(check, "tool, path, host and model permitted with no bag")
 
 
 def _check_empty_bag_denies_every_axis(
@@ -183,26 +173,26 @@ def _check_empty_bag_denies_every_axis(
     check = "empty_bag_denies_every_axis"
     bagged = _bagged(manager, CapabilityBag())
     if bagged is None:
-        return _not_applicable(check, "the manager holds no bag")
+        return not_applicable(check, "the manager holds no bag")
     for axis, call, kind, resource in _AXES:
         try:
             call(bagged)
         except CapabilityDeniedError as exc:
             if exc.grant_kind != kind.value or exc.resource != resource:
-                return _failed(
+                return failed(
                     check,
                     f"the {axis} refusal names grant_kind {exc.grant_kind!r} and "
                     f"resource {exc.resource!r}, not {kind.value!r} and {resource!r}",
                 )
             continue
         except Exception as exc:
-            return _failed(
+            return failed(
                 check,
                 f"the {axis} check under an empty bag raised {_raised(exc)}, not "
                 "CapabilityDeniedError",
             )
-        return _failed(check, f"an empty bag permitted the {axis} check")
-    return _passed(check, "tool, path, host and model denied, typed")
+        return failed(check, f"an empty bag permitted the {axis} check")
+    return passed(check, "tool, path, host and model denied, typed")
 
 
 def _check_egress_reaches_host_check(
@@ -219,14 +209,14 @@ def _check_egress_reaches_host_check(
     try:
         manager.check_host_capability = recording  # type: ignore[method-assign]
     except (AttributeError, TypeError):
-        return _not_observed(
+        return not_observed(
             check, "the manager's check_host_capability cannot be observed"
         )
     try:
         manager.validate_network_egress(_PROBE_HOST, _PROBE_PORT)
     except EgressPolicyDeniedError:
         if not seen:
-            return _not_observed(
+            return not_observed(
                 check,
                 f"the manager's allowlist refused the probe address "
                 f"{_PROBE_HOST}:{_PROBE_PORT} before its host check, so whether "
@@ -234,12 +224,12 @@ def _check_egress_reaches_host_check(
                 "checked; allow that address in the case's manager to check it",
             )
     except Exception as exc:
-        return _failed(check, f"validate_network_egress raised {_raised(exc)}")
+        return failed(check, f"validate_network_egress raised {_raised(exc)}")
     if seen != [(_PROBE_HOST, _PROBE_PORT)]:
-        return _failed(
+        return failed(
             check, "validate_network_egress did not ask check_host_capability"
         )
-    return _passed(check, "validate_network_egress asks check_host_capability")
+    return passed(check, "validate_network_egress asks check_host_capability")
 
 
 def _check_with_capability_bag_derives(
@@ -251,20 +241,20 @@ def _check_with_capability_bag_derives(
     try:
         derived = manager.with_capability_bag(bag)
     except ConfigurationError:
-        return _passed(check, "refuses to derive a bagged manager, typed")
+        return passed(check, "refuses to derive a bagged manager, typed")
     except Exception as exc:
-        return _failed(check, f"with_capability_bag raised {_raised(exc)}")
+        return failed(check, f"with_capability_bag raised {_raised(exc)}")
     if derived is manager:
-        return _failed(check, "with_capability_bag returned the manager itself")
+        return failed(check, "with_capability_bag returned the manager itself")
     if not exact_isinstance(derived, AbstractSecurityManager):
-        return _failed(check, f"with_capability_bag returned a {type_name(derived)}")
+        return failed(check, f"with_capability_bag returned a {type_name(derived)}")
     held = derived.get_capability_bag()
     if held is not bag and held != bag:
-        return _failed(check, "the derived manager does not hold the bag it was given")
+        return failed(check, "the derived manager does not hold the bag it was given")
     after = manager.get_capability_bag()
     if after is not before and after != before:
-        return _failed(check, "deriving a manager changed the parent's bag")
-    return _passed(check, "a new manager holds the bag; the parent is unchanged")
+        return failed(check, "deriving a manager changed the parent's bag")
+    return passed(check, "a new manager holds the bag; the parent is unchanged")
 
 
 def _check_validate_input_returns_bool(
@@ -274,12 +264,12 @@ def _check_validate_input_returns_bool(
     try:
         verdict = manager.validate_input("What is two plus two?")
     except Exception as exc:
-        return _failed(check, f"validate_input raised {_raised(exc)}")
+        return failed(check, f"validate_input raised {_raised(exc)}")
     if type(verdict) is not bool:
-        return _failed(
+        return failed(
             check, f"validate_input returned a {type_name(verdict)}, not a bool"
         )
-    return _passed(check, f"validate_input returned {verdict}")
+    return passed(check, f"validate_input returned {verdict}")
 
 
 def _check_levels_and_bounded_runs_consistent(
@@ -289,11 +279,11 @@ def _check_levels_and_bounded_runs_consistent(
     try:
         levels = manager.available_levels()
     except Exception as exc:
-        return _failed(check, f"available_levels raised {_raised(exc)}")
+        return failed(check, f"available_levels raised {_raised(exc)}")
     if type(levels) is not frozenset or not all(
         type(level) is IsolationLevel for level in levels
     ):
-        return _failed(
+        return failed(
             check,
             f"available_levels returned a {type_name(levels)}, not a frozenset of "
             "IsolationLevel",
@@ -309,21 +299,21 @@ def _check_levels_and_bounded_runs_consistent(
         except SandboxUnavailableError:
             continue
         except Exception as exc:
-            return _failed(
+            return failed(
                 check,
                 f"a run at {level.value}, a level the manager does not reach, "
                 f"raised {_raised(exc)}, not SandboxUnavailableError",
             )
-        return _failed(
+        return failed(
             check,
             f"a run at {level.value}, a level the manager does not reach, was not "
             "refused",
         )
     if not missing:
-        return _not_applicable(
+        return not_applicable(
             check, "every level is reachable, so there is no refusal to prove"
         )
-    return _passed(
+    return passed(
         check,
         "a run at each unreached level is refused: "
         + ", ".join(level.value for level in missing),
@@ -338,8 +328,8 @@ def _check_bind_event_bus_accepts(
         manager.bind_event_bus(AgentEventBus())
         manager.bind_event_bus(None)
     except Exception as exc:
-        return _failed(check, f"bind_event_bus raised {_raised(exc)}")
-    return _passed(check, "a bus is bound and detached without raising")
+        return failed(check, f"bind_event_bus raised {_raised(exc)}")
+    return passed(check, "a bus is bound and detached without raising")
 
 
 def _check_nested_bounded_run_refused(
@@ -368,8 +358,8 @@ def _check_nested_bounded_run_refused(
     for name, call in entries:
         verdict = _in_a_bounded_child(call)
         if verdict is not None:
-            return _failed(check, f"{name} inside a bounded child {verdict}")
-    return _passed(check, "each bounded-run entry refuses a run inside a bounded child")
+            return failed(check, f"{name} inside a bounded child {verdict}")
+    return passed(check, "each bounded-run entry refuses a run inside a bounded child")
 
 
 def _in_a_bounded_child(call: Callable[[], object]) -> Optional[str]:

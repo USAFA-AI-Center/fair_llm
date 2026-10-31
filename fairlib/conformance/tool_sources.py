@@ -9,21 +9,20 @@ reads of it is what the owners called, and nothing beyond the contract.
 
 from __future__ import annotations
 
-import inspect
 from collections.abc import Sequence as AbstractSequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import AsyncIterator, Dict, List, Optional, Sequence, Tuple, cast
 
 from fairlib.conformance._bounded import largest_loop_gap, loop_cooperation
-from fairlib.conformance._report import CheckStatus, ConformanceFinding
+from fairlib.conformance._report import ConformanceFinding, failed, passed
 from fairlib.conformance._runner import (
     Check,
     ConformanceCase,
     Suite,
     bound,
     failure_text,
-    start,
+    started_call,
     touch,
 )
 from fairlib.core.errors import ConfigurationError
@@ -82,22 +81,14 @@ def _context(step: int = 0) -> ToolSourceContext:
     return ToolSourceContext(run_id=_RUN_ID, step=step)
 
 
-def _passed(check: str, detail: str = "") -> ConformanceFinding:
-    return ConformanceFinding(check, CheckStatus.PASSED, detail)
-
-
-def _failed(check: str, detail: str) -> ConformanceFinding:
-    return ConformanceFinding(check, CheckStatus.FAILED, detail)
-
-
 async def _awaited(case: ToolSourceCase, member: str, begin) -> object:
     """Call an async member off the loop and await it under the bound.
 
     Raises:
         ConfigurationError: When the call gives nothing to await.
     """
-    started = await start(case, begin)
-    if not await touch(case, lambda: inspect.isawaitable(started)):
+    started = await started_call(case, begin)
+    if started is None:
         raise ConfigurationError(f"{member} did not give an awaitable")
     return await bound(case, started)
 
@@ -150,8 +141,8 @@ async def _declares_an_id(
     identity = await touch(case, lambda: subject.id)
     if not exact_isinstance(identity, str) or not exact_str(identity).strip():
         shown = await touch(case, lambda: type_name(identity))
-        return _failed(check, f"id is a {shown} that holds no name")
-    return _passed(check, exact_str(identity))
+        return failed(check, f"id is a {shown} that holds no name")
+    return passed(check, exact_str(identity))
 
 
 async def _tools_returns_tools(
@@ -166,7 +157,7 @@ async def _tools_returns_tools(
             validate_tool_declarations(tool)
         return len(listed)
 
-    return _passed(check, f"it listed {await touch(case, checked)} tools")
+    return passed(check, f"it listed {await touch(case, checked)} tools")
 
 
 async def _names_are_unique(
@@ -178,8 +169,8 @@ async def _names_are_unique(
     names = await touch(case, lambda: _names(listed))
     repeated = sorted({name for name in names if names.count(name) > 1})
     if repeated:
-        return _failed(check, f"it lists {repeated[0]!r} more than once")
-    return _passed(check)
+        return failed(check, f"it lists {repeated[0]!r} more than once")
+    return passed(check)
 
 
 async def _a_listed_tool_resolves(
@@ -194,8 +185,8 @@ async def _a_listed_tool_resolves(
             for tool in listed:
                 name = await touch(case, lambda: exact_str(tool.name))
                 if registry.get_by_name(name) is not tool:
-                    return _failed(check, f"{name!r} resolves to another object")
-        return _passed(check)
+                    return failed(check, f"{name!r} resolves to another object")
+        return passed(check)
 
     return await bound(case, in_a_run())
 
@@ -215,8 +206,8 @@ async def _same_object_within_a_step(
     later = await touch(case, lambda: by_name(second))
     for name, tool in earlier.items():
         if later.get(name) is not tool:
-            return _failed(check, f"a second read of the step changes {name!r}")
-    return _passed(check)
+            return failed(check, f"a second read of the step changes {name!r}")
+    return passed(check)
 
 
 async def _open_and_close_bracket_a_run(
@@ -234,8 +225,8 @@ async def _open_and_close_bracket_a_run(
     await bound(case, two_runs())
     if watched.close_failure is not None:
         shown = await failure_text(case, watched.close_failure)
-        return _failed(check, f"close raised {shown}")
-    return _passed(check)
+        return failed(check, f"close raised {shown}")
+    return passed(check)
 
 
 async def _close_runs_after_an_error(
@@ -259,9 +250,9 @@ async def _close_runs_after_an_error(
     await bound(case, failing_run())
     if watched.close_failure is not None:
         shown = await failure_text(case, watched.close_failure)
-        return _failed(check, f"close raised {shown}")
+        return failed(check, f"close raised {shown}")
     await bound(case, later_run())
-    return _passed(check)
+    return passed(check)
 
 
 async def _a_per_step_change_is_honored(
@@ -279,12 +270,12 @@ async def _a_per_step_change_is_honored(
                 listed = await _read(case, subject, step)
                 names = sorted(await touch(case, lambda: _names(listed)))
                 if viewed != names:
-                    return _failed(
+                    return failed(
                         check,
                         f"step {step} lists {names} and the registry holds {viewed}",
                     )
                 views.add(tuple(names))
-        return _passed(check, f"{len(views)} different lists over {len(_STEPS)} steps")
+        return passed(check, f"{len(views)} different lists over {len(_STEPS)} steps")
 
     return await bound(case, in_a_run())
 
@@ -295,9 +286,9 @@ async def _tools_cooperates_with_the_loop(
     check = "tools_cooperates_with_the_loop"
     context = _context()
     async with _opened(case, subject):
-        started = await start(case, lambda: subject.tools(context))
-        if not await touch(case, lambda: inspect.isawaitable(started)):
-            return _failed(check, "tools did not give an awaitable")
+        started = await started_call(case, lambda: subject.tools(context))
+        if started is None:
+            return failed(check, "tools did not give an awaitable")
         gap = await largest_loop_gap(bound(case, started))
     return loop_cooperation(check, "tools", gap)
 

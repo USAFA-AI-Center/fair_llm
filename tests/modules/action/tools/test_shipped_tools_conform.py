@@ -11,9 +11,8 @@ here.
 import asyncio
 import inspect
 import json
-import time
 from pathlib import Path
-from typing import Callable, Dict, List
+from typing import Any, Callable, Dict, List, Mapping, Optional
 from unittest.mock import MagicMock
 
 import pytest
@@ -22,6 +21,7 @@ import fairlib.core.config as config_mod
 from fairlib.conformance import ToolConformanceCase, check_tool_conformance
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.interfaces.agent import AbstractAgent
+from fairlib.core.interfaces.memory import AbstractRetriever
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Message
 from fairlib.core.types import Document, StringInput
@@ -127,11 +127,17 @@ def _shell_manager(root: Path) -> BasicSecurityManager:
     return BasicSecurityManager().with_capability_bag(bag)
 
 
-class FakeRetriever:
+class FakeRetriever(AbstractRetriever):
     """A retriever double returning one fixed document, at a real retriever's cost."""
 
-    def retrieve(self, query: str, top_k: int = 5, **kwargs) -> List[Document]:
-        time.sleep(_COLLABORATOR_SECONDS)
+    async def aretrieve(
+        self,
+        query: str,
+        top_k: int = 5,
+        *,
+        metadata_filter: Optional[Mapping[str, Any]] = None,
+    ) -> List[Document]:
+        await asyncio.sleep(_COLLABORATOR_SECONDS)
         if query == "explode":
             raise ConnectionError("vector store unreachable")
         return [
@@ -139,9 +145,6 @@ class FakeRetriever:
                 "The frost limit for pier work is 2 degrees C.", {"source": "manual"}
             )
         ]
-
-    async def aretrieve(self, query: str, top_k: int = 5, **kwargs) -> List[Document]:
-        return await asyncio.to_thread(self.retrieve, query, top_k)
 
 
 class EchoWorker(AbstractAgent):

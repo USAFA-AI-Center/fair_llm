@@ -20,20 +20,34 @@ import asyncio
 import inspect
 import math
 from dataclasses import dataclass
-from typing import Awaitable, Callable, Generic, Optional, Tuple, TypeVar, cast
+from typing import (
+    Awaitable,
+    Callable,
+    Generic,
+    Optional,
+    Sequence,
+    Tuple,
+    TypeVar,
+    cast,
+)
 
 from fairlib.conformance._bounded import (
     CallDeadlineError,
     bounded_await,
     close_stray,
+    largest_loop_gap,
+    loop_cooperation,
     off_loop,
 )
 from fairlib.conformance._report import (
     CheckStatus,
     ConformanceFinding,
     ConformanceReport,
+    failed,
+    not_observed,
+    passed,
 )
-from fairlib.core.errors import ConfigurationError
+from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.limits import (
     exact_isinstance,
     exception_text,
@@ -45,6 +59,9 @@ _S = TypeVar("_S")
 _T = TypeVar("_T")
 
 _BLOWN_BOUND = (asyncio.TimeoutError, CallDeadlineError)
+
+# The members a suite sweeps: each one's name, and how to call it on the subject.
+Members = Sequence[Tuple[str, Callable[[], object]]]
 
 
 def _positive_and_finite(seconds: object) -> bool:
@@ -177,21 +194,105 @@ def blew_the_bound(exc: BaseException) -> bool:
     return exact_isinstance(exc, _BLOWN_BOUND)
 
 
-async def failure_text(case: ConformanceCase, exc: BaseException) -> str:
-    """What the subject raised, as text; a blown bound is named plainly.
+def failure_words(exc: BaseException) -> str:
+    """What the subject raised, as text, read where this is called.
 
-    The message is the subject's own code, so it is read off the loop.
+    A blown bound is named plainly.
     """
     if blew_the_bound(exc):
         return "a timeout: the call exceeded timeout_seconds"
+    return f"{exception_type_name(exc)}: {exception_text(exc)}"
+
+
+async def failure_text(case: ConformanceCase, exc: BaseException) -> str:
+    """failure_words read off the loop, since the message is the subject's own code."""
+    if blew_the_bound(exc):
+        return failure_words(exc)
     try:
-        return await touch(
-            case, lambda: f"{exception_type_name(exc)}: {exception_text(exc)}"
-        )
+        return await touch(case, lambda: failure_words(exc))
     except BaseException as unread:
         if _is_the_callers(unread):
             raise
         return "an exception whose message could not be read"
+
+
+def body_check(
+    name: str, duty: str, body: Callable[[_C, _S], Awaitable[str]]
+) -> Check[_C, _S]:
+    """A check whose body returns what is wrong; what the subject raises is wrong too."""
+
+    async def run(case: _C, subject: _S) -> ConformanceFinding:
+        try:
+            problem = await body(case, subject)
+        except Exception as exc:
+            return failed(name, f"the call raised {await failure_text(case, exc)}")
+        return failed(name, problem) if problem else passed(name)
+
+    return Check(name=name, duty=duty, run=run)
+
+
+async def started_call(
+    case: ConformanceCase, begin: Callable[[], object]
+) -> Optional[Awaitable[object]]:
+    """Begin a call off the loop; what it gives to await, or None when it gives nothing.
+
+    Started off the loop, a body that blocks before its first await costs a
+    thread rather than the loop.
+    """
+    started = await start(case, begin)
+    if not await touch(case, lambda: inspect.isawaitable(started)):
+        return None
+    return cast(Awaitable[object], started)
+
+
+async def members_give_awaitables(case: ConformanceCase, members: Members) -> str:
+    """Call each member and await it under the bound; what is wrong, or nothing."""
+    for member, begin in members:
+        started = await started_call(case, begin)
+        if started is None:
+            return f"calling {member} did not give an awaitable"
+        await bound(case, started)
+    return ""
+
+
+async def members_cooperate(
+    case: ConformanceCase, check: str, members: Members
+) -> ConformanceFinding:
+    """The loop-cooperation verdict over members.
+
+    A member that raises or goes over the budget fails at once. One that
+    gives nothing to await is not measured, and with none measured the row
+    is not observed. A pass names the member with the largest gap, and that
+    gap.
+    """
+    verdict = not_observed(check, "no call gave an awaitable")
+    largest = -1.0
+    for member, begin in members:
+        started = await started_call(case, begin)
+        if started is None:
+            continue
+        try:
+            gap = await largest_loop_gap(bound(case, started))
+        except Exception as exc:
+            return failed(check, f"{member} raised {await failure_text(case, exc)}")
+        finding = loop_cooperation(check, member, gap)
+        if finding.status is CheckStatus.FAILED:
+            return finding
+        if gap > largest:
+            largest, verdict = gap, finding
+    return verdict
+
+
+async def typed_refusal(
+    case: ConformanceCase, check: str, who: str, exc: BaseException
+) -> ConformanceFinding:
+    """The verdict on what a failing call raised: only a FairlibError in time refuses."""
+    shown = await failure_text(case, exc)
+    if blew_the_bound(exc):
+        return failed(check, f"{who} gave {shown}, which refuses nothing")
+    if not exact_isinstance(exc, FairlibError):
+        return failed(check, f"{who} raised {shown}, not a FairlibError")
+    return passed(check, f"{who} raised {shown}")
 
 
 async def _subject_raised(case: ConformanceCase, exc: BaseException) -> str:
@@ -247,12 +348,10 @@ async def _finding(
     try:
         subject, problem = await _made(suite, case)
         if problem:
-            return ConformanceFinding(check.name, CheckStatus.FAILED, problem)
+            return failed(check.name, problem)
         return await check.run(case, subject)
     except BaseException as exc:
-        return ConformanceFinding(
-            check.name, CheckStatus.FAILED, await _subject_raised(case, exc)
-        )
+        return failed(check.name, await _subject_raised(case, exc))
 
 
 async def run_suite(suite: Suite[_C, _S], case: _C) -> ConformanceReport:
@@ -265,7 +364,7 @@ async def run_suite(suite: Suite[_C, _S], case: _C) -> ConformanceReport:
     findings = []
     for check in suite.checks:
         if problem:
-            findings.append(ConformanceFinding(check.name, CheckStatus.FAILED, problem))
+            findings.append(failed(check.name, problem))
         else:
             findings.append(await _finding(suite, case, check))
     return ConformanceReport(suite.interface, subject, tuple(findings))

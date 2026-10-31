@@ -34,6 +34,11 @@ def _cosine(first: List[float], second: List[float]) -> float:
     return sum(x * y for x, y in zip(first, second)) / norms if norms else 0.0
 
 
+def _matching(entries: List[_Entry], wanted: Mapping[str, Any]) -> List[_Entry]:
+    """The entries whose metadata matches the checked filter."""
+    return [entry for entry in entries if metadata_matches(entry[0].metadata, wanted)]
+
+
 def _ranked(entries: List[_Entry], wanted: List[float]) -> List[Document]:
     """The entries' documents, nearest to wanted first."""
     ordered = sorted(entries, key=lambda entry: _cosine(wanted, entry[1]), reverse=True)
@@ -82,23 +87,22 @@ class InMemoryVectorStore(AbstractVectorStore):
     ) -> List[Document]:
         """Return the k stored documents nearest to query that match the filter."""
         checked = checked_metadata_filter(metadata_filter)
-        matching = [
-            entry
-            for entry in self._entries
-            if metadata_matches(entry[0].metadata, checked)
-        ]
-        if not query or k < 1 or not matching:
+        if not query or k < 1:
+            return []
+        # A large store is many Python comparisons, so they go off the loop.
+        matching = await asyncio.to_thread(_matching, list(self._entries), checked)
+        if not matching:
             return []
         wanted = checked_vector_length(
             await self._embedder.aembed_query(query), len(matching[0][1])
         )
-        # A large store is many Python comparisons, so they go off the loop.
         ranked = await asyncio.to_thread(_ranked, matching, wanted)
         return ranked[:k]
 
     async def adelete(self, metadata_filter: Mapping[str, Any]) -> int:
         """Remove every document matching metadata_filter and return how many."""
         checked = checked_metadata_filter(metadata_filter, required=True)
+        # This stays on the loop: an await here would lose a concurrent add.
         kept = [
             entry
             for entry in self._entries

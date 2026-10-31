@@ -9,23 +9,29 @@ observed.
 
 from __future__ import annotations
 
-import inspect
 import math
 from dataclasses import dataclass
 from typing import Awaitable, Callable, List, Optional, Sequence, Tuple, TypeVar, cast
 
-from fairlib.conformance._bounded import largest_loop_gap, loop_cooperation
-from fairlib.conformance._report import CheckStatus, ConformanceFinding
+from fairlib.conformance._report import (
+    CheckStatus,
+    ConformanceFinding,
+    failed,
+    not_observed,
+    passed,
+)
 from fairlib.conformance._runner import (
     Check,
     ConformanceCase,
     Suite,
     answered,
     blew_the_bound,
-    bound,
+    body_check,
     failure_text,
-    start,
+    members_cooperate,
+    members_give_awaitables,
     touch,
+    typed_refusal,
 )
 from fairlib.core.errors import FairlibError
 from fairlib.core.interfaces.embedder import AbstractEmbedder
@@ -65,18 +71,6 @@ class EmbedderCase(ConformanceCase[AbstractEmbedder]):
     failing_make: Optional[Callable[[], AbstractEmbedder]] = None
 
 
-def _passed(check: str, detail: str = "") -> ConformanceFinding:
-    return ConformanceFinding(check, CheckStatus.PASSED, detail)
-
-
-def _failed(check: str, detail: str) -> ConformanceFinding:
-    return ConformanceFinding(check, CheckStatus.FAILED, detail)
-
-
-def _not_observed(check: str, detail: str) -> ConformanceFinding:
-    return ConformanceFinding(check, CheckStatus.NOT_OBSERVED, detail)
-
-
 async def _documents(
     case: EmbedderCase, embedder: AbstractEmbedder, texts: Sequence[str]
 ) -> List[List[float]]:
@@ -103,33 +97,14 @@ def _as_vectors(answer: object) -> List[List[float]]:
     return [_as_vector(vector) for vector in cast(List[object], answer)]
 
 
-def _check(
-    name: str,
-    duty: str,
-    body: Callable[[EmbedderCase, AbstractEmbedder], Awaitable[str]],
-) -> Check[EmbedderCase, AbstractEmbedder]:
-    """A check whose body returns what is wrong; what the embedder raises is wrong too."""
-
-    async def run(case: EmbedderCase, embedder: AbstractEmbedder) -> ConformanceFinding:
-        try:
-            problem = await body(case, embedder)
-        except Exception as exc:
-            return _failed(name, f"the call raised {await failure_text(case, exc)}")
-        return _failed(name, problem) if problem else _passed(name)
-
-    return Check(name=name, duty=duty, run=run)
-
-
 async def _members_are_async(case: EmbedderCase, embedder: AbstractEmbedder) -> str:
-    for member, begin in (
-        ("aembed_documents", lambda: embedder.aembed_documents([_TEXTS[0]])),
-        ("aembed_query", lambda: embedder.aembed_query(_TEXTS[0])),
-    ):
-        started = await start(case, begin)
-        if not await touch(case, lambda: inspect.isawaitable(started)):
-            return f"calling {member} did not give an awaitable"
-        await bound(case, cast(Awaitable[object], started))
-    return ""
+    return await members_give_awaitables(
+        case,
+        (
+            ("aembed_documents", lambda: embedder.aembed_documents([_TEXTS[0]])),
+            ("aembed_query", lambda: embedder.aembed_query(_TEXTS[0])),
+        ),
+    )
 
 
 async def _one_vector_per_text(case: EmbedderCase, embedder: AbstractEmbedder) -> str:
@@ -153,16 +128,16 @@ async def _order_kept(
         batch = await _documents(case, embedder, _TEXTS)
         alone = [(await _documents(case, embedder, (text,)))[0] for text in _TEXTS]
     except Exception as exc:
-        return _failed(check, f"the call raised {await failure_text(case, exc)}")
+        return failed(check, f"the call raised {await failure_text(case, exc)}")
     if len(batch) != len(_TEXTS):
-        return _failed(check, "a batch did not give one vector per text")
+        return failed(check, "a batch did not give one vector per text")
     if all(_close(alone[0], vector) for vector in alone):
-        return _not_observed(
+        return not_observed(
             check, "every text got one vector, so their order cannot be seen"
         )
     if not all(_close(a, b) for a, b in zip(batch, alone)):
-        return _failed(check, "a text's place in a batch does not hold its own vector")
-    return _passed(check)
+        return failed(check, "a text's place in a batch does not hold its own vector")
+    return passed(check)
 
 
 async def _query_shares_the_space(
@@ -248,23 +223,14 @@ async def _unicode_and_long_text(case: EmbedderCase, embedder: AbstractEmbedder)
 async def _cooperates(
     case: EmbedderCase, embedder: AbstractEmbedder
 ) -> ConformanceFinding:
-    check = "cooperates_with_the_loop"
-    verdict = _not_observed(check, "no member gave an awaitable")
-    for member, begin in (
-        ("aembed_documents", lambda: embedder.aembed_documents(list(_TEXTS))),
-        ("aembed_query", lambda: embedder.aembed_query(_TEXTS[0])),
-    ):
-        started = await start(case, begin)
-        if not await touch(case, lambda: inspect.isawaitable(started)):
-            continue
-        try:
-            gap = await largest_loop_gap(bound(case, cast(Awaitable[object], started)))
-        except Exception as exc:
-            return _failed(check, f"{member} raised {await failure_text(case, exc)}")
-        verdict = loop_cooperation(check, member, gap)
-        if verdict.status is CheckStatus.FAILED:
-            return verdict
-    return verdict
+    return await members_cooperate(
+        case,
+        "cooperates_with_the_loop",
+        (
+            ("aembed_documents", lambda: embedder.aembed_documents(list(_TEXTS))),
+            ("aembed_query", lambda: embedder.aembed_query(_TEXTS[0])),
+        ),
+    )
 
 
 async def _failure_is_typed(
@@ -273,7 +239,7 @@ async def _failure_is_typed(
     check = "failure_is_typed"
     failing_make = case.failing_make
     if failing_make is None:
-        return _not_observed(check, "the case gives no failing_make")
+        return not_observed(check, "the case gives no failing_make")
     failing = cast(AbstractEmbedder, await answered(case, failing_make))
     for member, begin in (
         ("aembed_documents", lambda: failing.aembed_documents([_TEXTS[0]])),
@@ -282,27 +248,25 @@ async def _failure_is_typed(
         try:
             await answered(case, begin)
         except Exception as exc:
-            shown = await failure_text(case, exc)
-            if blew_the_bound(exc):
-                return _failed(check, f"{member} gave {shown}, which refuses nothing")
-            if not exact_isinstance(exc, FairlibError):
-                return _failed(check, f"{member} raised {shown}, not a FairlibError")
+            refusal = await typed_refusal(case, check, member, exc)
+            if refusal.status is CheckStatus.FAILED:
+                return refusal
             continue
-        return _failed(check, f"{member} of the failing embedder answered")
-    return _passed(check)
+        return failed(check, f"{member} of the failing embedder answered")
+    return passed(check)
 
 
 SUITE: Suite[EmbedderCase, AbstractEmbedder] = Suite(
     interface="AbstractEmbedder",
     checks=(
-        _check("members_are_async", _DUTY_DOCUMENTS, _members_are_async),
-        _check("one_vector_per_text", _DUTY_DOCUMENTS, _one_vector_per_text),
+        body_check("members_are_async", _DUTY_DOCUMENTS, _members_are_async),
+        body_check("one_vector_per_text", _DUTY_DOCUMENTS, _one_vector_per_text),
         Check(name="order_kept", duty=_DUTY_DOCUMENTS, run=_order_kept),
-        _check("query_shares_the_space", _DUTY_QUERY, _query_shares_the_space),
-        _check("one_dimension", _DUTY_DOCUMENTS, _one_dimension),
-        _check("finite_floats", _DUTY_DOCUMENTS, _finite_floats),
-        _check("empty_batch_is_empty", _DUTY_DOCUMENTS, _empty_batch_is_empty),
-        _check(
+        body_check("query_shares_the_space", _DUTY_QUERY, _query_shares_the_space),
+        body_check("one_dimension", _DUTY_DOCUMENTS, _one_dimension),
+        body_check("finite_floats", _DUTY_DOCUMENTS, _finite_floats),
+        body_check("empty_batch_is_empty", _DUTY_DOCUMENTS, _empty_batch_is_empty),
+        body_check(
             "unicode_answered_long_text_answered_or_refused",
             _DUTY_DOCUMENTS,
             _unicode_and_long_text,

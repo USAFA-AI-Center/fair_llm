@@ -11,6 +11,14 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- `TraceRecorder.arun` judges no input. A `Message` of any role reaches the agent, so an agent that accepts the turn runs
+  it, and one that refuses it, as `SimpleAgent` refuses a turn that is not a user's with `InvalidAgentInputError`, fails
+  that run, with the failure held in `recorder.trace`.
+- `WorkerAgentTool` classifies its worker by its real type: an object that only claims `AbstractAgent` through `__class__`,
+  `MagicMock(spec=AbstractAgent)` included, is refused with `ConfigurationError`.
+- `ToolRegistry` admits a tool in one order on `register_tool`, `register_group` and a source's read: its declarations, its
+  name, its input schema, its network egress, and then the name held twice. A tool with two faults gets the same first
+  refusal on every path, so `register_tool` names a malformed declaration before a bad name or a name already taken.
 - **Breaking:** `AbstractEmbedder`, `AbstractVectorStore` and `AbstractRetriever` are async only, with no sync twin and no
   `**kwargs`. An embedder implements `aembed_documents(texts)` and `aembed_query(text)`. A store implements
   `aadd_documents(documents)`, `asimilarity_search(query, k=5, *, metadata_filter=None)` and the new abstract
@@ -179,8 +187,7 @@ project follows Semantic Versioning 2.0.0 as
 - `fairlib.core.security_context.is_security_refusal` is the name of the reader `ToolCallResult.security_refusal` uses.
 - **Breaking:** the tool registry is one concrete class, `ToolRegistry` in `fairlib.core.tool_registry`;
   `AbstractToolRegistry` and `fairlib.modules.action.tools.registry` do not exist, and every signature that takes a
-  registry names `ToolRegistry`. `CompositeToolRegistry` and `MCPToolRegistry` subclass it, and so hold `register_group`
-  and `get_group`. Migration: replace `AbstractToolRegistry` with `ToolRegistry`; `from fairlib import ToolRegistry` is
+  registry names `ToolRegistry`, which holds `register_group` and `get_group`. Migration: replace `AbstractToolRegistry` with `ToolRegistry`; `from fairlib import ToolRegistry` is
   unchanged, and a deep import is `from fairlib.core.tool_registry import ToolRegistry`.
 - **Breaking:** `ToolRegistry.register_group` validates every member against everything `register_tool` checks (the name
   rule, the input-schema grammar, the required declarations and `network_egress`) before it registers any, so a refused
@@ -273,8 +280,8 @@ project follows Semantic Versioning 2.0.0 as
   `ReplyFormat`. Migration: `from fairlib.core.interfaces.tools import tool_name_refusal` is
   `from fairlib.core.tool_declarations import tool_name_refusal`, and
   `from fairlib.core.interfaces.planner import KEY_VALUE_LABELS` is `from fairlib.core.types import KEY_VALUE_LABELS`.
-  `is_payload_schema` and `_declared_output` are private to `fairlib.modules.action.executor`.
-- **Breaking:** `current_request_index` is a function in `fairlib.core.message`, beside `has_marker`, and the root
+  `_is_payload_schema` and `_declared_output` are private to `fairlib.core.tool_executor`.
+- **Breaking:** `current_request_index` is a function in `fairlib.core.message`, and the root
   exports it. Migration: `self.current_request_index(messages)` in a custom memory is
   `current_request_index(messages)`, with `from fairlib import current_request_index` the path to use.
 - **Breaking:** `checked_metadata_filter` is a function in `fairlib.core.metadata_filter`, which replaces
@@ -316,6 +323,7 @@ project follows Semantic Versioning 2.0.0 as
 - A conformance suite's loop check measures the largest gap between the event loop's turns across a call, the wall from
   the start to the first turn and from the last turn to the end included. A gap over the budget fails the row and
   anything else passes it, with the gap in the detail: a body that blocks and then awaits fails, and a fast body passes.
+  A member over the budget fails the row at once, and a passing row names the member with the largest gap, and that gap.
 - A blown deadline is not a typed refusal in a conformance suite: a call that overran `timeout_seconds` and then
   returned or raised is reported as a timeout, whatever it raised. `KeyboardInterrupt`, `SystemExit`, `GeneratorExit` or
   `StopIteration` raised by a subject during a synchronous touch is a failed finding naming it. A coroutine raising
@@ -323,7 +331,9 @@ project follows Semantic Versioning 2.0.0 as
   the suite.
 - New: `fairlib.conformance.callables` holds the shared rows of a callable contract's suite, and
   `fairlib.conformance.partners` holds the minimal partners a suite runs a subject against, starting with
-  `MinimalEmbedder`; a sweep test holds every partner to the partner rules.
+  `MinimalEmbedder`; a sweep test holds every partner to the partner rules. Every callable contract is async:
+  `CallableContract` takes `name`, `arguments` and `returns`, and the row `gives_an_awaitable` fails a callable whose
+  call gives no awaitable.
 - New demos: `demos/rag/demo_document_upload.py` shows a document upload end to end (upload settings set through
   `settings_overlay`, OCR of a scanned PDF at two `ocr_dpi` values, `DocumentProcessingError` for an unsupported type
   and for an upload over `limits.documents.max_upload_mb`, and an agent answering from the uploads);
@@ -333,11 +343,6 @@ project follows Semantic Versioning 2.0.0 as
   `agent.loop_guard.repeated_call_threshold` and in the `SimpleAgent` keyword: one call is not a repeat, so the guard
   would trip on the first call of every tool. Valid values are 0 (off) or at least 2. Migration: use 2 for the
   earliest trip, or 0 to turn the guard off.
-- **Breaking:** `CompositeToolRegistry` refuses, with `ConfigurationError` naming the type, a constructor argument
-  that is not a list or tuple (a bare registry: "pass [registry]") and a member that is not a
-  `ToolRegistry` in `__init__`, `add_registry` and `insert_registry`; `remove_registry` refuses a registry it
-  does not hold (a raw ValueError before). It keeps its own copy of the list it is given. Migration: pass
-  `[registry]`, and catch `ConfigurationError`.
 - `DEFAULT_SHELL_EXECUTABLES` is exported from `fairlib`, so `ShellTool(root, executables=(*DEFAULT_SHELL_EXECUTABLES,
   "git"))` works with a root import.
 - `AgentRunTrace.status` documents the values `TraceRecorder` writes: "ok" for a run that returned and "error" for one
@@ -349,15 +354,15 @@ project follows Semantic Versioning 2.0.0 as
   arithmetic tasks of the demo's own (an `AbstractEvaluationComposition`, `TaskSpec`s whose checkers read only the
   answer) with `arun_cell`, prints each cell's evidence directory and `TaskResult`s, and prints the `SUMMARY.md` that
   `write_report` writes.
-- New demos teach the worker seams: `demos/multi_agent/demo_custom_worker_agent.py` subclasses `BaseAgent` as a
+- New demos teach the worker seams: `demos/multi_agent/demo_custom_worker_agent.py` subclasses `AbstractAgent` as a
   tool-free worker (one model call per delegation, its role set through `role_description`) and delegates to it
   through `WorkerAgentTool` and `build_worker_manager`; `demos/multi_agent/demo_custom_communicator.py` implements
   `AbstractCommunicator`, passes it to `build_worker_manager(communicator=)`, and reads the worker summary back with
-  `receive_message`, labelled through `WORKER_SUMMARY_MARKER_KEY`.
+  `receive_message`, recognized by its role "tool".
 - New demos: `demos/security/demo_bounded_entry_point.py` (with its helper `demos/security/number_factoring.py`)
   teaches `run_bounded` / `arun_bounded` as the path for an application's own compute that is not a tool
   (`BoundedResult`, `RaisedInChild`, `ResourceBoundExceededError`); `demos/conformance/demo_security_manager_conformance.py`
-  teaches writing an `AbstractSecurityManager` and proving it with `check_security_manager_conformance`, then running
+  teaches writing an `AbstractSecurityManager` and proving it with `check_conformance(SecurityManagerCase(...))`, then running
   an agent under it.
 - New demos: `demos/planner/demo_temporal_context.py` (the Current Time prompt section, `PromptBuilder.temporal_context`
   and the settings `prompts.temporal_context` / `prompts.temporal_context_time`),
@@ -373,8 +378,8 @@ project follows Semantic Versioning 2.0.0 as
   (`demos/models/demo_model_manager.py`); and `ChatTemplateFallbackEvent` from a model with no chat template
   (`demos/models/demo_request_shape_across_routes.py`). Their prints show what reached the model in place of computed
   verdicts.
-- `demos/mcp/demo_mcp_agent_tool_calling.py` shows `get_tools_by_server`, `discover_tools` and `remove_server`, and
-  builds and shrinks its `CompositeToolRegistry` with `add_registry`, `insert_registry` and `remove_registry`;
+- `demos/mcp/demo_mcp_agent_tool_calling.py` shows `get_tools_by_server`, `discover_tools` and `remove_server` on its
+  `MCPToolSource`;
   `demos/mcp/demo_mcp_hostile_server.py` caps observations with `ToolExecutor(max_observation_chars=)` in its hardened
   pass; `demos/usage_telemetry/demo_usage_telemetry.py` routes each reply on its `DoneReason` member, STOP and LENGTH.
 - The conformance demos await the suites' async entries (`acheck_chat_model_conformance`,
@@ -389,7 +394,7 @@ project follows Semantic Versioning 2.0.0 as
   dead-lettering at `max_attempts` (`JobDeadLetterEvent`), and its worker crash is a real stop of a running worker in
   place of a `SimpleAgent` subclass; both demos read memory through `stored_history()`.
 - `demos/rag/demo_rag_from_documents.py` chunks with `FixedSizeChunker(overlap=)` and a `ChunkingStrategy` of its own
-  passed to `split_text(strategy=)`, and reads `retrieve_hybrid`'s `HybridRetrievalResult` by name;
+  passed to `split_text(strategy=)`;
   `demos/rag/demo_faiss_rag_from_readme.py` passes its CrossEncoder to `CrossEncoderRerankingRetriever` as a
   `CrossEncoderScorer` and decodes greedily.
 - `demos/planner/demo_multi_tool_turn.py` runs qwen25-14b under greedy decoding, so the model batches its lookups, and
@@ -455,7 +460,7 @@ project follows Semantic Versioning 2.0.0 as
   `stored_history()`.
 - `demos/mcp/demo_mcp_server.py` teaches serving fairlib tools over MCP: `demos/mcp/notebook_mcp_server.py`, spawned
   by path over a stdio `MCPServerConfig`, serves `save_note` with `MCPServer(ToolExecutor(registry,
-  BasicSecurityManager()))`; an agent calls it through `MCPToolRegistry`, and a note holding a prompt-injection pattern
+  BasicSecurityManager()))`; an agent calls it through `MCPToolSource`, and a note holding a prompt-injection pattern
   is refused by the server's security manager and reaches the client as a failed tool call.
   `demos/models/demo_custom_chat_model.py` teaches implementing `AbstractChatModel` over Ollama's `/api/chat` with
   httpx: the protected helpers each entry calls in order, `control_token_texts` read from `/api/show`, Ollama's terminal
@@ -482,7 +487,7 @@ project follows Semantic Versioning 2.0.0 as
   `stored_history` and `replace_history` let `save_state` and `load_state` checkpoint and rewind it, and which a second
   agent built over the same file continues. `demos/conformance/demo_vector_store_conformance.py` teaches implementing
   `AbstractVectorStore`: a cosine-similarity store that reads filters through `checked_metadata_filter`, passes all
-  `check_vector_store_conformance` checks, and backs an agent's `RAGQueryTool` over a `SimpleRetriever`.
+  `check_conformance(VectorStoreCase(...))` checks, and backs an agent's `RAGQueryTool` over a `SimpleRetriever`.
 - `demos/reliability/demo_circuit_breaker.py` teaches the MAL circuit breaker: `breaker.*` set through
   `settings_overlay` around an `OllamaAdapter`'s construction, a local proxy in front of Ollama answering HTTP 503,
   five `SERVER_ERROR` failures opening the breaker with a `BreakerStateChangeEvent`, later calls refused in
@@ -513,11 +518,11 @@ project follows Semantic Versioning 2.0.0 as
   is set. `demos/events/demo_structured_trace_export.py` records a session of several runs with `TraceRecorder`.
   `demo_immutable_history.py`, `demo_memory_pinning_events.py`, `demo_structured_output.py` and
   `demo_model_comparison.py` are removed.
-- **Breaking:** `MCPServer` takes the `AbstractToolExecutor` that dispatches its tool calls as its required first
+- **Breaking:** `MCPServer` takes the `ToolExecutor` that dispatches its tool calls as its required first
   argument, `tool_executor`, in place of `tool_registry`: it serves the tools in `tool_executor.tool_registry`, and
   every call a client makes goes through that executor, so its security manager's input scan, egress check and
-  capability bag apply. A value that is not an `AbstractToolExecutor`, or an executor whose `tool_registry` is not a
-  `ToolRegistry`, is refused with `ConfigurationError` (its message names the migration), and so is an
+  capability bag apply. A value that is not a `ToolExecutor` is refused with `ConfigurationError` (its message names
+  the migration), and so is an
   executor whose `security_manager` is None, since an MCP server faces external clients. A call the executor fails
   with an untyped exception, or answers with a value that is not a str, reaches the client as a tool error bounded to
   4000 characters (the untyped raise is logged once with its traceback); a call refused by the server's security
@@ -534,7 +539,7 @@ project follows Semantic Versioning 2.0.0 as
   leaves a placeholder that does not render (a missing attribute or index) as written. Migration: pass messages and
   arguments as tuples, roles "user" or "assistant", and str fields.
 - **Breaking:** an adopter evaluates their own agent on their own tasks. `AbstractEvaluationComposition`
-  (`fairlib.core.interfaces.evaluation`) declares `build_agent(task, workspace) -> BaseAgent`: a new agent for every
+  (`fairlib.core.interfaces.evaluation`) declares `build_agent(task, workspace) -> AbstractAgent`: a new agent for every
   run of a task, its file tools rooted at the run's fresh workspace, its run publishing on `agent.events`.
   `fairlib.evaluation.arun_cell(composition, tasks, *, out_dir, label, condition=None, repetition=1,
   task_delay_seconds=0.0, task_timeout_seconds=0.0)` replaces `run_cell`: it takes no `llm`, `route` or `planner_name`,
@@ -545,7 +550,7 @@ project follows Semantic Versioning 2.0.0 as
   is not a plain name, a label or condition named like a report file (in any case), a repetition that is not an int
   of at least 1, a delay or timeout that is not a non-negative number, an output directory that is not a path or does
   not resolve, and a cell directory reached through a link or holding an evidence file that is not a regular file;
-  during the cell it refuses a `build_agent` result that is not a `BaseAgent`, an agent returned before in the cell
+  during the cell it refuses a `build_agent` result that is not an `AbstractAgent`, an agent returned before in the cell
   (the gap re-run included), and an agent with no event bus; a `FairlibError` or `ImportError` from `build_agent`
   propagates unchanged and any other exception is wrapped in `ConfigurationError`. The delay and the timeout are
   finite numbers of at least 0 (a bool, NaN or infinity is refused). The overlay an adopter enters is
@@ -566,7 +571,7 @@ project follows Semantic Versioning 2.0.0 as
   `run_cell(c, llm, route="r", planner_name="p", condition=condition_by_name("C0"), tasks=t, out_dir=o)` becomes
   `with applied(condition_by_name("C0")): await arun_cell(GridComposition(llm, "p"), t, out_dir=o, label="r.p",
   condition="C0")`; report older evidence with the tree that wrote it.
-- **Breaking:** `TaskSpec` and `Checker` live in `fairlib.core.interfaces.evaluation`. `TaskSpec` is frozen and
+- **Breaking:** `TaskSpec` lives in `fairlib.core.types` and `Checker` in `fairlib.core.interfaces.evaluation`. `TaskSpec` is frozen and
   keyword-only, `TaskSpec(task_id=, prompt=, check=, tools=(), fixtures=None)`: `task_id` is a plain name (1 to 128
   letters, digits, `.`, `-` and `_`, starting with a letter or digit and not ending with `.`), `tools` is any sequence
   of names held as a tuple (a bare string is refused), `fixtures` is a `Path` or None, and a field of the wrong type
@@ -589,14 +594,13 @@ project follows Semantic Versioning 2.0.0 as
   `prompt_tokens` or `completion_tokens`, and `Condition` has no `description` (`Condition(name, overlay={...})`).
   `python -m fairlib.evaluation run` logs once per route whether its model declares `response_schema`. Migration:
   report older evidence with the tree that wrote it.
-- **Breaking:** `BaseAgent.events` is declared on the agent contract: the bus a run publishes on, which
-  a `TraceRecorder` records. Reading it on an agent without a bus raises `ConfigurationError` (so
-  `hasattr(agent, "events")` and `getattr(agent, "events", None)` raise on such an agent); setting it to anything but
-  an `AgentEventBus` raises `ConfigurationError`; it is set once, so a different bus when one is set raises
-  `ConfigurationError` and the same bus again changes nothing. `SimpleAgent(events=...)` refuses a non-bus before
-  anything is bound, and a `TraceRecorder` refuses an agent with no bus before the run starts. Migration: a
-  `BaseAgent` subclass that traces sets `self.events = AgentEventBus()` once; code that probed an agent with
-  `hasattr(agent, "events")` or `getattr(agent, "events", None)` sets a bus first, or catches `ConfigurationError`.
+- **Breaking:** `AbstractAgent.events` declares the bus a run publishes on, which a `TraceRecorder` records, and None
+  declares no events. A `TraceRecorder` refuses an agent with no bus before the run starts. On `SimpleAgent`, setting
+  `events` to anything but an `AgentEventBus` raises `ConfigurationError`; it is set once, so a different bus when one
+  is set raises `ConfigurationError` and the same bus again changes nothing, and `SimpleAgent(events=...)` refuses a
+  non-bus before anything is bound. Migration: an `AbstractAgent` subclass that traces sets
+  `self.events = AgentEventBus()` once; code that probed an agent with `hasattr(agent, "events")` or
+  `getattr(agent, "events", None)` reads `agent.events`, which is None when the agent declares no bus.
 - **Breaking:** `build_worker_manager` always stamps each `WorkerAgentTool`'s communicator and delegator id, and
   refuses, with `ConfigurationError` naming the tool, a tool an earlier build already wired to a different
   communicator ("give each team its own WorkerAgentTool instance"); a refused build stamps nothing. A rebuild with
@@ -704,8 +708,8 @@ project follows Semantic Versioning 2.0.0 as
   trips it again, interleaved calls included. The result is the tool's own observation text as `ToolCallPostEvent`
   carries it, before the post-tool hook and the action verifier; a refused call counts like any other. Each trip emits
   one `LoopGuardTrippedEvent` (`count`, `threshold`, `step`) whose `count` is the times that call has been made so far,
-  so it can exceed `threshold`. While the run goes on, a turn with a trip ends with one user-role turn marked
-  `CORRECTION_MARKER_KEY`, after its observations, holding one sentence per repeated call in call order: "Your call to
+  so it can exceed `threshold`. While the run goes on, a turn with a trip ends with one user-role turn holding
+  `Provenance.CORRECTION`, after its observations, holding one sentence per repeated call in call order: "Your call to
   <tool> with this same input was already made earlier in this task, and it gave this same result." The tool's
   observation is unchanged. `SimpleAgent` takes `repeated_call_threshold`, checked as `max_parse_attempts` is; None
   reads the setting. To turn the guard and its note off, set `agent.loop_guard.repeated_call_threshold: 0` or pass
@@ -877,10 +881,10 @@ project follows Semantic Versioning 2.0.0 as
   or an `Example call:` line holding only the input object matches the lines above; a planner other than `ReActPlanner`
   calls `add_tool_registry` with no renderer and shows the tool_input object alone, or passes its own `example_call` to
   show its own call syntax.
-- **Breaking:** `ReplyFormat` is defined in `fairlib.core.interfaces.planner`, beside `AbstractPlanner`, with the
+- **Breaking:** `ReplyFormat` is defined in `fairlib.core.types`, with the
   key-value labels `KEY_VALUE_LABELS` and their case rule `fold_label_case`; `from fairlib import ReplyFormat` works as
   it is and `fairlib.core.events` does not list it. Migration: import it from `fairlib` or
-  `fairlib.core.interfaces.planner`.
+  `fairlib.core.types`.
 - **Breaking (config):** An agent config document records its planner as `agent.planner_type` (`ReActPlanner`, the
   default when absent), `agent.reply_format` (`key_value` or `json_action`) and `agent.max_actions_per_turn` (an int of
   at least 1). An export writes `agent.reply_format` from the planner's `PromptCapture.reply_format`, its configured
@@ -1022,7 +1026,7 @@ project follows Semantic Versioning 2.0.0 as
   agent-config export takes the mode a plain write gives, and a new FAISS `mapping.json` takes that mode too, the
   mode of the `index.faiss` file beside it. Migration: chmod a new file that a group must read, and
   point a session, checkpoint, trace or ledger path at the real file rather than a symlink.
-- **Breaking:** `SessionStatus` is defined in `fairlib.core.interfaces.session`; import it from `fairlib` or there.
+- **Breaking:** `SessionStatus` is defined in `fairlib.core.types`; import it from `fairlib` or there.
 - **Breaking:** `AbstractSessionStore.save` and `save_agent` take `status=None`, which keeps the stored status (IDLE
   for a new record); every `SessionStatus` member, `IDLE` included, is written as given. Migration: pass
   `status=None`, not `IDLE`, to keep a stored session status.
@@ -1093,8 +1097,8 @@ project follows Semantic Versioning 2.0.0 as
   Migration: pass a `CostBudget` as an agent's `budget`.
 - **Breaking:** `RAGQueryTool.reset_grounding` is removed: every agent run starts at `[S1]` through
   `AbstractTool.on_run_start`, which `SimpleAgent` runs for every registered tool at the start of each run, resumed
-  runs included (an agent loop of your own calls `tool_executor.start_run`); `grounded_context` stays readable after
-  the run. Migration: delete calls to `reset_grounding` (an agent loop of your own calls `tool_executor.start_run`
+  runs included (an agent loop of your own opens `tool_executor.run()`); `grounded_context` stays readable after
+  the run. Migration: delete calls to `reset_grounding` (an agent loop of your own opens `tool_executor.run()`
   per run).
 - **Breaking:** `FaissVectorStore` reads and writes `mapping.json` only. A store persisted by fair-llm 0.5.0 or later
   loads unchanged; a directory holding only `mapping.pkl`, or a `mapping.json` that is not the shape fairlib writes,
@@ -1384,7 +1388,7 @@ project follows Semantic Versioning 2.0.0 as
   (a batch `ReActPlanner`) shows each tool's declared effect in its catalog
   and one generated sentence, the first catalog line, saying which adjacent
   calls run at the same time, from `SideEffect.parallel_safe` and
-  `tool_dispatch.parallel_read_only`, the rule `AbstractToolExecutor` states;
+  `tool_dispatch.parallel_read_only`, the rule `ToolExecutor` states;
   `PromptBuilder.add_tool_registry(registry, *, show_scheduling=False)` and
   `ToolCatalogEntry(..., *, side_effect=None, parallel_read_only=True)` render
   it. A batch `ReActPlanner` states the per-turn ceiling and one data-flow
@@ -1503,11 +1507,11 @@ project follows Semantic Versioning 2.0.0 as
   and assistant turns ending on a user turn).
 
 - **Breaking:** observations and framework corrections are user-role turns in
-  position. The default `format_observation_for_memory` returns role "user"
-  with `OBSERVATION_MARKER_KEY` in metadata, and `SimpleAgent` refuses a
+  position. The default `format_observation_for_memory` returns role "user",
+  `SimpleAgent` writes `Provenance.OBSERVATION` on what it commits, and it refuses a
   planner whose observation is neither that nor a keyed, paired role "tool"
   message on a model that declares `tool_results`; the agent's truncation and
-  parse-failure corrections are user turns carrying `CORRECTION_MARKER_KEY`,
+  parse-failure corrections are user turns holding `Provenance.CORRECTION`,
   which `current_request_index` skips; every request fairlib composes (planner
   call, validator rewrite, summarizer) joins adjacent user turns into one user
   message through `coalesce_user_turns`; `ReActPlanner` sends the
@@ -1517,30 +1521,29 @@ project follows Semantic Versioning 2.0.0 as
   output) and allows `final_answer` only when the observations show
   everything the request asks for, a change confirmation answering only the
   request to make the change. Memory recognizes an observation by
-  `OBSERVATION_MARKER_KEY` alone, read through `has_marker`; the
+  `Provenance.OBSERVATION` alone; the
   summarizer's transcript labels an observation `observation:` and a correction
-  `correction:`; `arun` refuses a user `Message` that carries a framework marker
-  key. A `Message.tool_calls` entry is copied and stored read-only when the
+  `correction:`; `arun` refuses a user `Message` that holds a provenance.
+  A `Message.tool_calls` entry is copied and stored read-only when the
   Message is built (compare it with plain dicts; convert with `plain_data`
   before mutating or serializing). Migration: a planner override of
   `format_observation_for_memory` returns role "user" (or role "tool" only
   after reading `tool_results`, with the matching `tool_calls` entry on its
-  assistant turn) and keeps the marker; a consumer that matched
+  assistant turn); a consumer that matched
   `role == "system"` or the "Observation: " prefix reads
-  `has_marker(message, OBSERVATION_MARKER_KEY)`.
+  `message.provenance is Provenance.OBSERVATION`.
 
-- **Breaking:** session records are version 3 (`SESSION_RECORD_VERSION`).
-  `SessionRecord.from_dict` upgrades a record of version 2 or lower at load:
-  every system message after the first non-system message becomes a user
-  message with its metadata kept; one without a framework marker gains
-  `OBSERVATION_MARKER_KEY` when it follows an assistant turn or an observation
-  and `CORRECTION_MARKER_KEY` otherwise. The record is written as version 3 at
-  the next save. A record whose version is above 3, not an int, or a bool is
-  refused with `ConfigurationError`, and so is a `SessionRecord` constructed
-  with a version other than 3. Migration: none for stored sessions; a session
-  store with its own backend stores `record.to_dict()` and loads through
-  `SessionRecord.from_dict`; a tool that reads session files by hand reads
-  version 3.
+- **Breaking:** `SessionRecord.from_dict` upgrades a record of version 2 or lower
+  at load: every system message after the first non-system message becomes a
+  user message, holding `Provenance.OBSERVATION` when it follows an assistant
+  turn or an observation and `Provenance.CORRECTION` otherwise. The record is
+  written as the current version
+  (`SESSION_RECORD_VERSION`) at the next save. A record whose version is above
+  the current one, not an int, or a bool is refused with `ConfigurationError`,
+  and so is a `SessionRecord` constructed with any other version. Migration:
+  none for stored sessions; a session store with its own backend stores
+  `record.to_dict()` and loads through `SessionRecord.from_dict`; a tool that
+  reads session files by hand reads the current version.
 
 - **Breaking:** the grading tools send fairlib's grading instruction and the
   grade schema as the leading system message and the rubric, the analyses and
@@ -1588,17 +1591,15 @@ project follows Semantic Versioning 2.0.0 as
   it accepts, because the default (empty) refuses them all.
 
 - **Breaking:** a run's `generation_options` reach every model call the run
-  causes. `BaseAgent.arun` takes `generation_options`, and every subclass's
-  `arun` runs inside `generation_options_scope`, whether or not it names the
-  keyword. `AbstractChatModel` applies the current run's options
+  causes. `SimpleAgent.arun` takes `generation_options` and runs inside
+  `generation_options_scope`. `AbstractChatModel` applies the current run's options
   (`current_generation_options`) under a call's own keywords, so delegated
   workers of any agent type, the summarizer and a tool that calls a model use
   them. A run option overrides, per name, the same option in a model's
   constructor `options`, except that options given to
   `SummarizingMemory(generation_options=)` take precedence per name for the
   summarizer's calls; an option the receiving model does not declare is
-  refused with `ConfigurationError`. Migration: none for a `BaseAgent`
-  implementation; a caller whose model must keep a configured option during a
+  refused with `ConfigurationError`. Migration: a caller whose model must keep a configured option during a
   run leaves that name out of the run's options.
 
 - `HuggingFaceAdapter` declares and implements `stop` (generation ends at the
@@ -1799,7 +1800,7 @@ project follows Semantic Versioning 2.0.0 as
   `Discriminator`, and a custom JSON Schema hook (`WithJsonSchema`,
   `SkipJsonSchema`, `Examples`, a custom `__get_pydantic_json_schema__`, a
   `json_schema_extra` that is callable or sets a structural keyword such as
-  `type`, `properties` or `additionalProperties`). `MCPToolRegistry` applies
+  `type`, `properties` or `additionalProperties`). `MCPToolSource` applies
   the same check to each discovered tool and drops a refused one with a
   warning. The tool conformance check `input_schema` fails with the same
   reason. The `AbstractTool` docstring states the `input_schema` contract.
@@ -1877,9 +1878,8 @@ project follows Semantic Versioning 2.0.0 as
   `MCPServer` publishes each tool's input JSON Schema
   (`input_json_schema`).
 
-- `AbstractToolExecutor` states its conversion rules in its class
-  docstring (the module docstring of `fairlib.core.interfaces.executor`
-  names it). `ToolInputValidationError` states that an open-bag tool may
+- `ToolExecutor` states its conversion rules in its class
+  docstring. `ToolInputValidationError` states that an open-bag tool may
   raise it from `acall` for a key it refuses.
 
 - The tool conformance check `catalog_from_schema` sends the catalog
@@ -2078,8 +2078,8 @@ project follows Semantic Versioning 2.0.0 as
   along with `demos/demo_web_search_plot_agent.py`. fairlib ships no plotting
   or web data extraction tool.
   **Migration:** take plotting and web data extraction from an MCP server's
-  tools: describe the server with `MCPServerConfig` and merge its registry
-  with the local one through `CompositeToolRegistry`, so the planner and the
+  tools: describe the server with `MCPServerConfig` and pass an `MCPToolSource`
+  to the local registry's `add_source`, so the planner and the
   executor see one toolbelt.
 
 - **Breaking:** `WebSearcherTool`
@@ -2092,8 +2092,8 @@ project follows Semantic Versioning 2.0.0 as
   without tools. `demos/multi_agent/demo_worker_fanout.py` is the introductory
   manager-worker demo.
   **Migration:** take web search from an MCP server's search tools: describe
-  the server with `MCPServerConfig` and merge its registry with the local
-  one through `CompositeToolRegistry`.
+  the server with `MCPServerConfig` and pass an `MCPToolSource` to the local
+  registry's `add_source`.
 
 - **Breaking:** Tool input normalization dispatches only input the tool's
   schema accepts. `ToolExecutor` refuses, with `ToolInputValidationError`
@@ -2478,13 +2478,12 @@ project follows Semantic Versioning 2.0.0 as
   `fairlib.core.json_utils`. `read_first_json_value` is its first-value read.
 
 - The declared keys of a tool's input are
-  `fairlib.core.tool_input_schema.input_schema_keys`; `is_payload_schema`
-  sits beside `StringInput` in `fairlib.core.interfaces.tools`.
+  `fairlib.core.tool_input_schema.input_schema_keys`.
 
-- `BaseAgent.role_description` is a property: a value set on the agent
+- `SimpleAgent.role_description` is a property: a value set on the agent
   (in a constructor or assigned later) wins, and unset (never set, or set
-  to `None`) it reads as the agent's `_default_role_description()`, "An AI
-  agent." on `BaseAgent`. On `SimpleAgent` it is one text: the planner's
+  to `None`) it reads as the agent's `_default_role_description()`. It is one
+  text: the planner's
   `role_definition` (set through `apply_prompt_configuration`), the system
   message of the validator rewrite, and the description a manager sees for
   the agent as a worker when its config gives none. It reads the planner's
@@ -2496,7 +2495,7 @@ project follows Semantic Versioning 2.0.0 as
   planner's `role_definition`, so `role_description` reads the loaded role
   and follows a later change to it; a loaded empty `role_definition` reads
   as "A helpful AI assistant.".
-  **Migration:** a `BaseAgent` subclass that declared `role_description` as
+  **Migration:** a `SimpleAgent` subclass that declared `role_description` as
   a class attribute overrides `_default_role_description` instead (or sets
   `role_description` in its constructor).
 
@@ -2686,14 +2685,14 @@ project follows Semantic Versioning 2.0.0 as
   on an idle CPU). Every test id is the same under any hash seed, so the workers collect one suite.
 - **Breaking:** a feature whose optional package is not installed raises `MissingExtraError` (an `ImportError`
   subclass) naming the fair-llm extra that installs it: constructing `OpenAIAdapter`, `AnthropicAdapter`,
-  `GeminiAdapter` or `MCPServer`, or calling `MCPToolRegistry.add_server`, names `fair-llm[openai]`, `[anthropic]`,
+  `GeminiAdapter` or `MCPServer`, or calling `MCPToolSource.add_server`, names `fair-llm[openai]`, `[anthropic]`,
   `[gemini]` or `[mcp]`;
   importing `FaissVectorStore` without numpy, `AdvancedCalculusTool` without sympy, or `DocumentProcessor` without
   pillow, python-docx, pandas or python-pptx names `[rag]`, `[math]` or `[documents]`. The top-level lazy exports
   (`from fairlib import DocumentProcessor`) raise that `MissingExtraError` unchanged. The evaluation grid imports
   without sympy; a task that names `advanced_calculus_tool` needs the `math` extra.
 - `demos/mcp/demo_mcp_agent_tool_calling.py` combines a local `ToolRegistry` (`ListDirTool` and `ReadFileTool`
-  rooted at `demos/`) with a Brave Search `MCPToolRegistry` in one `CompositeToolRegistry`, so one agent plans over
+  rooted at `demos/`) with a Brave Search `MCPToolSource` through `add_source`, so one agent plans over
   local and MCP tools from one schema-generated catalog; it exits with status 1 when the Brave server is not
   reachable.
 - Demos import public names from top-level `fairlib`, and `tests/test_demo_imports.py` holds them to it: a demo
@@ -2726,7 +2725,7 @@ project follows Semantic Versioning 2.0.0 as
     the model's context window; its hardened pass sets the caps and hygiene with `settings_overlay`, and
     `demos/mcp/hostile_demo_settings.yml` is removed;
   - `demo_bounded_tool_evaluation.py` asks two questions, both answered through `AdvancedCalculusTool`;
-  - `demo_multi_agent_isolation.py` and `demo_smarter_compaction.py` read framework markers with `has_marker`;
+  - `demo_smarter_compaction.py` reads a turn's `Message.provenance`;
   - `demo_orchestration_layer.py` sets its caps with `settings_overlay`;
   - `demo_mcp_agent_tool_calling.py` registers the Brave tools under the `mcp` prefix
     (`mcp_brave-search_brave_web_search`), and one stateful agent answers the scripted query and the interactive
@@ -2788,8 +2787,8 @@ project follows Semantic Versioning 2.0.0 as
   a `VerificationContext(...)` passes `output=` (a `TextResult(result=...)` for plain text).
 - **Breaking:** `ToolCallResult` checks at construction the pairing its docstring states: a succeeded result whose
   `output` is not a `ToolOutput` and a failed result with an `output` are refused with `ConfigurationError`, so a
-  custom `AbstractToolExecutor` cannot hand the agent a success without the value it succeeded with. Migration: a
-  custom executor or a test fake that builds `ToolCallResult(succeeded=True, ...)` passes `output=` the `ToolOutput`
+  `ToolExecutor` subclass cannot hand the agent a success without the value it succeeded with. Migration: a
+  `ToolExecutor` subclass or a test fake that builds `ToolCallResult(succeeded=True, ...)` passes `output=` the `ToolOutput`
   the observation was rendered from (a `TextResult(result=observation)` for plain text), and a failed result passes
   none.
 - **Breaking:** `SafeCalculatorTool` (`safe_calculator`) returns a `CalculatorResult` and refuses a `bool` constant
@@ -2830,7 +2829,7 @@ project follows Semantic Versioning 2.0.0 as
   (it wrote `[truncated N+ chars]` below the cap). A file over the cap that is not UTF-8, or that ends inside a
   character, is skipped with a warning, as a smaller one is. Migration: a reader matching the old marker matches
   `[truncated N bytes]`.
-- `MCPToolRegistry` discovery holds one lock across a server's list, build and swap, and `remove_server` takes the
+- `MCPToolSource` discovery holds one lock across a server's list, build and swap, and `remove_server` takes the
   same lock, so concurrent `discover_tools()` calls or a concurrent `remove_server` leave each server exactly one owned
   set of tools within `max_tools_per_server`, and no tool of a removed server stays registered.
 - `HuggingFaceAdapter` decodes every reply (`invoke`, a `response_schema` call, `stream`, `astream`) with the tokenizer's own `clean_up_tokenization_spaces`, so a Qwen2.5 reply holding `' '` or `a != b` reaches the caller as the model wrote it, not as `''` or `a!= b`.
@@ -3192,12 +3191,12 @@ project follows Semantic Versioning 2.0.0 as
   exported from `fairlib`. `InputResponse.allowed` has no default and must be a real bool. An empty `ResumeInput` raises
   `InvalidAgentInputError`, and `Pending` refuses a value that is not JSON with `ConfigurationError`. A commit's `Message` is
   checked when a store writes it.
-- `AbstractToolExecutor`, `AppSettings`, `ChunkingStrategy`, `GrantKind`, `MCPPromptSpec`, `MCPResourceSpec` and
+- `AppSettings`, `ChunkingStrategy`, `GrantKind`, `MCPPromptSpec`, `MCPResourceSpec` and
   `MCPPromptArgument` are exported from `fairlib`. The three MCP spec types are defined in `fairlib.core.mcp_specs` and
   `ChunkingStrategy` in `fairlib.core.interfaces.chunking`; resolving them needs no `mcp` extra.
 - `from fairlib import TaskSpec, AbstractEvaluationComposition, arun_cell, CellResult, TaskResult, write_report`: the
   evaluation contracts, the runner and the report are root exports. An adopter implements
-  `build_agent(task, workspace) -> BaseAgent`, lists `TaskSpec`s, awaits `arun_cell(composition, tasks, out_dir=,
+  `build_agent(task, workspace) -> AbstractAgent`, lists `TaskSpec`s, awaits `arun_cell(composition, tasks, out_dir=,
   label=)` and calls `write_report(out_dir)`; the README's "Evaluate Your Agent" section shows a calculator example.
 - Each model adapter has a demo in `demos/models/` that builds it and chats with it through `ainvoke` and `astream`,
   the second call streaming the conversation's next turn: `demo_huggingface_adapter.py`, `demo_ollama_adapter.py`,
@@ -3319,7 +3318,7 @@ project follows Semantic Versioning 2.0.0 as
   `FAIR_LLM_LB_PORT` and `FAIR_LLM_LB_MODEL`.
 - `ConcurrencyGate` (in `fairlib.conformance` and at the top level); `ChatModelConformanceCase.concurrency_gate` and
   `ChatModelConformanceCase.billed_stream_failure_mode` (a stream arm of `billed_failure_accounting`).
-- `BaseAgent.replace_checkpoints(checkpoints)`: replaces the agent's recorded checkpoints, refusing an entry that is
+- `SimpleAgent.replace_checkpoints(checkpoints)`: replaces the agent's recorded checkpoints, refusing an entry that is
   not an `AbstractCheckpoint` with `ConfigurationError`; `JsonSessionStore.restore_agent` restores through it, and
   so does a session store of any backend.
 - `ModelInvocation` is an async context manager as well (`async with`).
@@ -3329,14 +3328,14 @@ project follows Semantic Versioning 2.0.0 as
   a writer that renames under a shared lock and syncs the directory after releasing it.
 - `fairlib.core.persistence.is_storage_id`, `fsync_directory` and `shown_file_names`;
   `fairlib.core.json_utils.nests_too_deep`; `fairlib.core.text_hygiene.LONE_SURROGATE`.
-- `AbstractTool.on_run_start(context)` and `ToolRunContext`; `AbstractToolExecutor.start_run(context)`. The tool
-  conformance suite checks `on_run_start` (a synchronous method that returns None) and starts a run on the tool
+- `AbstractTool.on_run_start(context)` and `ToolRunContext`. The tool
+  conformance suite checks `on_run_start` (an async method that returns None) and starts a run on the tool
   before every behavioral call.
-- `CrossEncoderScorer` protocol (`fairlib.core.interfaces.memory`); `AbstractVectorStore.checked_metadata_filter`.
-- `fairlib.conformance.vector_stores` (`VectorStoreConformanceCase`, `VECTOR_STORE_CHECKS`,
-  `check_vector_store_conformance`); Chroma, FAISS and InMemory pass it.
+- `CrossEncoderScorer` protocol (`fairlib.core.interfaces.memory`).
+- `fairlib.conformance.vector_stores` (`VectorStoreCase`, run through `check_conformance`); Chroma, FAISS and
+  InMemory pass it.
 - `checked_read_members` on `AbstractCheckpoint` and `AbstractSessionRecord`.
-- `AbstractMemory.stored_history()` and `AbstractMemory.replace_history(messages)`; `BaseAgent.checkpoints`.
+- `AbstractMemory.stored_history()` and `AbstractMemory.replace_history(messages)`; `SimpleAgent.checkpoints`.
 - The `agent` settings section (`AgentSettings`, `LoopGuardSettings`): `max_parse_attempts`,
   `loop_guard.repeated_call_threshold` and `loop_guard.stop_on_trip` (off: a trip signals and commits its note), and
   `LoopGuardStoppedError`, raised after `LoopGuardTrippedEvent` when the switch is on.
@@ -3437,7 +3436,7 @@ project follows Semantic Versioning 2.0.0 as
   `placeholder_inputs`, `declined_calls` and `truncated_final_answers` columns, and a `constrained` column (the calls
   that carried a schema, read from `ModelRequestEvent.response_schema_digest`, or "not declared"); evidence written
   before the columns reports them as "-", and so does `placeholder_inputs` for a run whose tools' inputs cannot be
-  judged (no `AbstractToolExecutor`, or a tool input schema with no JSON Schema). The `repaired` column reads
+  judged (no `ToolExecutor`, or a tool input schema with no JSON Schema). The `repaired` column reads
   `repaired_inputs` from evidence that records it and is "-" otherwise; the runner does not record it. `placeholder_inputs` compares with
   `example_placeholder(slot)` (fairlib.core.prompts.schema_render), the text a catalog entry's example input writes. Two
   conditions with one name are refused with `ConfigurationError` at import. The trace records `TruncatedFinalAnswerEvent` and
@@ -3491,8 +3490,7 @@ project follows Semantic Versioning 2.0.0 as
   `ModelRequestEvent` and the prompt text the local models read.
 
 - `ChatTemplateFallbackEvent` and `ChatTemplateFallbackReason`,
-  `CORRECTION_MARKER_KEY`, `FRAMEWORK_MARKER_KEYS`, `coalesce_user_turns`,
-  `has_marker` and `tool_turn_violation`, exported from `fairlib`; the run trace records
+  `coalesce_user_turns` and `tool_turn_violation`, exported from `fairlib`; the run trace records
   `ChatTemplateFallbackEvent`.
 
 - `fairlib.core.config.settings_overlay(overlay)`: a context manager that
@@ -4061,10 +4059,10 @@ project follows Semantic Versioning 2.0.0 as
 - `make qa-standalone`: the security tests under a managed CPython 3.13 with the base, the `openai` extra (the
   secure-configuration tests drive a real `OpenAIAdapter`) and the `test` extra at their `uv.lock` versions, run from
   a copy of the working tree; the CI job `standalone-security` runs it.
-- `fairlib.conformance.check_security_manager_conformance`, `SecurityManagerConformanceCase(name, make_manager)`
-  and `SECURITY_MANAGER_CHECKS`: the security-manager conformance suite. Its `egress_reaches_host_check` is skipped
+- `fairlib.conformance.SecurityManagerCase(make=, name=)`, run through `check_conformance`: the security-manager
+  conformance suite. Its `egress_reaches_host_check` reads as not observed
   for a manager whose allowlist refuses the probe address `conformance.invalid:443` before its host check; the
-  finding names the address, and a case whose manager allows it is checked. A case whose `make_manager` is not
+  finding names the address, and a case whose manager allows it is checked. A case whose `make` is not
   callable is refused with `ConfigurationError` when it is built.
 - `security.grants` in settings (null by default: no bag); `BasicSecurityManager.from_settings` attaches the bag it
   lists. Path prefixes are absolute after `~` expansion; `models` holds model ids as the adapter reports them
@@ -4103,8 +4101,6 @@ project follows Semantic Versioning 2.0.0 as
 
 - `settings_overlay` is exported from top-level `fairlib`, beside `configure_settings`, `load_settings` and
   `settings`.
-- `RE_GROUND_MARKER_KEY`, `SUMMARY_MARKER_KEY` and `WORKER_SUMMARY_MARKER_KEY` are exported from top-level `fairlib`,
-  beside `OBSERVATION_MARKER_KEY` and `CORRECTION_MARKER_KEY`; `has_marker(message, KEY)` reads one.
 - An orchestration group is exported from top-level `fairlib`: `AbstractWorkQueue`, `JobRecord`, `JobStatus`,
   `FileWorkQueue` and `CheckpointWorkRunner`, beside the `Job*` events and the orchestration errors.
 - `demos/autograders/autograder_common.py`: the helpers both committee autograder demos share (`create_agent`,
@@ -4180,7 +4176,7 @@ project follows Semantic Versioning 2.0.0 as
   Migration: catch `ConfigurationError` in place of `KeyError`.
 - **Breaking:** `WorkerAgentTool` takes no `communicator` or `parent_agent_id` keyword;
   `build_worker_manager(communicator=, parent_agent_id=)` wires both. Migration: pass them to `build_worker_manager`.
-- **Breaking:** `MCPToolRegistry.discover_tools()` takes no `refresh` argument: each call asks every connected server
+- **Breaking:** `MCPToolSource.discover_tools()` takes no `refresh` argument: each call asks every connected server
   for its current tool list and rebuilds that server's tools. Migration: drop `refresh=True`.
 - **Breaking:** `resolve_chunking_strategy` and the `chunking_strategy` config key accept exactly "semantic",
   "sentence" and "fixed" (no case or whitespace variants); any other name is refused with `ConfigurationError`. Migration: "meaning" and "by-meaning" become
@@ -4193,8 +4189,8 @@ project follows Semantic Versioning 2.0.0 as
   run's options, and it stays in `fairlib.core.generation_options` for fairlib's own use. Migration: pass
   `generation_options=` to `arun`.
 - **Breaking:** neither the root, `fairlib.modules.mcp` nor `fairlib.modules.mcp.client` exports `MCPClient` or
-  `MCPToolAdapter`; `MCPToolRegistry` builds both itself. Migration: configure an `MCPServerConfig` and call
-  `await MCPToolRegistry().add_server(config)`; the registry's tools are `AbstractTool`s.
+  `MCPToolAdapter`; `MCPToolSource` builds both itself. Migration: configure an `MCPServerConfig` and call
+  `registry.add_source(MCPToolSource([config]))`; the source's tools are `AbstractTool`s.
 - **Breaking:** the root does not export `KVFinalAnswerStreamFilter` or `JsonFinalAnswerStreamFilter`;
   `final_answer_stream_filter(event.reply_format)` builds the filter that matches a stream's wire format and returns an
   `AbstractStreamFilter`, or None. Migration: build the filter with `final_answer_stream_filter(event.reply_format)` in
@@ -4228,7 +4224,7 @@ project follows Semantic Versioning 2.0.0 as
   itself. relational-jailbreaking (editable install, `relbreak/agentic/memory_tiers.py`) migrates to
   `store.add_documents([Document(e) for e in entries])`; fairlib-tutorials chapter 05 migrates at its v1 migration.
 - **Breaking:** fairlib has no `AbstractResponsePool`. `ResponsePool` is a plain class, and `ResponsePoolState` is
-  exported from the root and from `fairlib.core.interfaces.response_pool`. Migration: type against `ResponsePool`.
+  exported from the root and from `fairlib.core.types`. Migration: type against `ResponsePool`.
 - **Breaking:** fairlib has no `SentenceChunker` or `SemanticChunker`; the "sentence" and "semantic" strategy names
   select those splits. Migration: pass `strategy="sentence"` or `strategy="semantic"` to `DocumentProcessor.split_text`,
   or pass `chunking_strategy` in the `DocumentProcessor` config. `strategy=` also takes `FixedSizeChunker` or a
@@ -4278,7 +4274,7 @@ project follows Semantic Versioning 2.0.0 as
   import; a test that needs a failing provider raises `DegradedResponse.for_kind(...)` from a stub.
 - **Breaking:** `OBSERVATION_PREFIX` (the `"Observation: "` label): an observation is the block `observation_text`
   builds (Changed, above). Migration: build observation text with `observation_text(tool_name, text)`, and recognize
-  an observation message by `has_marker(message, OBSERVATION_MARKER_KEY)`.
+  an observation message by `message.provenance is Provenance.OBSERVATION`.
 - **Breaking:** `SimpleReActPlanner`, `MultiActionReActPlanner` and their base `BaseTextPlanner` (the modules
   `fairlib.modules.planning.simple_react_planner`, `multi_action_planner` and `base_text_planner`): `ReActPlanner` with
   `reply_format` and `max_actions_per_turn` is the one text planner (Changed, above). Migration: as the `ReActPlanner`
@@ -4287,7 +4283,7 @@ project follows Semantic Versioning 2.0.0 as
   `fairlib.modules.planning.key_value_reply`, and its names are: `SimpleReactKVMatch` -> `KeyValueMatch`,
   `match_simple_react_kv` -> `match_key_value_reply`, `missing_simple_react_kv_labels` -> `missing_key_value_labels`,
   `simple_react_kv_blocks` -> `key_value_blocks`, and `SIMPLE_REACT_KV_LABELS` -> `KEY_VALUE_LABELS` in
-  `fairlib.core.interfaces.planner`; `fold_label_case` keeps its name and is in `fairlib.core.interfaces.planner`;
+  `fairlib.core.types`; `fold_label_case` keeps its name and is in `fairlib.core.types`;
   `label_end_after_whitespace`, `kv_scaffolding_label` and `FOREIGN_FINAL_ANSWER_LABEL` keep their names.
   Removed, as nothing in fairlib read them: `strip_chat_role_prefix`, `simple_react_kv_tool_input_remainder`, the
   match's `response_text` field (`KeyValueMatch` holds `thought`, `tool_name`, `text` and `tool_input_at`) and the
@@ -4328,10 +4324,9 @@ project follows Semantic Versioning 2.0.0 as
   (`MCPSettings`: `enabled`, `servers`, `tool_prefix`, `auto_discover`; the `AppSettings.mcp` field) and
   `MCPServerConfig.enabled`. A settings file whose `mcp` section records `enabled: false` (or no value) loads with the
   section dropped; one recording any other value is refused with `ConfigurationError` naming `mcp.enabled`. Migration:
-  configure each MCP server in code with `MCPServerConfig`, build `mcp_registry = MCPToolRegistry(tool_prefix="mcp")`,
-  connect each server with `await mcp_registry.add_server(config)` (a server that cannot be reached raises `MCPError`),
-  combine the registries with `CompositeToolRegistry([local_registry, mcp_registry])`, and call
-  `await mcp_registry.close_all()` when the agent is done; drop `enabled=` from an `MCPServerConfig`.
+  configure each MCP server in code with `MCPServerConfig` and call
+  `local_registry.add_source(MCPToolSource(configs, tool_prefix="mcp"))`; each run connects the servers and closes them
+  (a server that cannot be reached raises `MCPError`); drop `enabled=` from an `MCPServerConfig`.
 - **Breaking:** `AbstractActionVerifier`, `CallableActionVerifier` (`fairlib`, `fairlib.core.interfaces.action_verifier`)
   and the `VerificationContext.succeeded` field, which was always True because only a successful outcome is verified.
   An action verifier is an async callable from `VerificationContext` to `VerificationResult` (`ActionVerifier`), passed

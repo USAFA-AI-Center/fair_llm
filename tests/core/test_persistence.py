@@ -26,6 +26,8 @@ from fairlib.core.persistence import (
     checked_storage_id,
     fsync_directory,
     is_storage_id,
+    plain_containers,
+    read_only_containers,
     write_text_atomic,
 )
 from fairlib.core.session import JsonSessionStore
@@ -639,3 +641,41 @@ def test_the_confirming_directory_fsync_reports_what_it_could_not_make_durable(
         patch.setattr(persistence_module.os, "fsync", failing)
         assert _fsync_directory_confirmed(tmp_path) is False
     assert os.fsync is real_fsync
+
+
+class TestReadOnlyContainers:
+    def test_mappings_read_read_only_and_lists_as_tuples_at_every_depth(self) -> None:
+        held = read_only_containers({"a": [1, {"b": 2}]}, what="A value")
+        assert held["a"][1]["b"] == 2
+        assert isinstance(held["a"], tuple)
+        with pytest.raises(TypeError):
+            held["a"][1]["b"] = 3
+
+    @pytest.mark.parametrize("what", ["RunState.generation_options", "A tool call"])
+    def test_a_container_that_contains_itself_is_refused_naming_what(
+        self, what: str
+    ) -> None:
+        held: dict[str, Any] = {}
+        held["self"] = held
+        with pytest.raises(ConfigurationError) as refused:
+            read_only_containers(held, what=what)
+        assert str(refused.value) == f"{what} holds a container that contains itself."
+
+    def test_nesting_too_deep_to_copy_is_refused_naming_what(self) -> None:
+        deep: Any = "leaf"
+        for _ in range(100_000):
+            deep = [deep]
+        with pytest.raises(ConfigurationError) as refused:
+            read_only_containers(deep, what="PendingCall.state")
+        assert str(refused.value) == "PendingCall.state nests too deep to copy."
+
+    def test_a_copy_written_back_is_plain_containers(self) -> None:
+        held = read_only_containers({"a": [1, {"b": 2}]}, what="A value")
+        assert plain_containers(held, what="A value") == {"a": [1, {"b": 2}]}
+
+    def test_plain_containers_refuses_what_holds_itself_naming_what(self) -> None:
+        held: list[Any] = []
+        held.append(held)
+        with pytest.raises(ConfigurationError) as refused:
+            plain_containers(held, what="RunState.retries")
+        assert str(refused.value) == "RunState.retries holds itself or nests too deep."

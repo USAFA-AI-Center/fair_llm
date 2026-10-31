@@ -48,6 +48,22 @@ _T = TypeVar("_T", bound=AbstractTool)
 _R = TypeVar("_R")
 
 
+def _check_admission(tool: AbstractTool) -> None:
+    """Refuse a tool the registry would not hold, in one order on every path.
+
+    The declarations come first, because the other checks read what they declare.
+
+    Raises:
+        ConfigurationError: From the first check the tool fails.
+    """
+    validate_tool_declarations(tool)
+    validate_tool_name(tool)
+    validate_tool_input_schema(tool)
+    validate_network_egress_declaration(
+        getattr(tool, "network_egress", None), tool_name=tool.name
+    )
+
+
 @dataclass
 class _SourceHold:
     """The runs holding one source open, whichever registries they came through."""
@@ -198,17 +214,12 @@ class ToolRegistry:
                 already registered under that name, or a declaration is
                 malformed.
         """
-        validate_tool_name(tool)
-        validate_tool_input_schema(tool)
-        validate_tool_declarations(tool)
+        _check_admission(tool)
         if tool.name in self._tools or tool.name in self._source_tools():
             raise ConfigurationError(
                 f"A tool named '{tool.name}' is already registered; tool names must be "
                 f"unique so the planner can dispatch by name without ambiguity."
             )
-        validate_network_egress_declaration(
-            getattr(tool, "network_egress", None), tool_name=tool.name
-        )
         logger.debug(f"Registering tool: {tool.name}")
         self._tools[tool.name] = tool
 
@@ -344,12 +355,7 @@ class ToolRegistry:
         self, tool: AbstractTool, source_id: str, owners: Dict[str, str]
     ) -> None:
         """Hold a tool a source listed to what register_tool asks, and refuse a name held twice."""
-        validate_tool_declarations(tool)
-        validate_tool_name(tool)
-        validate_tool_input_schema(tool)
-        validate_network_egress_declaration(
-            getattr(tool, "network_egress", None), tool_name=tool.name
-        )
+        _check_admission(tool)
         if tool.name in self._tools:
             raise ConfigurationError(
                 f"Tool source '{source_id}' lists '{tool.name}', the name of a "
@@ -395,12 +401,7 @@ class ToolRegistry:
         to_register: List[AbstractTool] = []
         seen: Dict[str, AbstractTool] = {}
         for tool in tools:
-            validate_tool_declarations(tool)
-            validate_tool_name(tool)
-            validate_tool_input_schema(tool)
-            validate_network_egress_declaration(
-                getattr(tool, "network_egress", None), tool_name=tool.name
-            )
+            _check_admission(tool)
             existing = registered.get(tool.name)
             if existing is not None and existing is not tool:
                 raise ConfigurationError(

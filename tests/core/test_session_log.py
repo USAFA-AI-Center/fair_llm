@@ -4,6 +4,7 @@
 import ast
 import inspect
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, List, Sequence
 
@@ -16,7 +17,7 @@ import fairlib.core.session_records
 from fairlib.core.errors import ConfigurationError, InvalidAgentInputError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import FairlibEvent
-from fairlib.core.message import Message, Provenance
+from fairlib.core.message import Message, Provenance, ToolCallBlock
 from fairlib.core.session_log import CallState, SessionLog, TranscriptView, TurnFold
 from fairlib.core.session_records import (
     SESSION_RECORD_TYPES,
@@ -50,6 +51,16 @@ def _observation(call_id: str, text: str = "") -> Commit:
         Message.user(text or f"result of {call_id}", provenance=Provenance.OBSERVATION),
         call_ids=(call_id,),
     )
+
+
+def _turn_holding(*call_ids: str) -> Message:
+    calls = tuple(ToolCallBlock(call_id, "f", {}) for call_id in call_ids)
+    return Message("assistant", calls)
+
+
+def _result_of(call_id: str) -> Message:
+    result = Message.tool_result(call_id, f"result of {call_id}")
+    return replace(result, provenance=Provenance.OBSERVATION)
 
 
 def _pending(*calls: PendingCall) -> Pending:
@@ -625,6 +636,69 @@ class TestOrphanRule:
         )
         await log.append([Range(0, 2, "snip", messages=literal)])
         assert TranscriptView(log).messages == literal
+
+    @pytest.mark.asyncio
+    async def test_a_literal_observation_of_another_call_is_left_out(self) -> None:
+        """The turn before it holds call a, and this observation answers call b."""
+        turn = _turn_holding("a")
+        log = SessionLog()
+        await log.append([_user("a")])
+        await log.append(
+            [Range(0, 1, "trim", messages=(turn, _result_of("b")))],
+        )
+        assert TranscriptView(log).messages == (turn,)
+
+    @pytest.mark.asyncio
+    async def test_a_literal_observation_after_a_turn_with_no_calls_is_left_out(
+        self,
+    ) -> None:
+        turn = Message.assistant("no calls here")
+        log = SessionLog()
+        await log.append([_user("a")])
+        await log.append([Range(0, 1, "trim", messages=(turn, _result_of("b")))])
+        assert TranscriptView(log).messages == (turn,)
+
+    @pytest.mark.asyncio
+    async def test_both_literal_observations_of_a_turns_two_calls_read(self) -> None:
+        literal = (_turn_holding("a", "b"), _result_of("b"), _result_of("a"))
+        log = SessionLog()
+        await log.append([_user("a")])
+        await log.append([Range(0, 1, "trim", messages=literal)])
+        assert TranscriptView(log).messages == literal
+
+    @pytest.mark.asyncio
+    async def test_a_foreign_observation_does_not_end_the_turns_own_run(self) -> None:
+        turn, own = _turn_holding("a"), _result_of("a")
+        log = SessionLog()
+        await log.append([_user("a")])
+        await log.append([Range(0, 1, "trim", messages=(turn, _result_of("b"), own))])
+        assert TranscriptView(log).messages == (turn, own)
+
+    @pytest.mark.asyncio
+    async def test_an_observation_of_a_call_an_earlier_turn_held_is_left_out(
+        self,
+    ) -> None:
+        """The turn it follows is the one that counts, not any turn in the view."""
+        earlier, later = _turn_holding("a"), Message.assistant("later")
+        log = SessionLog()
+        await log.append([_user("a")])
+        await log.append(
+            [Range(0, 1, "trim", messages=(earlier, later, _result_of("a")))]
+        )
+        assert TranscriptView(log).messages == (earlier, later)
+
+    @pytest.mark.asyncio
+    async def test_a_committed_step_reads_with_its_native_observations(self) -> None:
+        turn = _turn_holding("a", "b")
+        log = SessionLog()
+        await log.append(
+            [
+                Commit("step", turn, call_ids=("a", "b")),
+                Commit("observation", _result_of("a"), call_ids=("a",)),
+                Commit("observation", _result_of("b"), call_ids=("b",)),
+            ]
+        )
+        assert TranscriptView(log).messages == (turn, _result_of("a"), _result_of("b"))
 
     @pytest.mark.asyncio
     async def test_a_second_observation_for_one_call_reads_once(self) -> None:

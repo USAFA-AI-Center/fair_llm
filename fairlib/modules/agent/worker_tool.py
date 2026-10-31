@@ -53,7 +53,14 @@ from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.communicator import AbstractCommunicator
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool
-from fairlib.core.limits import bounded, exception_text, limit, type_name
+from fairlib.core.limits import (
+    bounded,
+    exact_isinstance,
+    exact_str,
+    exception_text,
+    limit,
+    type_name,
+)
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
 from fairlib.core.security_context import (
@@ -97,12 +104,10 @@ def _worker_lock(worker: AbstractAgent) -> asyncio.Lock:
     return lock
 
 
-def _agent_id(agent: object, fallback: str) -> str:
-    """Stable string id for provenance: explicit agent_id, else fallback."""
-    explicit = getattr(agent, "agent_id", None)
-    if isinstance(explicit, str) and explicit:
-        return explicit
-    return fallback
+def _agent_id(agent: AbstractAgent, fallback: str) -> str:
+    """Stable string id for provenance: the declared agent_id, else fallback."""
+    declared = agent.agent_id
+    return (exact_str(declared) if exact_isinstance(declared, str) else "") or fallback
 
 
 class WorkerSubtaskInput(BaseModel):
@@ -210,10 +215,10 @@ class WorkerAgentTool(AbstractTool):
                 parent with the worker's registered tool names. A worker fed
                 by a tool source has no default and must name its grants here.
         """
-        if not isinstance(worker, AbstractAgent):
+        if not exact_isinstance(worker, AbstractAgent):
             raise ConfigurationError(
-                f"WorkerAgentTool requires an AbstractAgent worker; got "
-                f"{type(worker).__name__}."
+                "WorkerAgentTool requires an AbstractAgent worker; got "
+                f"{type_name(worker)}."
             )
         if not isinstance(side_effect, SideEffect):
             raise ConfigurationError(
@@ -221,17 +226,6 @@ class WorkerAgentTool(AbstractTool):
                 f"got {side_effect!r}."
             )
         self._validate_input_schema(input_schema)
-        # A stateful worker plans delegation N against the history of the
-        # previous N-1 delegations. Isolation clears memory on every acall
-        # regardless; the warning flags intentional accumulation that will
-        # not survive the isolation clear.
-        if getattr(worker, "stateless", None) is False:
-            logger.warning(
-                "Worker tool '%s' wraps an agent with stateless=False: "
-                "isolation still clears memory before each delegation, so "
-                "cross-delegation history will not accumulate.",
-                name,
-            )
         self.worker = worker
         self.name = name
         self.description = description
@@ -580,6 +574,9 @@ class WorkerAgentTool(AbstractTool):
                 f"manager.",
                 tool_name=self.name,
             )
+        # Read before any side effect: an agent_id that fails to read ends the
+        # call here, never after the worker has answered.
+        worker_agent_id = _agent_id(self.worker, self.name)
         token = _DELEGATION_CHAIN.set(chain | {id(self)})
         previous_sm: _BagRestoreToken = _NO_BAG_RESTORE
         try:
@@ -632,7 +629,7 @@ class WorkerAgentTool(AbstractTool):
                     worker_name=self.name,
                     ok=True,
                     parent_agent_id=self.parent_agent_id,
-                    worker_agent_id=_agent_id(self.worker, self.name),
+                    worker_agent_id=worker_agent_id,
                     delegation_id=delegation_id,
                 )
                 # Summary post is observability only: never discard a completed

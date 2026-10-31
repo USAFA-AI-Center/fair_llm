@@ -542,6 +542,14 @@ class TestRunState:
             "nested": {"keys": ["k"]},
         }
 
+    def test_a_generation_option_that_holds_itself_names_run_state(self) -> None:
+        held: Dict[str, Any] = {}
+        held["self"] = held
+        with pytest.raises(ConfigurationError) as refused:
+            RunState(run_id="r", generation_options={"held": held})
+        assert "RunState.generation_options" in str(refused.value)
+        assert "tool call" not in str(refused.value)
+
     def test_a_nested_generation_option_keeps_the_callers_value(self) -> None:
         marker = object()
         built = RunState(run_id="r", generation_options={"seed": [marker]})

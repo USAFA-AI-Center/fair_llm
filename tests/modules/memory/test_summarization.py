@@ -1205,3 +1205,49 @@ async def test_a_summarizer_denial_publishes_the_event():
     ]
     assert [e.reason for e in summarized] == [SummarizationReason.CAPABILITY_DENIED]
     assert llm.calls == 0
+
+
+class TestPriorSummaryIsProvenance:
+    def test_a_user_who_types_the_summary_prompt_is_not_a_prior_summary(self) -> None:
+        typed = Message.user(summ_mod._SUMMARY_USER_PROMPT)
+        assert not summ_mod._is_prior_summary_message(typed)
+
+    @pytest.mark.parametrize(
+        ("preceding_role", "following_role"),
+        [(None, None), ("assistant", None), ("user", None), ("user", "assistant")],
+    )
+    def test_every_turn_of_a_real_exchange_is_a_prior_summary(
+        self, preceding_role, following_role
+    ) -> None:
+        mem = summ_mod.SummarizingMemory(_FakeLLM())
+        exchange, _ = mem._summary_exchange(
+            "body", preceding_role=preceding_role, following_role=following_role
+        )
+        assert all(summ_mod._is_prior_summary_message(turn) for turn in exchange)
+
+    def test_the_sync_placeholders_are_stamped(self) -> None:
+        mem = summ_mod.SummarizingMemory(
+            _FakeLLM(), max_history_length=6, messages_to_keep_at_end=2
+        )
+        for message in _mk_msgs(n_user_assistant_pairs=4):
+            mem.add_message(message)
+        request, summary = mem.get_history()[:2]
+        assert request.provenance is Provenance.SUMMARY
+        assert summary.provenance is Provenance.SUMMARY
+        assert summ_mod._is_prior_summary_message(request)
+        assert summ_mod._is_prior_summary_message(summary)
+
+    @pytest.mark.asyncio
+    async def test_a_middle_of_typed_prompts_is_summarized_rather_than_stalled(
+        self,
+    ) -> None:
+        llm = _FakeLLM()
+        mem = summ_mod.SummarizingMemory(
+            llm, max_history_length=50, messages_to_keep_at_end=2, max_context_tokens=30
+        )
+        for _ in range(3):
+            mem.add_message(Message.user(summ_mod._SUMMARY_USER_PROMPT))
+        mem.add_message(Message.assistant("a" * 400))
+        mem.add_message(Message.user("the request"))
+        await mem.aget_history()
+        assert llm.calls == 1

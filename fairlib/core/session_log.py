@@ -14,7 +14,7 @@ from typing import Dict, List, Literal, Optional, Sequence, Set, Tuple, Union
 from fairlib.core.errors import InvalidAgentInputError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.limits import exact_isinstance, type_name
-from fairlib.core.message import Message, Provenance
+from fairlib.core.message import Message, Provenance, ToolCallBlock, ToolResultBlock
 from fairlib.core.session_records import (
     SESSION_RECORD_TYPES,
     Answered,
@@ -81,22 +81,41 @@ def _items_after_ranges(
     return items
 
 
-def _without_orphan_observations(messages: Sequence[Message]) -> Tuple[Message, ...]:
-    """Leave out an observation that does not follow an assistant turn or another observation.
+def _answered_call_id(message: Message) -> Optional[str]:
+    """Return the call id a turn's result block answers; None when it holds none."""
+    for block in message.content:
+        if isinstance(block, ToolResultBlock):
+            return block.tool_call_id
+    return None
 
+
+def _without_orphan_observations(messages: Sequence[Message]) -> Tuple[Message, ...]:
+    """Leave out an observation whose call is not in the view.
+
+    An observation holding a call id reads only when the assistant turn it
+    follows, with nothing but observations between them, holds a call of that
+    id. A text planner's action has no id, so an observation with no call id
+    reads when it follows an assistant turn or an observation that reads.
     Commits already read whole, so this holds a Range's literal messages to the
-    same rule: an observation never reads without its call.
+    same rule.
     """
     kept: List[Message] = []
-    in_observations = False
+    calls: Optional[Set[str]] = None
     for message in messages:
         if message.provenance is Provenance.OBSERVATION:
-            follows_call = bool(kept) and kept[-1].role == "assistant"
-            if not (follows_call or in_observations):
+            if calls is None:
                 continue
-            in_observations = True
+            call_id = _answered_call_id(message)
+            if call_id is not None and call_id not in calls:
+                continue
+        elif message.role == "assistant":
+            calls = {
+                block.id
+                for block in message.content
+                if isinstance(block, ToolCallBlock)
+            }
         else:
-            in_observations = False
+            calls = None
         kept.append(message)
     return tuple(kept)
 

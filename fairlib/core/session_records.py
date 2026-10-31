@@ -39,8 +39,12 @@ from typing import (
 from fairlib.core.errors import ConfigurationError, InvalidAgentInputError
 from fairlib.core.events import FairlibEvent
 from fairlib.core.limits import exact_int, exact_isinstance, optional_float, type_name
-from fairlib.core.message import Message, _json_lists, _read_only
-from fairlib.core.persistence import strict_json_data
+from fairlib.core.message import Message
+from fairlib.core.persistence import (
+    plain_containers,
+    read_only_containers,
+    strict_json_data,
+)
 from fairlib.core.sandbox import JsonValue
 from fairlib.core.types import SessionStatus
 
@@ -69,14 +73,6 @@ _REQUEST_ORIGINS = frozenset(get_args(RequestOrigin))
 _V = TypeVar("_V")
 
 
-def _plain_containers(value: object, what: str) -> Any:
-    """Return value with read-only containers as dicts and lists, and anything else as it is."""
-    try:
-        return _json_lists(value)
-    except RecursionError as exc:
-        raise ConfigurationError(f"{what} holds itself or nests too deep.") from exc
-
-
 def _frozen_json(value: object, what: str) -> Any:
     """Return a read-only copy of a JSON value, refusing anything JSON does not have.
 
@@ -87,9 +83,9 @@ def _frozen_json(value: object, what: str) -> Any:
         ConfigurationError: When value holds anything strict_json_data refuses,
             holds itself, or nests too deep to copy.
     """
-    plain = _plain_containers(value, what)
+    plain = plain_containers(value, what=what)
     strict_json_data(plain, what=what)
-    return _read_only(plain)
+    return read_only_containers(plain, what=what)
 
 
 def _check_text(value: object, what: str) -> None:
@@ -157,7 +153,12 @@ def _required_list(data: object, key: str, what: str) -> Any:
 
 def _fields_to_dict(value: Any) -> Dict[str, Any]:
     """Write a value whose every field is JSON, field by field."""
-    return {item.name: _json_lists(getattr(value, item.name)) for item in fields(value)}
+    return {
+        item.name: plain_containers(
+            getattr(value, item.name), what=f"{type_name(value)}.{item.name}"
+        )
+        for item in fields(value)
+    }
 
 
 def _fields_from_dict(cls: Type[_V], data: object) -> _V:
@@ -192,7 +193,8 @@ def guard_digest(tool_name: str, tool_input: JsonValue, observation: str) -> str
     Raises:
         ConfigurationError: When tool_input is not JSON.
     """
-    plain = _json_lists(_frozen_json(tool_input, "A guard digest's tool input"))
+    what = "A guard digest's tool input"
+    plain = plain_containers(_frozen_json(tool_input, what), what=what)
     body = json.dumps(
         [tool_name, _numbers_as_equality_has_them(plain), observation],
         sort_keys=True,
@@ -279,7 +281,9 @@ class RunState:
         for key in options:
             _check_text(key, f"A key of {what}")
         object.__setattr__(
-            self, "generation_options", _read_only(_plain_containers(options, what))
+            self,
+            "generation_options",
+            read_only_containers(plain_containers(options, what=what), what=what),
         )
 
     def _check_field_types(self) -> None:
@@ -472,9 +476,9 @@ class PendingCall:
         """Write the shape a store holds; from_dict reads it back."""
         return {
             "call_id": self.call_id,
-            "decision": _json_lists(self.decision),
+            "decision": plain_containers(self.decision, what="PendingCall.decision"),
             "requests": [request.to_dict() for request in self.requests],
-            "state": _json_lists(self.state),
+            "state": plain_containers(self.state, what="PendingCall.state"),
         }
 
     @classmethod
@@ -762,7 +766,7 @@ class Status(_RecordStamp, FairlibEvent):
         return {
             **super().to_dict(),
             "status": self.status.value,
-            "metadata": _json_lists(self.metadata),
+            "metadata": plain_containers(self.metadata, what="Status.metadata"),
         }
 
     @classmethod

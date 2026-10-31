@@ -158,11 +158,12 @@ def _agent_checkpoint_from_members(checkpoint: AbstractCheckpoint) -> AgentCheck
     the result passes the same shape rule, and its metadata is copied as
     strict JSON data, so the result shares nothing with the caller's
     objects. Its to_dict is never called: the declared members are what it
-    says.
+    says. A FairlibError raised while a member is read propagates.
 
     Raises:
-        ConfigurationError: When a member is missing or mistyped, load would
-            refuse the result, or the metadata is not JSON data.
+        ConfigurationError: When a member is missing or mistyped or its read
+            fails otherwise, load would refuse the result, or the metadata is
+            not JSON data.
     """
     if type(checkpoint) is AgentCheckpoint:
         return _checked_fields(checkpoint)

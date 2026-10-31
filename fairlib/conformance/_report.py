@@ -45,6 +45,22 @@ class ConformanceFinding:
         return f"{line}: {log_safe(self.detail, 0)}" if self.detail else line
 
 
+def passed(check: str, detail: str = "") -> ConformanceFinding:
+    return ConformanceFinding(check, CheckStatus.PASSED, detail)
+
+
+def failed(check: str, detail: str) -> ConformanceFinding:
+    return ConformanceFinding(check, CheckStatus.FAILED, detail)
+
+
+def not_applicable(check: str, detail: str) -> ConformanceFinding:
+    return ConformanceFinding(check, CheckStatus.NOT_APPLICABLE, detail)
+
+
+def not_observed(check: str, detail: str) -> ConformanceFinding:
+    return ConformanceFinding(check, CheckStatus.NOT_OBSERVED, detail)
+
+
 @dataclass(frozen=True)
 class ConformanceReport:
     """Every finding for one subject, in check order.

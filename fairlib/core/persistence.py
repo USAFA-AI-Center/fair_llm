@@ -22,7 +22,8 @@ import re
 import stat
 import uuid
 from pathlib import Path
-from typing import Any, Callable, NamedTuple, Optional, Sequence
+from types import MappingProxyType
+from typing import Any, Callable, NamedTuple, Optional, Sequence, Set
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.json_utils import MAX_JSON_DEPTH, MAX_QUOTED_KEY_CHARS, nests_too_deep
@@ -184,6 +185,69 @@ def _strict(value: object, what: str, path: Optional[_Path], depth: int) -> Any:
             )
         copied[text] = _strict(item, what, _Path(path, text), depth + 1)
     return copied
+
+
+def read_only_containers(value: object, *, what: str) -> Any:
+    """Return value with every dict as a read-only mapping and every list as a tuple.
+
+    Anything that is not a dict, list or tuple is kept as it is, so the result
+    is only as frozen as the values it holds.
+
+    Args:
+        value: The data to copy.
+        what: What the data is, named first in a refusal.
+
+    Raises:
+        ConfigurationError: Naming what, when a container holds itself,
+            directly or through another, or nests too deep to copy.
+    """
+    try:
+        return _read_only(value, what, set())
+    except RecursionError as exc:
+        raise ConfigurationError(f"{what} nests too deep to copy.") from exc
+
+
+def _read_only(value: Any, what: str, active: Set[int]) -> Any:
+    if not exact_isinstance(value, (dict, list, tuple)):
+        return value
+    if id(value) in active:
+        raise ConfigurationError(f"{what} holds a container that contains itself.")
+    active.add(id(value))
+    try:
+        if exact_isinstance(value, dict):
+            return MappingProxyType(
+                {key: _read_only(item, what, active) for key, item in value.items()}
+            )
+        return tuple([_read_only(item, what, active) for item in value])
+    finally:
+        active.discard(id(value))
+
+
+def plain_containers(value: object, *, what: str) -> Any:
+    """Return value with read-only mappings and dicts as dicts and tuples and lists as lists.
+
+    Anything else is kept as it is.
+
+    Args:
+        value: The data to copy.
+        what: What the data is, named first in a refusal.
+
+    Raises:
+        ConfigurationError: Naming what, when value holds itself or nests too
+            deep to copy.
+    """
+    try:
+        return _plain(value)
+    except RecursionError as exc:
+        raise ConfigurationError(f"{what} holds itself or nests too deep.") from exc
+
+
+def _plain(value: Any) -> Any:
+    if exact_isinstance(value, (dict, MappingProxyType)):
+        return {key: _plain(item) for key, item in value.items()}
+    if exact_isinstance(value, (list, tuple)):
+        return [_plain(item) for item in value]
+    return value
 
 
 def json_document_text(value: Any) -> str:

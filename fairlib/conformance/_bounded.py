@@ -19,7 +19,7 @@ import threading
 import time
 from typing import Awaitable, Callable, Optional, TypeVar, cast
 
-from fairlib.conformance._report import CheckStatus, ConformanceFinding
+from fairlib.conformance._report import ConformanceFinding, failed, passed
 from fairlib.core.errors import FairlibError
 from fairlib.core.limits import exact_isinstance, exception_type_name
 
@@ -110,18 +110,16 @@ def loop_cooperation(check: str, caller: str, gap: float) -> ConformanceFinding:
     """The verdict on a call's largest_loop_gap: over the budget fails, anything else passes.
 
     A body that returns inside the budget without yielding passes too, since
-    it cannot have stalled the loop beyond the budget.
+    it cannot have stalled the loop beyond the budget. Either way the detail
+    names the caller and the gap.
     """
     shown = f"{gap * 1000:.0f} ms"
     if gap > _LOOP_BUDGET_SECONDS:
-        return ConformanceFinding(
+        return failed(
             check,
-            CheckStatus.FAILED,
             f"{caller} held the event loop for {shown}; hand blocking work to a thread",
         )
-    return ConformanceFinding(
-        check, CheckStatus.PASSED, f"the loop's largest gap during the call was {shown}"
-    )
+    return passed(check, f"the loop's largest gap was {shown}, during {caller}")
 
 
 def close_stray(value: object) -> None:

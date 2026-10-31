@@ -11,24 +11,23 @@ that class's answer, with no store and no retriever.
 
 from __future__ import annotations
 
-import inspect
 import math
 import numbers
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, List, Mapping, Optional, Tuple, cast
+from typing import Any, List, Mapping, Optional, Tuple, cast
 
-from fairlib.conformance._bounded import largest_loop_gap, loop_cooperation
-from fairlib.conformance._report import CheckStatus, ConformanceFinding
+from fairlib.conformance._report import ConformanceFinding, failed, passed
 from fairlib.conformance._runner import (
     Check,
     ConformanceCase,
     Suite,
     answered,
-    blew_the_bound,
-    bound,
+    body_check,
     failure_text,
-    start,
+    members_cooperate,
+    members_give_awaitables,
     touch,
+    typed_refusal,
 )
 from fairlib.conformance.partners import MinimalEmbedder, MinimalVectorStore
 from fairlib.conformance.vector_stores import (
@@ -38,7 +37,7 @@ from fairlib.conformance.vector_stores import (
     _ranked_documents,
     _read_hits,
 )
-from fairlib.core.errors import ConfigurationError, FairlibError
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.memory import (
     AbstractRetriever,
     AbstractVectorStore,
@@ -66,14 +65,6 @@ class CrossEncoderScorerCase(ConformanceCase[CrossEncoderScorer]):
     """A scorer to check; make takes no arguments."""
 
 
-def _passed(check: str, detail: str = "") -> ConformanceFinding:
-    return ConformanceFinding(check, CheckStatus.PASSED, detail)
-
-
-def _failed(check: str, detail: str) -> ConformanceFinding:
-    return ConformanceFinding(check, CheckStatus.FAILED, detail)
-
-
 async def _retrieved(
     case: RetrieverCase,
     retriever: AbstractRetriever,
@@ -99,31 +90,10 @@ async def _texts(
     return await touch(case, lambda: [hit.page_content for hit in hits]), ""
 
 
-def _check(
-    name: str,
-    body: Callable[[RetrieverCase, AbstractRetriever], Awaitable[str]],
-    duty: str = _DUTY,
-) -> Check[RetrieverCase, AbstractRetriever]:
-    """A check whose body returns what is wrong; what the retriever raises is wrong too."""
-
-    async def run(
-        case: RetrieverCase, retriever: AbstractRetriever
-    ) -> ConformanceFinding:
-        try:
-            problem = await body(case, retriever)
-        except Exception as exc:
-            return _failed(name, f"the call raised {await failure_text(case, exc)}")
-        return _failed(name, problem) if problem else _passed(name)
-
-    return Check(name=name, duty=duty, run=run)
-
-
 async def _members_are_async(case: RetrieverCase, retriever: AbstractRetriever) -> str:
-    started = await start(case, lambda: retriever.aretrieve(_QUERY, top_k=1))
-    if not await touch(case, lambda: inspect.isawaitable(started)):
-        return "calling aretrieve did not give an awaitable"
-    await bound(case, cast(Awaitable[object], started))
-    return ""
+    return await members_give_awaitables(
+        case, (("aretrieve", lambda: retriever.aretrieve(_QUERY, top_k=1)),)
+    )
 
 
 async def _called_by_keyword(case: RetrieverCase, retriever: AbstractRetriever) -> str:
@@ -208,32 +178,32 @@ async def _filter_honored_or_declared_off(
     check = "filter_honored_or_declared_off"
     declared = await touch(case, lambda: retriever.supports_metadata_filter)
     if not exact_isinstance(declared, bool):
-        return _failed(
+        return failed(
             check, f"supports_metadata_filter is a {type_name(declared)}, not a bool"
         )
     if not declared:
         refused, did = await _refused(case, retriever, {"topic": "letter"})
         if not refused:
-            return _failed(
+            return failed(
                 check,
                 f"it declares no filter and a filter {did}; it is ConfigurationError",
             )
-        return _passed(check, "declared off, and a filter is refused")
+        return passed(check, "declared off, and a filter is refused")
     try:
         hits, why = await _retrieved(case, retriever, 4, {"topic": "letter"})
     except Exception as exc:
-        return _failed(
+        return failed(
             check, f"a declared filter raised {await failure_text(case, exc)}"
         )
     if hits is None:
-        return _failed(check, why)
+        return failed(check, why)
     texts = await touch(case, lambda: [hit.page_content for hit in hits])
     if texts != ["sigma", "alpha"]:
-        return _failed(check, f"a declared filter answered {texts}")
+        return failed(check, f"a declared filter answered {texts}")
     refused, did = await _refused(case, retriever, {"topic": None})
     if not refused:
-        return _failed(check, f"a filter outside the vocabulary {did}")
-    return _passed(check, "honored, and a filter outside the vocabulary is refused")
+        return failed(check, f"a filter outside the vocabulary {did}")
+    return passed(check, "honored, and a filter outside the vocabulary is refused")
 
 
 class _FailingStore(AbstractVectorStore):
@@ -271,30 +241,19 @@ async def _failure_is_typed(
             case, lambda: over_failing.aretrieve(query=_QUERY, top_k=2)
         )
     except Exception as exc:
-        shown = await failure_text(case, exc)
-        if blew_the_bound(exc):
-            return _failed(check, f"{shown}, which refuses nothing")
-        if not exact_isinstance(exc, FairlibError):
-            return _failed(check, f"it raised {shown}, not a FairlibError")
-        return _passed(check, f"it raised {shown}")
+        return await typed_refusal(case, check, "it", exc)
     shown = await touch(case, lambda: type_name(answer))
-    return _failed(check, f"a retriever over a failed store answered a {shown}")
+    return failed(check, f"a retriever over a failed store answered a {shown}")
 
 
 async def _cooperates(
     case: RetrieverCase, retriever: AbstractRetriever
 ) -> ConformanceFinding:
-    check = "cooperates_with_the_loop"
-    started = await start(case, lambda: retriever.aretrieve(query=_QUERY, top_k=2))
-    if not await touch(case, lambda: inspect.isawaitable(started)):
-        return ConformanceFinding(
-            check, CheckStatus.NOT_OBSERVED, "calling it did not give an awaitable"
-        )
-    try:
-        gap = await largest_loop_gap(bound(case, cast(Awaitable[object], started)))
-    except Exception as exc:
-        return _failed(check, f"the call raised {await failure_text(case, exc)}")
-    return loop_cooperation(check, "the call", gap)
+    return await members_cooperate(
+        case,
+        "cooperates_with_the_loop",
+        (("aretrieve", lambda: retriever.aretrieve(query=_QUERY, top_k=2)),),
+    )
 
 
 async def _store_with_documents(case: RetrieverCase) -> Tuple[object, ...]:
@@ -306,12 +265,12 @@ async def _store_with_documents(case: RetrieverCase) -> Tuple[object, ...]:
 RETRIEVER_SUITE: Suite[RetrieverCase, AbstractRetriever] = Suite(
     interface="AbstractRetriever",
     checks=(
-        _check("members_are_async", _members_are_async),
-        _check("called_by_keyword", _called_by_keyword),
-        _check("top_k_is_a_ceiling", _top_k_is_a_ceiling),
-        _check("nearest_first", _nearest_first),
-        _check("returns_documents", _returns_documents),
-        _check("no_results_is_an_empty_list", _no_results_is_an_empty_list),
+        body_check("members_are_async", _DUTY, _members_are_async),
+        body_check("called_by_keyword", _DUTY, _called_by_keyword),
+        body_check("top_k_is_a_ceiling", _DUTY, _top_k_is_a_ceiling),
+        body_check("nearest_first", _DUTY, _nearest_first),
+        body_check("returns_documents", _DUTY, _returns_documents),
+        body_check("no_results_is_an_empty_list", _DUTY, _no_results_is_an_empty_list),
         Check(
             name="filter_honored_or_declared_off",
             duty=_DECLARED,
@@ -357,16 +316,16 @@ async def _one_finite_number_per_pair_in_order(
                 await touch(case, lambda given=pair: list(scorer.predict([given])))
             )
     except Exception as exc:
-        return _failed(check, f"predict raised {await failure_text(case, exc)}")
+        return failed(check, f"predict raised {await failure_text(case, exc)}")
     for scores in (batch, alone):
         problem = await touch(case, lambda given=scores: _bad_score(given))
         if problem:
-            return _failed(check, problem)
+            return failed(check, problem)
     together = [float(cast(float, score)) for score in batch]
     apart = [float(cast(float, score)) for score in alone]
     if any(abs(a - b) > _SAME_SCORE_TOLERANCE for a, b in zip(together, apart)):
-        return _failed(check, "a pair's place in a batch does not hold its own score")
-    return _passed(check)
+        return failed(check, "a pair's place in a batch does not hold its own score")
+    return passed(check)
 
 
 SCORER_SUITE: Suite[CrossEncoderScorerCase, CrossEncoderScorer] = Suite(

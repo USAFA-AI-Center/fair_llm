@@ -9,6 +9,9 @@ dispatch path, and groups let related tools be wired and fetched as a unit.
 
 from __future__ import annotations
 
+import asyncio
+from typing import Callable, Sequence
+
 import pytest
 from pydantic import RootModel
 
@@ -19,10 +22,16 @@ from fairlib.core.errors import (
     ToolLookupError,
     ToolNotFoundError,
 )
-from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.interfaces.tools import AbstractTool, ToolSource
 from fairlib.core.tool_declarations import validate_tool_declarations
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
+from fairlib.core.types import (
+    SideEffect,
+    StringInput,
+    TextResult,
+    ToolOutput,
+    ToolSourceContext,
+)
 from fairlib.modules.action.tools._rooted import RootedFileTool
 from fairlib.modules.action.tools.builtin_tools.glob_tool import GlobTool
 from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepTool
@@ -465,3 +474,66 @@ def test_an_empty_description_is_a_held_description():
     registry = ToolRegistry()
     registry.register_tool(tool)
     assert registry.get_by_name("complete") is tool
+
+
+class _ReservedNameAndWrongSideEffect(_NamedTool):
+    side_effect = "read_only"  # type: ignore[assignment]
+
+
+class _ReservedNameAndRefusedSchema(_RefusedSchemaTool):
+    pass
+
+
+class _RefusedSchemaAndMalformedEgress(_RefusedSchemaTool):
+    network_egress = "example.com:443"  # type: ignore[assignment]
+
+
+class _ListsOneTool(ToolSource):
+    id = "one"
+
+    def __init__(self, tool: AbstractTool) -> None:
+        self.tool = tool
+
+    async def tools(self, context: ToolSourceContext) -> Sequence[AbstractTool]:
+        return (self.tool,)
+
+
+async def _read_one_source(registry: ToolRegistry, tool: AbstractTool) -> None:
+    registry.add_source(_ListsOneTool(tool))
+    context = ToolSourceContext(run_id="r", step=0)
+    async with registry.hold_sources(context):
+        await registry.read_sources(context)
+
+
+def _refusal(path: str, tool: AbstractTool) -> str:
+    registry = ToolRegistry()
+    with pytest.raises(ConfigurationError) as refused:
+        if path == "register_tool":
+            registry.register_tool(tool)
+        elif path == "register_group":
+            registry.register_group("g", [tool])
+        else:
+            asyncio.run(_read_one_source(registry, tool))
+    return str(refused.value)
+
+
+@pytest.mark.parametrize("path", ["register_tool", "register_group", "source"])
+@pytest.mark.parametrize(
+    ("build", "first_reason"),
+    [
+        (lambda: _ReservedNameAndWrongSideEffect("final_answer"), "side_effect"),
+        (lambda: _ReservedNameAndRefusedSchema("final_answer"), "reserved"),
+        (lambda: _RefusedSchemaAndMalformedEgress("two"), "input_schema is refused"),
+    ],
+)
+def test_a_tool_with_two_faults_gets_one_refusal_on_every_path(
+    path: str, build: Callable[[], AbstractTool], first_reason: str
+) -> None:
+    assert first_reason in _refusal(path, build())
+
+
+def test_a_malformed_declaration_is_refused_before_the_held_name_is_looked_at() -> None:
+    registry = ToolRegistry()
+    registry.register_tool(_NamedTool("taken"))
+    with pytest.raises(ConfigurationError, match="network_egress"):
+        registry.register_tool(_MalformedEgressTool("taken"))

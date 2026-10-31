@@ -314,22 +314,6 @@ def _upgrade_legacy_messages(messages: Any) -> tuple[Any, int]:
     return upgraded, changed
 
 
-def _storable_checkpoint(checkpoint: AbstractCheckpoint) -> AgentCheckpoint:
-    """Return checkpoint as an AgentCheckpoint for the store to write.
-
-    An AgentCheckpoint passes through once it has the shape load reads back
-    (the current version, a history_length of at least 0). Any other
-    checkpoint, an AgentCheckpoint subclass included, is rebuilt from its
-    read members (checked by AbstractCheckpoint.checked_read_members, never
-    read through its to_dict) under the same shape rule, with its metadata
-    copied as strict JSON data, so the stored copy reads back equal and
-    shares nothing with the caller's objects. A fairlib error raised while a
-    member is read propagates; any other failure is a ConfigurationError,
-    raised before the store writes anything.
-    """
-    return _agent_checkpoint_from_members(checkpoint)
-
-
 def _agent_memory(agent: AbstractAgent) -> AbstractMemory:
     """Return the agent's memory, refusing one that is not an AbstractMemory.
 
@@ -414,7 +398,9 @@ class JsonSessionStore(AbstractSessionStore):
             raise ConfigurationError(
                 f"status must be a SessionStatus or None, not {type_name(status)}."
             )
-        stored_checkpoints = tuple(_storable_checkpoint(c) for c in checkpoints)
+        stored_checkpoints = tuple(
+            _agent_checkpoint_from_members(c) for c in checkpoints
+        )
         created_at = _utc_now()
         stored_status = SessionStatus.IDLE
         if path.exists():

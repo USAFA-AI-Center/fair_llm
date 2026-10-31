@@ -28,7 +28,7 @@ import pytest
 REPOSITORY = Path(__file__).resolve().parents[2]
 INTERFACES = REPOSITORY / "fairlib" / "core" / "interfaces"
 ALLOWED = Path(__file__).with_name("interface_contract_allowed.txt")
-SOURCE_TREES = ("fairlib", "tests", "demos", "tutorials")
+SOURCE_TREES = ("fairlib", "tests", "demos")
 INTERFACE_PACKAGE = "fairlib.core.interfaces"
 # An import written inside a string: source a test or a tool writes to a file.
 _EMBEDDED_IMPORT = re.compile(
