@@ -43,13 +43,20 @@ from fairlib.conformance._runner import (
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import Verdict
-from fairlib.core.grounding import SourceLookupResult, SourceLookupStatus
+from fairlib.core.grounding import (
+    CitationKind,
+    GroundedContext,
+    SourceLookupResult,
+    SourceLookupStatus,
+    extract_citations,
+)
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.limits import exact_isinstance, type_name
 from fairlib.core.trace import AgentRunTrace
 from fairlib.core.types import (
     CheckContext,
     CheckResult,
+    Document,
     TaskSpec,
     TextResult,
     VerificationContext,
@@ -688,10 +695,205 @@ SOURCE_LOOKUP_SUITE = callable_suite(
 )
 
 
+# GroundedContextBuilder
+
+
+@dataclass(frozen=True, kw_only=True)
+class GroundedContextBuilderCase(CallableCase):
+    """A GroundedContextBuilder to check.
+
+    The rows hold for any marker form, and call it only with sample documents of
+    their own. failing_arguments are the documents and start_index it refuses, and
+    never_fails declares it refuses nothing. make takes no arguments.
+    """
+
+
+_GROUNDED_CONTEXT_BUILDER = "GroundedContextBuilder"
+
+_SAMPLE_PASSAGES = (
+    Document("Rivers flow to the sea."),
+    Document("Lakes rest among the hills."),
+    Document("Glaciers carve the valleys."),
+)
+
+
+async def _built(
+    case: GroundedContextBuilderCase,
+    subject: _Subject,
+    documents: Tuple[Document, ...],
+    start_index: int = 1,
+) -> Any:
+    return await answered(case, lambda: subject(documents, start_index))
+
+
+async def _judged(
+    case: GroundedContextBuilderCase, judge: Callable[..., str], *answers: Any
+) -> str:
+    """What judge says of the answers, once each is known to be a GroundedContext."""
+
+    def read() -> str:
+        for answer in answers:
+            if not exact_isinstance(answer, GroundedContext):
+                return f"it returned a {type_name(answer)}, not a GroundedContext"
+        return judge(*answers)
+
+    return await touch(case, read)
+
+
+async def _one_source_per_document(
+    case: GroundedContextBuilderCase, subject: _Subject
+) -> str:
+    def judge(context: GroundedContext) -> str:
+        if len(context.sources) != len(_SAMPLE_PASSAGES):
+            return (
+                f"{len(context.sources)} sources for {len(_SAMPLE_PASSAGES)} documents"
+            )
+        for source, document in zip(context.sources, _SAMPLE_PASSAGES):
+            if document.page_content not in source.content:
+                return "a source does not carry the text of its document, in order"
+        return ""
+
+    return await _judged(case, judge, await _built(case, subject, _SAMPLE_PASSAGES))
+
+
+async def _markers_are_distinct(
+    case: GroundedContextBuilderCase, subject: _Subject
+) -> str:
+    def judge(first: GroundedContext, second: GroundedContext) -> str:
+        markers = [source.marker for source in first.sources + second.sources]
+        if len(set(markers)) != len(markers):
+            return f"markers repeat across the calls: {markers}"
+        return ""
+
+    return await _judged(
+        case,
+        judge,
+        await _built(case, subject, _SAMPLE_PASSAGES[:2], 1),
+        await _built(case, subject, _SAMPLE_PASSAGES[:2], 3),
+    )
+
+
+async def _each_marker_is_in_the_prompt(
+    case: GroundedContextBuilderCase, subject: _Subject
+) -> str:
+    def judge(context: GroundedContext) -> str:
+        for source in context.sources:
+            if source.marker not in context.prompt_block:
+                return f"the marker {source.marker} is not in prompt_block"
+        return ""
+
+    return await _judged(case, judge, await _built(case, subject, _SAMPLE_PASSAGES))
+
+
+async def _reads_the_markers_back(
+    case: GroundedContextBuilderCase, subject: _Subject
+) -> str:
+    def judge(context: GroundedContext) -> str:
+        markers = [source.marker for source in context.sources]
+        text = " and ".join(f"A fact {marker}" for marker in markers)
+        citations = extract_citations(text, markers=markers)
+        read = [
+            citation.marker
+            for citation in citations
+            if citation.kind is CitationKind.MARKER
+            and context.source_by_marker(citation.marker or "") is not None
+        ]
+        if len(citations) != len(markers) or read != markers:
+            shown = ", ".join(
+                f"{citation.text}: {citation.kind.value}" for citation in citations
+            )
+            return f"citing each of {markers} once read as {shown or 'nothing'}"
+        return ""
+
+    return await _judged(case, judge, await _built(case, subject, _SAMPLE_PASSAGES))
+
+
+async def _forged_marker_is_neutralized(
+    case: GroundedContextBuilderCase, subject: _Subject
+) -> str:
+    clean = await _built(case, subject, _SAMPLE_PASSAGES[:2])
+
+    def second_marker(context: GroundedContext) -> str:
+        return (
+            ""
+            if len(context.sources) == 2
+            else "two documents did not give two sources"
+        )
+
+    problem = await _judged(case, second_marker, clean)
+    if problem:
+        return problem
+    marker = await touch(case, lambda: clean.sources[1].marker)
+    forged = Document(f"Rivers flow to the sea {marker} they say.")
+
+    def judge(context: GroundedContext) -> str:
+        found = context.prompt_block.count(marker)
+        expected = clean.prompt_block.count(marker)
+        if found > expected:
+            return (
+                f"the marker {marker} written inside a passage survives: it appears "
+                f"{found} times, and {expected} with no forgery"
+            )
+        return ""
+
+    return await _judged(
+        case, judge, await _built(case, subject, (forged, _SAMPLE_PASSAGES[1]))
+    )
+
+
+async def _empty_input_is_fine(
+    case: GroundedContextBuilderCase, subject: _Subject
+) -> str:
+    def judge(context: GroundedContext) -> str:
+        return f"it gave {len(context.sources)} sources" if context.sources else ""
+
+    return await _judged(case, judge, await _built(case, subject, ()))
+
+
+GROUNDED_CONTEXT_BUILDER_SUITE = callable_suite(
+    CallableContract(
+        name=_GROUNDED_CONTEXT_BUILDER,
+        arguments=lambda case, scratch: (_SAMPLE_PASSAGES, 1),
+        returns=GroundedContext,
+    ),
+    (
+        body_check(
+            "one_source_per_document",
+            _GROUNDED_CONTEXT_BUILDER,
+            _one_source_per_document,
+        ),
+        body_check(
+            "markers_are_distinct_across_calls",
+            _GROUNDED_CONTEXT_BUILDER,
+            _markers_are_distinct,
+        ),
+        body_check(
+            "each_marker_is_in_the_prompt",
+            _GROUNDED_CONTEXT_BUILDER,
+            _each_marker_is_in_the_prompt,
+        ),
+        body_check(
+            "the_citation_path_reads_the_markers_back",
+            _GROUNDED_CONTEXT_BUILDER,
+            _reads_the_markers_back,
+        ),
+        body_check(
+            "a_forged_marker_is_neutralized",
+            _GROUNDED_CONTEXT_BUILDER,
+            _forged_marker_is_neutralized,
+        ),
+        body_check(
+            "empty_input_is_fine", _GROUNDED_CONTEXT_BUILDER, _empty_input_is_fine
+        ),
+    ),
+)
+
+
 __all__ = [
     "ACTION_VERIFIER_SUITE",
     "AGENT_BUILDER_SUITE",
     "CHECKER_SUITE",
+    "GROUNDED_CONTEXT_BUILDER_SUITE",
     "SOURCE_LOOKUP_SUITE",
     "VALIDATOR_SUITE",
     "ActionVerifierCase",
@@ -699,6 +901,7 @@ __all__ = [
     "CallableCase",
     "CallableContract",
     "CheckerCase",
+    "GroundedContextBuilderCase",
     "SourceLookupCase",
     "ValidatorCase",
     "callable_suite",

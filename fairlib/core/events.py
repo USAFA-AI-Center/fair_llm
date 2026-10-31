@@ -1023,11 +1023,11 @@ class PromptsReloadedEvent(FairlibEvent):
 
 @dataclass(frozen=True)
 class GroundingAppliedEvent(FairlibEvent):
-    """Fired when retrieved hits are numbered and injected as cite-only context.
+    """Fired when retrieved hits get their markers and reach the model as sources.
 
     Attributes:
-        source_count: How many sources were numbered.
-        markers: The markers assigned, in order (for example S1, S2).
+        source_count: How many sources the builder returned.
+        markers: The markers assigned, in order (for example [S1], [S2]).
     """
 
     source_count: int

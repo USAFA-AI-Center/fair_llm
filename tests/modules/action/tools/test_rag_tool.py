@@ -1,22 +1,40 @@
 # <NOT_REVIEWED>
 import asyncio
+import logging
 from typing import Any, List, Mapping, Optional
 
 import pytest
 
-from fairlib.core.errors import ToolInvocationError
+from fairlib.core.errors import ConfigurationError, ToolInvocationError
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import GroundingAppliedEvent
+from fairlib.core.grounding import CitationCheckStatus
 from fairlib.core.interfaces.memory import AbstractRetriever
-from fairlib.core.types import Document
+from fairlib.core.types import Document, ToolRunContext
 from fairlib.modules.action.tools.rag_tool import (
     RAGQueryInput,
     RAGQueryTool,
 )
+from fairlib.modules.memory.citation_verifier import CitationVerifier
+from tests.conftest import marked_block
 
 
 def _use(tool, query: str) -> str:
     """Run the tool over the typed contract and return the rendered observation."""
     output = asyncio.run(tool.acall(RAGQueryInput(query=query)))
     return output.render()
+
+
+def _run_context() -> ToolRunContext:
+    return ToolRunContext(run_id="run")
+
+
+def _reports(tool: RAGQueryTool, bus: AgentEventBus) -> list[GroundingAppliedEvent]:
+    """The events the bus carries for one call of the tool."""
+    seen: list[GroundingAppliedEvent] = []
+    bus.subscribe(GroundingAppliedEvent, seen.append)
+    _use(tool, "q")
+    return seen
 
 
 class _FakeRetriever(AbstractRetriever):
@@ -179,20 +197,11 @@ class TestRAGQueryToolSessionGrounding:
         assert context is not None
         assert [s.marker for s in context.sources] == ["[S1]", "[S2]"]
 
-    def test_a_given_grounder_reports_on_the_bus_it_was_built_with(self):
-        from fairlib.core.event_bus import AgentEventBus
-        from fairlib.core.events import GroundingAppliedEvent
-        from fairlib.modules.memory.grounding import GroundedContextBuilder
-
+    def test_the_tool_reports_each_retrieval_on_its_bus(self):
         bus = AgentEventBus()
-        seen: list[GroundingAppliedEvent] = []
-        bus.subscribe(GroundingAppliedEvent, seen.append)
-        tool = RAGQueryTool(
-            _FakeRetriever(), grounder=GroundedContextBuilder(event_bus=bus)
-        )
-        _use(tool, "q")
-        assert len(seen) == 1
-        assert seen[0].markers == ("[S1]", "[S2]")
+        seen = _reports(RAGQueryTool(_FakeRetriever(), event_bus=bus), bus)
+        assert [event.markers for event in seen] == [("[S1]", "[S2]")]
+        assert [event.source_count for event in seen] == [2]
 
 
 class TestRAGQueryToolHardening:
@@ -254,3 +263,209 @@ def test_a_typed_retriever_failure_keeps_its_kind():
     assert caught.value.retryable is True
     assert caught.value.tool_name == tool.name
     assert caught.value.__cause__ is error
+
+
+async def _angle_marked(documents, start_index):
+    """A builder of another marker form, which neutralizes that form in a passage."""
+    return marked_block(documents, lambda number: f"<<{number}>>", start_index)
+
+
+class TestACustomGrounder:
+    """The seam: one async function passed to the tool, read back by the verifier."""
+
+    def test_markers_of_its_form_reach_the_verifier_end_to_end(self):
+        retriever = _FakeRetriever(
+            docs=[
+                Document("Rivers flow.", {"url": "https://example.edu/rivers"}),
+                Document("Lakes rest."),
+            ]
+        )
+        tool = RAGQueryTool(retriever, grounder=_angle_marked)
+        rendered = _use(tool, "first")
+        assert "<<1>> Rivers flow." in rendered
+        second = _use(tool, "second")
+        assert "<<3>> Rivers flow." in second
+
+        context = tool.grounded_context
+        assert context is not None
+        assert [s.marker for s in context.sources] == [
+            "<<1>>",
+            "<<2>>",
+            "<<3>>",
+            "<<4>>",
+        ]
+        answer = "Rivers flow <<1>>, lakes rest <<4>>, and seas [S9]."
+        report = asyncio.run(CitationVerifier().verify(answer, context))
+        assert [(c.citation, c.status) for c in report.checks] == [
+            ("<<1>>", CitationCheckStatus.VERIFIED),
+            ("<<4>>", CitationCheckStatus.VERIFIED),
+            ("[S9]", CitationCheckStatus.NOT_FOUND),
+        ]
+        assert report.checks[0].source_marker == "<<1>>"
+
+    def test_the_tool_emits_for_a_builder_that_never_names_the_event(self):
+        bus = AgentEventBus()
+        tool = RAGQueryTool(_FakeRetriever(), grounder=_angle_marked, event_bus=bus)
+        seen = _reports(tool, bus)
+        assert [event.markers for event in seen] == [("<<1>>", "<<2>>")]
+
+    def test_a_failed_emit_is_logged_and_the_answer_stands(self, caplog):
+        class _BrokenBus(AgentEventBus):
+            def emit(self, event):
+                raise RuntimeError("bus down")
+
+        tool = RAGQueryTool(_FakeRetriever(), event_bus=_BrokenBus())
+        with caplog.at_level(logging.ERROR):
+            rendered = _use(tool, "q")
+        assert "[S1]" in rendered
+        assert "GroundingAppliedEvent" in caplog.text
+
+    def test_a_grounder_that_is_not_callable_is_refused_at_wiring(self):
+        with pytest.raises(ConfigurationError, match="grounder"):
+            RAGQueryTool(_FakeRetriever(), grounder="numbered")
+
+    def test_a_grounders_raw_failure_is_typed_and_names_the_tool(self):
+        async def broken(documents, start_index):
+            raise ValueError("no block today")
+
+        tool = RAGQueryTool(_FakeRetriever(), grounder=broken)
+        with pytest.raises(ToolInvocationError) as caught:
+            _use(tool, "q")
+        assert caught.value.tool_name == tool.name
+
+    def test_a_grounder_that_answers_anything_else_is_refused(self):
+        async def text_only(documents, start_index):
+            return "a block"
+
+        tool = RAGQueryTool(_FakeRetriever(), grounder=text_only)
+        with pytest.raises(ToolInvocationError, match="GroundedContext") as caught:
+            _use(tool, "q")
+        assert caught.value.tool_name == tool.name
+
+    def test_a_failed_build_leaves_a_gap_and_the_markers_stay_unique(self):
+        calls = []
+
+        async def fails_once(documents, start_index):
+            calls.append(start_index)
+            if len(calls) == 1:
+                raise ConfigurationError("not yet")
+            return await _angle_marked(documents, start_index)
+
+        tool = RAGQueryTool(_FakeRetriever(), grounder=fails_once)
+        with pytest.raises(ToolInvocationError):
+            _use(tool, "q")
+        assert "<<3>>" in _use(tool, "q")
+        assert calls == [1, 3]
+        context = tool.grounded_context
+        assert context is not None
+        assert [s.marker for s in context.sources] == ["<<3>>", "<<4>>"]
+
+    @pytest.mark.parametrize(
+        "answered_for",
+        [
+            lambda documents: documents[:1],
+            lambda documents: [*documents, Document("An extra passage.")],
+        ],
+        ids=["too_few", "too_many"],
+    )
+    def test_a_grounder_answering_another_source_count_is_refused(self, answered_for):
+        async def miscounts(documents, start_index):
+            return await _angle_marked(answered_for(documents), start_index)
+
+        tool = RAGQueryTool(_FakeRetriever(), grounder=miscounts)
+        with pytest.raises(
+            ToolInvocationError, match="one source per document"
+        ) as caught:
+            _use(tool, "q")
+        assert caught.value.tool_name == tool.name
+        assert tool.grounded_context is None
+
+
+class TestParallelCallsShareTheNumbering:
+    """A builder that suspends must not let two parallel calls share a number."""
+
+    @staticmethod
+    async def _suspending(documents, start_index):
+        await asyncio.sleep(0)
+        return await _angle_marked(documents, start_index)
+
+    def test_parallel_calls_get_distinct_markers(self):
+        tool = RAGQueryTool(_FakeRetriever(), grounder=self._suspending)
+
+        async def parallel():
+            await asyncio.gather(
+                *(tool.acall(RAGQueryInput(query="q")) for _ in range(4))
+            )
+
+        asyncio.run(parallel())
+        context = tool.grounded_context
+        assert context is not None
+        assert [s.marker for s in context.sources] == [f"<<{n}>>" for n in range(1, 9)]
+
+    def test_builds_in_flight_together_get_disjoint_markers(self):
+        """Each build waits for the other to start, so they overlap for certain."""
+        starts = []
+
+        async def parallel():
+            both_started = asyncio.Event()
+
+            async def waits_for_the_other(documents, start_index):
+                starts.append(start_index)
+                if len(starts) == 2:
+                    both_started.set()
+                await asyncio.wait_for(both_started.wait(), timeout=5.0)
+                return await _angle_marked(documents, start_index)
+
+            tool = RAGQueryTool(_FakeRetriever(), grounder=waits_for_the_other)
+            await asyncio.gather(
+                *(tool.acall(RAGQueryInput(query="q")) for _ in range(2))
+            )
+            return tool.grounded_context
+
+        context = asyncio.run(parallel())
+        assert sorted(starts) == [1, 3]
+        assert context is not None
+        assert sorted(s.marker for s in context.sources) == [
+            "<<1>>",
+            "<<2>>",
+            "<<3>>",
+            "<<4>>",
+        ]
+
+    def test_contended_calls_work_on_each_of_several_event_loops(self):
+        tool = RAGQueryTool(_FakeRetriever(), grounder=self._suspending)
+
+        async def parallel():
+            await tool.on_run_start(_run_context())
+            await asyncio.gather(
+                *(tool.acall(RAGQueryInput(query="q")) for _ in range(3))
+            )
+
+        for _ in range(3):
+            asyncio.run(parallel())
+            context = tool.grounded_context
+            assert context is not None
+            assert [s.marker for s in context.sources] == [
+                f"<<{n}>>" for n in range(1, 7)
+            ]
+
+
+def test_the_description_names_no_marker_form():
+    """A custom grounder picks its own form, so the tool's description names none."""
+    assert "[S" not in RAGQueryTool.description
+    assert "Each returned passage carries a marker" in RAGQueryTool.description
+
+
+class TestARetrieverAnswersDocuments:
+    @pytest.mark.parametrize("hit", ["bare chunk", 7, None])
+    def test_a_hit_of_another_type_is_refused_naming_the_tool(self, hit):
+        tool = RAGQueryTool(_FakeRetriever(docs=[Document("fine"), hit]))
+        with pytest.raises(ToolInvocationError, match="Document") as caught:
+            _use(tool, "q")
+        assert caught.value.tool_name == tool.name
+
+    def test_a_refused_answer_numbers_nothing(self):
+        tool = RAGQueryTool(_FakeRetriever(docs=["bare chunk"]))
+        with pytest.raises(ToolInvocationError):
+            _use(tool, "q")
+        assert tool.grounded_context is None

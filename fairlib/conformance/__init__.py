@@ -21,6 +21,7 @@ from fairlib.conformance.callables import (
     ActionVerifierCase,
     AgentBuilderCase,
     CheckerCase,
+    GroundedContextBuilderCase,
     SourceLookupCase,
     ValidatorCase,
 )
@@ -54,6 +55,7 @@ __all__ = [
     "ConformanceReport",
     "CrossEncoderScorerCase",
     "EmbedderCase",
+    "GroundedContextBuilderCase",
     "RetrieverCase",
     "SecurityManagerCase",
     "SourceLookupCase",

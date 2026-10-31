@@ -14,8 +14,8 @@ Overview:
 
 Teaches:
     - AbstractRetriever: the interface the in-memory knowledge base implements
-    - RAGQueryTool(grounder=): the tool numbers its passages with the grounder it is given
-    - GroundedContextBuilder: the grounder, built with the bus it reports on
+    - numbered_sources: the tool's default grounder, one async function
+    - RAGQueryTool(event_bus=): the bus the tool reports each retrieval on
     - GroundingAppliedEvent: the markers the grounder assigned, as each retrieval happens
     - RAGQueryTool.grounded_context: the sources of the latest run, read after arun
     - GroundedContext and GroundedSource: each source's marker, link and text
@@ -65,7 +65,6 @@ from fairlib import (
     Document,
     ExtractedCitation,
     GroundedContext,
-    GroundedContextBuilder,
     GroundedSource,
     GroundingAppliedEvent,
     HuggingFaceAdapter,
@@ -193,19 +192,15 @@ async def main() -> None:
         MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
     )
 
-    # One bus carries both sides: the grounder reports each retrieval on it,
-    # the verifier reports each check on it, and the agent runs on it.
+    # One bus carries both sides: the tool reports each retrieval on it, the
+    # verifier reports each check on it, and the agent runs on it.
     bus = AgentEventBus()
     bus.subscribe(GroundingAppliedEvent, on_grounding_applied)
     bus.subscribe(CitationVerificationEvent, on_citation_verification)
 
-    # The agent's anatomy: one RAG tool with its grounder, an executor,
-    # memory, and a planner.
-    rag_tool = RAGQueryTool(
-        InMemoryRetriever(KNOWLEDGE_BASE),
-        top_k=2,
-        grounder=GroundedContextBuilder(event_bus=bus),
-    )
+    # The agent's anatomy: one RAG tool numbering its passages with
+    # numbered_sources, its default grounder, an executor, memory, and a planner.
+    rag_tool = RAGQueryTool(InMemoryRetriever(KNOWLEDGE_BASE), top_k=2, event_bus=bus)
     tool_registry = ToolRegistry()
     tool_registry.register_tool(rag_tool)
     planner = ReActPlanner(llm, tool_registry)
@@ -268,7 +263,7 @@ async def main() -> None:
             print("  none")
         for citation in citations:
             if citation.kind is CitationKind.MARKER:
-                print(f"  marker {citation.text} -> source {citation.marker_index}")
+                print(f"  marker {citation.marker}")
             else:
                 print(f"  {citation.kind.value} {citation.locator}")
 

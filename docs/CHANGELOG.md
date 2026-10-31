@@ -11,6 +11,36 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- **Breaking:** `AbstractGroundedContextBuilder` does not exist. `GroundedContextBuilder` in `fairlib.core.interfaces.grounding`,
+  and at the root, is `Callable[[Sequence[Document], int], Awaitable[GroundedContext]]`, called with `documents` and
+  `start_index`. Its docstring holds a builder's rules: one `GroundedSource` per document in order, markers that are distinct
+  and do not collide across calls, each marker in `prompt_block`, a marker that is a distinctive token, passages framed as data
+  with a marker of another source in one neutralized, empty input answered with no sources, and a typed refusal of what cannot
+  be built. Migration: `class X(AbstractGroundedContextBuilder)` with `def build(self, documents, *, start_index=1)` is
+  `async def x(documents, start_index)`, dropping `index=` from each `GroundedSource`.
+- **Breaking:** The shipped builder is the async function `numbered_sources(documents, start_index=1)` in
+  `fairlib.modules.memory.grounding`, at the root. Its block is a cite-only instruction, then each source's marker, escaped text
+  and `END_SOURCE` between `BEGIN_GROUNDED_SOURCES` and `END_GROUNDED_SOURCES`. It refuses a `start_index` below 1 and an item
+  that is not a `Document` with `ConfigurationError`. Migration:
+  `GroundedContextBuilder().build(documents, start_index=n)` is `await numbered_sources(documents, n)`.
+- **Breaking:** `RAGQueryTool` awaits its grounder, `numbered_sources` by default, and owns the event: it takes `event_bus=` and
+  emits `GroundingAppliedEvent` on it after the grounder answers, whichever grounder that is, logging a failed emit rather than
+  raising it. A grounder that is not callable is refused at construction with `ConfigurationError`. A grounder that raises,
+  answers anything but a `GroundedContext`, or answers other than one source per document, and a retriever hit that is not a
+  `Document`, raise `ToolInvocationError` naming the tool. Numbers are reserved before the grounder runs, so builds of parallel
+  retrievals overlap and get disjoint markers, and a grounder that raises leaves a gap in the numbers. The tool's description
+  says "Each returned passage carries a marker; cite only those markers and do not invent sources.", which holds for any marker
+  form. Migration: `RAGQueryTool(retriever, grounder=GroundedContextBuilder(event_bus=bus))` is
+  `RAGQueryTool(retriever, event_bus=bus)`, and a retriever that answers `str` hits answers `Document`s.
+- **Breaking:** Citations are read from the context's own markers. `extract_citations(text, markers=())` reads each of `markers`
+  verbatim, longest first, and the `[S<n>]` grammar reads as canonical `[S<n>]` markers, so an invented `[S9]` is `not_found` and
+  an invented marker of another form is not seen. `CitationVerifier.verify` passes the context's markers. Migration:
+  `ExtractedCitation.marker_index` is `ExtractedCitation.marker`, the marker text, and None for a group the grammar cannot read;
+  `GroundedContext.source_by_index(n)` is `source_by_marker("[S<n>]")`; `GroundedSource.index` does not exist. `GroundedSource`
+  refuses a marker that is not a `str` or is empty with `ConfigurationError`.
+- **Breaking:** `documents_from_hits` does not exist. A retriever's answer is `Document`s by contract.
+- New: `escape_grounding_delimiters` is exported at the root, so a custom builder can neutralize the `[S<n>]` family and the
+  delimiter tokens in a passage.
 - **Breaking:** `AbstractSourceLookup` does not exist. `SourceLookup` in `fairlib.core.interfaces.grounding` is
   `Callable[[str], Awaitable[SourceLookupResult]]`: it answers found, absent or unavailable, and an unreachable source answers
   unavailable, never a raise. Migration: `class X(AbstractSourceLookup)` with `def lookup(self, locator)` is
@@ -38,11 +68,13 @@ project follows Semantic Versioning 2.0.0 as
 - **Breaking:** `Validator` lives in `fairlib.core.interfaces.validator`, and `fairlib.core.events` does not hold it.
   `Verdict` stays in `fairlib.core.events`. Migration: `from fairlib.core.events import Validator` is
   `from fairlib.core.interfaces.validator import Validator`; `from fairlib import Validator` is unchanged.
-- New: `check_conformance` runs five callable suites, named by `ActionVerifierCase`, `ValidatorCase`, `CheckerCase`,
-  `AgentBuilderCase` and `SourceLookupCase`, each with the shared arm and the contract's own rows. A `SourceLookupCase` names
-  at least one locator, or `ConfigurationError`, and its suite calls the lookup only with locators the case names. Their minimal
-  partners are `minimal_action_verifier`, `minimal_validator`, `minimal_checker`, `minimal_agent_builder` and
-  `minimal_source_lookup` in `fairlib.conformance.partners`.
+- New: `check_conformance` runs six callable suites, named by `ActionVerifierCase`, `ValidatorCase`, `CheckerCase`,
+  `AgentBuilderCase`, `SourceLookupCase` and `GroundedContextBuilderCase`, each with the shared arm and the contract's own rows.
+  A `SourceLookupCase` names at least one locator, or `ConfigurationError`, and its suite calls the lookup only with locators the
+  case names. The `GroundedContextBuilderCase` rows hold for any marker form and read the markers back through
+  `extract_citations` and `source_by_marker`. Their minimal partners are `minimal_action_verifier`, `minimal_validator`,
+  `minimal_checker`, `minimal_agent_builder`, `minimal_source_lookup` and `minimal_grounded_context_builder` in
+  `fairlib.conformance.partners`.
 - **Breaking:** `CallableContract.arguments` is a callable of the case and a scratch directory that gives the positional
   samples, and `CallableCase` takes `never_fails`, which reads the row `failure_is_typed` as not applicable. A case that sets
   it and gives `failing_arguments` is refused with `ConfigurationError`.
@@ -372,7 +404,7 @@ project follows Semantic Versioning 2.0.0 as
 - New demos: `demos/rag/demo_document_upload.py` shows a document upload end to end (upload settings set through
   `settings_overlay`, OCR of a scanned PDF at two `ocr_dpi` values, `DocumentProcessingError` for an unsupported type
   and for an upload over `limits.documents.max_upload_mb`, and an agent answering from the uploads);
-  `demos/rag/demo_custom_grounding.py` implements `AbstractGroundedContextBuilder` with a one-line-per-source block and
+  `demos/rag/demo_custom_grounding.py` writes a `GroundedContextBuilder` with a one-line-per-source block and
   verifies the answer's citations with `CitationVerifier`.
 - **Breaking:** `repeated_call_threshold` of 1 is refused with `ConfigurationError`, in
   `agent.loop_guard.repeated_call_threshold` and in the `SimpleAgent` keyword: one call is not a repeat, so the guard
@@ -475,10 +507,10 @@ project follows Semantic Versioning 2.0.0 as
   different redirect on every call, so the repeated-call guard never trips there. `demos/events/demo_event_bus.py`,
   `demos/security/demo_bounded_tool_evaluation.py` and `demos/autograders/autograder_common.py` print a trip's step,
   count and threshold.
-- `demos/rag/demo_two_sided_grounding.py` passes `RAGQueryTool` its `GroundedContextBuilder` explicitly, prints
-  `GroundingAppliedEvent` and `CitationVerificationEvent` from the agent's bus, reads `GroundedContext` and
-  `GroundedSource` by type, extracts each answer's citations with `extract_citations`, verifies them with an
-  `AbstractSourceLookup` of its own (a link catalog answering with `SourceLookupResult`), and shows
+- `demos/rag/demo_two_sided_grounding.py` passes `RAGQueryTool` the agent's bus, prints
+  `GroundingAppliedEvent` and `CitationVerificationEvent` from it, reads `GroundedContext` and
+  `GroundedSource` by type, extracts each answer's citations with `extract_citations`, verifies them with a
+  `SourceLookup` of its own (a link catalog answering with `SourceLookupResult`), and shows
   `CitationVerificationError` when the catalog file is missing.
 - `demos/reliability/demo_arun_validator.py` passes `arun(similarity_threshold=)` and shows stalled rewrites tripping
   it, and a validator that raises ending the run with `ValidatorError`. `demos/reliability/demo_action_verifier.py`
@@ -4165,9 +4197,6 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Removed
 
-- **Breaking:** `RAGQueryTool` takes no `event_bus=`: it was read only when no grounder was given, so passing both
-  dropped the bus. Pass a grounder built with the bus. Migration: `RAGQueryTool(retriever, event_bus=bus)` becomes
-  `RAGQueryTool(retriever, grounder=GroundedContextBuilder(event_bus=bus))`; the old keyword raises TypeError.
 - **Breaking:** `CompositeToolRegistry.get_tools_from_registry`, `registry_count`, `tool_count` and `__len__` are
   removed: nothing read them. Migration: read `get_all_tools()` for the merged catalog, or ask the registry you hold
   for its own tools.

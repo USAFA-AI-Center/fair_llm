@@ -4,10 +4,11 @@
 
 RAGQueryTool gives an agent a search over a knowledge base (a vector store
 behind an AbstractRetriever). It takes a natural language query, retrieves
-the most similar passages, numbers them [S1], [S2], ... in the observation,
-and asks the model to cite only those markers so a CitationVerifier can
-check the answer afterwards. The numbering is run-scoped: on_run_start,
-which the executor awaits under each new run id, restarts it at [S1].
+the most similar passages, hands them to its grounder, which writes the
+observation's block and gives each passage a marker, and reports the markers on
+its bus, so a CitationVerifier can check the answer afterwards. The numbering is
+run-scoped: on_run_start, which the executor awaits under each new run id,
+restarts it at the first source.
 """
 
 import threading
@@ -16,15 +17,22 @@ from typing import Optional
 from pydantic import BaseModel, Field
 
 from fairlib import AbstractRetriever, AbstractTool
-from fairlib.core.errors import FairlibError, ToolInvocationError
-from fairlib.core.grounding import GroundedContext, GroundedSource, documents_from_hits
-from fairlib.core.interfaces.grounding import AbstractGroundedContextBuilder
+from fairlib.core.errors import (
+    ConfigurationError,
+    FairlibError,
+    ToolInvocationError,
+)
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import GroundingAppliedEvent
+from fairlib.core.grounding import GroundedContext, GroundedSource
+from fairlib.core.interfaces.grounding import GroundedContextBuilder
 from fairlib.core.limits import (
     bounded,
     exact_isinstance,
     exception_text,
     exception_type_name,
     limit,
+    type_name,
 )
 from fairlib.core.log import get_logger
 from fairlib.core.text_hygiene import strip_invisible_text
@@ -35,7 +43,7 @@ from fairlib.core.types import (
     ToolOutput,
     ToolRunContext,
 )
-from fairlib.modules.memory.grounding import GroundedContextBuilder
+from fairlib.modules.memory.grounding import numbered_sources
 
 # Configure a logger for this specific module
 logger = get_logger(__name__)
@@ -57,13 +65,13 @@ class RAGQueryTool(AbstractTool):
     # The description helps the agent's planner understand when to use this tool.
     description = (
         "Searches the knowledge base to verify claims or find information "
-        "relevant to a topic. Returned passages are numbered [S1], [S2], ...; "
+        "relevant to a topic. Each returned passage carries a marker; "
         "cite only those markers and do not invent sources."
     )
     input_schema = RAGQueryInput
     output_schema = TextResult
     # Retrieval only reads the vector store; the run marker state is lock
-    # guarded so parallel READ_ONLY batches cannot assign duplicate [S#].
+    # guarded so parallel READ_ONLY batches cannot assign a marker twice.
     side_effect = SideEffect.READ_ONLY
 
     def __init__(
@@ -71,24 +79,32 @@ class RAGQueryTool(AbstractTool):
         retriever: AbstractRetriever,
         top_k: int = 2,
         *,
-        grounder: AbstractGroundedContextBuilder | None = None,
+        grounder: GroundedContextBuilder = numbered_sources,
+        event_bus: Optional[AgentEventBus] = None,
     ) -> None:
         """
         Args:
             retriever: The retriever that queries the vector store.
             top_k: The number of results to return.
-            grounder: Optional builder that numbers hits and adds a cite-only
-                instruction. The default, GroundedContextBuilder(), has no bus
-                and reports no GroundingAppliedEvent; pass
-                GroundedContextBuilder(event_bus=bus) to report on bus.
+            grounder: The builder that gives hits their markers and writes the
+                block the model reads.
+            event_bus: The bus each retrieval's GroundingAppliedEvent is emitted
+                on, whichever builder answered. With None, nothing is reported.
+
+        Raises:
+            ConfigurationError: When grounder is not callable.
         """
+        if not callable(grounder):
+            raise ConfigurationError(
+                f"RAGQueryTool's grounder is a GroundedContextBuilder, an async "
+                f"callable; got a {type_name(grounder)}."
+            )
         self.retriever = retriever
         self.top_k = top_k
-        self.grounder = grounder or GroundedContextBuilder()
+        self.grounder = grounder
+        self._event_bus = event_bus
         self._session_sources: list[GroundedSource] = []
         self._next_index = 1
-        # A threading.Lock rather than asyncio.Lock: marker assignment has no
-        # await points, and an asyncio.Lock would bind to one event loop.
         self._session_lock = threading.Lock()
 
     @property
@@ -140,13 +156,15 @@ class RAGQueryTool(AbstractTool):
             tool_input: The query carrying the natural language claim to verify.
 
         Returns:
-            A TextResult containing the retrieved information numbered [S1]..,
-            or a message indicating that no relevant information was found.
+            A TextResult containing the grounder's block, or a message
+            indicating that no relevant information was found.
 
         Raises:
-            ToolInvocationError: when the retriever fails, through
+            ToolInvocationError: when the retriever or the grounder fails, through
                 ToolInvocationError.wrap, so a typed model failure inside
-                retrieval keeps its kind and retryability.
+                retrieval keeps its kind and retryability; when a hit is not a
+                Document; and when the grounder answers anything but a
+                GroundedContext with one source per document.
         """
         query = tool_input.query
         logger.info("Querying knowledge base for: '%s'", query)
@@ -172,20 +190,64 @@ class RAGQueryTool(AbstractTool):
         # numbered and framed by the grounder, so a poisoned document cannot
         # smuggle an invisible payload or an unbounded chunk into the grounded
         # observation. Metadata (including any source locator) is preserved.
-        cleaned = [
-            Document(
-                page_content=self._clean_body(doc.page_content or ""),
-                metadata=doc.metadata,
+        cleaned: list[Document] = []
+        for hit in results:
+            if not exact_isinstance(hit, Document):
+                raise ToolInvocationError(
+                    f"Tool '{self.name}': a retriever answers Documents; "
+                    f"got a {type_name(hit)}.",
+                    tool_name=self.name,
+                )
+            cleaned.append(
+                Document(
+                    page_content=self._clean_body(hit.page_content or ""),
+                    metadata=hit.metadata,
+                )
             )
-            for doc in documents_from_hits(results)
-        ]
-        # Serialize marker assignment: ToolExecutor may run READ_ONLY tools in
-        # parallel on this shared instance.
+        # Reserve the numbers before the build: ToolExecutor may run READ_ONLY tools
+        # in parallel on this shared instance, and a builder can suspend. A grounder
+        # that raises leaves a gap in the numbers, and markers stay unique.
         with self._session_lock:
-            context = self.grounder.build(cleaned, start_index=self._next_index)
+            start = self._next_index
+            self._next_index += len(cleaned)
+        context = await self._grounded(cleaned, start)
+        with self._session_lock:
             self._session_sources.extend(context.sources)
-            self._next_index += len(context.sources)
-            prompt_block = context.prompt_block
+        self._emit(context)
         return TextResult(
-            result="The following information was found:\n" + prompt_block
+            result="The following information was found:\n" + context.prompt_block
         )
+
+    async def _grounded(self, documents: list[Document], start: int) -> GroundedContext:
+        """The grounder's answer from start, or a typed failure naming this tool."""
+        try:
+            context = await self.grounder(documents, start)
+        except Exception as exc:
+            raise ToolInvocationError.wrap(self.name, exc) from exc
+        if not exact_isinstance(context, GroundedContext):
+            raise ToolInvocationError(
+                f"Tool '{self.name}': a grounder answers a GroundedContext; "
+                f"got a {type_name(context)}.",
+                tool_name=self.name,
+            )
+        if len(context.sources) != len(documents):
+            raise ToolInvocationError(
+                f"Tool '{self.name}': a grounder answers one source per document; "
+                f"got {len(context.sources)} for {len(documents)}.",
+                tool_name=self.name,
+            )
+        return context
+
+    def _emit(self, context: GroundedContext) -> None:
+        """Report what the grounder assigned; a failure to report is logged, not raised."""
+        if self._event_bus is None:
+            return
+        try:
+            self._event_bus.emit(
+                GroundingAppliedEvent(
+                    source_count=len(context.sources),
+                    markers=tuple(source.marker for source in context.sources),
+                )
+            )
+        except Exception:
+            logger.exception("Failed to emit GroundingAppliedEvent.")

@@ -10,12 +10,16 @@ from fairlib.conformance._runner import ConformanceCase, Suite, run_suite
 from fairlib.conformance.callables import ACTION_VERIFIER_SUITE as _ACTION_VERIFIERS
 from fairlib.conformance.callables import AGENT_BUILDER_SUITE as _AGENT_BUILDERS
 from fairlib.conformance.callables import CHECKER_SUITE as _CHECKERS
+from fairlib.conformance.callables import (
+    GROUNDED_CONTEXT_BUILDER_SUITE as _GROUNDED_CONTEXT_BUILDERS,
+)
 from fairlib.conformance.callables import SOURCE_LOOKUP_SUITE as _SOURCE_LOOKUPS
 from fairlib.conformance.callables import VALIDATOR_SUITE as _VALIDATORS
 from fairlib.conformance.callables import (
     ActionVerifierCase,
     AgentBuilderCase,
     CheckerCase,
+    GroundedContextBuilderCase,
     SourceLookupCase,
     ValidatorCase,
 )
@@ -39,6 +43,7 @@ _SUITES: Dict[type, Suite] = {
     CheckerCase: _CHECKERS,
     CrossEncoderScorerCase: _SCORERS,
     EmbedderCase: _EMBEDDERS,
+    GroundedContextBuilderCase: _GROUNDED_CONTEXT_BUILDERS,
     RetrieverCase: _RETRIEVERS,
     SecurityManagerCase: _SECURITY_MANAGERS,
     SourceLookupCase: _SOURCE_LOOKUPS,

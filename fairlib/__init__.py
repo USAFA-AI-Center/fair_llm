@@ -149,7 +149,7 @@ _LAZY_LOAD_MAP = {
     "VerificationContext": "fairlib.core.types",
     "VerificationResult": "fairlib.core.types",
     # Two-sided RAG grounding
-    "AbstractGroundedContextBuilder": "fairlib.core.interfaces.grounding",
+    "GroundedContextBuilder": "fairlib.core.interfaces.grounding",
     "SourceLookup": "fairlib.core.interfaces.grounding",
     "CitationCheck": "fairlib.core.grounding",
     "CitationCheckStatus": "fairlib.core.grounding",
@@ -160,8 +160,9 @@ _LAZY_LOAD_MAP = {
     "GroundedSource": "fairlib.core.grounding",
     "SourceLookupResult": "fairlib.core.grounding",
     "SourceLookupStatus": "fairlib.core.grounding",
+    "escape_grounding_delimiters": "fairlib.core.grounding",
     "extract_citations": "fairlib.core.grounding",
-    "GroundedContextBuilder": "fairlib.modules.memory.grounding",
+    "numbered_sources": "fairlib.modules.memory.grounding",
     "CitationVerifier": "fairlib.modules.memory.citation_verifier",
     # Lifecycle hooks
     "AbstractLifecycleHooks": "fairlib.core.interfaces.lifecycle_hooks",
@@ -366,6 +367,7 @@ _LAZY_LOAD_MAP = {
     "CheckerCase": "fairlib.conformance",
     "AgentBuilderCase": "fairlib.conformance",
     "SourceLookupCase": "fairlib.conformance",
+    "GroundedContextBuilderCase": "fairlib.conformance",
     "check_conformance": "fairlib.conformance",
     # Evaluation
     "TaskSpec": "fairlib.core.types",
@@ -507,7 +509,7 @@ __all__ = [
     "ActionVerifier",
     "VerificationContext",
     "VerificationResult",
-    "AbstractGroundedContextBuilder",
+    "GroundedContextBuilder",
     "SourceLookup",
     "CitationCheck",
     "CitationCheckStatus",
@@ -518,8 +520,9 @@ __all__ = [
     "GroundedSource",
     "SourceLookupResult",
     "SourceLookupStatus",
+    "escape_grounding_delimiters",
     "extract_citations",
-    "GroundedContextBuilder",
+    "numbered_sources",
     "CitationVerifier",
     "AbstractLifecycleHooks",
     "CallableLifecycleHooks",
@@ -720,6 +723,7 @@ __all__ = [
     "CheckerCase",
     "AgentBuilderCase",
     "SourceLookupCase",
+    "GroundedContextBuilderCase",
     "check_conformance",
     # Evaluation
     "TaskSpec",
@@ -844,7 +848,7 @@ if TYPE_CHECKING:
     from fairlib.core.interfaces.validator import Validator
     from fairlib.core.types import VerificationContext, VerificationResult
     from fairlib.core.interfaces.grounding import (
-        AbstractGroundedContextBuilder,
+        GroundedContextBuilder,
         SourceLookup,
     )
     from fairlib.core.grounding import (
@@ -857,6 +861,7 @@ if TYPE_CHECKING:
         GroundedSource,
         SourceLookupResult,
         SourceLookupStatus,
+        escape_grounding_delimiters,
         extract_citations,
     )
     from fairlib.core.interfaces.lifecycle_hooks import (
@@ -912,7 +917,7 @@ if TYPE_CHECKING:
     from fairlib.modules.memory.embedder import SentenceTransformerEmbedder
     from fairlib.modules.memory.retriever import SimpleRetriever
     from fairlib.modules.memory.retriever_rerank import CrossEncoderRerankingRetriever
-    from fairlib.modules.memory.grounding import GroundedContextBuilder
+    from fairlib.modules.memory.grounding import numbered_sources
     from fairlib.modules.memory.citation_verifier import CitationVerifier
     from fairlib.utils.chunking import FixedSizeChunker
     from fairlib.core.interfaces.chunking import ChunkingStrategy
@@ -1039,6 +1044,7 @@ if TYPE_CHECKING:
         CheckerCase,
         AgentBuilderCase,
         SourceLookupCase,
+        GroundedContextBuilderCase,
         check_conformance,
     )
 

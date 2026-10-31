@@ -4,29 +4,31 @@ Write your own grounder: present retrieved passages your way, keep citations che
 
 Overview:
     RAGQueryTool hands every batch of retrieved passages to a grounder,
-    which numbers them as sources and writes the block the model reads. The
-    demo implements AbstractGroundedContextBuilder with a compact
-    presentation, one line per source naming the file it came from, and
-    passes it to RAGQueryTool(grounder=). An agent answers a question that
-    needs two of the passages; the demo prints the source block as the model
-    read it in its rendered prompt, then checks the answer's citations with
-    CitationVerifier against the sources the builder numbered.
+    which gives them markers as sources and writes the block the model reads.
+    A grounder is one async function, a GroundedContextBuilder. The demo
+    writes one with a compact presentation, one line per source naming the
+    file it came from, and passes it to RAGQueryTool(grounder=). An agent
+    answers a question that needs two of the passages; the demo prints the
+    source block as the model read it in its rendered prompt, then checks the
+    answer's citations with CitationVerifier against the sources the builder
+    returned.
 
 Teaches:
-    - AbstractGroundedContextBuilder.build(documents, start_index=): the
-        method a grounder implements
-    - GroundedSource: one per document, numbered start_index plus its
-        offset, with the marker [S<n>]; a later search in the same run
-        continues the numbering through start_index
+    - GroundedContextBuilder: async def of (documents, start_index), the
+        function a grounder is
+    - GroundedSource: one per document, each with a marker no other source
+        has; a later search in the same run continues through start_index
     - GroundedContext: the sources plus prompt_block, the text the tool
         returns to the model
+    - escape_grounding_delimiters: neutralizes a marker written inside a
+        passage, so retrieved text cannot forge a citation
     - RAGQueryTool(grounder=): the seam the builder is passed to
     - RAGQueryTool.grounded_context: the sources of the latest run, read
         after arun
     - capture_rendered_prompt=True and ModelRequestEvent.rendered: the exact
         text the model read, where the builder's block appears
-    - CitationVerifier.verify: resolves each [S<n>] in the answer to the
-        source the builder numbered
+    - CitationVerifier.verify: reads each source's marker in the answer and
+        resolves it to that source
 
 You will see:
     The question, the source block exactly as it appears in the model's
@@ -47,7 +49,6 @@ import os
 from typing import Sequence
 
 from fairlib import (
-    AbstractGroundedContextBuilder,
     CitationVerifier,
     Document,
     GroundedContext,
@@ -64,6 +65,7 @@ from fairlib import (
     ToolExecutor,
     ToolRegistry,
     WorkingMemory,
+    escape_grounding_delimiters,
 )
 
 # The 14B is the default: the 7B answers from the passages but leaves the
@@ -99,40 +101,33 @@ KNOWLEDGE_BASE = [
 ]
 
 
-class OneLinePerSource(AbstractGroundedContextBuilder):
+async def one_line_per_source(
+    documents: Sequence[Document], start_index: int
+) -> GroundedContext:
     """Present each retrieved passage on one line: marker, file name, quoted text.
 
-    It keeps the rules RAGQueryTool and CitationVerifier rely on: one
-    GroundedSource per document, numbered start_index plus its offset, each
-    with the marker [S<n>], the only form a citation is read in. Framing the
-    passages as data, not instructions, is the builder's job too, so the
-    header says so.
+    It keeps what the contract asks: one GroundedSource per document, in order;
+    a marker that start_index keeps from colliding with an earlier call's; each
+    marker in the block; and the passages framed as data, with any marker
+    written inside one neutralized. A marker can take any distinctive form. This
+    one is [S<n>], the form numbered_sources and the citation grammar read.
     """
-
-    def build(
-        self,
-        documents: Sequence[Document],
-        *,
-        start_index: int = 1,
-    ) -> GroundedContext:
-        sources = []
-        lines = [SOURCES_HEADER]
-        for offset, document in enumerate(documents):
-            index = start_index + offset
-            marker = f"[S{index}]"
-            file_name = document.metadata.get("source", "unknown file")
-            one_line = " ".join(document.page_content.split())
-            lines.append(f'{marker} {file_name}: "{one_line}"')
-            sources.append(
-                GroundedSource(
-                    marker=marker,
-                    content=document.page_content,
-                    metadata=dict(document.metadata),
-                    index=index,
-                )
+    sources = []
+    lines = [SOURCES_HEADER]
+    for offset, document in enumerate(documents):
+        marker = f"[S{start_index + offset}]"
+        file_name = document.metadata.get("source", "unknown file")
+        one_line = " ".join(escape_grounding_delimiters(document.page_content).split())
+        lines.append(f'{marker} {file_name}: "{one_line}"')
+        sources.append(
+            GroundedSource(
+                marker=marker,
+                content=document.page_content,
+                metadata=dict(document.metadata),
             )
-        lines.append(SOURCES_FOOTER)
-        return GroundedContext(sources=tuple(sources), prompt_block="\n".join(lines))
+        )
+    lines.append(SOURCES_FOOTER)
+    return GroundedContext(sources=tuple(sources), prompt_block="\n".join(lines))
 
 
 def build_agent(llm: HuggingFaceAdapter, rag_tool: RAGQueryTool) -> SimpleAgent:
@@ -161,7 +156,7 @@ async def main() -> None:
     store = InMemoryVectorStore(SentenceTransformerEmbedder())
     await store.aadd_documents(KNOWLEDGE_BASE)
     rag_tool = RAGQueryTool(
-        SimpleRetriever(store), top_k=3, grounder=OneLinePerSource()
+        SimpleRetriever(store), top_k=3, grounder=one_line_per_source
     )
     agent = build_agent(llm, rag_tool)
     requests: list[ModelRequestEvent] = []
@@ -177,17 +172,18 @@ async def main() -> None:
     # it the block the builder wrote.
     rendered = requests[-1].rendered or ""
     start = rendered.find(SOURCES_HEADER)
-    end = rendered.find(SOURCES_FOOTER, start) + len(SOURCES_FOOTER)
     print("\nThe source block in the model's rendered prompt:")
     if start == -1:
         print("  (the agent answered without searching)")
-    for line in rendered[start:end].splitlines():
-        print(f"    | {line}")
+    else:
+        end = rendered.find(SOURCES_FOOTER, start) + len(SOURCES_FOOTER)
+        for line in rendered[start:end].splitlines():
+            print(f"    | {line}")
 
     print(f"\nAgent: {answer}")
 
-    # The verifier resolves each [S<n>] by its number against the sources
-    # the builder returned during this run.
+    # The verifier reads the markers of the sources the builder returned
+    # during this run, and resolves each one it finds in the answer.
     context = rag_tool.grounded_context
     if context is None:
         print("\nNo search ran, so there is nothing to verify.")

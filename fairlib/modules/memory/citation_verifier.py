@@ -48,8 +48,10 @@ class CitationVerifier:
     ) -> CitationReport:
         """Check extracted citations against the injected allowed set.
 
-        Any citation that resolves to an injected source is verified when
-        no lookup is configured (marker or locator alike). When a lookup is
+        The context's markers are read from the text verbatim, and the [S<n>]
+        family by its grammar, as extract_citations does. Any citation that
+        resolves to an injected source is verified when no lookup is configured
+        (marker or locator alike). When a lookup is
         provided, sources with external locators are also checked for
         reachability (found / source_unreachable / could_not_check), one
         after another, each locator once.
@@ -59,7 +61,9 @@ class CitationVerifier:
                 egress refusal or a timeout (both read as unavailable), or
                 answers anything but a SourceLookupResult.
         """
-        extracted = extract_citations(text)
+        extracted = extract_citations(
+            text, markers=tuple(source.marker for source in context.sources)
+        )
         lookup_cache: dict[str, SourceLookupResult] = {}
         checks = [
             await self._check_one(
@@ -80,13 +84,13 @@ class CitationVerifier:
         lookup_cache: dict[str, SourceLookupResult],
     ) -> CitationCheck:
         if item.kind is CitationKind.MARKER:
-            if item.marker_index is None:
+            if item.marker is None:
                 return CitationCheck(
                     citation=item.text,
                     status=CitationCheckStatus.NOT_FOUND,
-                    reason="Marker had no index.",
+                    reason="Marker group could not be read.",
                 )
-            source = context.source_by_index(item.marker_index)
+            source = context.source_by_marker(item.marker)
             if source is None:
                 return CitationCheck(
                     citation=item.text,

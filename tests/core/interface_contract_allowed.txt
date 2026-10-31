@@ -44,7 +44,6 @@ communicator.py::AbstractCommunicator.receive_message+areceive_message::sync-twi
 communicator.py::AbstractCommunicator.receive_message::sync-method
 communicator.py::AbstractCommunicator.send_message+asend_message::sync-twin
 communicator.py::AbstractCommunicator.send_message::sync-method
-grounding.py::AbstractGroundedContextBuilder.build::sync-method
 lifecycle_hooks.py::<module>::file-length
 lifecycle_hooks.py::AbstractLifecycleHooks.post_tool::method-docstring
 lifecycle_hooks.py::AbstractLifecycleHooks.post_tool::working-body

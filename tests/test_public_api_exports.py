@@ -51,17 +51,23 @@ def test_version_importable_from_fairlib() -> None:
 
 
 def test_grounding_types_importable_from_fairlib() -> None:
+    import fairlib
     from fairlib import (
         CitationCheckStatus,
         CitationVerificationError,
         CitationVerifier,
         GroundedContextBuilder,
+        escape_grounding_delimiters,
         extract_citations,
+        numbered_sources,
     )
 
     assert CitationCheckStatus.VERIFIED.value == "verified"
     assert callable(extract_citations)
+    assert callable(numbered_sources)
+    assert callable(escape_grounding_delimiters)
     assert GroundedContextBuilder is not None
+    assert not hasattr(fairlib, "AbstractGroundedContextBuilder")
     assert CitationVerifier is not None
     assert issubclass(CitationVerificationError, Exception)
 

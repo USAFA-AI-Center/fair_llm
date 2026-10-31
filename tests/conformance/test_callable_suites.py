@@ -8,7 +8,7 @@ import os
 import stat
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 import pytest
 
@@ -18,6 +18,7 @@ from fairlib.conformance import (
     CheckerCase,
     CheckStatus,
     ConformanceReport,
+    GroundedContextBuilderCase,
     SourceLookupCase,
     ValidatorCase,
     check_conformance,
@@ -27,22 +28,29 @@ from fairlib.conformance.partners import (
     minimal_action_verifier,
     minimal_agent_builder,
     minimal_checker,
+    minimal_grounded_context_builder,
     minimal_source_lookup,
     minimal_validator,
 )
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import Verdict
-from fairlib.core.grounding import SourceLookupResult, SourceLookupStatus
+from fairlib.core.grounding import (
+    GroundedContext,
+    SourceLookupResult,
+    SourceLookupStatus,
+)
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.types import (
     CheckContext,
     CheckResult,
+    Document,
     TaskSpec,
     TextResult,
     VerificationContext,
     VerificationResult,
 )
+from tests.conftest import marked_block
 
 
 def _status(report: ConformanceReport, check: str) -> CheckStatus:
@@ -99,6 +107,13 @@ async def _builder_report(subject: Any, **kwargs: Any) -> ConformanceReport:
     )
 
 
+async def _grounder_report(subject: Any, **kwargs: Any) -> ConformanceReport:
+    kwargs.setdefault("never_fails", True)
+    return await check_conformance(
+        GroundedContextBuilderCase(make=lambda: subject, timeout_seconds=5.0, **kwargs)
+    )
+
+
 async def _lookup_report(subject: Any, **kwargs: Any) -> ConformanceReport:
     kwargs.setdefault("found", "minimal://found")
     kwargs.setdefault("absent", "minimal://absent")
@@ -145,6 +160,13 @@ async def test_the_minimal_source_lookup_conforms() -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_minimal_grounded_context_builder_conforms() -> None:
+    report = await _grounder_report(minimal_grounded_context_builder)
+    assert report.ok, report.render()
+    assert report.interface == "GroundedContextBuilder"
+
+
+@pytest.mark.asyncio
 async def test_the_adopters_checker_needs_only_make_and_its_declaration() -> None:
     async def check(context: CheckContext) -> CheckResult:
         return CheckResult(passed="42" in context.answer)
@@ -155,8 +177,14 @@ async def test_the_adopters_checker_needs_only_make_and_its_declaration() -> Non
 
 @pytest.mark.parametrize(
     "report_for",
-    [_action_report, _validator_report, _checker_report, _lookup_report],
-    ids=["action_verifier", "validator", "checker", "source_lookup"],
+    [
+        _action_report,
+        _validator_report,
+        _checker_report,
+        _lookup_report,
+        _grounder_report,
+    ],
+    ids=["action_verifier", "validator", "checker", "source_lookup", "grounder"],
 )
 @pytest.mark.asyncio
 async def test_a_case_with_no_declaration_leaves_the_failure_row_not_observed(
@@ -167,6 +195,7 @@ async def test_a_case_with_no_declaration_leaves_the_failure_row_not_observed(
         _validator_report: minimal_validator,
         _checker_report: minimal_checker,
         _lookup_report: minimal_source_lookup,
+        _grounder_report: minimal_grounded_context_builder,
     }
     report = await report_for(subjects[report_for], never_fails=False)
     assert _status(report, "failure_is_typed") is CheckStatus.NOT_OBSERVED
@@ -181,8 +210,14 @@ async def test_never_fails_reads_the_failure_row_not_applicable() -> None:
 
 @pytest.mark.parametrize(
     "case_type",
-    [ActionVerifierCase, ValidatorCase, CheckerCase, AgentBuilderCase],
-    ids=["action_verifier", "validator", "checker", "agent_builder"],
+    [
+        ActionVerifierCase,
+        ValidatorCase,
+        CheckerCase,
+        AgentBuilderCase,
+        GroundedContextBuilderCase,
+    ],
+    ids=["action_verifier", "validator", "checker", "agent_builder", "grounder"],
 )
 def test_a_case_that_never_fails_and_gives_a_failing_sample_is_refused(
     case_type: Any,
@@ -668,8 +703,14 @@ async def _raises_raw(*arguments: Any) -> Any:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "report_for",
-    [_action_report, _validator_report, _checker_report, _lookup_report],
-    ids=["action_verifier", "validator", "checker", "source_lookup"],
+    [
+        _action_report,
+        _validator_report,
+        _checker_report,
+        _lookup_report,
+        _grounder_report,
+    ],
+    ids=["action_verifier", "validator", "checker", "source_lookup", "grounder"],
 )
 async def test_each_contract_runs_the_shared_arm(report_for: Any) -> None:
     report = await report_for(_raises_raw)
@@ -684,3 +725,142 @@ async def test_a_builder_that_takes_the_wrong_arguments_fails_the_bind_row() -> 
 
     report = await _builder_report(takes_one)
     assert _status(report, "binds_the_contract_arguments") is CheckStatus.FAILED
+
+
+def _angle(number: int) -> str:
+    return f"<<{number}>>"
+
+
+async def _one_source_for_all(
+    documents: Sequence[Document], start_index: int
+) -> GroundedContext:
+    context = marked_block(documents, _angle, start_index)
+    return GroundedContext(
+        sources=context.sources[:1], prompt_block=context.prompt_block
+    )
+
+
+async def _sources_reversed(
+    documents: Sequence[Document], start_index: int
+) -> GroundedContext:
+    context = marked_block(documents, _angle, start_index)
+    return GroundedContext(
+        sources=tuple(reversed(context.sources)), prompt_block=context.prompt_block
+    )
+
+
+async def _numbering_restarts(
+    documents: Sequence[Document], start_index: int
+) -> GroundedContext:
+    return marked_block(documents, _angle, 1)
+
+
+async def _one_marker_for_all(
+    documents: Sequence[Document], start_index: int
+) -> GroundedContext:
+    return marked_block(documents, lambda number: "<<a>>", start_index)
+
+
+async def _markers_left_out_of_the_block(
+    documents: Sequence[Document], start_index: int
+) -> GroundedContext:
+    context = marked_block(documents, _angle, start_index)
+    return GroundedContext(sources=context.sources, prompt_block="Some passages.")
+
+
+async def _markers_are_urls(
+    documents: Sequence[Document], start_index: int
+) -> GroundedContext:
+    return marked_block(
+        documents, lambda number: f"https://markers.test/{number}", start_index
+    )
+
+
+async def _markers_are_plain_letters(
+    documents: Sequence[Document], start_index: int
+) -> GroundedContext:
+    return marked_block(documents, lambda number: "abcdefgh"[number], start_index)
+
+
+async def _a_forged_marker_survives(
+    documents: Sequence[Document], start_index: int
+) -> GroundedContext:
+    return marked_block(documents, _angle, start_index, text=lambda passage: passage)
+
+
+async def _refuses_no_documents(
+    documents: Sequence[Document], start_index: int
+) -> GroundedContext:
+    if not documents:
+        raise ConfigurationError("there is nothing to build")
+    return marked_block(documents, _angle, start_index)
+
+
+async def _invents_a_source(
+    documents: Sequence[Document], start_index: int
+) -> GroundedContext:
+    return marked_block(documents or [Document("Filler.")], _angle, start_index)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("subject", "check"),
+    [
+        (_one_source_for_all, "one_source_per_document"),
+        (_sources_reversed, "one_source_per_document"),
+        (_numbering_restarts, "markers_are_distinct_across_calls"),
+        (_one_marker_for_all, "markers_are_distinct_across_calls"),
+        (_markers_left_out_of_the_block, "each_marker_is_in_the_prompt"),
+        (_markers_are_urls, "the_citation_path_reads_the_markers_back"),
+        (_markers_are_plain_letters, "the_citation_path_reads_the_markers_back"),
+        (_a_forged_marker_survives, "a_forged_marker_is_neutralized"),
+        (_refuses_no_documents, "empty_input_is_fine"),
+        (_invents_a_source, "empty_input_is_fine"),
+    ],
+    ids=lambda value: getattr(value, "__name__", value),
+)
+async def test_a_grounded_context_builder_that_breaks_a_rule_fails_that_row(
+    subject: Any, check: str
+) -> None:
+    report = await _grounder_report(subject)
+    assert _status(report, check) is CheckStatus.FAILED, report.render()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "marker",
+    ["[{}]", "<<{}>>", "(source {})", "{{{{cite:{}}}}}", "\u00a7{}\u00a7"],
+    ids=["brackets", "angles", "words", "braces", "section_signs"],
+)
+async def test_the_semantic_rows_hold_for_any_marker_form(marker: str) -> None:
+    async def subject(
+        documents: Sequence[Document], start_index: int
+    ) -> GroundedContext:
+        def text(passage: str) -> str:
+            # This form's own neutralizing: the digits of a marker in a passage go.
+            for number in range(start_index, start_index + len(documents)):
+                passage = passage.replace(marker.format(number), "(a marker)")
+            return passage
+
+        return marked_block(documents, marker.format, start_index, text=text)
+
+    report = await _grounder_report(subject)
+    assert report.ok, report.render()
+
+
+@pytest.mark.asyncio
+async def test_a_builder_that_writes_each_marker_twice_is_not_held_to_one_count() -> (
+    None
+):
+    async def subject(
+        documents: Sequence[Document], start_index: int
+    ) -> GroundedContext:
+        context = marked_block(documents, _angle, start_index)
+        listed = " ".join(source.marker for source in context.sources)
+        return GroundedContext(
+            sources=context.sources,
+            prompt_block=f"Sources: {listed}\n{context.prompt_block}",
+        )
+
+    report = await _grounder_report(subject)
+    assert report.ok, report.render()

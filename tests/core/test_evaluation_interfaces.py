@@ -7,15 +7,16 @@ import dataclasses
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Awaitable, Callable
+from typing import Sequence as TypingSequence
 
 import pytest
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.events import Verdict
-from fairlib.core.grounding import SourceLookupResult
+from fairlib.core.grounding import GroundedContext, SourceLookupResult
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.trace import AgentRunTrace
-from fairlib.core.types import CheckContext, CheckResult, TaskSpec
+from fairlib.core.types import CheckContext, CheckResult, Document, TaskSpec
 
 
 async def _always(context: CheckContext) -> CheckResult:
@@ -234,6 +235,11 @@ def test_the_callable_contracts_are_aliases_the_interfaces_define() -> None:
         evaluation.AgentBuilder == Callable[[TaskSpec, Path], Awaitable[AbstractAgent]]
     )
     assert grounding.SourceLookup == Callable[[str], Awaitable[SourceLookupResult]]
+    assert (
+        grounding.GroundedContextBuilder
+        == Callable[[TypingSequence[Document], int], Awaitable[GroundedContext]]
+    )
     assert validator.Validator == Callable[[str], Awaitable[Verdict]]
     assert not hasattr(grounding, "AbstractSourceLookup")
+    assert not hasattr(grounding, "AbstractGroundedContextBuilder")
     assert not hasattr(evaluation, "AbstractEvaluationComposition")
