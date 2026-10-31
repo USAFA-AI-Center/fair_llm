@@ -109,7 +109,7 @@ async def main():
         index_dir=str(index_dir),
         normalize=True,
     )
-    vector_store.load()
+    await vector_store.load()
 
     base_retriever = SimpleRetriever(vector_store)
     # The re-ranker takes any CrossEncoderScorer: an object whose predict
@@ -141,7 +141,7 @@ async def main():
     logger.info(
         f"README.md processed into {len(documents)} Document chunks. Ingesting into FAISS..."
     )
-    vector_store.add_documents(documents)
+    await vector_store.aadd_documents(documents)
     logger.info("README.md chunks ingested into the FAISS vector store.")
 
     # Build the ReACT Agent
@@ -188,7 +188,7 @@ async def main():
             logger.error(f"Agent error for question '{q}': {e}", exc_info=True)
             print("Agent: I encountered an error and couldn't process your request.")
 
-    # add_documents persisted the store: the directory holds the FAISS index
+    # aadd_documents persisted the store: the directory holds the FAISS index
     # and its JSON mapping (the texts and metadata), and no pickle.
     print(f"\nPersisted FAISS store {index_dir}:")
     for entry in sorted(index_dir.iterdir()):

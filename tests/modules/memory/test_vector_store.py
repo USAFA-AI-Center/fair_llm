@@ -1,9 +1,11 @@
 # <NOT_REVIEWED>
 # tests/modules/memory/test_vector_store.py
+import asyncio
 import types
 
 import pytest
 
+from fairlib.conformance.partners import MinimalEmbedder
 from fairlib.core.types import Document
 from fairlib.modules.memory.vector_chroma import ChromaDBVectorStore
 from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
@@ -15,11 +17,11 @@ def _docs(*texts):
 
 
 class _FakeEmbedder:
-    def embed_documents(self, documents):
+    async def aembed_documents(self, documents):
         # embeddings: [[0.0], [1.0], ...]
         return [[float(i)] for i, _ in enumerate(documents)]
 
-    def embed_query(self, query):
+    async def aembed_query(self, query):
         return [99.0]
 
 
@@ -55,30 +57,29 @@ class _FakeClient:
         return self.collections[name]
 
 
-def test_inmemory_add_and_similarity_basic():
-    store = InMemoryVectorStore()
-    store.add_documents(_docs("A", "B", "C", "D"))
+def _inmemory():
+    return InMemoryVectorStore(MinimalEmbedder())
 
-    # all docs present in insertion order via values()
-    out2 = store.similarity_search("ignored", k=2)
-    out10 = store.similarity_search("ignored", k=10)
 
-    assert [d.page_content for d in out2] == ["A", "B"]
-    assert [d.page_content for d in out10] == ["A", "B", "C", "D"]
+def test_inmemory_ranks_by_the_embedders_vectors_and_keeps_repeats():
+    store = _inmemory()
+    asyncio.run(store.aadd_documents(_docs("peach", "lemon", "lemon")))
 
-    # one stored Document per unique content
-    assert len(store.documents) == 4
+    nearest = asyncio.run(store.asimilarity_search("query", k=1))
+    every = asyncio.run(store.asimilarity_search("query", k=10))
+
+    assert [d.page_content for d in nearest] == ["lemon"]
+    assert [d.page_content for d in every] == ["lemon", "lemon", "peach"]
 
 
 def test_inmemory_similarity_empty_store():
-    store = InMemoryVectorStore()
-    assert store.similarity_search("anything", k=3) == []
+    assert asyncio.run(_inmemory().asimilarity_search("anything", k=3)) == []
 
 
 def test_inmemory_similarity_k_zero():
-    store = InMemoryVectorStore()
-    store.add_documents(_docs("X", "Y"))
-    assert store.similarity_search("ignored", k=0) == []
+    store = _inmemory()
+    asyncio.run(store.aadd_documents(_docs("X", "Y")))
+    assert asyncio.run(store.asimilarity_search("ignored", k=0)) == []
 
 
 def test_chromadb_import_error(monkeypatch):
@@ -98,14 +99,14 @@ def _install_fake_chromadb(monkeypatch):
     monkeypatch.setitem(__import__("sys").modules, "chromadb", fake_chromadb)
 
 
-def test_chromadb_add_documents_auto_metadata_and_embeddings(monkeypatch):
+def test_chromadb_add_documents_writes_no_metadata_as_none(monkeypatch):
     _install_fake_chromadb(monkeypatch)
 
     embedder = _FakeEmbedder()
     client = _FakeClient()
     store = ChromaDBVectorStore(embedder=embedder, client=client, collection_name="col")
 
-    store.add_documents(_docs("alpha", "beta", "gamma"))
+    asyncio.run(store.aadd_documents(_docs("alpha", "beta", "gamma")))
 
     col = client.collections["col"]
     assert len(col.add_calls) == 1
@@ -116,12 +117,8 @@ def test_chromadb_add_documents_auto_metadata_and_embeddings(monkeypatch):
     assert call["embeddings"] == [[0.0], [1.0], [2.0]]
     # ids present and count matches
     assert len(call["ids"]) == 3
-    # metadatas auto-generated with length == len(docs)
-    assert call["metadatas"] == [
-        {"source": "chunk_0"},
-        {"source": "chunk_1"},
-        {"source": "chunk_2"},
-    ]
+    # ChromaDB refuses an empty dict, and a document with none reads back empty
+    assert call["metadatas"] == [None, None, None]
 
 
 def test_chromadb_add_documents_noop_on_empty(monkeypatch):
@@ -132,7 +129,7 @@ def test_chromadb_add_documents_noop_on_empty(monkeypatch):
     store = ChromaDBVectorStore(embedder=embedder, client=client)
 
     # Should not call collection.add at all
-    store.add_documents([])
+    asyncio.run(store.aadd_documents([]))
     # no collections accessed? ctor still creates one by name; check no add
     col = client.collections["fair_llm_collection"]
     assert col.add_calls == []
@@ -145,7 +142,7 @@ def test_chromadb_similarity_search_basic(monkeypatch):
     client = _FakeClient()
     store = ChromaDBVectorStore(embedder=embedder, client=client, collection_name="c1")
 
-    out = store.similarity_search("search", k=4)
+    out = asyncio.run(store.asimilarity_search("search", k=4))
     assert [d.page_content for d in out] == ["D0", "D1", "D2", "D3"]
 
     col = client.collections["c1"]
@@ -166,7 +163,9 @@ def test_chromadb_similarity_search_forwards_metadata_filter(monkeypatch):
         embedder=embedder, client=client, collection_name="filtered"
     )
 
-    out = store.similarity_search("search", k=2, metadata_filter={"topic": "math"})
+    out = asyncio.run(
+        store.asimilarity_search("search", k=2, metadata_filter={"topic": "math"})
+    )
 
     assert [d.page_content for d in out] == ["D0", "D1"]
     col = client.collections["filtered"]
@@ -177,7 +176,7 @@ def test_chromadb_similarity_search_empty_query(monkeypatch):
     _install_fake_chromadb(monkeypatch)
 
     store = ChromaDBVectorStore(embedder=_FakeEmbedder(), client=_FakeClient())
-    assert store.similarity_search("", k=5) == []  # early-return branch
+    assert asyncio.run(store.asimilarity_search("", k=5)) == []  # early-return branch
 
 
 def test_chromadb_similarity_search_handles_empty_results(monkeypatch):
@@ -198,7 +197,7 @@ def test_chromadb_similarity_search_handles_empty_results(monkeypatch):
             return self.collections[name]
 
     store = ChromaDBVectorStore(embedder=_FakeEmbedder(), client=_ClientWithEmpty())
-    assert store.similarity_search("anything", k=3) == []
+    assert asyncio.run(store.asimilarity_search("anything", k=3)) == []
 
 
 def test_chromadb_add_documents_writes_an_enum_in_metadata_as_its_value(monkeypatch):
@@ -210,8 +209,10 @@ def test_chromadb_add_documents_writes_an_enum_in_metadata_as_its_value(monkeypa
         embedder=_FakeEmbedder(), client=client, collection_name="enums"
     )
 
-    store.add_documents(
-        [Document(page_content="alpha", metadata={"effect": SideEffect.READ_ONLY})]
+    asyncio.run(
+        store.aadd_documents(
+            [Document(page_content="alpha", metadata={"effect": SideEffect.READ_ONLY})]
+        )
     )
 
     call = client.collections["enums"].add_calls[0]
@@ -227,8 +228,10 @@ def test_chromadb_similarity_search_sends_an_enum_filter_as_its_value(monkeypatc
         embedder=_FakeEmbedder(), client=client, collection_name="where"
     )
 
-    store.similarity_search(
-        "q", k=1, metadata_filter={"effect": [SideEffect.READ_ONLY]}
+    asyncio.run(
+        store.asimilarity_search(
+            "q", k=1, metadata_filter={"effect": [SideEffect.READ_ONLY]}
+        )
     )
 
     where = client.collections["where"].query_calls[0]["where"]
@@ -241,7 +244,9 @@ def _chroma_where(monkeypatch, metadata_filter):
     store = ChromaDBVectorStore(
         embedder=_FakeEmbedder(), client=client, collection_name="where"
     )
-    hits = store.similarity_search("q", k=3, metadata_filter=metadata_filter)
+    hits = asyncio.run(
+        store.asimilarity_search("q", k=3, metadata_filter=metadata_filter)
+    )
     return hits, client.collections["where"].query_calls
 
 

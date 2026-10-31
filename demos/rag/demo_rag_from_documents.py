@@ -5,8 +5,8 @@ Answer questions from a document with retrieval-augmented generation.
 Overview:
     Part 1 chunks a sample text with the named strategies, a fixed-size
     chunker with overlap and a chunker the demo writes itself, then
-    retrieves from a small in-memory store with a metadata filter and a
-    hybrid preload. Part 2 indexes the README.md one folder above demos/
+    retrieves from a small in-memory store, nearest first and with a
+    metadata filter. Part 2 indexes the README.md one folder above demos/
     (the fair_llm checkout's) in ChromaDB and gives an agent a search tool
     over it to answer two questions about fairlib.
 
@@ -18,15 +18,13 @@ Teaches:
     - ChunkingStrategy: the protocol a chunker of your own implements, passed
         to split_text as its strategy
     - SimpleRetriever: similarity search, with an optional metadata filter
-    - HybridRetrievalResult: what retrieve_hybrid returns, the preloaded
-        passages and the budget left for a later search
     - ChromaDBVectorStore and SentenceTransformerEmbedder: embed and store the
         chunks
     - RAGQueryTool: the search tool the agent calls
 
 You will see:
-    The chunks of each strategy, the filtered hits and the hybrid result of
-    Part 1, then for each question the agent's searches with the passage
+    The chunks of each strategy, the nearest and the filtered hits of Part 1,
+    then for each question the agent's searches with the passage
     markers they returned, and its answer.
 
 Prerequisites:
@@ -61,7 +59,6 @@ from fairlib import (
     DocumentProcessor,
     FixedSizeChunker,
     HuggingFaceAdapter,
-    HybridRetrievalResult,
     InMemoryVectorStore,
     RAGQueryTool,
     ReActPlanner,
@@ -130,7 +127,7 @@ class WholeWordChunker:
         return chunks
 
 
-def demo_chunking_filters_incremental() -> None:
+async def demo_chunking_filters_incremental() -> None:
     """Part 1: chunking strategies, metadata filters, incremental adds."""
     print("\n=== Part 1: Chunking, metadata filters, incremental indexing ===")
 
@@ -166,33 +163,25 @@ def demo_chunking_filters_incremental() -> None:
         processor.split_text(sample, strategy="semantic", max_chars=45),
     )
 
-    store = InMemoryVectorStore()
-    store.add_documents(
+    store = InMemoryVectorStore(SentenceTransformerEmbedder())
+    await store.aadd_documents(
         [
             Document("Algebra context: variables and equations.", {"topic": "math"}),
             Document("Geometry context: shapes and proofs.", {"topic": "math"}),
         ]
     )
     # Incremental update: append without rebuilding the store.
-    store.add_documents(
+    await store.aadd_documents(
         [Document("Poetry context: meter and imagery.", {"topic": "literature"})]
     )
 
     retriever = SimpleRetriever(store)
-    math_hits = retriever.retrieve(
-        "context", top_k=3, metadata_filter={"topic": "math"}
+    nearest = await retriever.aretrieve("verse and rhyme", top_k=1)
+    print("Nearest to 'verse and rhyme':", [doc.page_content for doc in nearest])
+    math_hits = await retriever.aretrieve(
+        "verse and rhyme", top_k=3, metadata_filter={"topic": "math"}
     )
     print("Math-only retrieval:", [doc.page_content for doc in math_hits])
-    # A hybrid retrieval preloads the best passage now and leaves the query
-    # and a budget for a search the agent can make later.
-    hybrid: HybridRetrievalResult = retriever.retrieve_hybrid(
-        "context", preload_k=1, explore_k=3
-    )
-    print("Hybrid preload:", [doc.page_content for doc in hybrid.preloaded])
-    print(
-        f"Hybrid deferred: query '{hybrid.deferred_query}', "
-        f"top_k {hybrid.deferred_top_k}"
-    )
 
 
 async def demo_chroma_rag_agent() -> None:
@@ -232,7 +221,7 @@ async def demo_chroma_rag_agent() -> None:
         return
 
     print(f"README.md split into {len(documents)} chunks; ingesting all of them.")
-    vector_store.add_documents(documents)
+    await vector_store.aadd_documents(documents)
     logger.info("README.md chunks ingested into the Chroma vector store.")
 
     rag_tool = RAGQueryTool(retriever, top_k=TOP_K)
@@ -281,7 +270,7 @@ async def demo_chroma_rag_agent() -> None:
 
 
 async def main() -> None:
-    demo_chunking_filters_incremental()
+    await demo_chunking_filters_incremental()
     await demo_chroma_rag_agent()
 
 

@@ -103,7 +103,7 @@ class Check(Generic[_C, _S]):
     """One named check of a suite.
 
     duty names the contract member it proves, such as
-    AbstractVectorStore.similarity_search.
+    AbstractVectorStore.asimilarity_search.
     """
 
     name: str
@@ -111,7 +111,7 @@ class Check(Generic[_C, _S]):
     run: Callable[[_C, _S], Awaitable[ConformanceFinding]]
 
 
-def _no_arguments(case: object) -> Tuple[object, ...]:
+async def _no_arguments(case: object) -> Tuple[object, ...]:
     return ()
 
 
@@ -120,15 +120,15 @@ class Suite(Generic[_C, _S]):
     """A suite's check table and what its runner needs to make a subject.
 
     subject_type is the type make must return, or None when the suite's own
-    checks judge what make returned. make_arguments gives make its arguments.
-    fresh is False only for a subject with no state to leak, such as a
-    function, which may be the same object every time.
+    checks judge what make returned. make_arguments is awaited for make's
+    arguments, once per check. fresh is False only for a subject with no state
+    to leak, such as a function, which may be the same object every time.
     """
 
     interface: str
     checks: Tuple[Check[_C, _S], ...]
     subject_type: Optional[type] = None
-    make_arguments: Callable[[_C], Tuple[object, ...]] = _no_arguments
+    make_arguments: Callable[[_C], Awaitable[Tuple[object, ...]]] = _no_arguments
     fresh: bool = True
 
 
@@ -205,11 +205,11 @@ async def _subject_raised(case: ConformanceCase, exc: BaseException) -> str:
 
 async def _made(suite: Suite, case: ConformanceCase) -> Tuple[object, str]:
     """A subject from the case, and why there is none when the text is not empty."""
-    arguments = suite.make_arguments(case)
     try:
+        arguments = await suite.make_arguments(case)
         made = await answered(case, lambda: case.make(*arguments))
     except Exception as exc:
-        return None, f"make raised {await failure_text(case, exc)}"
+        return None, f"making the subject raised {await failure_text(case, exc)}"
     wanted = suite.subject_type
     if wanted is not None and not exact_isinstance(made, wanted):
         shown = await touch(case, lambda: type_name(made))

@@ -258,7 +258,7 @@ async def main() -> None:
             preview = " ".join(text.split())[:60]
             print(f"  [{filename}, {len(text)} chars] {preview}...")
     store = FaissVectorStore(SentenceTransformerEmbedder(), index_dir=str(INDEX_DIR))
-    store.add_documents(chunks)
+    await store.aadd_documents(chunks)
 
     agent = build_agent(RAGQueryTool(SimpleRetriever(store), top_k=2))
     questions = [

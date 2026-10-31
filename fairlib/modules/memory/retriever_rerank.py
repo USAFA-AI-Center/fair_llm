@@ -7,7 +7,7 @@ import asyncio
 import itertools
 import math
 import numbers
-from typing import List, Sequence, cast
+from typing import Any, List, Mapping, Optional, Sequence, cast
 
 from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.interfaces.memory import AbstractRetriever, CrossEncoderScorer
@@ -94,7 +94,7 @@ def _ranked(
     candidates: Sequence[Document], scores: List[float], top_k: int
 ) -> List[Document]:
     order = sorted(range(len(candidates)), key=lambda i: scores[i], reverse=True)
-    return [candidates[i] for i in order[:top_k]]
+    return [candidates[i] for i in order[: max(top_k, 0)]]
 
 
 class CrossEncoderRerankingRetriever(AbstractRetriever):
@@ -102,7 +102,8 @@ class CrossEncoderRerankingRetriever(AbstractRetriever):
 
     cross_encoder is any CrossEncoderScorer (sentence-transformers'
     CrossEncoder conforms); rerank_k, the number of candidates fetched and
-    scored, is an int of at least 1.
+    scored, is an int of at least 1. It declares supports_metadata_filter as its
+    base does, and passes a filter on to it.
 
     Raises:
         ConfigurationError: At construction, when rerank_k is not an int of
@@ -119,19 +120,18 @@ class CrossEncoderRerankingRetriever(AbstractRetriever):
         self.base = base
         self.cross_encoder = _checked_scorer(cross_encoder)
         self.rerank_k = _checked_rerank_k(rerank_k)
+        self.supports_metadata_filter = base.supports_metadata_filter
 
-    def retrieve(self, query: str, top_k: int = 5, **kwargs) -> List[Document]:
-        candidates: List[Document] = (
-            self.base.retrieve(query, top_k=self.rerank_k, **kwargs) or []
-        )
-        if not candidates:
-            return []
-        pairs = [(query, doc.page_content) for doc in candidates]
-        return _ranked(candidates, _scores(self.cross_encoder, pairs), top_k)
-
-    async def aretrieve(self, query: str, top_k: int = 5, **kwargs) -> List[Document]:
-        candidates: List[Document] = await self.base.aretrieve(
-            query, top_k=self.rerank_k, **kwargs
+    async def aretrieve(
+        self,
+        query: str,
+        top_k: int = 5,
+        *,
+        metadata_filter: Optional[Mapping[str, Any]] = None,
+    ) -> List[Document]:
+        """Return the base's rerank_k candidates, re-ranked, cut to top_k."""
+        candidates = await self.base.aretrieve(
+            query=query, top_k=self.rerank_k, metadata_filter=metadata_filter
         )
         if not candidates:
             return []

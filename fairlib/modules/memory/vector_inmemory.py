@@ -4,20 +4,40 @@
 """In-memory implementation of the AbstractVectorStore interface.
 
 A lightweight, non-persistent store for quick prototyping, tests, and learning how
-vector stores fit into a RAG pipeline, without standing up an external database. It does
-no real vector math - it just keeps the Documents it is given and returns the first k on a
-search - but it honours the AbstractVectorStore contract (Documents in, Documents out).
+vector stores fit into a RAG pipeline, without standing up an external database. It
+keeps each document beside its embedding in a list and ranks a search by cosine
+similarity over all of them.
 """
 
-from typing import Any, Dict, List, Mapping, Optional
+import asyncio
+import math
+from typing import Any, List, Mapping, Optional, Tuple
 
+from fairlib.core.interfaces.embedder import AbstractEmbedder
 from fairlib.core.interfaces.memory import AbstractVectorStore
 from fairlib.core.log import get_logger
-from fairlib.core.metadata_filter import checked_metadata_filter
+from fairlib.core.metadata_filter import (
+    checked_document_metadata,
+    checked_metadata_filter,
+    metadata_matches,
+)
 from fairlib.core.types import Document
-from fairlib.modules.memory.filters import metadata_matches
+from fairlib.core.vector_checks import checked_embedding_batch, checked_vector_length
 
 logger = get_logger(__name__)
+
+_Entry = Tuple[Document, List[float]]
+
+
+def _cosine(first: List[float], second: List[float]) -> float:
+    norms = math.sqrt(sum(x * x for x in first)) * math.sqrt(sum(y * y for y in second))
+    return sum(x * y for x, y in zip(first, second)) / norms if norms else 0.0
+
+
+def _ranked(entries: List[_Entry], wanted: List[float]) -> List[Document]:
+    """The entries' documents, nearest to wanted first."""
+    ordered = sorted(entries, key=lambda entry: _cosine(wanted, entry[1]), reverse=True)
+    return [document for document, _ in ordered]
 
 
 class InMemoryVectorStore(AbstractVectorStore):
@@ -25,42 +45,69 @@ class InMemoryVectorStore(AbstractVectorStore):
     A simple in-memory vector store. Useful for testing, demos, or understanding how
     vector stores work without using an external DB.
 
-    Limitations:
-        - No real vector math (no embedding comparisons or distance calculations)
-        - No persistence (data is lost when process exits)
+    Limitation: no persistence (data is lost when process exits).
     """
 
-    def __init__(self):
-        # Documents keyed by a hash of their content, so re-adding identical content is a no-op.
-        self.documents: Dict[str, Document] = {}
+    def __init__(self, embedder: AbstractEmbedder) -> None:
+        self._embedder = embedder
+        self._entries: List[_Entry] = []
 
-    def add_documents(self, documents: List[Document]) -> None:
-        """
-        Stores documents in memory, keyed by a hash of their text content.
-        Note: embedding generation is skipped here for simplicity.
-        """
-        for doc in documents:
-            self.documents[str(hash(doc.page_content))] = doc
-        logger.info(f"Added {len(documents)} documents to in-memory store.")
+    async def aadd_documents(self, documents: List[Document]) -> None:
+        """Embed documents and keep them, each beside its vector."""
+        checked = [
+            Document(
+                document.page_content, checked_document_metadata(document.metadata)
+            )
+            for document in documents
+        ]
+        if not checked:
+            return
+        vectors = checked_embedding_batch(
+            await self._embedder.aembed_documents(
+                [document.page_content for document in checked]
+            ),
+            len(checked),
+        )
+        if self._entries:
+            checked_vector_length(vectors[0], len(self._entries[0][1]))
+        self._entries.extend(zip(checked, vectors))
+        logger.info(f"Added {len(checked)} documents to in-memory store.")
 
-    def similarity_search(
+    async def asimilarity_search(
         self,
         query: str,
         k: int = 5,
         *,
         metadata_filter: Optional[Mapping[str, Any]] = None,
-        **kwargs: Any,
     ) -> List[Document]:
-        """
-        Returns the first k stored documents matching optional metadata filters.
-        No similarity is computed; query is ignored. The filter is read
-        through checked_metadata_filter first, so one outside the vocabulary
-        is refused with ConfigurationError even on an empty store.
-        """
+        """Return the k stored documents nearest to query that match the filter."""
         checked = checked_metadata_filter(metadata_filter)
-        matches = [
-            doc
-            for doc in self.documents.values()
-            if metadata_matches(doc.metadata, checked)
+        matching = [
+            entry
+            for entry in self._entries
+            if metadata_matches(entry[0].metadata, checked)
         ]
-        return matches[:k]
+        if not query or k < 1 or not matching:
+            return []
+        wanted = checked_vector_length(
+            await self._embedder.aembed_query(query), len(matching[0][1])
+        )
+        # A large store is many Python comparisons, so they go off the loop.
+        ranked = await asyncio.to_thread(_ranked, matching, wanted)
+        return ranked[:k]
+
+    async def adelete(self, metadata_filter: Mapping[str, Any]) -> int:
+        """Remove every document matching metadata_filter and return how many."""
+        checked = checked_metadata_filter(metadata_filter, required=True)
+        kept = [
+            entry
+            for entry in self._entries
+            if not metadata_matches(entry[0].metadata, checked)
+        ]
+        removed = len(self._entries) - len(kept)
+        self._entries = kept
+        return removed
+
+    async def aclear(self) -> None:
+        """Remove every document."""
+        self._entries = []

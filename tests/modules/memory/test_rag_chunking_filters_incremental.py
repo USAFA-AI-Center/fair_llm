@@ -1,4 +1,5 @@
 # <NOT_REVIEWED>
+import asyncio
 import os
 import pickle
 import sys
@@ -28,10 +29,10 @@ class _DummyEmbedder:
         v[2] = 1.0
         return v.tolist()
 
-    def embed_documents(self, texts):
+    async def aembed_documents(self, texts):
         return [self._vec_for_text(t) for t in texts]
 
-    def embed_query(self, text):
+    async def aembed_query(self, text):
         return self._vec_for_text(text)
 
 
@@ -149,19 +150,23 @@ def test_a_name_outside_the_three_strategies_is_refused(name):
 
 
 def test_retriever_passes_metadata_filters_to_inmemory_store():
-    store = InMemoryVectorStore()
-    store.add_documents(
-        [
-            Document("algebra", {"topic": "math"}),
-            Document("poetry", {"topic": "literature"}),
-            Document("geometry", {"topic": "math"}),
-        ]
+    store = InMemoryVectorStore(_DummyEmbedder())
+    asyncio.run(
+        store.aadd_documents(
+            [
+                Document("algebra", {"topic": "math"}),
+                Document("poetry", {"topic": "literature"}),
+                Document("geometry", {"topic": "math"}),
+            ]
+        )
     )
     retriever = SimpleRetriever(store)
 
-    hits = retriever.retrieve("anything", top_k=5, metadata_filter={"topic": "math"})
+    hits = asyncio.run(
+        retriever.aretrieve("anything", top_k=5, metadata_filter={"topic": "math"})
+    )
 
-    assert [doc.page_content for doc in hits] == ["algebra", "geometry"]
+    assert sorted(doc.page_content for doc in hits) == ["algebra", "geometry"]
 
 
 def test_faiss_store_incremental_add_filter_and_json_mapping(tmp_path, monkeypatch):
@@ -169,31 +174,33 @@ def test_faiss_store_incremental_add_filter_and_json_mapping(tmp_path, monkeypat
     store = vf_mod.FaissVectorStore(
         _DummyEmbedder(), index_dir=str(tmp_path), normalize=False
     )
-    store.add_documents([Document("alpha", {"topic": "a"})])
-    store.add_documents([Document("zzzzzz", {"topic": "z"})])
+    asyncio.run(store.aadd_documents([Document("alpha", {"topic": "a"})]))
+    asyncio.run(store.aadd_documents([Document("zzzzzz", {"topic": "z"})]))
 
     assert store.ntotal == 2
     assert os.path.exists(tmp_path / "mapping.json")
 
-    hits = store.similarity_search("zz", k=1, metadata_filter={"topic": "z"})
+    hits = asyncio.run(
+        store.asimilarity_search("zz", k=1, metadata_filter={"topic": "z"})
+    )
     assert [doc.page_content for doc in hits] == ["zzzzzz"]
 
     reloaded = vf_mod.FaissVectorStore(
         _DummyEmbedder(), index_dir=str(tmp_path), normalize=False
     )
-    assert reloaded.load() is True
+    assert asyncio.run(reloaded.load()) is True
     assert reloaded.ntotal == 2
     assert (
-        reloaded.similarity_search("zz", k=1, metadata_filter={"topic": "z"})[
-            0
-        ].metadata["topic"]
+        asyncio.run(
+            reloaded.asimilarity_search("zz", k=1, metadata_filter={"topic": "z"})
+        )[0].metadata["topic"]
         == "z"
     )
 
 
 def test_metadata_matches_compares_an_enum_member_as_its_value():
+    from fairlib.core.metadata_filter import metadata_matches
     from fairlib.core.types import SideEffect
-    from fairlib.modules.memory.filters import metadata_matches
 
     member = SideEffect.READ_ONLY
     assert metadata_matches({"effect": member}, {"effect": "read_only"})
@@ -211,7 +218,7 @@ def test_metadata_matches_refuses_a_filter_value_outside_the_vocabulary():
     import pytest
 
     from fairlib.core.errors import ConfigurationError
-    from fairlib.modules.memory.filters import metadata_matches
+    from fairlib.core.metadata_filter import metadata_matches
 
     @dataclass
     class First:
@@ -232,7 +239,7 @@ def test_a_membership_filter_of_another_container_type_is_refused_unread():
     import pytest
 
     from fairlib.core.errors import ConfigurationError
-    from fairlib.modules.memory.filters import metadata_matches
+    from fairlib.core.metadata_filter import metadata_matches
 
     for kind in (list, tuple, set, frozenset):
         subclass = type("Sub", (kind,), {})
@@ -250,8 +257,8 @@ class _RaisesOnCompare:
 
 
 def test_a_stored_value_of_another_type_never_matches_and_is_never_compared():
+    from fairlib.core.metadata_filter import metadata_matches
     from fairlib.core.types import SideEffect
-    from fairlib.modules.memory.filters import metadata_matches
 
     member = SideEffect.READ_ONLY
     for expected in (member, [member], (member,), {member}, [1, 2], "read_only"):
@@ -267,7 +274,7 @@ def test_a_stored_mapping_is_never_read_and_a_mapping_filter_is_refused():
     import pytest
 
     from fairlib.core.errors import ConfigurationError
-    from fairlib.modules.memory.filters import metadata_matches
+    from fairlib.core.metadata_filter import metadata_matches
 
     assert not metadata_matches({"k": _UnreadableDict(a=1)}, {"k": "a"})
     with pytest.raises(ConfigurationError, match='"k"'):

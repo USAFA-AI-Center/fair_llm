@@ -199,10 +199,10 @@ _SOURCE = Path(partners.__file__).read_text(encoding="utf-8")
 _HEADER = "from fairlib.core.interfaces.embedder import AbstractEmbedder\n"
 _BODY = """
 class Planted(AbstractEmbedder):
-    def embed_documents(self, texts):
+    async def aembed_documents(self, texts):
         return []
 
-    def embed_query(self, text):
+    async def aembed_query(self, text):
         return []
 """
 
@@ -230,8 +230,8 @@ def test_a_partner_may_read_an_interface_through_the_root() -> None:
 def test_a_partner_added_to_the_module_is_held_to_the_rules() -> None:
     planted = _SOURCE + (
         "\n\nclass MinimalWidget(AbstractEmbedder):\n"
-        "    def embed_documents(self, texts):\n        return []\n"
-        "    def embed_query(self, text):\n        return []\n"
+        "    async def aembed_documents(self, texts):\n        return []\n"
+        "    async def aembed_query(self, text):\n        return []\n"
         "    def reset(self):\n        return None\n"
     )
     assert "MinimalWidget" in partner_classes(planted)

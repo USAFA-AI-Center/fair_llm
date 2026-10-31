@@ -1,37 +1,62 @@
 # <NOT_REVIEWED>
 """The vector-store conformance suite.
 
-Every check is written against the metadata_filter vocabulary that
-AbstractVectorStore states in fairlib.core.interfaces.memory, never against
-a particular store. Each check gets a fresh store built with the minimal
-embedder, adds a fixed set of documents to it, and runs searches whose answer
-the vocabulary fixes: the names of the documents that match, or a
-ConfigurationError for a filter outside the vocabulary.
-
-Each search asks for every stored document (k is the number of documents),
-so a store that ranks by similarity still returns every match.
+Every filter row is written against the vocabulary fairlib.core.metadata_filter
+states, never against a particular store. Each check gets a fresh store built
+with the minimal embedder and adds its own documents. A filter row asks for
+every stored document (k is the number of documents), so a store that ranks by
+similarity still returns every match; the rows on k and on rank read the minimal
+embedder's fixed vectors. An adopter's store is held to the contract alone: it
+needs nothing beyond the two embed members and answers alike on any metric,
+since the ranked documents sit on one side of the query.
 """
 
 from __future__ import annotations
 
+import asyncio
 import datetime
 import enum
+import inspect
 from dataclasses import dataclass
-from typing import Any, Dict, FrozenSet, Optional, Tuple
-
-from fairlib.conformance._bounded import close_stray
-from fairlib.conformance._report import CheckStatus, ConformanceFinding
-from fairlib.conformance._runner import Check, ConformanceCase, Suite, touch
-from fairlib.conformance.partners import MinimalEmbedder
-from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.memory import AbstractVectorStore
-from fairlib.core.limits import (
-    exact_isinstance,
-    exception_text,
-    exception_type_name,
-    type_name,
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    FrozenSet,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    cast,
 )
+
+from fairlib.conformance._bounded import largest_loop_gap, loop_cooperation
+from fairlib.conformance._report import CheckStatus, ConformanceFinding
+from fairlib.conformance._runner import (
+    Check,
+    ConformanceCase,
+    Suite,
+    answered,
+    blew_the_bound,
+    bound,
+    failure_text,
+    start,
+    touch,
+)
+from fairlib.conformance.partners import MinimalEmbedder
+from fairlib.core.errors import ConfigurationError, FairlibError
+from fairlib.core.interfaces.embedder import AbstractEmbedder
+from fairlib.core.interfaces.memory import AbstractVectorStore
+from fairlib.core.limits import exact_isinstance, type_name
 from fairlib.core.types import Document
+
+_ADD = "AbstractVectorStore.aadd_documents"
+_SEARCH = "AbstractVectorStore.asimilarity_search"
+_DELETE = "AbstractVectorStore.adelete"
+_CLEAR = "AbstractVectorStore.aclear"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -240,67 +265,155 @@ _SEARCHES: Tuple[Tuple[str, Tuple[_Search, ...]], ...] = (
 )
 
 
-def _filter_text(metadata_filter: Dict[Any, Any]) -> str:
+# The texts the rows on rank use, nearest to the query first. Under the minimal
+# embedder they differ in one coordinate and sit below the query on it, so
+# distance, cosine and inner product put them in this order alike.
+_QUERY = "query"
+_NEAREST_FIRST: Tuple[str, ...] = ("lemon", "sigma", "alpha", "peach")
+_RANKED_TOPICS = {
+    "lemon": "fruit",
+    "peach": "fruit",
+    "sigma": "letter",
+    "alpha": "letter",
+}
+# Added in an order that is neither the rank nor its reverse.
+_ADDED_ORDER: Tuple[str, ...] = ("peach", "lemon", "alpha", "sigma")
+
+# One document for each kind of value metadata holds, and one holding none.
+_ROUND_TRIPS: Tuple[Tuple[str, Dict[str, Any]], ...] = (
+    (
+        "a document with every kind of value",
+        {
+            "text": "a",
+            "padded": "  edge whitespace \n",
+            "count": 3,
+            "share": 1.5,
+            "whole": 2.0,
+            "kept": True,
+        },
+    ),
+    ("a document with a large int", {"big": 2**53 + 1, "low": -(2**63)}),
+    ("caf\u00e9 \u4e2d\u6587\nsecond line", {"source": "caf\u00e9.txt"}),
+    ("a document with no metadata", {}),
+)
+
+_NOT_SCALARS: Tuple[Dict[Any, Any], ...] = (
+    {"tags": ["a", "b"]},
+    {"tags": ("a",)},
+    {"nested": {"a": 1}},
+    {"missing": None},
+    {"score": float("nan")},
+    {"when": datetime.date(2026, 1, 1)},
+    {1: "a key that is not a str"},
+)
+
+
+def _filter_text(metadata_filter: object) -> str:
     """The filter as text for a finding; ascii keeps a lone surrogate printable."""
     return ascii(metadata_filter)
 
 
-def _add_documents(store: AbstractVectorStore) -> str:
-    """Give the store the suite's documents; the text says why that failed."""
+def _passed(check: str, detail: str = "") -> ConformanceFinding:
+    return ConformanceFinding(check, CheckStatus.PASSED, detail)
+
+
+def _failed(check: str, detail: str) -> ConformanceFinding:
+    return ConformanceFinding(check, CheckStatus.FAILED, detail)
+
+
+def _documents(
+    pairs: Sequence[Tuple[str, Mapping[str, Any]]],
+) -> List[Document]:
+    return [Document(page_content=text, metadata=dict(meta)) for text, meta in pairs]
+
+
+def _ranked_documents() -> List[Document]:
+    return [
+        Document(page_content=text, metadata={"topic": _RANKED_TOPICS[text]})
+        for text in _ADDED_ORDER
+    ]
+
+
+async def _added(
+    case: VectorStoreCase, store: AbstractVectorStore, documents: List[Document]
+) -> str:
+    """Give the store documents; the text says why that failed."""
     try:
-        added = store.add_documents(
-            [
-                Document(page_content=name, metadata=dict(meta))
-                for name, meta in _DOCUMENTS
-            ]
-        )
+        await answered(case, lambda: store.aadd_documents(documents))
     except Exception as exc:
-        return f"add_documents raised {exception_type_name(exc)}: {exception_text(exc)}"
-    close_stray(added)
+        return f"aadd_documents raised {await failure_text(case, exc)}"
     return ""
 
 
-def _search(
-    store: AbstractVectorStore, metadata_filter: Dict[Any, Any]
-) -> Tuple[Optional[FrozenSet[str]], str]:
-    """The names a search returns, or None and why there are none.
+def _read_hits(hits: object) -> Tuple[Optional[List[Document]], str]:
+    """The documents a search returned, or None and why they are not documents."""
+    if not exact_isinstance(hits, list):
+        return None, f"returned a {type_name(hits)}, not a list"
+    documents: List[Document] = []
+    for hit in cast(List[object], hits):
+        if not exact_isinstance(hit, Document):
+            return None, f"returned {type_name(hit)}, not a Document"
+        documents.append(cast(Document, hit))
+    return documents, ""
+
+
+async def _search(
+    case: VectorStoreCase,
+    store: AbstractVectorStore,
+    k: int,
+    metadata_filter: object = None,
+    query: str = _QUERY,
+) -> Tuple[Optional[List[Document]], str]:
+    """The documents a search returns, or None and why there are none.
 
     The reason starts with "refused" for a ConfigurationError, the one
     refusal the vocabulary names; anything else the store raises, or a hit
     that is not a Document, is a failure of its own.
     """
+    given = cast(Optional[Mapping[str, Any]], metadata_filter)
     try:
-        hits = store.similarity_search(
-            "conformance", k=len(_DOCUMENTS), metadata_filter=metadata_filter
+        hits = await answered(
+            case, lambda: store.asimilarity_search(query, k=k, metadata_filter=given)
         )
     except Exception as exc:
         if exact_isinstance(exc, ConfigurationError):
-            return None, f"refused: {exception_text(exc)}"
-        return None, f"raised {exception_type_name(exc)}: {exception_text(exc)}"
-    close_stray(hits)
-    names = []
-    for hit in hits:
-        if not exact_isinstance(hit, Document):
-            return None, f"returned {type_name(hit)}, not a Document"
-        names.append(hit.page_content)
-    return frozenset(names), ""
+            return None, f"refused: {await failure_text(case, exc)}"
+        return None, f"raised {await failure_text(case, exc)}"
+    return await touch(case, lambda: _read_hits(hits))
 
 
-def _problem(
-    store: AbstractVectorStore, metadata_filter: Dict[Any, Any], expected: _Answer
+async def _texts(
+    case: VectorStoreCase,
+    store: AbstractVectorStore,
+    k: int,
+    metadata_filter: object = None,
+) -> Tuple[Optional[List[str]], str]:
+    hits, why = await _search(case, store, k, metadata_filter)
+    if hits is None:
+        return None, why
+    return await touch(case, lambda: [hit.page_content for hit in hits]), ""
+
+
+async def _problem(
+    case: VectorStoreCase,
+    store: AbstractVectorStore,
+    metadata_filter: Dict[Any, Any],
+    expected: _Answer,
 ) -> str:
     """What is wrong with one search's answer; empty when the vocabulary agrees."""
     where = _filter_text(metadata_filter)
-    found, reason = _search(store, metadata_filter)
-    if found is None and not (expected is None and reason.startswith("refused")):
+    texts, reason = await _texts(case, store, len(_DOCUMENTS), metadata_filter)
+    if texts is None:
+        if expected is None and reason.startswith("refused"):
+            return ""
         return f"{where} {reason}"
-    if expected is None and found is not None:
+    if expected is None:
         return (
-            f"{where} answered {sorted(found)}; it is refused with ConfigurationError"
+            f"{where} answered {sorted(texts)}; it is refused with ConfigurationError"
         )
-    if expected is not None and found != expected:
+    if frozenset(texts) != expected:
         return (
-            f"{where} answered {sorted(found or ())}; the vocabulary answers "
+            f"{where} answered {sorted(texts)}; the vocabulary answers "
             f"{sorted(expected)}"
         )
     return ""
@@ -312,30 +425,682 @@ def _search_check(
     async def run(
         case: VectorStoreCase, store: AbstractVectorStore
     ) -> ConformanceFinding:
-        problem = await touch(case, lambda: _add_documents(store))
+        problem = await _added(case, store, _documents(_DOCUMENTS))
         if problem:
-            return ConformanceFinding(name, CheckStatus.FAILED, problem)
+            return _failed(name, problem)
         for metadata_filter, expected in searches:
-            problem = await touch(
-                case,
-                lambda given=metadata_filter, answer=expected: _problem(
-                    store, given, answer
-                ),
-            )
+            problem = await _problem(case, store, metadata_filter, expected)
             if problem:
-                return ConformanceFinding(name, CheckStatus.FAILED, problem)
-        return ConformanceFinding(name, CheckStatus.PASSED)
+                return _failed(name, problem)
+        return _passed(name)
 
-    return Check(name=name, duty="AbstractVectorStore.similarity_search", run=run)
+    return Check(name=name, duty=_SEARCH, run=run)
 
 
-def _embedder_for(case: VectorStoreCase) -> Tuple[object, ...]:
+def _check(
+    name: str,
+    duty: str,
+    body: Callable[[VectorStoreCase, AbstractVectorStore], Awaitable[str]],
+) -> Check[VectorStoreCase, AbstractVectorStore]:
+    """A check whose body returns what is wrong; what the store raises is wrong too."""
+
+    async def run(
+        case: VectorStoreCase, store: AbstractVectorStore
+    ) -> ConformanceFinding:
+        try:
+            problem = await body(case, store)
+        except Exception as exc:
+            return _failed(name, f"the call raised {await failure_text(case, exc)}")
+        return _failed(name, problem) if problem else _passed(name)
+
+    return Check(name=name, duty=duty, run=run)
+
+
+async def _k_is_a_ceiling(case: VectorStoreCase, store: AbstractVectorStore) -> str:
+    problem = await _added(case, store, _ranked_documents())
+    if problem:
+        return problem
+    for k, wanted in (
+        (1, 1),
+        (2, 2),
+        (3, 3),
+        (100, len(_ADDED_ORDER)),
+        (0, 0),
+        (-1, 0),
+    ):
+        texts, why = await _texts(case, store, k)
+        if texts is None:
+            return f"k={k} {why}"
+        if len(texts) != wanted:
+            return f"k={k} of {len(_ADDED_ORDER)} documents gave {len(texts)}"
+    return ""
+
+
+async def _nearest_first(case: VectorStoreCase, store: AbstractVectorStore) -> str:
+    problem = await _added(case, store, _ranked_documents())
+    if problem:
+        return problem
+    texts, why = await _texts(case, store, len(_NEAREST_FIRST))
+    if texts is None:
+        return why
+    if tuple(texts) != _NEAREST_FIRST:
+        return f"answered {texts}; nearest first is {list(_NEAREST_FIRST)}"
+    filtered, why = await _texts(case, store, 2, {"topic": "letter"})
+    if filtered is None:
+        return f"a filtered search {why}"
+    if filtered != ["sigma", "alpha"]:
+        return f"a filtered search answered {filtered}, not nearest first"
+    return ""
+
+
+def _same_value(first: object, second: object) -> bool:
+    """Equal and of one type, so True never passes for 1 nor 2.0 for 2."""
+    return type(first) is type(second) and first == second
+
+
+def _changed(stored: Mapping[str, Any], read: object) -> str:
+    """What differs between metadata stored and metadata read back; empty when none."""
+    if not exact_isinstance(read, dict):
+        return f"metadata came back as a {type_name(read)}"
+    read = cast(Dict[str, Any], read)
+    if set(read) != set(stored):
+        return f"its metadata keys came back as {sorted(read)}"
+    for key, value in stored.items():
+        if not _same_value(value, read[key]):
+            return f"metadata {key!r} came back as {read[key]!r}, not {value!r}"
+    return ""
+
+
+async def _document_round_trips(
+    case: VectorStoreCase, store: AbstractVectorStore
+) -> str:
+    problem = await _added(case, store, _documents(_ROUND_TRIPS))
+    if problem:
+        return problem
+    enum_problem = await _added(
+        case, store, [Document("an enum member", {"effect": _Effect.READ_ONLY})]
+    )
+    if enum_problem:
+        return enum_problem
+    expected = dict(_ROUND_TRIPS)
+    expected["an enum member"] = {"effect": _Effect.READ_ONLY.value}
+    hits, why = await _search(case, store, len(expected))
+    if hits is None:
+        return why
+
+    def verdict() -> str:
+        read = {hit.page_content: hit.metadata for hit in hits}
+        if set(read) != set(expected):
+            return f"the contents came back as {sorted(read)!a}"
+        for text, stored in expected.items():
+            changed = _changed(stored, read[text])
+            if changed:
+                return f"{text!a}: {changed}"
+        return ""
+
+    return await touch(case, verdict)
+
+
+async def _an_empty_query_answers_empty(
+    case: VectorStoreCase, store: AbstractVectorStore
+) -> str:
+    problem = await _added(case, store, _ranked_documents())
+    if problem:
+        return problem
+    for metadata_filter in (None, {"topic": "fruit"}):
+        hits, why = await _search(case, store, 10, metadata_filter, query="")
+        if hits is None:
+            return f"an empty query with {metadata_filter!r} {why}"
+        if hits:
+            return f"an empty query with {metadata_filter!r} answered {len(hits)} documents"
+    refused, why = await _search(case, store, 10, {"topic": None}, query="")
+    if refused is not None or not why.startswith("refused"):
+        return "a filter outside the vocabulary is refused on an empty query too"
+    return ""
+
+
+async def _no_filter_means_all(
+    case: VectorStoreCase, store: AbstractVectorStore
+) -> str:
+    problem = await _added(case, store, _documents(_DOCUMENTS))
+    if problem:
+        return problem
+    for metadata_filter in (None, {}):
+        texts, why = await _texts(case, store, len(_DOCUMENTS), metadata_filter)
+        if texts is None:
+            return f"{metadata_filter!r} {why}"
+        if len(texts) != len(_DOCUMENTS):
+            return (
+                f"{metadata_filter!r} answered {len(texts)} of {len(_DOCUMENTS)} "
+                "documents"
+            )
+    return ""
+
+
+async def _empty_store_answers_empty(
+    case: VectorStoreCase, store: AbstractVectorStore
+) -> str:
+    for metadata_filter in (None, {"topic": "math"}):
+        hits, why = await _search(case, store, 3, metadata_filter)
+        if hits is None:
+            return f"{metadata_filter!r} {why}"
+        if hits:
+            return f"{metadata_filter!r} answered {len(hits)} documents"
+    refused, why = await _search(case, store, 3, {"topic": None})
+    if refused is not None or not why.startswith("refused"):
+        return "a filter outside the vocabulary is refused on an empty store too"
+    return ""
+
+
+async def _add_after_search(case: VectorStoreCase, store: AbstractVectorStore) -> str:
+    problem = await _added(case, store, _ranked_documents()[:2])
+    if problem:
+        return problem
+    first, why = await _texts(case, store, 10)
+    if first is None:
+        return why
+    problem = await _added(case, store, _ranked_documents()[2:])
+    if problem:
+        return f"after a search {problem}"
+    second, why = await _texts(case, store, 10)
+    if second is None:
+        return why
+    if set(second) != set(_ADDED_ORDER):
+        return f"after a later add a search answered {sorted(second)}"
+    return ""
+
+
+async def _add_nothing_is_fine(
+    case: VectorStoreCase, store: AbstractVectorStore
+) -> str:
+    problem = await _added(case, store, [])
+    if problem:
+        return f"on an empty store {problem}"
+    problem = await _added(case, store, _ranked_documents())
+    if problem:
+        return problem
+    problem = await _added(case, store, [])
+    if problem:
+        return f"on a store holding documents {problem}"
+    texts, why = await _texts(case, store, 10)
+    if texts is None:
+        return why
+    if len(texts) != len(_ADDED_ORDER):
+        return f"after adding nothing a search answered {len(texts)} documents"
+    return ""
+
+
+async def _duplicate_texts_kept(
+    case: VectorStoreCase, store: AbstractVectorStore
+) -> str:
+    problem = await _added(
+        case,
+        store,
+        [
+            Document("the same text", {"copy": 1}),
+            Document("the same text", {"copy": 2}),
+        ],
+    )
+    if problem:
+        return problem
+    problem = await _added(case, store, [Document("the same text", {"copy": 3})])
+    if problem:
+        return f"a later add of the same text {problem}"
+    hits, why = await _search(case, store, 10)
+    if hits is None:
+        return why
+    copies = await touch(case, lambda: [hit.metadata.get("copy") for hit in hits])
+    if sorted(copies, key=str) != [1, 2, 3]:
+        return f"three documents with one text came back as copies {copies}"
+    return ""
+
+
+class _WatchedEmbedder(AbstractEmbedder):
+    """The minimal embedder's vectors, recording every other name a store reads."""
+
+    def __init__(self) -> None:
+        object.__setattr__(self, "beyond", set())
+        object.__setattr__(self, "inner", MinimalEmbedder())
+
+    def __getattribute__(self, name: str) -> Any:
+        allowed = {"aembed_documents", "aembed_query", "beyond", "inner"}
+        if not name.startswith("__") and name not in allowed:
+            object.__getattribute__(self, "beyond").add(name)
+        return object.__getattribute__(self, name)
+
+    def __getattr__(self, name: str) -> Any:
+        raise AttributeError(name)
+
+    async def aembed_documents(self, texts: List[str]) -> List[List[float]]:
+        return await self.inner.aembed_documents(texts)
+
+    async def aembed_query(self, text: str) -> List[float]:
+        return await self.inner.aembed_query(text)
+
+
+class _FailingEmbedder(AbstractEmbedder):
+    """An embedder whose model is gone: every call raises a typed error."""
+
+    async def aembed_documents(self, texts: List[str]) -> List[List[float]]:
+        raise ConfigurationError("the suite's embedder is down")
+
+    async def aembed_query(self, text: str) -> List[float]:
+        raise ConfigurationError("the suite's embedder is down")
+
+
+class _ShortEmbedder(AbstractEmbedder):
+    """The minimal embedder's vectors, coming short in the way short names.
+
+    "batch" drops the last vector of a batch, "ragged" cuts it, "vectors" cuts
+    every vector of a batch, and "query" cuts the vector of a query.
+    """
+
+    def __init__(self) -> None:
+        self.inner = MinimalEmbedder()
+        self.short = ""
+
+    async def aembed_documents(self, texts: List[str]) -> List[List[float]]:
+        vectors = await self.inner.aembed_documents(texts)
+        if self.short == "batch":
+            return vectors[:-1]
+        if self.short == "ragged":
+            return vectors[:-1] + [vectors[-1][:-1]]
+        if self.short == "vectors":
+            return [vector[:-1] for vector in vectors]
+        return vectors
+
+    async def aembed_query(self, text: str) -> List[float]:
+        vector = await self.inner.aembed_query(text)
+        return vector[:-1] if self.short == "query" else vector
+
+
+async def _made_with(
+    case: VectorStoreCase, embedder: AbstractEmbedder
+) -> AbstractVectorStore:
+    return cast(AbstractVectorStore, await answered(case, lambda: case.make(embedder)))
+
+
+async def _embedder_contract_only(
+    case: VectorStoreCase, store: AbstractVectorStore
+) -> str:
+    embedder = _WatchedEmbedder()
+    watched = await _made_with(case, embedder)
+    problem = await _added(case, watched, _ranked_documents())
+    if problem:
+        return problem
+    _, why = await _search(case, watched, 2)
+    if why:
+        return why
+    beyond: Set[str] = embedder.beyond
+    if beyond:
+        return f"the store read {sorted(beyond)} of its embedder"
+    return ""
+
+
+async def _embedder_failure_is_typed(
+    case: VectorStoreCase, store: AbstractVectorStore
+) -> ConformanceFinding:
+    check = "embedder_failure_is_typed"
+    failing = await _made_with(case, _FailingEmbedder())
+    try:
+        await answered(case, lambda: failing.aadd_documents(_ranked_documents()))
+    except Exception as exc:
+        return await _typed_failure(case, check, "aadd_documents", exc)
+    try:
+        hits = await answered(case, lambda: failing.asimilarity_search(_QUERY, k=2))
+    except Exception as exc:
+        return await _typed_failure(case, check, "asimilarity_search", exc)
+    shown = await touch(case, lambda: type_name(hits))
+    return _failed(
+        check, f"a store whose embedder is down answered a search with a {shown}"
+    )
+
+
+async def _typed_failure(
+    case: VectorStoreCase, check: str, member: str, exc: Exception
+) -> ConformanceFinding:
+    shown = await failure_text(case, exc)
+    if blew_the_bound(exc):
+        return _failed(check, f"{member} gave {shown}, which refuses nothing")
+    if not exact_isinstance(exc, FairlibError):
+        return _failed(check, f"{member} raised {shown}, not a FairlibError")
+    return _passed(check, f"{member} raised {shown}")
+
+
+async def _concurrent_searches(
+    case: VectorStoreCase, store: AbstractVectorStore
+) -> str:
+    problem = await _added(case, store, _ranked_documents())
+    if problem:
+        return problem
+    wanted = {1: ["lemon"], 2: ["lemon", "sigma"], 3: ["lemon", "sigma", "alpha"]}
+    sizes = list(wanted) * 3
+    answers = await asyncio.gather(*(_texts(case, store, size) for size in sizes))
+    for size, (texts, why) in zip(sizes, answers):
+        if texts is None:
+            return why
+        if texts != wanted[size]:
+            return f"k={size} beside other searches answered {texts}"
+    return ""
+
+
+async def _members_are_async(case: VectorStoreCase, store: AbstractVectorStore) -> str:
+    for member, begin in (
+        ("aadd_documents", lambda: store.aadd_documents(_ranked_documents())),
+        ("asimilarity_search", lambda: store.asimilarity_search(_QUERY, k=1)),
+        ("adelete", lambda: store.adelete({"topic": "fruit"})),
+        ("aclear", lambda: store.aclear()),
+    ):
+        started = await start(case, begin)
+        if not await touch(case, lambda: inspect.isawaitable(started)):
+            return f"calling {member} did not give an awaitable"
+        await bound(case, cast(Awaitable[object], started))
+    return ""
+
+
+async def _cooperates(
+    case: VectorStoreCase, store: AbstractVectorStore
+) -> ConformanceFinding:
+    check = "cooperates_with_the_loop"
+    verdict = ConformanceFinding(
+        check, CheckStatus.NOT_OBSERVED, "no member gave an awaitable"
+    )
+    for member, begin in (
+        ("aadd_documents", lambda: store.aadd_documents(_ranked_documents())),
+        ("asimilarity_search", lambda: store.asimilarity_search(_QUERY, k=2)),
+        ("adelete", lambda: store.adelete({"topic": "fruit"})),
+        ("aclear", lambda: store.aclear()),
+    ):
+        started = await start(case, begin)
+        if not await touch(case, lambda: inspect.isawaitable(started)):
+            continue
+        try:
+            gap = await largest_loop_gap(bound(case, cast(Awaitable[object], started)))
+        except Exception as exc:
+            return _failed(check, f"{member} raised {await failure_text(case, exc)}")
+        verdict = loop_cooperation(check, member, gap)
+        if verdict.status is CheckStatus.FAILED:
+            return verdict
+    return verdict
+
+
+async def _refused_with(
+    case: VectorStoreCase, begin: Callable[[], object]
+) -> Tuple[bool, str]:
+    """Whether a call was refused with a ConfigurationError, and what it did instead."""
+    try:
+        answer = await answered(case, begin)
+    except Exception as exc:
+        if exact_isinstance(exc, ConfigurationError):
+            return True, ""
+        return False, f"raised {await failure_text(case, exc)}"
+    shown = await touch(case, lambda: repr(answer))
+    return False, f"answered {shown}"
+
+
+async def _refuses_non_scalar_metadata(
+    case: VectorStoreCase, store: AbstractVectorStore
+) -> str:
+    for metadata in _NOT_SCALARS:
+        batch = [
+            Document("a good document", {"kept": True}),
+            Document("a bad document", dict(metadata)),
+        ]
+        refused, did = await _refused_with(case, lambda: store.aadd_documents(batch))
+        if not refused:
+            return f"metadata {_filter_text(metadata)} {did}; it is ConfigurationError"
+        texts, why = await _texts(case, store, 10)
+        if texts is None:
+            return why
+        if texts:
+            return f"a refused add of {_filter_text(metadata)} still stored {sorted(texts)}"
+    return ""
+
+
+async def _deleted(
+    case: VectorStoreCase, store: AbstractVectorStore, metadata_filter: object
+) -> object:
+    given = cast(Mapping[str, Any], metadata_filter)
+    return await answered(case, lambda: store.adelete(given))
+
+
+async def _delete_removes_what_matches(
+    case: VectorStoreCase, store: AbstractVectorStore
+) -> str:
+    problem = await _added(case, store, _ranked_documents())
+    if problem:
+        return problem
+    removed = await _deleted(case, store, {"topic": ["fruit"]})
+    if not _same_value(removed, 2):
+        return f"adelete of two documents returned {removed!r}"
+    texts, why = await _texts(case, store, 10)
+    if texts is None:
+        return why
+    if sorted(texts) != ["alpha", "sigma"]:
+        return f"after adelete a search answered {sorted(texts)}"
+    return ""
+
+
+async def _delete_matching_nothing_is_zero(
+    case: VectorStoreCase, store: AbstractVectorStore
+) -> str:
+    empty = await _deleted(case, store, {"topic": "fruit"})
+    if not _same_value(empty, 0):
+        return f"adelete on an empty store returned {empty!r}"
+    problem = await _added(case, store, _ranked_documents())
+    if problem:
+        return problem
+    for metadata_filter in ({"topic": "chemistry"}, {"topic": []}):
+        removed = await _deleted(case, store, metadata_filter)
+        if not _same_value(removed, 0):
+            return f"adelete of {metadata_filter!r} returned {removed!r}"
+    texts, why = await _texts(case, store, 10)
+    if texts is None:
+        return why
+    if len(texts) != len(_ADDED_ORDER):
+        return f"a delete that matched nothing left {len(texts)} documents"
+    return ""
+
+
+async def _delete_refused(
+    case: VectorStoreCase,
+    store: AbstractVectorStore,
+    filters: Sequence[object],
+) -> str:
+    """What a delete of each filter did wrong: all must refuse and remove nothing."""
+    problem = await _added(case, store, _ranked_documents())
+    if problem:
+        return problem
+    for metadata_filter in filters:
+        refused, did = await _refused_with(
+            case,
+            lambda given=metadata_filter: store.adelete(cast(Mapping[str, Any], given)),
+        )
+        if not refused:
+            return (
+                f"adelete of {_filter_text(metadata_filter)} {did}; it is "
+                "ConfigurationError"
+            )
+    texts, why = await _texts(case, store, 10)
+    if texts is None:
+        return why
+    if len(texts) != len(_ADDED_ORDER):
+        return f"a refused delete left {len(texts)} documents"
+    return ""
+
+
+async def _delete_refuses_no_filter(
+    case: VectorStoreCase, store: AbstractVectorStore
+) -> str:
+    return await _delete_refused(case, store, (None, {}))
+
+
+async def _delete_refuses_a_bad_filter(
+    case: VectorStoreCase, store: AbstractVectorStore
+) -> str:
+    return await _delete_refused(
+        case,
+        store,
+        ({"topic": None}, {"$or": []}, {"topic": _never}, {"topic": {"a": 1}}),
+    )
+
+
+async def _add_after_delete(case: VectorStoreCase, store: AbstractVectorStore) -> str:
+    problem = await _added(case, store, _ranked_documents())
+    if problem:
+        return problem
+    await _deleted(case, store, {"topic": "fruit"})
+    problem = await _added(case, store, [Document("mango", {"topic": "fruit"})])
+    if problem:
+        return f"after adelete {problem}"
+    hits, why = await _search(case, store, 10, {"topic": "fruit"})
+    if hits is None:
+        return why
+    texts = await touch(case, lambda: [hit.page_content for hit in hits])
+    if texts != ["mango"]:
+        return f"after adelete and an add a search answered {texts}"
+    all_texts, why = await _texts(case, store, 10)
+    if all_texts is None:
+        return why
+    if sorted(all_texts) != ["alpha", "mango", "sigma"]:
+        return f"after adelete and an add the store holds {sorted(all_texts)}"
+    return ""
+
+
+async def _a_short_embedder_answer_is_refused(
+    case: VectorStoreCase, store: AbstractVectorStore
+) -> str:
+    embedder = _ShortEmbedder()
+    planted = await _made_with(case, embedder)
+
+    async def refusal(short: str, begin: Callable[[], object]) -> str:
+        embedder.short = short
+        refused, did = await _refused_with(case, begin)
+        embedder.short = ""
+        if refused:
+            return ""
+        return f"an embedder answer short by {short!r} {did}; it is ConfigurationError"
+
+    for short in ("batch", "ragged"):
+        problem = await refusal(
+            short, lambda: planted.aadd_documents(_ranked_documents())
+        )
+        if problem:
+            return problem
+        texts, why = await _texts(case, planted, 10)
+        if texts is None:
+            return why
+        if texts:
+            return f"a refused add short by {short!r} still stored {sorted(texts)}"
+    problem = await _added(case, planted, _ranked_documents())
+    if problem:
+        return problem
+    problem = await refusal(
+        "vectors", lambda: planted.aadd_documents([Document("mango", {})])
+    )
+    if problem:
+        return problem
+    problem = await refusal("query", lambda: planted.asimilarity_search(_QUERY, k=2))
+    if problem:
+        return problem
+    texts, why = await _texts(case, planted, 10)
+    if texts is None:
+        return why
+    if sorted(texts) != sorted(_ADDED_ORDER):
+        return f"after the refusals the store holds {sorted(texts)}"
+    return ""
+
+
+async def _cleared(case: VectorStoreCase, store: AbstractVectorStore) -> str:
+    """Call aclear; the text says what its answer did wrong."""
+    answer = await answered(case, lambda: store.aclear())
+    if answer is None:
+        return ""
+    shown = await touch(case, lambda: repr(answer))
+    return f"aclear answered {shown}; it answers None"
+
+
+async def _clear_removes_everything(
+    case: VectorStoreCase, store: AbstractVectorStore
+) -> str:
+    problem = await _cleared(case, store)
+    if problem:
+        return f"on an empty store {problem}"
+    problem = await _added(
+        case, store, _ranked_documents() + [Document("unlabeled", {})]
+    )
+    if problem:
+        return problem
+    problem = await _cleared(case, store)
+    if problem:
+        return problem
+    texts, why = await _texts(case, store, 10)
+    if texts is None:
+        return why
+    if texts:
+        return f"after aclear a search answered {sorted(texts)}"
+    return ""
+
+
+async def _add_after_clear(case: VectorStoreCase, store: AbstractVectorStore) -> str:
+    problem = await _added(case, store, _ranked_documents())
+    if problem:
+        return problem
+    problem = await _cleared(case, store)
+    if problem:
+        return problem
+    problem = await _added(
+        case, store, [Document("mango", {"topic": "fruit"}), Document("unlabeled", {})]
+    )
+    if problem:
+        return f"after aclear {problem}"
+    texts, why = await _texts(case, store, 10)
+    if texts is None:
+        return why
+    if sorted(texts) != ["mango", "unlabeled"]:
+        return f"after aclear and an add the store holds {sorted(texts)}"
+    return ""
+
+
+_CONTRACT_ROWS: Tuple[Check[VectorStoreCase, AbstractVectorStore], ...] = (
+    _check("members_are_async", _SEARCH, _members_are_async),
+    _check("k_is_a_ceiling", _SEARCH, _k_is_a_ceiling),
+    _check("nearest_first", _SEARCH, _nearest_first),
+    _check("document_round_trips", _ADD, _document_round_trips),
+    _check("no_filter_means_all", _SEARCH, _no_filter_means_all),
+    _check("empty_store_answers_empty", _SEARCH, _empty_store_answers_empty),
+    _check("an_empty_query_answers_empty", _SEARCH, _an_empty_query_answers_empty),
+    _check("add_after_search", _ADD, _add_after_search),
+    _check("add_nothing_is_fine", _ADD, _add_nothing_is_fine),
+    _check("duplicate_texts_kept", _ADD, _duplicate_texts_kept),
+    _check("refuses_non_scalar_metadata", _ADD, _refuses_non_scalar_metadata),
+    _check("embedder_contract_only", _ADD, _embedder_contract_only),
+    Check(name="embedder_failure_is_typed", duty=_ADD, run=_embedder_failure_is_typed),
+    _check("concurrent_searches", _SEARCH, _concurrent_searches),
+    _check("delete_removes_what_matches", _DELETE, _delete_removes_what_matches),
+    _check(
+        "delete_matching_nothing_is_zero", _DELETE, _delete_matching_nothing_is_zero
+    ),
+    _check("delete_refuses_no_filter", _DELETE, _delete_refuses_no_filter),
+    _check("delete_refuses_a_bad_filter", _DELETE, _delete_refuses_a_bad_filter),
+    _check("add_after_delete", _ADD, _add_after_delete),
+    _check("clear_removes_everything", _CLEAR, _clear_removes_everything),
+    _check("add_after_clear", _ADD, _add_after_clear),
+    _check(
+        "a_short_embedder_answer_is_refused", _ADD, _a_short_embedder_answer_is_refused
+    ),
+    Check(name="cooperates_with_the_loop", duty=_SEARCH, run=_cooperates),
+)
+
+
+async def _embedder_for(case: VectorStoreCase) -> Tuple[object, ...]:
     return (MinimalEmbedder(),)
 
 
 SUITE: Suite[VectorStoreCase, AbstractVectorStore] = Suite(
     interface="AbstractVectorStore",
-    checks=tuple(_search_check(name, searches) for name, searches in _SEARCHES),
+    checks=tuple(_search_check(name, searches) for name, searches in _SEARCHES)
+    + _CONTRACT_ROWS,
     subject_type=AbstractVectorStore,
     make_arguments=_embedder_for,
 )

@@ -11,6 +11,63 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- **Breaking:** `AbstractEmbedder`, `AbstractVectorStore` and `AbstractRetriever` are async only, with no sync twin and no
+  `**kwargs`. An embedder implements `aembed_documents(texts)` and `aembed_query(text)`. A store implements
+  `aadd_documents(documents)`, `asimilarity_search(query, k=5, *, metadata_filter=None)` and the new abstract
+  `adelete(metadata_filter) -> int` and `aclear() -> None`. A retriever implements `aretrieve(query, top_k=5, *, metadata_filter=None)` and declares
+  `supports_metadata_filter`, False by default, and one that declares False raises `ConfigurationError` when given a filter.
+  `add_documents`, `similarity_search`, `embed_documents`, `embed_query` and `retrieve` do not exist, the `filters` keyword
+  and every other extra keyword are refused by Python, and FAISS's `fetch_k` does not exist. A blocking library call runs off
+  the event loop inside the implementation. Migration: `store.add_documents(docs)` is `await store.aadd_documents(docs)`,
+  `store.similarity_search(q, k=2)` is `await store.asimilarity_search(q, k=2)` and `retriever.retrieve(q)` is
+  `await retriever.aretrieve(q)`; a sync caller writes `asyncio.run(...)`. A custom embedder, store or retriever renames its
+  members, makes them async and hands blocking work to a thread, and a custom store adds `adelete` and `aclear`.
+- **Breaking:** `SimpleRetriever.retrieve_hybrid` and `HybridRetrievalResult` do not exist. Migration: call
+  `await retriever.aretrieve(query, top_k=preload_k)` and pass the query and a budget on as the caller's own values.
+- **Breaking:** Document metadata is scalars only: a str key maps to a str, int, finite float, bool or enum member, under the
+  rules of `fairlib.core.metadata_filter`, and an enum member is stored as its value. A store refuses anything else with
+  `ConfigurationError` before it stores any document of the call, through the new `checked_document_metadata`, and
+  `FaissVectorStore.load` refuses a `mapping.json` holding one. No metadata `DocumentProcessor` writes is refused. Migration:
+  flatten a list or nested mapping into scalars or join it into a str, drop a None value, and re-ingest a FAISS directory
+  whose mapping holds one.
+- **Breaking:** `adelete` reads its filter through `checked_metadata_filter(metadata_filter, required=True)`, so None and an
+  empty mapping raise `ConfigurationError` and no call removes everything by leaving the filter out. A document with no
+  metadata matches no filter, so `aclear()` is the explicit call that removes every document, and a model-driven delete built
+  on `adelete` cannot wipe a store.
+- **Breaking:** `asimilarity_search` answers an empty list for an empty query on every store: `InMemoryVectorStore` and
+  `MinimalVectorStore` do not embed `""` and rank. Migration: a custom store returns `[]` for an empty query.
+- **Breaking:** A store refuses an embedder answer it cannot use with `ConfigurationError` and stores nothing of that call: a
+  vector count other than the document count, vectors of differing lengths, and a document or query vector of another length
+  than the vectors it holds. `InMemoryVectorStore` drops no document and truncates no cosine, and FAISS and Chroma raise no
+  raw `ValueError` for one. `checked_embedding_batch` and `checked_vector_length`, in `fairlib.core.vector_checks` and the
+  package root, are that refusal. Migration: fix the embedder; a custom store calls `checked_embedding_batch` where documents
+  enter it and `checked_vector_length` where a vector meets the ones it holds.
+- **Breaking:** `FaissVectorStore.load` and `FaissVectorStore.persist` are async and do their disk work off the event loop
+  under the store's lock, so a load during a search is safe; `FaissVectorStore.clear` is `aclear`, which removes `index.faiss`
+  and `mapping.json` too, so a later `load` finds nothing to bring back. Migration: `store.load()` is `await store.load()`,
+  `store.persist()` is `await store.persist()`, and `store.clear()` is `await store.aclear()`.
+- `ChromaDBVectorStore.adelete` and `aclear` remove documents in batches, so a removal of several thousand documents does not
+  meet the backend's limit on one statement.
+- **Breaking:** `InMemoryVectorStore` takes an embedder, `InMemoryVectorStore(embedder)`, and ranks by cosine similarity. It
+  keeps a repeated text and has no `documents` attribute. `ChromaDBVectorStore` gives each document its own id, so a
+  repeated text is kept, and writes no metadata as None rather than a generated `source`, so a document with none reads
+  back with none. Re-adding the same text to Chroma stores a second copy. Migration: pass an embedder to `InMemoryVectorStore`, and a re-ingest into a Chroma collection calls
+  `aclear` first or removes the old documents with `adelete`.
+- **Breaking:** `metadata_matches` lives in `fairlib.core.metadata_filter` and the package root, beside
+  `checked_metadata_filter`; `fairlib.modules.memory.filters` and its `MetadataFilter` alias do not exist. The filter
+  vocabulary is stated in `fairlib.core.metadata_filter`, and `fairlib.core.interfaces.memory` does not re-export
+  `AbstractEmbedder`. Migration: import both from `fairlib` or their own modules.
+- `SentenceTransformerEmbedder` raises `AdapterError` when the model fails.
+- `VectorStoreCase` holds a store to the whole contract: `k_is_a_ceiling`, `nearest_first` and `document_round_trips` fail a
+  store that ignores `k`, never ranks or drops metadata, and new rows cover an empty store, repeated texts, scalar metadata,
+  an embedder failure, concurrent searches, `adelete`, `aclear`, an empty query, a short embedder answer and the event loop.
+  `EmbedderCase`, `RetrieverCase` and
+  `CrossEncoderScorerCase` are new cases for `check_conformance`, and `MinimalVectorStore` and `MinimalRetriever` are new
+  partners in `fairlib.conformance.partners`. A retriever case's `make` receives the store it answers from; an embedder
+  case's optional `failing_make` lets the suite see a typed failure, and without it that row reads not observed. `unicode_answered_long_text_answered_or_refused` passes an embedder that refuses the long text
+  with a `FairlibError` and fails a raw error or a wrong vector count, and a retriever's `returns_documents` passes an added
+  metadata key, such as a score, and fails a dropped or changed one. A suite's `make_arguments` is async, and its failure
+  reads as a failure of making the subject.
 - **Breaking:** `AbstractAgent` in `fairlib.core.interfaces.agent` is the agent contract, and `BaseAgent` and
   `fairlib.core.base_agent` do not exist. It holds one abstract member, `arun(user_input, *, resume=False)`, and declares
   plain attributes that default to None: `events`, `tool_executor`, `llm`, `role_description`, `agent_id` and

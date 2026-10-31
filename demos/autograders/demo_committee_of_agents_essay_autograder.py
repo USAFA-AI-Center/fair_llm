@@ -286,7 +286,7 @@ def write_samples(folder: Path) -> Tuple[Path, Path, Path]:
     return essays, rubric, materials
 
 
-def setup_knowledge_base(materials_path: str) -> Optional[ChromaDBVectorStore]:
+async def setup_knowledge_base(materials_path: str) -> Optional[ChromaDBVectorStore]:
     """Index the course materials under materials_path for the fact checker.
 
     The folder is chunked with DocumentProcessor and embedded into an
@@ -312,7 +312,7 @@ def setup_knowledge_base(materials_path: str) -> Optional[ChromaDBVectorStore]:
         client=client,
         collection_name="course_kb",
     )
-    store.add_documents(documents)
+    await store.aadd_documents(documents)
     print(f"Knowledge base ready: {len(documents)} chunks.")
     return store
 
@@ -592,7 +592,9 @@ async def main(
         print(f"No essays found in {essays_dir}.")
         return
 
-    knowledge_base = setup_knowledge_base(materials_dir) if materials_dir else None
+    knowledge_base = (
+        await setup_knowledge_base(materials_dir) if materials_dir else None
+    )
 
     # One model plays every seat for the whole batch. The grade must tell an
     # excellent submission from an average one, and a 7B grader scores them

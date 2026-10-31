@@ -8,7 +8,7 @@ import gc
 import inspect
 import threading
 import time
-from dataclasses import FrozenInstanceError, dataclass, fields
+from dataclasses import FrozenInstanceError, dataclass, fields, replace
 from typing import Any, Awaitable, Callable, Tuple
 
 import pytest
@@ -27,6 +27,7 @@ from fairlib.conformance import (
 from fairlib.conformance import _entry as entry
 from fairlib.conformance._bounded import CallDeadlineError, bounded_await
 from fairlib.conformance._runner import Check, Suite, run_suite, touch
+from fairlib.conformance.partners import MinimalEmbedder, MinimalVectorStore
 from fairlib.conformance.security_managers import SUITE as SECURITY_SUITE
 from fairlib.conformance.vector_stores import SUITE as VECTOR_SUITE
 from fairlib.core.errors import ConfigurationError, FairlibError
@@ -167,7 +168,9 @@ def _suite(*checks: Check) -> Suite:
 
 
 @pytest.mark.parametrize(
-    "make", [None, "VectorStore", InMemoryVectorStore()], ids=["none", "text", "store"]
+    "make",
+    [None, "VectorStore", MinimalVectorStore(MinimalEmbedder())],
+    ids=["none", "text", "store"],
 )
 def test_a_case_refuses_a_make_that_is_not_callable(make: Any) -> None:
     with pytest.raises(ConfigurationError, match="make"):
@@ -257,9 +260,7 @@ async def test_the_entry_accepts_a_subclass_of_a_known_case() -> None:
     class MyStoreCase(VectorStoreCase):
         """An adopter's own case holding its defaults."""
 
-    report = await check_conformance(
-        MyStoreCase(make=lambda embedder: InMemoryVectorStore())
-    )
+    report = await check_conformance(MyStoreCase(make=InMemoryVectorStore))
     assert report.interface == "AbstractVectorStore"
     assert report.ok, report.render()
 
@@ -321,7 +322,38 @@ async def test_a_make_that_raises_fails_every_check_and_nothing_escapes() -> Non
     report = await run_suite(_suite(_passing("a")), _ThingCase(make=make))
     (finding,) = report.findings
     assert finding.status is CheckStatus.FAILED
-    assert "make raised ValueError: no database" in finding.detail
+    assert "making the subject raised ValueError: no database" in finding.detail
+
+
+@pytest.mark.asyncio
+async def test_make_arguments_that_raise_are_a_failure_of_making_the_subject() -> None:
+    """The suite's own step runs under the guard around make, so it is named as making."""
+
+    async def no_arguments(case: _ThingCase) -> tuple:
+        raise ValueError("no store to give it")
+
+    suite = replace(_suite(_passing("a")), make_arguments=no_arguments)
+    report = await run_suite(suite, _ThingCase(make=_Thing))
+    (finding,) = report.findings
+    assert finding.status is CheckStatus.FAILED
+    assert "making the subject raised ValueError: no store to give it" in finding.detail
+
+
+@pytest.mark.asyncio
+async def test_make_arguments_are_awaited_and_handed_to_make() -> None:
+    made_with = []
+
+    async def one_argument(case: _ThingCase) -> tuple:
+        return ("given",)
+
+    def make(given: str) -> _Thing:
+        made_with.append(given)
+        return _Thing()
+
+    suite = replace(_suite(_passing("a")), make_arguments=one_argument)
+    report = await run_suite(suite, _ThingCase(make=make))
+    assert report.ok, report.render()
+    assert set(made_with) == {"given"}
 
 
 @pytest.mark.asyncio
@@ -597,19 +629,19 @@ async def test_a_touch_closes_a_coroutine_nobody_asked_for() -> None:
     assert inspect.getcoroutinestate(answer) == inspect.CORO_CLOSED
 
 
-class _AsyncStore(InMemoryVectorStore):
-    """Both members a sync contract names are written async."""
+class _AnswersNothing(MinimalVectorStore):
+    """Its members are async and keep nothing, so rows fail with coroutines in flight."""
 
-    async def add_documents(self, documents):  # type: ignore[override]
+    async def aadd_documents(self, documents):
         return None
 
-    async def similarity_search(self, query, k=4, metadata_filter=None):  # type: ignore[override]
+    async def asimilarity_search(self, query, k=4, *, metadata_filter=None):
         return []
 
 
 @pytest.mark.asyncio
-async def test_a_store_with_async_members_fails_and_leaves_no_warning(recwarn) -> None:
-    report = await check_conformance(VectorStoreCase(make=_AsyncStore))
+async def test_a_store_that_fails_leaves_no_never_awaited_warning(recwarn) -> None:
+    report = await check_conformance(VectorStoreCase(make=_AnswersNothing))
     assert report.failures, report.render()
     del report
     gc.collect()

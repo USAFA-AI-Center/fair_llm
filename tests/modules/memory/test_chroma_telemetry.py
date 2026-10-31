@@ -9,6 +9,7 @@ drives ChromaDBVectorStore over a real in-memory client.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import pytest
@@ -20,10 +21,10 @@ chromadb = pytest.importorskip("chromadb")
 
 
 class _Embedder:
-    def embed_documents(self, documents):
+    async def aembed_documents(self, documents):
         return [[float(i), 1.0] for i, _ in enumerate(documents)]
 
-    def embed_query(self, query):
+    async def aembed_query(self, query):
         return [0.0, 1.0]
 
 
@@ -33,8 +34,12 @@ def test_a_telemetry_off_chroma_store_logs_no_telemetry_failure(caplog) -> None:
     caplog.set_level(logging.DEBUG)
     client = chromadb.EphemeralClient(settings=Settings(anonymized_telemetry=False))
     store = ChromaDBVectorStore(_Embedder(), client, collection_name="telemetry")
-    store.add_documents([Document(page_content="alpha"), Document(page_content="beta")])
-    assert store.similarity_search("alpha", k=1)
+    asyncio.run(
+        store.aadd_documents(
+            [Document(page_content="alpha"), Document(page_content="beta")]
+        )
+    )
+    assert asyncio.run(store.asimilarity_search("alpha", k=1))
     failures = [
         record.getMessage()
         for record in caplog.records

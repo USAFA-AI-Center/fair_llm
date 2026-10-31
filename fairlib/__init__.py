@@ -216,7 +216,11 @@ _LAZY_LOAD_MAP = {
     "AbstractVectorStore": "fairlib.core.interfaces.memory",
     "AbstractRetriever": "fairlib.core.interfaces.memory",
     "CrossEncoderScorer": "fairlib.core.interfaces.memory",
+    "checked_document_metadata": "fairlib.core.metadata_filter",
     "checked_metadata_filter": "fairlib.core.metadata_filter",
+    "metadata_matches": "fairlib.core.metadata_filter",
+    "checked_embedding_batch": "fairlib.core.vector_checks",
+    "checked_vector_length": "fairlib.core.vector_checks",
     "AbstractEmbedder": "fairlib.core.interfaces.embedder",
     "AbstractSecurityManager": "fairlib.core.interfaces.security",
     "AbstractCommunicator": "fairlib.core.interfaces.communicator",
@@ -259,7 +263,6 @@ _LAZY_LOAD_MAP = {
     "FaissVectorStore": "fairlib.modules.memory.vector_faiss",
     "SentenceTransformerEmbedder": "fairlib.modules.memory.embedder",
     "SimpleRetriever": "fairlib.modules.memory.retriever",
-    "HybridRetrievalResult": "fairlib.modules.memory.retriever",
     "CrossEncoderRerankingRetriever": "fairlib.modules.memory.retriever_rerank",
     "FixedSizeChunker": "fairlib.utils.chunking",
     "ChunkingStrategy": "fairlib.core.interfaces.chunking",
@@ -354,6 +357,9 @@ _LAZY_LOAD_MAP = {
     "acheck_tool_conformance": "fairlib.conformance",
     "ConformanceCase": "fairlib.conformance",
     "VectorStoreCase": "fairlib.conformance",
+    "EmbedderCase": "fairlib.conformance",
+    "RetrieverCase": "fairlib.conformance",
+    "CrossEncoderScorerCase": "fairlib.conformance",
     "SecurityManagerCase": "fairlib.conformance",
     "check_conformance": "fairlib.conformance",
     # Evaluation
@@ -561,7 +567,11 @@ __all__ = [
     "AbstractVectorStore",
     "AbstractRetriever",
     "CrossEncoderScorer",
+    "checked_document_metadata",
     "checked_metadata_filter",
+    "metadata_matches",
+    "checked_embedding_batch",
+    "checked_vector_length",
     "AbstractEmbedder",
     "AbstractSecurityManager",
     "AbstractCommunicator",
@@ -604,7 +614,6 @@ __all__ = [
     "FaissVectorStore",
     "SentenceTransformerEmbedder",
     "SimpleRetriever",
-    "HybridRetrievalResult",
     "CrossEncoderRerankingRetriever",
     "FixedSizeChunker",
     "ChunkingStrategy",
@@ -694,6 +703,9 @@ __all__ = [
     "acheck_tool_conformance",
     "ConformanceCase",
     "VectorStoreCase",
+    "EmbedderCase",
+    "RetrieverCase",
+    "CrossEncoderScorerCase",
     "SecurityManagerCase",
     "check_conformance",
     # Evaluation
@@ -792,7 +804,15 @@ if TYPE_CHECKING:
         AbstractRetriever,
         CrossEncoderScorer,
     )
-    from fairlib.core.metadata_filter import checked_metadata_filter
+    from fairlib.core.metadata_filter import (
+        checked_document_metadata,
+        checked_metadata_filter,
+        metadata_matches,
+    )
+    from fairlib.core.vector_checks import (
+        checked_embedding_batch,
+        checked_vector_length,
+    )
     from fairlib.core.interfaces.embedder import AbstractEmbedder
     from fairlib.core.interfaces.security import (
         AbstractSecurityManager,
@@ -873,7 +893,7 @@ if TYPE_CHECKING:
     from fairlib.modules.memory.summarization import SummarizingMemory
     from fairlib.modules.memory.artifact_re_grounding import PathArtifactReGrounder
     from fairlib.modules.memory.embedder import SentenceTransformerEmbedder
-    from fairlib.modules.memory.retriever import HybridRetrievalResult, SimpleRetriever
+    from fairlib.modules.memory.retriever import SimpleRetriever
     from fairlib.modules.memory.retriever_rerank import CrossEncoderRerankingRetriever
     from fairlib.modules.memory.grounding import GroundedContextBuilder
     from fairlib.modules.memory.citation_verifier import CitationVerifier
@@ -993,6 +1013,9 @@ if TYPE_CHECKING:
         acheck_tool_conformance,
         ConformanceCase,
         VectorStoreCase,
+        EmbedderCase,
+        RetrieverCase,
+        CrossEncoderScorerCase,
         SecurityManagerCase,
         check_conformance,
     )

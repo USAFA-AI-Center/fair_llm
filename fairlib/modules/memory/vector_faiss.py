@@ -3,14 +3,21 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
-from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional
+import threading
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, cast
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.memory import AbstractEmbedder, AbstractVectorStore
-from fairlib.core.json_utils import plain_data
-from fairlib.core.limits import exact_isinstance
-from fairlib.core.metadata_filter import checked_metadata_filter
+from fairlib.core.interfaces.embedder import AbstractEmbedder
+from fairlib.core.interfaces.memory import AbstractVectorStore
+from fairlib.core.limits import exact_isinstance, exception_text
+from fairlib.core.metadata_filter import (
+    checked_document_metadata,
+    checked_metadata_filter,
+    metadata_matches,
+)
 from fairlib.core.optional_deps import missing_extra_error
 from fairlib.core.persistence import (
     json_document_text,
@@ -19,7 +26,7 @@ from fairlib.core.persistence import (
     write_text_atomic,
 )
 from fairlib.core.types import Document
-from fairlib.modules.memory.filters import metadata_matches
+from fairlib.core.vector_checks import checked_embedding_batch, checked_vector_length
 
 try:
     import numpy as np
@@ -62,7 +69,8 @@ class FaissVectorStore(AbstractVectorStore):
     beside it. The directory is trusted input: faiss.read_index parses
     index.faiss as a binary file. No pickle is read or written; a directory
     holding only a mapping.pkl, from a fair-llm older than 0.5.0, is refused
-    (re-ingest the documents).
+    (re-ingest the documents). load, persist and aclear do their disk work off the
+    event loop under the store's lock, so a search never meets a half-loaded index.
     """
 
     def __init__(
@@ -93,71 +101,46 @@ class FaissVectorStore(AbstractVectorStore):
 
         # Store Document objects in memory
         self._documents: List[Document] = []
+        # FAISS does not guard an index against a search during an add, and
+        # the calls run on worker threads.
+        self._lock = threading.Lock()
 
-    def add_documents(self, documents: List[Document]):
-        if not documents:
+    async def aadd_documents(self, documents: List[Document]) -> None:
+        """Embed documents, add them to the index and persist it, off the event loop."""
+        checked = [
+            Document(doc.page_content, checked_document_metadata(doc.metadata))
+            for doc in documents
+        ]
+        if not checked:
             return
+        embeddings = checked_embedding_batch(
+            await self.embedder.aembed_documents([doc.page_content for doc in checked]),
+            len(checked),
+        )
+        await asyncio.to_thread(self._add, checked, embeddings)
 
-        embs = self._encode_documents(documents)  # (N, D) float32
+    def _add(self, documents: List[Document], embeddings: List[List[float]]) -> None:
+        embs = _embedder_array(embeddings)  # (N, D)
+        if embs.ndim != 2:
+            raise ConfigurationError(
+                f"The embedder answered shape {embs.shape} for {len(documents)} "
+                "documents; a vector holds numbers."
+            )
         if self.normalize:
             faiss.normalize_L2(embs)
+        with self._lock:
+            checked_vector_length(embeddings[0], self.index_dim)
+            self._ensure_index(embs.shape[1])
+            index = self.index
+            if index is None:
+                raise ConfigurationError("FAISS index was not created before adding.")
+            start_id = len(self._documents)
+            ids = np.arange(start_id, start_id + len(documents), dtype="int64")
+            index.add_with_ids(embs, ids)
 
-        self._ensure_index(embs.shape[1])
-        index = self.index
-        if index is None:
-            raise ConfigurationError("FAISS index was not created before adding.")
-        start_id = len(self._documents)
-        ids = np.arange(start_id, start_id + len(documents), dtype="int64")
-        index.add_with_ids(embs, ids)
-
-        self._documents.extend(documents)
-        self._maybe_refresh_gpu()
-        self.persist()
-
-    def similarity_search(
-        self,
-        query: str,
-        k: int = 5,
-        *,
-        metadata_filter: Optional[Mapping[str, Any]] = None,
-        fetch_k: Optional[int] = None,
-        **kwargs: Any,
-    ) -> List[Document]:
-        """Return up to k nearest documents that match metadata_filter.
-
-        The filter is read through checked_metadata_filter first, so one
-        outside the vocabulary is refused with ConfigurationError before
-        any search; with a filter every stored vector is ranked (or
-        fetch_k of them) and the matches are kept in rank order.
-        """
-        checked = checked_metadata_filter(metadata_filter)
-        if not query or self.index is None or self.ntotal == 0:
-            return []
-
-        q = self._encode_query(query)  # (1, D)
-        if self.normalize:
-            faiss.normalize_L2(q)
-
-        search_index = (
-            self.gpu_index
-            if (self.faiss_on_gpu and self.gpu_index is not None)
-            else self.index
-        )
-        if checked:
-            search_k = min(fetch_k or self.ntotal, self.ntotal)
-        else:
-            search_k = min(fetch_k or k, self.ntotal)
-        _, indices = search_index.search(q, search_k)
-
-        hits: List[Document] = []
-        for idx in indices[0]:
-            if 0 <= idx < len(self._documents):
-                doc = self._documents[idx]
-                if metadata_matches(doc.metadata, checked):
-                    hits.append(doc)
-                    if len(hits) >= k:
-                        break
-        return hits
+            self._documents.extend(documents)
+            self._maybe_refresh_gpu()
+            self._persist()
 
     async def asimilarity_search(
         self,
@@ -165,57 +148,138 @@ class FaissVectorStore(AbstractVectorStore):
         k: int = 5,
         *,
         metadata_filter: Optional[Mapping[str, Any]] = None,
-        fetch_k: Optional[int] = None,
-        **kwargs: Any,
     ) -> List[Document]:
-        # Default async behavior is fine, but explicit override is ok too.
-        import asyncio
+        """Return up to k nearest documents that match metadata_filter.
 
-        return await asyncio.to_thread(
-            self.similarity_search,
-            query,
-            k,
-            metadata_filter=metadata_filter,
-            fetch_k=fetch_k,
-            **kwargs,
-        )
+        The filter is read through checked_metadata_filter first, so one
+        outside the vocabulary is refused with ConfigurationError before
+        any search; with a filter every stored vector is ranked and the
+        matches are kept in rank order.
+        """
+        checked = checked_metadata_filter(metadata_filter)
+        if not query or k < 1 or self.ntotal == 0:
+            return []
+        embedding = await self.embedder.aembed_query(query)
+        return await asyncio.to_thread(self._search, embedding, k, checked)
+
+    def _search(
+        self, embedding: List[float], k: int, checked: Mapping[str, Any]
+    ) -> List[Document]:
+        q = _query_array(embedding)  # (1, D)
+        if self.normalize:
+            faiss.normalize_L2(q)
+        with self._lock:
+            search_index = (
+                self.gpu_index
+                if (self.faiss_on_gpu and self.gpu_index is not None)
+                else self.index
+            )
+            if search_index is None or self.ntotal == 0:
+                return []
+            checked_vector_length(embedding, search_index.d)
+            search_k = self.ntotal if checked else min(k, self.ntotal)
+            _, indices = search_index.search(q, search_k)
+
+            hits: List[Document] = []
+            for idx in indices[0]:
+                if 0 <= idx < len(self._documents):
+                    doc = self._documents[idx]
+                    if metadata_matches(doc.metadata, checked):
+                        hits.append(doc)
+                        if len(hits) >= k:
+                            break
+            return hits
+
+    async def adelete(self, metadata_filter: Mapping[str, Any]) -> int:
+        """Remove every document matching metadata_filter and return how many.
+
+        The index and mapping.json are rewritten off the event loop, and
+        each document keeps the id its new place gives it.
+        """
+        checked = checked_metadata_filter(metadata_filter, required=True)
+        return await asyncio.to_thread(self._delete, checked)
+
+    def _delete(self, checked: Mapping[str, Any]) -> int:
+        with self._lock:
+            kept = [
+                place
+                for place, doc in enumerate(self._documents)
+                if not metadata_matches(doc.metadata, checked)
+            ]
+            removed = len(self._documents) - len(kept)
+            index = self.index
+            if not removed or index is None:
+                return 0
+            # The flat index under the IndexIDMap, which its stub does not name.
+            flat = cast(Any, index).index
+            vectors = flat.reconstruct_n(0, index.ntotal)
+            rebuilt = faiss.IndexIDMap(faiss.IndexFlatIP(index.d))
+            if kept:
+                rebuilt.add_with_ids(vectors[kept], np.arange(len(kept), dtype="int64"))
+            self.index = rebuilt
+            self._documents = [self._documents[place] for place in kept]
+            self._maybe_move_to_gpu()
+            self._persist()
+            return removed
+
+    async def aclear(self) -> None:
+        """Remove every document, and index.faiss and mapping.json with them.
+
+        A later load finds nothing to bring back. The store takes documents
+        afterwards, of any vector length.
+        """
+        await asyncio.to_thread(self._clear)
+
+    def _clear(self) -> None:
+        with self._lock:
+            self.index = None
+            self.gpu_index = None
+            self.index_dim = None
+            self.faiss_on_gpu = False
+            self._documents = []
+            Path(self._index_path).unlink(missing_ok=True)
+            Path(self._mapping_json_path).unlink(missing_ok=True)
 
     @property
     def ntotal(self) -> int:
-        return int(self.index.ntotal) if self.index is not None else 0
+        index = self.index
+        return int(index.ntotal) if index is not None else 0
 
-    def load(self) -> bool:
+    async def load(self) -> bool:
         """Load index and mapping from disk. Returns True if successful.
 
         Returns False when the directory holds no index.faiss or no
-        mapping.json. A mapping.json written by 0.6.4 that holds NaN loads;
-        the next persist refuses that value.
+        mapping.json.
 
         Raises:
             ConfigurationError: Naming the file, when the directory holds a
                 mapping.pkl and no mapping.json (re-ingest the documents),
                 or when mapping.json cannot be read or is not an object
-                holding a list of str page_contents and a list of dict
-                metadatas of the same length.
+                holding a list of str page_contents and a list of metadatas
+                of the same length, each a dict of scalars.
         """
-        has_json_mapping = os.path.exists(self._mapping_json_path)
-        if not has_json_mapping and os.path.exists(self._mapping_path):
-            raise ConfigurationError(
-                f"{self._mapping_path} is a pickled mapping, which fairlib does "
-                "not read; re-ingest the documents to write mapping.json."
-            )
-        if not (os.path.exists(self._index_path) and has_json_mapping):
-            return False
+        return await asyncio.to_thread(self._load)
 
-        data = read_json_document(self._mapping_json_path, what="FAISS mapping")
-        texts, metas = self._checked_mapping(data)
-        cpu_index = faiss.read_index(self._index_path)
-        self.index = cpu_index
-        self.index_dim = cpu_index.d
-        self._documents = [Document(t, m) for t, m in zip(texts, metas)]
+    def _load(self) -> bool:
+        with self._lock:
+            has_json_mapping = os.path.exists(self._mapping_json_path)
+            if not has_json_mapping and os.path.exists(self._mapping_path):
+                raise ConfigurationError(
+                    f"{self._mapping_path} is a pickled mapping, which fairlib does "
+                    "not read; re-ingest the documents to write mapping.json."
+                )
+            if not (os.path.exists(self._index_path) and has_json_mapping):
+                return False
 
-        self._maybe_move_to_gpu()
-        return True
+            data = read_json_document(self._mapping_json_path, what="FAISS mapping")
+            texts, metas = self._checked_mapping(data)
+            cpu_index = faiss.read_index(self._index_path)
+            self.index = cpu_index
+            self.index_dim = cpu_index.d
+            self._documents = [Document(t, m) for t, m in zip(texts, metas)]
+
+            self._maybe_move_to_gpu()
+            return True
 
     def _checked_mapping(self, data: Any) -> tuple[List[str], List[Dict[str, Any]]]:
         """The page contents and metadatas of a mapping document, or a refusal naming the file."""
@@ -232,6 +296,11 @@ class FaissVectorStore(AbstractVectorStore):
             exact_isinstance(meta, dict) for meta in metas
         ):
             raise ConfigurationError(f"{where}: metadatas is not a list of objects.")
+        for meta in metas:
+            try:
+                checked_document_metadata(meta)
+            except ConfigurationError as exc:
+                raise ConfigurationError(f"{where}: {exc}") from exc
         if len(texts) != len(metas):
             raise ConfigurationError(
                 f"{where} holds {len(texts)} page_contents and {len(metas)} "
@@ -239,22 +308,22 @@ class FaissVectorStore(AbstractVectorStore):
             )
         return texts, metas
 
-    def persist(self):
+    async def persist(self) -> None:
         """Persist the CPU index and mapping.json to disk.
 
-        The mapping is strict JSON (an enum member in metadata is written as
-        its value); a value JSON does not hold, NaN included, is refused
-        with ConfigurationError naming its key path before either file is
-        written.
+        The mapping is strict JSON, and every metadata value in it is a scalar.
         """
+        await asyncio.to_thread(self._persist_under_lock)
+
+    def _persist_under_lock(self) -> None:
+        with self._lock:
+            self._persist()
+
+    def _persist(self) -> None:
         if self.index is None:
             return
         texts = [d.page_content for d in self._documents]
-        # An enum member in caller metadata is written as its value.
-        metas = [
-            plain_data(d.metadata, copy_leaves=False, expand_dataclasses=False)
-            for d in self._documents
-        ]
+        metas = [d.metadata for d in self._documents]
         payload = {
             "version": 1,
             "page_contents": texts,
@@ -267,25 +336,12 @@ class FaissVectorStore(AbstractVectorStore):
         # The mode a plain write gives, as index.faiss beside it has.
         write_text_atomic(self._mapping_json_path, text, mode=0o666)
 
-    def clear(self):
-        """Clear in-memory index/mappings (does not delete files)."""
-        self.index = None
-        self.gpu_index = None
-        self.index_dim = None
-        self.faiss_on_gpu = False
-        self._documents = []
-
     def _ensure_index(self, dim: int):
         if self.index is None:
             base = faiss.IndexFlatIP(dim)
             self.index = faiss.IndexIDMap(base)
             self.index_dim = dim
             self._maybe_move_to_gpu()
-        else:
-            if self.index_dim is not None and self.index_dim != dim:
-                raise ConfigurationError(
-                    f"Embedding dimension mismatch: existing={self.index_dim}, new={dim}"
-                )
 
     def _maybe_move_to_gpu(self):
         """Create/refresh a GPU mirror if requested and available."""
@@ -310,13 +366,24 @@ class FaissVectorStore(AbstractVectorStore):
         if self.faiss_on_gpu and self.index is not None:
             self._maybe_move_to_gpu()
 
-    def _encode_documents(self, documents: List[Document]) -> np.ndarray:
-        """Encode Document.page_content to float32 ndarray."""
-        texts = [d.page_content for d in documents]
-        embs = self.embedder.embed_documents(texts)
-        return np.asarray(embs, dtype="float32")
 
-    def _encode_query(self, query: str) -> np.ndarray:
-        emb = self.embedder.embed_query(query)
-        arr = np.asarray(emb, dtype="float32")
-        return arr[None, :] if arr.ndim == 1 else arr.astype("float32", copy=False)
+def _embedder_array(answer: object) -> np.ndarray:
+    """What an embedder answered as a float32 array, or a refusal of what is no number."""
+    try:
+        return np.asarray(answer, dtype="float32")
+    except (TypeError, ValueError) as exc:
+        raise ConfigurationError(
+            "The embedder answered something that is not vectors of numbers: "
+            f"{exception_text(exc)}"
+        ) from exc
+
+
+def _query_array(embedding: List[float]) -> np.ndarray:
+    """A query vector as the (1, D) float32 array a FAISS search takes."""
+    arr = _embedder_array(embedding)
+    if arr.ndim != 1:
+        raise ConfigurationError(
+            f"The embedder answered a query of shape {arr.shape}; a query is one "
+            "vector."
+        )
+    return arr[None, :]

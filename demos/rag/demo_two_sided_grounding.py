@@ -50,7 +50,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, List, Mapping, Optional
 from urllib.parse import urlparse
 
 from fairlib import (
@@ -62,6 +62,7 @@ from fairlib import (
     CitationVerificationError,
     CitationVerificationEvent,
     CitationVerifier,
+    ConfigurationError,
     Document,
     ExtractedCitation,
     GroundedContext,
@@ -120,11 +121,18 @@ class InMemoryRetriever(AbstractRetriever):
     def __init__(self, documents: List[Document]) -> None:
         self._documents = documents
 
-    def retrieve(self, query: str, top_k: int = 5, **kwargs) -> List[Document]:
-        return self._documents[:top_k]
-
-    async def aretrieve(self, query: str, top_k: int = 5, **kwargs) -> List[Document]:
-        return self.retrieve(query, top_k)
+    async def aretrieve(
+        self,
+        query: str,
+        top_k: int = 5,
+        *,
+        metadata_filter: Optional[Mapping[str, Any]] = None,
+    ) -> List[Document]:
+        # supports_metadata_filter stays False on this retriever, and the
+        # contract then has it refuse a filter rather than ignore one.
+        if metadata_filter is not None:
+            raise ConfigurationError("This retriever takes no metadata_filter.")
+        return self._documents[: max(top_k, 0)]
 
 
 class LinkCatalogLookup(AbstractSourceLookup):

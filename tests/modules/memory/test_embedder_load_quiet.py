@@ -10,6 +10,7 @@ added), so no model is downloaded.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import logging
 from pathlib import Path
@@ -78,7 +79,7 @@ def test_loading_an_embedder_prints_no_load_report(
     checkpoint = _save(transformers.BertModel(_config()), tmp_path)
     caplog.set_level(logging.INFO)
     embedder = SentenceTransformerEmbedder(str(checkpoint))
-    assert len(embedder.embed_query("w1 w2")) == 16
+    assert len(asyncio.run(embedder.aembed_query("w1 w2"))) == 16
     printed = _printed(capfd, caplog, transformers_log)
     assert "LOAD REPORT" not in printed
     assert "UNEXPECTED" not in printed

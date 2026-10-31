@@ -34,7 +34,7 @@ You will see:
     status and the source text it resolves to.
 
 Prerequisites:
-    - Packages: pip install "fair-llm[local]"
+    - Packages: pip install "fair-llm[local,rag]"
     - Hardware: a GPU with about 30 GB
     - Model: qwen25-14b; set FAIR_LLM_DEMO_MODEL to override
 
@@ -58,6 +58,7 @@ from fairlib import (
     RAGQueryTool,
     ReActPlanner,
     RoleDefinition,
+    SentenceTransformerEmbedder,
     SimpleAgent,
     SimpleRetriever,
     ToolExecutor,
@@ -76,9 +77,9 @@ SOURCES_HEADER = (
 )
 SOURCES_FOOTER = "End of sources."
 
-# The knowledge base is three passages from two files. InMemoryVectorStore
-# computes no similarity, so with top_k=3 every search returns all three;
-# the lesson is how the passages are presented, not how they are found.
+# The knowledge base is three passages from two files, and all three fit in
+# top_k=3, so every search returns them; the lesson is how the passages are
+# presented, not how they are found.
 KNOWLEDGE_BASE = [
     Document(
         "The laser bench in room 210 requires OD 6 safety goggles\n"
@@ -157,8 +158,8 @@ async def main() -> None:
         options={"max_tokens": 512, "do_sample": False},
         capture_rendered_prompt=True,
     )
-    store = InMemoryVectorStore()
-    store.add_documents(KNOWLEDGE_BASE)
+    store = InMemoryVectorStore(SentenceTransformerEmbedder())
+    await store.aadd_documents(KNOWLEDGE_BASE)
     rag_tool = RAGQueryTool(
         SimpleRetriever(store), top_k=3, grounder=OneLinePerSource()
     )
