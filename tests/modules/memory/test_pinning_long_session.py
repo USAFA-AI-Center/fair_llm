@@ -11,7 +11,7 @@ import pytest
 
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import MemorySummarizedEvent
-from fairlib.core.message import Message
+from fairlib.core.message import Message, current_request_index
 from fairlib.modules.memory.summarization import SummarizingMemory
 
 _PINNED_INDEX = 8
@@ -245,7 +245,6 @@ def _build_agent_session_with_user_role_observations():
 @pytest.mark.asyncio
 async def test_a_60_turn_session_with_user_role_observations_keeps_the_contract():
     """Pinning, the event, the summarizer's labels and the role contract hold together."""
-    from fairlib.core.interfaces.memory import AbstractMemory
     from fairlib.core.message import OBSERVATION_MARKER_KEY, has_marker
 
     llm = _DeterministicSummarizerLLM()
@@ -283,7 +282,7 @@ async def test_a_60_turn_session_with_user_role_observations_keeps_the_contract(
     assert kept_observations
     assert all(m.role == "user" for m in kept_observations)
     # The turn request is the conversation's own last question, not a marked turn.
-    index = AbstractMemory.current_request_index(out)
+    index = current_request_index(out)
     assert index is not None
     assert out[index].content == "The last question of the session."
 

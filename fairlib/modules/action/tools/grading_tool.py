@@ -107,7 +107,7 @@ def _wire_grading_network_egress(
     network_egress: Optional[Sequence[Tuple[str, int]]] = None,
 ) -> None:
     """Set static egress for grading tools: derived, local sentinel, or fail-closed."""
-    from fairlib.core.interfaces.tools import VERIFIED_NO_AGENT_SIDE_EGRESS
+    from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
 
     if network_egress is not None:
         tool.network_egress = network_egress

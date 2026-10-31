@@ -148,7 +148,7 @@ class TestMissingLabelsAsData:
 
     @pytest.mark.parametrize("dropped", range(16))
     def test_dropping_any_lines_reports_exactly_those_lines(self, dropped):
-        from fairlib.core.interfaces.planner import KEY_VALUE_LABELS
+        from fairlib.core.types import KEY_VALUE_LABELS
         from fairlib.modules.planning.key_value_reply import missing_key_value_labels
 
         lines = (

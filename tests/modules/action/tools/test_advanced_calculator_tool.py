@@ -765,7 +765,7 @@ class TestAMemoryErrorInProcess:
 
         monkeypatch.setattr(module, "diff", exhausted)
         with pytest.raises(ToolInvocationError) as info:
-            asyncio.run(AdvancedCalculusTool().invoke(_SIMPLE))
+            asyncio.run(_executor(None).aexecute("advanced_calculus_tool", _SIMPLE))
         assert info.value.tool_name == "advanced_calculus_tool"
         assert type(info.value.__cause__) is MemoryError
 
@@ -779,7 +779,7 @@ class TestAMemoryErrorInProcess:
 
         monkeypatch.setattr(AdvancedCalculusTool, "_build", exhausted)
         with pytest.raises(ToolInvocationError) as info:
-            asyncio.run(AdvancedCalculusTool().invoke(_SIMPLE))
+            asyncio.run(_executor(None).aexecute("advanced_calculus_tool", _SIMPLE))
         assert type(info.value.__cause__) is MemoryError
 
 

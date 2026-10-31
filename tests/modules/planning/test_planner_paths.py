@@ -763,7 +763,7 @@ def test_a_kv_final_answer_after_such_a_thought_streams_what_the_parser_reads():
 
 
 def test_the_stream_filter_reads_the_parsers_own_labels():
-    from fairlib.core.interfaces.planner import KEY_VALUE_LABELS
+    from fairlib.core.types import KEY_VALUE_LABELS
     from fairlib.modules.planning import streaming
 
     assert (

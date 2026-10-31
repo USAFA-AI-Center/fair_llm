@@ -100,13 +100,7 @@ from fairlib.core.interfaces.security import (
     _program_names_refusal,
     bounded_tool_request,
 )
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    declares_network_reach,
-    is_verified_no_agent_side_egress,
-    tool_name_refusal,
-    validate_network_egress_declaration,
-)
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import (
     bounded,
     exact_isinstance,
@@ -125,6 +119,12 @@ from fairlib.core.sandbox import IsolationLevel, PathGrants, is_json_value
 from fairlib.core.security_context import (
     current_security_manager,
     security_manager_scope,
+)
+from fairlib.core.tool_declarations import (
+    declares_network_reach,
+    is_verified_no_agent_side_egress,
+    tool_name_refusal,
+    validate_network_egress_declaration,
 )
 from fairlib.core.tool_input_schema import (
     input_json_schema,
@@ -793,7 +793,9 @@ def _check_path_grants(case: ToolConformanceCase) -> ConformanceFinding:
     default may still declare its paths for an instance raised to it.
     """
     check = "path_grants_well_formed"
-    declared = getattr(case.tool, "path_grants", PathGrants())
+    declared = case.tool.path_grants
+    if declared is None:
+        return _passed(check, "none declared")
     if type(declared) is not PathGrants:
         return _failed(
             check, f"path_grants must be a PathGrants, not a {type_name(declared)}"

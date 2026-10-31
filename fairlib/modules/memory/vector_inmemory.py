@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Mapping, Optional
 
 from fairlib.core.interfaces.memory import AbstractVectorStore
 from fairlib.core.log import get_logger
+from fairlib.core.metadata_filter import checked_metadata_filter
 from fairlib.core.types import Document
 from fairlib.modules.memory.filters import metadata_matches
 
@@ -56,7 +57,7 @@ class InMemoryVectorStore(AbstractVectorStore):
         through checked_metadata_filter first, so one outside the vocabulary
         is refused with ConfigurationError even on an empty store.
         """
-        checked = self.checked_metadata_filter(metadata_filter)
+        checked = checked_metadata_filter(metadata_filter)
         matches = [
             doc
             for doc in self.documents.values()

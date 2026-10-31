@@ -20,7 +20,7 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.interfaces.security import AbstractSecurityManager
-from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
 from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
 from fairlib.modules.action.executor import OBSERVATION_TRUNCATION_MARKER, ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
@@ -981,3 +981,93 @@ def test_a_batch_call_returning_another_schema_fails_with_its_observation() -> N
 def test_a_subclass_of_the_declared_schema_is_dispatched() -> None:
     ex = _executor(_ReturnsTool(_TextResultChild(result="child")))
     assert asyncio.run(ex.aexecute("returns", {"input": "x"})) == "child"
+
+
+class _UnrenderableResult:
+    """A return value whose own text methods raise."""
+
+    def __str__(self) -> str:
+        raise RuntimeError("hostile __str__")
+
+    def __repr__(self) -> str:
+        raise RuntimeError("hostile __repr__")
+
+
+def test_a_result_whose_text_methods_raise_is_named_by_its_type() -> None:
+    ex = _executor(_ReturnsTool(_UnrenderableResult()))
+    with pytest.raises(ToolInvocationError, match="not a ToolOutput") as ei:
+        asyncio.run(ex.aexecute("returns", {"input": "x"}))
+    assert "_UnrenderableResult" in str(ei.value)
+    assert ei.value.tool_name == "returns"
+    assert ei.value.raw_output is None
+
+
+class _OtherResultClaimingTextResult(_OtherResult):
+    """A ToolOutput whose __class__ claims TextResult; its real type is not one."""
+
+    @property  # type: ignore[misc]
+    def __class__(self):
+        return TextResult
+
+
+def test_a_tool_output_is_held_to_the_declared_schema_by_its_real_type() -> None:
+    ex = _executor(_ReturnsTool(_OtherResultClaimingTextResult(value="x")))
+    with pytest.raises(ToolInvocationError, match="declared output_schema TextResult"):
+        asyncio.run(ex.aexecute("returns", {"input": "x"}))
+
+
+class _NoOutputSchemaTool(_ReturnsTool):
+    output_schema = None  # type: ignore[assignment]
+
+
+class _OutputSchemaReadRefused(_ReturnsTool):
+    @property
+    def output_schema(self) -> type[ToolOutput]:  # type: ignore[override]
+        raise ValueError("output_schema read refused")
+
+
+class _UncheckedRegistry(AbstractToolRegistry):
+    """A custom registry that stores a tool without the concrete registry's checks."""
+
+    def __init__(self) -> None:
+        self._tools: dict[str, AbstractTool] = {}
+
+    def _register_tool(self, tool: AbstractTool) -> None:
+        self._tools[tool.name] = tool
+
+    def get_all_tools(self) -> dict[str, AbstractTool]:
+        return dict(self._tools)
+
+
+@pytest.mark.parametrize("tool_class", [_NoOutputSchemaTool, _OutputSchemaReadRefused])
+def test_a_tool_a_custom_registry_holds_without_an_output_schema_is_refused(
+    tool_class: type[_ReturnsTool],
+) -> None:
+    registry = _UncheckedRegistry()
+    registry.register_tool(tool_class(TextResult(result="x")))
+    with pytest.raises(ToolInvocationError) as ei:
+        asyncio.run(ToolExecutor(registry).aexecute("returns", {"input": "x"}))
+    assert type(ei.value) is ToolInvocationError
+    assert "declares no ToolOutput output_schema" in str(ei.value)
+
+
+class _BareRaiseTool(AbstractTool):
+    name = "bare_raise"
+    description = "Raises a bare exception."
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        raise ValueError(tool_input.input)
+
+
+def test_a_bare_exception_from_a_single_call_is_a_tool_invocation_error() -> None:
+    executor = _executor(_BareRaiseTool())
+    with pytest.raises(ToolInvocationError) as info:
+        asyncio.run(executor.aexecute("bare_raise", {"input": "kaboom"}))
+    assert type(info.value) is ToolInvocationError
+    assert info.value.tool_name == "bare_raise"
+    assert info.value.kind is ToolInvocationError.Kind.UNKNOWN
+    assert type(info.value.__cause__) is ValueError
+    assert str(info.value.__cause__) == "kaboom"

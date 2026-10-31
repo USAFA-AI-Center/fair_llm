@@ -7,13 +7,12 @@ The concrete in-process tool registry.
 from typing import Dict, Iterable, Tuple
 
 from fairlib.core.errors import ConfigurationError, ToolGroupNotFoundError
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    AbstractToolRegistry,
-    validate_network_egress_declaration,
-)
+from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
 from fairlib.core.log import get_logger
-from fairlib.core.types import SideEffect
+from fairlib.core.tool_declarations import (
+    validate_network_egress_declaration,
+    validate_tool_declarations,
+)
 
 logger = get_logger(__name__)
 
@@ -33,7 +32,7 @@ class ToolRegistry(AbstractToolRegistry):
 
     def _register_tool(self, tool: AbstractTool) -> None:
         """
-        Add a tool under its name, validating its egress and side-effect declarations.
+        Add a tool under its name, validating its required and egress declarations.
 
         A second tool under an existing name would shadow the first and make
         dispatch ambiguous, so it is a ConfigurationError.
@@ -42,9 +41,11 @@ class ToolRegistry(AbstractToolRegistry):
             tool: The tool to register.
 
         Raises:
-            ConfigurationError: if the tool has no name, a tool is already
-                registered under that name, or a declaration is malformed.
+            ConfigurationError: if the tool does not hold a member AbstractTool
+                requires, a tool is already registered under that name, or a
+                declaration is malformed.
         """
+        validate_tool_declarations(tool)
         if tool.name in self._tools:
             raise ConfigurationError(
                 f"A tool named '{tool.name}' is already registered; tool names must be "
@@ -53,12 +54,6 @@ class ToolRegistry(AbstractToolRegistry):
         validate_network_egress_declaration(
             getattr(tool, "network_egress", None), tool_name=tool.name
         )
-        side_effect = getattr(tool, "side_effect", None)
-        if side_effect is not None and not isinstance(side_effect, SideEffect):
-            raise ConfigurationError(
-                f"Tool '{tool.name}' side_effect must be a SideEffect member; "
-                f"got {side_effect!r}."
-            )
         logger.debug(f"Registering tool: {tool.name}")
         self._tools[tool.name] = tool
 
@@ -80,9 +75,9 @@ class ToolRegistry(AbstractToolRegistry):
 
         Raises:
             ConfigurationError: if the group name is already taken, the group is
-                empty, a member collides by name with a different
-                already-registered tool, or the call lists two different tools
-                under one name.
+                empty, a member does not hold what AbstractTool requires or
+                collides by name with a different already-registered tool, or
+                the call lists two different tools under one name.
         """
         if name in self._groups:
             raise ConfigurationError(
@@ -92,6 +87,7 @@ class ToolRegistry(AbstractToolRegistry):
         to_register: list[AbstractTool] = []
         seen: Dict[str, AbstractTool] = {}
         for tool in tools:
+            validate_tool_declarations(tool)
             existing = self._tools.get(tool.name)
             if existing is not None and existing is not tool:
                 raise ConfigurationError(

@@ -1,5 +1,5 @@
 # <NOT_REVIEWED>
-"""The one check behind AbstractVectorStore.checked_metadata_filter.
+"""The one check of a vector store's metadata filter: checked_metadata_filter.
 
 A metadata filter maps a str key to a scalar (equality) or to a list, tuple,
 set or frozenset of scalars (membership). This module checks a filter
@@ -113,11 +113,17 @@ def _key(key: object) -> str:
     return key
 
 
-def checked_filter(metadata_filter: object) -> dict[str, FilterValue]:
-    """Return the filter as plain values, or raise ConfigurationError naming the key.
+def checked_metadata_filter(metadata_filter: object) -> dict[str, FilterValue]:
+    """Return metadata_filter as plain values, or refuse it.
 
-    None and an empty mapping are no filter and return an empty dict. A
-    membership comes back as a tuple, an enum member as its value.
+    A store calls this before it searches. None and an empty mapping return
+    an empty dict (no filter). A membership comes back as a tuple of scalars
+    and an enum member as its value, so a store translates only str, int,
+    float and bool.
+
+    Raises:
+        ConfigurationError: Naming the key, for anything outside the
+            vocabulary AbstractVectorStore states.
     """
     if metadata_filter is None:
         return {}

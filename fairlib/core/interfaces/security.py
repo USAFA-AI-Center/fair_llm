@@ -24,7 +24,7 @@ from fairlib.core.errors import (
     ToolInputValidationError,
     ToolInvocationError,
 )
-from fairlib.core.interfaces.tools import AbstractTool, declares_network_reach
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import (
     bounded,
     exact_isinstance,
@@ -48,6 +48,7 @@ from fairlib.core.sandbox import (
     names_missing_module,
 )
 from fairlib.core.security_context import _bag_of
+from fairlib.core.tool_declarations import declares_network_reach
 from fairlib.core.tool_input_schema import input_wire_dump
 from fairlib.core.types import ToolOutput
 
@@ -1164,15 +1165,18 @@ def _declared_path_grants(tool: "AbstractTool", tool_name: str) -> PathGrants:
     """The host paths the tool declares, read once for the request.
 
     The backend turns them into rules, and only for an isolated dispatch;
-    here the declaration is held to its type, a PathGrants.
+    here the declaration is held to its type, a PathGrants, and None grants
+    nothing.
     """
     try:
-        declared = getattr(tool, "path_grants", PathGrants())
+        declared = tool.path_grants
     except Exception as exc:  # an attribute that raises is the tool author's defect
         raise ConfigurationError(
             f"Tool {tool_name!r}: reading its path_grants raised "
             f"{exception_type_name(exc)}: {exception_text(exc)}"
         ) from exc
+    if declared is None:
+        return PathGrants()
     if type(declared) is not PathGrants:
         raise ConfigurationError(
             f"Tool {tool_name!r}: path_grants must be a PathGrants, not a "

@@ -13,8 +13,8 @@ Overview:
 Teaches:
     - AbstractMemory: add_message, get_history and clear, the three methods
         every memory implements
-    - AbstractMemory.current_request_index: the request of the turn in
-        progress, which a memory that bounds its history keeps at its place
+    - current_request_index: the request of the turn in progress, which a
+        memory that bounds its history keeps at its place
     - stored_history and replace_history: the whole stored list, which
         save_state and load_state read and rewrite; get_history is only the
         model's view of it
@@ -56,6 +56,7 @@ from fairlib import (
     SimpleAgent,
     ToolExecutor,
     ToolRegistry,
+    current_request_index,
 )
 
 MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
@@ -89,7 +90,7 @@ class FileMemory(AbstractMemory):
         # itself, such as a tool observation.
         stored = self.stored_history()
         start = max(len(stored) - self.window, 0)
-        request_at = self.current_request_index(stored)
+        request_at = current_request_index(stored)
         if request_at is None or request_at >= start:
             return stored[start:]
         return [stored[request_at]] + stored[start + 1 :]

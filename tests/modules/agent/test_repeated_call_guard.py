@@ -24,7 +24,6 @@ from fairlib.core.interfaces.lifecycle_hooks import (
     PostToolHookContext,
 )
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import (
@@ -35,6 +34,7 @@ from fairlib.core.message import (
     Message,
     Thought,
     ToolCallBatch,
+    current_request_index,
     has_marker,
     tool_turn_violation,
 )
@@ -450,7 +450,7 @@ async def test_current_request_index_skips_the_note():
     assert await agent.arun("go") == "done"
     history = await agent.memory.aget_history()
     note_at = history.index(_notes(history)[0])
-    request_at = AbstractMemory.current_request_index(history[: note_at + 1])
+    request_at = current_request_index(history[: note_at + 1])
     assert request_at == 0
     assert history[request_at].content == "go"
 

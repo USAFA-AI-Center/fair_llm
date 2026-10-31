@@ -797,6 +797,28 @@ def test_for_tools_reads_a_lying_str_subclass_by_its_real_value() -> None:
     assert bag.tools == frozenset({"echo"})
 
 
+def test_for_tools_refuses_a_tool_with_no_name_typed() -> None:
+    class _NamelessTool(AbstractTool):
+        description = "nameless"
+        input_schema = StringInput
+        output_schema = TextResult
+        side_effect = SideEffect.READ_ONLY
+
+        async def acall(self, tool_input):
+            return TextResult(result=tool_input.input)
+
+    with pytest.raises(ConfigurationError, match="_NamelessTool name"):
+        CapabilityBag.for_tools([_NamelessTool()])
+
+
+def test_for_tools_refuses_a_tool_whose_name_is_not_a_name() -> None:
+    class _NumberNamedTool(_UntaggedTool):
+        name = 7  # type: ignore[assignment]
+
+    with pytest.raises(ConfigurationError, match="_NumberNamedTool name"):
+        CapabilityBag.for_tools([_NumberNamedTool()])
+
+
 @pytest.mark.parametrize(
     "grant",
     [

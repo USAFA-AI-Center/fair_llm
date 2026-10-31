@@ -7,8 +7,8 @@ from enum import Enum
 from typing import Any, Mapping, Optional, Tuple
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.memory import AbstractVectorStore
 from fairlib.core.limits import exact_isinstance, exception_text
+from fairlib.core.metadata_filter import checked_metadata_filter
 
 MetadataFilter = Mapping[str, Any]
 
@@ -22,7 +22,7 @@ def metadata_matches(
 ) -> bool:
     """Return True when document metadata satisfies every filter key.
 
-    The filter is read through AbstractVectorStore.checked_metadata_filter,
+    The filter is read through checked_metadata_filter,
     so the vocabulary is the one every vector store shares: a scalar is
     equality, a list, tuple, set or frozenset is membership, a bool matches
     only a bool, an int and a float compare by value, and an enum member
@@ -34,7 +34,7 @@ def metadata_matches(
         ConfigurationError: Naming the key, for a filter outside the
             vocabulary, or when the metadata mapping cannot be read.
     """
-    checked = AbstractVectorStore.checked_metadata_filter(filters)
+    checked = checked_metadata_filter(filters)
     if not checked:
         return True
     for key, expected in checked.items():

@@ -24,6 +24,7 @@ from fairlib.core.message import (
     Message,
     Thought,
     ToolCallBatch,
+    current_request_index,
 )
 from fairlib.core.types import ModelCapabilities, ModelDescription
 from fairlib.modules.action.executor import ToolExecutor
@@ -288,11 +289,8 @@ class TestALengthCutBatchIsNeverDispatched:
         assert "cut off by the output budget" in corrections[0].content
         # The truncation correction is a marked user turn, never the turn's
         # request: the request stays the conversation's own message.
-        from fairlib.core.interfaces.memory import AbstractMemory
 
-        index = AbstractMemory.current_request_index(
-            history[: history.index(corrections[0]) + 1]
-        )
+        index = current_request_index(history[: history.index(corrections[0]) + 1])
         assert index is not None
         assert history[index].content == "Write a.py."
 
@@ -788,7 +786,6 @@ class TestCorrectionsAreMarkedUserTurns:
         assert "could not be used" in correction.content
 
     def test_a_correction_is_never_the_turn_request(self):
-        from fairlib.core.interfaces.memory import AbstractMemory
 
         history = [
             Message(role="user", content="What is 2 + 3?"),
@@ -798,7 +795,7 @@ class TestCorrectionsAreMarkedUserTurns:
                 metadata={CORRECTION_MARKER_KEY: True},
             ),
         ]
-        assert AbstractMemory.current_request_index(history) == 0
+        assert current_request_index(history) == 0
 
 
 class TestFrameworkMarkersOnUserInput:

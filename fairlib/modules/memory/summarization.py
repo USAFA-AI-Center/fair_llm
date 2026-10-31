@@ -52,6 +52,7 @@ from fairlib.core.message import (
     DoneReason,
     Message,
     coalesce_user_turns,
+    current_request_index,
     has_marker,
 )
 from fairlib.modules.memory._compaction_text import (
@@ -220,7 +221,7 @@ class SummarizingMemory(AbstractMemory):
     progress, and a generated summary of the other messages (reinjected as a
     user / assistant exchange). Messages with importance="pinned" survive
     summarization verbatim. The request of the turn in progress, the message
-    AbstractMemory.current_request_index names, is never summarized away, even
+    current_request_index names, is never summarized away, even
     when compaction fires between the steps of that turn; the opening message
     of the history has no special standing, so one that must outlive later
     turns is pinned. When compaction fires mid-turn, the request comes before
@@ -545,7 +546,7 @@ class SummarizingMemory(AbstractMemory):
         start = self._verbatim_tail_start() if n > 0 else len(self.history)
         middle = self.history[:start]
         last_n = self.history[start:]
-        request_at = self.current_request_index(self.history)
+        request_at = current_request_index(self.history)
         request = (
             self.history[request_at]
             if request_at is not None and request_at < start

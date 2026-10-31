@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Literal, Mapping, Optional, Union
 
 from fairlib.core.interfaces.memory import AbstractEmbedder, AbstractVectorStore
 from fairlib.core.json_utils import plain_data
+from fairlib.core.metadata_filter import checked_metadata_filter
 from fairlib.core.optional_deps import missing_extra_error
 from fairlib.core.types import Document
 
@@ -115,7 +116,7 @@ class ChromaDBVectorStore(AbstractVectorStore):
             **kwargs: Reserved for backend-specific search options accepted by
                 future vector-store implementations.
         """
-        checked = self.checked_metadata_filter(metadata_filter)
+        checked = checked_metadata_filter(metadata_filter)
         if not query or k <= 0:
             return []
         where = _where(checked)

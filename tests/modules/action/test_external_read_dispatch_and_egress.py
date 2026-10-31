@@ -25,9 +25,10 @@ from fairlib.core.events import (
     ToolBatchScheduledEvent,
 )
 from fairlib.core.interfaces.security import AbstractSecurityManager
-from fairlib.core.interfaces.tools import VERIFIED_NO_AGENT_SIDE_EGRESS, AbstractTool
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Action
 from fairlib.core.security_context import current_security_manager
+from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
 from fairlib.core.types import SideEffect, TextResult, ToolOutput
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
@@ -475,14 +476,14 @@ def test_string_side_effect_rejected_at_registration() -> None:
 
 def test_validate_network_egress_rejects_bool_port() -> None:
     with pytest.raises(ConfigurationError, match="port"):
-        from fairlib.core.interfaces.tools import validate_network_egress_declaration
+        from fairlib.core.tool_declarations import validate_network_egress_declaration
 
         validate_network_egress_declaration([("host.example", True)], tool_name="probe")
 
 
 def test_validate_network_egress_rejects_out_of_range_port() -> None:
     with pytest.raises(ConfigurationError, match="0..65535"):
-        from fairlib.core.interfaces.tools import validate_network_egress_declaration
+        from fairlib.core.tool_declarations import validate_network_egress_declaration
 
         validate_network_egress_declaration(
             [("host.example", 70000)], tool_name="probe"
@@ -595,7 +596,7 @@ def test_grading_tool_unrecognized_remote_adapter_denied_under_allowlist(
 
 
 def test_grading_tool_huggingface_adapter_allowed_under_allowlist(tmp_path) -> None:
-    from fairlib.core.interfaces.tools import VERIFIED_NO_AGENT_SIDE_EGRESS
+    from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
     from fairlib.modules.action.tools.grading_tool import GradeEssayFromRubricTool
     from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
 

@@ -10,6 +10,7 @@ from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.memory import AbstractEmbedder, AbstractVectorStore
 from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import exact_isinstance
+from fairlib.core.metadata_filter import checked_metadata_filter
 from fairlib.core.optional_deps import missing_extra_error
 from fairlib.core.persistence import (
     json_document_text,
@@ -129,7 +130,7 @@ class FaissVectorStore(AbstractVectorStore):
         any search; with a filter every stored vector is ranked (or
         fetch_k of them) and the matches are kept in rank order.
         """
-        checked = self.checked_metadata_filter(metadata_filter)
+        checked = checked_metadata_filter(metadata_filter)
         if not query or self.index is None or self.ntotal == 0:
             return []
 

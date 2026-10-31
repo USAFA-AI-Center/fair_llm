@@ -30,12 +30,8 @@ from pydantic import BaseModel
 from fairlib.core.errors import (
     AmbiguousToolError,
     ConfigurationError,
-    FairlibError,
-    ToolInputValidationError,
-    ToolInvocationError,
     ToolNotFoundError,
 )
-from fairlib.core.interfaces.planner import KEY_VALUE_LABELS, fold_label_case
 from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
 from fairlib.core.limits import (
     bounded,
@@ -46,100 +42,9 @@ from fairlib.core.limits import (
 )
 from fairlib.core.message import FINAL_ANSWER_TOOL
 from fairlib.core.sandbox import IsolationLevel, JsonValue, PathGrants
-from fairlib.core.text_hygiene import LONE_SURROGATE
+from fairlib.core.tool_declarations import tool_name_refusal
 from fairlib.core.tool_input_schema import input_json_schema
-from fairlib.core.types import SideEffect, StringInput, ToolOutput, ToolRunContext
-
-
-def is_payload_schema(schema: object) -> bool:
-    """Whether schema is StringInput or a subclass: a tool that parses its own payload."""
-    return isinstance(schema, type) and issubclass(schema, StringInput)
-
-
-# Sentinel for a tool verified to make no agent-side TCP connections (stdio MCP).
-VERIFIED_NO_AGENT_SIDE_EGRESS = object()
-
-
-def is_verified_no_agent_side_egress(egress: object) -> bool:
-    """True when egress is the verified-no-TCP sentinel (not an empty sequence)."""
-    return egress is VERIFIED_NO_AGENT_SIDE_EGRESS
-
-
-def declares_network_reach(tool: object) -> bool:
-    """Whether a tool says it may open connections while it runs.
-
-    True when the tool declares reaches_network, declares outbound targets
-    (the verified-no-egress sentinel is the one declaration that says the
-    opposite), or has an EXTERNAL or EXTERNAL_READ side effect. The bounded
-    child holds no egress allowlist to validate a connection against, so
-    this is the predicate that keeps such a tool out of it, asked the same
-    way by the dispatch policy and by the tool conformance suite.
-    """
-    if getattr(tool, "reaches_network", False) is True:
-        return True
-    egress = getattr(tool, "network_egress", None)
-    if egress is not None and not is_verified_no_agent_side_egress(egress):
-        return True
-    side_effect = getattr(tool, "side_effect", None)
-    return exact_isinstance(side_effect, SideEffect) and side_effect in (
-        SideEffect.EXTERNAL,
-        SideEffect.EXTERNAL_READ,
-    )
-
-
-def scheduling_side_effect(tool: object) -> SideEffect:
-    """The side-effect member a tool is scheduled by.
-
-    The declared member, else MUTATING (missing, None, or any other value),
-    the most conservative class, so a tool that declares no member never
-    runs at the same time as another call. This is the one read an executor
-    and a prompt catalog make of a tool's side_effect.
-    """
-    value = getattr(tool, "side_effect", None)
-    if exact_isinstance(value, SideEffect):
-        return value
-    return SideEffect.MUTATING
-
-
-def validate_network_egress_declaration(
-    egress: Optional[Union[Sequence[Tuple[str, int]], object]],
-    *,
-    tool_name: str,
-) -> None:
-    """Validate a tool's network_egress class attribute at registration time."""
-    if egress is None or is_verified_no_agent_side_egress(egress):
-        return
-    if not isinstance(egress, (list, tuple)):
-        raise ConfigurationError(
-            f"Tool '{tool_name}' network_egress must be a sequence of "
-            f"(host, port) pairs, got {type(egress).__name__}"
-        )
-    if len(egress) == 0:
-        raise ConfigurationError(
-            f"Tool '{tool_name}' network_egress must not be empty; use "
-            f"VERIFIED_NO_AGENT_SIDE_EGRESS for verified no agent-side TCP."
-        )
-    for idx, item in enumerate(egress):
-        if not isinstance(item, (list, tuple)) or len(item) != 2:
-            raise ConfigurationError(
-                f"Tool '{tool_name}' network_egress[{idx}] must be "
-                f"(host: str, port: int); expected Sequence[Tuple[str, int]]"
-            )
-        host, port = item
-        if (
-            not isinstance(host, str)
-            or not isinstance(port, int)
-            or isinstance(port, bool)
-        ):
-            raise ConfigurationError(
-                f"Tool '{tool_name}' network_egress[{idx}] must be "
-                f"(host: str, port: int)"
-            )
-        if not (0 <= port <= 65535):
-            raise ConfigurationError(
-                f"Tool '{tool_name}' network_egress[{idx}] port must be "
-                f"in range 0..65535, got {port}"
-            )
+from fairlib.core.types import SideEffect, ToolOutput, ToolRunContext
 
 
 class AbstractTool(ABC):
@@ -151,7 +56,8 @@ class AbstractTool(ABC):
     and implements acall. The executor is the only caller of acall in
     production; it passes a validated instance of input_schema and renders
     the returned output, so a tool never sees a raw string and never returns
-    one.
+    one. ToolRegistry refuses a tool that does not hold name, description,
+    input_schema, output_schema and side_effect (validate_tool_declarations).
 
     name is the key the planner dispatches on and the text the model writes
     to call the tool, so every reply format must be able to write it: it is
@@ -252,7 +158,7 @@ class AbstractTool(ABC):
     (limits.compute.tools.<name>.wall_seconds).
     """
 
-    path_grants: PathGrants = PathGrants()
+    path_grants: Optional[PathGrants] = None
     """Host paths this tool's isolated child is granted, read and write (PathGrants).
 
     A class attribute, or an instance attribute set at construction: a
@@ -261,12 +167,12 @@ class AbstractTool(ABC):
     is a kernel rule; with no capability bag the declaration alone applies,
     and under a bag the child gets the intersection of the declaration and
     the bag's path prefixes, never wider than either. The dispatch reads it
-    once, before any child starts, and refuses a value that is not a
-    PathGrants, a path that does not exist, one that now passes a link, and
+    once, before any child starts, and refuses a value that is neither None
+    nor a PathGrants, a path that does not exist, one that now passes a link, and
     one an isolated child is never granted (the filesystem root, the
     interpreter, the fairlib package). A write path belongs to a MUTATING
     tool. A manager that runs the request itself honors the declaration or
-    refuses the run. The default, empty, grants nothing.
+    refuses the run. The default, None, grants nothing.
     """
 
     def bounded_construction(self) -> Mapping[str, JsonValue]:
@@ -345,125 +251,8 @@ class AbstractTool(ABC):
         """
         ...
 
-    async def invoke(self, tool_input: BaseModel) -> ToolOutput:
-        """Run acall with typed ToolInvocationError wrapping and the
-        output_schema guard, after checking the input's type.
-
-        This is a test and authoring convenience, not the production dispatch
-        path. Compared to ToolExecutor.aexecute it skips input normalization,
-        security-manager input scans, network egress enforcement, and event
-        emission. Use ToolExecutor or the agent loop for real tool calls.
-
-        The one check it makes first: input_schema must be a BaseModel
-        subclass and tool_input an instance of it, or ToolInputValidationError
-        is raised before acall runs. Unlike the executor, invoke does not
-        re-validate a different model into the schema. The result is checked
-        as the executor checks it: anything but an instance of output_schema
-        raises ToolInvocationError.
-        """
-        try:
-            name = getattr(self, "name", None)
-        except Exception:  # a name that cannot be read labels by the tool's type
-            name = None
-        tool_name = name if type(name) is str else type_name(self, "tool")
-        try:
-            schema = getattr(self, "input_schema", None)
-            # The builtin isinstance on the input is the executor's own test.
-            accepted = (
-                exact_isinstance(schema, type)
-                and issubclass(schema, BaseModel)
-                and isinstance(tool_input, schema)
-            )
-        except FairlibError:
-            raise
-        except Exception as exc:
-            raise ToolInputValidationError(
-                f"Tool '{tool_name}' could not check tool_input against its "
-                f"input_schema: {exception_text(exc)}",
-                tool_name=tool_name,
-            ) from exc
-        if not accepted:
-            raise ToolInputValidationError(
-                f"Tool '{tool_name}' takes an instance of its BaseModel "
-                f"input_schema, got {type_name(tool_input)}",
-                tool_name=tool_name,
-            )
-        try:
-            result = await self.acall(tool_input)
-        except ToolInvocationError:
-            raise
-        except Exception as exc:
-            raise ToolInvocationError.wrap(tool_name, exc) from exc
-        return _declared_output(self, tool_name, result)
-
-
-def _declared_output(tool: object, tool_name: str, result: object) -> ToolOutput:
-    """Return result when it is an instance of the tool's declared output_schema.
-
-    The one check of an in-process result, made by AbstractTool.invoke and
-    by the executor. The result and the schema are the tool's objects: the
-    result is classified by its real type and named by that type, never
-    rendered through its own methods, and an instance of a subclass of the
-    schema passes. A result that is not a ToolOutput, a tool that declares
-    no ToolOutput subclass as its output_schema, and a ToolOutput of another
-    type each raise ToolInvocationError naming the tool and the returned
-    type, the last also the declared type.
-    """
-    returned = type_name(result)
-    if not exact_isinstance(result, ToolOutput):
-        raise ToolInvocationError(
-            f"Tool '{tool_name}' returned {returned}, which is not a ToolOutput.",
-            tool_name=tool_name,
-        )
-    try:
-        schema = getattr(tool, "output_schema", None)
-        if exact_isinstance(schema, type) and issubclass(schema, ToolOutput):
-            declared: Optional[Type[ToolOutput]] = schema
-            declared_name = exact_str(schema.__name__)
-        else:
-            declared, declared_name = None, ""
-    except FairlibError:
-        raise
-    except Exception:  # a schema that cannot be read is no declaration
-        declared, declared_name = None, ""
-    if declared is None:
-        raise ToolInvocationError(
-            f"Tool '{tool_name}' returned {returned} and declares no ToolOutput "
-            "output_schema.",
-            tool_name=tool_name,
-        )
-    if not exact_isinstance(result, declared):
-        raise ToolInvocationError(
-            f"Tool '{tool_name}' returned {returned}, which is not an instance of "
-            f"its declared output_schema {declared_name}.",
-            tool_name=tool_name,
-        )
-    return result
-
 
 _T = TypeVar("_T", bound=AbstractTool)
-
-
-def tool_name_refusal(name: str) -> Optional[str]:
-    """Why no reply format can write name as a tool name, or None when every one can.
-
-    The registry's name rule, the tool conformance suite's name check and
-    ReActPlanner's stored turn read it, so the suite and the registry
-    refuse the same names. The label test folds ASCII case only
-    (fold_label_case), as the key-value reader matches its labels.
-    """
-    text = exact_str(name)
-    if text.splitlines() != [text]:
-        return "it holds a line break"
-    if text != text.strip():
-        return "it starts or ends with whitespace"
-    if LONE_SURROGATE.search(text):
-        return "it holds a lone surrogate, which UTF-8 cannot encode"
-    folded = fold_label_case(text)
-    for label in KEY_VALUE_LABELS:
-        if fold_label_case(label) in folded:
-            return f"it holds the key-value reply label {label!r} in some letter case"
-    return None
 
 
 class AbstractToolRegistry(ABC):

@@ -13,7 +13,6 @@ import pytest
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import MemorySummarizedEvent
-from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.message import (
     CORRECTION_MARKER_KEY,
     FRAMEWORK_MARKER_KEYS,
@@ -21,6 +20,7 @@ from fairlib.core.message import (
     RE_GROUND_MARKER_KEY,
     SUMMARY_MARKER_KEY,
     Message,
+    current_request_index,
     has_marker,
 )
 from fairlib.modules.memory.base import WorkingMemory
@@ -74,7 +74,7 @@ def _genuine_requests(history):
 class TestCurrentRequestIndex:
     def test_the_latest_user_message_is_the_request(self):
         history = [_user("one"), _final("1"), _user("two"), _call("a")]
-        assert AbstractMemory.current_request_index(history) == 2
+        assert current_request_index(history) == 2
 
     def test_framework_user_messages_are_not_requests(self):
         history = [
@@ -90,7 +90,7 @@ class TestCurrentRequestIndex:
                 metadata={OBSERVATION_MARKER_KEY: True},
             ),
         ]
-        assert AbstractMemory.current_request_index(history) == 0
+        assert current_request_index(history) == 0
 
     def test_trailing_observations_are_skipped(self):
         history = [
@@ -99,14 +99,14 @@ class TestCurrentRequestIndex:
             _observation("5"),
             _observation("6"),
         ]
-        assert AbstractMemory.current_request_index(history) == 0
+        assert current_request_index(history) == 0
 
     def test_a_correction_is_never_the_request(self):
         history = [
             _user("the request"),
             _correction("Your previous response was cut off."),
         ]
-        assert AbstractMemory.current_request_index(history) == 0
+        assert current_request_index(history) == 0
 
     def test_observations_and_corrections_together_leave_the_request(self):
         history = [
@@ -118,20 +118,18 @@ class TestCurrentRequestIndex:
             _observation("5"),
             _correction("cut off"),
         ]
-        assert AbstractMemory.current_request_index(history) == 2
+        assert current_request_index(history) == 2
 
     def test_a_truthy_non_bool_marker_does_not_hide_a_request(self):
         history = [
             Message(role="user", content="q", metadata={OBSERVATION_MARKER_KEY: 1})
         ]
-        assert AbstractMemory.current_request_index(history) == 0
+        assert current_request_index(history) == 0
 
     def test_no_request_is_none(self):
-        assert AbstractMemory.current_request_index([]) is None
+        assert current_request_index([]) is None
         assert (
-            AbstractMemory.current_request_index(
-                [Message(role="system", content="setup"), _call("a")]
-            )
+            current_request_index([Message(role="system", content="setup"), _call("a")])
             is None
         )
 

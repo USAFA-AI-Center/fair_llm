@@ -21,7 +21,7 @@ from fairlib.core.events import (
     ToolCallPreEvent,
 )
 from fairlib.core.interfaces.executor import AbstractToolExecutor
-from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
 from fairlib.core.message import Action
 from fairlib.core.types import (
     SideEffect,
@@ -250,18 +250,27 @@ async def test_unknown_tool_is_a_barrier_and_typed_failure():
 
 @pytest.mark.asyncio
 async def test_registered_tool_missing_side_effect_does_not_raise_across_batch():
-    # Scheduling reads side_effect before _arun_one's capture, so a registered
-    # tool that omits the required attribute must not raise across the batch
-    # boundary; it falls back to the conservative MUTATING barrier and its own
-    # call still runs and succeeds.
+    # Scheduling reads side_effect before _arun_one's capture, so a tool a
+    # custom registry holds without the required attribute must not raise
+    # across the batch boundary; it falls back to the conservative MUTATING
+    # barrier and its own call still runs and succeeds.
+    class _Holding(AbstractToolRegistry):
+        def __init__(self) -> None:
+            self._tools: dict[str, AbstractTool] = {}
+
+        def _register_tool(self, tool: AbstractTool) -> None:
+            self._tools[tool.name] = tool
+
+        def get_all_tools(self) -> dict[str, AbstractTool]:
+            return dict(self._tools)
+
     tracker = _Tracker()
     malformed = _InstrumentedTool("noattr", SideEffect.READ_ONLY, tracker)
     del malformed.side_effect
-    ex = _executor(
-        _InstrumentedTool("r0", SideEffect.READ_ONLY, tracker),
-        malformed,
-        tracker=tracker,
-    )
+    registry = _Holding()
+    registry.register_tool(_InstrumentedTool("r0", SideEffect.READ_ONLY, tracker))
+    registry.register_tool(malformed)
+    ex = ToolExecutor(registry, parallel_read_only=True, max_parallel_tools=8)
 
     results = await ex.aexecute_batch(_calls("r0", "noattr"))
 

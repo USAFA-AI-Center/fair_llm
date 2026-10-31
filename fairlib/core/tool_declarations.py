@@ -1,0 +1,203 @@
+# <NOT_REVIEWED>
+"""The reads and checks of what a tool declares.
+
+A registry, an executor, a planner, a prompt catalog, a security manager and
+the conformance suite all ask the same questions of a tool, so they ask them
+here. The values a tool declares are in core/types. An interface imports from
+this module, so it imports nothing from core/interfaces/.
+"""
+
+import inspect
+from collections.abc import Callable, Sequence
+from typing import Optional, Tuple, Union
+
+from pydantic import BaseModel
+
+from fairlib.core.errors import ConfigurationError
+from fairlib.core.limits import (
+    exact_isinstance,
+    exact_str,
+    exception_text,
+    type_name,
+)
+from fairlib.core.text_hygiene import LONE_SURROGATE
+from fairlib.core.types import (
+    KEY_VALUE_LABELS,
+    SideEffect,
+    ToolOutput,
+    fold_label_case,
+)
+
+# Sentinel for a tool verified to make no agent-side TCP connections (stdio MCP).
+VERIFIED_NO_AGENT_SIDE_EGRESS = object()
+
+
+def is_verified_no_agent_side_egress(egress: object) -> bool:
+    """True when egress is the verified-no-TCP sentinel (not an empty sequence)."""
+    return egress is VERIFIED_NO_AGENT_SIDE_EGRESS
+
+
+def declares_network_reach(tool: object) -> bool:
+    """Whether a tool says it may open connections while it runs.
+
+    True when the tool declares reaches_network, declares outbound targets
+    (the verified-no-egress sentinel is the one declaration that says the
+    opposite), or has an EXTERNAL or EXTERNAL_READ side effect. The bounded
+    child holds no egress allowlist to validate a connection against, so
+    this is the predicate that keeps such a tool out of it, asked the same
+    way by the dispatch policy and by the tool conformance suite.
+    """
+    if getattr(tool, "reaches_network", False) is True:
+        return True
+    egress = getattr(tool, "network_egress", None)
+    if egress is not None and not is_verified_no_agent_side_egress(egress):
+        return True
+    side_effect = getattr(tool, "side_effect", None)
+    return exact_isinstance(side_effect, SideEffect) and side_effect in (
+        SideEffect.EXTERNAL,
+        SideEffect.EXTERNAL_READ,
+    )
+
+
+def scheduling_side_effect(tool: object) -> SideEffect:
+    """The side-effect member a tool is scheduled by.
+
+    The declared member, else MUTATING (missing, None, or any other value),
+    the most conservative class, so a tool that declares no member never
+    runs at the same time as another call. This is the one read an executor
+    and a prompt catalog make of a tool's side_effect.
+    """
+    value = getattr(tool, "side_effect", None)
+    if exact_isinstance(value, SideEffect):
+        return value
+    return SideEffect.MUTATING
+
+
+def validate_network_egress_declaration(
+    egress: Optional[Union[Sequence[Tuple[str, int]], object]],
+    *,
+    tool_name: str,
+) -> None:
+    """Validate a tool's network_egress class attribute at registration time."""
+    if egress is None or is_verified_no_agent_side_egress(egress):
+        return
+    if not isinstance(egress, (list, tuple)):
+        raise ConfigurationError(
+            f"Tool '{tool_name}' network_egress must be a sequence of "
+            f"(host, port) pairs, got {type(egress).__name__}"
+        )
+    if len(egress) == 0:
+        raise ConfigurationError(
+            f"Tool '{tool_name}' network_egress must not be empty; use "
+            f"VERIFIED_NO_AGENT_SIDE_EGRESS for verified no agent-side TCP."
+        )
+    for idx, item in enumerate(egress):
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            raise ConfigurationError(
+                f"Tool '{tool_name}' network_egress[{idx}] must be "
+                f"(host: str, port: int); expected Sequence[Tuple[str, int]]"
+            )
+        host, port = item
+        if (
+            not isinstance(host, str)
+            or not isinstance(port, int)
+            or isinstance(port, bool)
+        ):
+            raise ConfigurationError(
+                f"Tool '{tool_name}' network_egress[{idx}] must be "
+                f"(host: str, port: int)"
+            )
+        if not (0 <= port <= 65535):
+            raise ConfigurationError(
+                f"Tool '{tool_name}' network_egress[{idx}] port must be "
+                f"in range 0..65535, got {port}"
+            )
+
+
+def tool_name_refusal(name: str) -> Optional[str]:
+    """Why no reply format can write name as a tool name, or None when every one can.
+
+    The registry's name rule, the tool conformance suite's name check and
+    ReActPlanner's stored turn read it, so the suite and the registry
+    refuse the same names. The label test folds ASCII case only
+    (fold_label_case), as the key-value reader matches its labels.
+    """
+    text = exact_str(name)
+    if text.splitlines() != [text]:
+        return "it holds a line break"
+    if text != text.strip():
+        return "it starts or ends with whitespace"
+    if LONE_SURROGATE.search(text):
+        return "it holds a lone surrogate, which UTF-8 cannot encode"
+    folded = fold_label_case(text)
+    for label in KEY_VALUE_LABELS:
+        if fold_label_case(label) in folded:
+            return f"it holds the key-value reply label {label!r} in some letter case"
+    return None
+
+
+def _is_tool_name(value: object) -> bool:
+    return exact_isinstance(value, str) and bool(exact_str(value).strip())
+
+
+def _is_str(value: object) -> bool:
+    return exact_isinstance(value, str)
+
+
+def _is_input_schema(value: object) -> bool:
+    return exact_isinstance(value, type) and issubclass(value, BaseModel)
+
+
+def _is_output_schema(value: object) -> bool:
+    return exact_isinstance(value, type) and issubclass(value, ToolOutput)
+
+
+def _is_side_effect(value: object) -> bool:
+    return exact_isinstance(value, SideEffect)
+
+
+# The members AbstractTool requires, what each must be, and how that is told.
+_REQUIRED_TOOL_DECLARATIONS: Tuple[Tuple[str, str, Callable[[object], bool]], ...] = (
+    ("name", "a non-empty str", _is_tool_name),
+    ("description", "a str", _is_str),
+    ("input_schema", "a BaseModel subclass", _is_input_schema),
+    ("output_schema", "a ToolOutput subclass", _is_output_schema),
+    ("side_effect", "a SideEffect member", _is_side_effect),
+)
+
+
+_NOT_DEFINED = object()
+
+
+def _type_lacks(tool: object, member: str) -> bool:
+    """Whether tool's type defines no member of this name, looked up without running it."""
+    found = inspect.getattr_static(type(tool), member, _NOT_DEFINED)
+    return found is _NOT_DEFINED
+
+
+def validate_tool_declarations(tool: object) -> None:
+    """Refuse a tool that does not hold what AbstractTool requires of it.
+
+    Each of name, description, input_schema, output_schema and side_effect
+    must be present and of its kind, so code handed a checked tool reads
+    these members directly. The tool's own objects are classified by their
+    real types. A member that neither the tool nor its type holds is reported
+    as missing, and a read that raises, an AttributeError from inside a
+    property included, is reported with what it raised.
+
+    Raises:
+        ConfigurationError: Naming the tool's type and the member.
+    """
+    for member, expected, holds in _REQUIRED_TOOL_DECLARATIONS:
+        where = f"Tool {type_name(tool)} {member} must be {expected}"
+        try:
+            value = getattr(tool, member)
+            held = holds(value)
+        except Exception as exc:  # a read that raises is the tool author's defect
+            if exact_isinstance(exc, AttributeError) and _type_lacks(tool, member):
+                raise ConfigurationError(f"{where}; it is missing.") from exc
+            raise ConfigurationError(
+                f"{where}; reading it raised: {exception_text(exc)}"
+            ) from exc
+        if not held:
+            raise ConfigurationError(f"{where}, got {type_name(value)}.")

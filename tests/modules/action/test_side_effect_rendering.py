@@ -13,12 +13,9 @@ import pytest
 
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolBatchScheduledEvent
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    AbstractToolRegistry,
-    scheduling_side_effect,
-)
+from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
 from fairlib.core.message import Action
+from fairlib.core.tool_declarations import scheduling_side_effect
 from fairlib.core.types import (
     SideEffect,
     StringInput,
@@ -130,7 +127,7 @@ async def _assert_runs_as_a_barrier(registry: AbstractToolRegistry) -> None:
 
 @pytest.mark.asyncio
 async def test_a_tool_declaring_side_effect_none_runs_as_a_barrier() -> None:
-    registry = ToolRegistry()
+    registry = _HoldingRegistry()
     registry.register_tool(_DeclaringTool("a", None))
     registry.register_tool(_DeclaringTool("b", None))
 
@@ -233,7 +230,7 @@ class _UndeclaredTool(AbstractTool):
 
 
 def test_a_tool_without_side_effect_renders_as_mutating() -> None:
-    registry = ToolRegistry()
+    registry = _HoldingRegistry()
     registry.register_tool(_UndeclaredTool())
 
     entry = _entry(_catalog(registry), "a")
@@ -241,7 +238,7 @@ def test_a_tool_without_side_effect_renders_as_mutating() -> None:
 
 
 def test_a_tool_declaring_side_effect_none_renders_as_running_alone() -> None:
-    registry = ToolRegistry()
+    registry = _HoldingRegistry()
     registry.register_tool(_DeclaringTool("a", None))
 
     entry = _entry(_catalog(registry), "a")

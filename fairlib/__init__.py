@@ -38,6 +38,7 @@ from fairlib.core.message import (
     SUMMARY_MARKER_KEY,
     FRAMEWORK_MARKER_KEYS,
     coalesce_user_turns,
+    current_request_index,
     has_marker,
     observation_text,
     tool_turn_violation,
@@ -204,6 +205,7 @@ _LAZY_LOAD_MAP = {
     "AbstractVectorStore": "fairlib.core.interfaces.memory",
     "AbstractRetriever": "fairlib.core.interfaces.memory",
     "CrossEncoderScorer": "fairlib.core.interfaces.memory",
+    "checked_metadata_filter": "fairlib.core.metadata_filter",
     "AbstractEmbedder": "fairlib.core.interfaces.embedder",
     "AbstractSecurityManager": "fairlib.core.interfaces.security",
     "AbstractCommunicator": "fairlib.core.interfaces.communicator",
@@ -383,6 +385,7 @@ __all__ = [
     "WORKER_SUMMARY_MARKER_KEY",
     "FRAMEWORK_MARKER_KEYS",
     "coalesce_user_turns",
+    "current_request_index",
     "has_marker",
     "observation_text",
     "tool_turn_violation",
@@ -544,6 +547,7 @@ __all__ = [
     "AbstractVectorStore",
     "AbstractRetriever",
     "CrossEncoderScorer",
+    "checked_metadata_filter",
     "AbstractEmbedder",
     "AbstractSecurityManager",
     "AbstractCommunicator",
@@ -769,6 +773,7 @@ if TYPE_CHECKING:
         AbstractRetriever,
         CrossEncoderScorer,
     )
+    from fairlib.core.metadata_filter import checked_metadata_filter
     from fairlib.core.interfaces.embedder import AbstractEmbedder
     from fairlib.core.interfaces.security import (
         AbstractSecurityManager,

@@ -22,7 +22,7 @@ from fairlib.conformance import (
 from fairlib.conformance.partners import MinimalEmbedder
 from fairlib.conformance.vector_stores import SUITE
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.memory import AbstractVectorStore
+from fairlib.core.metadata_filter import checked_metadata_filter
 from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
 
 chromadb = pytest.importorskip("chromadb", reason="chromadb not installed")
@@ -169,11 +169,11 @@ def test_the_store_checker_reads_the_vocabulary():
     class Effect(enum.Enum):
         READ = "read"
 
-    checked = AbstractVectorStore.checked_metadata_filter(
+    checked = checked_metadata_filter(
         {"effect": Effect.READ, "level": [1, 2.5], "tag": frozenset({"a"})}
     )
 
     assert checked == {"effect": "read", "level": (1, 2.5), "tag": ("a",)}
-    assert AbstractVectorStore.checked_metadata_filter(None) == {}
+    assert checked_metadata_filter(None) == {}
     with pytest.raises(ConfigurationError, match="'level'|\"level\""):
-        AbstractVectorStore.checked_metadata_filter({"level": None})
+        checked_metadata_filter({"level": None})

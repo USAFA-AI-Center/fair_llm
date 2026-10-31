@@ -13,8 +13,8 @@ Overview:
 Teaches:
     - AbstractVectorStore: add_documents and similarity_search are the two
         methods a store implements
-    - AbstractVectorStore.checked_metadata_filter: refuses a filter outside
-        the shared vocabulary and hands the store plain values to match
+    - checked_metadata_filter: refuses a filter outside the shared vocabulary
+        and hands the store plain values to match
     - VectorStoreCase and check_conformance: make builds a fresh store from
         the suite's embedder for each check, and every filter rule is checked;
         the report's findings carry each check's status
@@ -57,6 +57,7 @@ from fairlib import (
     VectorStoreCase,
     WorkingMemory,
     check_conformance,
+    checked_metadata_filter,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
@@ -141,7 +142,7 @@ class CosineVectorStore(AbstractVectorStore):
         # outside the vocabulary is refused with ConfigurationError even on
         # an empty store. What comes back holds only str, int, float, bool
         # and tuples of them.
-        checked = self.checked_metadata_filter(metadata_filter)
+        checked = checked_metadata_filter(metadata_filter)
         query_vector = self.embedder.embed_query(query)
         scored = [
             (cosine(query_vector, vector), document)

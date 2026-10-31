@@ -14,10 +14,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
-from fairlib.core.interfaces.planner import KEY_VALUE_LABELS, fold_label_case
 from fairlib.core.limits import limit
 from fairlib.core.message import OBSERVATION_OPEN
 from fairlib.core.prompts import FormatInstruction
+from fairlib.core.types import KEY_VALUE_LABELS, fold_label_case
 
 
 def label_end_after_whitespace(text: str, label: str) -> int:

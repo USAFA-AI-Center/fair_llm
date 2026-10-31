@@ -157,7 +157,8 @@ def print_declarations(tool: AbstractTool, manager: BasicSecurityManager) -> Non
     print(f"\ntool {tool.name}")
     print(f"  isolation:            {tool.isolation.value if tool.isolation else None}")
     print(f"  executables:          {tool.executables}")
-    print(f"  path_grants:          read={tool.path_grants.read}")
+    declared_paths = "none declared" if tool.path_grants is None else tool.path_grants
+    print(f"  path_grants:          {declared_paths}")
     print(f"  bounded_construction: {tool.bounded_construction()}")
     dispatch: BoundedDispatch | None = manager.compute_bounds_for(tool)
     if dispatch is None:

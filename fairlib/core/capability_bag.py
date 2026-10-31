@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Iterable, Mapping, Optional, Tuple
 from fairlib.core.errors import CapabilityAttenuationError, ConfigurationError
 from fairlib.core.limits import exact_isinstance, exact_str, type_name
 from fairlib.core.sandbox import JsonValue
+from fairlib.core.tool_declarations import validate_tool_declarations
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.tools import AbstractTool
@@ -235,15 +236,17 @@ class CapabilityBag:
         two a parent bag it is attenuated against holds; a tool that
         declares no tag is granted by name alone. A name or tag is read as
         its plain str (a str subclass, such as a StrEnum member, grants its
-        string value), and one that is not a non-empty str is skipped. Paths,
+        string value), and a tag that is not a non-empty str is skipped. Paths,
         hosts and models are normalized as from_grants does.
+
+        Raises:
+            ConfigurationError: When a tool does not hold what AbstractTool
+                requires of it (validate_tool_declarations).
         """
         grants: set[str] = set()
         for tool in tools:
-            for grant in (
-                getattr(tool, "name", None),
-                getattr(tool, "required_capability", None),
-            ):
+            validate_tool_declarations(tool)
+            for grant in (tool.name, tool.required_capability):
                 if exact_isinstance(grant, str):
                     text = exact_str(grant)
                     if text:

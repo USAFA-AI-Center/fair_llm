@@ -27,10 +27,11 @@ from fairlib.core.errors import (
 )
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolCallPostEvent, ToolCallPreEvent
-from fairlib.core.interfaces.tools import VERIFIED_NO_AGENT_SIDE_EGRESS, AbstractTool
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Action, Message
 from fairlib.core.sandbox import IsolationLevel
 from fairlib.core.security_context import security_manager_scope
+from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
 from fairlib.core.types import (
     SideEffect,
     StringInput,

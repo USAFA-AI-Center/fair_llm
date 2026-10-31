@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Callable, Iterable, List, Optional, Type, Union
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.tools import AbstractToolRegistry, scheduling_side_effect
+from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.limits import exact_isinstance, exact_str, type_name
 from fairlib.core.message import Message, coalesce_user_turns
 from fairlib.core.prompts.items import (
@@ -21,6 +21,7 @@ from fairlib.core.prompts.items import (
     repeated_names,
 )
 from fairlib.core.prompts.schema_render import render_scheduling_rule
+from fairlib.core.tool_declarations import scheduling_side_effect
 
 _NamedItem = Union[FormatInstruction, Example]
 

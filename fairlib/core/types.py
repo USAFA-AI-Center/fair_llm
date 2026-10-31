@@ -5,16 +5,18 @@ An interface in core/interfaces/ holds contract only and imports from here the
 values its signatures name. This module imports nothing from core/interfaces/.
 It holds the RAG Document, what a tool declares and returns, the outcome of a
 tool call and of its verification, what a model declares about itself, a
-planner's reply format, an evaluation task, a queued job, a session's status, a
-response pool's cursor, and the structured grading output.
+planner's reply format with the labels of a key-value reply, an evaluation task,
+a queued job, a session's status, a response pool's cursor, and the structured
+grading output.
 """
 
 import re
+import string
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, List, Optional, cast
+from typing import Any, Dict, List, Optional, Tuple, cast
 
 from pydantic import (
     BaseModel,
@@ -119,8 +121,8 @@ class ToolOutput(BaseModel):
 
     A tool returns an instance of its declared output_schema, which is a
     subclass of this; an instance of a subclass of output_schema is one too.
-    The executor and AbstractTool.invoke refuse any other result with
-    ToolInvocationError, as the bounded child path does. The executor turns
+    The executor refuses any other result with ToolInvocationError, as the
+    bounded child path does. The executor turns
     that instance into the observation string by calling render(). The
     default rendering is the JSON form of the model, which is readable by
     the planner and round-trips for any consumer that wants the structured
@@ -484,6 +486,26 @@ class ReplyFormat(Enum):
 
     KEY_VALUE = "key_value"
     JSON_ACTION = "json_action"
+
+
+# The labels of a KEY_VALUE reply, in the order a reply writes them.
+KEY_VALUE_LABELS: Tuple[str, ...] = (
+    "Thought:",
+    "Action:",
+    "tool_name:",
+    "tool_input:",
+)
+
+# The labels are ASCII, so they are matched in any case by folding only the
+# ASCII letters: the fold keeps every offset, where str.lower() can lengthen
+# a character (U+0130 lowers to two code points) and move every offset after
+# it.
+_ASCII_FOLD = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
+def fold_label_case(text: str) -> str:
+    """text with its ASCII letters lowercased, every other character kept, so offsets match text's."""
+    return text.translate(_ASCII_FOLD)
 
 
 # The task an evaluation runs.

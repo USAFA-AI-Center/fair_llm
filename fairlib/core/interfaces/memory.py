@@ -20,9 +20,8 @@ from typing import (
 
 from ..errors import ConfigurationError
 from ..limits import type_name
-from ..message import FRAMEWORK_MARKER_KEYS, Message, has_marker
+from ..message import Message
 from ..types import Document
-from ._metadata_filter import checked_filter
 from .embedder import AbstractEmbedder as AbstractEmbedder
 
 
@@ -34,28 +33,9 @@ class AbstractMemory(abc.ABC):
     other compaction) keeps the request of the turn in progress verbatim, at
     its place in the returned history: the planner reads the history to find
     what it is answering, so a request compacted away mid-turn makes it
-    answer an older one. current_request_index names that message, so every
-    implementation recognizes it alike.
+    answer an older one. The function fairlib.core.message.current_request_index
+    names that message, so every implementation recognizes it alike.
     """
-
-    @staticmethod
-    def current_request_index(messages: Sequence[Message]) -> Optional[int]:
-        """Return the index of the request of the turn in progress, or None.
-
-        The request is the latest user message the conversation itself
-        supplied. Messages the framework writes in the user role (a tool
-        observation, an agent correction, a compaction summary exchange, a
-        re-grounded artifact) carry a framework marker, read through
-        has_marker, and are never the request.
-        """
-        for index in range(len(messages) - 1, -1, -1):
-            message = messages[index]
-            if message.role != "user":
-                continue
-            if any(has_marker(message, key) for key in FRAMEWORK_MARKER_KEYS):
-                continue
-            return index
-        return None
 
     @abc.abstractmethod
     def add_message(self, message: Message):
@@ -160,25 +140,10 @@ class AbstractVectorStore(abc.ABC):
     of any other kind (None, a mapping, a callable, NaN, a number outside
     the range, a str holding a lone surrogate) is refused with
     ConfigurationError naming the key. An implementation reads the filter
-    through checked_metadata_filter before it searches, and the shipped
-    suite fairlib.conformance.vector_stores proves it answers alike.
+    through fairlib.core.metadata_filter.checked_metadata_filter before it
+    searches, and the shipped suite fairlib.conformance.vector_stores proves
+    it answers alike.
     """
-
-    @staticmethod
-    def checked_metadata_filter(
-        metadata_filter: Optional[Mapping[str, Any]],
-    ) -> dict[str, Any]:
-        """Return metadata_filter as plain values, or refuse it.
-
-        None and an empty mapping return an empty dict (no filter). A
-        membership comes back as a tuple of scalars and an enum member as
-        its value, so a store translates only str, int, float and bool.
-
-        Raises:
-            ConfigurationError: Naming the key, for anything outside the
-                vocabulary the class docstring states.
-        """
-        return checked_filter(metadata_filter)
 
     @abc.abstractmethod
     def add_documents(self, documents: List[Document]):

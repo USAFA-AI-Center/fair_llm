@@ -116,8 +116,5 @@ def test_current_isolation_is_public_and_its_binding_is_not() -> None:
 
 
 def test_path_grants_default_to_none() -> None:
-    from fairlib.core.sandbox import PathGrants
-
-    assert AbstractTool.path_grants == PathGrants()
-    assert _PlainTool().path_grants.read == ()
-    assert _PlainTool().path_grants.write == ()
+    assert AbstractTool.path_grants is None
+    assert _PlainTool().path_grants is None

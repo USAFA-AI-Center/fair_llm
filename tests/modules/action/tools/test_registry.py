@@ -21,6 +21,7 @@ from fairlib.core.errors import (
     ToolNotFoundError,
 )
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+from fairlib.core.tool_declarations import validate_tool_declarations
 from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
 from fairlib.modules.action.tools._rooted import RootedFileTool
 from fairlib.modules.action.tools.builtin_tools.glob_tool import GlobTool
@@ -450,3 +451,160 @@ def test_names_with_inner_spaces_or_a_colon_outside_a_label_stay_legal(name):
     registry = ToolRegistry()
     registry.register_tool(_NamedTool(name))
     assert set(registry.get_all_tools()) == {name}
+
+
+class _DeclaresEverything(AbstractTool):
+    """A tool holding every member the contract requires."""
+
+    name = "complete"
+    description = "holds every required declaration"
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:
+        return TextResult(result=tool_input.input)
+
+
+def _class_without(member: str) -> type[AbstractTool]:
+    """A tool class that declares every required member but the named one."""
+    declared = {
+        key: getattr(_DeclaresEverything, key)
+        for key in ("name", "description", "input_schema", "output_schema")
+        if key != member
+    }
+    if member != "side_effect":
+        declared["side_effect"] = SideEffect.READ_ONLY
+    declared["acall"] = _DeclaresEverything.acall
+    return type(f"_Without_{member}", (AbstractTool,), declared)
+
+
+_REQUIRED_MEMBERS = [
+    "name",
+    "description",
+    "input_schema",
+    "output_schema",
+    "side_effect",
+]
+
+
+@pytest.mark.parametrize("member", _REQUIRED_MEMBERS)
+def test_register_tool_refuses_a_tool_missing_a_required_member(member):
+    registry = ToolRegistry()
+    with pytest.raises(ConfigurationError, match=member):
+        registry.register_tool(_class_without(member)())
+    assert registry.get_all_tools() == {}
+
+
+@pytest.mark.parametrize(
+    ("member", "value"),
+    [
+        ("description", None),
+        ("description", 7),
+        ("output_schema", dict),
+        ("output_schema", StringInput),
+        ("output_schema", TextResult(result="an instance, not the class")),
+        ("side_effect", None),
+        ("side_effect", "read_only"),
+    ],
+)
+def test_register_tool_refuses_a_required_member_of_the_wrong_kind(member, value):
+    tool = _DeclaresEverything()
+    setattr(tool, member, value)
+    with pytest.raises(ConfigurationError, match=member):
+        ToolRegistry().register_tool(tool)
+
+
+def test_register_tool_keeps_a_tool_holding_every_required_member():
+    registry = ToolRegistry()
+    registry.register_tool(_DeclaresEverything())
+    assert list(registry.get_all_tools()) == ["complete"]
+
+
+def test_a_refused_group_member_is_typed_and_leaves_the_registry_untouched():
+    registry = ToolRegistry()
+    with pytest.raises(ConfigurationError, match="description"):
+        registry.register_group(
+            "pair", [_DeclaresEverything(), _class_without("description")()]
+        )
+    assert registry.get_all_tools() == {}
+
+
+def test_a_nameless_group_member_is_refused_typed():
+    with pytest.raises(ConfigurationError, match="name"):
+        ToolRegistry().register_group("solo", [_class_without("name")()])
+
+
+@pytest.mark.parametrize("member", _REQUIRED_MEMBERS)
+def test_the_declaration_check_alone_names_a_missing_member(member):
+    with pytest.raises(ConfigurationError, match=member):
+        validate_tool_declarations(_class_without(member)())
+
+
+def test_the_declaration_check_passes_a_complete_tool():
+    assert validate_tool_declarations(_DeclaresEverything()) is None
+
+
+class _DescriptionReadRefused(_DeclaresEverything):
+    @property
+    def description(self) -> str:  # type: ignore[override]
+        raise ValueError("description read refused")
+
+
+def test_a_required_member_whose_read_raises_is_refused_typed():
+    with pytest.raises(ConfigurationError, match="description") as caught:
+        ToolRegistry().register_tool(_DescriptionReadRefused())
+    assert "description read refused" in str(caught.value)
+
+
+@pytest.mark.parametrize("member", _REQUIRED_MEMBERS)
+def test_a_member_the_type_does_not_define_is_reported_missing(member):
+    with pytest.raises(ConfigurationError, match=member) as caught:
+        validate_tool_declarations(_class_without(member)())
+    assert "is missing" in str(caught.value)
+    assert "reading it raised" not in str(caught.value)
+    assert "NoneType" not in str(caught.value)
+
+
+class _DescriptionReadRaisesAttributeError(_DeclaresEverything):
+    @property
+    def description(self) -> str:  # type: ignore[override]
+        return self.no_such_field  # type: ignore[attr-defined]
+
+
+def test_a_property_raising_attribute_error_is_a_read_that_raised():
+    with pytest.raises(ConfigurationError, match="description") as caught:
+        validate_tool_declarations(_DescriptionReadRaisesAttributeError())
+    assert "reading it raised" in str(caught.value)
+    assert "no_such_field" in str(caught.value)
+    assert "is missing" not in str(caught.value)
+    assert "NoneType" not in str(caught.value)
+
+
+def test_a_property_raising_another_error_is_a_read_that_raised():
+    with pytest.raises(ConfigurationError, match="description") as caught:
+        validate_tool_declarations(_DescriptionReadRefused())
+    assert "reading it raised: description read refused" in str(caught.value)
+    assert "is missing" not in str(caught.value)
+
+
+def test_a_member_set_on_the_instance_is_held():
+    tool = _class_without("name")()
+    tool.name = "set_per_instance"
+    assert validate_tool_declarations(tool) is None
+
+
+def test_a_member_declared_none_is_named_by_its_value_not_missing():
+    tool = _DeclaresEverything()
+    tool.description = None  # type: ignore[assignment]
+    with pytest.raises(ConfigurationError, match="got NoneType") as caught:
+        validate_tool_declarations(tool)
+    assert "is missing" not in str(caught.value)
+
+
+def test_an_empty_description_is_a_held_description():
+    tool = _DeclaresEverything()
+    tool.description = ""
+    registry = ToolRegistry()
+    registry.register_tool(tool)
+    assert registry.get_by_name("complete") is tool

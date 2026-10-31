@@ -20,6 +20,36 @@ project follows Semantic Versioning 2.0.0 as
   `from fairlib.core.interfaces.tools import ToolOutput`, is `from fairlib.core.types import ToolOutput`, and the module
   `fairlib.core.interfaces.response_pool` does not exist. A test holds every source file to reading a name through an
   interface module only when that module defines it or holds it from a sibling interface.
+- **Breaking:** the helpers that read and check a tool's declarations are in `fairlib.core.tool_declarations`:
+  `VERIFIED_NO_AGENT_SIDE_EGRESS`, `is_verified_no_agent_side_egress`, `declares_network_reach`,
+  `scheduling_side_effect`, `validate_network_egress_declaration`, `validate_tool_declarations` and
+  `tool_name_refusal`. The reply labels `KEY_VALUE_LABELS` and `fold_label_case` are in `fairlib.core.types`, beside
+  `ReplyFormat`. Migration: `from fairlib.core.interfaces.tools import tool_name_refusal` is
+  `from fairlib.core.tool_declarations import tool_name_refusal`, and
+  `from fairlib.core.interfaces.planner import KEY_VALUE_LABELS` is `from fairlib.core.types import KEY_VALUE_LABELS`.
+  `is_payload_schema` and `_declared_output` are private to `fairlib.modules.action.executor`.
+- **Breaking:** `current_request_index` is a function in `fairlib.core.message`, beside `has_marker`, and the root
+  exports it. Migration: `self.current_request_index(messages)` in a custom memory is
+  `current_request_index(messages)`, with `from fairlib import current_request_index` the path to use.
+- **Breaking:** `checked_metadata_filter` is a function in `fairlib.core.metadata_filter`, which replaces
+  `fairlib.core.interfaces._metadata_filter`, and the root exports it. `AbstractVectorStore` states the filter
+  vocabulary. Migration: `self.checked_metadata_filter(metadata_filter)` in a custom store is
+  `checked_metadata_filter(metadata_filter)`, with `from fairlib import checked_metadata_filter` the path to use.
+- **Breaking:** `AbstractTool` has no `invoke`. Migration: `await tool.invoke(model)` is `await tool.acall(model)` for
+  a direct call, which raises what the tool raises, and `await executor.aexecute(name, model)` for the typed wrapping
+  and the `output_schema` check.
+- **Breaking:** `AbstractTool.path_grants` defaults to `None`, which grants nothing, as an empty `PathGrants` does. The
+  dispatch and the tool conformance suite read `None` as no grants. Migration: code that reads
+  `tool.path_grants.read` on a tool that declares nothing checks for `None` first.
+- **Breaking:** `ToolRegistry.register_tool` and `register_group` refuse with `ConfigurationError` a tool that does not
+  hold `name`, `description`, `input_schema`, `output_schema` and `side_effect`, each of its kind, through
+  `fairlib.core.tool_declarations.validate_tool_declarations`. `register_group` checks every member before it
+  registers any. The refusal says a member is missing when the tool's type does not define it, and says reading it
+  raised, with what it raised, for a read that raises anything, `AttributeError` included. An
+  empty `description` is held; the tool conformance suite refuses it. Migration: a tool with no `side_effect`, or
+  `side_effect = None`, declares a `SideEffect` member, and `SideEffect.MUTATING` is the class that tool ran under.
+- `CapabilityBag.for_tools` refuses with `ConfigurationError` a tool that does not hold what `AbstractTool` requires,
+  through `validate_tool_declarations`, before it reads `tool.name` and `tool.required_capability`.
 - **Breaking:** `fairlib.conformance` has one entry, `async check_conformance(case) -> ConformanceReport`, dispatching
   on the case's type and refusing an unknown type with `ConfigurationError`. A case is a frozen, keyword-only
   `ConformanceCase` holding `make` (a fresh subject per check, sync or async), `name` and `timeout_seconds` (positive

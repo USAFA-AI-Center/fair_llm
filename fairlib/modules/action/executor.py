@@ -12,6 +12,7 @@ from typing import (
     Optional,
     Sequence,
     Tuple,
+    Type,
     cast,
 )
 
@@ -42,15 +43,7 @@ from fairlib.core.events import (
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.security import AbstractSecurityManager, dispatch_bounds
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    AbstractToolRegistry,
-    _declared_output,
-    is_payload_schema,
-    is_verified_no_agent_side_egress,
-    scheduling_side_effect,
-    validate_network_egress_declaration,
-)
+from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
 from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS, read_json_strict
 from fairlib.core.limits import (
     bounded,
@@ -73,13 +66,18 @@ from fairlib.core.security_context import (
     reset_security_manager,
     set_security_manager,
 )
+from fairlib.core.tool_declarations import (
+    is_verified_no_agent_side_egress,
+    scheduling_side_effect,
+    validate_network_egress_declaration,
+)
 from fairlib.core.tool_input_schema import (
     input_schema_required,
     input_wire_dump,
     validate_tool_input,
 )
 from fairlib.core.tool_observations import synthetic_tool_observation
-from fairlib.core.types import SideEffect, ToolCallResult, ToolOutput
+from fairlib.core.types import SideEffect, StringInput, ToolCallResult, ToolOutput
 
 logger = get_logger(__name__)
 
@@ -241,6 +239,54 @@ def _levels_of(manager: AbstractSecurityManager) -> frozenset[IsolationLevel]:
             f"of IsolationLevel, not a {type(answer).__name__}."
         )
     return answer
+
+
+def _is_payload_schema(schema: object) -> bool:
+    """Whether schema is StringInput or a subclass: a tool that parses its own payload."""
+    return isinstance(schema, type) and issubclass(schema, StringInput)
+
+
+def _declared_output(tool: object, tool_name: str, result: object) -> ToolOutput:
+    """Return result when it is an instance of the tool's declared output_schema.
+
+    The one check of an in-process result. The result and the schema are the tool's objects: the
+    result is classified by its real type and named by that type, never
+    rendered through its own methods, and an instance of a subclass of the
+    schema passes. A result that is not a ToolOutput, a tool that declares
+    no ToolOutput subclass as its output_schema, and a ToolOutput of another
+    type each raise ToolInvocationError naming the tool and the returned
+    type, the last also the declared type.
+    """
+    returned = type_name(result)
+    if not exact_isinstance(result, ToolOutput):
+        raise ToolInvocationError(
+            f"Tool '{tool_name}' returned {returned}, which is not a ToolOutput.",
+            tool_name=tool_name,
+        )
+    try:
+        schema = getattr(tool, "output_schema", None)
+        if exact_isinstance(schema, type) and issubclass(schema, ToolOutput):
+            declared: Optional[Type[ToolOutput]] = schema
+            declared_name = exact_str(schema.__name__)
+        else:
+            declared, declared_name = None, ""
+    except FairlibError:
+        raise
+    except Exception:  # a schema that cannot be read is no declaration
+        declared, declared_name = None, ""
+    if declared is None:
+        raise ToolInvocationError(
+            f"Tool '{tool_name}' returned {returned} and declares no ToolOutput "
+            "output_schema.",
+            tool_name=tool_name,
+        )
+    if not exact_isinstance(result, declared):
+        raise ToolInvocationError(
+            f"Tool '{tool_name}' returned {returned}, which is not an instance of "
+            f"its declared output_schema {declared_name}.",
+            tool_name=tool_name,
+        )
+    return result
 
 
 class ToolExecutor(AbstractToolExecutor):
@@ -613,7 +659,7 @@ class ToolExecutor(AbstractToolExecutor):
             reset_security_manager(security_token)
 
         # A return that is not the declared output schema breaks the contract
-        # and fails the call typed, checked as AbstractTool.invoke checks it.
+        # and fails the call typed, checked by _declared_output.
         result = _declared_output(tool, tool_name, result)
 
         rendered = result.render()
@@ -1374,7 +1420,7 @@ class ToolExecutor(AbstractToolExecutor):
             return self._object_input(
                 tool, dumped, lambda: model.model_dump_json(by_alias=True)
             )
-        if is_payload_schema(schema):
+        if _is_payload_schema(schema):
             return self._validated(tool, {"input": model.model_dump_json()})
         raise ToolInputValidationError(
             f"Input for tool '{tool.name}' is a "
@@ -1396,7 +1442,7 @@ class ToolExecutor(AbstractToolExecutor):
         the object itself is validated (_validated), so the tool runs only
         on what the model wrote. Raises ToolInputValidationError.
         """
-        if is_payload_schema(tool.input_schema) and "input" not in obj:
+        if _is_payload_schema(tool.input_schema) and "input" not in obj:
             return self._validated(tool, {"input": payload_text()})
         return self._validated(tool, obj)
 

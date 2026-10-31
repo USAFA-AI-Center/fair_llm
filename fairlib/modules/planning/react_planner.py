@@ -85,7 +85,7 @@ from fairlib.core.generation_options import (
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel, declares_response_schema
 from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.interfaces.tools import AbstractToolRegistry, tool_name_refusal
+from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS, read_json_strict
 from fairlib.core.limits import (
     bounded,
@@ -114,6 +114,7 @@ from fairlib.core.prompts.items import ToolCatalogEntry, entry_name
 from fairlib.core.prompts.models import PromptCapture, PromptContent
 from fairlib.core.prompts.schema_render import render_schema_hint
 from fairlib.core.streaming import consume_model_stream
+from fairlib.core.tool_declarations import tool_name_refusal
 from fairlib.core.tool_input_schema import FinalAnswerInput, action_json_schema
 from fairlib.core.types import ReplyFormat
 from fairlib.modules.action.tools.registry import ToolRegistry

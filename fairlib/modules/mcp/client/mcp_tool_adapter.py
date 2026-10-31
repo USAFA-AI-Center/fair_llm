@@ -20,11 +20,7 @@ from fairlib.core.errors import (
     ToolInputValidationError,
     ToolInvocationError,
 )
-from fairlib.core.interfaces.tools import (
-    VERIFIED_NO_AGENT_SIDE_EGRESS,
-    AbstractTool,
-    is_verified_no_agent_side_egress,
-)
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import (
     exact_isinstance,
     exact_str,
@@ -39,6 +35,10 @@ from fairlib.core.prompts.schema_render import (
     undeclared_keys_message,
 )
 from fairlib.core.text_hygiene import LONE_SURROGATE, collapse_untrusted_text
+from fairlib.core.tool_declarations import (
+    VERIFIED_NO_AGENT_SIDE_EGRESS,
+    is_verified_no_agent_side_egress,
+)
 from fairlib.core.tool_input_schema import UnlistedKeysInput
 from fairlib.core.types import SideEffect, TextResult, ToolOutput
 from fairlib.modules.mcp.client.mcp_client import render_server_text

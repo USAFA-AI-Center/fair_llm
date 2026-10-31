@@ -35,11 +35,7 @@ from fairlib.core.errors import (
     SandboxUnavailableError,
     ToolInvocationError,
 )
-from fairlib.core.interfaces.tools import (
-    VERIFIED_NO_AGENT_SIDE_EGRESS,
-    AbstractTool,
-    tool_name_refusal,
-)
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.sandbox import (
     BoundedDispatch,
     BoundedResult,
@@ -51,6 +47,10 @@ from fairlib.core.sandbox import (
 from fairlib.core.security_context import (
     current_security_manager,
     security_manager_scope,
+)
+from fairlib.core.tool_declarations import (
+    VERIFIED_NO_AGENT_SIDE_EGRESS,
+    tool_name_refusal,
 )
 from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
 from fairlib.modules.action import executor as executor_module
@@ -2318,6 +2318,14 @@ def test_a_malformed_path_grants_declaration_fails_the_check(tmp_path):
     assert "PathGrants" in failure({"read": [str(tmp_path)]})
     assert "does not exist" in failure(PathGrants(read=(str(tmp_path / "gone"),)))
     assert "MUTATING" in failure(PathGrants(write=(str(tmp_path),)))
+
+
+def test_a_tool_declaring_no_path_grants_passes_the_check():
+    tool = _IsolatedEchoTool()
+    assert tool.path_grants is None
+    report = check_tool_conformance(_case(tool))
+    assert _status(report, "path_grants_well_formed") is CheckStatus.PASSED
+    assert _detail(report, "path_grants_well_formed") == "none declared"
 
 
 class _NamedEcho(EchoTool):

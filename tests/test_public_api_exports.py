@@ -392,18 +392,18 @@ def test_core_events_does_not_list_reply_format() -> None:
 
 
 def test_the_key_value_labels_are_in_contract_order() -> None:
-    from fairlib.core.interfaces.planner import KEY_VALUE_LABELS
+    from fairlib.core.types import KEY_VALUE_LABELS
 
     assert KEY_VALUE_LABELS == ("Thought:", "Action:", "tool_name:", "tool_input:")
 
 
-def test_the_key_value_reader_and_stream_filter_fold_with_the_interface_rule() -> None:
-    from fairlib.core.interfaces import planner
+def test_the_key_value_reader_and_stream_filter_fold_with_the_shared_rule() -> None:
+    from fairlib.core import types
     from fairlib.modules.planning import key_value_reply, streaming
 
-    assert planner.fold_label_case.__module__ == "fairlib.core.interfaces.planner"
-    assert key_value_reply.fold_label_case is planner.fold_label_case
-    assert streaming.fold_label_case is planner.fold_label_case
+    assert types.fold_label_case.__module__ == "fairlib.core.types"
+    assert key_value_reply.fold_label_case is types.fold_label_case
+    assert streaming.fold_label_case is types.fold_label_case
     assert not hasattr(key_value_reply, "SIMPLE_REACT_KV_LABELS")
     assert not hasattr(key_value_reply, "_ASCII_FOLD")
 

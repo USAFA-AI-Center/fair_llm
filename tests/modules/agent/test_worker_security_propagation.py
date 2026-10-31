@@ -26,10 +26,11 @@ from fairlib.core.errors import (
 from fairlib.core.events import BoundedRunEvent, BudgetExceededEvent
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.tools import VERIFIED_NO_AGENT_SIDE_EGRESS, AbstractTool
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Message
 from fairlib.core.sandbox import CODE_RUN_ENTRY_POINT, IsolationLevel
 from fairlib.core.security_context import current_security_manager
+from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
 from fairlib.core.types import (
     ModelCapabilities,
     ModelDescription,

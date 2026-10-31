@@ -1,7 +1,6 @@
 # <NOT_REVIEWED>
 import abc
-import string
-from typing import TYPE_CHECKING, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, List, Optional, Union
 
 from fairlib.core.errors import PromptConfigurationUnsupportedError
 from fairlib.core.message import (
@@ -17,26 +16,6 @@ if TYPE_CHECKING:
     from fairlib.core.interfaces.llm import AbstractChatModel
     from fairlib.core.interfaces.tools import AbstractToolRegistry
     from fairlib.core.prompts.models import PromptCapture, PromptContent
-
-
-# The labels of a KEY_VALUE reply, in the order a reply writes them.
-KEY_VALUE_LABELS: Tuple[str, ...] = (
-    "Thought:",
-    "Action:",
-    "tool_name:",
-    "tool_input:",
-)
-
-# The labels are ASCII, so they are matched in any case by folding only the
-# ASCII letters: the fold keeps every offset, where str.lower() can lengthen
-# a character (U+0130 lowers to two code points) and move every offset after
-# it.
-_ASCII_FOLD = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
-
-
-def fold_label_case(text: str) -> str:
-    """text with its ASCII letters lowercased, every other character kept, so offsets match text's."""
-    return text.translate(_ASCII_FOLD)
 
 
 class AbstractPlanner(abc.ABC):

@@ -618,6 +618,26 @@ def has_marker(message: Message, key: str) -> bool:
     return message.metadata.get(key) is True
 
 
+def current_request_index(messages: Sequence[Message]) -> Optional[int]:
+    """Return the index of the request of the turn in progress, or None.
+
+    The request is the latest user message the conversation itself supplied.
+    Messages the framework writes in the user role (a tool observation, an
+    agent correction, a compaction summary exchange, a re-grounded artifact)
+    carry a framework marker, read through has_marker, and are never the
+    request. A memory that bounds its history keeps this message verbatim, at
+    its place in the returned history.
+    """
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        if message.role != "user":
+            continue
+        if any(has_marker(message, key) for key in FRAMEWORK_MARKER_KEYS):
+            continue
+        return index
+    return None
+
+
 def coalesce_user_turns(messages: Sequence[Message]) -> List[Message]:
     """Join each run of adjacent user messages into one user message.
 

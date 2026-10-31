@@ -18,7 +18,7 @@ from fairlib.core.errors import (
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolCallPostEvent
 from fairlib.core.interfaces.security import AbstractSecurityManager
-from fairlib.core.interfaces.tools import VERIFIED_NO_AGENT_SIDE_EGRESS, AbstractTool
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Action
 from fairlib.core.sandbox import (
     BOUNDED_TOOL_ENTRY_POINT,
@@ -29,6 +29,7 @@ from fairlib.core.sandbox import (
     IsolationLevel,
     RaisedInChild,
 )
+from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
 from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
@@ -521,7 +522,7 @@ class _VerifiedNoEgressDeclared(_Declared):
 
 
 def test_the_verified_no_egress_sentinel_is_not_network_reach(compute) -> None:
-    from fairlib.core.interfaces.tools import declares_network_reach
+    from fairlib.core.tool_declarations import declares_network_reach
 
     assert declares_network_reach(_VerifiedNoEgressDeclared()) is False
     assert declares_network_reach(_NetworkDeclared()) is True

@@ -6,7 +6,7 @@ from typing import List, Sequence
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.limits import exact_int, exact_isinstance, type_name
-from fairlib.core.message import Message
+from fairlib.core.message import Message, current_request_index
 
 
 class WorkingMemory(AbstractMemory):
@@ -36,7 +36,7 @@ class WorkingMemory(AbstractMemory):
         self.history.append(message)
         if len(self.history) <= self.max_size:
             return
-        request_at = self.current_request_index(self.history)
+        request_at = current_request_index(self.history)
         newest_start = len(self.history) - self.max_size
         if request_at is None or request_at >= newest_start:
             self.history = self.history[newest_start:]
