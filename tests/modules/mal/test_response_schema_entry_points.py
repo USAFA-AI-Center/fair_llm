@@ -27,7 +27,7 @@ from tests.modules.mal.test_response_schema_per_adapter import (
     _SENT,
 )
 
-_MESSAGES = [Message(role="user", content="hi")]
+_MESSAGES = [Message.user("hi")]
 _ENTRIES = ["invoke", "ainvoke", "stream", "astream"]
 
 
@@ -280,16 +280,14 @@ def _openai_streaming(chunks: List[Any]) -> Any:
 def _streamed(adapter: Any, entry: str, schema: Dict[str, Any]) -> List[str]:
     if entry == "stream":
         return [
-            m.content
-            for m in adapter.stream(_MESSAGES, response_schema=schema)
-            if m.content
+            m.text for m in adapter.stream(_MESSAGES, response_schema=schema) if m.text
         ]
 
     async def drain() -> List[str]:
         return [
-            m.content
+            m.text
             async for m in adapter.astream(_MESSAGES, response_schema=schema)
-            if m.content
+            if m.text
         ]
 
     return asyncio.run(drain())
@@ -388,7 +386,7 @@ def test_a_load_balancer_refusal_is_a_typed_failure_carrying_its_text():
             adapter.invoke(_MESSAGES, response_schema=_SCHEMA)
         assert caught.value.raw_output == "No."
         reply.json.return_value = {"choices": [{"message": {"content": None}}]}
-        assert adapter.invoke(_MESSAGES).content == ""
+        assert adapter.invoke(_MESSAGES).text == ""
     finally:
         adapter._patcher.stop()
 
@@ -402,7 +400,7 @@ def test_an_openai_reply_with_no_text_reads_as_the_empty_text():
         usage=None,
     )
     with patch.object(adapter, "_check_context_window_usage"):
-        assert adapter.invoke(_MESSAGES).content == ""
+        assert adapter.invoke(_MESSAGES).text == ""
 
 
 @pytest.mark.parametrize("entry", ["stream", "astream"])
@@ -844,7 +842,7 @@ def test_a_load_balancer_choice_with_no_message_reads_as_the_empty_reply(choice)
         budget = _billing_budget()
         adapter.bind_cost_budget(budget)
         reply = adapter.invoke(_MESSAGES)
-        assert reply.content == ""
+        assert reply.text == ""
         assert (reply.usage.prompt_tokens, reply.usage.completion_tokens) == (1000, 50)
         assert budget.session_spent_usd == pytest.approx(_BILLED_USD)
     finally:
@@ -895,7 +893,7 @@ def test_an_openai_choice_whose_message_is_null_reads_as_the_empty_reply():
     budget = _billing_budget()
     adapter.bind_cost_budget(budget)
     reply = adapter.invoke(_MESSAGES)
-    assert reply.content == ""
+    assert reply.text == ""
     assert reply.usage.prompt_tokens == 1000
     assert budget.session_spent_usd == pytest.approx(_BILLED_USD)
 

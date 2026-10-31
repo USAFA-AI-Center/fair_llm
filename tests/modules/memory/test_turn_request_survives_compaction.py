@@ -36,31 +36,29 @@ class _FakeLLM:
     async def ainvoke(self, prompt):
         self.calls += 1
         self.prompts.append(prompt)
-        return Message(role="assistant", content=self.response_text)
+        return Message.assistant(self.response_text)
 
 
 def _user(text: str) -> Message:
-    return Message(role="user", content=text)
+    return Message.user(text)
 
 
 def _call(step: str) -> Message:
-    return Message(role="assistant", content=f"Thought: {step}\nAction: calc")
+    return Message.assistant(f"Thought: {step}\nAction: calc")
 
 
 def _observation(value: str) -> Message:
-    return Message(
-        role="user",
-        content=f"Observation: {value}",
-        metadata={OBSERVATION_MARKER_KEY: True},
+    return Message.user(
+        f"Observation: {value}", metadata={OBSERVATION_MARKER_KEY: True}
     )
 
 
 def _final(text: str) -> Message:
-    return Message(role="assistant", content=f"Final answer: {text}")
+    return Message.assistant(f"Final answer: {text}")
 
 
 def _correction(text: str) -> Message:
-    return Message(role="user", content=text, metadata={CORRECTION_MARKER_KEY: True})
+    return Message.user(text, metadata={CORRECTION_MARKER_KEY: True})
 
 
 def _genuine_requests(history):
@@ -80,15 +78,9 @@ class TestCurrentRequestIndex:
         history = [
             _user("the real request"),
             _call("a"),
-            Message(role="user", content="recap", metadata={SUMMARY_MARKER_KEY: True}),
-            Message(
-                role="user", content="file text", metadata={RE_GROUND_MARKER_KEY: True}
-            ),
-            Message(
-                role="user",
-                content="keyed obs",
-                metadata={OBSERVATION_MARKER_KEY: True},
-            ),
+            Message.user("recap", metadata={SUMMARY_MARKER_KEY: True}),
+            Message.user("file text", metadata={RE_GROUND_MARKER_KEY: True}),
+            Message.user("keyed obs", metadata={OBSERVATION_MARKER_KEY: True}),
         ]
         assert current_request_index(history) == 0
 
@@ -121,17 +113,12 @@ class TestCurrentRequestIndex:
         assert current_request_index(history) == 2
 
     def test_a_truthy_non_bool_marker_does_not_hide_a_request(self):
-        history = [
-            Message(role="user", content="q", metadata={OBSERVATION_MARKER_KEY: 1})
-        ]
+        history = [Message.user("q", metadata={OBSERVATION_MARKER_KEY: 1})]
         assert current_request_index(history) == 0
 
     def test_no_request_is_none(self):
         assert current_request_index([]) is None
-        assert (
-            current_request_index([Message(role="system", content="setup"), _call("a")])
-            is None
-        )
+        assert current_request_index([Message.system("setup"), _call("a")]) is None
 
 
 class TestMidTurnCompaction:
@@ -176,8 +163,8 @@ class TestMidTurnCompaction:
         assert first in event.dropped
         assert current not in event.dropped
         assert current in event.kept
-        assert event.summary.content
-        summarized = llm.prompts[-1][-1].content
+        assert event.summary.text
+        summarized = llm.prompts[-1][-1].text
         assert "What is 7 * 13 - 4?" not in summarized
         assert "What is 12.5 * 8?" in summarized
 
@@ -232,7 +219,7 @@ class TestMidTurnCompaction:
         events = []
         bus.subscribe(MemorySummarizedEvent, events.append)
         memory = self._memory(bus)
-        pinned = Message(role="user", content="my answer is 42", importance="pinned")
+        pinned = Message.user("my answer is 42", importance="pinned")
         current = _user("check it")
         for message in (
             _user("start"),
@@ -290,7 +277,7 @@ class TestMidTurnCompaction:
         history = memory.get_history()
 
         assert [m.role for m in history[:2]] == ["user", "assistant"]
-        assert history[1].content == "...summary..."
+        assert history[1].text == "...summary..."
         assert history[2] is request
         assert history[3:] == memory.history[-4:]
 
@@ -304,9 +291,7 @@ async def test_a_sixty_five_turn_session_keeps_the_contract():
     memory = SummarizingMemory(
         llm, max_history_length=6, messages_to_keep_at_end=2, events=bus
     )
-    pinned = Message(
-        role="user", content="PINNED: grade on the rubric", importance="pinned"
-    )
+    pinned = Message.user("PINNED: grade on the rubric", importance="pinned")
     memory.add_message(pinned)
     memory.add_message(_final("understood"))
 
@@ -325,7 +310,7 @@ async def test_a_sixty_five_turn_session_keeps_the_contract():
     assert events
     for event in events:
         assert event.dropped
-        assert event.summary.content
+        assert event.summary.text
         assert pinned not in event.dropped
     assert len(memory.history) <= memory.max_history_length + 2
 
@@ -344,7 +329,7 @@ def test_working_memory_trimming_keeps_the_request():
 
     assert len(history) == 4
     assert history[0] is request
-    assert history[-1].content == "Observation: 3"
+    assert history[-1].text == "Observation: 3"
 
 
 @pytest.mark.parametrize("max_size", [1, 0, -1])
@@ -370,7 +355,7 @@ def test_the_smallest_working_memory_window_keeps_the_request_and_the_newest():
     history = memory.get_history()
 
     assert history[0] is request
-    assert history[1].content == "Observation: 2"
+    assert history[1].text == "Observation: 2"
     assert len(history) == 2
 
 
@@ -387,7 +372,7 @@ class _NumberedLLM:
             from fairlib.core.errors import AdapterError
 
             raise AdapterError("summarizer down", provider="test")
-        return Message(role="assistant", content=f"BODY-{len(self.prompts)}")
+        return Message.assistant(f"BODY-{len(self.prompts)}")
 
 
 class TestTheRequestComesBeforeItsOwnSummarizedSteps:
@@ -399,9 +384,7 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
         for n in range(1, 5):
             call = _call(f"step {n}")
             if pinned_step and n == 2:
-                call = Message(
-                    role="assistant", content=call.content, importance="pinned"
-                )
+                call = Message.assistant(call.text, importance="pinned")
             steps += [call, _observation(f"result {n}")]
         return q1, a1, q2, steps
 
@@ -428,31 +411,31 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
 
         at = history.index(q2)
         before, after = history[:at], history[at + 1 :]
-        assert [m.content for m in before][0] == summarization._SUMMARY_USER_PROMPT
+        assert [m.text for m in before][0] == summarization._SUMMARY_USER_PROMPT
         assert all(m.metadata.get(SUMMARY_MARKER_KEY) for m in before)
-        assert "BODY-1" in before[-1].content
+        assert "BODY-1" in before[-1].text
         # The request's own summarized steps come after it, framed as steps
         # already taken for it, then the verbatim tail.
         assert after[-2:] == steps[-2:]
         framed = after[:-2]
         assert framed and all(m.metadata.get(SUMMARY_MARKER_KEY) for m in framed)
         body = next(m for m in framed if m.metadata.get(SUMMARY_BODY_KEY))
-        assert "BODY-2" in body.content
-        assert "steps already taken" in body.content.lower()
+        assert "BODY-2" in body.text
+        assert "steps already taken" in body.text.lower()
         # The request is the user turn before the steps summary, so the
         # summary answers it and the steps acknowledgement continues it.
         assert [m.role for m in framed] == ["assistant", "user"]
         assert framed[0] is body
-        assert framed[1].content == summarization._STEPS_SUMMARY_ACK_PROMPT
+        assert framed[1].text == summarization._STEPS_SUMMARY_ACK_PROMPT
         assert "recap of our earlier conversation" not in " ".join(
-            m.content for m in framed
+            m.text for m in framed
         )
         roles = [m.role for m in history if m.role != "system"]
         assert all(a != b for a, b in zip(roles, roles[1:])), roles
         assert history[_genuine_requests(history)[-1]] is q2
         # Each summary covers only its own part.
-        earlier_text = llm.prompts[0][-1].content
-        steps_text = llm.prompts[1][-1].content
+        earlier_text = llm.prompts[0][-1].text
+        steps_text = llm.prompts[1][-1].text
         assert "Q1" in earlier_text and "result" not in earlier_text
         assert "result 1" in steps_text and "result 3" in steps_text
         assert "Q1" not in steps_text and "Q2" not in steps_text
@@ -460,8 +443,8 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
         assert len(events) == 2
         assert events[0].dropped == (q1, a1)
         assert events[1].dropped == tuple(steps[:-2])
-        assert "BODY-1" in events[0].summary.content
-        assert "BODY-2" in events[1].summary.content
+        assert "BODY-1" in events[0].summary.text
+        assert "BODY-2" in events[1].summary.text
         for event in events:
             assert q2 not in event.dropped
             assert q2 in event.kept
@@ -490,8 +473,8 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
             < history.index(pinned)
             < history.index(steps_body)
         )
-        assert "BODY-1" in recap_body.content
-        assert "BODY-2" in steps_body.content
+        assert "BODY-1" in recap_body.text
+        assert "BODY-2" in steps_body.text
         assert all(pinned not in event.dropped for event in events)
 
     @staticmethod
@@ -521,11 +504,11 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
         at = history.index(pinned)
         assert history[at - 1] is q2
         assert history[at + 1].role == "user"
-        assert history[at + 1].content == summarization._STEPS_SUMMARY_USER_PROMPT
+        assert history[at + 1].text == summarization._STEPS_SUMMARY_USER_PROMPT
         assert history[at + 2] is steps_body
         assert history[at + 2 :] == [steps_body]
-        assert summarization._STEPS_SUMMARY_LEAD in steps_body.content
-        assert history[0].content == summarization._SUMMARY_USER_PROMPT
+        assert summarization._STEPS_SUMMARY_LEAD in steps_body.text
+        assert history[0].text == summarization._SUMMARY_USER_PROMPT
         assert history[1] is recap_body
 
     @pytest.mark.asyncio
@@ -542,7 +525,7 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
         history = await memory.aget_history()
 
         assert history[0] is request
-        assert "steps already taken" in history[1].content.lower()
+        assert "steps already taken" in history[1].text.lower()
 
     @pytest.mark.asyncio
     async def test_a_failed_second_summary_keeps_the_history_verbatim(self):

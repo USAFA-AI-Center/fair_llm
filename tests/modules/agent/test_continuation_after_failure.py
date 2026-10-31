@@ -50,7 +50,7 @@ class _RecordingModel(AbstractChatModel):
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         self.calls.append(list(messages))
-        return Message(role="assistant", content=self.replies[len(self.calls) - 1])
+        return Message.assistant(self.replies[len(self.calls) - 1])
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         return self.invoke(messages)
@@ -130,12 +130,12 @@ async def test_follow_up_prompts_claim_no_success_after_a_failed_call():
     # The follow-up turn joins the observation with the continuation; the
     # continuation is the same whatever the last call did, and it never
     # tells the model the step went well.
-    continuation = after_failure.content.split("\n\n")[-1]
-    assert after_success.content.split("\n\n")[-1] == continuation
-    assert after_success.content.startswith('<observation tool="probe">\nlooked fine')
-    assert after_failure.content.startswith(
+    continuation = after_failure.text.split("\n\n")[-1]
+    assert after_success.text.split("\n\n")[-1] == continuation
+    assert after_success.text.startswith('<observation tool="probe">\nlooked fine')
+    assert after_failure.text.startswith(
         "<observation tool=\"check\">\nError in tool 'check'"
     )
     assert "successful" not in continuation.lower()
     # The failure itself reaches the model through its observation.
-    assert any("the check failed" in m.content for m in llm.calls[2])
+    assert any("the check failed" in m.text for m in llm.calls[2])

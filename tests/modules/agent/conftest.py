@@ -237,14 +237,13 @@ def _make_components(memory):
     # multitool asserts whole blocks and the others assert observation
     # substrings.
     components["planner"].format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="user",
-            content=observation_text(tool_name, observation),
+        side_effect=lambda tool_name, observation, call_id=None: Message.user(
+            observation_text(tool_name, observation),
             metadata={OBSERVATION_MARKER_KEY: True},
         )
     )
     components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
+        return_value=Message.assistant("turn")
     )
     executor = components["tool_executor"]
     # Capture the bus the agent binds in at construction so the batch bridge

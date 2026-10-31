@@ -327,7 +327,7 @@ async def run_scripted_question(
     print("\n  Manager memory (one observation per delegation, in call order):")
     for message in manager.memory.get_history():
         if has_marker(message, OBSERVATION_MARKER_KEY):
-            print(f"    {message.content[:140]}")
+            print(f"    {message.text[:140]}")
 
 
 async def run_interactive(manager: SimpleAgent) -> None:

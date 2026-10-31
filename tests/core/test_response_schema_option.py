@@ -37,7 +37,7 @@ _SCHEMA: Dict[str, Any] = {
     "required": ["answer"],
     "additionalProperties": False,
 }
-_MESSAGES = [Message(role="user", content="hi")]
+_MESSAGES = [Message.user("hi")]
 
 
 class _Declaring(ConformingFakeModel):

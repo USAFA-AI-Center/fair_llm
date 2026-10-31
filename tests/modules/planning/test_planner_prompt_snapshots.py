@@ -105,11 +105,10 @@ def _registry() -> ToolRegistry:
 
 def _history() -> list:
     return [
-        Message(role="user", content="What is the capital of France?"),
-        Message(role="assistant", content="Thought: I should look this up."),
-        Message(
-            role="user",
-            content=observation_text("echo_tool", "Paris"),
+        Message.user("What is the capital of France?"),
+        Message.assistant("Thought: I should look this up."),
+        Message.user(
+            observation_text("echo_tool", "Paris"),
             metadata={OBSERVATION_MARKER_KEY: True},
         ),
     ]
@@ -122,7 +121,7 @@ def _render(messages) -> str:
     parts = []
     for msg in messages:
         parts.append(f"=== {msg.role} ===")
-        parts.append(msg.content)
+        parts.append(msg.text)
     return "\n".join(parts) + "\n"
 
 
@@ -210,7 +209,7 @@ def test_a_batch_prompt_states_batching_rule_once():
 
     planner = _planner("json_action_batch")
     messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
-    system_prompt = messages[0].content
+    system_prompt = messages[0].text
     rule = render_scheduling_rule(True)
     assert system_prompt.count(rule) == 1
     assert f"# --- Available Tools ---\n{rule}\n" in system_prompt
@@ -246,7 +245,7 @@ def _assert_no_schedule(system_prompt: str) -> None:
 def test_one_action_catalogs_carry_no_effect_line(kind):
     planner = _planner(kind)
     messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
-    _assert_no_schedule(messages[0].content)
+    _assert_no_schedule(messages[0].text)
 
 
 def test_user_builder_merge_snapshot():
@@ -267,7 +266,7 @@ def test_user_builder_merge_snapshot():
 def _system_prompts():
     for kind in KINDS:
         messages = _planner(kind)._prepare_and_build_messages(_history(), USER_INPUT)
-        yield kind, messages[0].content
+        yield kind, messages[0].text
 
 
 def test_every_demonstrated_action_block_carries_the_tool_name_line():
@@ -306,9 +305,7 @@ _BUILDER_HEADERS = {
 @pytest.mark.parametrize("kind", KINDS)
 def test_no_planner_header_under_the_builders(kind):
     planner = _planner(kind)
-    system_prompt = planner._prepare_and_build_messages(_history(), USER_INPUT)[
-        0
-    ].content
+    system_prompt = planner._prepare_and_build_messages(_history(), USER_INPUT)[0].text
     headers = [line for line in system_prompt.splitlines() if line.startswith("#")]
     assert set(headers) <= _BUILDER_HEADERS, headers
     for marker in ("RESPONSE FORMAT", "JSON RULES", "ABSOLUTE RULE", "MANDATORY"):
@@ -319,9 +316,7 @@ def test_no_planner_header_under_the_builders(kind):
 def test_the_system_prompt_holds_no_backtick(kind):
     # No text in the prompt carries Markdown code formatting.
     planner = _planner(kind)
-    system_prompt = planner._prepare_and_build_messages(_history(), USER_INPUT)[
-        0
-    ].content
+    system_prompt = planner._prepare_and_build_messages(_history(), USER_INPUT)[0].text
     assert "`" not in system_prompt
 
 

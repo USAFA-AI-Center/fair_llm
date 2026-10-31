@@ -1290,7 +1290,7 @@ class HuggingFaceAdapter(AbstractChatModel):
         self._refuse_images_without_vision(messages)
         prepared = []
         for msg in self._neutral_messages(messages):
-            msg_dict: Dict[str, Any] = {"role": msg.role, "content": msg.content or ""}
+            msg_dict: Dict[str, Any] = {"role": msg.role, "content": msg.text or ""}
             if msg.name:
                 msg_dict["name"] = msg.name
             if msg.role == "assistant" and msg.tool_calls:
@@ -1547,9 +1547,8 @@ class HuggingFaceAdapter(AbstractChatModel):
                     if observed.length is not None and prompt_tokens is not None
                     else None
                 )
-                return Message(
-                    role="assistant",
-                    content=assistant_reply,
+                return Message.assistant(
+                    assistant_reply,
                     usage=usage_from_local_counts(
                         prompt_tokens=prompt_tokens,
                         completion_tokens=completion_tokens,
@@ -1685,10 +1684,10 @@ class HuggingFaceAdapter(AbstractChatModel):
                     for text_chunk in streamer:
                         text = cutter.feed(text_chunk) if text_chunk else ""
                         if text:
-                            yield Message(role="assistant", content=text)
+                            yield Message.assistant(text)
                     tail = cutter.flush()
                     if tail:
-                        yield Message(role="assistant", content=tail)
+                        yield Message.assistant(tail)
                 finally:
                     # Transformers cancel is cooperative; bounded join +
                     # is_alive tracking avoids a second overlapping generate
@@ -1705,7 +1704,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                     cutter.stopped,
                 )
                 if usage is not None:
-                    yield Message(role="assistant", content="", usage=usage)
+                    yield Message.assistant("", usage=usage)
             except queue.Empty as e:
                 raise DegradedResponse.for_kind(
                     DegradedResponse.Kind.TIMEOUT,
@@ -1794,10 +1793,10 @@ class HuggingFaceAdapter(AbstractChatModel):
                     async for text_chunk in async_streamer:
                         text = cutter.feed(text_chunk) if text_chunk else ""
                         if text:
-                            yield Message(role="assistant", content=text)
+                            yield Message.assistant(text)
                     tail = cutter.flush()
                     if tail:
-                        yield Message(role="assistant", content=tail)
+                        yield Message.assistant(tail)
                 finally:
                     # Shielded: cancel must not unlock before join bookkeeping.
                     await self._arun_generation_thread(
@@ -1814,7 +1813,7 @@ class HuggingFaceAdapter(AbstractChatModel):
                     cutter.stopped,
                 )
                 if usage is not None:
-                    yield Message(role="assistant", content="", usage=usage)
+                    yield Message.assistant("", usage=usage)
             except (queue.Empty, asyncio.TimeoutError) as e:
                 raise DegradedResponse.for_kind(
                     DegradedResponse.Kind.TIMEOUT,
@@ -1936,10 +1935,10 @@ def run_cli():
             if user_input.lower() in ["exit", "quit"]:
                 break
 
-            history.append(Message(role="user", content=user_input))
+            history.append(Message.user(user_input))
 
             response = adapter.invoke(history)
-            cli_logger.info("Assistant: %s", response.content)
+            cli_logger.info("Assistant: %s", response.text)
 
             history.append(response)
 

@@ -190,7 +190,7 @@ def print_history(agent: SimpleAgent) -> None:
     """Surface the loop transcript, whole, so any in-loop self-correction is visible."""
     print("\n=== Loop transcript (Feature 3 fires here if the model fumbles first) ===")
     for message in agent.memory.stored_history():
-        print(f"  [{message.role}]\n{message.content}")
+        print(f"  [{message.role}]\n{message.text}")
 
 
 async def main() -> None:

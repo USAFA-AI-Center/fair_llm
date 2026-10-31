@@ -94,8 +94,8 @@ def test_a_truncated_turn_is_reported_as_truncation_not_format(
     correction = mock_components["memory"].add_message.call_args_list[-2].args[0]
     assert correction.role == "user"
     assert correction.metadata == {"fairlib.correction": True}
-    assert "cut off by the output budget" in correction.content
-    assert "formatting instructions" not in correction.content
+    assert "cut off by the output budget" in correction.text
+    assert "formatting instructions" not in correction.text
     # Policy off: the retry keeps the run's budget.
     assert planner.aplan.await_args_list[-1].kwargs["generation_options"] == {
         "max_tokens": 5
@@ -255,11 +255,11 @@ class _RecordingStreamLLM:
         self.astream_kwargs = kwargs
         if not self.native_stream:
             raise NotImplementedError("no native stream")
-        yield Message(role="assistant", content="hello")
+        yield Message.assistant("hello")
 
     async def ainvoke(self, messages, **kwargs):
         self.ainvoke_kwargs = kwargs
-        return Message(role="assistant", content="hello")
+        return Message.assistant("hello")
 
 
 def test_generation_options_reach_the_stream():
@@ -270,7 +270,7 @@ def test_generation_options_reach_the_stream():
     asyncio.run(
         consume_model_stream(
             llm,
-            [Message(role="user", content="hi")],
+            [Message.user("hi")],
             events=None,
             source=StreamSource.PLANNER,
             generation_options={"max_tokens": 64, "seed": 7},
@@ -288,7 +288,7 @@ def test_generation_options_reach_a_simulated_stream_replay():
     asyncio.run(
         consume_model_stream(
             llm,
-            [Message(role="user", content="hi")],
+            [Message.user("hi")],
             events=None,
             source=StreamSource.PLANNER,
             generation_options={"max_tokens": 64},
@@ -314,7 +314,7 @@ def test_generation_options_reach_a_validator_rewrite(mock_components, build_age
     planner = mock_components["planner"]
     planner.aplan = AsyncMock(return_value=_final("first"))
     llm = mock_components["llm"]
-    llm.ainvoke = AsyncMock(return_value=Message(role="assistant", content="rewritten"))
+    llm.ainvoke = AsyncMock(return_value=Message.assistant("rewritten"))
     agent = _agent(mock_components, build_agent)
 
     asyncio.run(
@@ -376,19 +376,19 @@ class _LimitedModel(AbstractChatModel):
 
     def invoke(self, messages, **kwargs):
         kwargs = self._checked_call_options(kwargs)
-        return Message(role="assistant", content="ok")
+        return Message.assistant("ok")
 
     async def ainvoke(self, messages, **kwargs):
         kwargs = self._checked_call_options(kwargs)
-        return Message(role="assistant", content="ok")
+        return Message.assistant("ok")
 
     def stream(self, messages, **kwargs):
         kwargs = self._checked_call_options(kwargs)
-        yield Message(role="assistant", content="ok")
+        yield Message.assistant("ok")
 
     async def astream(self, messages, **kwargs):
         kwargs = self._checked_call_options(kwargs)
-        yield Message(role="assistant", content="ok")
+        yield Message.assistant("ok")
 
 
 def test_an_option_the_bound_model_does_not_carry_fails_the_run_typed(
@@ -447,9 +447,7 @@ class _DeniesEquality(str):
 def test_a_direct_call_cannot_slip_an_undeclared_option_past_the_model():
     """A key whose equality lies is checked under the name it reads as."""
     with pytest.raises(ConfigurationError, match="seed"):
-        _LimitedModel().invoke(
-            [Message(role="user", content="hi")], **{_DeniesEquality("seed"): 7}
-        )
+        _LimitedModel().invoke([Message.user("hi")], **{_DeniesEquality("seed"): 7})
 
 
 def test_a_declared_option_travels_under_its_plain_name():

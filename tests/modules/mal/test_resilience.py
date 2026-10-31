@@ -54,12 +54,12 @@ class TestInvokeAsync:
     @pytest.mark.asyncio
     async def test_completes_within_timeout(self):
         async def ok():
-            return Message(role="assistant", content="hi")
+            return Message.assistant("hi")
 
         result = await Resilience(
             provider="test", timeout=1.0, emit=_ignore
         ).invoke_async(ok)
-        assert result.content == "hi"
+        assert result.text == "hi"
 
     @pytest.mark.asyncio
     async def test_unblocks_at_deadline_not_at_hang_duration(self):
@@ -67,7 +67,7 @@ class TestInvokeAsync:
         # released near the configured timeout, not after the full hang.
         async def hang():
             await asyncio.sleep(5)
-            return Message(role="assistant", content="never")
+            return Message.assistant("never")
 
         start = time.monotonic()
         with pytest.raises(DegradedResponse) as exc:
@@ -99,12 +99,12 @@ class TestInvokeAsync:
     @pytest.mark.asyncio
     async def test_timeout_none_runs_unbounded(self):
         async def ok():
-            return Message(role="assistant", content="unbounded")
+            return Message.assistant("unbounded")
 
         result = await Resilience(
             provider="test", timeout=None, emit=_ignore
         ).invoke_async(ok)
-        assert result.content == "unbounded"
+        assert result.text == "unbounded"
 
 
 class TestStreamAsync:
@@ -117,14 +117,14 @@ class TestStreamAsync:
         async def gen():
             for i in range(5):
                 await asyncio.sleep(0.06)
-                yield Message(role="assistant", content=str(i))
+                yield Message.assistant(str(i))
 
         arrivals = []
         start = time.monotonic()
         async for chunk in Resilience(
             provider="test", timeout=0.15, emit=_ignore
         ).stream_async(gen):
-            arrivals.append((chunk.content, time.monotonic() - start))
+            arrivals.append((chunk.text, time.monotonic() - start))
 
         assert [content for content, _ in arrivals] == ["0", "1", "2", "3", "4"]
         assert arrivals[-1][1] > 0.15
@@ -133,10 +133,10 @@ class TestStreamAsync:
     @pytest.mark.asyncio
     async def test_stall_raises_timeout_after_delivering_partial_output(self):
         async def gen():
-            yield Message(role="assistant", content="a")
-            yield Message(role="assistant", content="b")
+            yield Message.assistant("a")
+            yield Message.assistant("b")
             await asyncio.sleep(5)
-            yield Message(role="assistant", content="never")
+            yield Message.assistant("never")
 
         received = []
         start = time.monotonic()
@@ -144,7 +144,7 @@ class TestStreamAsync:
             async for chunk in Resilience(
                 provider="test", timeout=0.2, emit=_ignore
             ).stream_async(gen):
-                received.append(chunk.content)
+                received.append(chunk.text)
         elapsed = time.monotonic() - start
 
         assert received == ["a", "b"]
@@ -154,7 +154,7 @@ class TestStreamAsync:
     @pytest.mark.asyncio
     async def test_timeout_none_streams_unbounded(self):
         async def gen():
-            yield Message(role="assistant", content="only")
+            yield Message.assistant("only")
 
         chunks = [
             c
@@ -162,7 +162,7 @@ class TestStreamAsync:
                 provider="test", timeout=None, emit=_ignore
             ).stream_async(gen)
         ]
-        assert [c.content for c in chunks] == ["only"]
+        assert [c.text for c in chunks] == ["only"]
 
 
 class TestCircuitOpenQuery:

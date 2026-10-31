@@ -1912,7 +1912,7 @@ def test_replace_catalog_entry_names_path_and_content_with_an_example_call(tree)
     registry.register_tool(ReplaceFileTool(tree))
     planner = ReActPlanner(llm=None, tool_registry=registry)
     messages = planner._prepare_and_build_messages([], "test input")
-    system = "\n".join(m.content for m in messages if m.role == "system")
+    system = "\n".join(m.text for m in messages if m.role == "system")
     lines = system.splitlines()
     start = next(
         i for i, line in enumerate(lines) if line.startswith("- replace_file:")

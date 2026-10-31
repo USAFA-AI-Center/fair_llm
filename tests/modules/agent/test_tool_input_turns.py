@@ -45,7 +45,7 @@ class _ScriptedModel(AbstractChatModel):
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         self.calls += 1
-        return Message(role="assistant", content=self.replies[self.calls - 1])
+        return Message.assistant(self.replies[self.calls - 1])
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         return self.invoke(messages)

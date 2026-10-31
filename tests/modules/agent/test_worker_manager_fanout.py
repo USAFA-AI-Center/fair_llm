@@ -63,8 +63,7 @@ def _scripted_llm(*json_payloads):
     llm = _mock_llm()
     llm.ainvoke = AsyncMock(
         side_effect=[
-            Message(role="assistant", content=json.dumps(payload))
-            for payload in json_payloads
+            Message.assistant(json.dumps(payload)) for payload in json_payloads
         ]
     )
     return llm
@@ -134,7 +133,7 @@ def _ro_tool(name, tracker=None, delay=0.02, worker=None):
 
 def _observations(manager):
     return [
-        m.content
+        m.text
         for m in manager.memory.get_history()
         if has_marker(m, OBSERVATION_MARKER_KEY)
     ]

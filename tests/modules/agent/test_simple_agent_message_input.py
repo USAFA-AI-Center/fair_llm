@@ -19,7 +19,7 @@ def _set_planner_final(comps, text="OK"):
     comps["planner"].aplan = AsyncMock(return_value=FinalAnswer(text=text))
     comps["memory"].aget_history = AsyncMock(return_value=[])
     comps["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content=text)
+        return_value=Message.assistant(text)
     )
 
 
@@ -29,11 +29,10 @@ def test_arun_accepts_message_and_preserves_importance_and_metadata(
     agent = build_agent(mock_components)
     _set_planner_final(mock_components)
 
-    pinned_msg = Message(
-        role="user",
-        content="My final answer is 6x + 2",
-        importance="pinned",
+    pinned_msg = Message.user(
+        "My final answer is 6x + 2",
         metadata={"answer_seen": True, "turn_index": 5},
+        importance="pinned",
     )
 
     result = asyncio.run(agent.arun(pinned_msg))
@@ -62,17 +61,11 @@ def test_arun_extracts_content_for_planner_current_request(
     mock_components["planner"].aplan = AsyncMock(side_effect=fake_aplan)
     mock_components["memory"].aget_history = AsyncMock(return_value=[])
     mock_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="OK")
+        return_value=Message.assistant("OK")
     )
 
     asyncio.run(
-        agent.arun(
-            Message(
-                role="user",
-                content="What is the derivative?",
-                importance="pinned",
-            )
-        )
+        agent.arun(Message.user("What is the derivative?", importance="pinned"))
     )
 
     assert captured["current_request"] == "What is the derivative?"
@@ -91,7 +84,7 @@ def test_arun_string_input_remains_supported(mock_components, build_agent):
     user_msgs = [m for m in add_calls if m.role == "user"]
     assert len(user_msgs) == 1
     added = user_msgs[0]
-    assert added.content == "plain string input"
+    assert added.text == "plain string input"
     assert added.importance == "normal"
     assert added.metadata == {}
 
@@ -102,7 +95,7 @@ def test_arun_message_with_normal_importance_passes_through(
     agent = build_agent(mock_components)
     _set_planner_final(mock_components)
 
-    msg = Message(role="user", content="hi", metadata={"trace_id": "abc"})
+    msg = Message.user("hi", metadata={"trace_id": "abc"})
     asyncio.run(agent.arun(msg))
 
     add_calls = [
@@ -117,6 +110,6 @@ def test_arun_rejects_non_user_role_message(mock_components, build_agent):
     agent = build_agent(mock_components)
     _set_planner_final(mock_components)
 
-    bad = Message(role="assistant", content="i am not a user turn")
+    bad = Message.assistant("i am not a user turn")
     with pytest.raises(InvalidAgentInputError, match="role"):
         asyncio.run(agent.arun(bad))

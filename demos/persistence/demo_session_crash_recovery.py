@@ -127,7 +127,7 @@ async def main() -> None:
         print("Active sessions after recover:", registry.list_active())
         print("Recovered messages:")
         for message in recovered_agent.memory.stored_history():
-            print(f"  [{message.role}] {message.content}")
+            print(f"  [{message.role}] {message.text}")
 
         print("\n--- Continued turn on recovered agent ---")
         question = "Add 9 + 1 to the previous result."

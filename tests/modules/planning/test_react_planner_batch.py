@@ -98,7 +98,7 @@ def test_format_turn_for_memory_round_trips(step):
     planner = _parser()
     message = planner.format_turn_for_memory(step)
     assert message.role == "assistant"
-    assert planner._parse_response(message.content) == step
+    assert planner._parse_response(message.text) == step
 
 
 def test_aplan_over_mock_llm_returns_batch():
@@ -107,11 +107,10 @@ def test_aplan_over_mock_llm_returns_batch():
         adapter="Mock", model_name="m", provider="mal", adapter_kwargs={}
     )
     llm.ainvoke = AsyncMock(
-        return_value=Message(
-            role="assistant",
-            content='{"thought": "independent reads", "actions": ['
+        return_value=Message.assistant(
+            '{"thought": "independent reads", "actions": ['
             '{"tool_name": "get_weather", "tool_input": {"q": "Paris"}},'
-            '{"tool_name": "get_weather", "tool_input": {"q": "Tokyo"}}]}',
+            '{"tool_name": "get_weather", "tool_input": {"q": "Tokyo"}}]}'
         )
     )
     planner = ReActPlanner(
@@ -159,14 +158,14 @@ def test_an_unresolved_tool_name_is_named_bounded_in_memory():
     from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
 
     msg = _parser().format_observation_for_memory("n" * 5000, "refused")
-    assert msg.content.startswith('<observation tool="')
-    name = msg.content.split('tool="', 1)[1].split('">', 1)[0]
+    assert msg.text.startswith('<observation tool="')
+    name = msg.text.split('tool="', 1)[1].split('">', 1)[0]
     assert len(name) <= MAX_QUOTED_KEY_CHARS
-    assert "n" * (MAX_QUOTED_KEY_CHARS + 1) not in msg.content
-    assert msg.content.endswith('">\nrefused\n</observation>')
+    assert "n" * (MAX_QUOTED_KEY_CHARS + 1) not in msg.text
+    assert msg.text.endswith('">\nrefused\n</observation>')
 
 
 def test_a_registered_tool_name_is_named_unchanged_in_memory():
     name = "t" * 64
     msg = _parser().format_observation_for_memory(name, "42")
-    assert msg.content == f'<observation tool="{name}">\n42\n</observation>'
+    assert msg.text == f'<observation tool="{name}">\n42\n</observation>'

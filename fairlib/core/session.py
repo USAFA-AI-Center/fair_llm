@@ -23,6 +23,7 @@ from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import exact_isinstance, exception_text, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.message import (
+    _RETIRED_MESSAGE_KEYS,
     CORRECTION_MARKER_KEY,
     FRAMEWORK_MARKER_KEYS,
     OBSERVATION_MARKER_KEY,
@@ -41,7 +42,10 @@ from fairlib.core.types import SessionStatus
 
 logger = get_logger(__name__)
 
-SESSION_RECORD_VERSION = 3
+SESSION_RECORD_VERSION = 4
+
+# The version from which every system message opens the conversation.
+_USER_ROLE_VERSION = 3
 
 
 def _utc_now() -> str:
@@ -88,11 +92,15 @@ class SessionRecord(AbstractSessionRecord[AgentCheckpoint]):
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
         """Load a stored record, upgrading one of an older version.
 
-        Versions 0, 1 and 2 load upgraded to the current version: every
-        system message after the first non-system message becomes a user
-        message (see _upgrade_legacy_messages), and the record is written as
-        the current version at the next save. A custom session store loads
-        through this method, so it inherits the upgrade.
+        Versions 0 to 3 load upgraded to the current version: at versions 0, 1
+        and 2 every system message after the first non-system message becomes a
+        user message (see _upgrade_legacy_messages), and at every older version
+        a string content becomes one text block and the retired message keys
+        are dropped (see _retired_message_keys_dropped). The record is written
+        as the current version at the next save. A record at the current
+        version holds blocks only: a string content and the retired keys
+        tool_calls, name, tool_call_id and images are refused. A custom session
+        store loads through this method, so it inherits the upgrade.
 
         Raises:
             ConfigurationError: When the record cannot be built from data:
@@ -125,7 +133,12 @@ class SessionRecord(AbstractSessionRecord[AgentCheckpoint]):
             raw.setdefault("updated_at", raw["created_at"])
             raw.setdefault("status", SessionStatus.IDLE.value)
         if version < SESSION_RECORD_VERSION:
-            messages, upgraded = _upgrade_legacy_messages(raw.get("messages", []))
+            upgraded = 0
+            messages = raw.get("messages", [])
+            if version < _USER_ROLE_VERSION:
+                messages, upgraded = _upgrade_legacy_messages(messages)
+            if exact_isinstance(messages, list):
+                messages = [_retired_message_keys_dropped(entry) for entry in messages]
             raw["messages"] = messages
             raw["version"] = SESSION_RECORD_VERSION
             raw.setdefault("status", SessionStatus.IDLE.value)
@@ -213,8 +226,29 @@ def _entries(value: object, name: str) -> list[dict[str, Any]]:
     return value
 
 
+def _retired_message_keys_dropped(entry: Any) -> Any:
+    """Return a version 3 or older message document in the current shape.
+
+    A string content becomes one text block, and the retired keys tool_calls,
+    images, name and tool_call_id are dropped unread, so an older turn's images
+    and tool calls do not survive the load. name belongs to a tool result, and
+    a name on another role no longer reaches a provider. An older tool turn is
+    left without its call id, so tool_turn_violation refuses it, typed, when a
+    request uses it. An entry that is not a dict, or whose content is not a
+    str, keeps what it holds for Message.from_dict to judge.
+    """
+    if not exact_isinstance(entry, dict):
+        return entry
+    kept = {
+        key: value for key, value in entry.items() if key not in _RETIRED_MESSAGE_KEYS
+    }
+    if type(kept.get("content")) is str:
+        kept["content"] = [{"type": "text", "text": kept["content"]}]
+    return kept
+
+
 def _upgrade_legacy_messages(messages: Any) -> tuple[Any, int]:
-    """Return a version 2 or older message list in the current shape, and how many turns changed.
+    """Return a version 2 or older message list with system turns placed, and how many turns changed.
 
     Every system message after the first non-system message becomes a user
     message with its metadata kept. One that carries no framework marker is
@@ -468,7 +502,7 @@ class JsonSessionStore(AbstractSessionStore):
             return []
         matches: list[AbstractSessionRecord] = []
         for _path, record in self._loadable_records():
-            haystack = " ".join(m.content for m in record.messages).lower()
+            haystack = " ".join(m.text for m in record.messages).lower()
             if (
                 needle in haystack
                 or needle
@@ -519,21 +553,19 @@ def _record_text(record: SessionRecord) -> str:
     """Return the text a session file holds, refusing a record load would not read back.
 
     Raises:
-        ConfigurationError: When a message is not a Message, its role or
-            content is not a str, or the record's data is not strict JSON.
+        ConfigurationError: When a message is not a Message, its role is not
+            a str, or the record's data is not strict JSON.
     """
     for index, message in enumerate(record.messages):
         if not exact_isinstance(message, Message):
             raise ConfigurationError(
                 f"Session record message {index} is {type_name(message)}, not a Message."
             )
-        for name in ("role", "content"):
-            value = getattr(message, name)
-            if type(value) is not str:
-                raise ConfigurationError(
-                    f"Session record message {index} has a {name} of type "
-                    f"{type_name(value)}; a stored message's {name} is a str."
-                )
+        if type(message.role) is not str:
+            raise ConfigurationError(
+                f"Session record message {index} has a role of type "
+                f"{type_name(message.role)}; a stored message's role is a str."
+            )
     return json_document_text(strict_json_data(record.to_dict(), what="Session record"))
 
 

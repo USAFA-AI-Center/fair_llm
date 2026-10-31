@@ -19,7 +19,7 @@ from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
 from fairlib.core.message import DoneReason, Message
 
-_MESSAGES = [Message(role="user", content="hello")]
+_MESSAGES = [Message.user("hello")]
 
 
 def _bus():
@@ -408,7 +408,7 @@ class TestOllama:
             return [chunk async for chunk in adapter.astream(_MESSAGES)]
 
         chunks = asyncio.run(_collect())
-        assert [c.content for c in chunks] == ["rea", "dy.", ""]
+        assert [c.text for c in chunks] == ["rea", "dy.", ""]
         assert chunks[0].usage is None
         assert chunks[-1].usage.done_reason is DoneReason.LENGTH
         assert chunks[-1].usage.total_duration_ms == 5.0

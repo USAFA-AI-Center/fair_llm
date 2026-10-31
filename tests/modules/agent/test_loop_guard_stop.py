@@ -31,7 +31,7 @@ def _plans_then_final(comps, actions, final_text="done"):
 
     comps["planner"].aplan = AsyncMock(side_effect=_aplan)
     comps["planner"].format_turn_for_memory = MagicMock(
-        side_effect=lambda step: Message(role="assistant", content=str(step))
+        side_effect=lambda step: Message.assistant(str(step))
     )
 
 
@@ -109,4 +109,4 @@ async def test_stop_on_trip_ends_the_run_at_the_first_repeat_with_no_note(
     assert [m for m in history if has_marker(m, CORRECTION_MARKER_KEY)] == []
     # The repeated call ran and its turn is committed, so the history ends with it.
     assert [m.role for m in history] == ["user"] + ["assistant", "user"] * 3
-    assert "value of a" in history[-1].content
+    assert "value of a" in history[-1].text

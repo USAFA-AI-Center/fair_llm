@@ -28,7 +28,7 @@ from fairlib.core.model_invocation import ModelInvocation, resolve_model_identit
 from fairlib.core.streaming import consume_model_stream
 from fairlib.core.types import ModelCapabilities, ModelDescription
 
-_MESSAGES = [Message(role="user", content="hello there")]
+_MESSAGES = [Message.user("hello there")]
 # 10 prompt tokens at 0.001 USD each.
 _USAGE = Usage(prompt_tokens=10, completion_tokens=0)
 _CHARGE = 0.01
@@ -51,7 +51,7 @@ class _StreamingLLM(AbstractChatModel):
     """Streams one chunk whose usage the stream settles."""
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        return Message(role="assistant", content="unused")
+        return Message.assistant("unused")
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         return self.invoke(messages)
@@ -62,7 +62,7 @@ class _StreamingLLM(AbstractChatModel):
     async def astream(
         self, messages: List[Message], **kwargs: Any
     ) -> AsyncIterator[Message]:
-        yield Message(role="assistant", content="streamed", usage=_USAGE)
+        yield Message.assistant("streamed", usage=_USAGE)
 
     def get_model_capabilities(self) -> ModelCapabilities:
         return ModelCapabilities(
@@ -115,7 +115,7 @@ async def _one_call(budget: CostBudget) -> None:
     async with ModelInvocation(
         None, identity=None, messages=_MESSAGES, budget=budget, llm=_StubLLM()
     ) as call:
-        call.completed(Message(role="assistant", content="ok", usage=_USAGE))
+        call.completed(Message.assistant("ok", usage=_USAGE))
 
 
 def test_an_async_invocation_writes_the_day_ledger_off_the_event_loop(
@@ -149,7 +149,7 @@ def test_a_sync_invocation_still_charges_the_ledger_on_its_own_thread(
     with ModelInvocation(
         None, identity=None, messages=_MESSAGES, budget=budget, llm=_StubLLM()
     ) as call:
-        call.completed(Message(role="assistant", content="ok", usage=_USAGE))
+        call.completed(Message.assistant("ok", usage=_USAGE))
 
     assert threads == [caller]
     assert _day_total(ledger) == pytest.approx(_CHARGE)
@@ -472,7 +472,7 @@ class _FailingStreamingLLM(_StreamingLLM):
     async def astream(
         self, messages: List[Message], **kwargs: Any
     ) -> AsyncIterator[Message]:
-        yield Message(role="assistant", content="partial")
+        yield Message.assistant("partial")
         raise ConfigurationError("stream broke")
 
 
@@ -528,7 +528,7 @@ def test_a_cancellation_during_exit_still_settles_and_publishes(
             budget=budget,
             llm=_StubLLM(),
         ) as call:
-            call.completed(Message(role="assistant", content="ok", usage=_USAGE))
+            call.completed(Message.assistant("ok", usage=_USAGE))
 
     async def _main() -> None:
         task = asyncio.ensure_future(_call())
@@ -571,7 +571,7 @@ def test_an_invocation_inside_a_stream_scope_adopts_the_streams_hold_on_the_ledg
                 budget=budget,
                 llm=_StubLLM(),
             ) as call:
-                call.completed(Message(role="assistant", content="ok", usage=usage))
+                call.completed(Message.assistant("ok", usage=usage))
         return hold
 
     hold = asyncio.run(_main())

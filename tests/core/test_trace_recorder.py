@@ -32,9 +32,8 @@ def test_trace_payload_includes_message_usage():
     from fairlib.core.message import DoneReason, Message, Usage
     from fairlib.core.trace import _to_trace_payload
 
-    message = Message(
-        role="assistant",
-        content="ok",
+    message = Message.assistant(
+        "ok",
         usage=Usage(
             prompt_tokens=8, completion_tokens=3, done_reason=DoneReason.LENGTH
         ),

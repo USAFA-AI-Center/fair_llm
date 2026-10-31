@@ -81,7 +81,7 @@ class _FakeAgent(BaseAgent):
         if self.fail_with is not None:
             raise self.fail_with
         if not resume:
-            self.memory.history.append(Message(role="user", content=goal))
+            self.memory.history.append(Message.user(goal))
         turns_done = sum(1 for m in self.memory.history if m.role == "assistant")
         if self.crash_after_turns is not None and turns_done >= self.crash_after_turns:
             raise RuntimeError("worker crashed")
@@ -92,7 +92,7 @@ class _FakeAgent(BaseAgent):
             while time.time() < deadline:
                 self.ticks += 1
                 await asyncio.sleep(0.02)
-            self.memory.history.append(Message(role="assistant", content="ok"))
+            self.memory.history.append(Message.assistant("ok"))
             return "ok"
         except asyncio.CancelledError:
             self.cancelled = True
@@ -519,7 +519,7 @@ async def test_run_one_crash_resume_via_session_store(tmp_path: Path):
     assert finished is not None
     assert finished.status is JobStatus.SUCCEEDED
     assert any(m.role == "user" for m in agent2.memory.history)
-    assert any(m.content == "ok" for m in agent2.memory.history)
+    assert any(m.text == "ok" for m in agent2.memory.history)
 
 
 @pytest.mark.asyncio
@@ -531,12 +531,12 @@ async def test_run_one_resume_uses_base_agent_contract(tmp_path: Path):
 
         async def arun(self, user_input, *, resume: bool = False):
             self.resume_seen = resume
-            self.memory.history.append(Message(role="assistant", content="done"))
+            self.memory.history.append(Message.assistant("done"))
             return "done"
 
     sessions = JsonSessionStore(tmp_path / "sessions")
     stored_agent = ResumeIgnoringAgent()
-    stored_agent.memory.history.append(Message(role="user", content="prior"))
+    stored_agent.memory.history.append(Message.user("prior"))
     sessions.save_agent(
         "resume-contract",
         stored_agent,

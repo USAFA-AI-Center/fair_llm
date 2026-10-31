@@ -1029,15 +1029,12 @@ class SimpleAgent(BaseAgent):
                                 else " with the same budget"
                             ),
                         )
-                        retry_msg = Message(
-                            role="user",
+                        retry_msg = Message.user(
+                            "Your previous response was cut off by the "
+                            "output budget before it was complete. Restate "
+                            "your thought process concisely and finish the "
+                            "Action block.",
                             metadata={CORRECTION_MARKER_KEY: True},
-                            content=(
-                                "Your previous response was cut off by the "
-                                "output budget before it was complete. Restate "
-                                "your thought process concisely and finish the "
-                                "Action block."
-                            ),
                         )
                     else:
                         logger.warning(
@@ -1051,14 +1048,11 @@ class SimpleAgent(BaseAgent):
                         wording = bounded(
                             str(exc), limit("limits", "agent", "max_correction_chars")
                         )
-                        retry_msg = Message(
-                            role="user",
+                        retry_msg = Message.user(
+                            f"Your previous response could not be used: {wording} "
+                            "Restate your thought process and try again. You MUST "
+                            "adhere to formatting instructions!",
                             metadata={CORRECTION_MARKER_KEY: True},
-                            content=(
-                                f"Your previous response could not be used: {wording} "
-                                "Restate your thought process and try again. You MUST "
-                                "adhere to formatting instructions!"
-                            ),
                         )
                     # Commit the pending user turn before the correction so
                     # history keeps conversational order; the retry then runs
@@ -1308,10 +1302,9 @@ class SimpleAgent(BaseAgent):
                     repeated_tool_names.append(outcome.tool_name)
             if repeated_tool_names:
                 turn_messages.append(
-                    Message(
-                        role="user",
+                    Message.user(
+                        repeated_call_note(repeated_tool_names),
                         metadata={CORRECTION_MARKER_KEY: True},
-                        content=repeated_call_note(repeated_tool_names),
                     )
                 )
 
@@ -1699,17 +1692,9 @@ class SimpleAgent(BaseAgent):
         rewrite is stored with its own usage.
         """
         history = await self.memory.aget_history()
-        system_msg = Message(
-            role="system",
-            content=self.role_description,
-        )
-        rejected_turn = Message(
-            role="assistant",
-            content=previous_response,
-        )
-        feedback_msg = Message(
-            role="user", content=_validator_rewrite_request(feedback)
-        )
+        system_msg = Message.system(self.role_description)
+        rejected_turn = Message.assistant(previous_response)
+        feedback_msg = Message.user(_validator_rewrite_request(feedback))
         # Adjacent user turns are joined, and the one list goes to both the
         # stream and the one-shot call, so the request and invocation
         # digests of the rewrite agree.
@@ -1732,7 +1717,7 @@ class SimpleAgent(BaseAgent):
         except DegradedResponse as exc:
             self._emit_degraded_response(exc)
             raise
-        content = response_msg.content
+        content = response_msg.text
         # Non-text content is "" here, matching the streaming branch.
         text = content if isinstance(content, str) else ""
         return text, reply_usage(response_msg)

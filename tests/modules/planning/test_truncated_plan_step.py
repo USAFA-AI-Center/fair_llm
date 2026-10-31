@@ -50,7 +50,7 @@ class _UsageModel(AbstractChatModel):
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         text, usage = self._next()
-        return Message(role="assistant", content=text, usage=usage)
+        return Message.assistant(text, usage=usage)
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         return self.invoke(messages)
@@ -63,8 +63,8 @@ class _UsageModel(AbstractChatModel):
     ) -> AsyncIterator[Message]:
         text, usage = self._next()
         half = len(text) // 2
-        yield Message(role="assistant", content=text[:half])
-        yield Message(role="assistant", content=text[half:], usage=usage)
+        yield Message.assistant(text[:half])
+        yield Message.assistant(text[half:], usage=usage)
 
     def get_model_capabilities(self) -> ModelCapabilities:
         return ModelCapabilities(

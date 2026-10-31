@@ -28,7 +28,7 @@ _PARTIAL = Usage(prompt_tokens=100, completion_tokens=5)
 _PARTIAL_USD = 0.11
 _FINAL = Usage(prompt_tokens=100, completion_tokens=20, done_reason=DoneReason.STOP)
 _FINAL_USD = 0.14
-_MESSAGES = [Message(role="user", content="hi")]
+_MESSAGES = [Message.user("hi")]
 
 
 def _broken() -> DegradedResponse:
@@ -50,7 +50,7 @@ class _Scripted(AbstractChatModel):
         self._resilience = Resilience(provider="fake", timeout=0.2, emit=lambda e: None)
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        return Message(role="assistant", content="unused")
+        return Message.assistant("unused")
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         return self.invoke(messages)
@@ -101,11 +101,11 @@ def _budget() -> CostBudget:
 
 
 def _text(content: str) -> Message:
-    return Message(role="assistant", content=content)
+    return Message.assistant(content)
 
 
 def _partial(usage: Usage) -> Message:
-    return Message(role="assistant", content="", usage=usage)
+    return Message.assistant("", usage=usage)
 
 
 def _consume(llm: _Scripted) -> tuple:
@@ -153,7 +153,7 @@ def test_a_completed_stream_is_charged_its_final_usage_not_a_partial():
         [
             _text("par"),
             _partial(_PARTIAL),
-            Message(role="assistant", content="tial", usage=_FINAL),
+            Message.assistant("tial", usage=_FINAL),
         ],
         "complete",
     )

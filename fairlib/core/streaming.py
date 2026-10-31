@@ -338,7 +338,7 @@ async def _consume_model_stream_body(
                 )
             )
             raise
-        text = response.content if isinstance(response.content, str) else ""
+        text = response.text if isinstance(response.text, str) else ""
         usage = reply_usage(response)
         chunk_count = 0
         if text:
@@ -375,14 +375,14 @@ async def _consume_model_stream_body(
         try:
             chunk = first_chunk
             while chunk is not _STREAM_EXHAUSTED:
-                # A chunk without a content attribute is a malformed adapter
+                # A chunk without a text attribute is a malformed adapter
                 # chunk and closes the stream with a typed AdapterError rather
                 # than silently truncating the response.
                 try:
-                    content = chunk.content
+                    content = chunk.text
                 except AttributeError as exc:
                     raise AdapterError(
-                        "astream yielded a chunk with no content "
+                        "astream yielded a chunk with no text "
                         "attribute; the stream is closed rather than "
                         "silently truncating the response.",
                         raw_output=repr(chunk),

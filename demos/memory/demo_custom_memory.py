@@ -132,7 +132,7 @@ def build_agent(llm: AbstractChatModel, memory: AbstractMemory) -> SimpleAgent:
 def show(title: str, messages: List[Message]) -> None:
     print(f"{title} ({len(messages)} messages):")
     for message in messages:
-        text = " ".join(message.content.split())
+        text = " ".join(message.text.split())
         print(f"  [{message.role}] {text[:100]}")
 
 

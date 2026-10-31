@@ -171,8 +171,8 @@ async def _generate_grade(
     kind and retryability, and is never retried here.
     """
     messages = [
-        Message(role="system", content=system_prompt),
-        Message(role="user", content=request),
+        Message.system(system_prompt),
+        Message.user(request),
     ]
     reason = ""
     for attempt in range(1, _GRADE_ATTEMPTS + 1):
@@ -187,7 +187,7 @@ async def _generate_grade(
                 exc_info=not exact_isinstance(exc, FairlibError),
             )
             raise failure from exc
-        response_text = exact_str(response.content)
+        response_text = exact_str(response.text)
         try:
             data, _ = read_leading_json(response_text)
             return GradeResult(grade=FinalGrade.model_validate(data))
@@ -199,8 +199,8 @@ async def _generate_grade(
         )
         messages = [
             *messages,
-            Message(role="assistant", content=response_text),
-            Message(role="user", content=_correction_request(reason)),
+            Message.assistant(response_text),
+            Message.user(_correction_request(reason)),
         ]
     raise ToolInvocationError(
         f"No grade was produced: {_GRADE_ATTEMPTS} responses were refused. "

@@ -102,7 +102,7 @@ def _summary_defect(reply: Optional[Message]) -> Optional[SummarizationReason]:
     usage = reply.usage
     if usage is not None and usage.done_reason is DoneReason.LENGTH:
         return SummarizationReason.SUMMARY_TRUNCATED
-    content = reply.content
+    content = reply.text
     if not exact_isinstance(content, str) or not exact_str(content).strip():
         return SummarizationReason.SUMMARY_EMPTY
     return None
@@ -112,7 +112,7 @@ def _is_prior_summary_message(msg: Message) -> bool:
     """Whether msg is part of a prior compaction summary exchange."""
     if has_marker(msg, SUMMARY_MARKER_KEY):
         return True
-    content = msg.content or ""
+    content = msg.text or ""
     return content == _SUMMARY_USER_PROMPT
 
 
@@ -120,7 +120,7 @@ def _snip_dropped(
     pre: Sequence[Message], post: Sequence[Message]
 ) -> tuple[Message, ...]:
     """Messages whose content changed across a cheap-snip pass."""
-    return tuple(o for o, n in zip(pre, post) if o.content != n.content)
+    return tuple(o for o, n in zip(pre, post) if o.text != n.text)
 
 
 def _any_pinned_altered(dropped: Sequence[Message]) -> bool:
@@ -128,13 +128,10 @@ def _any_pinned_altered(dropped: Sequence[Message]) -> bool:
 
 
 def _pinned_observation_snip_note() -> Message:
-    return Message(
-        role="assistant",
-        content=(
-            f"{SUMMARY_BANNER_OPEN}\n"
-            "<cheap pass: pinned observation content snipped>\n"
-            f"{SUMMARY_BANNER_CLOSE}"
-        ),
+    return Message.assistant(
+        f"{SUMMARY_BANNER_OPEN}\n"
+        "<cheap pass: pinned observation content snipped>\n"
+        f"{SUMMARY_BANNER_CLOSE}",
         metadata={SUMMARY_MARKER_KEY: True},
     )
 
@@ -431,9 +428,8 @@ class SummarizingMemory(AbstractMemory):
         if self.events is None or plugin in self._plugin_degraded_emitted:
             return
         self._plugin_degraded_emitted.add(plugin)
-        placeholder = Message(
-            role="assistant",
-            content=f"<compaction plugin degraded: {plugin}>",
+        placeholder = Message.assistant(
+            f"<compaction plugin degraded: {plugin}>",
             metadata={SUMMARY_MARKER_KEY: True},
         )
         self._emit_summarized_event(
@@ -469,7 +465,7 @@ class SummarizingMemory(AbstractMemory):
         entry = self._message_token_cache.get(id(message))
         if entry is not None and entry[0] is message:
             return entry[1]
-        tokens = self._estimate_text_tokens(message.content or "")
+        tokens = self._estimate_text_tokens(message.text or "")
         self._message_token_cache[id(message)] = (message, tokens)
         return tokens
 
@@ -605,16 +601,16 @@ class SummarizingMemory(AbstractMemory):
             snippable = (
                 _is_observation(msg)
                 and self.observation_snip_chars > 0
-                and len(msg.content or "") > self.observation_snip_chars
+                and len(msg.text or "") > self.observation_snip_chars
                 and (msg.importance != "pinned" or include_pinned_observations)
             )
             if snippable:
                 snipped = _snip_observation_content(
-                    msg.content or "",
+                    msg.text or "",
                     self.observation_snip_chars,
                 )
-                if snipped != msg.content:
-                    out.append(replace(msg, content=snipped))
+                if snipped != msg.text:
+                    out.append(msg.with_text(snipped))
                     changed = True
                     continue
             out.append(msg)
@@ -692,43 +688,15 @@ class SummarizingMemory(AbstractMemory):
         summary_body_meta = {SUMMARY_MARKER_KEY: True, SUMMARY_BODY_KEY: True}
         if preceding_role == "user" and following_role == "assistant":
             return (
-                Message(
-                    role="assistant",
-                    content=summary_content,
-                    metadata=summary_body_meta,
-                ),
-                Message(
-                    role="user",
-                    content=ack_prompt,
-                    metadata={SUMMARY_MARKER_KEY: True},
-                ),
+                Message.assistant(summary_content, metadata=summary_body_meta),
+                Message.user(ack_prompt, metadata={SUMMARY_MARKER_KEY: True}),
             )
         if following_role == "assistant":
-            return (
-                Message(
-                    role="user",
-                    content=summary_content,
-                    metadata=summary_body_meta,
-                ),
-            )
+            return (Message.user(summary_content, metadata=summary_body_meta),)
         if preceding_role == "user":
-            return (
-                Message(
-                    role="assistant",
-                    content=summary_content,
-                    metadata=summary_body_meta,
-                ),
-            )
-        recap_msg = Message(
-            role="user",
-            content=user_prompt,
-            metadata={SUMMARY_MARKER_KEY: True},
-        )
-        assistant_msg = Message(
-            role="assistant",
-            content=summary_content,
-            metadata=summary_body_meta,
-        )
+            return (Message.assistant(summary_content, metadata=summary_body_meta),)
+        recap_msg = Message.user(user_prompt, metadata={SUMMARY_MARKER_KEY: True})
+        assistant_msg = Message.assistant(summary_content, metadata=summary_body_meta)
         return recap_msg, assistant_msg
 
     def get_history(self) -> List[Message]:
@@ -763,8 +731,8 @@ class SummarizingMemory(AbstractMemory):
         # assistant + observation-run turn, and the request of the turn in
         # progress follows the placeholder when it sits before the tail.
         _, request, tail = self._split_history()
-        user_ph = Message(role="user", content=_SUMMARY_USER_PROMPT)
-        assistant_ph = Message(role="assistant", content="...summary...")
+        user_ph = Message.user(_SUMMARY_USER_PROMPT)
+        assistant_ph = Message.assistant("...summary...")
         kept_request = [request] if request is not None else []
         placeholder_layout = [user_ph, assistant_ph] + kept_request + tail
         return _sanitize_history(placeholder_layout)
@@ -856,13 +824,10 @@ class SummarizingMemory(AbstractMemory):
                         note = _pinned_observation_snip_note()
                         reason = SummarizationReason.PINNED_OBSERVATION_SNIPPED
                     else:
-                        note = Message(
-                            role="assistant",
-                            content=(
-                                f"{SUMMARY_BANNER_OPEN}\n"
-                                "<cheap pass: long tool observations snipped>\n"
-                                f"{SUMMARY_BANNER_CLOSE}"
-                            ),
+                        note = Message.assistant(
+                            f"{SUMMARY_BANNER_OPEN}\n"
+                            "<cheap pass: long tool observations snipped>\n"
+                            f"{SUMMARY_BANNER_CLOSE}"
                         )
                         reason = SummarizationReason.CHEAP_PASS_SUFFICIENT
                     self._emit_summarized_event(
@@ -954,15 +919,12 @@ class SummarizingMemory(AbstractMemory):
                     dropped_pins = tuple(
                         orig
                         for orig, new in zip(pre_pin_snip, snipped_all)
-                        if orig.content != new.content
+                        if orig.text != new.text
                     )
-                    note = Message(
-                        role="assistant",
-                        content=(
-                            f"{SUMMARY_BANNER_OPEN}\n"
-                            "<cheap pass: pinned observation content snipped>\n"
-                            f"{SUMMARY_BANNER_CLOSE}"
-                        ),
+                    note = Message.assistant(
+                        f"{SUMMARY_BANNER_OPEN}\n"
+                        "<cheap pass: pinned observation content snipped>\n"
+                        f"{SUMMARY_BANNER_CLOSE}",
                         metadata={SUMMARY_MARKER_KEY: True},
                     )
                     self._emit_summarized_event(
@@ -1009,19 +971,16 @@ class SummarizingMemory(AbstractMemory):
                 # plus a single fresh re-ground set; skip the LLM.
                 self.history = prospective
                 self._sync_pinned_count()
-                note = Message(
-                    role="assistant",
-                    content=(
-                        f"{SUMMARY_BANNER_OPEN}\n"
-                        "<cheap pass: long tool observations snipped>\n"
-                        f"{SUMMARY_BANNER_CLOSE}"
-                    ),
+                note = Message.assistant(
+                    f"{SUMMARY_BANNER_OPEN}\n"
+                    "<cheap pass: long tool observations snipped>\n"
+                    f"{SUMMARY_BANNER_CLOSE}"
                 )
                 self._emit_summarized_event(
                     dropped=tuple(
                         orig
                         for orig, new in zip(summarizable, snipped_summarizable)
-                        if orig.content != new.content
+                        if orig.text != new.text
                     ),
                     kept=tuple(self.history),
                     summary=note,
@@ -1065,9 +1024,8 @@ class SummarizingMemory(AbstractMemory):
                 "Returning verbatim history.",
                 exc,
             )
-            placeholder = Message(
-                role="assistant",
-                content="<summarization unavailable: model capability denied>",
+            placeholder = Message.assistant(
+                "<summarization unavailable: model capability denied>"
             )
             self._emit_summarized_event(
                 dropped=(),
@@ -1087,9 +1045,8 @@ class SummarizingMemory(AbstractMemory):
                 getattr(exc, "provider", "unknown"),
                 exc,
             )
-            placeholder = Message(
-                role="assistant",
-                content="<summarization unavailable: adapter failure>",
+            placeholder = Message.assistant(
+                "<summarization unavailable: adapter failure>"
             )
             # On the failure path, no compression occurred; the entire verbatim
             # history is preserved. event.kept therefore contains every message,
@@ -1118,13 +1075,10 @@ class SummarizingMemory(AbstractMemory):
                 if defect is SummarizationReason.SUMMARY_TRUNCATED
                 else "blank",
             )
-            placeholder = Message(
-                role="assistant",
-                content=(
-                    "<summarization unavailable: summary cut off by its output budget>"
-                    if defect is SummarizationReason.SUMMARY_TRUNCATED
-                    else "<summarization unavailable: empty summary>"
-                ),
+            placeholder = Message.assistant(
+                "<summarization unavailable: summary cut off by its output budget>"
+                if defect is SummarizationReason.SUMMARY_TRUNCATED
+                else "<summarization unavailable: empty summary>"
             )
             self._emit_summarized_event(
                 dropped=(),
@@ -1139,14 +1093,14 @@ class SummarizingMemory(AbstractMemory):
         earlier_messages: Tuple[Message, ...] = ()
         if earlier_summary is not None:
             earlier_messages = self._summary_exchange(
-                earlier_summary.content or "",
+                earlier_summary.text or "",
                 preceding_role=earlier_roles[0],
                 following_role=earlier_roles[1],
             )
         steps_messages: Tuple[Message, ...] = ()
         if steps_summary is not None:
             steps_messages = self._summary_exchange(
-                steps_summary.content or "",
+                steps_summary.text or "",
                 preceding_role=steps_roles[0],
                 following_role=steps_roles[1],
                 steps=True,
@@ -1216,16 +1170,15 @@ class SummarizingMemory(AbstractMemory):
         through coalesce_user_turns like every request fairlib composes.
         """
         summarization_content = "\n".join(
-            f"{_transcript_label(m)}: {m.content}" for m in messages
+            f"{_transcript_label(m)}: {m.text}" for m in messages
         )
         return await self.llm.ainvoke(
             coalesce_user_turns(
                 [
-                    Message(
-                        role="system",
-                        content="You are a conversation summarizer. Please provide a concise summary of the following exchange.",
+                    Message.system(
+                        "You are a conversation summarizer. Please provide a concise summary of the following exchange."
                     ),
-                    Message(role="user", content=summarization_content),
+                    Message.user(summarization_content),
                 ]
             ),
             **self.generation_options,

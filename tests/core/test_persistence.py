@@ -20,7 +20,7 @@ import fairlib.core.persistence as persistence_module
 from fairlib.core.budget import CostBudget, CostRates
 from fairlib.core.checkpoint import AgentCheckpoint
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.message import Message
+from fairlib.core.message import Message, ToolCallBlock
 from fairlib.core.persistence import (
     checked_storage_id,
     fsync_directory,
@@ -108,12 +108,12 @@ def test_a_session_save_that_fails_mid_write_leaves_the_previous_file(
     tmp_path: Path,
 ) -> None:
     store = JsonSessionStore(tmp_path)
-    store.save("s1", [Message(role="user", content="first")])
+    store.save("s1", [Message.user("first")])
 
     with torn_writes(), pytest.raises(OSError):
-        store.save("s1", [Message(role="user", content="second " * 200)])
+        store.save("s1", [Message.user("second " * 200)])
 
-    assert [m.content for m in store.load("s1").messages] == ["first"]
+    assert [m.text for m in store.load("s1").messages] == ["first"]
     assert _temps(tmp_path) == []
 
 
@@ -155,11 +155,11 @@ def test_a_trace_save_that_fails_mid_write_leaves_the_previous_file(
 
 def test_a_rewritten_session_file_keeps_its_mode(tmp_path: Path) -> None:
     store = JsonSessionStore(tmp_path)
-    store.save("s1", [Message(role="user", content="first")])
+    store.save("s1", [Message.user("first")])
     path = tmp_path / "s1.json"
     os.chmod(path, 0o640)
 
-    store.save("s1", [Message(role="user", content="second")])
+    store.save("s1", [Message.user("second")])
 
     assert _mode(path) == 0o640
 
@@ -244,7 +244,7 @@ def test_a_trace_save_refuses_non_json_metadata(tmp_path: Path, value: object) -
 def test_a_lone_surrogate_in_a_stored_turn_is_refused(tmp_path: Path) -> None:
     store = JsonSessionStore(tmp_path)
     with pytest.raises(ConfigurationError, match=r"\$\.messages\[0\]\.content"):
-        store.save("s1", [Message(role="assistant", content="cut \ud800 here")])
+        store.save("s1", [Message.assistant("cut \ud800 here")])
     assert not store.exists("s1")
 
 
@@ -289,7 +289,7 @@ def test_a_session_holding_nan_loads_and_its_next_save_refuses_it(
     tmp_path: Path,
 ) -> None:
     store = JsonSessionStore(tmp_path)
-    store.save("s1", [Message(role="user", content="hi")], metadata={"score": 1.5})
+    store.save("s1", [Message.user("hi")], metadata={"score": 1.5})
     path = tmp_path / "s1.json"
     path.write_text(
         path.read_text(encoding="utf-8").replace("1.5", "NaN"), encoding="utf-8"
@@ -340,8 +340,7 @@ def test_a_stored_turn_whose_tool_call_holds_a_list_saves_and_loads(
     store = JsonSessionStore(tmp_path)
     turn = Message(
         role="assistant",
-        content="",
-        tool_calls=[{"name": "t", "arguments": {"xs": [1, {"y": [2]}]}}],
+        content=(ToolCallBlock("c1", "t", {"xs": [1, {"y": [2]}]}),),
     )
     store.save("s1", [turn])
     assert store.load("s1").messages == (turn,)
@@ -580,7 +579,7 @@ def test_the_document_size_cap_is_read_from_settings_by_the_stores(
     from fairlib.core.config import settings_overlay
 
     store = JsonSessionStore(tmp_path / "sessions")
-    store.save("s1", [Message(role="user", content="x" * 4000)])
+    store.save("s1", [Message.user("x" * 4000)])
     checkpoint = tmp_path / "cp.json"
     AgentCheckpoint(history_length=1, metadata={"note": "x" * 4000}).save(checkpoint)
     with settings_overlay({"limits.persistence.max_document_bytes": 1024}):

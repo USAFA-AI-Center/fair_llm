@@ -380,7 +380,7 @@ def test_a_sync_entry_works_from_a_running_event_loop(entry, managers):
 
     replied, stalled, elapsed = within(10, lambda: asyncio.run(main()))
     assert isinstance(replied, Message)
-    assert replied.content == "reply 3"
+    assert replied.text == "reply 3"
     # A stalled call from the loop still ends at its deadline.
     assert _kind(stalled) == "timeout"
     assert elapsed < 0.5 + _SLACK
@@ -427,7 +427,7 @@ def test_a_connect_timeout_is_retried_once(monkeypatch):
             _reply(),
         ]
         reply = adapter.invoke(_request(0))
-    assert reply.content == "retried"
+    assert reply.text == "retried"
     assert transport.post.call_count == 2
 
 
@@ -438,7 +438,7 @@ def test_a_connection_failure_is_retried_once_after_two_seconds(monkeypatch):
         adapter = _scripted_adapter(transport)
         transport.post.side_effect = [httpx.ConnectError("refused"), _reply()]
         reply = adapter.invoke(_request(0))
-    assert reply.content == "retried"
+    assert reply.text == "retried"
     assert transport.post.call_count == 2
     back_off.assert_called_once_with(2.0)
 
@@ -502,7 +502,7 @@ def test_a_429_is_retried_once_after_its_back_off(header, cap, delay, monkeypatc
         adapter = _scripted_adapter(transport)
         transport.post.side_effect = [_rate_limited(header), _reply()]
         reply = adapter.invoke(_request(0))
-    assert reply.content == "retried"
+    assert reply.text == "retried"
     assert transport.post.call_count == 2
     back_off.assert_called_once_with(delay)
 

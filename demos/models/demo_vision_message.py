@@ -27,7 +27,13 @@ Run:
 import base64
 import os
 
-from fairlib import ConfigurationError, Message, OllamaAdapter
+from fairlib import (
+    ConfigurationError,
+    MediaBlock,
+    Message,
+    OllamaAdapter,
+    TextBlock,
+)
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_VLM", "qwen3-vl-instruct-16k")
 
@@ -64,9 +70,14 @@ SAMPLE_JPEG = base64.b64decode(
 def ask(adapter: OllamaAdapter, question: str) -> str:
     """Send the sample image with a question and return the reply text."""
     reply = adapter.invoke(
-        [Message(role="user", content=question, images=(SAMPLE_JPEG,))]
+        [
+            Message(
+                role="user",
+                content=(TextBlock(question), MediaBlock("image/jpeg", SAMPLE_JPEG)),
+            )
+        ]
     )
-    return reply.content
+    return reply.text
 
 
 def main() -> None:

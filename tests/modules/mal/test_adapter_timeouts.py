@@ -72,7 +72,7 @@ class TestOpenAITimeout:
 
         start = time.monotonic()
         with pytest.raises(DegradedResponse) as ei:
-            asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
+            asyncio.run(adapter.ainvoke([Message.user("hi")]))
         elapsed = time.monotonic() - start
 
         assert ei.value.kind is DegradedResponse.Kind.TIMEOUT
@@ -162,7 +162,7 @@ class TestGeminiTimeout:
         adapter.client.aio.models.generate_content = _hang
         start = time.monotonic()
         with pytest.raises(DegradedResponse) as info:
-            asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
+            asyncio.run(adapter.ainvoke([Message.user("hi")]))
         elapsed = time.monotonic() - start
         assert info.value.kind is DegradedResponse.Kind.TIMEOUT
         assert elapsed < 2.0
@@ -250,7 +250,7 @@ class TestOllamaTimeout:
         mock_client.post = AsyncMock(side_effect=httpx.ReadTimeout("read timed out"))
 
         with pytest.raises(DegradedResponse) as ei:
-            asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
+            asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert ei.value.provider == "ollama"
         assert ei.value.kind is DegradedResponse.Kind.TIMEOUT
         assert ei.value.retryable is True
@@ -263,7 +263,7 @@ class TestOllamaTimeout:
         with pytest.raises(DegradedResponse) as ei:
 
             async def run():
-                async for _ in adapter.astream([Message(role="user", content="hi")]):
+                async for _ in adapter.astream([Message.user("hi")]):
                     pass
 
             asyncio.run(run())
@@ -278,7 +278,7 @@ class TestOllamaTimeout:
 
         start = time.monotonic()
         with pytest.raises(DegradedResponse) as ei:
-            asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
+            asyncio.run(adapter.ainvoke([Message.user("hi")]))
         elapsed = time.monotonic() - start
 
         assert ei.value.kind is DegradedResponse.Kind.TIMEOUT
@@ -293,10 +293,8 @@ class TestOllamaTimeout:
         with pytest.raises(DegradedResponse) as ei:
 
             async def run():
-                async for chunk in adapter.astream(
-                    [Message(role="user", content="hi")]
-                ):
-                    received.append(chunk.content)
+                async for chunk in adapter.astream([Message.user("hi")]):
+                    received.append(chunk.text)
 
             asyncio.run(run())
         elapsed = time.monotonic() - start
@@ -340,7 +338,7 @@ class TestLoadBalancerTimeout:
             resp.json.return_value = {"choices": [{"message": {"content": "ok"}}]}
             transport.post.return_value = resp
 
-            adapter.invoke([Message(role="user", content="hi")])
+            adapter.invoke([Message.user("hi")])
             # The attempt gets what remains of the whole call's budget, and
             # the call itself runs under the same 11 s deadline.
             assert 0 < transport.post.call_args.kwargs["timeout"] <= 11.0
@@ -405,13 +403,13 @@ class TestHuggingFaceTimeout:
     def test_invoke_v4_generation_args_include_max_time(self):
         adapter, mocks = _hf_adapter(timeout=3)
         with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", False):
-            adapter.invoke([Message(role="user", content="hi")])
+            adapter.invoke([Message.user("hi")])
         assert mocks["generator"].call_args.kwargs["max_time"] == 3.0
 
     def test_invoke_v5_generation_config_includes_max_time(self):
         adapter, mocks = _hf_adapter(timeout=3)
         with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", True):
-            adapter.invoke([Message(role="user", content="hi")])
+            adapter.invoke([Message.user("hi")])
         gen_config = mocks["generator"].call_args.kwargs["generation_config"]
         assert gen_config.max_time == 3.0
 
@@ -427,10 +425,10 @@ class TestHuggingFaceTimeout:
             ) as mock_streamer_cls,
             patch("fairlib.modules.mal.huggingface_adapter.Thread") as mock_thread,
         ):
-            chunks = list(adapter.stream([Message(role="user", content="hi")]))
+            chunks = list(adapter.stream([Message.user("hi")]))
 
         # The text chunks, then one closing chunk carrying the usage.
-        assert [c.content for c in chunks] == ["chunk", ""]
+        assert [c.text for c in chunks] == ["chunk", ""]
         assert mock_streamer_cls.call_args.kwargs["timeout"] == 3.0
         assert mock_thread.call_args.kwargs["kwargs"]["max_time"] == 3.0
 
@@ -447,7 +445,7 @@ class TestHuggingFaceTimeout:
             patch("fairlib.modules.mal.huggingface_adapter.Thread"),
         ):
             with pytest.raises(DegradedResponse) as ei:
-                list(adapter.stream([Message(role="user", content="hi")]))
+                list(adapter.stream([Message.user("hi")]))
 
         assert ei.value.kind is DegradedResponse.Kind.TIMEOUT
         assert ei.value.provider == "huggingface"
@@ -474,9 +472,7 @@ class TestHuggingFaceTimeout:
             with pytest.raises(DegradedResponse) as ei:
 
                 async def run():
-                    async for chunk in adapter.astream(
-                        [Message(role="user", content="hi")]
-                    ):
+                    async for chunk in adapter.astream([Message.user("hi")]):
                         return chunk
 
                 asyncio.run(run())
@@ -507,15 +503,12 @@ class TestHuggingFaceTimeout:
         ):
 
             async def run():
-                return [
-                    c
-                    async for c in adapter.astream([Message(role="user", content="hi")])
-                ]
+                return [c async for c in adapter.astream([Message.user("hi")])]
 
             chunks = asyncio.run(run())
 
         # No text arrived; the one chunk is the closing usage record.
-        assert [c.content for c in chunks] == [""]
+        assert [c.text for c in chunks] == [""]
         assert chunks[0].usage is not None
         assert captured["timeout"] == 3.0
         assert mock_thread.call_args.kwargs["kwargs"]["max_time"] == 3.0
@@ -524,7 +517,7 @@ class TestHuggingFaceTimeout:
         adapter, mocks = _hf_adapter()
         assert adapter.timeout is None
         with patch("fairlib.modules.mal.huggingface_adapter.TRANSFORMERS_V5", False):
-            adapter.invoke([Message(role="user", content="hi")])
+            adapter.invoke([Message.user("hi")])
         assert "max_time" not in mocks["generator"].call_args.kwargs
 
     def test_invalid_timeout_rejected_at_construction(self):

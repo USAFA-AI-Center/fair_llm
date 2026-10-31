@@ -228,7 +228,7 @@ def _could_spell_a_control_token(messages: List[Message]) -> bool:
     answers containment for itself cannot keep the scan quiet.
     """
     for message in messages:
-        content = exact_str(message.content)
+        content = exact_str(message.text)
         if any(character in content for character in _TRIGGER_CHARACTERS):
             return True
     return False
@@ -578,7 +578,7 @@ class OllamaAdapter(AbstractChatModel):
             messages = self._neutral_messages(messages)
         dict_messages: List[Dict[str, Any]] = []
         for msg in messages:
-            entry: Dict[str, Any] = {"role": msg.role, "content": msg.content}
+            entry: Dict[str, Any] = {"role": msg.role, "content": msg.text}
             if msg.role == "assistant" and msg.tool_calls:
                 entry["tool_calls"] = [
                     {
@@ -703,9 +703,7 @@ class OllamaAdapter(AbstractChatModel):
                         response_data = None
                     usage = usage_from_ollama_json(response_data)
                     content = _reply_content(response_data, "reply body", usage)
-                    return Message(
-                        role="assistant", content=content.strip(), usage=usage
-                    )
+                    return Message.assistant(content.strip(), usage=usage)
                 # Every httpx failure is typed; httpx's own timeout surfaces
                 # as the same TIMEOUT as the outer wait_for deadline.
                 except httpx.HTTPError as e:
@@ -785,9 +783,7 @@ class OllamaAdapter(AbstractChatModel):
                             )
                             delta = _reply_content(chunk, "stream line", usage)
                             if delta or usage is not None:
-                                yield Message(
-                                    role="assistant", content=delta, usage=usage
-                                )
+                                yield Message.assistant(delta, usage=usage)
             # As in ainvoke, every httpx failure is typed, and a transport
             # timeout classifies to the same TIMEOUT as the per-chunk deadline.
             except httpx.HTTPError as e:

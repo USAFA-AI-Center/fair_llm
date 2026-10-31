@@ -69,7 +69,7 @@ def test_a_neutral_option_and_its_synonym_together_are_refused(
     if order == "synonym-first":
         pairs.reverse()
     options = dict(pairs)
-    messages = [Message(role="user", content="hi")]
+    messages = [Message.user("hi")]
     with pytest.raises(ConfigurationError) as info:
         if entry == "invoke":
             adapter.invoke(messages, **options)
@@ -86,9 +86,7 @@ def test_gemini_stop_sequences_past_the_limit_is_refused():
         adapter._checked_option_names({"stop_sequences": list("abcdef")})
     with pytest.raises(ConfigurationError, match="at most 5 stop sequences"):
         asyncio.run(
-            adapter.ainvoke(
-                [Message(role="user", content="hi")], stop_sequences=list("abcdef")
-            )
+            adapter.ainvoke([Message.user("hi")], stop_sequences=list("abcdef"))
         )
     assert not sent()
 
@@ -98,9 +96,7 @@ def test_gemini_stop_sequences_past_the_limit_is_refused():
 def test_a_malformed_stop_sequences_is_refused_like_stop(name, value):
     adapter, sent = _ADAPTERS[name]()
     with pytest.raises(ConfigurationError, match="stop_sequences"):
-        asyncio.run(
-            adapter.ainvoke([Message(role="user", content="hi")], stop_sequences=value)
-        )
+        asyncio.run(adapter.ainvoke([Message.user("hi")], stop_sequences=value))
     assert not sent()
 
 
@@ -109,7 +105,7 @@ def test_gemini_carries_a_synonym_alone_under_the_sdk_name():
 
     adapter, _, _ = _make_adapter()
     request = adapter._request(
-        [Message(role="user", content="u")],
+        [Message.user("u")],
         {"stop_sequences": "END", "max_output_tokens": 9},
     )
     assert request["config"].stop_sequences == ["END"]
@@ -166,7 +162,7 @@ def _anthropic_body(options, **kwargs):
         adapter = AnthropicAdapter(api_key="sk-test", options=options)
         adapter.sync_client = sync_client
         adapter.async_client = async_client
-        asyncio.run(adapter.ainvoke([Message(role="user", content="hi")], **kwargs))
+        asyncio.run(adapter.ainvoke([Message.user("hi")], **kwargs))
     return seen["body"]
 
 

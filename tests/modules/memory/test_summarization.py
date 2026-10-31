@@ -9,7 +9,11 @@ import fairlib.modules.memory.summarization as summ_mod
 from fairlib.core.errors import AdapterError, ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import MemorySummarizedEvent, SummarizationReason
-from fairlib.core.message import OBSERVATION_MARKER_KEY, Message
+from fairlib.core.message import (
+    OBSERVATION_MARKER_KEY,
+    Message,
+    TextBlock,
+)
 
 
 class _FakeLLM:
@@ -27,7 +31,7 @@ class _FakeLLM:
     async def ainvoke(self, prompt):
         self.calls += 1
         self.last_prompt = prompt
-        return Message(role="assistant", content=self.response_text)
+        return Message.assistant(self.response_text)
 
 
 def _mk_msgs(n_user_assistant_pairs=6):
@@ -35,10 +39,10 @@ def _mk_msgs(n_user_assistant_pairs=6):
     Create a conversation with a leading system message + alternating user/assistant.
     Total length = 1 + 2 * n_user_assistant_pairs
     """
-    msgs = [Message(role="system", content="Starting user/assistant message turns.")]
+    msgs = [Message.system("Starting user/assistant message turns.")]
     for i in range(n_user_assistant_pairs):
-        msgs.append(Message(role="user", content=f"U{i + 1}"))
-        msgs.append(Message(role="assistant", content=f"A{i + 1}"))
+        msgs.append(Message.user(f"U{i + 1}"))
+        msgs.append(Message.assistant(f"A{i + 1}"))
     return msgs
 
 
@@ -58,8 +62,8 @@ def test_add_and_clear():
     mem = summ_mod.SummarizingMemory(
         _FakeLLM(), max_history_length=10, messages_to_keep_at_end=4
     )
-    m1 = Message(role="user", content="hi")
-    m2 = Message(role="assistant", content="hello")
+    m1 = Message.user("hi")
+    m2 = Message.assistant("hello")
     mem.add_message(m1)
     mem.add_message(m2)
     assert mem.get_history() == [m1, m2]  # under limit, returns history as-is
@@ -102,7 +106,7 @@ def test_get_history_over_limit_sync_returns_placeholder_and_does_not_mutate_int
     assert len(out) == 2 + 2
     assert msgs[0] not in out
     assert out[0].role == "user"
-    assert out[1].role == "assistant" and out[1].content == "...summary..."
+    assert out[1].role == "assistant" and out[1].text == "...summary..."
     assert out[-2:] == msgs[-2:]  # last N intact
 
     # Internal history is NOT mutated by sync get_history()
@@ -147,12 +151,12 @@ async def test_aget_history_over_limit_summarizes_and_formats_correctly():
     assert msgs[0] not in out
     # 2) The summary is a user/assistant exchange (role-faithful reinjection)
     assert out[0].role == "user"
-    assert "brief recap" in out[0].content.lower()
+    assert "brief recap" in out[0].text.lower()
     summary_msg = out[1]
     assert summary_msg.role == "assistant"
-    assert summary_msg.content.startswith("--- Start of Summarized Conversation ---")
-    assert "Summary of middle turns." in summary_msg.content
-    assert summary_msg.content.endswith("--- End of Summarized Conversation ---")
+    assert summary_msg.text.startswith("--- Start of Summarized Conversation ---")
+    assert "Summary of middle turns." in summary_msg.text
+    assert summary_msg.text.endswith("--- End of Summarized Conversation ---")
     # 3) Tail preserves the last 'messages_to_keep_at_end' messages verbatim
     assert out[-2:] == msgs[-2:]
     # 4) Length equals 2 (user+assistant summary) + keep_end
@@ -163,9 +167,9 @@ async def test_aget_history_over_limit_summarizes_and_formats_correctly():
     assert fake_llm.calls == 1
     assert len(fake_llm.last_prompt) == 2
     assert fake_llm.last_prompt[0].role == "system"
-    assert "concise summary" in fake_llm.last_prompt[0].content.lower()
+    assert "concise summary" in fake_llm.last_prompt[0].text.lower()
     # The user content is the joined middle section
-    user_block = fake_llm.last_prompt[1].content
+    user_block = fake_llm.last_prompt[1].text
     # Verify that some middle messages appear in the prompt
     assert "user: U1" in user_block and "assistant: A1" in user_block
     assert "user: U3" in user_block and "assistant: A3" in user_block
@@ -222,12 +226,12 @@ class _RaisingLLM:
 
 def _pin(content):
     """Convenience constructor for a pinned user message."""
-    return Message(role="user", content=content, importance="pinned")
+    return Message.user(content, importance="pinned")
 
 
 def _norm(content, role="user"):
     """Convenience constructor for a normal-importance message."""
-    return Message(role=role, content=content)
+    return Message(role=role, content=(TextBlock(content),))
 
 
 class TestSummarizingMemoryPinningAsync:
@@ -245,7 +249,7 @@ class TestSummarizingMemoryPinningAsync:
         msgs = [
             _norm("system instruction", role="system"),
             _norm("U1"),
-            Message(role="assistant", content="A1-PINNED", importance="pinned"),
+            Message.assistant("A1-PINNED", importance="pinned"),
             _norm("U2"),
             _norm("A2", role="assistant"),
             _norm("U3"),
@@ -260,7 +264,7 @@ class TestSummarizingMemoryPinningAsync:
 
         pinned_in_out = [m for m in out if m.importance == "pinned"]
         assert len(pinned_in_out) == 1
-        assert pinned_in_out[0].content == "A1-PINNED"
+        assert pinned_in_out[0].text == "A1-PINNED"
 
     @pytest.mark.asyncio
     async def test_c3_pinned_messages_not_in_llm_summarization_prompt(self):
@@ -271,9 +275,7 @@ class TestSummarizingMemoryPinningAsync:
         msgs = [
             _norm("system", role="system"),
             _norm("U1"),
-            Message(
-                role="assistant", content="PINNED-SHOULD-NOT-LEAK", importance="pinned"
-            ),
+            Message.assistant("PINNED-SHOULD-NOT-LEAK", importance="pinned"),
             _norm("U2"),
             _norm("A2", role="assistant"),
             _norm("U3"),
@@ -287,7 +289,7 @@ class TestSummarizingMemoryPinningAsync:
         await mem.aget_history()
 
         # The user-content block of the summarization prompt is fake_llm.last_prompt[1].content
-        user_block = fake_llm.last_prompt[1].content
+        user_block = fake_llm.last_prompt[1].text
         assert "PINNED-SHOULD-NOT-LEAK" not in user_block
 
     @pytest.mark.asyncio
@@ -302,9 +304,9 @@ class TestSummarizingMemoryPinningAsync:
         msgs = [
             _norm("system", role="system"),
             _norm("U1"),
-            Message(role="user", content="P-FIRST", importance="pinned"),
+            Message.user("P-FIRST", importance="pinned"),
             _norm("A1", role="assistant"),
-            Message(role="user", content="P-SECOND", importance="pinned"),
+            Message.user("P-SECOND", importance="pinned"),
             _norm("U2"),
             _norm("A2", role="assistant"),
             _norm("U3"),
@@ -315,7 +317,7 @@ class TestSummarizingMemoryPinningAsync:
 
         out = await mem.aget_history()
 
-        pinned_contents = [m.content for m in out if m.importance == "pinned"]
+        pinned_contents = [m.text for m in out if m.importance == "pinned"]
         assert pinned_contents == ["P-FIRST", "P-SECOND"]
 
     @pytest.mark.asyncio
@@ -327,7 +329,7 @@ class TestSummarizingMemoryPinningAsync:
         msgs = [
             _norm("system", role="system"),
             _norm("U1"),
-            Message(role="assistant", content="ANSWER", importance="pinned"),
+            Message.assistant("ANSWER", importance="pinned"),
             _norm("U2"),
             _norm("A2", role="assistant"),
             _norm("U3"),
@@ -341,7 +343,7 @@ class TestSummarizingMemoryPinningAsync:
         out = await mem.aget_history()
 
         # Find the pinned-in-out and assert importance is still "pinned"
-        survivor = next(m for m in out if m.content == "ANSWER")
+        survivor = next(m for m in out if m.text == "ANSWER")
         assert survivor.importance == "pinned"
 
     @pytest.mark.asyncio
@@ -364,13 +366,13 @@ class TestSummarizingMemoryPinningAsync:
         )
         # Layout: [first] + 4 pinned middle + 2 last_n. Total 7 > max_history_length=4.
         msgs = [
-            Message(role="system", content="first"),
-            Message(role="user", content="P1", importance="pinned"),
-            Message(role="user", content="P2", importance="pinned"),
-            Message(role="user", content="P3", importance="pinned"),
-            Message(role="user", content="P4", importance="pinned"),
-            Message(role="user", content="last1"),
-            Message(role="assistant", content="last2"),
+            Message.system("first"),
+            Message.user("P1", importance="pinned"),
+            Message.user("P2", importance="pinned"),
+            Message.user("P3", importance="pinned"),
+            Message.user("P4", importance="pinned"),
+            Message.user("last1"),
+            Message.assistant("last2"),
         ]
         for m in msgs:
             mem.add_message(m)
@@ -412,18 +414,16 @@ class TestSummarizingMemoryPinningAsync:
         # summarizable slice (non-pinned middle) is empty, so the
         # all-pinned branch fires. An orphaned observation sits in last_n:
         # a marked observation not preceded by an assistant.
-        orphan = Message(
-            role="user",
-            content="Observation: orphaned",
-            metadata={OBSERVATION_MARKER_KEY: True},
+        orphan = Message.user(
+            "Observation: orphaned", metadata={OBSERVATION_MARKER_KEY: True}
         )
         msgs = [
-            Message(role="system", content="first"),
-            Message(role="user", content="P1", importance="pinned"),
-            Message(role="user", content="P2", importance="pinned"),
-            Message(role="user", content="P3", importance="pinned"),
+            Message.system("first"),
+            Message.user("P1", importance="pinned"),
+            Message.user("P2", importance="pinned"),
+            Message.user("P3", importance="pinned"),
             orphan,
-            Message(role="assistant", content="last2"),
+            Message.assistant("last2"),
         ]
         for m in msgs:
             mem.add_message(m)
@@ -451,12 +451,12 @@ class TestSummarizingMemoryPinningAsync:
             fake_llm, max_history_length=4, messages_to_keep_at_end=0
         )
         msgs = [
-            Message(role="system", content="FIRST"),
-            Message(role="user", content="m1"),
-            Message(role="assistant", content="m2"),
-            Message(role="user", content="m3"),
-            Message(role="assistant", content="m4"),
-            Message(role="user", content="m5"),
+            Message.system("FIRST"),
+            Message.user("m1"),
+            Message.assistant("m2"),
+            Message.user("m3"),
+            Message.assistant("m4"),
+            Message.user("m5"),
         ]
         for m in msgs:
             mem.add_message(m)
@@ -466,12 +466,12 @@ class TestSummarizingMemoryPinningAsync:
         # Reconstruction is [user, assistant] summary + the request (m5)
         # when keep_at_end=0; the opening message is summarized.
         assert len(out) == 3
-        assert sum(1 for m in out if m.content == "FIRST") == 0
+        assert sum(1 for m in out if m.text == "FIRST") == 0
         assert out[0].role == "user"
         assert out[1].role == "assistant"
-        assert "Summary of all middle." in out[1].content
+        assert "Summary of all middle." in out[1].text
         assert out[2] is msgs[-1]
-        assert sum(1 for m in out if m.content == "m5") == 1
+        assert sum(1 for m in out if m.text == "m5") == 1
 
 
 class TestSummarizingMemoryBusEvents:
@@ -495,7 +495,7 @@ class TestSummarizingMemoryBusEvents:
         msgs = [
             _norm("system", role="system"),
             _norm("U1"),
-            Message(role="assistant", content="A1-PINNED", importance="pinned"),
+            Message.assistant("A1-PINNED", importance="pinned"),
             _norm("U2"),
             _norm("A2", role="assistant"),
             _norm("U3"),
@@ -512,14 +512,14 @@ class TestSummarizingMemoryBusEvents:
         event = events[0]
         assert isinstance(event, MemorySummarizedEvent)
         # dropped excludes the pinned message
-        dropped_contents = [m.content for m in event.dropped]
+        dropped_contents = [m.text for m in event.dropped]
         assert "A1-PINNED" not in dropped_contents
         # kept includes the pinned message
-        kept_contents = [m.content for m in event.kept]
+        kept_contents = [m.text for m in event.kept]
         assert "A1-PINNED" in kept_contents
         # summary is a Message with the LLM's response wrapped (assistant role)
         assert event.summary.role == "assistant"
-        assert "Summary content." in event.summary.content
+        assert "Summary content." in event.summary.text
         # default reason
         assert event.reason is SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED
 
@@ -609,7 +609,7 @@ class TestSummarizingMemoryBusEvents:
 
         assert captured["kept_len"] > 0, "test sanity: subscriber must have run"
         assert refused and all(refused), "a tampering write was accepted"
-        assert all(m.content != "TAMPERED" for m in mem.history)
+        assert all(m.text != "TAMPERED" for m in mem.history)
         assert all("tampered" not in m.metadata for m in mem.history)
 
     @pytest.mark.asyncio
@@ -638,7 +638,7 @@ class TestSummarizingMemoryBusEvents:
         await mem.aget_history()
 
         assert refused and all(refused), "a tampering write was accepted"
-        assert all(m.content != "TAMPERED" for m in mem.history)
+        assert all(m.text != "TAMPERED" for m in mem.history)
         assert all("tampered" not in m.metadata for m in mem.history)
 
 
@@ -745,7 +745,7 @@ class TestSummarizingMemorySyncPath:
         msgs = [
             _norm("system", role="system"),
             _norm("U1"),
-            Message(role="assistant", content="PINNED", importance="pinned"),
+            Message.assistant("PINNED", importance="pinned"),
             _norm("U2"),
             _norm("A2", role="assistant"),
             _norm("U3"),
@@ -763,7 +763,7 @@ class TestSummarizingMemorySyncPath:
         # The placeholder is a user/assistant pair - pinning was not honored
         assert out[0].role == "user"
         assert out[1].role == "assistant"
-        assert out[1].content == "...summary..."
+        assert out[1].text == "...summary..."
         # Internal history is NOT mutated by sync get_history()
         assert mem.history == msgs
 
@@ -843,13 +843,11 @@ async def test_tail_slice_never_splits_batch_turn_from_its_observations():
     )
     for m in _mk_msgs(2):
         mem.add_message(m)
-    mem.add_message(Message(role="assistant", content="batch turn"))
+    mem.add_message(Message.assistant("batch turn"))
     for i in range(4):
         mem.add_message(
-            Message(
-                role="user",
-                content=f"Observation: o{i + 1}",
-                metadata={OBSERVATION_MARKER_KEY: True},
+            Message.user(
+                f"Observation: o{i + 1}", metadata={OBSERVATION_MARKER_KEY: True}
             )
         )
     # 10 messages > 8 triggers summarization; a naive tail of 4 would be
@@ -857,7 +855,7 @@ async def test_tail_slice_never_splits_batch_turn_from_its_observations():
 
     history = await mem.aget_history()
 
-    contents = [m.content for m in history]
+    contents = [m.text for m in history]
     kept_observations = [c for c in contents if c.startswith("Observation: ")]
     assert kept_observations == [
         "Observation: o1",
@@ -881,15 +879,13 @@ async def test_walk_back_that_cannot_compress_skips_the_llm_entirely():
     mem = summ_mod.SummarizingMemory(
         llm, max_history_length=10, messages_to_keep_at_end=4
     )
-    mem.add_message(Message(role="user", content="task"))
-    mem.add_message(Message(role="system", content="old summary"))
-    mem.add_message(Message(role="assistant", content="batch turn"))
+    mem.add_message(Message.user("task"))
+    mem.add_message(Message.system("old summary"))
+    mem.add_message(Message.assistant("batch turn"))
     for i in range(8):
         mem.add_message(
-            Message(
-                role="user",
-                content=f"Observation: o{i + 1}",
-                metadata={OBSERVATION_MARKER_KEY: True},
+            Message.user(
+                f"Observation: o{i + 1}", metadata={OBSERVATION_MARKER_KEY: True}
             )
         )
     # 11 messages > 10; the tail walk-back reaches back to the assistant head,
@@ -899,8 +895,8 @@ async def test_walk_back_that_cannot_compress_skips_the_llm_entirely():
     second_read = await mem.aget_history()
 
     assert llm.calls == 0, "no-compression reads must not invoke the LLM"
-    assert [m.content for m in first_read] == [m.content for m in second_read]
-    contents = [m.content for m in first_read]
+    assert [m.text for m in first_read] == [m.text for m in second_read]
+    contents = [m.text for m in first_read]
     assert "batch turn" in contents
     assert sum(1 for c in contents if c.startswith("Observation: ")) == 8
 
@@ -914,19 +910,17 @@ def test_sync_get_history_keeps_batch_turn_with_its_observations():
     )
     for m in _mk_msgs(3):
         mem.add_message(m)
-    mem.add_message(Message(role="assistant", content="batch turn"))
+    mem.add_message(Message.assistant("batch turn"))
     for i in range(6):
         mem.add_message(
-            Message(
-                role="user",
-                content=f"Observation: o{i + 1}",
-                metadata={OBSERVATION_MARKER_KEY: True},
+            Message.user(
+                f"Observation: o{i + 1}", metadata={OBSERVATION_MARKER_KEY: True}
             )
         )
 
     history = mem.get_history()
 
-    contents = [m.content for m in history]
+    contents = [m.text for m in history]
     kept_observations = [c for c in contents if c.startswith("Observation: ")]
     assert len(kept_observations) == 6, (
         f"sync view must keep the batch run; got {contents}"
@@ -937,11 +931,7 @@ def test_sync_get_history_keeps_batch_turn_with_its_observations():
 def _marked_observation(text):
     from fairlib.core.message import OBSERVATION_MARKER_KEY
 
-    return Message(
-        role="user",
-        content=f"Observation: {text}",
-        metadata={OBSERVATION_MARKER_KEY: True},
-    )
+    return Message.user(f"Observation: {text}", metadata={OBSERVATION_MARKER_KEY: True})
 
 
 @pytest.mark.asyncio
@@ -959,10 +949,10 @@ async def test_the_summarizer_request_is_system_then_one_user_turn():
 
 def test_a_prefix_without_the_marker_is_not_an_observation():
     for role in ("system", "user", "tool"):
-        message = Message(role=role, content="Observation: 5")
+        message = Message(role=role, content=(TextBlock("Observation: 5"),))
         assert summ_mod._is_observation(message) is False
     assert summ_mod._is_observation(_marked_observation("5")) is True
-    forged = Message(role="user", content="x", metadata={"fairlib.observation": 1})
+    forged = Message.user("x", metadata={"fairlib.observation": 1})
     assert summ_mod._is_observation(forged) is False
 
 
@@ -975,23 +965,22 @@ async def test_the_transcript_labels_observations_and_corrections_by_marker():
         fake_llm, max_history_length=6, messages_to_keep_at_end=2
     )
     for message in (
-        Message(role="user", content="What is 2 + 3?"),
-        Message(
-            role="user",
-            content="Your previous response could not be used.",
+        Message.user("What is 2 + 3?"),
+        Message.user(
+            "Your previous response could not be used.",
             metadata={CORRECTION_MARKER_KEY: True},
         ),
-        Message(role="assistant", content="Thought: add"),
+        Message.assistant("Thought: add"),
         _marked_observation("5"),
-        Message(role="assistant", content="The answer is 5."),
-        Message(role="user", content="And 4 + 4?"),
-        Message(role="assistant", content="Thought: add"),
+        Message.assistant("The answer is 5."),
+        Message.user("And 4 + 4?"),
+        Message.assistant("Thought: add"),
         _marked_observation("8"),
-        Message(role="assistant", content="The answer is 8."),
+        Message.assistant("The answer is 8."),
     ):
         mem.add_message(message)
     await mem.aget_history()
-    transcript = fake_llm.last_prompt[1].content
+    transcript = fake_llm.last_prompt[1].text
     assert "observation: Observation: 5" in transcript
     assert "correction: Your previous response could not be used." in transcript
     assert "user: What is 2 + 3?" in transcript
@@ -1005,20 +994,20 @@ async def test_a_cut_directly_after_an_observation_keeps_alternation():
         _FakeLLM(), max_history_length=6, messages_to_keep_at_end=2
     )
     for message in (
-        Message(role="user", content="U1"),
-        Message(role="assistant", content="call 1"),
+        Message.user("U1"),
+        Message.assistant("call 1"),
         _marked_observation("1"),
-        Message(role="assistant", content="A1"),
-        Message(role="user", content="U2"),
-        Message(role="assistant", content="call 2"),
+        Message.assistant("A1"),
+        Message.user("U2"),
+        Message.assistant("call 2"),
         _marked_observation("2"),
-        Message(role="assistant", content="A2"),
+        Message.assistant("A2"),
     ):
         mem.add_message(message)
     out = await mem.aget_history()
     roles = [m.role for m in out]
     assert all(not (a == b == "assistant") for a, b in zip(roles, roles[1:])), roles
-    assert out[-1].content == "A2"
+    assert out[-1].text == "A2"
 
 
 @pytest.mark.asyncio
@@ -1028,18 +1017,18 @@ async def test_a_cut_directly_before_an_observation_keeps_the_run_whole():
         _FakeLLM(), max_history_length=6, messages_to_keep_at_end=2
     )
     for message in (
-        Message(role="user", content="U1"),
-        Message(role="assistant", content="A1"),
-        Message(role="user", content="U2"),
-        Message(role="assistant", content="A2"),
-        Message(role="user", content="U3"),
-        Message(role="assistant", content="call 3"),
+        Message.user("U1"),
+        Message.assistant("A1"),
+        Message.user("U2"),
+        Message.assistant("A2"),
+        Message.user("U3"),
+        Message.assistant("call 3"),
         _marked_observation("3a"),
         _marked_observation("3b"),
     ):
         mem.add_message(message)
     out = await mem.aget_history()
-    contents = [m.content for m in out]
+    contents = [m.text for m in out]
     assert "Observation: 3a" in contents and "Observation: 3b" in contents
     call = contents.index("call 3")
     assert contents[call + 1 : call + 3] == ["Observation: 3a", "Observation: 3b"]
@@ -1108,29 +1097,23 @@ class _ScriptedSummarizer:
 def _cut(content: str) -> Message:
     from fairlib.core.message import DoneReason, Usage
 
-    return Message(
-        role="assistant", content=content, usage=Usage(done_reason=DoneReason.LENGTH)
-    )
+    return Message.assistant(content, usage=Usage(done_reason=DoneReason.LENGTH))
 
 
 def _whole(content: str) -> Message:
     from fairlib.core.message import DoneReason, Usage
 
-    return Message(
-        role="assistant", content=content, usage=Usage(done_reason=DoneReason.STOP)
-    )
+    return Message.assistant(content, usage=Usage(done_reason=DoneReason.STOP))
 
 
 def _turn_with_steps() -> list:
     """Earlier turns, then a request whose own steps run past the limit."""
     observation = {OBSERVATION_MARKER_KEY: True}
     msgs = _mk_msgs(n_user_assistant_pairs=2)
-    msgs.append(Message(role="user", content="the request"))
+    msgs.append(Message.user("the request"))
     for step in ("a", "b", "c"):
-        msgs.append(Message(role="assistant", content=f"Action: step {step}"))
-        msgs.append(
-            Message(role="user", content=f"Observation: {step}", metadata=observation)
-        )
+        msgs.append(Message.assistant(f"Action: step {step}"))
+        msgs.append(Message.user(f"Observation: {step}", metadata=observation))
     return msgs
 
 
@@ -1185,7 +1168,7 @@ async def test_a_cut_steps_summary_keeps_both_sides_verbatim():
 @pytest.mark.asyncio
 async def test_a_summary_without_usage_is_judged_by_its_content():
     msgs = _turn_with_steps()
-    reply = Message(role="assistant", content="A whole summary.")
+    reply = Message.assistant("A whole summary.")
     mem, out, events = await _compact(_ScriptedSummarizer(reply), msgs)
     assert len(mem.history) < len(msgs)
     assert events

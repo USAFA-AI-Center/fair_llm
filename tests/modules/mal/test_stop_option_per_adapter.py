@@ -110,7 +110,7 @@ def test_a_malformed_stop_is_refused_before_the_transport(name, stop):
     adapter, sent = _ADAPTERS[name]()
     assert "stop" in adapter.get_model_capabilities().generation_options
     with pytest.raises(ConfigurationError, match="refuses the stop option"):
-        asyncio.run(adapter.ainvoke([Message(role="user", content="hi")], stop=stop))
+        asyncio.run(adapter.ainvoke([Message.user("hi")], stop=stop))
     assert not sent()
 
 
@@ -138,7 +138,7 @@ def test_a_stop_list_past_the_declared_limit_is_refused_before_the_transport(
     adapter, sent = _ADAPTERS[name]()
     limit = _DECLARED_LIMITS[name]
     stops = [f"S{index}" for index in range(limit + 1)]
-    messages = [Message(role="user", content="hi")]
+    messages = [Message.user("hi")]
     with pytest.raises(ConfigurationError, match=f"at most {limit} stop sequences"):
         if entry == "invoke":
             adapter.invoke(messages, stop=stops)
@@ -192,7 +192,7 @@ def test_a_single_stop_string_reaches_anthropic_as_a_one_entry_list():
         adapter = AnthropicAdapter(api_key="sk-test")
         adapter.sync_client = sync_client
         adapter.async_client = async_client
-        asyncio.run(adapter.ainvoke([Message(role="user", content="hi")], stop="END"))
+        asyncio.run(adapter.ainvoke([Message.user("hi")], stop="END"))
     assert seen["body"]["stop_sequences"] == ["END"]
 
 
@@ -200,7 +200,7 @@ def test_a_single_stop_string_reaches_gemini_as_a_one_entry_list():
     from tests.modules.mal.test_gemini_adapter import _make_adapter
 
     adapter, _, _ = _make_adapter()
-    request = adapter._request([Message(role="user", content="u")], {"stop": "END"})
+    request = adapter._request([Message.user("u")], {"stop": "END"})
     assert request["config"].stop_sequences == ["END"]
 
 
@@ -220,7 +220,7 @@ def _sent_openai(construction, call):
     create = mocks["sync_client"].chat.completions.create
     create.side_effect = RuntimeError("recorded")
     with pytest.raises(DegradedResponse):
-        adapter.invoke([Message(role="user", content="hi")], **call)
+        adapter.invoke([Message.user("hi")], **call)
     return create.call_args.kwargs.get("stop")
 
 
@@ -239,7 +239,7 @@ def _sent_gemini(construction, call):
     adapter, client, _ = _make_adapter(options={"stop": construction})
     client.models.generate_content.side_effect = RuntimeError("recorded")
     with pytest.raises(DegradedResponse):
-        adapter.invoke([Message(role="user", content="hi")], **call)
+        adapter.invoke([Message.user("hi")], **call)
     return client.models.generate_content.call_args.kwargs["config"].stop_sequences
 
 
@@ -254,7 +254,7 @@ def _sent_huggingface(construction, call):
         return lambda **kwargs: False
 
     with patch("fairlib.modules.mal.huggingface_adapter._StopStrings", recording):
-        adapter.invoke([Message(role="user", content="hi")], **call)
+        adapter.invoke([Message.user("hi")], **call)
     return seen.get("stops")
 
 
@@ -262,7 +262,7 @@ def _sent_ollama(construction, call):
     from tests.modules.mal.test_ollama_adapter import _ALL_SIGNALS, _show_adapter
 
     adapter, client = _show_adapter(_ALL_SIGNALS, options={"stop": construction})
-    asyncio.run(adapter.ainvoke([Message(role="user", content="hi")], **call))
+    asyncio.run(adapter.ainvoke([Message.user("hi")], **call))
     (chat,) = [body for url, body in client.posts if url.endswith("/api/chat")]
     return chat["options"].get("stop")
 
@@ -289,7 +289,7 @@ def _sent_load_balancer(construction, call):
             generation_options={"max_tokens", "stop"},
             options={"stop": construction},
         )
-        adapter.invoke([Message(role="user", content="hi")], **call)
+        adapter.invoke([Message.user("hi")], **call)
         return transport.post.call_args.kwargs["json"].get("stop")
 
 
@@ -355,7 +355,7 @@ def test_construction_stops_count_against_the_limit_with_the_calls(name, entry):
             client.models.generate_content.called
             or client.aio.models.generate_content.called
         )
-    messages = [Message(role="user", content="hi")]
+    messages = [Message.user("hi")]
     with pytest.raises(ConfigurationError, match=f"at most {limit} stop sequences"):
         if entry == "invoke":
             adapter.invoke(messages, stop=[_BOUNDARY])
@@ -483,7 +483,7 @@ def test_a_long_run_stop_list_and_a_call_stop_are_refused_quickly_on_openai():
     started = time.monotonic()
     with generation_options_scope({"stop": _LONG_RUN_STOPS}):
         with pytest.raises(ConfigurationError, match="at most 4 stop sequences"):
-            adapter.invoke([Message(role="user", content="hi")], stop=["z"])
+            adapter.invoke([Message.user("hi")], stop=["z"])
     assert time.monotonic() - started < 1.0
     assert not mocks["sync_client"].chat.completions.create.called
 

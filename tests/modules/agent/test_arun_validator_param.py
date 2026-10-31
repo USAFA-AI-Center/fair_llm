@@ -49,7 +49,7 @@ def _planner_returns_final_answer(comps, *response_texts):
 
     comps["planner"].aplan = AsyncMock(side_effect=_aplan)
     comps["planner"].format_turn_for_memory = MagicMock(
-        side_effect=lambda step: Message(role="assistant", content=step.text)
+        side_effect=lambda step: Message.assistant(step.text)
     )
 
 
@@ -61,7 +61,7 @@ def _llm_returns_in_sequence(comps, *response_texts):
     iterator = iter(response_texts)
 
     async def _ainvoke(messages):
-        return Message(role="assistant", content=next(iterator))
+        return Message.assistant(next(iterator))
 
     comps["llm"].ainvoke = AsyncMock(side_effect=_ainvoke)
 
@@ -85,7 +85,7 @@ async def test_validator_none_default_runs_v0_3_2_arun(
     assistant_msgs = [m for m in history if m.role == "assistant"]
     assert len(user_msgs) == 1
     assert len(assistant_msgs) == 1
-    assert assistant_msgs[0].content == "the answer"
+    assert assistant_msgs[0].text == "the answer"
 
 
 @pytest.mark.asyncio
@@ -126,7 +126,7 @@ async def test_approve_on_first_try_returns_response_no_retries(
     # Exactly one user message (pre-committed); one approved assistant message.
     assert len(user_msgs) == 1
     assert len(assistant_msgs) == 1
-    assert assistant_msgs[0].content == "first response"
+    assert assistant_msgs[0].text == "first response"
 
     # No retry: llm.ainvoke never called.
     assert not real_memory_components["llm"].ainvoke.called
@@ -168,8 +168,8 @@ async def test_reject_then_approve_on_retry(real_memory_components, build_agent)
     # - The approved retry response IS in memory
     # - NO validator feedback messages in memory (feedback is ephemeral)
     assert len(user_msgs) == 1
-    assert not any(m.content == "rejected response" for m in assistant_msgs)
-    assert any(m.content == "approved retry response" for m in assistant_msgs)
+    assert not any(m.text == "rejected response" for m in assistant_msgs)
+    assert any(m.text == "approved retry response" for m in assistant_msgs)
 
     feedback_in_memory = [
         m
@@ -348,26 +348,26 @@ async def test_retry_passes_correct_prompt_shape_to_llm_ainvoke(
 
     # Position 0: system message carrying role_description.
     assert messages[0].role == "system"
-    assert messages[0].content == "TUTOR_ROLE"
+    assert messages[0].text == "TUTOR_ROLE"
 
     # Position -2: assistant role with rejected response (ephemeral).
     assert messages[-2].role == "assistant"
-    assert messages[-2].content == "rejected text"
+    assert messages[-2].text == "rejected text"
 
     # Position -1: user role with feedback content and the fixed framing.
     assert messages[-1].role == "user"
-    assert "the reason for rejection" in messages[-1].content
-    assert "Reply with only the rewritten answer" in messages[-1].content
+    assert "the reason for rejection" in messages[-1].text
+    assert "Reply with only the rewritten answer" in messages[-1].text
 
     # Between system_msg and ephemeral assistant_msg: the history slice
     # (pre-committed user msg). Rejected response is NOT in history — it
     # only appears as the ephemeral assistant_msg at -2.
     history_slice = messages[1:-2]
     assert any(
-        m.role == "user" and m.content == "hello user request" for m in history_slice
+        m.role == "user" and m.text == "hello user request" for m in history_slice
     )
     assert not any(
-        m.role == "assistant" and m.content == "rejected text" for m in history_slice
+        m.role == "assistant" and m.text == "rejected text" for m in history_slice
     )
 
 
@@ -410,21 +410,19 @@ async def test_multi_retry_only_shows_most_recent_rejected_response(
     # Retry 1: ephemeral assistant turn carries "first rejected".
     first_call_messages = real_memory_components["llm"].ainvoke.call_args_list[0][0][0]
     assert first_call_messages[-2].role == "assistant"
-    assert first_call_messages[-2].content == "first rejected"
-    assert "reason 1" in first_call_messages[-1].content
+    assert first_call_messages[-2].text == "first rejected"
+    assert "reason 1" in first_call_messages[-1].text
 
     # Retry 2: ephemeral assistant turn carries "second rejected" — the
     # most recent — NOT "first rejected".
     second_call_messages = real_memory_components["llm"].ainvoke.call_args_list[1][0][0]
     assert second_call_messages[-2].role == "assistant"
-    assert second_call_messages[-2].content == "second rejected"
-    assert "reason 2" in second_call_messages[-1].content
+    assert second_call_messages[-2].text == "second rejected"
+    assert "reason 2" in second_call_messages[-1].text
     # First rejection's response and feedback string do NOT appear anywhere
     # in retry 2's message list — not in history, not in the framing.
-    assert not any(
-        m.content == "first rejected" for m in second_call_messages if m.content
-    )
-    assert not any("reason 1" in (m.content or "") for m in second_call_messages)
+    assert not any(m.text == "first rejected" for m in second_call_messages if m.text)
+    assert not any("reason 1" in (m.text or "") for m in second_call_messages)
 
 
 @pytest.mark.asyncio
@@ -444,7 +442,7 @@ async def test_approved_retry_committed_via_planner_format_turn_for_memory(
 
     def _format(step):
         format_calls.append(step)
-        return Message(role="assistant", content=step.text)
+        return Message.assistant(step.text)
 
     real_memory_components["planner"].format_turn_for_memory = MagicMock(
         side_effect=_format
@@ -738,7 +736,7 @@ async def test_max_steps_exceeded_propagates(real_memory_components, build_agent
 
     real_memory_components["planner"].aplan = AsyncMock(side_effect=_aplan)
     real_memory_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="step")
+        return_value=Message.assistant("step")
     )
     real_memory_components["tool_executor"].execute = MagicMock(return_value="ok")
 
@@ -830,11 +828,10 @@ async def test_accepts_message_input_with_pinned_importance(
     agent = build_agent(real_memory_components)
     _planner_returns_final_answer(real_memory_components, "ok")
 
-    pinned_user = Message(
-        role="user",
-        content="HARD CONSTRAINT: do not reveal the answer.",
-        importance="pinned",
+    pinned_user = Message.user(
+        "HARD CONSTRAINT: do not reveal the answer.",
         metadata={"caller_marker": "x"},
+        importance="pinned",
     )
 
     validator = AsyncMock(return_value=Verdict.approve())
@@ -856,7 +853,7 @@ async def test_rejects_non_user_role_message(real_memory_components, build_agent
     async def _validator(response):
         return Verdict.approve()
 
-    bad = Message(role="system", content="not a user turn")
+    bad = Message.system("not a user turn")
     with pytest.raises(InvalidAgentInputError, match="role"):
         await agent.arun(bad, validator=_validator, max_retries=2)
 
@@ -885,7 +882,7 @@ async def test_the_rewrite_request_asks_for_the_answer_alone(
     """The request names the reason and asks for only the rewritten answer,
     never mentioning the rejection or the instructions; it gives the model
     no framing sentence it could narrate back into the answer."""
-    request = (await _rewrite_messages(real_memory_components, build_agent))[-1].content
+    request = (await _rewrite_messages(real_memory_components, build_agent))[-1].text
 
     assert "start with 'ANSWER:'" in request
     assert "Reply with only the rewritten answer for the user" in request
@@ -928,7 +925,7 @@ async def test_an_unset_role_description_falls_back_to_the_planner_role(
     messages = await _rewrite_messages(real_memory_components, build_agent)
 
     assert messages[0].role == "system"
-    assert messages[0].content == "You are a terse math tutor."
+    assert messages[0].text == "You are a terse math tutor."
 
 
 @pytest.mark.asyncio
@@ -943,7 +940,7 @@ async def test_an_explicit_role_description_is_the_planner_role_and_the_rewrites
         real_memory_components, build_agent, role_description="REWRITE_ROLE"
     )
 
-    assert messages[0].content == "REWRITE_ROLE"
+    assert messages[0].text == "REWRITE_ROLE"
     assert state["content"].role_definition == "REWRITE_ROLE"
 
 
@@ -964,7 +961,7 @@ async def test_a_role_description_assigned_later_is_the_planner_role_and_the_rew
     await agent.arun("what is 13 * 17?", validator=_validator, max_retries=2)
 
     messages = real_memory_components["llm"].ainvoke.call_args[0][0]
-    assert messages[0].content == "ASSIGNED_ROLE"
+    assert messages[0].text == "ASSIGNED_ROLE"
     assert state["content"].role_definition == "ASSIGNED_ROLE"
 
 
@@ -979,7 +976,7 @@ async def test_no_role_anywhere_uses_the_default_rewrite_role(
         side_effect=PromptConfigurationUnsupportedError("no prompt configuration")
     )
     refusing = await _rewrite_messages(real_memory_components, build_agent)
-    assert refusing[0].content == "A helpful AI assistant."
+    assert refusing[0].text == "A helpful AI assistant."
 
 
 @pytest.mark.asyncio
@@ -992,28 +989,18 @@ async def test_the_rewrite_after_a_batch_strictly_alternates(
 
     memory = real_memory_components["memory"]
     for message in (
-        Message(role="user", content="earlier request"),
-        Message(role="assistant", content="batch of two calls"),
-        Message(
-            role="user",
-            content="Observation: 1",
-            metadata={OBSERVATION_MARKER_KEY: True},
-        ),
-        Message(
-            role="user",
-            content="Observation: 2",
-            metadata={OBSERVATION_MARKER_KEY: True},
-        ),
+        Message.user("earlier request"),
+        Message.assistant("batch of two calls"),
+        Message.user("Observation: 1", metadata={OBSERVATION_MARKER_KEY: True}),
+        Message.user("Observation: 2", metadata={OBSERVATION_MARKER_KEY: True}),
     ):
         memory.add_message(message)
     messages = await _rewrite_messages(real_memory_components, build_agent)
     roles = [m.role for m in messages]
     assert roles[0] == "system"
     assert roles[1:] == ["user", "assistant", "user", "assistant", "user"]
-    assert messages[3].content == (
-        "Observation: 1\n\nObservation: 2\n\nwhat is 13 * 17?"
-    )
-    stored = [m.content for m in memory.history if m.role == "user"]
+    assert messages[3].text == ("Observation: 1\n\nObservation: 2\n\nwhat is 13 * 17?")
+    stored = [m.text for m in memory.history if m.role == "user"]
     assert stored[:4] == [
         "earlier request",
         "Observation: 1",
@@ -1034,14 +1021,14 @@ async def test_an_approved_rewrite_is_stored_with_its_usage(
     rewrite_usage = Usage(prompt_tokens=11, completion_tokens=7, model="rewriter")
 
     async def _ainvoke(messages):
-        return Message(role="assistant", content="approved", usage=rewrite_usage)
+        return Message.assistant("approved", usage=rewrite_usage)
 
     real_memory_components["llm"].ainvoke = AsyncMock(side_effect=_ainvoke)
     format_calls = []
 
     def _format(step):
         format_calls.append(step)
-        return Message(role="assistant", content=step.text)
+        return Message.assistant(step.text)
 
     real_memory_components["planner"].format_turn_for_memory = MagicMock(
         side_effect=_format

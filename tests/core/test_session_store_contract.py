@@ -20,7 +20,10 @@ from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.session import AbstractSessionStore
-from fairlib.core.message import Message
+from fairlib.core.message import (
+    Message,
+    TextBlock,
+)
 from fairlib.core.session import JsonSessionStore, SessionRecord
 from fairlib.core.types import SessionStatus
 from fairlib.modules.memory.base import WorkingMemory
@@ -39,7 +42,10 @@ class _Agent(BaseAgent):
 
 def _turns(count: int) -> list[Message]:
     return [
-        Message(role="user" if i % 2 == 0 else "assistant", content=f"turn {i}")
+        Message(
+            role="user" if i % 2 == 0 else "assistant",
+            content=(TextBlock(f"turn {i}"),),
+        )
         for i in range(count)
     ]
 
@@ -89,10 +95,10 @@ def test_a_129_character_id_is_refused_before_any_file_exists(tmp_path: Path) ->
 
 def test_a_b_and_a_slash_b_never_share_a_record(tmp_path: Path) -> None:
     store = JsonSessionStore(tmp_path)
-    store.save("a_b", [Message(role="user", content="mine")])
+    store.save("a_b", [Message.user("mine")])
     with pytest.raises(ConfigurationError):
-        store.save("a/b", [Message(role="user", content="theirs")])
-    assert [m.content for m in store.load("a_b").messages] == ["mine"]
+        store.save("a/b", [Message.user("theirs")])
+    assert [m.text for m in store.load("a_b").messages] == ["mine"]
 
 
 def test_load_exists_and_delete_refuse_the_same_ids(tmp_path: Path) -> None:
@@ -161,22 +167,22 @@ def test_working_memory_stores_and_replaces_its_history() -> None:
     for message in _turns(3):
         memory.add_message(message)
     stored = memory.stored_history()
-    stored.append(Message(role="user", content="not stored"))
-    assert [m.content for m in memory.stored_history()] == [
+    stored.append(Message.user("not stored"))
+    assert [m.text for m in memory.stored_history()] == [
         "turn 0",
         "turn 1",
         "turn 2",
     ]
 
     memory.replace_history(_turns(1))
-    assert [m.content for m in memory.get_history()] == ["turn 0"]
+    assert [m.text for m in memory.get_history()] == ["turn 0"]
     with pytest.raises(ConfigurationError):
         memory.replace_history(["not a message"])  # type: ignore[list-item]
 
 
 def test_summarizing_memory_stores_and_replaces_its_history() -> None:
     memory = SummarizingMemory(MagicMock(spec=AbstractChatModel), max_history_length=20)
-    pinned = Message(role="user", content="keep", importance="pinned")
+    pinned = Message.user("keep", importance="pinned")
     memory.replace_history([pinned, *_turns(2)])
     assert memory.stored_history() == [pinned, *_turns(2)]
     assert memory._pinned_count == 1
@@ -192,17 +198,15 @@ def test_session_restore_and_checkpoint_rewind_go_through_the_memory_contract(
         memory.add_message(message)
     agent = _Agent(memory)
     checkpoint = agent.save_state()
-    memory.add_message(Message(role="user", content="later"))
+    memory.add_message(Message.user("later"))
     agent.load_state(checkpoint)
-    assert [m.content for m in memory.history] == [f"turn {i}" for i in range(4)]
+    assert [m.text for m in memory.history] == [f"turn {i}" for i in range(4)]
 
     store = JsonSessionStore(tmp_path)
     store.save_agent("s1", agent)
     restored = _Agent(_RecordingMemory())
     store.restore_agent("s1", restored)
-    assert [m.content for m in restored.memory.history] == [
-        f"turn {i}" for i in range(4)
-    ]
+    assert [m.text for m in restored.memory.history] == [f"turn {i}" for i in range(4)]
     assert restored.checkpoints == (checkpoint,)
     assert memory.calls == [
         "stored_history",
@@ -217,12 +221,12 @@ def test_a_custom_memory_with_only_a_history_list_is_refused_naming_replace_hist
     tmp_path: Path,
 ) -> None:
     memory = _ListOnlyMemory()
-    memory.add_message(Message(role="user", content="hi"))
+    memory.add_message(Message.user("hi"))
     agent = _Agent(memory)
     with pytest.raises(ConfigurationError, match="stored_history"):
         agent.save_state()
     store = JsonSessionStore(tmp_path)
-    store.save("s1", [Message(role="user", content="hi")])
+    store.save("s1", [Message.user("hi")])
     with pytest.raises(ConfigurationError, match="replace_history"):
         store.restore_agent("s1", agent)
 
@@ -333,7 +337,7 @@ def test_a_064_file_named_a_b_holding_a_slash_b_loads_as_a_b(
     assert [r.session_id for r in store.recover_interrupted_sessions()] == ["a_b"]
     agent = _Agent(WorkingMemory())
     assert store.restore_agent("a_b", agent).session_id == "a_b"
-    assert [m.content for m in agent.memory.history] == ["hello from a/b"]
+    assert [m.text for m in agent.memory.history] == ["hello from a/b"]
 
 
 def test_the_next_save_of_a_legacy_session_writes_its_stem(tmp_path: Path) -> None:
@@ -440,9 +444,9 @@ def test_saving_over_a_file_that_fails_to_load_replaces_it(
 ) -> None:
     _write_bad(tmp_path, document)
     store = JsonSessionStore(tmp_path)
-    store.save("s1", [Message(role="user", content="fresh")])
+    store.save("s1", [Message.user("fresh")])
     record = store.load("s1")
-    assert [m.content for m in record.messages] == ["fresh"]
+    assert [m.text for m in record.messages] == ["fresh"]
     assert record.status is SessionStatus.IDLE
 
 
@@ -474,21 +478,6 @@ def test_a_malformed_checkpoint_is_refused_naming_the_file(
     if not isinstance(document, bytes):
         with pytest.raises(ConfigurationError):
             agent.load_state(document)
-
-
-def test_saving_a_message_whose_content_is_not_a_str_is_refused(
-    tmp_path: Path,
-) -> None:
-    store = JsonSessionStore(tmp_path)
-    store.save("s1", [Message(role="user", content="before")])
-    before = (tmp_path / "s1.json").read_bytes()
-    turns = [
-        Message(role="user", content="fine"),
-        Message(role="assistant", content=None),  # type: ignore[arg-type]
-    ]
-    with pytest.raises(ConfigurationError, match="message 1"):
-        store.save("s1", turns)
-    assert (tmp_path / "s1.json").read_bytes() == before
 
 
 def test_a_read_only_mapping_document_loads_like_a_dict() -> None:
@@ -566,12 +555,12 @@ def test_a_session_save_refuses_a_checkpoint_its_load_would_refuse(
     tmp_path: Path, checkpoint: AbstractCheckpoint, named: str
 ) -> None:
     store = JsonSessionStore(tmp_path)
-    store.save("s1", [Message(role="user", content="before")])
+    store.save("s1", [Message.user("before")])
     before = (tmp_path / "s1.json").read_bytes()
     with pytest.raises(ConfigurationError, match=named):
         store.save("s1", [], checkpoints=[checkpoint])
     assert (tmp_path / "s1.json").read_bytes() == before
-    assert [m.content for m in store.load("s1").messages] == ["before"]
+    assert [m.text for m in store.load("s1").messages] == ["before"]
 
 
 @pytest.mark.parametrize(
@@ -672,7 +661,7 @@ def test_a_third_party_session_store_restores_checkpoints_through_the_public_met
     for message in _turns(4):
         source.memory.add_message(message)
     first = source.save_state()
-    source.memory.add_message(Message(role="user", content="later"))
+    source.memory.add_message(Message.user("later"))
     second = source.save_state()
     store.save_agent("s1", source)
 
@@ -683,7 +672,7 @@ def test_a_third_party_session_store_restores_checkpoints_through_the_public_met
         first.history_length,
         second.history_length,
     ]
-    assert [m.content for m in target.memory.history][-1] == "later"
+    assert [m.text for m in target.memory.history][-1] == "later"
 
 
 def test_replace_checkpoints_refuses_an_entry_that_is_not_a_checkpoint() -> None:
@@ -700,7 +689,7 @@ def test_saving_over_a_file_that_fails_to_load_logs_a_warning_naming_it(
     _write_bad(tmp_path, _BAD_DOCUMENTS["bogus-status"])
     store = JsonSessionStore(tmp_path)
     with caplog.at_level(logging.WARNING, logger="fairlib.core.session"):
-        store.save("s1", [Message(role="user", content="fresh")])
+        store.save("s1", [Message.user("fresh")])
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert any("s1.json" in text and "replaced" in text for text in warnings)
 
@@ -709,7 +698,7 @@ def test_saving_over_a_file_that_cannot_be_read_propagates_and_keeps_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = JsonSessionStore(tmp_path)
-    store.save("s1", [Message(role="user", content="kept")])
+    store.save("s1", [Message.user("kept")])
     before = (tmp_path / "s1.json").read_bytes()
 
     def unreadable(fd: int, where: str) -> bytes:
@@ -719,7 +708,7 @@ def test_saving_over_a_file_that_cannot_be_read_propagates_and_keeps_it(
 
     monkeypatch.setattr(persistence_module, "_read_capped", unreadable)
     with pytest.raises(PermissionError):
-        store.save("s1", [Message(role="user", content="fresh")])
+        store.save("s1", [Message.user("fresh")])
     monkeypatch.undo()
     assert (tmp_path / "s1.json").read_bytes() == before
 

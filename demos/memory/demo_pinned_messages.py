@@ -68,8 +68,8 @@ def announce_compaction(event: MemorySummarizedEvent) -> None:
     )
     for message in event.kept:
         if message.importance == "pinned":
-            print(f"  [memory] kept [pinned]: {message.content}")
-    summary = event.summary.content.replace("\n", " ")
+            print(f"  [memory] kept [pinned]: {message.text}")
+    summary = event.summary.text.replace("\n", " ")
     print(f"  [memory] summary: {summary}\n")
 
 
@@ -113,7 +113,7 @@ def show_memory(memory: SummarizingMemory) -> None:
     print(f"\nMemory holds {len(history)} messages:")
     for index, message in enumerate(history):
         marker = "[pinned]" if message.importance == "pinned" else "        "
-        preview = message.content[:80].replace("\n", " ")
+        preview = message.text[:80].replace("\n", " ")
         print(f"  {index:2d}. {marker} {message.role:>9}: {preview}")
 
 
@@ -144,9 +144,8 @@ async def main() -> None:
     budget = 900
     costs = {"museum": 2 * 25, "dinner": 80, "boat tour": 2 * 45}
     turns: list[Message | str] = [
-        Message(
-            role="user",
-            content=f"HARD CONSTRAINT: my total budget is {budget} USD for two people.",
+        Message.user(
+            f"HARD CONSTRAINT: my total budget is {budget} USD for two people.",
             importance="pinned",
         ),
         "A museum costs 25 USD per person. What do two tickets cost?",
@@ -156,7 +155,7 @@ async def main() -> None:
     ]
     for turn in turns:
         if isinstance(turn, Message):
-            print(f"You (pinned): {turn.content}")
+            print(f"You (pinned): {turn.text}")
         else:
             print(f"You: {turn}")
         try:

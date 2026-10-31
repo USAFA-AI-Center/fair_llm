@@ -109,7 +109,7 @@ class _InMemorySessionStore(AbstractSessionStore):
         matches = [
             record
             for record in self._records.values()
-            if needle in " ".join(m.content for m in record.messages).lower()
+            if needle in " ".join(m.text for m in record.messages).lower()
         ]
         return matches[:limit] if limit is not None else matches
 
@@ -158,7 +158,7 @@ def test_session_registry_accepts_custom_session_store():
     registry = SessionRegistry(store)
     agent = _StubAgent()
     agent.memory = WorkingMemory(max_size=10)
-    agent.memory.add_message(Message(role="user", content="stub session"))
+    agent.memory.add_message(Message.user("stub session"))
 
     registry.register("custom-session", agent)
     record = registry.persist("custom-session", metadata={"source": "stub"})
@@ -172,7 +172,7 @@ def test_session_registry_accepts_custom_session_store():
     recovered = registry.recover("custom-session", replacement)
 
     assert isinstance(recovered, AbstractSessionRecord)
-    assert replacement.memory.history[0].content == "stub session"
+    assert replacement.memory.history[0].text == "stub session"
 
 
 def test_agent_checkpoint_satisfies_abstract_contract(tmp_path: Path):
@@ -296,7 +296,7 @@ def _trace_members(**changes: Any) -> dict[str, Any]:
             AbstractSessionRecord,
             lambda: SessionRecord(
                 session_id="s1",
-                messages=(Message(role="user", content="hi"),),
+                messages=(Message.user("hi"),),
                 checkpoints=(AgentCheckpoint(history_length=1),),
             ),
         ),
@@ -395,7 +395,7 @@ def test_a_dict_member_must_be_a_dict_and_a_dict_subclass_passes() -> None:
 def test_a_session_record_holding_a_non_message_is_refused_naming_the_index() -> None:
     record = SessionRecord(
         session_id="s1",
-        messages=(Message(role="user", content="hi"), "not a message"),  # type: ignore[arg-type]
+        messages=(Message.user("hi"), "not a message"),  # type: ignore[arg-type]
     )
     with pytest.raises(ConfigurationError, match=r"messages\[1\]"):
         AbstractSessionRecord.checked_read_members(record)

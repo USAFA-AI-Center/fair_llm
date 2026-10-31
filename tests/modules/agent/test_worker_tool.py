@@ -437,15 +437,13 @@ def test_isolation_clears_worker_memory_between_delegations():
             self.stateless = False
 
         async def arun(self, user_input):
-            self.memory.add_message(Message(role="user", content=user_input))
-            self.memory.add_message(
-                Message(role="assistant", content=f"done:{user_input}")
-            )
+            self.memory.add_message(Message.user(user_input))
+            self.memory.add_message(Message.assistant(f"done:{user_input}"))
             # Isolation must leave no residual history after return.
             return f"done:{user_input}"
 
     worker = _MemWorker()
-    worker.memory.add_message(Message(role="user", content="prior-leak"))
+    worker.memory.add_message(Message.user("prior-leak"))
     tool = _tool(worker)
     result = asyncio.run(tool.acall(WorkerSubtaskInput(subtask="task-1")))
     assert result.summary == "done:task-1"
@@ -464,7 +462,7 @@ def test_communicator_receives_provenance_tagged_summary():
     result = asyncio.run(tool.acall(WorkerSubtaskInput(subtask="report")))
     msg = comm.receive_message("manager")
     assert msg is not None
-    assert msg.content == result.summary == "echo:report"
+    assert msg.text == result.summary == "echo:report"
     assert msg.metadata.get(WORKER_SUMMARY_MARKER_KEY) is True
     assert msg.metadata.get("delegation_id") == result.delegation_id
     assert msg.metadata.get("worker_name") == "echo_worker"
@@ -590,7 +588,7 @@ def test_failed_delegation_still_clears_worker_memory():
             self.memory = WorkingMemory()
 
         async def arun(self, user_input):
-            self.memory.add_message(Message(role="user", content="LEAK"))
+            self.memory.add_message(Message.user("LEAK"))
             raise ToolInvocationError("boom", tool_name="inner")
 
     worker = _Boom()
@@ -630,18 +628,18 @@ def test_default_requested_bag_empty_paths_hosts_and_worker_model():
         model_name = "worker-model"
 
         def invoke(self, messages, **kwargs):
-            return Message(role="assistant", content="ok")
+            return Message.assistant("ok")
 
         async def ainvoke(self, messages, **kwargs):
             self._enforce_model_capability()
-            return Message(role="assistant", content="ok")
+            return Message.assistant("ok")
 
         def stream(self, messages, **kwargs):
-            yield Message(role="assistant", content="ok")
+            yield Message.assistant("ok")
 
         async def astream(self, messages, **kwargs):
             if False:  # pragma: no cover
-                yield Message(role="assistant", content="ok")
+                yield Message.assistant("ok")
             return
 
         def get_model_capabilities(self) -> ModelCapabilities:
@@ -809,18 +807,18 @@ def test_bare_baseagent_model_attenuation_binds_ambient_scope():
 
         def invoke(self, messages, **kwargs):
             self._enforce_model_capability()
-            return Message(role="assistant", content=f"ok from {self.model_name}")
+            return Message.assistant(f"ok from {self.model_name}")
 
         async def ainvoke(self, messages, **kwargs):
             self._enforce_model_capability()
-            return Message(role="assistant", content=f"ok from {self.model_name}")
+            return Message.assistant(f"ok from {self.model_name}")
 
         def stream(self, messages, **kwargs):
-            yield Message(role="assistant", content="ok")
+            yield Message.assistant("ok")
 
         async def astream(self, messages, **kwargs):
             if False:  # pragma: no cover
-                yield Message(role="assistant", content="ok")
+                yield Message.assistant("ok")
             return
 
         def get_model_capabilities(self) -> ModelCapabilities:
@@ -848,10 +846,8 @@ def test_bare_baseagent_model_attenuation_binds_ambient_scope():
             self.llm = llm
 
         async def arun(self, user_input):
-            msg = await self.llm.ainvoke(
-                [Message(role="user", content=str(user_input))]
-            )
-            return msg.content
+            msg = await self.llm.ainvoke([Message.user(str(user_input))])
+            return msg.text
 
     parent = CapabilityBag.from_grants(models=["model-A", "model-B"])
     parent_mgr = BasicSecurityManager(capability_bag=parent)
@@ -965,10 +961,8 @@ def test_a_run_s_generation_options_reach_a_delegated_worker_of_any_agent_type()
         stateless = True
 
         async def arun(self, user_input):
-            reply = await worker_model.ainvoke(
-                [Message(role="user", content=user_input)]
-            )
-            return reply.content
+            reply = await worker_model.ainvoke([Message.user(user_input)])
+            return reply.text
 
     registry = ToolRegistry()
     registry.register_tool(

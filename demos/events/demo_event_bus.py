@@ -176,7 +176,7 @@ class FlightRecorder:
                 f'observation="{observation}"'
             )
         if isinstance(event, MemorySummarizedEvent):
-            summary = event.summary.content.replace("\n", " ")
+            summary = event.summary.text.replace("\n", " ")
             return (
                 f"reason={event.reason.value} dropped={len(event.dropped)} "
                 f'kept={len(event.kept)} summary="{summary}"'

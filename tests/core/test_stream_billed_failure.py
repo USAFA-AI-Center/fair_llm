@@ -51,7 +51,7 @@ class _FailsMidStream(AbstractChatModel):
         self.failure = failure
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        return Message(role="assistant", content="unused")
+        return Message.assistant("unused")
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         return self.invoke(messages)
@@ -62,7 +62,7 @@ class _FailsMidStream(AbstractChatModel):
     async def astream(
         self, messages: List[Message], **kwargs: Any
     ) -> AsyncIterator[Message]:
-        yield Message(role="assistant", content="partial")
+        yield Message.assistant("partial")
         raise self.failure
 
     def get_model_capabilities(self) -> ModelCapabilities:
@@ -94,7 +94,7 @@ def _run(failure: DegradedResponse):
         asyncio.run(
             consume_model_stream(
                 llm,
-                [Message(role="user", content="hi")],
+                [Message.user("hi")],
                 events=bus,
                 source=StreamSource.PLANNER,
             )

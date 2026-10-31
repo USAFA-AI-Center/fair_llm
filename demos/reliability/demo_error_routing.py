@@ -153,7 +153,7 @@ async def main() -> None:
             (
                 "The request is an assistant message, not a user's",
                 model,
-                Message(role="assistant", content="Say hello."),
+                Message.assistant("Say hello."),
             ),
             (
                 "A real model answers",

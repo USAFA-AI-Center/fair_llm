@@ -75,18 +75,18 @@ class GlossaryWriter(BaseAgent):
         # generation_options needs no line here: BaseAgent runs this body
         # inside the options' scope, and the chat model applies them.
         if isinstance(user_input, Message):
-            subtask = user_input.content
+            subtask = user_input.text
         else:
             subtask = user_input
         print(f"  [worker] subtask: {subtask}")
         reply = await self.llm.ainvoke(
             [
-                Message(role="system", content=self.role_description),
-                Message(role="user", content=subtask),
+                Message.system(self.role_description),
+                Message.user(subtask),
             ]
         )
-        print(f"  [worker] reply:   {reply.content}")
-        return reply.content.strip()
+        print(f"  [worker] reply:   {reply.text}")
+        return reply.text.strip()
 
 
 def print_observation(event: ToolCallPostEvent) -> None:

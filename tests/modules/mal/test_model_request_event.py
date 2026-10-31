@@ -22,13 +22,16 @@ import pytest
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelInvocationEvent, ModelRequestEvent
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.message import Message
+from fairlib.core.message import (
+    Message,
+    ToolCallBlock,
+)
 
 CONVERSATION = [
-    Message(role="system", content="You are a test agent."),
-    Message(role="user", content="What is 2 + 3?"),
-    Message(role="assistant", content="I will use the calculator."),
-    Message(role="user", content="Observation: 5"),
+    Message.system("You are a test agent."),
+    Message.user("What is 2 + 3?"),
+    Message.assistant("I will use the calculator."),
+    Message.user("Observation: 5"),
 ]
 
 ROLES = ("system", "user", "assistant", "user")
@@ -238,7 +241,7 @@ class TestRoleSequences:
         from fairlib.core.errors import ConfigurationError
 
         adapter, call, stack = _ADAPTERS[name]()
-        late = CONVERSATION[:3] + [Message(role="system", content="Observation: 5")]
+        late = CONVERSATION[:3] + [Message.system("Observation: 5")]
         with stack or contextlib.nullcontext():
             requests, _ = _bound(adapter)
             with pytest.raises(ConfigurationError, match="refused message 3"):
@@ -252,9 +255,7 @@ class TestRoleSequences:
         from fairlib.core.errors import ConfigurationError
 
         adapter, call, stack = _ADAPTERS[name]()
-        messages = CONVERSATION[:3] + [
-            Message(role="tool", content="5", tool_call_id="call_1")
-        ]
+        messages = CONVERSATION[:3] + [Message.tool_result("call_1", "5")]
         with stack or contextlib.nullcontext():
             requests, _ = _bound(adapter)
             with pytest.raises(ConfigurationError, match="tool_results"):
@@ -264,7 +265,7 @@ class TestRoleSequences:
     def test_gemini_reports_an_empty_system_instruction_it_sends(self):
         adapter = _gemini()
         requests, _ = _bound(adapter)
-        messages = [Message(role="system", content="")] + CONVERSATION[1:]
+        messages = [Message.system("")] + CONVERSATION[1:]
         asyncio.run(adapter.ainvoke(messages))
         assert requests[0].roles == ROLES
 
@@ -286,7 +287,7 @@ class TestRoleSequences:
     def test_an_unbound_adapter_publishes_nothing_and_still_answers(self):
         adapter, _ = _ollama()
         reply = asyncio.run(adapter.ainvoke(CONVERSATION))
-        assert reply.content == "5"
+        assert reply.text == "5"
 
 
 class TestStreams:
@@ -348,7 +349,7 @@ class TestRenderedPrompt:
 
         client.post.side_effect = slow_render
         reply = asyncio.run(adapter.ainvoke(CONVERSATION))
-        assert reply.content == "5"
+        assert reply.text == "5"
         assert requests[0].rendered is None
         assert "did not render the prompt" in caplog.text
 
@@ -421,7 +422,7 @@ class TestEmitRequestSafety:
         model.bind_event_bus(_Exploding())
         with caplog.at_level("WARNING"):
             reply = asyncio.run(model.ainvoke(CONVERSATION))
-        assert reply.content
+        assert reply.text
         assert "ModelRequestEvent was not delivered" in caplog.text
 
 
@@ -632,11 +633,20 @@ class TestOllamaRenderUnderTheBreaker:
             "function": {"name": "calc", "arguments": {"expression": "2+3"}},
         }
         tool_turn = [
-            Message(role="system", content="S"),
-            Message(role="user", content="What is 2 + 3?"),
-            Message(role="assistant", content="", tool_calls=[call]),
-            Message(role="tool", content="5", tool_call_id="c1"),
-            Message(role="user", content="Continue."),
+            Message.system("S"),
+            Message.user("What is 2 + 3?"),
+            Message(
+                role="assistant",
+                content=(
+                    ToolCallBlock(
+                        call["id"],
+                        call["function"]["name"],
+                        call["function"]["arguments"],
+                    ),
+                ),
+            ),
+            Message.tool_result("c1", "5"),
+            Message.user("Continue."),
         ]
         with pytest.raises(DegradedResponse) as caught:
             asyncio.run(adapter.ainvoke(tool_turn))

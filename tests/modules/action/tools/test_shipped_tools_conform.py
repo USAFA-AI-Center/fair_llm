@@ -107,13 +107,13 @@ class FakeLLM:
 
     def _answer(self, messages: List[Message]) -> str:
         # A submission marked EXPLODE gets an unparseable reply every time.
-        if any("EXPLODE" in m.content for m in messages):
+        if any("EXPLODE" in m.text for m in messages):
             return "this is not the JSON you asked for"
         return self.reply
 
     async def ainvoke(self, messages: List[Message], **kwargs) -> Message:
         await asyncio.sleep(_COLLABORATOR_SECONDS)
-        return Message(role="assistant", content=self._answer(messages))
+        return Message.assistant(self._answer(messages))
 
 
 # The shell's case sets this ceiling and asks for more on its failing input,
@@ -148,7 +148,7 @@ class EchoWorker(BaseAgent):
     """A worker agent double that answers with its input."""
 
     async def arun(self, user_input) -> str:
-        text = user_input.content if isinstance(user_input, Message) else user_input
+        text = user_input.text if isinstance(user_input, Message) else user_input
         if "explode" in text:
             return 42  # type: ignore[return-value]
         return f"worker says: {text}"

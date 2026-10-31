@@ -61,7 +61,7 @@ class _RecordingModel(GatedScriptModel):
         self.inputs: List[str] = []
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        self.inputs.append("\n".join(str(m.content) for m in messages))
+        self.inputs.append("\n".join(str(m.text) for m in messages))
         return super().invoke(messages, **kwargs)
 
 
@@ -199,7 +199,7 @@ def _tool_events(bus) -> tuple:
 
 
 def _memory_text(agent: SimpleAgent) -> str:
-    return "\n".join(str(m.content) for m in agent.memory.get_history())
+    return "\n".join(str(m.text) for m in agent.memory.get_history())
 
 
 def test_an_ambient_manager_is_kept_when_the_executor_has_none() -> None:

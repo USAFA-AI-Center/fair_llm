@@ -336,13 +336,13 @@ class PromptBuilder:
         system_prompt_content = self.build_system_prompt_string()
 
         if system_prompt_content:
-            messages.append(Message(role="system", content=system_prompt_content))
+            messages.append(Message.system(system_prompt_content))
 
         messages.extend(history)
 
         # Falsy check on purpose: None and "" both mean no user message this turn.
         if user_input:
-            message = Message(role="user", content=user_input)
+            message = Message.user(user_input)
             # Skip only when this turn is already the last history entry (the
             # validator path pre-commits it); matching anywhere in history
             # would drop a repeated "yes" or "ok" as a false duplicate.

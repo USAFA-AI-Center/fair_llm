@@ -36,9 +36,8 @@ class _DeterministicSummarizerLLM:
     async def ainvoke(self, prompt):
         self.calls += 1
         self.last_prompt = prompt
-        return Message(
-            role="assistant",
-            content="Conversation summary covering ongoing tutor dialog about quadratic optimization.",
+        return Message.assistant(
+            "Conversation summary covering ongoing tutor dialog about quadratic optimization."
         )
 
 
@@ -50,32 +49,26 @@ def _build_60_turn_session():
     tutor dialog. Total length 60.
     """
     msgs = [
-        Message(role="system", content="You are a math tutor."),
-        Message(role="user", content="I have a problem about quadratic functions."),
-        Message(role="assistant", content="Tell me about the problem."),
-        Message(role="user", content="Find the minimum of x^2 - 4x + 7."),
-        Message(role="assistant", content="What approach would you try?"),
-        Message(role="user", content="I could complete the square."),
-        Message(role="assistant", content="Walk me through the steps."),
-        Message(role="user", content="x^2 - 4x = (x-2)^2 - 4, so minimum is at x=2."),
+        Message.system("You are a math tutor."),
+        Message.user("I have a problem about quadratic functions."),
+        Message.assistant("Tell me about the problem."),
+        Message.user("Find the minimum of x^2 - 4x + 7."),
+        Message.assistant("What approach would you try?"),
+        Message.user("I could complete the square."),
+        Message.assistant("Walk me through the steps."),
+        Message.user("x^2 - 4x = (x-2)^2 - 4, so minimum is at x=2."),
     ]
     # Index 8: the pinned answer submission.
-    msgs.append(
-        Message(
-            role="user",
-            content=_PINNED_CONTENT,
-            importance="pinned",
-        )
-    )
-    assert msgs[_PINNED_INDEX].content == _PINNED_CONTENT  # invariant
+    msgs.append(Message.user(_PINNED_CONTENT, importance="pinned"))
+    assert msgs[_PINNED_INDEX].text == _PINNED_CONTENT  # invariant
 
     # Fill out to 60 with ongoing dialog turns.
     while len(msgs) < 60:
         i = len(msgs)
         if i % 2 == 1:
-            msgs.append(Message(role="assistant", content=f"Tutor turn {i}."))
+            msgs.append(Message.assistant(f"Tutor turn {i}."))
         else:
-            msgs.append(Message(role="user", content=f"Student turn {i}."))
+            msgs.append(Message.user(f"Student turn {i}."))
     assert len(msgs) == 60
     return msgs
 
@@ -98,7 +91,7 @@ async def test_e1_pinned_answer_submission_in_returned_history_after_summarizati
 
     pinned_in_out = [m for m in out if m.importance == "pinned"]
     assert len(pinned_in_out) == 1, "exactly one pinned message must survive"
-    assert pinned_in_out[0].content == _PINNED_CONTENT
+    assert pinned_in_out[0].text == _PINNED_CONTENT
 
 
 @pytest.mark.asyncio
@@ -125,8 +118,8 @@ async def test_e2_event_kept_contains_pinned_dropped_does_not():
     event = received_events[0]
     assert isinstance(event, MemorySummarizedEvent)
 
-    kept_contents = [m.content for m in event.kept]
-    dropped_contents = [m.content for m in event.dropped]
+    kept_contents = [m.text for m in event.kept]
+    dropped_contents = [m.text for m in event.dropped]
 
     assert _PINNED_CONTENT in kept_contents, "pinned message must be in event.kept"
     assert _PINNED_CONTENT not in dropped_contents, (
@@ -157,7 +150,7 @@ async def test_e_pinned_content_not_in_summary_content():
     await mem.aget_history()
 
     event = received_events[0]
-    assert _PINNED_CONTENT not in event.summary.content
+    assert _PINNED_CONTENT not in event.summary.text
 
 
 @pytest.mark.asyncio
@@ -177,7 +170,7 @@ async def test_e_pinned_content_not_in_llm_summarization_input():
 
     await mem.aget_history()
 
-    user_block = llm.last_prompt[1].content
+    user_block = llm.last_prompt[1].text
     assert _PINNED_CONTENT not in user_block
 
 
@@ -201,7 +194,7 @@ async def test_e_subsequent_sync_get_history_also_contains_pinned():
 
     pinned_in_sync = [m for m in sync_out if m.importance == "pinned"]
     assert len(pinned_in_sync) == 1
-    assert pinned_in_sync[0].content == _PINNED_CONTENT
+    assert pinned_in_sync[0].text == _PINNED_CONTENT
 
 
 def _build_agent_session_with_user_role_observations():
@@ -213,32 +206,27 @@ def _build_agent_session_with_user_role_observations():
     """
     from fairlib.core.message import CORRECTION_MARKER_KEY, OBSERVATION_MARKER_KEY
 
-    msgs = [Message(role="system", content="You are a math tutor.")]
+    msgs = [Message.system("You are a math tutor.")]
     step = 0
     while len(msgs) < 66:
         if step == 2 and not any(m.importance == "pinned" for m in msgs):
-            msgs.append(
-                Message(role="user", content=_PINNED_CONTENT, importance="pinned")
-            )
-        msgs.append(Message(role="user", content=f"Student question {step}."))
-        msgs.append(Message(role="assistant", content=f"Action: calc {step}"))
+            msgs.append(Message.user(_PINNED_CONTENT, importance="pinned"))
+        msgs.append(Message.user(f"Student question {step}."))
+        msgs.append(Message.assistant(f"Action: calc {step}"))
         msgs.append(
-            Message(
-                role="user",
-                content=f"Observation: result {step}",
-                metadata={OBSERVATION_MARKER_KEY: True},
+            Message.user(
+                f"Observation: result {step}", metadata={OBSERVATION_MARKER_KEY: True}
             )
         )
         if step == 3:
             msgs.append(
-                Message(
-                    role="user",
-                    content="Your previous response could not be used.",
+                Message.user(
+                    "Your previous response could not be used.",
                     metadata={CORRECTION_MARKER_KEY: True},
                 )
             )
         step += 1
-    msgs.append(Message(role="user", content="The last question of the session."))
+    msgs.append(Message.user("The last question of the session."))
     return msgs
 
 
@@ -262,13 +250,13 @@ async def test_a_60_turn_session_with_user_role_observations_keeps_the_contract(
     out = await mem.aget_history()
 
     # The pinned turn survives verbatim, in the event's kept and not dropped.
-    assert [m.content for m in out if m.importance == "pinned"] == [_PINNED_CONTENT]
+    assert [m.text for m in out if m.importance == "pinned"] == [_PINNED_CONTENT]
     (event,) = events
-    assert _PINNED_CONTENT in [m.content for m in event.kept]
-    assert _PINNED_CONTENT not in [m.content for m in event.dropped]
+    assert _PINNED_CONTENT in [m.text for m in event.kept]
+    assert _PINNED_CONTENT not in [m.text for m in event.dropped]
     # The summarizer read observations and the correction by their markers,
     # never as system text, and never read the pinned turn.
-    transcript = "\n".join(str(m.content) for m in llm.last_prompt)
+    transcript = "\n".join(str(m.text) for m in llm.last_prompt)
     assert "observation: Observation: result 0" in transcript
     assert "correction: Your previous response" in transcript
     assert "system: Observation" not in transcript
@@ -284,7 +272,7 @@ async def test_a_60_turn_session_with_user_role_observations_keeps_the_contract(
     # The turn request is the conversation's own last question, not a marked turn.
     index = current_request_index(out)
     assert index is not None
-    assert out[index].content == "The last question of the session."
+    assert out[index].text == "The last question of the session."
 
 
 class _CutThenWholeSummarizerLLM:
@@ -299,14 +287,12 @@ class _CutThenWholeSummarizerLLM:
 
         self.calls += 1
         if self.calls <= self.cut_calls:
-            return Message(
-                role="assistant",
-                content="Conversation summary covering ongoing tu",
+            return Message.assistant(
+                "Conversation summary covering ongoing tu",
                 usage=Usage(done_reason=DoneReason.LENGTH),
             )
-        return Message(
-            role="assistant",
-            content="Conversation summary covering ongoing tutor dialog.",
+        return Message.assistant(
+            "Conversation summary covering ongoing tutor dialog.",
             usage=Usage(done_reason=DoneReason.STOP),
         )
 
@@ -341,6 +327,6 @@ async def test_a_length_cut_summary_keeps_a_60_turn_session_verbatim_until_a_who
     out = await mem.aget_history()
     assert len(out) < len(session)
     pinned_in_out = [m for m in out if m.importance == "pinned"]
-    assert [m.content for m in pinned_in_out] == [_PINNED_CONTENT]
+    assert [m.text for m in pinned_in_out] == [_PINNED_CONTENT]
     assert session[-2] in out and session[-1] in out
     assert received_events[-1].reason is SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED

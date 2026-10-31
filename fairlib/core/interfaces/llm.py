@@ -70,7 +70,17 @@ from fairlib.core.types import ModelCapabilities, ModelDescription
 if TYPE_CHECKING:
     from fairlib.core.interfaces.event_bus import AbstractEventBus
 
-from ..message import ROLE_VOCABULARY, Message, Role, tool_turn_violation
+from ..message import (
+    ROLE_VOCABULARY,
+    Block,
+    Message,
+    Role,
+    TextBlock,
+    ThinkingBlock,
+    ToolCallBlock,
+    ToolResultBlock,
+    tool_turn_violation,
+)
 
 logger = get_logger(__name__)
 
@@ -1035,7 +1045,11 @@ class AbstractChatModel(abc.ABC):
         at least two characters; but no cut lies inside a stretch between
         neighbouring cuts, so no such text exists. The result is scanned
         once more all the same, and a text that still holds a declared
-        text is refused rather than sent. Text holding no declared text is
+        text is refused rather than sent. That proof is about one text.
+        Message.text joins a message's blocks with nothing between them, so
+        a declared text split across two blocks is whole only in the join;
+        each rebuilt message's text is scanned too and such a message is
+        refused, its blocks never merged. Text holding no declared text is
         returned byte for byte, and with no declared text the messages
         come back unchanged. An adapter calls this where it builds a
         templated prompt, after _checked_messages.
@@ -1045,36 +1059,70 @@ class AbstractChatModel(abc.ABC):
                 (see _control_text_pattern), when a tool call holds data that
                 is not JSON data or two keys that read alike once
                 neutralized, naming the message and the field, or when a text
-                still holds a declared text after its pass.
+                or a message's joined text still holds a declared text after
+                its pass.
         """
         pattern = self._control_text_pattern()
         if pattern is None:
             return list(messages)
 
-        def text(value: str) -> str:
-            neutral = _space_after_first_characters(value, pattern)
-            if pattern.search(neutral) is not None:
+        def refuse_declared(value: str) -> str:
+            if pattern.search(value) is not None:
                 raise ConfigurationError(
                     f"{type_name(self)}: a text still holds a declared control-token "
                     "text after its pass; it is refused rather than sent."
                 )
-            return neutral
+            return value
+
+        def text(value: str) -> str:
+            return refuse_declared(_space_after_first_characters(value, pattern))
+
+        def optional(value: Optional[str]) -> Optional[str]:
+            return None if value is None else text(value)
 
         neutral: List[Message] = []
         for index, message in enumerate(messages):
-            changes: Dict[str, Any] = {"content": text(message.content)}
-            if message.name is not None:
-                changes["name"] = text(message.name)
-            if message.tool_call_id is not None:
-                changes["tool_call_id"] = text(message.tool_call_id)
-            if message.tool_calls:
-                changes["tool_calls"] = tuple(
-                    plain_tool_call_data(
-                        plain_data(call), f"message {index} tool_calls[{number}]", text
+            blocks: List[Block] = []
+            calls = 0
+            for block in message.content:
+                if isinstance(block, TextBlock):
+                    blocks.append(TextBlock(text(block.text)))
+                elif isinstance(block, ThinkingBlock):
+                    blocks.append(dataclasses.replace(block, text=text(block.text)))
+                elif isinstance(block, ToolResultBlock):
+                    blocks.append(
+                        ToolResultBlock(
+                            optional(block.tool_call_id),
+                            optional(block.name),
+                            text(block.content),
+                        )
                     )
-                    for number, call in enumerate(message.tool_calls)
-                )
-            neutral.append(dataclasses.replace(message, **changes))
+                elif isinstance(block, ToolCallBlock):
+                    walked = plain_tool_call_data(
+                        plain_data(
+                            {
+                                "id": block.id,
+                                "function": {
+                                    "name": block.name,
+                                    "arguments": block.arguments,
+                                },
+                            }
+                        ),
+                        f"message {index} tool_calls[{calls}]",
+                        text,
+                    )
+                    calls += 1
+                    function = walked["function"]
+                    blocks.append(
+                        ToolCallBlock(
+                            walked["id"], function["name"], function["arguments"]
+                        )
+                    )
+                else:
+                    blocks.append(block)
+            rebuilt = dataclasses.replace(message, content=tuple(blocks))
+            refuse_declared(rebuilt.text)
+            neutral.append(rebuilt)
         return neutral
 
     def estimate_token_count(self, text: str) -> int:
@@ -1551,7 +1599,7 @@ class AbstractChatModel(abc.ABC):
             return
 
         total_tokens = sum(
-            self.estimate_token_count(msg.content or "") for msg in messages
+            self.estimate_token_count(msg.text or "") for msg in messages
         )
 
         usage_ratio = total_tokens / max_context
@@ -1565,7 +1613,7 @@ class AbstractChatModel(abc.ABC):
         )
 
         system_tokens = sum(
-            self.estimate_token_count(msg.content or "")
+            self.estimate_token_count(msg.text or "")
             for msg in messages
             if msg.role == "system"
         )

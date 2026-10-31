@@ -25,7 +25,13 @@ from fairlib.conformance.chat_models import _CHECKS
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.message import DoneReason, Message, Usage
+from fairlib.core.message import (
+    DoneReason,
+    MediaBlock,
+    Message,
+    TextBlock,
+    Usage,
+)
 from fairlib.core.security_context import enforce_model_capability_for_llm
 from fairlib.core.types import ModelCapabilities, ModelDescription
 
@@ -112,7 +118,7 @@ class ConformingFakeModel(AbstractChatModel):
                 "payload": [
                     (
                         m.role,
-                        m.content,
+                        m.text,
                         tuple(
                             base64.b64encode(image).decode("ascii")
                             for image in m.images
@@ -131,9 +137,8 @@ class ConformingFakeModel(AbstractChatModel):
         return self._merged_option_layers(self.options, call)
 
     def _reply(self) -> Message:
-        return Message(
-            role="assistant",
-            content=self.reply_text,
+        return Message.assistant(
+            self.reply_text,
             usage=Usage(
                 prompt_tokens=6,
                 completion_tokens=1,
@@ -161,12 +166,8 @@ class ConformingFakeModel(AbstractChatModel):
     def _chunks(self) -> List[Message]:
         """The reply in two chunks, the last carrying the usage record."""
         return [
-            Message(role="assistant", content=self.reply_text[:3]),
-            Message(
-                role="assistant",
-                content=self.reply_text[3:],
-                usage=self._reply().usage,
-            ),
+            Message.assistant(self.reply_text[:3]),
+            Message.assistant(self.reply_text[3:], usage=self._reply().usage),
         ]
 
     def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
@@ -232,7 +233,11 @@ def _case(model: ConformingFakeModel, **overrides) -> ChatModelConformanceCase:
         recorded_request=model.last_request,
         failure_mode=model.failure,
         vision_sample=Message(
-            role="user", content="what is in this image?", images=(_SAMPLE_IMAGE,)
+            role="user",
+            content=(
+                TextBlock("what is in this image?"),
+                MediaBlock("image/png", _SAMPLE_IMAGE),
+            ),
         ),
         construction_stop_case=_construction_stop_factory(model),
     )
@@ -289,7 +294,7 @@ def test_delivery_is_not_observed_when_the_sample_has_no_system_turn():
     report = check_chat_model_conformance(
         _case(
             ConformingFakeModel(),
-            sample_messages=[Message(role="user", content="hi")],
+            sample_messages=[Message.user("hi")],
         )
     )
     assert _status(report, "system_message_delivery") is CheckStatus.NOT_OBSERVED
@@ -374,7 +379,7 @@ class _DivergentStreamModel(ConformingFakeModel):
     ) -> AsyncIterator[Message]:
         self._record(messages, kwargs)
         await asyncio.sleep(0)
-        yield Message(role="assistant", content="something else entirely")
+        yield Message.assistant("something else entirely")
 
 
 def test_a_stream_that_diverges_from_ainvoke_is_a_finding():
@@ -387,9 +392,7 @@ class _MismatchedSyncModel(ConformingFakeModel):
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         with self._invocation(messages) as call:
             self._record(messages, kwargs)
-            return call.completed(
-                Message(role="assistant", content="a different answer")
-            )
+            return call.completed(Message.assistant("a different answer"))
 
 
 def test_sync_and_async_disagreement_is_a_finding():
@@ -495,8 +498,8 @@ def test_an_empty_system_turn_is_not_observed_not_passed():
         case = _case(
             ConformingFakeModel(),
             sample_messages=[
-                Message(role="system", content=content),
-                Message(role="user", content="hello"),
+                Message.system(content),
+                Message.user("hello"),
             ],
         )
         report = check_chat_model_conformance(case)
@@ -629,7 +632,7 @@ class _BlockingContentMessage(Message):
         object.__setattr__(self, "role", role)
 
     @property  # type: ignore[override]
-    def content(self):
+    def text(self):
         time.sleep(0.4)
         return "late"
 
@@ -787,7 +790,9 @@ class _DropsImagesModel(ConformingFakeModel):
     def _record(
         self, messages: List[Message], options: Optional[Dict[str, Any]] = None
     ) -> None:
-        super()._record([Message(role=m.role, content=m.content) for m in messages])
+        super()._record(
+            [Message(role=m.role, content=(TextBlock(m.text),)) for m in messages]
+        )
 
 
 def test_vision_check_fails_when_an_undeclared_model_accepts_images():
@@ -837,7 +842,9 @@ def test_vision_check_is_not_observed_when_the_sample_carries_no_image_bytes():
     report = check_chat_model_conformance(
         _case(
             ConformingFakeModel(),
-            vision_sample=Message(role="user", content="look", images=(b"",)),
+            vision_sample=Message(
+                role="user", content=(TextBlock("look"), MediaBlock("image/png", b""))
+            ),
         )
     )
     assert _status(report, "vision_image_handling") is CheckStatus.NOT_OBSERVED
@@ -861,7 +868,12 @@ def test_vision_check_passes_when_every_image_is_carried():
         _case(
             ConformingFakeModel(),
             vision_sample=Message(
-                role="user", content="both", images=(b"first-img", b"second-img")
+                role="user",
+                content=(
+                    TextBlock("both"),
+                    MediaBlock("image/png", b"first-img"),
+                    MediaBlock("image/png", b"second-img"),
+                ),
             ),
         )
     )
@@ -876,7 +888,7 @@ class _NoUsageModel(ConformingFakeModel):
         async with self._invocation(messages) as call:
             await asyncio.sleep(0.06)
             self._record(messages, kwargs)
-            return call.completed(Message(role="assistant", content=self.reply_text))
+            return call.completed(Message.assistant(self.reply_text))
 
 
 def test_usage_check_is_unconditional_and_passes_when_the_reply_carries_usage():
@@ -1230,7 +1242,7 @@ def test_a_bus_the_case_bound_before_the_suite_stays_bound_alone_after():
     check_chat_model_conformance(_case(model))
     assert [bus for bus, _ in model._bound_buses.values()] == [mine]
     heard.clear()
-    asyncio.run(model.ainvoke([Message(role="user", content="hi")]))
+    asyncio.run(model.ainvoke([Message.user("hi")]))
     assert len(heard) == 1
 
 
@@ -1355,7 +1367,7 @@ class _HostileReplyMessage(Message):
 
 class _HostileReplyModel(ConformingFakeModel):
     def _reply(self) -> Message:
-        return _HostileReplyMessage(role="assistant", content=self.reply_text)
+        return _HostileReplyMessage.assistant(self.reply_text)
 
 
 def test_a_hostile_reply_still_lands_one_invocation_event_per_call():
@@ -1472,9 +1484,7 @@ class _UnjoinedRequestEventModel(ConformingFakeModel):
     """Publishes a digest of other messages, so the event joins no invocation."""
 
     def _emit_request(self, messages, roles, rendered=None) -> None:
-        super()._emit_request(
-            [Message(role="user", content="something else")], roles, rendered
-        )
+        super()._emit_request([Message.user("something else")], roles, rendered)
 
 
 class _ProviderRoleModel(ConformingFakeModel):
@@ -1664,8 +1674,7 @@ class _SkipsRoleCheck(ConformingFakeModel):
         self.requests.append(
             {
                 "payload": [
-                    (m.role, m.content, (), m.tool_calls, m.tool_call_id)
-                    for m in messages
+                    (m.role, m.text, (), m.tool_calls, m.tool_call_id) for m in messages
                 ],
                 "generation": dict(options or {}),
             }
@@ -1677,9 +1686,7 @@ class _HoistingModel(_SkipsRoleCheck):
 
     def _record(self, messages, options=None) -> None:
         if len(messages) > 2 and messages[-1].role == "user":
-            system = Message(
-                role="system", content=f"{messages[0].content} {messages[-1].content}"
-            )
+            system = Message.system(f"{messages[0].text} {messages[-1].text}")
             messages = [system, *messages[1:-1]]
         super()._record(messages, options)
 
@@ -1784,13 +1791,10 @@ class _RemapsToolToSystemModel(ConformingFakeModel):
 
     def _record(self, messages, options=None) -> None:
         self._checked_messages(messages)
-        remapped = [
-            Message(role="system", content=m.content) if m.role == "tool" else m
-            for m in messages
-        ]
+        remapped = [Message.system(m.text) if m.role == "tool" else m for m in messages]
         self._emit_request(messages, tuple(m.role for m in remapped))
         self.requests.append(
-            {"payload": [(m.role, m.content, m.tool_calls) for m in remapped]}
+            {"payload": [(m.role, m.text, m.tool_calls) for m in remapped]}
         )
 
 
@@ -1854,8 +1858,8 @@ class _SkipsRoleCheckOnStreamModel(ConformingFakeModel):
     def stream(self, messages, **kwargs):
         self._enforce_model_capability()
         self._emit_request(messages, tuple(m.role for m in messages))
-        self.requests.append({"payload": [(m.role, m.content) for m in messages]})
-        yield Message(role="assistant", content=self.reply_text)
+        self.requests.append({"payload": [(m.role, m.text) for m in messages]})
+        yield Message.assistant(self.reply_text)
 
 
 def test_a_role_check_forgotten_on_one_entry_fails():
@@ -1900,9 +1904,9 @@ class _SkipsImageRefusalOnStreamModel(_RefusingTextModel):
     def stream(self, messages, **kwargs):
         self._enforce_model_capability()
         ConformingFakeModel._record(
-            self, [Message(role=m.role, content=m.content) for m in messages]
+            self, [Message(role=m.role, content=(TextBlock(m.text),)) for m in messages]
         )
-        yield Message(role="assistant", content=self.reply_text)
+        yield Message.assistant(self.reply_text)
 
 
 def test_an_image_refusal_forgotten_on_one_entry_fails():
@@ -1972,14 +1976,14 @@ def test_bus_fan_out_fails_a_broken_twin(model_class, fragment):
 
 class _NoStreamUsageModel(ConformingFakeModel):
     def _chunks(self) -> List[Message]:
-        return [Message(role="assistant", content=self.reply_text)]
+        return [Message.assistant(self.reply_text)]
 
 
 class _EarlyStreamUsageModel(ConformingFakeModel):
     def _chunks(self) -> List[Message]:
         head, tail = super()._chunks()
         return [
-            Message(role="assistant", content=head.content, usage=tail.usage),
+            Message.assistant(head.text, usage=tail.usage),
             tail,
         ]
 
@@ -2014,7 +2018,7 @@ class _SkipsOptionCheckOnAstreamModel(ConformingFakeModel):
         self._enforce_model_capability()
         self._checked_messages(messages)
         self._emit_request(messages, tuple(m.role for m in messages))
-        self.requests.append({"payload": [(m.role, m.content) for m in messages]})
+        self.requests.append({"payload": [(m.role, m.text) for m in messages]})
         for chunk in self._chunks():
             yield chunk
 
@@ -2182,7 +2186,7 @@ class _SendsUserToolCallsModel(ConformingFakeModel):
     def _checked_messages(self, messages):
         return super()._checked_messages(
             [
-                Message(role=m.role, content=m.content)
+                Message(role=m.role, content=(TextBlock(m.text),))
                 if m.role == "user" and m.tool_calls
                 else m
                 for m in messages
@@ -2448,7 +2452,7 @@ class _SchemaDeclaringModel(ConformingFakeModel):
                 "payload": [
                     (
                         m.role,
-                        m.content,
+                        m.text,
                         tuple(
                             base64.b64encode(image).decode("ascii")
                             for image in m.images
@@ -2757,7 +2761,7 @@ def _concurrent(model: ConformingFakeModel, **overrides: Any):
 
 
 def _is_numbered(messages: List[Message], index: int) -> bool:
-    return messages[-1].content == f"concurrent call {index}"
+    return messages[-1].text == f"concurrent call {index}"
 
 
 class _DropsOneEventModel(ConformingFakeModel):
@@ -2917,10 +2921,7 @@ class _PartialStreamUsageModel(ConformingFakeModel):
 
     def _chunks(self) -> List[Message]:
         head, tail = super()._chunks()
-        partials = [
-            Message(role="assistant", content="", usage=usage)
-            for usage in self._partials()
-        ]
+        partials = [Message.assistant("", usage=usage) for usage in self._partials()]
         return [head, *partials, tail]
 
 
@@ -2998,10 +2999,10 @@ class _BilledStreamModel(ConformingFakeModel):
         self._enforce_model_capability()
         self._record(messages, kwargs)
         await asyncio.sleep(0)
-        yield Message(role="assistant", content="par")
+        yield Message.assistant("par")
         usage = self._stream_usage()
         if usage is not None:
-            yield Message(role="assistant", content="", usage=usage)
+            yield Message.assistant("", usage=usage)
         raise DegradedResponse.for_kind(
             DegradedResponse.Kind.CONNECTION, "the stream broke", provider="fake"
         )

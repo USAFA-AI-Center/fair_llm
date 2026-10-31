@@ -118,12 +118,9 @@ class ReleaseReGrounder(AbstractArtifactReGrounder):
         # where the message-role contract accepts no system message. The
         # memory pins and marks it, so it is not pinned here.
         messages.append(
-            Message(
-                role="user",
-                content=(
-                    f"Release ticket {self.ticket['id']} from the tracker: "
-                    f"status {self.ticket['status']}."
-                ),
+            Message.user(
+                f"Release ticket {self.ticket['id']} from the tracker: "
+                f"status {self.ticket['status']}."
             )
         )
         return messages
@@ -137,18 +134,16 @@ def on_compaction(event: MemorySummarizedEvent) -> None:
     )
     for message in event.dropped[:1]:
         print(
-            f"           dropped/snipped message was {len(message.content)} chars "
+            f"           dropped/snipped message was {len(message.text)} chars "
             f"({message.role})"
         )
     for message in event.kept:
-        if "[snipped" in message.content:
-            print(f"           snipped observation now:\n{message.content}")
-    print(f"           summary:\n{event.summary.content}")
+        if "[snipped" in message.text:
+            print(f"           snipped observation now:\n{message.text}")
+    print(f"           summary:\n{event.summary.text}")
     for message in event.kept:
         if has_marker(message, RE_GROUND_MARKER_KEY):
-            print(
-                f"           re-grounded ({message.role}, pinned):\n{message.content}"
-            )
+            print(f"           re-grounded ({message.role}, pinned):\n{message.text}")
 
 
 def on_tool_call(event: ToolCallPostEvent) -> None:
@@ -164,7 +159,7 @@ async def show_layout(memory: SummarizingMemory, overhead: int) -> None:
     """Print the history the next planner step would see, one line per message."""
     history = await memory.aget_history()
     tokens = overhead + sum(
-        memory.llm.estimate_token_count(message.content) for message in history
+        memory.llm.estimate_token_count(message.text) for message in history
     )
     print(
         f"  history: {len(history)} messages, about {tokens} tokens with overhead "
@@ -179,7 +174,7 @@ async def show_layout(memory: SummarizingMemory, overhead: int) -> None:
         if has_marker(message, SUMMARY_MARKER_KEY):
             tags.append("summary")
         label = f" [{', '.join(tags)}]" if tags else ""
-        print(f"    {message.role:9s}{label}:\n{message.content}")
+        print(f"    {message.role:9s}{label}:\n{message.text}")
 
 
 async def main() -> None:

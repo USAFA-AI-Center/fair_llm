@@ -22,8 +22,10 @@ from fairlib.core.message import (
     Action,
     FinalAnswer,
     Message,
+    TextBlock,
     Thought,
     ToolCallBatch,
+    ToolCallBlock,
     current_request_index,
 )
 from fairlib.core.types import ModelCapabilities, ModelDescription
@@ -37,16 +39,16 @@ class _DummyLLM(AbstractChatModel):
     """Never actually called by the tests below - planners return pre-canned steps."""
 
     def invoke(self, messages, **kwargs):
-        return Message(role="assistant", content="")
+        return Message.assistant("")
 
     async def ainvoke(self, messages, **kwargs):
-        return Message(role="assistant", content="")
+        return Message.assistant("")
 
     def stream(self, messages, **kwargs):
-        yield Message(role="assistant", content="")
+        yield Message.assistant("")
 
     async def astream(self, messages, **kwargs):
-        yield Message(role="assistant", content="")
+        yield Message.assistant("")
 
     def get_model_capabilities(self) -> ModelCapabilities:
         return ModelCapabilities(
@@ -86,11 +88,10 @@ class _FakePlanner(AbstractPlanner):
     def format_turn_for_memory(self, step) -> Message:
         self.format_calls.append(step)
         if isinstance(step, FinalAnswer):
-            return Message(role="assistant", content=f"[fake-final]{step.text}")
+            return Message.assistant(f"[fake-final]{step.text}")
         thought, action = step.thought, step.actions[0]
-        return Message(
-            role="assistant",
-            content=f"[fake-step]{thought.text}|{action.tool_name}|{action.tool_input}",
+        return Message.assistant(
+            f"[fake-step]{thought.text}|{action.tool_name}|{action.tool_input}"
         )
 
 
@@ -147,7 +148,7 @@ class TestSimpleAgentWorksWithArbitraryAbstractPlanner:
         # Memory contains the planner-owned format verbatim.
         history = await agent.memory.aget_history()
         assistant_msgs = [m for m in history if m.role == "assistant"]
-        assert assistant_msgs[0].content == "[fake-final]hello"
+        assert assistant_msgs[0].text == "[fake-final]hello"
 
     @pytest.mark.asyncio
     async def test_tool_step_is_serialized_via_planner(self):
@@ -191,8 +192,8 @@ class TestSimpleAgentWorksWithArbitraryAbstractPlanner:
         # assistant (final via planner).
         history = await agent.memory.aget_history()
         assistant_msgs = [m for m in history if m.role == "assistant"]
-        assert assistant_msgs[0].content == "[fake-step]think|echo|payload"
-        assert assistant_msgs[1].content == "[fake-final]done"
+        assert assistant_msgs[0].text == "[fake-step]think|echo|payload"
+        assert assistant_msgs[1].text == "[fake-final]done"
 
 
 class _RecordingTool:
@@ -286,13 +287,13 @@ class TestALengthCutBatchIsNeverDispatched:
             m for m in history if m.metadata.get(CORRECTION_MARKER_KEY) is True
         ]
         assert [m.role for m in corrections] == ["user"]
-        assert "cut off by the output budget" in corrections[0].content
+        assert "cut off by the output budget" in corrections[0].text
         # The truncation correction is a marked user turn, never the turn's
         # request: the request stays the conversation's own message.
 
         index = current_request_index(history[: history.index(corrections[0]) + 1])
         assert index is not None
-        assert history[index].content == "Write a.py."
+        assert history[index].text == "Write a.py."
 
     @pytest.mark.asyncio
     async def test_a_length_cut_batch_on_every_attempt_raises_with_its_usage(self):
@@ -450,7 +451,7 @@ class TestALengthCutFinalAnswerIsNotComplete:
         )
         assert error.raw_output == "The answer is fo"
         history = await agent.memory.aget_history()
-        assert [m.content for m in history if m.role == "assistant"] == [
+        assert [m.text for m in history if m.role == "assistant"] == [
             "[fake-final]The answer is forty"
         ]
 
@@ -489,9 +490,8 @@ class TestALengthCutFinalAnswerIsNotComplete:
     def _reply(text, done_reason):
         from fairlib.core.message import Usage
 
-        return Message(
-            role="assistant",
-            content=text,
+        return Message.assistant(
+            text,
             usage=Usage(prompt_tokens=5, completion_tokens=8, done_reason=done_reason),
         )
 
@@ -678,10 +678,9 @@ class TestALengthCutFinalAnswerIsNotComplete:
             async def astream(self, messages, **kwargs):
                 text, done = self.replies.pop(0)
                 for start in range(0, len(text), 16):
-                    yield Message(role="assistant", content=text[start : start + 16])
-                yield Message(
-                    role="assistant",
-                    content="",
+                    yield Message.assistant(text[start : start + 16])
+                yield Message.assistant(
+                    "",
                     usage=Usage(prompt_tokens=1, completion_tokens=8, done_reason=done),
                 )
 
@@ -781,17 +780,16 @@ class TestCorrectionsAreMarkedUserTurns:
         history = await agent.memory.aget_history()
         assert [m.role for m in history] == ["user", "user", "assistant"]
         request, correction, _ = history
-        assert request.content == "What is 2 + 3?"
+        assert request.text == "What is 2 + 3?"
         assert dict(correction.metadata) == {CORRECTION_MARKER_KEY: True}
-        assert "could not be used" in correction.content
+        assert "could not be used" in correction.text
 
     def test_a_correction_is_never_the_turn_request(self):
 
         history = [
-            Message(role="user", content="What is 2 + 3?"),
-            Message(
-                role="user",
-                content="Your previous response could not be used.",
+            Message.user("What is 2 + 3?"),
+            Message.user(
+                "Your previous response could not be used.",
                 metadata={CORRECTION_MARKER_KEY: True},
             ),
         ]
@@ -819,7 +817,7 @@ class TestFrameworkMarkersOnUserInput:
             memory=WorkingMemory(),
         )
         with pytest.raises(InvalidAgentInputError, match=key):
-            await agent.arun(Message(role="user", content="hi", metadata={key: True}))
+            await agent.arun(Message.user("hi", metadata={key: True}))
         assert await agent.memory.aget_history() == []
 
 
@@ -852,35 +850,27 @@ class TestTheObservationIsCheckedAtCommit:
         ("shape", "llm_class", "match"),
         [
             (
-                lambda text, call_id: Message(
-                    role="system",
-                    content=text,
-                    metadata={OBSERVATION_MARKER_KEY: True},
+                lambda text, call_id: Message.system(
+                    text, metadata={OBSERVATION_MARKER_KEY: True}
                 ),
                 _DummyLLM,
                 "role 'system'",
             ),
             (
-                lambda text, call_id: Message(role="user", content=text),
+                lambda text, call_id: Message.user(text),
                 _DummyLLM,
                 "without OBSERVATION_MARKER_KEY",
             ),
             (
-                lambda text, call_id: Message(
-                    role="tool",
-                    content=text,
-                    tool_call_id="c1",
-                    metadata={OBSERVATION_MARKER_KEY: True},
+                lambda text, call_id: Message.tool_result(
+                    "c1", text, metadata={OBSERVATION_MARKER_KEY: True}
                 ),
                 _DummyLLM,
                 "does not declare tool_results",
             ),
             (
-                lambda text, call_id: Message(
-                    role="tool",
-                    content=text,
-                    tool_call_id="c1",
-                    metadata={OBSERVATION_MARKER_KEY: True},
+                lambda text, call_id: Message.tool_result(
+                    "c1", text, metadata={OBSERVATION_MARKER_KEY: True}
                 ),
                 _ToolResultsLLM,
                 "breaks the tool-turn rule",
@@ -913,29 +903,25 @@ class TestTheObservationIsCheckedAtCommit:
                     return super().format_turn_for_memory(step)
                 return Message(
                     role="assistant",
-                    content=step.thought.text,
-                    tool_calls=[
-                        {
-                            "id": action.call_id,
-                            "type": "function",
-                            "function": {
-                                "name": action.tool_name,
-                                "arguments": {"input": action.tool_input},
-                            },
-                        }
-                        for action in step.actions
-                    ],
+                    content=(
+                        TextBlock(step.thought.text),
+                        *(
+                            ToolCallBlock(
+                                action.call_id,
+                                action.tool_name,
+                                {"input": action.tool_input},
+                            )
+                            for action in step.actions
+                        ),
+                    ),
                 )
 
         agent = SimpleAgent(
             llm=_ToolResultsLLM(),
             planner=_NativePlanner(
                 _one_call_then_done("c1"),
-                lambda text, call_id: Message(
-                    role="tool",
-                    content=text,
-                    tool_call_id=call_id,
-                    metadata={OBSERVATION_MARKER_KEY: True},
+                lambda text, call_id: Message.tool_result(
+                    call_id, text, metadata={OBSERVATION_MARKER_KEY: True}
                 ),
             ),
             tool_executor=ToolExecutor(_echo_registry()),
@@ -961,13 +947,10 @@ def test_a_tool_observation_check_names_a_model_whose_type_name_raises():
             return _DummyLLM().get_model_capabilities()
 
     fake = SimpleNamespace(planner=object(), llm=_NamelessModel())
-    observation = Message(
-        role="tool",
-        content="x",
-        tool_call_id="c1",
-        metadata={OBSERVATION_MARKER_KEY: True},
+    observation = Message.tool_result(
+        "c1", "x", metadata={OBSERVATION_MARKER_KEY: True}
     )
-    step = Message(role="assistant", content="")
+    step = Message.assistant("")
     with pytest.raises(ConfigurationError, match="does not declare tool_results"):
         SimpleAgent._checked_observation(fake, step, observation)
 

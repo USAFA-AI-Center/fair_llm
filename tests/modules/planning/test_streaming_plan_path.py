@@ -67,7 +67,7 @@ class StreamStubModel(AbstractChatModel):
         self.ainvoke_calls = 0
 
     def invoke(self, messages, **kwargs):
-        return Message(role="assistant", content=self.response_text)
+        return Message.assistant(self.response_text)
 
     async def ainvoke(self, messages, **kwargs):
         self.ainvoke_calls += 1
@@ -76,11 +76,11 @@ class StreamStubModel(AbstractChatModel):
         if self.non_text_response:
             # A non-conforming adapter shape: content is not text. The
             # stream helper must accumulate "" rather than crash.
-            return SimpleNamespace(content=None)
-        return Message(role="assistant", content=self.response_text)
+            return SimpleNamespace(text=None)
+        return Message.assistant(self.response_text)
 
     def stream(self, messages, **kwargs) -> Generator[Message, None, None]:
-        yield Message(role="assistant", content=self.response_text)
+        yield Message.assistant(self.response_text)
 
     async def astream(self, messages, **kwargs) -> AsyncGenerator[Message, None]:
         self.astream_calls += 1
@@ -91,7 +91,7 @@ class StreamStubModel(AbstractChatModel):
         for entry in script:
             if isinstance(entry, BaseException):
                 raise entry
-            yield Message(role="assistant", content=entry)
+            yield Message.assistant(entry)
             if first and self.hang_after_first:
                 first = False
                 await asyncio.Event().wait()
@@ -469,9 +469,9 @@ async def test_none_chunk_fails_loudly_and_closes_the_generator():
     # finalized (aclose), so adapter cleanup runs.
     llm = _NoneChunkModel(
         [
-            Message(role="assistant", content="a"),
+            Message.assistant("a"),
             None,
-            Message(role="assistant", content="b"),
+            Message.assistant("b"),
         ]
     )
     bus = AgentEventBus()
@@ -495,11 +495,10 @@ async def test_non_text_content_chunk_is_skipped_mid_stream():
     # without an index gap - only a None chunk object fails loudly.
     llm = _NoneChunkModel(
         [
-            Message(role="assistant", content="Thought: done\n"),
-            SimpleNamespace(content=None),
-            Message(
-                role="assistant",
-                content='Action:\ntool_name: final_answer\ntool_input: {"text": "ok"}\n',
+            Message.assistant("Thought: done\n"),
+            SimpleNamespace(text=None),
+            Message.assistant(
+                'Action:\ntool_name: final_answer\ntool_input: {"text": "ok"}\n'
             ),
         ]
     )

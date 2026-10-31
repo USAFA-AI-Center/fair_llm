@@ -303,7 +303,7 @@ class TestEmitOnlyAcceptsFairlibEvents:
         with pytest.raises(EventBusError):
             bus.emit(42)  # type: ignore[arg-type]
         with pytest.raises(EventBusError):
-            bus.emit(Message(role="user", content="not an event either"))  # type: ignore[arg-type]
+            bus.emit(Message.user("not an event either"))  # type: ignore[arg-type]
 
     def test_subscribe_non_event_type_raises_event_bus_error(self):
         bus = AgentEventBus()
@@ -340,11 +340,11 @@ class TestExistingEventsAreFairlibEvents:
         event = MemorySummarizedEvent(
             dropped=(),
             kept=(),
-            summary=Message(role="system", content="s"),
+            summary=Message.system("s"),
             reason=SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED,
         )
         assert event.dropped == ()
-        assert event.summary.content == "s"
+        assert event.summary.text == "s"
         assert event.reason is SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED
 
 

@@ -14,7 +14,11 @@ import httpx
 import pytest
 
 from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
-from fairlib.core.message import Message
+from fairlib.core.message import (
+    MediaBlock,
+    Message,
+    TextBlock,
+)
 from tests.modules.mal.lb_transport import patched_transport
 
 # The transport stays scripted for the adapter's lifetime: construction
@@ -377,8 +381,8 @@ class TestMessagesToApiFormat:
     def test_basic_messages(self, adapter_and_mocks):
         adapter, _ = adapter_and_mocks
         msgs = [
-            Message(role="system", content="Be helpful"),
-            Message(role="user", content="Hello"),
+            Message.system("Be helpful"),
+            Message.user("Hello"),
         ]
         result = adapter._messages_to_api_format(msgs)
         assert result == [
@@ -392,8 +396,8 @@ class TestMessagesToApiFormat:
         adapter, _ = adapter_and_mocks
         for tool_call_id in ("c1", None):
             msgs = [
-                Message(role="user", content="q"),
-                Message(role="tool", content="result", tool_call_id=tool_call_id),
+                Message.user("q"),
+                Message.tool_result(tool_call_id, "result"),
             ]
             with pytest.raises(ConfigurationError, match="tool_results"):
                 adapter._messages_to_api_format(msgs)
@@ -405,9 +409,9 @@ class TestMessagesToApiFormat:
 
         adapter, mocks = adapter_and_mocks
         msgs = [
-            Message(role="user", content="U"),
-            Message(role="assistant", content="A"),
-            Message(role="system", content="late"),
+            Message.user("U"),
+            Message.assistant("A"),
+            Message.system("late"),
         ]
         with pytest.raises(
             ConfigurationError, match="LoadBalancerAdapter refused message 2"
@@ -418,16 +422,16 @@ class TestMessagesToApiFormat:
         adapter, _ = adapter_and_mocks
         result = adapter._messages_to_api_format(
             [
-                Message(role="system", content="Sys-A"),
-                Message(role="system", content="Sys-B"),
-                Message(role="user", content="U"),
+                Message.system("Sys-A"),
+                Message.system("Sys-B"),
+                Message.user("U"),
             ]
         )
         assert [m["role"] for m in result] == ["system", "system", "user"]
 
     def test_optional_fields_excluded_when_none(self, adapter_and_mocks):
         adapter, _ = adapter_and_mocks
-        msgs = [Message(role="user", content="hi")]
+        msgs = [Message.user("hi")]
         result = adapter._messages_to_api_format(msgs)
         assert "tool_call_id" not in result[0]
         assert "name" not in result[0]
@@ -441,10 +445,10 @@ class TestInvoke:
         adapter, transport = adapter_and_mocks
         transport.post.return_value = _success_response("Hello from LB!")
 
-        result = adapter.invoke([Message(role="user", content="hi")])
+        result = adapter.invoke([Message.user("hi")])
         assert isinstance(result, Message)
         assert result.role == "assistant"
-        assert result.content == "Hello from LB!"
+        assert result.text == "Hello from LB!"
 
     def test_invoke_empty_choices_raises(self, adapter_and_mocks):
         adapter, transport = adapter_and_mocks
@@ -455,7 +459,7 @@ class TestInvoke:
         transport.post.return_value = resp
 
         with pytest.raises(DegradedResponse) as ei:
-            adapter.invoke([Message(role="user", content="hi")])
+            adapter.invoke([Message.user("hi")])
         assert ei.value.provider == "load_balancer"
         assert "no choices" in str(ei.value).lower()
         assert ei.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
@@ -470,8 +474,8 @@ class TestInvoke:
 
         adapter.invoke(
             [
-                Message(role="system", content="sys"),
-                Message(role="user", content="hi"),
+                Message.system("sys"),
+                Message.user("hi"),
             ]
         )
         call_args = transport.post.call_args
@@ -488,9 +492,7 @@ class TestInvoke:
         adapter, transport = adapter_and_mocks
         transport.post.return_value = _success_response()
         with pytest.raises(ConfigurationError, match="does not accept the option"):
-            adapter.invoke(
-                [Message(role="user", content="hi")], model="other-model", max_tokens=9
-            )
+            adapter.invoke([Message.user("hi")], model="other-model", max_tokens=9)
         assert not transport.post.called
 
     def test_a_model_key_whose_equality_lies_is_still_kept_off_the_payload(
@@ -509,7 +511,7 @@ class TestInvoke:
         transport.post.return_value = _success_response()
         with pytest.raises(ConfigurationError, match="'model'"):
             adapter.invoke(
-                [Message(role="user", content="hi")],
+                [Message.user("hi")],
                 **{_DeniesEquality("model"): "other-model"},
             )
         assert not transport.post.called
@@ -523,8 +525,8 @@ class TestAInvoke:
         adapter, transport = adapter_and_mocks
         transport.post.return_value = _success_response("async reply")
 
-        result = asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
-        assert result.content == "async reply"
+        result = asyncio.run(adapter.ainvoke([Message.user("hi")]))
+        assert result.text == "async reply"
 
 
 # TestStream
@@ -536,9 +538,9 @@ class TestStream:
         adapter, transport = adapter_and_mocks
         transport.post.return_value = _success_response("full response")
 
-        results = list(adapter.stream([Message(role="user", content="hi")]))
+        results = list(adapter.stream([Message.user("hi")]))
         assert len(results) == 1
-        assert results[0].content == "full response"
+        assert results[0].text == "full response"
 
 
 # TestAStream
@@ -551,13 +553,13 @@ class TestAStream:
 
         async def _run():
             results = []
-            async for msg in adapter.astream([Message(role="user", content="hi")]):
+            async for msg in adapter.astream([Message.user("hi")]):
                 results.append(msg)
             return results
 
         results = asyncio.run(_run())
         assert len(results) == 1
-        assert results[0].content == "async stream"
+        assert results[0].text == "async stream"
 
 
 # TestGetModelCapabilities
@@ -594,7 +596,7 @@ class TestRetryLogic:
         ]
 
         with pytest.raises(DegradedResponse) as ei:
-            adapter.invoke([Message(role="user", content="hi")])
+            adapter.invoke([Message.user("hi")])
         assert ei.value.kind is DegradedResponse.Kind.TIMEOUT
         assert transport.post.call_count == 1
 
@@ -607,8 +609,8 @@ class TestRetryLogic:
         transport.post.side_effect = [mock_503, _success_response("after retry")]
 
         with patch(f"{MODULE}.back_off", new_callable=AsyncMock):
-            result = adapter.invoke([Message(role="user", content="hi")])
-        assert result.content == "after retry"
+            result = adapter.invoke([Message.user("hi")])
+        assert result.text == "after retry"
 
     def test_503_retry_honors_bounded_retry_after(self, adapter_and_mocks):
         adapter, transport = adapter_and_mocks
@@ -621,7 +623,7 @@ class TestRetryLogic:
 
         with patch(f"{MODULE}.limit_float", return_value=0.0):
             with patch(f"{MODULE}.back_off", new_callable=AsyncMock) as sleep:
-                adapter.invoke([Message(role="user", content="hi")])
+                adapter.invoke([Message.user("hi")])
 
         sleep.assert_called_once_with(90.0)
 
@@ -634,7 +636,7 @@ class TestRetryLogic:
         transport.post.side_effect = [mock_503, _success_response("after retry")]
 
         with patch(f"{MODULE}.back_off", new_callable=AsyncMock) as sleep:
-            adapter.invoke([Message(role="user", content="hi")])
+            adapter.invoke([Message.user("hi")])
 
         sleep.assert_called_once_with(5.0)
 
@@ -651,7 +653,7 @@ class TestRetryLogic:
 
         with patch(f"{MODULE}.back_off", new_callable=AsyncMock) as sleep:
             with pytest.raises(DegradedResponse) as ei:
-                adapter.invoke([Message(role="user", content="hi")])
+                adapter.invoke([Message.user("hi")])
         sleep.assert_called_once_with(0.0)
         assert ei.value.retry_after == 0.0
 
@@ -669,7 +671,7 @@ class TestRetryLogic:
         transport.post.side_effect = [mock_503, mock_503]
         with patch(f"{MODULE}.back_off", new_callable=AsyncMock):
             with pytest.raises(DegradedResponse) as ei:
-                adapter.invoke([Message(role="user", content="hi")])
+                adapter.invoke([Message.user("hi")])
         assert len(ei.value.raw_output) <= RAW_OUTPUT_CHARS
         assert len(str(ei.value)) < 2 * RAW_OUTPUT_CHARS
 
@@ -678,7 +680,7 @@ class TestRetryLogic:
         refused.json.return_value = {"error": {"detail": huge}}
         transport.post.side_effect = [refused]
         with pytest.raises(DegradedResponse) as ei:
-            adapter.invoke([Message(role="user", content="hi")])
+            adapter.invoke([Message.user("hi")])
         assert len(str(ei.value)) < 2 * RAW_OUTPUT_CHARS
         assert ei.value.raw_output is not None
         assert len(ei.value.raw_output) <= RAW_OUTPUT_CHARS
@@ -698,7 +700,7 @@ class TestRetryLogic:
         caplog.set_level(logging.WARNING)
         with patch(f"{MODULE}.back_off", new_callable=AsyncMock):
             with pytest.raises(DegradedResponse):
-                adapter.invoke([Message(role="user", content="hi")])
+                adapter.invoke([Message.user("hi")])
         failed = [
             r.getMessage()
             for r in caplog.records
@@ -721,7 +723,7 @@ class TestRetryLogic:
         with patch(f"{MODULE}.limit_float", return_value=60.0):
             with patch(f"{MODULE}.back_off", new_callable=AsyncMock) as sleep:
                 with pytest.raises(DegradedResponse) as ei:
-                    adapter.invoke([Message(role="user", content="hi")])
+                    adapter.invoke([Message.user("hi")])
         sleep.assert_called_once_with(60.0)
         assert ei.value.retry_after == 60.0
 
@@ -740,7 +742,7 @@ class TestRetryLogic:
         with patch(f"{MODULE}.limit_float", return_value=0.0):
             with patch(f"{MODULE}.back_off", new_callable=AsyncMock) as sleep:
                 with pytest.raises(DegradedResponse) as ei:
-                    adapter.invoke([Message(role="user", content="hi")])
+                    adapter.invoke([Message.user("hi")])
         # The header is bounded by the timeout, and a 30 s back-off would end
         # past the 30 s deadline, so the busy answer ends the call at once.
         assert transport.post.call_count == 1
@@ -756,7 +758,7 @@ class TestRetryLogic:
         transport.post.return_value = mock_400
 
         with pytest.raises(DegradedResponse):
-            adapter.invoke([Message(role="user", content="hi")])
+            adapter.invoke([Message.user("hi")])
 
         assert transport.post.call_count == 1
 
@@ -771,7 +773,7 @@ class TestRetryLogic:
 
         with patch(f"{MODULE}.back_off", new_callable=AsyncMock):
             with pytest.raises(DegradedResponse) as ei:
-                adapter.invoke([Message(role="user", content="hi")])
+                adapter.invoke([Message.user("hi")])
         assert ei.value.provider == "load_balancer"
         assert ei.value.kind is DegradedResponse.Kind.SERVER_ERROR
         assert ei.value.retryable is True
@@ -791,7 +793,7 @@ class TestRetryLogic:
 
         with patch(f"{MODULE}.back_off", new_callable=AsyncMock):
             with pytest.raises(DegradedResponse) as ei:
-                adapter.invoke([Message(role="user", content="hi")])
+                adapter.invoke([Message.user("hi")])
         assert ei.value.kind is DegradedResponse.Kind.SERVER_ERROR
         assert ei.value.retryable is True
         assert ei.value.status_code == 503
@@ -814,7 +816,7 @@ class TestRetryLogic:
 
         with patch(f"{MODULE}.back_off", new_callable=AsyncMock):
             with pytest.raises(DegradedResponse) as ei:
-                messages = [Message(role="user", content="hi")]
+                messages = [Message.user("hi")]
                 if entry == "invoke":
                     adapter.invoke(messages)
                 else:
@@ -839,7 +841,7 @@ class TestRetryLogic:
 
         with patch(f"{MODULE}.back_off", new_callable=AsyncMock):
             with pytest.raises(DegradedResponse) as ei:
-                adapter.invoke([Message(role="user", content="hi")])
+                adapter.invoke([Message.user("hi")])
         assert ei.value.kind is DegradedResponse.Kind.RATE_LIMIT
         assert ei.value.retryable is True
         assert ei.value.status_code == 429
@@ -909,7 +911,7 @@ class TestMalformedManagerBodies:
         resp.json.return_value = 42
         transport.post.return_value = resp
         with pytest.raises(DegradedResponse) as info:
-            adapter.invoke([Message(role="user", content="hi")])
+            adapter.invoke([Message.user("hi")])
         assert info.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
 
     def test_supported_models_entry_that_is_not_a_list(self, adapter_and_mocks):
@@ -928,7 +930,12 @@ def test_images_are_refused_on_the_typed_channel(adapter_and_mocks):
     adapter, _ = adapter_and_mocks
     with pytest.raises(ConfigurationError, match="vision"):
         adapter._messages_to_api_format(
-            [Message(role="user", content="look", images=(b"img",))]
+            [
+                Message(
+                    role="user",
+                    content=(TextBlock("look"), MediaBlock("image/png", b"img")),
+                )
+            ]
         )
 
 
@@ -1022,7 +1029,7 @@ class TestStreamBudget:
             estimated_completion_tokens=0,
         )
         adapter.bind_cost_budget(budget)
-        messages = [Message(role="user", content="word " * 80)]
+        messages = [Message.user("word " * 80)]
         one_call = budget.estimate_call_usd(adapter, messages)
         result = asyncio.run(
             consume_model_stream(
@@ -1040,6 +1047,6 @@ def test_the_load_balancer_declares_no_provider_names(adapter_and_mocks):
     adapter, transport = adapter_and_mocks
     assert type(adapter).provider_option_names == frozenset()
     with pytest.raises(ConfigurationError, match="does not accept") as caught:
-        adapter.invoke([Message(role="user", content="hi")], best_of="value-q7")
+        adapter.invoke([Message.user("hi")], best_of="value-q7")
     assert "value-q7" not in str(caught.value)
     assert not transport.post.called

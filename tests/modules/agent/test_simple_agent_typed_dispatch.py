@@ -78,7 +78,7 @@ def test_tool_invocation_error_surfaces_tool_name_in_observation(
         ]
     )
     mock_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
+        return_value=Message.assistant("turn")
     )
     # SimpleAgent prefers aexecute when present; spec-based MagicMock
     # exposes it, so we configure that path.
@@ -99,7 +99,7 @@ def test_tool_invocation_error_surfaces_tool_name_in_observation(
     # carrying the tool_name. We do not assume position because the
     # exact memory-write sequence is owned by the planner contract.
     added_contents = [
-        call.args[0].content
+        call.args[0].text
         for call in mock_components["memory"].add_message.call_args_list
         if isinstance(call.args[0], Message)
     ]
@@ -127,7 +127,7 @@ def test_validation_error_echoes_expected_input_into_observation(
         ]
     )
     mock_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
+        return_value=Message.assistant("turn")
     )
     mock_components["tool_executor"].aexecute = AsyncMock(
         side_effect=ToolInputValidationError(
@@ -142,7 +142,7 @@ def test_validation_error_echoes_expected_input_into_observation(
 
     assert result == "Recovered after seeing the schema."
     added_contents = [
-        call.args[0].content
+        call.args[0].text
         for call in mock_components["memory"].add_message.call_args_list
         if isinstance(call.args[0], Message)
     ]
@@ -171,7 +171,7 @@ def test_bare_executor_exception_is_wrapped_as_tool_invocation_error(
         ]
     )
     mock_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
+        return_value=Message.assistant("turn")
     )
     mock_components["tool_executor"].aexecute = AsyncMock(
         side_effect=ValueError("network is down")
@@ -183,7 +183,7 @@ def test_bare_executor_exception_is_wrapped_as_tool_invocation_error(
     # The observation must reference the tool_name (the wrapping carries
     # action.tool_name through), proving the bare Exception was wrapped.
     added_contents = [
-        call.args[0].content
+        call.args[0].text
         for call in mock_components["memory"].add_message.call_args_list
         if isinstance(call.args[0], Message)
     ]
@@ -208,7 +208,7 @@ def test_max_steps_exhausted_raises_with_partial_history(mock_components, build_
         return_value=ToolCallBatch(thought=thought, actions=(action,))
     )
     mock_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
+        return_value=Message.assistant("turn")
     )
     mock_components["tool_executor"].aexecute = AsyncMock(return_value="ok")
 
@@ -225,7 +225,7 @@ def test_an_agent_restored_from_a_session_stops_at_its_own_max_steps(
 ):
     """A session-restored SimpleAgent runs until its own max_steps ends the run."""
     source = build_agent(real_memory_components)
-    source.memory.add_message(Message(role="user", content="before"))
+    source.memory.add_message(Message.user("before"))
     checkpoint = source.save_state()
     store = JsonSessionStore(tmp_path)
     store.save_agent("s1", source)

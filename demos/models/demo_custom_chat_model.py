@@ -245,7 +245,7 @@ class OllamaHTTPChatModel(AbstractChatModel):
             merged["stop"] = [merged["stop"]]
         body = {
             "model": self.model_name,
-            "messages": [{"role": m.role, "content": m.content} for m in sent],
+            "messages": [{"role": m.role, "content": m.text} for m in sent],
             "options": merged,
             "stream": stream,
         }
@@ -267,9 +267,7 @@ class OllamaHTTPChatModel(AbstractChatModel):
             except httpx.HTTPError as exc:
                 raise DegradedResponse.classify(exc, provider="ollama") from exc
             frame = parse_frame(reply.text)
-            answer = Message(
-                role="assistant", content=content_of(frame), usage=usage_from(frame)
-            )
+            answer = Message.assistant(content_of(frame), usage=usage_from(frame))
             return call.completed(answer)
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
@@ -285,9 +283,7 @@ class OllamaHTTPChatModel(AbstractChatModel):
             except httpx.HTTPError as exc:
                 raise DegradedResponse.classify(exc, provider="ollama") from exc
             frame = parse_frame(reply.text)
-            answer = Message(
-                role="assistant", content=content_of(frame), usage=usage_from(frame)
-            )
+            answer = Message.assistant(content_of(frame), usage=usage_from(frame))
             return call.completed(answer)
 
     def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
@@ -307,13 +303,11 @@ class OllamaHTTPChatModel(AbstractChatModel):
                         frame = parse_frame(line)
                         if frame.get("done"):
                             # The terminal frame: the last chunk carries the usage.
-                            yield Message(
-                                role="assistant",
-                                content=content_of(frame),
-                                usage=usage_from(frame),
+                            yield Message.assistant(
+                                content_of(frame), usage=usage_from(frame)
                             )
                         else:
-                            yield Message(role="assistant", content=content_of(frame))
+                            yield Message.assistant(content_of(frame))
         except httpx.HTTPError as exc:
             raise DegradedResponse.classify(exc, provider="ollama") from exc
 
@@ -335,13 +329,11 @@ class OllamaHTTPChatModel(AbstractChatModel):
                             continue
                         frame = parse_frame(line)
                         if frame.get("done"):
-                            yield Message(
-                                role="assistant",
-                                content=content_of(frame),
-                                usage=usage_from(frame),
+                            yield Message.assistant(
+                                content_of(frame), usage=usage_from(frame)
                             )
                         else:
-                            yield Message(role="assistant", content=content_of(frame))
+                            yield Message.assistant(content_of(frame))
         except httpx.HTTPError as exc:
             raise DegradedResponse.classify(exc, provider="ollama") from exc
 

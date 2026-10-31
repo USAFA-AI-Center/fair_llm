@@ -20,16 +20,14 @@ from fairlib.modules.memory.summarization import SummarizingMemory
 
 def _summarizer_llm(summary_text="summary text"):
     llm = MagicMock(spec=AbstractChatModel)
-    llm.ainvoke = AsyncMock(
-        return_value=Message(role="assistant", content=summary_text)
-    )
+    llm.ainvoke = AsyncMock(return_value=Message.assistant(summary_text))
     return llm
 
 
 def _fill_memory(memory, n):
     """Append n distinct user messages to force length over the threshold."""
     for i in range(n):
-        memory.add_message(Message(role="user", content=f"msg {i}"))
+        memory.add_message(Message.user(f"msg {i}"))
 
 
 # Bus routing
@@ -84,17 +82,13 @@ class TestSanitizationOnRead:
         )
         # Orphan observation in position 0 (no preceding assistant).
         memory.history = [
-            Message(
-                role="user",
-                content="Observation: orphaned",
-                metadata={OBSERVATION_MARKER_KEY: True},
+            Message.user(
+                "Observation: orphaned", metadata={OBSERVATION_MARKER_KEY: True}
             ),
-            Message(role="user", content="hi"),
-            Message(role="assistant", content="planner action"),
-            Message(
-                role="user",
-                content="Observation: paired",
-                metadata={OBSERVATION_MARKER_KEY: True},
+            Message.user("hi"),
+            Message.assistant("planner action"),
+            Message.user(
+                "Observation: paired", metadata={OBSERVATION_MARKER_KEY: True}
             ),
         ]
 
@@ -102,9 +96,9 @@ class TestSanitizationOnRead:
 
         # Orphan dropped; the rest in order.
         assert len(returned) == 3
-        assert returned[0].content == "hi"
-        assert returned[1].content == "planner action"
-        assert returned[2].content == "Observation: paired"
+        assert returned[0].text == "hi"
+        assert returned[1].text == "planner action"
+        assert returned[2].text == "Observation: paired"
 
     @pytest.mark.asyncio
     async def test_aget_history_does_not_mutate_stored_history(self):
@@ -114,12 +108,10 @@ class TestSanitizationOnRead:
             messages_to_keep_at_end=4,
         )
         memory.history = [
-            Message(
-                role="user",
-                content="Observation: orphaned",
-                metadata={OBSERVATION_MARKER_KEY: True},
+            Message.user(
+                "Observation: orphaned", metadata={OBSERVATION_MARKER_KEY: True}
             ),
-            Message(role="user", content="hi"),
+            Message.user("hi"),
         ]
         snapshot = list(memory.history)
 
@@ -135,15 +127,13 @@ class TestSanitizationOnRead:
             messages_to_keep_at_end=4,
         )
         memory.history = [
-            Message(
-                role="user",
-                content="Observation: orphaned",
-                metadata={OBSERVATION_MARKER_KEY: True},
+            Message.user(
+                "Observation: orphaned", metadata={OBSERVATION_MARKER_KEY: True}
             ),
-            Message(role="user", content="hi"),
+            Message.user("hi"),
         ]
 
         returned = memory.get_history()
 
         assert len(returned) == 1
-        assert returned[0].content == "hi"
+        assert returned[0].text == "hi"

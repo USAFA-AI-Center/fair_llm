@@ -122,7 +122,7 @@ def print_worker_memory(worker: SimpleAgent) -> None:
     if not history:
         print("  (empty)")
     for message in history:
-        print(f"  {message.role}: {(message.content or '')[:120]}")
+        print(f"  {message.role}: {(message.text or '')[:120]}")
 
 
 async def main() -> None:
@@ -139,7 +139,7 @@ async def main() -> None:
 
     worker = create_worker(llm)
     # Plant prior history that isolation must erase on the first delegation.
-    worker.memory.add_message(Message(role="user", content="SECRET_PRIOR"))
+    worker.memory.add_message(Message.user("SECRET_PRIOR"))
     print("\n--- Worker memory before the delegation ---")
     print_worker_memory(worker)
 
@@ -184,7 +184,7 @@ async def main() -> None:
     if msg is None:
         print("communicator: no summary for 'lead' (the manager did not delegate)")
     else:
-        print("communicator content:", msg.content)
+        print("communicator content:", msg.text)
         print("communicator metadata:", msg.metadata)
 
     # WorkerAgentTool clears the worker's memory before and after each

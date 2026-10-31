@@ -38,7 +38,7 @@ def _planner_returns_final_answer(comps, text="answer"):
 
     comps["planner"].aplan = AsyncMock(side_effect=_aplan)
     comps["planner"].format_turn_for_memory = MagicMock(
-        side_effect=lambda step: Message(role="assistant", content=step.text)
+        side_effect=lambda step: Message.assistant(step.text)
     )
 
 
@@ -55,7 +55,7 @@ def _planner_returns_actions_then_final(comps, actions, final_text="done"):
 
     comps["planner"].aplan = AsyncMock(side_effect=_aplan)
     comps["planner"].format_turn_for_memory = MagicMock(
-        side_effect=lambda step: Message(role="assistant", content=str(step))
+        side_effect=lambda step: Message.assistant(str(step))
     )
 
 
@@ -125,7 +125,7 @@ class TestPlannerParseErrorEvent:
 
         real_memory_components["planner"].aplan = AsyncMock(side_effect=_aplan)
         real_memory_components["planner"].format_turn_for_memory = MagicMock(
-            side_effect=lambda step: Message(role="assistant", content=step.text)
+            side_effect=lambda step: Message.assistant(step.text)
         )
 
         result = await agent.arun("hi")
@@ -156,7 +156,7 @@ class TestPlannerParseErrorEvent:
 
         real_memory_components["planner"].aplan = AsyncMock(side_effect=_aplan)
         real_memory_components["planner"].format_turn_for_memory = MagicMock(
-            side_effect=lambda step: Message(role="assistant", content=step.text)
+            side_effect=lambda step: Message.assistant(step.text)
         )
 
         await agent.arun("hi")
@@ -571,7 +571,7 @@ class TestContinuationSignal:
         with pytest.raises(InvalidAgentInputError):
             await agent.arun("   ")
         with pytest.raises(InvalidAgentInputError):
-            await agent.arun(Message(role="user", content=""))
+            await agent.arun(Message.user(""))
 
 
 class TestParseErrorEventStepAndRetryOrdering:
@@ -595,7 +595,7 @@ class TestParseErrorEventStepAndRetryOrdering:
 
         real_memory_components["planner"].aplan = AsyncMock(side_effect=_aplan)
         real_memory_components["planner"].format_turn_for_memory = MagicMock(
-            side_effect=lambda step: Message(role="assistant", content=step.text)
+            side_effect=lambda step: Message.assistant(step.text)
         )
 
         assert await agent.arun("hi") == "ok"
@@ -624,13 +624,13 @@ class TestParseErrorEventStepAndRetryOrdering:
 
         real_memory_components["planner"].aplan = AsyncMock(side_effect=_aplan)
         real_memory_components["planner"].format_turn_for_memory = MagicMock(
-            side_effect=lambda step: Message(role="assistant", content=step.text)
+            side_effect=lambda step: Message.assistant(step.text)
         )
 
         assert await agent.arun("What is 2+2?") == "four"
 
         history = real_memory_components["memory"].history
-        roles = [(m.role, m.content) for m in history]
+        roles = [(m.role, m.text) for m in history]
         user_idx = next(
             i for i, (r, c) in enumerate(roles) if r == "user" and c == "What is 2+2?"
         )
@@ -725,7 +725,7 @@ class TestRunScopedModelBus:
 
         class _AskingPlanner(_FakePlanner):
             async def aplan(self, history, user_input=None, **kwargs):
-                await model.ainvoke([Message(role="user", content="hi")])
+                await model.ainvoke([Message.user("hi")])
                 return FinalAnswer(text="done")
 
         def _agent():
@@ -744,6 +744,6 @@ class TestRunScopedModelBus:
         assert len(heard_running) == 1
         assert heard_idle == []
         # After the run a direct model call reaches no agent bus.
-        await model.ainvoke([Message(role="user", content="direct")])
+        await model.ainvoke([Message.user("direct")])
         assert len(heard_running) == 1
         assert not model._observed()

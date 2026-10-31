@@ -54,10 +54,8 @@ class _GatingLLM(AbstractChatModel):
         with self._invocation(messages) as call:
             self.transport_entered = True
             return call.completed(
-                Message(
-                    role="assistant",
-                    content="ok",
-                    usage=Usage(prompt_tokens=1, completion_tokens=1),
+                Message.assistant(
+                    "ok", usage=Usage(prompt_tokens=1, completion_tokens=1)
                 )
             )
 
@@ -65,20 +63,18 @@ class _GatingLLM(AbstractChatModel):
         with self._invocation(messages) as call:
             self.transport_entered = True
             return call.completed(
-                Message(
-                    role="assistant",
-                    content="ok",
-                    usage=Usage(prompt_tokens=1, completion_tokens=1),
+                Message.assistant(
+                    "ok", usage=Usage(prompt_tokens=1, completion_tokens=1)
                 )
             )
 
     def stream(self, messages: List[Message], **kwargs: Any):
-        yield Message(role="assistant", content="ok")
+        yield Message.assistant("ok")
 
     async def astream(
         self, messages: List[Message], **kwargs: Any
     ) -> AsyncIterator[Message]:
-        yield Message(role="assistant", content="ok")
+        yield Message.assistant("ok")
 
 
 def _build_agent(
@@ -123,10 +119,10 @@ async def test_simple_agent_bound_ainvoke_refuses_before_transport():
     agent, llm, _mgr = _build_agent(budget=budget)
     assert llm.cost_budget is budget
 
-    history_only = [Message(role="user", content="hi")]
+    history_only = [Message.user("hi")]
     prepared = [
-        Message(role="system", content="x" * 20_000),
-        Message(role="user", content="hi"),
+        Message.system("x" * 20_000),
+        Message.user("hi"),
     ]
     assert budget.estimate_call_usd(llm, history_only) < 0.05
     assert budget.estimate_call_usd(llm, prepared) > 0.05

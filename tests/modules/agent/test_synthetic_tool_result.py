@@ -111,13 +111,11 @@ async def test_agent_applies_synthetic_when_aexecute_returns_none(
         ]
     )
     mock_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
+        return_value=Message.assistant("turn")
     )
     mock_components["planner"].format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="user",
-            content=observation,
-            metadata={OBSERVATION_MARKER_KEY: True},
+        side_effect=lambda tool_name, observation, call_id=None: Message.user(
+            observation, metadata={OBSERVATION_MARKER_KEY: True}
         )
     )
     mock_components["tool_executor"].aexecute = AsyncMock(return_value=None)
@@ -134,7 +132,7 @@ async def test_agent_applies_synthetic_when_aexecute_returns_none(
     assert post_events[0].succeeded is False
 
     memory_calls = [
-        call.args[0].content
+        call.args[0].text
         for call in mock_components["memory"].add_message.call_args_list
         if isinstance(call.args[0], Message)
     ]
@@ -161,13 +159,11 @@ async def test_agent_batch_applies_synthetic_when_observation_is_none(
         side_effect=[batch, FinalAnswer(text="Done.")]
     )
     mock_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
+        return_value=Message.assistant("turn")
     )
     mock_components["planner"].format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="user",
-            content=observation,
-            metadata={OBSERVATION_MARKER_KEY: True},
+        side_effect=lambda tool_name, observation, call_id=None: Message.user(
+            observation, metadata={OBSERVATION_MARKER_KEY: True}
         )
     )
     broken_result = ToolCallResult(
@@ -226,7 +222,7 @@ async def test_agent_batch_applies_synthetic_when_observation_is_none(
     # failure on the committed record, which is the observable contract now.
     assert [e.tool_name for e in post_events] == ["calc", "calc_b"]
     committed = [
-        call.args[0].content
+        call.args[0].text
         for call in mock_components["memory"].add_message.call_args_list
         if isinstance(call.args[0], Message)
         and call.args[0].metadata.get(OBSERVATION_MARKER_KEY) is True

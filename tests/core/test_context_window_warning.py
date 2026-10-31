@@ -17,16 +17,16 @@ class FakeChatModel(AbstractChatModel):
         self._max_context_window = max_context_window
 
     def invoke(self, messages, **kwargs):
-        return Message(role="assistant", content="ok")
+        return Message.assistant("ok")
 
     async def ainvoke(self, messages, **kwargs):
-        return Message(role="assistant", content="ok")
+        return Message.assistant("ok")
 
     def stream(self, messages, **kwargs) -> Generator[Message, None, None]:
-        yield Message(role="assistant", content="ok")
+        yield Message.assistant("ok")
 
     async def astream(self, messages, **kwargs) -> AsyncGenerator[Message, None]:
-        yield Message(role="assistant", content="ok")
+        yield Message.assistant("ok")
 
     def get_model_capabilities(self) -> ModelCapabilities:
         return ModelCapabilities(
@@ -64,7 +64,7 @@ class TestCheckContextWindowUsage:
     def test_no_warning_below_threshold(self, caplog):
         model = FakeChatModel(max_context_window=1000)
         # 80 chars -> ~20 tokens -> 2% of 1000
-        messages = [Message(role="user", content="a" * 80)]
+        messages = [Message.user("a" * 80)]
         with caplog.at_level(logging.WARNING):
             model._check_context_window_usage(messages)
         assert not caplog.records
@@ -72,7 +72,7 @@ class TestCheckContextWindowUsage:
     def test_warning_above_threshold(self, caplog):
         model = FakeChatModel(max_context_window=100)
         # 240 chars -> ~60 tokens -> 60% of 100
-        messages = [Message(role="user", content="a" * 240)]
+        messages = [Message.user("a" * 240)]
         with caplog.at_level(logging.WARNING):
             model._check_context_window_usage(messages)
         assert len(caplog.records) == 1
@@ -80,7 +80,7 @@ class TestCheckContextWindowUsage:
 
     def test_graceful_skip_no_max_context(self, caplog):
         model = FakeChatModel(max_context_window=None)
-        messages = [Message(role="user", content="a" * 10000)]
+        messages = [Message.user("a" * 10000)]
         with caplog.at_level(logging.WARNING):
             model._check_context_window_usage(messages)
         assert not caplog.records
@@ -88,8 +88,8 @@ class TestCheckContextWindowUsage:
     def test_system_prompt_callout(self, caplog):
         model = FakeChatModel(max_context_window=100)
         messages = [
-            Message(role="system", content="s" * 200),  # ~50 tokens
-            Message(role="user", content="u" * 80),  # ~20 tokens -> total ~70
+            Message.system("s" * 200),  # ~50 tokens
+            Message.user("u" * 80),  # ~20 tokens -> total ~70
         ]
         with caplog.at_level(logging.WARNING):
             model._check_context_window_usage(messages)
@@ -101,7 +101,7 @@ class TestCheckContextWindowUsage:
     def test_no_system_prompt_callout_when_absent(self, caplog):
         model = FakeChatModel(max_context_window=100)
         # 240 chars -> ~60 tokens -> 60%
-        messages = [Message(role="user", content="a" * 240)]
+        messages = [Message.user("a" * 240)]
         with caplog.at_level(logging.WARNING):
             model._check_context_window_usage(messages)
         assert len(caplog.records) == 1
@@ -110,7 +110,7 @@ class TestCheckContextWindowUsage:
     def test_custom_threshold(self, caplog):
         model = FakeChatModel(max_context_window=100)
         # 120 chars -> ~30 tokens -> 30% (below default 50% but at custom 0.3)
-        messages = [Message(role="user", content="a" * 120)]
+        messages = [Message.user("a" * 120)]
         with caplog.at_level(logging.WARNING):
             model._check_context_window_usage(messages, threshold=0.3)
         assert len(caplog.records) == 1
@@ -120,11 +120,4 @@ class TestCheckContextWindowUsage:
         model = FakeChatModel(max_context_window=100)
         with caplog.at_level(logging.WARNING):
             model._check_context_window_usage([])
-        assert not caplog.records
-
-    def test_none_content_handled(self, caplog):
-        model = FakeChatModel(max_context_window=100)
-        messages = [Message(role="user", content=None)]
-        with caplog.at_level(logging.WARNING):
-            model._check_context_window_usage(messages)
         assert not caplog.records

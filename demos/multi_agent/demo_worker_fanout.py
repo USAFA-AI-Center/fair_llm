@@ -282,7 +282,7 @@ async def main() -> None:
     print("\nManager memory (one observation per delegation, in call order):")
     for message in manager_memory.get_history():
         if has_marker(message, OBSERVATION_MARKER_KEY):
-            print(f"  {message.content[:160]}")
+            print(f"  {message.text[:160]}")
 
 
 if __name__ == "__main__":

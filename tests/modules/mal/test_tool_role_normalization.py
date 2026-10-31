@@ -15,7 +15,12 @@ import pytest
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.message import Message
+from fairlib.core.message import (
+    Message,
+    TextBlock,
+    ToolCallBlock,
+    ToolResultBlock,
+)
 from fairlib.core.types import ModelCapabilities
 
 
@@ -53,14 +58,10 @@ class _ToolResultsSelf(_GuardOnlySelf):
 
 def _history_with_tool(keyed: bool):
     return [
-        Message(role="system", content="You are a test agent."),
-        Message(role="user", content="q"),
-        Message(role="assistant", content="calling"),
-        Message(
-            role="tool",
-            content="result text",
-            tool_call_id="call_1" if keyed else None,
-        ),
+        Message.system("You are a test agent."),
+        Message.user("q"),
+        Message.assistant("calling"),
+        Message.tool_result("call_1" if keyed else None, "result text"),
     ]
 
 
@@ -164,7 +165,15 @@ def test_huggingface_paired_tool_turn_reaches_the_template_in_place():
         "function": {"name": "calc", "arguments": {"x": 1}},
     }
     history = _history_with_tool(keyed=True)
-    history[2] = Message(role="assistant", content="calling", tool_calls=[call])
+    history[2] = Message(
+        role="assistant",
+        content=(
+            TextBlock("calling"),
+            ToolCallBlock(
+                call["id"], call["function"]["name"], call["function"]["arguments"]
+            ),
+        ),
+    )
     # Called unbound on a stub that declares tool_results, as a load whose
     # paired probe rendered would.
     prepared = HuggingFaceAdapter._prepare_messages(_ToolResultsSelf(), history)
@@ -189,12 +198,12 @@ def test_huggingface_tool_message_is_refused_when_the_probe_says_false():
 def _multi_tool_history():
     """One turn that issued three tool calls, three keyed results back."""
     return [
-        Message(role="system", content="You are a test agent."),
-        Message(role="user", content="q"),
-        Message(role="assistant", content="calling three"),
-        Message(role="tool", content="r1", tool_call_id="call_1"),
-        Message(role="tool", content="r2", tool_call_id="call_2"),
-        Message(role="tool", content="r3", tool_call_id="call_3"),
+        Message.system("You are a test agent."),
+        Message.user("q"),
+        Message.assistant("calling three"),
+        Message.tool_result("call_1", "r1"),
+        Message.tool_result("call_2", "r2"),
+        Message.tool_result("call_3", "r3"),
     ]
 
 
@@ -207,8 +216,8 @@ def test_openai_does_not_emit_tool_call_id_on_non_tool_roles():
     # A stray tool_call_id on a system/user/assistant message is out-of-schema
     # for OpenAI; the adapter emits it only on role="tool".
     history = [
-        Message(role="system", content="S", tool_call_id="call_x"),
-        Message(role="user", content="q"),
+        Message(role="system", content=(ToolResultBlock("call_x", None, "S"),)),
+        Message.user("q"),
     ]
     prepared = _openai_adapter()._prepare_messages(history)
     assert all("tool_call_id" not in m for m in prepared)
@@ -238,18 +247,46 @@ _WELL_FORMED_CALL = {
 @pytest.mark.parametrize(
     "history, index",
     [
-        ([Message(role="user", content="q", tool_calls=[_WELL_FORMED_CALL])], 0),
         (
             [
-                Message(role="system", content="s", tool_calls=[_WELL_FORMED_CALL]),
-                Message(role="user", content="q"),
+                Message(
+                    role="user",
+                    content=(
+                        TextBlock("q"),
+                        ToolCallBlock(
+                            _WELL_FORMED_CALL["id"],
+                            _WELL_FORMED_CALL["function"]["name"],
+                            _WELL_FORMED_CALL["function"]["arguments"],
+                        ),
+                    ),
+                )
             ],
             0,
         ),
         (
             [
-                Message(role="user", content="q"),
-                Message(role="user", content="q2", tool_calls=[{"foo": 1}]),
+                Message(
+                    role="system",
+                    content=(
+                        TextBlock("s"),
+                        ToolCallBlock(
+                            _WELL_FORMED_CALL["id"],
+                            _WELL_FORMED_CALL["function"]["name"],
+                            _WELL_FORMED_CALL["function"]["arguments"],
+                        ),
+                    ),
+                ),
+                Message.user("q"),
+            ],
+            0,
+        ),
+        (
+            [
+                Message.user("q"),
+                Message(
+                    role="user",
+                    content=(TextBlock("q2"), ToolCallBlock("c1", "calc", {"x": 1})),
+                ),
             ],
             1,
         ),
@@ -265,13 +302,27 @@ def test_tool_calls_on_a_non_assistant_message_are_refused(guard, history, index
 
 def test_tool_calls_on_a_tool_message_are_refused():
     history = [
-        Message(role="user", content="q"),
-        Message(role="assistant", content="", tool_calls=[_WELL_FORMED_CALL]),
+        Message.user("q"),
+        Message(
+            role="assistant",
+            content=(
+                ToolCallBlock(
+                    _WELL_FORMED_CALL["id"],
+                    _WELL_FORMED_CALL["function"]["name"],
+                    _WELL_FORMED_CALL["function"]["arguments"],
+                ),
+            ),
+        ),
         Message(
             role="tool",
-            content="r",
-            tool_call_id="call_1",
-            tool_calls=[_WELL_FORMED_CALL],
+            content=(
+                ToolResultBlock("call_1", None, "r"),
+                ToolCallBlock(
+                    _WELL_FORMED_CALL["id"],
+                    _WELL_FORMED_CALL["function"]["name"],
+                    _WELL_FORMED_CALL["function"]["arguments"],
+                ),
+            ),
         ),
     ]
     with pytest.raises(ConfigurationError, match="refused message 2"):
@@ -286,7 +337,19 @@ def test_ollama_emits_tool_calls_only_on_an_assistant_message():
     # message's tool_calls still never reach the payload.
     adapter._checked_messages = lambda messages: messages  # type: ignore[method-assign]
     payload = adapter._payload_body(
-        [Message(role="user", content="q", tool_calls=[_WELL_FORMED_CALL])],
+        [
+            Message(
+                role="user",
+                content=(
+                    TextBlock("q"),
+                    ToolCallBlock(
+                        _WELL_FORMED_CALL["id"],
+                        _WELL_FORMED_CALL["function"]["name"],
+                        _WELL_FORMED_CALL["function"]["arguments"],
+                    ),
+                ),
+            )
+        ],
         False,
         adapter._payload_options({}),
     )
@@ -302,29 +365,62 @@ def test_huggingface_emits_tool_calls_only_on_an_assistant_message():
 
     prepared = HuggingFaceAdapter._prepare_messages(
         _Unchecked(),
-        [Message(role="user", content="q", tool_calls=[{"foo": 1}])],
+        [
+            Message(
+                role="user",
+                content=(TextBlock("q"), ToolCallBlock("c1", "calc", {"x": 1})),
+            )
+        ],
     )
     assert prepared == [{"role": "user", "content": "q"}]
 
 
-def test_a_hostile_session_record_with_user_tool_calls_is_refused_typed():
-    import asyncio
-
+def _stored_record(version, *messages):
     from fairlib.core.session import SessionRecord
-    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 
-    record = SessionRecord.from_dict(
+    return SessionRecord.from_dict(
         {
-            "version": 3,
+            "version": version,
             "session_id": "s",
             "status": "idle",
             "created_at": "2026-01-01T00:00:00+00:00",
             "updated_at": "2026-01-01T00:00:00+00:00",
             "checkpoints": [],
             "metadata": {},
-            "messages": [{"role": "user", "content": "hi", "tool_calls": [{"foo": 1}]}],
+            "messages": list(messages),
         }
+    )
+
+
+def test_a_hostile_session_record_with_user_tool_calls_is_refused_typed():
+    import asyncio
+
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    record = _stored_record(
+        4,
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "hi"},
+                {"type": "tool_call", "id": "c1", "name": "f", "arguments": {}},
+            ],
+        },
     )
     adapter = OllamaAdapter(model_name="test-model")
     with pytest.raises(ConfigurationError, match="refused message 0"):
         asyncio.run(adapter.ainvoke(list(record.messages)))
+
+
+@pytest.mark.parametrize(
+    ("model", "shown"),
+    [(_ToolResultsSelf, "no tool_call_id"), (_GuardOnlySelf, "tool_results")],
+)
+def test_an_older_tool_turn_left_unpaired_is_refused_typed_when_used(model, shown):
+    record = _stored_record(
+        3,
+        {"role": "user", "content": "q"},
+        {"role": "tool", "content": "42", "tool_call_id": "c1", "name": "calc"},
+    )
+    with pytest.raises(ConfigurationError, match=shown):
+        AbstractChatModel._checked_messages(model(), list(record.messages))

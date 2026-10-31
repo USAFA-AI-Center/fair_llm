@@ -56,9 +56,8 @@ class _DeterministicLLM:
 
     async def ainvoke(self, prompt):
         self.calls += 1
-        return Message(
-            role="assistant",
-            content="Summary of dialog covering quadratic-minimum tutoring.",
+        return Message.assistant(
+            "Summary of dialog covering quadratic-minimum tutoring."
         )
 
     def bind_event_bus(self, bus):
@@ -104,10 +103,10 @@ class _ScriptedPlanner:
 
     def format_turn_for_memory(self, plan_result):
         if isinstance(plan_result, FinalAnswer):
-            return Message(role="assistant", content=plan_result.text)
+            return Message.assistant(plan_result.text)
         # Tuple form not used in this test
         thought, action = plan_result
-        return Message(role="assistant", content=thought.text)
+        return Message.assistant(thought.text)
 
 
 class _NoopExecutor:
@@ -208,19 +207,10 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
         state["calls_this_turn"] = 0
 
         if turn_index == _PINNED_INDEX:
-            memory.add_message(
-                Message(
-                    role="user",
-                    content=_PINNED_CONTENT,
-                    importance="pinned",
-                )
-            )
+            memory.add_message(Message.user(_PINNED_CONTENT, importance="pinned"))
             continue  # pinning turn does not run an agent attempt
 
-        student_input = Message(
-            role="user",
-            content=f"Student turn {turn_index} input.",
-        )
+        student_input = Message.user(f"Student turn {turn_index} input.")
 
         # Every turn passes the validator; rejection turns retry once and
         # then succeed. Neither path raises ValidatorRejectedError.
@@ -278,19 +268,19 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
     )
     # The summary content must also not echo validator-feedback markers.
     for ev in summary_events:
-        assert "validator" not in ev.summary.content.lower() or (
-            "validator" in ev.summary.content.lower()
-            and "tutoring" in ev.summary.content.lower()
+        assert "validator" not in ev.summary.text.lower() or (
+            "validator" in ev.summary.text.lower()
+            and "tutoring" in ev.summary.text.lower()
         ), "unexpected feedback-style content in summary"
 
     # Assertion (3): pinned constraint survived every summarization.
     pinned_in_memory = [m for m in memory.history if m.importance == "pinned"]
-    assert any(m.content == _PINNED_CONTENT for m in pinned_in_memory), (
+    assert any(m.text == _PINNED_CONTENT for m in pinned_in_memory), (
         "pinned HARD CONSTRAINT message was not preserved in final memory"
     )
     # And the pinned content must not appear in any summary message.
     for ev in summary_events:
-        assert _PINNED_CONTENT not in ev.summary.content, (
+        assert _PINNED_CONTENT not in ev.summary.text, (
             "pinned content leaked into a summarization"
         )
 

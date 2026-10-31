@@ -78,7 +78,7 @@ class MailboxCommunicator(AbstractCommunicator):
     def send_message(self, recipient_agent_id: str, message: Message) -> None:
         print(
             f"  [mailbox] {message.role} message for {recipient_agent_id}: "
-            f"{message.content}"
+            f"{message.text}"
         )
         if recipient_agent_id not in self.mailboxes:
             self.mailboxes[recipient_agent_id] = deque()
@@ -146,7 +146,7 @@ async def main() -> None:
             print("  A message")
         print(f"  role:    {message.role}")
         print(f"  name:    {message.name}")
-        print(f"  content: {message.content}")
+        print(f"  content: {message.text}")
         print("  metadata:")
         for key, value in message.metadata.items():
             print(f"    {key}: {value}")

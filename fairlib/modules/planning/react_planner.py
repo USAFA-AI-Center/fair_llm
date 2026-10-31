@@ -973,7 +973,7 @@ class ReActPlanner(AbstractPlanner):
             usage = streamed.usage
         else:
             response_message = await self.llm.ainvoke(prepared, **options)
-            content = response_message.content
+            content = response_message.text
             usage = reply_usage(response_message)
         # A missing or non-string completion is refused before any reader
         # runs, whatever the reply format and the count.
@@ -1508,12 +1508,11 @@ class ReActPlanner(AbstractPlanner):
                 )
             final_input = final_answer_tool_input(exact_str(text))
             if key_value:
-                return Message(
-                    role="assistant",
-                    usage=step.usage,
-                    content=key_value_turn_text(
+                return Message.assistant(
+                    key_value_turn_text(
                         "(final answer)", FINAL_ANSWER_TOOL, json.dumps(final_input)
                     ),
+                    usage=step.usage,
                 )
             return self._dump_turn(
                 "(final answer)",
@@ -1556,12 +1555,11 @@ class ReActPlanner(AbstractPlanner):
             and _utf8_encodable(thought)
             and tool_name_refusal(first["tool_name"]) is None
         ):
-            return Message(
-                role="assistant",
-                usage=step.usage,
-                content=key_value_turn_text(
+            return Message.assistant(
+                key_value_turn_text(
                     thought, first["tool_name"], json.dumps(first["tool_input"])
                 ),
+                usage=step.usage,
             )
         return self._dump_turn(thought, stored, step.usage)
 
@@ -1580,7 +1578,7 @@ class ReActPlanner(AbstractPlanner):
             payload["actions"] = actions
         else:
             payload["action"] = actions[0]
-        return Message(role="assistant", content=json.dumps(payload), usage=usage)
+        return Message.assistant(json.dumps(payload), usage=usage)
 
 
 def _quoted_name(name: str) -> str:

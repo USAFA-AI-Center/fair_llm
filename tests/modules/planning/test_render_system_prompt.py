@@ -85,7 +85,7 @@ def test_render_matches_what_plan_sends():
     # With the time line off by default the view and the sent prompt are the
     # same bytes, whole.
     assert system_msg.role == "system"
-    assert rendered == system_msg.content
+    assert rendered == system_msg.text
 
 
 def _rendered(**settings) -> str:
@@ -178,7 +178,7 @@ def test_a_constrained_key_value_call_states_the_rule_once():
         reply_format=ReplyFormat.KEY_VALUE,
     )
     assert planner._call_path().constrained
-    rendered = planner._prepare_and_build_messages([], "hi")[0].content
+    rendered = planner._prepare_and_build_messages([], "hi")[0].text
     _assert_states_the_rule_once(rendered)
 
 

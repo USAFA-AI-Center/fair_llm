@@ -273,7 +273,7 @@ async def main() -> None:
         print("  Observations this turn, as memory holds them:")
         for message in agent.memory.get_history():
             if has_marker(message, OBSERVATION_MARKER_KEY):
-                print(f"    {message.content}")
+                print(f"    {message.text}")
         print(f"Agent: {answer}")
 
     # Hooks passed to arun replace the agent's own for that run, so the

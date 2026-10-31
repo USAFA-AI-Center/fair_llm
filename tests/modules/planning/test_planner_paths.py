@@ -851,7 +851,7 @@ def test_field_text_tool_input_is_refused_typed_and_retried_once_with_no_dispatc
     assert [(e.attempt, e.will_retry) for e in errors] == [(1, True)]
     assert calls == []
     assert len(llm.requests) == 2
-    correction = llm.requests[1][-1].content
+    correction = llm.requests[1][-1].text
     assert _shown_call(kind, "calc", '{"expression": "[expression]"}') in str(
         correction
     )
@@ -964,7 +964,7 @@ class _TextOnlyModel(ReplyModel):
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         index = min(self.calls, len(self.texts) - 1)
         self.calls += 1
-        return Message(role="assistant", content=self.texts[index])
+        return Message.assistant(self.texts[index])
 
 
 _ACTION = {"tool_name": "calc", "tool_input": {"expression": "3*3"}}
@@ -1242,7 +1242,7 @@ def test_a_lone_surrogate_reply_is_retried_and_never_stored(kind):
     assert [(e.attempt, e.will_retry) for e in errors] == [(1, True)]
     assert calls == []
     assert len(llm.requests) == 2
-    assert "lone surrogate" in str(llm.requests[1][-1].content)
+    assert "lone surrogate" in str(llm.requests[1][-1].text)
     assert all(isinstance(step, FinalAnswer) for step in stored)
 
 

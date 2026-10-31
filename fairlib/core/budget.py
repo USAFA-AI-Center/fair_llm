@@ -131,7 +131,7 @@ def estimate_messages_tokens(
     for message in messages:
         try:
             content = (
-                exact_str(message.content) if exact_isinstance(message, Message) else ""
+                exact_str(message.text) if exact_isinstance(message, Message) else ""
             )
         except Exception:  # noqa: BLE001 - message is caller data
             content = ""

@@ -86,13 +86,11 @@ async def test_agent_appends_verification_feedback_on_reject(agent_components):
         ]
     )
     agent_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
+        return_value=Message.assistant("turn")
     )
     agent_components["planner"].format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="user",
-            content=observation,
-            metadata={OBSERVATION_MARKER_KEY: True},
+        side_effect=lambda tool_name, observation, call_id=None: Message.user(
+            observation, metadata={OBSERVATION_MARKER_KEY: True}
         )
     )
     agent_components["tool_executor"].aexecute = AsyncMock(
@@ -106,7 +104,7 @@ async def test_agent_appends_verification_feedback_on_reject(agent_components):
     assert "numeric result" in events[0].feedback
 
     memory_contents = [
-        call.args[0].content
+        call.args[0].text
         for call in agent_components["memory"].add_message.call_args_list
         if isinstance(call.args[0], Message)
     ]
@@ -134,13 +132,11 @@ async def test_agent_leaves_observation_unchanged_when_verifier_passes(
         ]
     )
     agent_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
+        return_value=Message.assistant("turn")
     )
     agent_components["planner"].format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="user",
-            content=observation,
-            metadata={OBSERVATION_MARKER_KEY: True},
+        side_effect=lambda tool_name, observation, call_id=None: Message.user(
+            observation, metadata={OBSERVATION_MARKER_KEY: True}
         )
     )
     agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 4")
@@ -150,7 +146,7 @@ async def test_agent_leaves_observation_unchanged_when_verifier_passes(
     assert events[0].passed is True
 
     memory_contents = [
-        call.args[0].content
+        call.args[0].text
         for call in agent_components["memory"].add_message.call_args_list
         if isinstance(call.args[0], Message)
     ]
@@ -180,13 +176,11 @@ async def test_agent_batch_verifies_each_succeeded_outcome(agent_components):
         side_effect=[batch, FinalAnswer(text="done")]
     )
     agent_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
+        return_value=Message.assistant("turn")
     )
     agent_components["planner"].format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="user",
-            content=observation,
-            metadata={OBSERVATION_MARKER_KEY: True},
+        side_effect=lambda tool_name, observation, call_id=None: Message.user(
+            observation, metadata={OBSERVATION_MARKER_KEY: True}
         )
     )
     agent_components["tool_executor"].aexecute_batch = AsyncMock(
@@ -227,7 +221,7 @@ async def test_action_verifier_error_aborts_run(agent_components):
         return_value=ToolCallBatch(thought=thought, actions=(action,))
     )
     agent_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
+        return_value=Message.assistant("turn")
     )
     agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 2")
 
@@ -264,13 +258,11 @@ async def test_verifier_cannot_mutate_tool_input_used_by_loop_guard(
         ]
     )
     agent_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
+        return_value=Message.assistant("turn")
     )
     agent_components["planner"].format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="user",
-            content=observation,
-            metadata={OBSERVATION_MARKER_KEY: True},
+        side_effect=lambda tool_name, observation, call_id=None: Message.user(
+            observation, metadata={OBSERVATION_MARKER_KEY: True}
         )
     )
     agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 2")
@@ -313,13 +305,11 @@ async def test_a_stateful_verifier_object_is_called_once_per_successful_outcome(
         side_effect=[batch, FinalAnswer(text="done")]
     )
     agent_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
+        return_value=Message.assistant("turn")
     )
     agent_components["planner"].format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="user",
-            content=observation,
-            metadata={OBSERVATION_MARKER_KEY: True},
+        side_effect=lambda tool_name, observation, call_id=None: Message.user(
+            observation, metadata={OBSERVATION_MARKER_KEY: True}
         )
     )
     agent_components["tool_executor"].aexecute_batch = AsyncMock(
@@ -385,13 +375,11 @@ async def test_a_persistent_verification_rejection_counts_every_call_failed(
 
     agent_components["planner"].aplan = AsyncMock(side_effect=_plan)
     agent_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
+        return_value=Message.assistant("turn")
     )
     agent_components["planner"].format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="user",
-            content=observation,
-            metadata={OBSERVATION_MARKER_KEY: True},
+        side_effect=lambda tool_name, observation, call_id=None: Message.user(
+            observation, metadata={OBSERVATION_MARKER_KEY: True}
         )
     )
     agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 2")
@@ -420,7 +408,7 @@ async def test_malformed_verifier_return_becomes_action_verification_error(
         return_value=ToolCallBatch(thought=thought, actions=(action,))
     )
     agent_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
+        return_value=Message.assistant("turn")
     )
     agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 2")
 
@@ -446,7 +434,7 @@ async def test_non_str_feedback_becomes_action_verification_error(agent_componen
         return_value=ToolCallBatch(thought=thought, actions=(action,))
     )
     agent_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
+        return_value=Message.assistant("turn")
     )
     agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 2")
 
@@ -475,13 +463,11 @@ async def test_verification_event_carries_call_id(agent_components):
         ]
     )
     agent_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
+        return_value=Message.assistant("turn")
     )
     agent_components["planner"].format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="user",
-            content=observation,
-            metadata={OBSERVATION_MARKER_KEY: True},
+        side_effect=lambda tool_name, observation, call_id=None: Message.user(
+            observation, metadata={OBSERVATION_MARKER_KEY: True}
         )
     )
     agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 4")
@@ -507,13 +493,11 @@ async def test_no_verifier_observation_path_matches_baseline(agent_components):
             ]
         )
         agent_components["planner"].format_turn_for_memory = MagicMock(
-            return_value=Message(role="assistant", content="turn")
+            return_value=Message.assistant("turn")
         )
         agent_components["planner"].format_observation_for_memory = MagicMock(
-            side_effect=lambda tool_name, observation, call_id=None: Message(
-                role="user",
-                content=observation,
-                metadata={OBSERVATION_MARKER_KEY: True},
+            side_effect=lambda tool_name, observation, call_id=None: Message.user(
+                observation, metadata={OBSERVATION_MARKER_KEY: True}
             )
         )
         agent_components["tool_executor"].aexecute = AsyncMock(return_value=observation)
@@ -523,7 +507,7 @@ async def test_no_verifier_observation_path_matches_baseline(agent_components):
     baseline = _build_agent(agent_components)
     await baseline.arun("compute")
     baseline_obs = [
-        call.args[0].content
+        call.args[0].text
         for call in agent_components["memory"].add_message.call_args_list
         if isinstance(call.args[0], Message)
         and call.args[0].metadata.get(OBSERVATION_MARKER_KEY) is True
@@ -535,7 +519,7 @@ async def test_no_verifier_observation_path_matches_baseline(agent_components):
     no_verifier.events.subscribe(ActionVerificationEvent, events.append)
     await no_verifier.arun("compute")
     no_verifier_obs = [
-        call.args[0].content
+        call.args[0].text
         for call in agent_components["memory"].add_message.call_args_list
         if isinstance(call.args[0], Message)
         and call.args[0].metadata.get(OBSERVATION_MARKER_KEY) is True
@@ -573,13 +557,11 @@ async def test_verification_feedback_truncated_in_observation(
         ]
     )
     agent_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
+        return_value=Message.assistant("turn")
     )
     agent_components["planner"].format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="user",
-            content=observation,
-            metadata={OBSERVATION_MARKER_KEY: True},
+        side_effect=lambda tool_name, observation, call_id=None: Message.user(
+            observation, metadata={OBSERVATION_MARKER_KEY: True}
         )
     )
     agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 2")
@@ -590,7 +572,7 @@ async def test_verification_feedback_truncated_in_observation(
     assert len(events[0].feedback) == 500
 
     memory_contents = [
-        call.args[0].content
+        call.args[0].text
         for call in agent_components["memory"].add_message.call_args_list
         if isinstance(call.args[0], Message)
         and call.args[0].metadata.get(OBSERVATION_MARKER_KEY) is True
@@ -694,13 +676,11 @@ async def test_a_verification_rejection_is_logged_as_an_observation_not_an_error
         ]
     )
     agent_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
+        return_value=Message.assistant("turn")
     )
     agent_components["planner"].format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="user",
-            content=observation,
-            metadata={OBSERVATION_MARKER_KEY: True},
+        side_effect=lambda tool_name, observation, call_id=None: Message.user(
+            observation, metadata={OBSERVATION_MARKER_KEY: True}
         )
     )
     agent_components["tool_executor"].aexecute = AsyncMock(
@@ -765,13 +745,11 @@ def _report_agent(comps, *, max_observation_chars=None, **kwargs):
         ]
     )
     comps["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
+        return_value=Message.assistant("turn")
     )
     comps["planner"].format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="user",
-            content=observation,
-            metadata={OBSERVATION_MARKER_KEY: True},
+        side_effect=lambda tool_name, observation, call_id=None: Message.user(
+            observation, metadata={OBSERVATION_MARKER_KEY: True}
         )
     )
     return _build_agent(comps, **kwargs), tool

@@ -81,7 +81,7 @@ def _unreadable(
     usage: Optional[Usage], what: str
 ) -> Tuple[Message, Optional[DegradedResponse]]:
     """The empty reply and the MALFORMED_RESPONSE failure, carrying usage, for a reply with what."""
-    return Message(role="assistant", content="", usage=usage), (
+    return Message.assistant("", usage=usage), (
         DegradedResponse.for_kind(
             DegradedResponse.Kind.MALFORMED_RESPONSE,
             f"openai: the reply carries {what}",
@@ -112,7 +112,7 @@ def _reply_message(
         return _unreadable(usage, "no choice")
     response_message = getattr(list.__getitem__(choices, 0), "message", _ABSENT)
     if response_message is None:
-        return Message(role="assistant", content="", usage=usage), None
+        return Message.assistant("", usage=usage), None
     content = getattr(response_message, "content", _ABSENT)
     if response_message is _ABSENT or content is _ABSENT:
         return _unreadable(usage, "a choice the adapter cannot read")
@@ -120,10 +120,8 @@ def _reply_message(
         getattr(response_message, "refusal", None), "openai", usage=usage
     )
     text = exact_str(content) if exact_isinstance(content, str) else ""
-    reply = Message(
-        role="assistant",
-        content=reply_without_added_nulls(text, prepared, "openai", emit),
-        usage=usage,
+    reply = Message.assistant(
+        reply_without_added_nulls(text, prepared, "openai", emit), usage=usage
     )
     return reply, refused
 
@@ -229,7 +227,7 @@ class OpenAIAdapter(AbstractChatModel):
         for msg in messages:
             msg_dict: Dict[str, Any] = {
                 "role": msg.role,
-                "content": msg.content or "",
+                "content": msg.text or "",
             }
             if msg.name:
                 msg_dict["name"] = msg.name
@@ -358,7 +356,7 @@ class OpenAIAdapter(AbstractChatModel):
                 if text and held:
                     parts.append(text)
                 elif text:
-                    yield Message(role="assistant", content=text)
+                    yield Message.assistant(text)
         except Exception as e:
             raise DegradedResponse.classify(e, provider="openai") from e
         refused = refused_reply(tally.refusal(), "openai", usage=tally.usage())
@@ -368,10 +366,10 @@ class OpenAIAdapter(AbstractChatModel):
             whole = reply_without_added_nulls(
                 "".join(parts), prepared, "openai", self._emit_event
             )
-            yield Message(role="assistant", content=whole or "")
+            yield Message.assistant(whole or "")
         usage = tally.usage()
         if usage is not None:
-            yield Message(role="assistant", content="", usage=usage)
+            yield Message.assistant("", usage=usage)
 
     async def astream(
         self, messages: List[Message], **kwargs: Any
@@ -409,7 +407,7 @@ class OpenAIAdapter(AbstractChatModel):
                     if text and held:
                         parts.append(text)
                     elif text:
-                        yield Message(role="assistant", content=text)
+                        yield Message.assistant(text)
             except Exception as e:
                 raise DegradedResponse.classify(e, provider="openai") from e
             refused = refused_reply(tally.refusal(), "openai", usage=tally.usage())
@@ -419,10 +417,10 @@ class OpenAIAdapter(AbstractChatModel):
                 whole = reply_without_added_nulls(
                     "".join(parts), prepared, "openai", self._emit_event
                 )
-                yield Message(role="assistant", content=whole or "")
+                yield Message.assistant(whole or "")
             usage = tally.usage()
             if usage is not None:
-                yield Message(role="assistant", content="", usage=usage)
+                yield Message.assistant("", usage=usage)
 
         async for msg in self._resilience.stream_async(_call):
             yield msg

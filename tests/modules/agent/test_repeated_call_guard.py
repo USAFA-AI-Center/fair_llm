@@ -32,8 +32,10 @@ from fairlib.core.message import (
     Action,
     FinalAnswer,
     Message,
+    TextBlock,
     Thought,
     ToolCallBatch,
+    ToolCallBlock,
     current_request_index,
     has_marker,
     tool_turn_violation,
@@ -71,16 +73,16 @@ class _Model(AbstractChatModel):
         self._tool_results = tool_results
 
     def invoke(self, messages, **kwargs):
-        return Message(role="assistant", content="")
+        return Message.assistant("")
 
     async def ainvoke(self, messages, **kwargs):
-        return Message(role="assistant", content="")
+        return Message.assistant("")
 
     def stream(self, messages, **kwargs):
-        yield Message(role="assistant", content="")
+        yield Message.assistant("")
 
     async def astream(self, messages, **kwargs):
-        yield Message(role="assistant", content="")
+        yield Message.assistant("")
 
     def get_model_capabilities(self) -> ModelCapabilities:
         return ModelCapabilities(
@@ -114,9 +116,9 @@ class _StepsPlanner(AbstractPlanner):
 
     def format_turn_for_memory(self, step) -> Message:
         if isinstance(step, FinalAnswer):
-            return Message(role="assistant", content=f"final:{step.text}")
+            return Message.assistant(f"final:{step.text}")
         names = ",".join(f"{a.tool_name}({a.tool_input})" for a in step.actions)
-        return Message(role="assistant", content=f"calls:{names}")
+        return Message.assistant(f"calls:{names}")
 
 
 class _NativeStepsPlanner(_StepsPlanner):
@@ -127,26 +129,20 @@ class _NativeStepsPlanner(_StepsPlanner):
             return super().format_turn_for_memory(step)
         return Message(
             role="assistant",
-            content=step.thought.text,
-            tool_calls=[
-                {
-                    "id": action.call_id,
-                    "type": "function",
-                    "function": {
-                        "name": action.tool_name,
-                        "arguments": {"input": action.tool_input},
-                    },
-                }
-                for action in step.actions
-            ],
+            content=(
+                TextBlock(step.thought.text),
+                *(
+                    ToolCallBlock(
+                        action.call_id, action.tool_name, {"input": action.tool_input}
+                    )
+                    for action in step.actions
+                ),
+            ),
         )
 
     def format_observation_for_memory(self, tool_name, observation, call_id=None):
-        return Message(
-            role="tool",
-            content=observation,
-            tool_call_id=call_id,
-            metadata={OBSERVATION_MARKER_KEY: True},
+        return Message.tool_result(
+            call_id, observation, metadata={OBSERVATION_MARKER_KEY: True}
         )
 
 
@@ -313,13 +309,13 @@ async def test_each_trip_commits_one_marked_note_after_the_turn_observations():
     assert [i for i, m in enumerate(history) if m in notes] == [7, 10]
     for note in notes:
         assert note.role == "user"
-        assert note.content == _sentence("lookup")
+        assert note.text == _sentence("lookup")
         assert dict(note.metadata) == {CORRECTION_MARKER_KEY: True}
     # The note follows its turn's observation, and the observation is the
     # tool's own block, unchanged.
     assert has_marker(history[6], OBSERVATION_MARKER_KEY)
-    assert "value of a" in history[6].content
-    assert _sentence("lookup") not in history[6].content
+    assert "value of a" in history[6].text
+    assert _sentence("lookup") not in history[6].text
     assert len(heard) == len(notes)
 
 
@@ -357,8 +353,8 @@ async def test_a_batch_turn_gets_one_note_with_one_sentence_per_repeated_call():
     assert await agent.arun("go") == "done"
     history = await agent.memory.aget_history()
     (note,) = _notes(history)
-    assert note.content == "\n".join([_sentence("lookup"), _sentence("lookup")])
-    assert note.content == repeated_call_note(["lookup", "lookup"])
+    assert note.text == "\n".join([_sentence("lookup"), _sentence("lookup")])
+    assert note.text == repeated_call_note(["lookup", "lookup"])
     # The note comes after all three observations of the turn.
     assert [m.role for m in history[4:9]] == [
         "assistant",
@@ -382,7 +378,7 @@ async def test_a_batch_note_names_each_repeated_tool_in_call_order():
     agent = _agent([_turn(fail, A), _turn(A, fail)])
     assert await agent.arun("go") == "done"
     (note,) = _notes(await agent.memory.aget_history())
-    assert note.content == f"{_sentence('lookup')}\n{_sentence('failing')}"
+    assert note.text == f"{_sentence('lookup')}\n{_sentence('failing')}"
 
 
 @pytest.mark.asyncio
@@ -413,7 +409,7 @@ async def test_the_post_tool_hook_and_the_verifier_see_the_tool_text_unchanged()
     assert seen_by_verifier == ["value of a (seen 1)", "value of a (seen 2)"]
     assert [e.count for e in heard] == [2]
     history = await agent.memory.aget_history()
-    assert [n.content for n in _notes(history)] == [_sentence("lookup")]
+    assert [n.text for n in _notes(history)] == [_sentence("lookup")]
 
 
 @pytest.mark.asyncio
@@ -430,7 +426,7 @@ async def test_the_note_survives_a_session_save_and_load(tmp_path: Path):
     assert history == await agent.memory.aget_history()
     (note,) = _notes(history)
     assert note.role == "user"
-    assert note.content == _sentence("lookup")
+    assert note.text == _sentence("lookup")
     assert dict(note.metadata) == {CORRECTION_MARKER_KEY: True}
 
 
@@ -452,7 +448,7 @@ async def test_current_request_index_skips_the_note():
     note_at = history.index(_notes(history)[0])
     request_at = current_request_index(history[: note_at + 1])
     assert request_at == 0
-    assert history[request_at].content == "go"
+    assert history[request_at].text == "go"
 
 
 @pytest.mark.asyncio
@@ -474,7 +470,7 @@ async def test_the_note_follows_native_tool_turns_without_breaking_them():
         "user",
         "assistant",
     ]
-    assert history[5].content == _sentence("lookup")
+    assert history[5].text == _sentence("lookup")
     assert dict(history[5].metadata) == {CORRECTION_MARKER_KEY: True}
     assert tool_turn_violation(history) is None
     assert [e.count for e in heard] == [2]
@@ -503,8 +499,8 @@ async def test_a_refused_call_that_repeats_with_the_same_refusal_trips(
     assert [(e.step, e.count) for e in heard] == [(2, 2)]
     history = await agent.memory.aget_history()
     (note,) = _notes(history)
-    assert note.content == _sentence("edit_file")
-    assert "Error in tool 'edit_file'" in history[history.index(note) - 1].content
+    assert note.text == _sentence("edit_file")
+    assert "Error in tool 'edit_file'" in history[history.index(note) - 1].text
     assert (tmp_path / "a.py").read_text() == "x = 1\n"
 
 

@@ -24,7 +24,11 @@ from fairlib.conformance import (
     CheckStatus,
     acheck_chat_model_conformance,
 )
-from fairlib.core.message import Message
+from fairlib.core.message import (
+    MediaBlock,
+    Message,
+    TextBlock,
+)
 from fairlib.modules.mal.huggingface_adapter import GRAMMAR_INSTALLED
 
 _MODULE = "fairlib.modules.mal.huggingface_adapter"
@@ -186,8 +190,10 @@ def test_huggingface_adapter_conforms(do_sample):
             failure_mode=failure_mode,
             vision_sample=Message(
                 role="user",
-                content="what is in this image?",
-                images=(b"\xff\xd8\xffconformance-frame",),
+                content=(
+                    TextBlock("what is in this image?"),
+                    MediaBlock("image/png", b"\xff\xd8\xffconformance-frame"),
+                ),
             ),
             timeout_seconds=10,
             construction_stop_case=construction_stop_case,

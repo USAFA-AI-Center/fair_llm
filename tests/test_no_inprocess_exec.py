@@ -95,6 +95,15 @@ def _sources() -> list[Path]:
     return sorted(FAIRLIB.rglob("*.py"))
 
 
+def _is_message_factory(node: ast.Attribute) -> bool:
+    """Whether node is Message.system, the factory for a system turn, not os.system."""
+    return (
+        node.attr == "system"
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "Message"
+    )
+
+
 def _is_builtins(node: ast.AST, modules: frozenset[str]) -> bool:
     """Whether node reaches the builtins module or its namespace.
 
@@ -456,7 +465,11 @@ def _process_sites(tree: ast.AST) -> list[tuple[int, str]]:
                 for alias in node.names
                 if alias.name in PROCESS_CALLS
             )
-        elif isinstance(node, ast.Attribute) and node.attr in PROCESS_CALLS:
+        elif (
+            isinstance(node, ast.Attribute)
+            and node.attr in PROCESS_CALLS
+            and not _is_message_factory(node)
+        ):
             found.append((node.lineno, f".{node.attr}"))
         elif (
             isinstance(node, ast.Call)
@@ -509,3 +522,10 @@ def test_only_the_known_files_start_processes() -> None:
 )
 def test_the_process_scan_catches_every_spelling(source: str, spelling: str) -> None:
     assert [name for _, name in _process_sites(ast.parse(source))] == [spelling]
+
+
+def test_the_message_factory_for_a_system_turn_starts_no_process() -> None:
+    assert _process_sites(ast.parse("Message.system('x')")) == []
+    assert [name for _, name in _process_sites(ast.parse("messages.system('x')"))] == [
+        ".system"
+    ]

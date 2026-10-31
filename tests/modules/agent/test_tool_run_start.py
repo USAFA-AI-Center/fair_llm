@@ -59,7 +59,7 @@ class _ScriptedModel(ReplyModel):
             self.probe()
         reply = self.replies[self.calls % len(self.replies)]
         self.calls += 1
-        return Message(role="assistant", content=reply)
+        return Message.assistant(reply)
 
 
 class _Input(BaseModel):
@@ -142,7 +142,7 @@ def test_a_resumed_run_starts_its_tools_too():
     tool = _RunScopedTool("tool")
     model = _ScriptedModel(_final("ok"))
     agent = _agent(model, tool, stateless=False)
-    agent.memory.add_message(Message(role="user", content="restored request"))
+    agent.memory.add_message(Message.user("restored request"))
     assert asyncio.run(agent.arun("restored request", resume=True)) == "ok"
     assert len(tool.run_ids) == 1
 

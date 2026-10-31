@@ -309,12 +309,12 @@ def test_model_capability_enforced_on_planner():
 
         def stream(self, messages, **kwargs):
             self._enforce_model_capability()
-            yield Message(role="assistant", content="")
+            yield Message.assistant("")
 
         async def astream(self, messages, **kwargs):
             self._enforce_model_capability()
             if False:  # pragma: no cover
-                yield Message(role="assistant", content="")
+                yield Message.assistant("")
             return
 
         def get_model_capabilities(self) -> ModelCapabilities:
@@ -496,18 +496,18 @@ def test_model_capability_blocks_grading_tool_ainvoke(tmp_path):
 
         def invoke(self, messages, **kwargs):
             self._enforce_model_capability()
-            return Message(role="assistant", content=grade_json)
+            return Message.assistant(grade_json)
 
         async def ainvoke(self, messages, **kwargs):
             self._enforce_model_capability()
-            return Message(role="assistant", content=grade_json)
+            return Message.assistant(grade_json)
 
         def stream(self, messages, **kwargs):
-            yield Message(role="assistant", content=grade_json)
+            yield Message.assistant(grade_json)
 
         async def astream(self, messages, **kwargs):
             if False:  # pragma: no cover
-                yield Message(role="assistant", content=grade_json)
+                yield Message.assistant(grade_json)
             return
 
         def get_model_capabilities(self) -> ModelCapabilities:
@@ -855,7 +855,7 @@ def test_a_denied_direct_model_call_publishes_one_capability_denied_event():
     )
     with security_manager_scope(security):
         with pytest.raises(CapabilityDeniedError):
-            asyncio.run(llm.ainvoke([Message(role="user", content="hi")]))
+            asyncio.run(llm.ainvoke([Message.user("hi")]))
 
     assert len(denials) == 1
     assert denials[0].grant_kind == "model"

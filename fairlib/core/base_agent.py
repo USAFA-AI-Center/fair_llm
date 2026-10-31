@@ -309,7 +309,7 @@ class BaseAgent(ABC):
                 raise InvalidAgentInputError(
                     f"Expected a user Message at the agent entry point, got role={user_input.role!r}."
                 )
-            return user_input.content
+            return user_input.text
         return str(user_input)
 
     def save_state(

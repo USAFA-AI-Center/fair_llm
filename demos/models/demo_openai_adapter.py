@@ -40,23 +40,21 @@ async def main() -> None:
     llm = OpenAIAdapter(model_name=os.environ.get("FAIR_LLM_DEMO_MODEL", "gpt-4o"))
 
     messages = [
-        Message(role="system", content="You are a concise assistant."),
-        Message(
-            role="user", content="What is a large language model, in one sentence?"
-        ),
+        Message.system("You are a concise assistant."),
+        Message.user("What is a large language model, in one sentence?"),
     ]
     print("--- ainvoke ---")
     reply = await llm.ainvoke(messages)
-    print(reply.content)
+    print(reply.text)
 
     messages = [
         *messages,
         reply,
-        Message(role="user", content="Give one example of a task it does well."),
+        Message.user("Give one example of a task it does well."),
     ]
     print("\n--- astream ---")
     async for chunk in llm.astream(messages):
-        print(chunk.content, end="", flush=True)
+        print(chunk.text, end="", flush=True)
     print()
 
 

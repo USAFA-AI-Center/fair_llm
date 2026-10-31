@@ -917,7 +917,7 @@ def test_a_tool_whose_private_model_has_no_bus_publishes_one_denial() -> None:
             with security_manager_scope(
                 BasicSecurityManager(capability_bag=CapabilityBag())
             ):
-                await private.ainvoke([Message(role="user", content="q")])
+                await private.ainvoke([Message.user("q")])
             return TextResult(result="unreachable")
 
     executor = _executor(_PrivateModelTool())

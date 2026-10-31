@@ -50,8 +50,8 @@ class TestKeyValueFormat:
         msg = p.format_turn_for_memory(
             ToolCallBatch(thought=Thought(text="run it"), actions=(original,))
         )
-        assert msg.content.startswith("Thought: run it\nAction:\n")
-        parsed = p._parse_response(msg.content)
+        assert msg.text.startswith("Thought: run it\nAction:\n")
+        parsed = p._parse_response(msg.text)
         assert isinstance(parsed, ToolCallBatch)
         assert parsed.actions[0].tool_input == original.tool_input
         assert parsed.actions[0].tool_name == original.tool_name
@@ -62,11 +62,11 @@ class TestKeyValueFormat:
         p = _make_key_value_planner()
         original = FinalAnswer(text="First point.\nSecond point.\nThird point.")
         msg = p.format_turn_for_memory(original)
-        assert msg.content.startswith("Thought: (final answer)\nAction:\n")
-        assert msg.content.endswith(
+        assert msg.text.startswith("Thought: (final answer)\nAction:\n")
+        assert msg.text.endswith(
             'tool_input: {"text": "First point.\\nSecond point.\\nThird point."}'
         )
-        parsed = p._parse_response(msg.content)
+        parsed = p._parse_response(msg.text)
         assert isinstance(parsed, FinalAnswer)
         assert parsed.text == original.text
 
@@ -79,10 +79,10 @@ class TestKeyValueFormat:
         msg = p.format_turn_for_memory(
             ToolCallBatch(thought=Thought(text="pair up"), actions=(original,))
         )
-        assert msg.content == (
+        assert msg.text == (
             'Thought: pair up\nAction:\ntool_name: pair\ntool_input: {"a": 1, "b": "x"}'
         )
-        parsed = p._parse_response(msg.content)
+        parsed = p._parse_response(msg.text)
         assert isinstance(parsed, ToolCallBatch)
         assert parsed.actions[0].tool_input == original.tool_input
 
@@ -95,7 +95,7 @@ class TestKeyValueFormat:
                 actions=(Action(tool_name="calc", tool_input={"expression": "2+2"}),),
             )
         )
-        assert msg.content == (
+        assert msg.text == (
             "Thought: use calc\nAction:\ntool_name: calc\n"
             'tool_input: {"expression": "2+2"}'
         )
@@ -110,7 +110,7 @@ class TestReActPlannerFormat:
                 actions=(Action(tool_name="safe_calculator", tool_input="2+2"),),
             )
         )
-        payload = json.loads(msg.content)
+        payload = json.loads(msg.text)
         assert payload["thought"] == "calc"
         assert payload["action"]["tool_name"] == "safe_calculator"
         assert payload["action"]["tool_input"] == "2+2"
@@ -118,7 +118,7 @@ class TestReActPlannerFormat:
     def test_final_answer_json_shape(self):
         p = _make_json_planner()
         msg = p.format_turn_for_memory(FinalAnswer(text="done"))
-        payload = json.loads(msg.content)
+        payload = json.loads(msg.text)
         assert payload["action"]["tool_name"] == "final_answer"
         assert payload["action"]["tool_input"] == {"text": "done"}
 
@@ -131,7 +131,7 @@ class TestReActPlannerFormat:
         msg = p.format_turn_for_memory(
             ToolCallBatch(thought=original_thought, actions=(original_action,))
         )
-        parsed = p._parse_response(msg.content)
+        parsed = p._parse_response(msg.text)
         assert isinstance(parsed, ToolCallBatch)
         thought, action = parsed.thought, parsed.actions[0]
         assert thought.text == original_thought.text
@@ -140,7 +140,7 @@ class TestReActPlannerFormat:
 
 
 def _reparse(planner, message):
-    return planner._parse_response(message.content)
+    return planner._parse_response(message.text)
 
 
 _PLANNER_MAKERS = [_make_key_value_planner, _make_json_planner, _make_batch_planner]
@@ -172,8 +172,8 @@ def test_a_thought_the_kv_form_cannot_carry_is_stored_as_json_and_reparses(thoug
         actions=(Action(tool_name="safe_calculator", tool_input={"expression": "1"}),),
     )
     message = planner.format_turn_for_memory(step)
-    assert json.loads(message.content)["thought"] == thought
-    parsed = planner._parse_response(message.content)
+    assert json.loads(message.text)["thought"] == thought
+    parsed = planner._parse_response(message.text)
     assert isinstance(parsed, ToolCallBatch)
     assert parsed.actions[0].tool_name == "safe_calculator"
     assert parsed.actions[0].tool_input == {"expression": "1"}
@@ -186,8 +186,8 @@ def test_a_thought_the_kv_form_carries_keeps_the_kv_shape():
         actions=(Action(tool_name="calc", tool_input={"expression": "1"}),),
     )
     message = planner.format_turn_for_memory(step)
-    assert message.content.startswith("Thought: two lines\nof reasoning\nAction:")
-    assert planner._parse_response(message.content).thought.text == (
+    assert message.text.startswith("Thought: two lines\nof reasoning\nAction:")
+    assert planner._parse_response(message.text).thought.text == (
         "two lines\nof reasoning"
     )
 
@@ -202,7 +202,7 @@ def test_a_json_planner_stores_a_deep_tool_input_on_one_line(make):
         thought=Thought(text="t"),
         actions=(Action(tool_name="tool", tool_input={"payload": deep}),),
     )
-    content = planner.format_turn_for_memory(step).content
+    content = planner.format_turn_for_memory(step).text
     assert "\n" not in content
     assert len(content) < 2 * len(json.dumps({"payload": deep}))
 
@@ -232,7 +232,7 @@ def test_a_tool_name_the_kv_form_cannot_carry_is_stored_as_json_and_reparses(
         actions=(Action(tool_name=tool_name, tool_input={"q": "1"}),),
     )
     message = planner.format_turn_for_memory(step)
-    assert json.loads(message.content)["action"]["tool_name"] == tool_name
+    assert json.loads(message.text)["action"]["tool_name"] == tool_name
     assert _reparse(planner, message) == step
 
 
@@ -248,8 +248,8 @@ def test_a_lone_surrogate_in_the_thought_or_name_is_stored_as_json(thought, tool
         actions=(Action(tool_name=tool_name, tool_input={"q": "1"}),),
     )
     message = planner.format_turn_for_memory(step)
-    assert message.content.startswith("{")
-    message.content.encode("utf-8")
+    assert message.text.startswith("{")
+    message.text.encode("utf-8")
 
 
 def test_a_json_led_kv_reply_naming_a_multiline_tool_is_stored_as_json_and_reparses():
@@ -265,5 +265,5 @@ def test_a_json_led_kv_reply_naming_a_multiline_tool_is_stored_as_json_and_repar
     )
     step = planner._parse_response(reply)
     message = planner.format_turn_for_memory(step)
-    assert message.content.startswith("{")
+    assert message.text.startswith("{")
     assert _reparse(planner, message) == step

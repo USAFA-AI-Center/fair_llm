@@ -53,7 +53,6 @@ from fairlib.core.limits import (
     exact_isinstance,
     exception_text,
     optional_int,
-    type_name,
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Role, Usage
@@ -316,34 +315,22 @@ class GeminiAdapter(AbstractChatModel):
         """Why the API cannot constrain a reply to schema (the gemini dialect)."""
         return schema_refusal(schema, GEMINI)
 
-    def _image_part(self, image: object) -> Any:
+    def _image_part(self, image: bytes) -> Any:
         """Build the inline image part, refusing bytes of an unknown format.
 
-        The image is read through the base bytes type first, so a subclass
-        with its own reading hooks can neither raise out of the adapter nor
-        report one format while carrying another; the sniff and the request
-        both see the same materialized bytes.
-
         Raises:
-            ConfigurationError: When the image is not bytes at all, or its
-                bytes are not a format the API accepts; the image is
-                refused on the typed channel rather than sent under a
-                guessed type or dropped.
+            ConfigurationError: When the bytes are not a format the API
+                accepts; the image is refused on the typed channel rather
+                than sent under a guessed type or dropped.
         """
-        if not exact_isinstance(image, (bytes, bytearray, memoryview)):
-            raise ConfigurationError(
-                f"{type(self).__name__} received an image that is not bytes "
-                f"({type_name(image)}); Message.images carries raw image bytes."
-            )
-        data = exact_bytes(cast(_ImageBytes, image))
-        mime = image_mime_type(data)
+        mime = image_mime_type(image)
         if mime is None:
             raise ConfigurationError(
                 f"{type(self).__name__} received an image whose format could "
                 "not be identified from its bytes; send JPEG, PNG, WebP, GIF, "
                 "or HEIC/HEIF image data."
             )
-        return genai_types.Part.from_bytes(data=data, mime_type=mime)
+        return genai_types.Part.from_bytes(data=image, mime_type=mime)
 
     def _prepare_messages(
         self, messages: List[Message]
@@ -381,12 +368,12 @@ class GeminiAdapter(AbstractChatModel):
                         "message: the API's system instruction is text only. "
                         "Send the images on a user message."
                     )
-                system_parts.append(msg.content or "")
+                system_parts.append(msg.text or "")
                 continue
             # The role check leaves only user and assistant turns here.
             role = "model" if msg.role == "assistant" else "user"
             parts: List[Any] = []
-            text = msg.content or ""
+            text = msg.text or ""
             if text or not msg.images:
                 parts.append(genai_types.Part.from_text(text=text))
             for image in msg.images:
@@ -485,7 +472,7 @@ class GeminiAdapter(AbstractChatModel):
                     usage=usage,
                 )
             text = ""
-        return Message(role="assistant", content=text, usage=usage)
+        return Message.assistant(text, usage=usage)
 
     def _degraded(self, exc: Exception) -> DegradedResponse:
         return DegradedResponse.classify(
@@ -577,15 +564,15 @@ class GeminiAdapter(AbstractChatModel):
                 text, reported = self._chunk(chunk)
                 usage = reported if reported is not None else usage
                 if text:
-                    yield Message(role="assistant", content=text)
+                    yield Message.assistant(text)
                 counted = stream_partial_usage(reported, partial)
                 if counted is not None:
                     partial = counted
-                    yield Message(role="assistant", content="", usage=counted)
+                    yield Message.assistant("", usage=counted)
         except Exception as e:
             raise self._degraded(e) from e
         if usage is not None:
-            yield Message(role="assistant", content="", usage=usage)
+            yield Message.assistant("", usage=usage)
 
     async def astream(
         self, messages: List[Message], **kwargs: Any
@@ -612,15 +599,15 @@ class GeminiAdapter(AbstractChatModel):
                     text, reported = self._chunk(chunk)
                     usage = reported if reported is not None else usage
                     if text:
-                        yield Message(role="assistant", content=text)
+                        yield Message.assistant(text)
                     counted = stream_partial_usage(reported, partial)
                     if counted is not None:
                         partial = counted
-                        yield Message(role="assistant", content="", usage=counted)
+                        yield Message.assistant("", usage=counted)
             except Exception as e:
                 raise self._degraded(e) from e
             if usage is not None:
-                yield Message(role="assistant", content="", usage=usage)
+                yield Message.assistant("", usage=usage)
 
         async for msg in self._resilience.stream_async(_call):
             yield msg

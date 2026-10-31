@@ -52,7 +52,7 @@ class _RecordingLLM:
         self._response = response
 
     async def ainvoke(self, messages, **kwargs):
-        return Message(role="assistant", content=self.reply(messages))
+        return Message.assistant(self.reply(messages))
 
     def reply(self, messages):
         self.calls.append(messages)
@@ -161,7 +161,7 @@ class _SequenceLLM:
 
     async def ainvoke(self, messages, **kwargs):
         self.calls.append(messages)
-        return Message(role="assistant", content=self._responses.pop(0))
+        return Message.assistant(self._responses.pop(0))
 
 
 @pytest.mark.parametrize(
@@ -229,7 +229,7 @@ def test_the_prompt_never_asks_the_model_for_the_total(case, tool_cls, tool_inpu
     llm = _RecordingLLM()
     asyncio.run(tool_cls(llm, case).acall(tool_input()))
 
-    prompt = llm.calls[0][0].content
+    prompt = llm.calls[0][0].text
     assert '"final_score"' not in prompt
     assert '"graded_criteria"' in prompt
 
@@ -302,12 +302,12 @@ def test_the_retry_carries_the_refusal_back_to_the_model(case, tool_cls, tool_in
     assert result.grade.final_score == 9
     first, second = llm.calls
     assert len(first) == 2
-    assert [m.content for m in second[:2]] == [m.content for m in first]
+    assert [m.text for m in second[:2]] == [m.text for m in first]
     assert second[2].role == "assistant"
-    assert second[2].content == over
+    assert second[2].text == over
     assert second[3].role == "user"
-    assert "above its max_score" in second[3].content
-    assert "graded_criteria.0" in second[3].content
+    assert "above its max_score" in second[3].text
+    assert "graded_criteria.0" in second[3].text
 
 
 @_TOOLS
@@ -318,7 +318,7 @@ def test_the_retry_carries_a_parse_error_back_to_the_model(case, tool_cls, tool_
     result = asyncio.run(tool_cls(llm, case).acall(tool_input()))
 
     assert result.grade.final_score == 9
-    feedback = llm.calls[1][3].content
+    feedback = llm.calls[1][3].text
     assert "not valid JSON" in feedback
 
 
@@ -396,7 +396,7 @@ def test_json_the_decoder_refuses_goes_back_to_the_model(
 
     assert result.grade.final_score == 9
     assert len(llm.calls) == 2
-    assert reason in llm.calls[1][3].content
+    assert reason in llm.calls[1][3].text
 
 
 @_TOOLS
@@ -409,8 +409,8 @@ def test_a_grade_with_no_criteria_goes_back_to_the_model(case, tool_cls, tool_in
 
     assert result.grade.final_score == 9
     assert len(llm.calls) == 2
-    assert llm.calls[1][2].content == empty
-    assert "has no criteria" in llm.calls[1][3].content
+    assert llm.calls[1][2].text == empty
+    assert "has no criteria" in llm.calls[1][3].text
 
 
 @_TOOLS
@@ -445,7 +445,7 @@ def test_a_grade_that_repeats_a_criterion_goes_back_to_the_model(
     result = asyncio.run(tool_cls(llm, case).acall(tool_input()))
 
     assert result.grade.final_score == 9
-    feedback = llm.calls[1][3].content
+    feedback = llm.calls[1][3].text
     assert "graded_criteria: The criterion 'Correctness' is graded more than once" in (
         feedback
     )
@@ -470,17 +470,17 @@ def test_the_system_turn_holds_only_the_instruction_and_schema(
     asyncio.run(tool_cls(llm, case).acall(given))
     system, request = llm.calls[0]
     assert (system.role, request.role) == ("system", "user")
-    assert system.content == tool_cls.GRADER_INSTRUCTIONS_TEMPLATE.format(
+    assert system.text == tool_cls.GRADER_INSTRUCTIONS_TEMPLATE.format(
         schema=_grade_schema_text()
     )
     contents = {
         field.removesuffix("_file"): (case / path).read_text(encoding="utf-8")
         for field, path in given.model_dump().items()
     }
-    assert request.content == tool_cls.GRADING_REQUEST_TEMPLATE.format(**contents)
+    assert request.text == tool_cls.GRADING_REQUEST_TEMPLATE.format(**contents)
     for caller_text in ("Rubric-Q7X", "Submission-Q7X"):
-        assert caller_text in request.content
-        assert caller_text not in system.content
+        assert caller_text in request.text
+        assert caller_text not in system.text
     assert not hasattr(tool_cls, "EXTRACTION_PROMPT_TEMPLATE")
 
 
@@ -497,8 +497,8 @@ def test_a_refused_grade_continues_with_an_assistant_turn_and_a_user_correction(
     asyncio.run(tool_cls(llm, case).acall(tool_input()))
     second = llm.calls[1]
     assert [m.role for m in second] == ["system", "user", "assistant", "user"]
-    assert second[2].content == "not json at all"
-    assert "That grade was refused" in second[3].content
+    assert second[2].text == "not json at all"
+    assert "That grade was refused" in second[3].text
 
 
 class _OptionModel(AbstractChatModel):
@@ -541,7 +541,7 @@ class _OptionModel(AbstractChatModel):
     async def ainvoke(self, messages, **kwargs):
         self.raw_kwargs.append(dict(kwargs))
         self.resolved.append(dict(self._checked_call_options(kwargs)))
-        return Message(role="assistant", content=_GRADE_JSON)
+        return Message.assistant(_GRADE_JSON)
 
     def stream(self, messages, **kwargs):
         raise NotImplementedError
@@ -645,7 +645,7 @@ def test_every_file_s_text_reaches_the_request(case, tool_cls, tool_input):
     asyncio.run(tool_cls(llm, case).acall(tool_input()))
     _, request = llm.calls[0]
     for path in tool_input().model_dump().values():
-        assert _CASE_FILES[path] in request.content
+        assert _CASE_FILES[path] in request.text
 
 
 @pytest.mark.parametrize(

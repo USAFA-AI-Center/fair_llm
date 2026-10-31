@@ -23,7 +23,7 @@ from fairlib.core.types import (
 from fairlib.modules.action.tools.registry import ToolRegistry
 
 # A one-message history, for a planner call that is not the first turn.
-HISTORY = [Message(role="user", content="hello")]
+HISTORY = [Message.user("hello")]
 
 
 class _FieldyInput(BaseModel):
@@ -62,7 +62,7 @@ class ReplyModel(AbstractChatModel):
         self.text = text
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        return Message(role="assistant", content=self.text)
+        return Message.assistant(self.text)
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         return self.invoke(messages)
@@ -109,7 +109,7 @@ class SchemaReplyModel(ReplyModel):
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         self.calls.append(dict(kwargs))
         index = min(len(self.calls) - 1, len(self.texts) - 1)
-        return Message(role="assistant", content=self.texts[index])
+        return Message.assistant(self.texts[index])
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         return self.invoke(messages, **kwargs)
@@ -118,9 +118,9 @@ class SchemaReplyModel(ReplyModel):
         self, messages: List[Message], **kwargs: Any
     ) -> AsyncIterator[Message]:
         reply = self.invoke(messages, **kwargs)
-        text = reply.content if isinstance(reply.content, str) else ""
+        text = reply.text if isinstance(reply.text, str) else ""
         for start in range(0, len(text), 7):
-            yield Message(role="assistant", content=text[start : start + 7])
+            yield Message.assistant(text[start : start + 7])
 
     def get_model_capabilities(self) -> ModelCapabilities:
         return ModelCapabilities(
@@ -174,7 +174,7 @@ class GatedScriptModel(ReplyModel):
         self._enforce_model_capability()
         text = self._texts[min(self.calls, len(self._texts) - 1)] if self._texts else ""
         self.calls += 1
-        return Message(role="assistant", content=text)
+        return Message.assistant(text)
 
     def describe_config(self) -> ModelDescription:
         return ModelDescription(

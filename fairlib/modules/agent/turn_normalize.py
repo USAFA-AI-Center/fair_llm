@@ -43,7 +43,7 @@ def normalize_user_input(user_input: Union[str, Message]) -> Tuple[Message, str]
                 f"framework marker key {carried[0]!r}; markers are written by the "
                 "framework only."
             )
-        content = user_input.content
+        content = user_input.text
         if not isinstance(content, str) or not content.strip():
             raise InvalidAgentInputError(
                 "SimpleAgent received a user Message with empty "
@@ -55,7 +55,7 @@ def normalize_user_input(user_input: Union[str, Message]) -> Tuple[Message, str]
             "SimpleAgent received empty user input; a user turn "
             "requires non-empty text."
         )
-    return Message(role="user", content=user_input), user_input
+    return Message.user(user_input), user_input
 
 
 def normalize_step(

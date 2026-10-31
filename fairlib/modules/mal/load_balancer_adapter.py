@@ -798,7 +798,7 @@ class LoadBalancerAdapter(AbstractChatModel):
         self._refuse_images_without_vision(messages)
         api_messages = []
         for msg in messages:
-            api_msg = {"role": msg.role, "content": msg.content}
+            api_msg = {"role": msg.role, "content": msg.text}
             if msg.name:
                 api_msg["name"] = msg.name
             api_messages.append(api_msg)
@@ -862,13 +862,7 @@ class LoadBalancerAdapter(AbstractChatModel):
                 "load_balancer",
                 self._emit_event,
             )
-            return invocation.completed(
-                Message(
-                    role="assistant",
-                    content=content,
-                    usage=usage,
-                )
-            )
+            return invocation.completed(Message.assistant(content, usage=usage))
 
     def invoke(self, messages: List[Message], **kwargs) -> Message:
         """

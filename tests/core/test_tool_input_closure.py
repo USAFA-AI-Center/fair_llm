@@ -1982,20 +1982,19 @@ def test_a_live_ollama_reply_under_the_action_schema_is_accepted(live_ollama):
     reply = asyncio.run(
         adapter.ainvoke(
             [
-                Message(
-                    role="system",
-                    content="You choose one action. The calculator evaluates "
+                Message.system(
+                    "You choose one action. The calculator evaluates "
                     "an arithmetic expression; use it for any arithmetic before "
-                    "you answer.",
+                    "you answer."
                 ),
-                Message(role="user", content="What is 17 * 3?"),
+                Message.user("What is 17 * 3?"),
             ],
             response_schema=schema,
             temperature=0,
             max_tokens=200,
         )
     )
-    action = json.loads(reply.content)
+    action = json.loads(reply.text)
     assert jsonschema.Draft202012Validator(schema).is_valid(action)
     chosen = action["action"]
     assert chosen["tool_name"] == "calculator"

@@ -18,7 +18,12 @@ from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 
 from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
-from fairlib.core.message import DoneReason, Message
+from fairlib.core.message import (
+    DoneReason,
+    MediaBlock,
+    Message,
+    TextBlock,
+)
 from fairlib.modules.mal.gemini_adapter import (
     DEFAULT_GEMINI_HOST,
     GeminiAdapter,
@@ -128,9 +133,7 @@ class TestConstructor:
 class TestConstructionOptions:
     def test_options_are_sent_with_every_call_under_the_calls_own(self):
         adapter, _, _ = _make_adapter(options={"temperature": 0.2, "max_tokens": 50})
-        request = adapter._request(
-            [Message(role="user", content="u")], {"max_tokens": 7}
-        )
+        request = adapter._request([Message.user("u")], {"max_tokens": 7})
         assert request["config"].temperature == 0.2
         assert request["config"].max_output_tokens == 7
 
@@ -164,7 +167,7 @@ class TestConstructionOptions:
         }
         adapter, client, _ = _make_adapter()
         client.models.generate_content.return_value = _response()
-        adapter.invoke([Message(role="user", content="hi")], response_schema=schema)
+        adapter.invoke([Message.user("hi")], response_schema=schema)
         config = client.models.generate_content.call_args.kwargs["config"]
         assert config.response_json_schema == schema
         assert config.response_mime_type == "application/json"
@@ -183,7 +186,7 @@ class TestConstructionOptions:
             ConfigurationError, match="does not accept|transport setting"
         ):
             adapter.invoke(
-                [Message(role="user", content="x")],
+                [Message.user("x")],
                 **{_Lying("http_options"): {"base_url": "https://x"}},
             )
         assert client.models.generate_content.call_count == 0
@@ -200,9 +203,9 @@ class TestPrepareMessages:
         adapter, _, _ = _make_adapter()
         system, contents = adapter._prepare_messages(
             [
-                Message(role="system", content="be terse"),
-                Message(role="system", content="answer in english"),
-                Message(role="user", content="hi"),
+                Message.system("be terse"),
+                Message.system("answer in english"),
+                Message.user("hi"),
             ]
         )
         assert system == "be terse\n\nanswer in english"
@@ -216,10 +219,10 @@ class TestPrepareMessages:
         with pytest.raises(ConfigurationError, match="GeminiAdapter refused message 3"):
             adapter._prepare_messages(
                 [
-                    Message(role="system", content="S"),
-                    Message(role="user", content="U"),
-                    Message(role="assistant", content="A"),
-                    Message(role="system", content="Observation: 5"),
+                    Message.system("S"),
+                    Message.user("U"),
+                    Message.assistant("A"),
+                    Message.system("Observation: 5"),
                 ]
             )
 
@@ -231,16 +234,14 @@ class TestPrepareMessages:
         with pytest.raises(ConfigurationError, match="tool_results"):
             adapter._prepare_messages(
                 [
-                    Message(role="user", content="U"),
-                    Message(role="tool", content="r", tool_call_id=tool_call_id),
+                    Message.user("U"),
+                    Message.tool_result(tool_call_id, "r"),
                 ]
             )
 
     def test_no_system_message_means_no_system_instruction(self):
         adapter, _, _ = _make_adapter()
-        system, contents = adapter._prepare_messages(
-            [Message(role="user", content="hi")]
-        )
+        system, contents = adapter._prepare_messages([Message.user("hi")])
         assert system is None
         assert len(contents) == 1
 
@@ -248,9 +249,9 @@ class TestPrepareMessages:
         adapter, _, _ = _make_adapter()
         _, contents = adapter._prepare_messages(
             [
-                Message(role="user", content="q"),
-                Message(role="assistant", content="a"),
-                Message(role="user", content="q2"),
+                Message.user("q"),
+                Message.assistant("a"),
+                Message.user("q2"),
             ]
         )
         assert [c.role for c in contents] == ["user", "model", "user"]
@@ -258,7 +259,15 @@ class TestPrepareMessages:
     def test_images_ride_as_inline_parts_typed_by_their_bytes(self):
         adapter, _, _ = _make_adapter()
         _, contents = adapter._prepare_messages(
-            [Message(role="user", content="what is this?", images=(_JPEG,))]
+            [
+                Message(
+                    role="user",
+                    content=(
+                        TextBlock("what is this?"),
+                        MediaBlock("image/png", _JPEG),
+                    ),
+                )
+            ]
         )
         parts = contents[0].parts
         assert parts[0].text == "what is this?"
@@ -268,7 +277,11 @@ class TestPrepareMessages:
     def test_an_image_only_message_sends_no_empty_text_part(self):
         adapter, _, _ = _make_adapter()
         _, contents = adapter._prepare_messages(
-            [Message(role="user", content="", images=(_JPEG,))]
+            [
+                Message(
+                    role="user", content=(TextBlock(""), MediaBlock("image/png", _JPEG))
+                )
+            ]
         )
         assert len(contents[0].parts) == 1
         assert contents[0].parts[0].inline_data is not None
@@ -280,8 +293,11 @@ class TestPrepareMessages:
         with pytest.raises(ConfigurationError, match="system message"):
             adapter.invoke(
                 [
-                    Message(role="system", content="look", images=(_JPEG,)),
-                    Message(role="user", content="what is it?"),
+                    Message(
+                        role="system",
+                        content=(TextBlock("look"), MediaBlock("image/png", _JPEG)),
+                    ),
+                    Message.user("what is it?"),
                 ]
             )
         assert client.models.generate_content.call_count == 0
@@ -299,45 +315,35 @@ class TestPrepareMessages:
 
         adapter, _, _ = _make_adapter()
         _, contents = adapter._prepare_messages(
-            [Message(role="user", content="x", images=(_Hostile(_JPEG),))]
+            [
+                Message(
+                    role="user",
+                    content=(TextBlock("x"), MediaBlock("image/png", _Hostile(_JPEG))),
+                )
+            ]
         )
         part = contents[0].parts[1]
         assert part.inline_data.mime_type == "image/jpeg"
         assert type(part.inline_data.data) is bytes
         assert part.inline_data.data == _JPEG
 
-    def test_a_non_bytes_image_is_refused_on_the_typed_channel(self):
-        adapter, client, _ = _make_adapter()
-        with pytest.raises(ConfigurationError, match="not bytes"):
-            adapter.invoke([Message(role="user", content="x", images=("not bytes",))])
-        assert client.models.generate_content.call_count == 0
-
-    def test_an_image_whose_type_name_raises_is_still_refused_typed(self):
-        class _NameRaises(type):
-            @property
-            def __name__(cls):
-                raise RuntimeError("hostile __name__")
-
-        class _HostileImage(metaclass=_NameRaises):
-            pass
-
-        adapter, client, _ = _make_adapter()
-        with pytest.raises(ConfigurationError, match="not bytes"):
-            adapter.invoke(
-                [Message(role="user", content="x", images=(_HostileImage(),))]
-            )
-        assert client.models.generate_content.call_count == 0
-
     def test_an_unidentifiable_image_is_refused_on_the_typed_channel(self):
         adapter, client, _ = _make_adapter()
         with pytest.raises(ConfigurationError, match="format could not be identified"):
-            adapter.invoke([Message(role="user", content="x", images=(b"garbage",))])
+            adapter.invoke(
+                [
+                    Message(
+                        role="user",
+                        content=(TextBlock("x"), MediaBlock("image/png", b"garbage")),
+                    )
+                ]
+            )
         assert client.models.generate_content.call_count == 0
 
     def test_generation_options_map_onto_the_sdk_names(self):
         adapter, _, _ = _make_adapter()
         request = adapter._request(
-            [Message(role="system", content="s"), Message(role="user", content="u")],
+            [Message.system("s"), Message.user("u")],
             {"temperature": 0.2, "max_tokens": 12, "stop": ["END"]},
         )
         config = request["config"]
@@ -350,7 +356,7 @@ class TestPrepareMessages:
     def test_an_unknown_generation_option_is_a_configuration_error(self):
         adapter, client, _ = _make_adapter()
         with pytest.raises(ConfigurationError, match="does not accept"):
-            adapter.invoke([Message(role="user", content="x")], bogus_option=1)
+            adapter.invoke([Message.user("x")], bogus_option=1)
         assert client.models.generate_content.call_count == 0
 
     @pytest.mark.parametrize(
@@ -373,13 +379,13 @@ class TestPrepareMessages:
         with pytest.raises(
             ConfigurationError, match="does not accept|transport setting"
         ):
-            adapter.invoke([Message(role="user", content="x")], **option)
+            adapter.invoke([Message.user("x")], **option)
         assert client.models.generate_content.call_count == 0
 
     def test_every_allowed_generation_option_reaches_the_config(self):
         adapter, _, _ = _make_adapter()
         request = adapter._request(
-            [Message(role="user", content="u")],
+            [Message.user("u")],
             {
                 "temperature": 0.1,
                 "top_p": 0.9,
@@ -403,7 +409,7 @@ class TestPrepareMessages:
     def test_a_bad_value_for_an_allowed_option_is_a_configuration_error(self):
         adapter, client, _ = _make_adapter()
         with pytest.raises(ConfigurationError, match="generation option"):
-            adapter.invoke([Message(role="user", content="x")], temperature="hot")
+            adapter.invoke([Message.user("x")], temperature="hot")
         assert client.models.generate_content.call_count == 0
 
 
@@ -442,9 +448,9 @@ class TestInvoke:
     def test_invoke_returns_the_text_and_usage(self):
         adapter, client, _ = _make_adapter()
         client.models.generate_content.return_value = _response()
-        reply = adapter.invoke([Message(role="user", content="hi")], temperature=0.1)
+        reply = adapter.invoke([Message.user("hi")], temperature=0.1)
         assert reply.role == "assistant"
-        assert reply.content == "ready."
+        assert reply.text == "ready."
         assert reply.usage.prompt_tokens == 9
         assert reply.usage.completion_tokens == 1
         assert reply.usage.done_reason is DoneReason.STOP
@@ -460,7 +466,7 @@ class TestInvoke:
             candidate_tokens=2,
             thought_tokens=5,
         )
-        reply = adapter.invoke([Message(role="user", content="hi")])
+        reply = adapter.invoke([Message.user("hi")])
         assert reply.usage.done_reason is DoneReason.LENGTH
         assert reply.usage.raw_done_reason == "MAX_TOKENS"
         assert reply.usage.completion_tokens == 7
@@ -470,7 +476,7 @@ class TestInvoke:
         client.models.generate_content.return_value = _response(
             finish=genai_types.FinishReason.SAFETY
         )
-        reply = adapter.invoke([Message(role="user", content="hi")])
+        reply = adapter.invoke([Message.user("hi")])
         assert reply.usage.done_reason is DoneReason.CONTENT_FILTER
 
     def test_api_error_becomes_a_degraded_response_classified_by_status(self):
@@ -479,7 +485,7 @@ class TestInvoke:
             429, "RESOURCE_EXHAUSTED"
         )
         with pytest.raises(DegradedResponse) as info:
-            adapter.invoke([Message(role="user", content="hi")])
+            adapter.invoke([Message.user("hi")])
         assert info.value.kind is DegradedResponse.Kind.RATE_LIMIT
         assert info.value.status_code == 429
         assert info.value.provider == "gemini"
@@ -489,14 +495,14 @@ class TestInvoke:
         adapter, client, _ = _make_adapter()
         client.models.generate_content.side_effect = _api_error(503)
         with pytest.raises(DegradedResponse) as info:
-            adapter.invoke([Message(role="user", content="hi")])
+            adapter.invoke([Message.user("hi")])
         assert info.value.kind is DegradedResponse.Kind.SERVER_ERROR
 
     def test_a_transport_error_is_a_degraded_response_not_raw(self):
         adapter, client, _ = _make_adapter()
         client.models.generate_content.side_effect = ConnectionError("no route")
         with pytest.raises(DegradedResponse) as info:
-            adapter.invoke([Message(role="user", content="hi")])
+            adapter.invoke([Message.user("hi")])
         assert info.value.kind is DegradedResponse.Kind.CONNECTION
 
     def test_a_response_without_any_candidate_is_a_malformed_response(self):
@@ -505,7 +511,7 @@ class TestInvoke:
             genai_types.GenerateContentResponse(candidates=[])
         )
         with pytest.raises(DegradedResponse) as info:
-            adapter.invoke([Message(role="user", content="hi")])
+            adapter.invoke([Message.user("hi")])
         assert info.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
 
     def test_a_budget_spent_on_thoughts_is_an_empty_length_reply(self):
@@ -526,8 +532,8 @@ class TestInvoke:
                 ),
             )
         )
-        reply = adapter.invoke([Message(role="user", content="hi")])
-        assert reply.content == ""
+        reply = adapter.invoke([Message.user("hi")])
+        assert reply.text == ""
         assert reply.usage.done_reason is DoneReason.LENGTH
         assert reply.usage.completion_tokens == 5
 
@@ -536,8 +542,8 @@ class TestAInvoke:
     def test_ainvoke_uses_the_async_client(self):
         adapter, client, _ = _make_adapter()
         client.aio.models.generate_content = AsyncMock(return_value=_response())
-        reply = asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
-        assert reply.content == "ready."
+        reply = asyncio.run(adapter.ainvoke([Message.user("hi")]))
+        assert reply.text == "ready."
         assert reply.usage.prompt_tokens == 9
         assert client.models.generate_content.call_count == 0
 
@@ -545,7 +551,7 @@ class TestAInvoke:
         adapter, client, _ = _make_adapter()
         client.aio.models.generate_content = AsyncMock(side_effect=_api_error(401))
         with pytest.raises(DegradedResponse) as info:
-            asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
+            asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert info.value.kind is DegradedResponse.Kind.AUTH
 
 
@@ -561,8 +567,8 @@ class TestStream:
     def test_stream_yields_text_chunks_and_the_terminal_usage(self):
         adapter, client, _ = _make_adapter()
         client.models.generate_content_stream.return_value = iter(self._chunks())
-        chunks = list(adapter.stream([Message(role="user", content="hi")]))
-        assert [c.content for c in chunks] == ["rea", "dy.", ""]
+        chunks = list(adapter.stream([Message.user("hi")]))
+        assert [c.text for c in chunks] == ["rea", "dy.", ""]
         assert all(c.usage is None for c in chunks[:-1])
         assert chunks[-1].usage.done_reason is DoneReason.STOP
         assert chunks[-1].usage.prompt_tokens == 9
@@ -578,19 +584,17 @@ class TestStream:
         client.aio.models.generate_content_stream = AsyncMock(return_value=agen())
 
         async def collect():
-            return [
-                c async for c in adapter.astream([Message(role="user", content="hi")])
-            ]
+            return [c async for c in adapter.astream([Message.user("hi")])]
 
         seen = asyncio.run(collect())
-        assert [c.content for c in seen] == ["rea", "dy.", ""]
+        assert [c.text for c in seen] == ["rea", "dy.", ""]
         assert seen[-1].usage.done_reason is DoneReason.STOP
 
     def test_stream_error_raises_rather_than_yielding_a_chunk(self):
         adapter, client, _ = _make_adapter()
         client.models.generate_content_stream.side_effect = _api_error(503)
         with pytest.raises(DegradedResponse):
-            list(adapter.stream([Message(role="user", content="hi")]))
+            list(adapter.stream([Message.user("hi")]))
 
 
 class TestCapabilities:
@@ -653,12 +657,12 @@ def _live_checks(adapter):
     bus.subscribe(ModelInvocationEvent, events.append)
     adapter.bind_event_bus(bus)
     question = [
-        Message(role="system", content="Answer in one short sentence."),
-        Message(role="user", content="Name the planet closest to the sun."),
+        Message.system("Answer in one short sentence."),
+        Message.user("Name the planet closest to the sun."),
     ]
 
     reply = _paced(lambda: adapter.invoke(question, temperature=0.0))
-    assert "mercury" in reply.content.lower()
+    assert "mercury" in reply.text.lower()
     assert reply.usage is not None
     assert reply.usage.prompt_tokens and reply.usage.completion_tokens
     assert reply.usage.done_reason is DoneReason.STOP
@@ -670,16 +674,14 @@ def _live_checks(adapter):
     assert budgeted.usage.done_reason is DoneReason.LENGTH
     assert budgeted.usage.raw_done_reason == "MAX_TOKENS"
 
-    chunks = _paced(
-        lambda: list(adapter.stream([Message(role="user", content="Count to three.")]))
-    )
-    assert chunks and "".join(c.content for c in chunks).strip()
+    chunks = _paced(lambda: list(adapter.stream([Message.user("Count to three.")])))
+    assert chunks and "".join(c.text for c in chunks).strip()
     assert any(c.usage is not None for c in chunks)
 
     async_reply = _paced(
         lambda: asyncio.run(adapter.ainvoke(question, temperature=0.0))
     )
-    assert "mercury" in async_reply.content.lower()
+    assert "mercury" in async_reply.text.lower()
 
     # Three one-shot calls above (invoke, budgeted invoke, ainvoke) emit
     # exactly three completed events; the stream keeps the ModelStream
@@ -690,11 +692,13 @@ def _live_checks(adapter):
 
     picture = Message(
         role="user",
-        content="What color is the square in this image? One word.",
-        images=(_live_jpeg(),),
+        content=(
+            TextBlock("What color is the square in this image? One word."),
+            MediaBlock("image/png", _live_jpeg()),
+        ),
     )
     seen = _paced(lambda: adapter.invoke([picture], temperature=0.0))
-    assert "red" in seen.content.lower()
+    assert "red" in seen.text.lower()
 
 
 def _live_jpeg() -> bytes:
@@ -716,16 +720,14 @@ def test_live_public_gemini_invocation():
 def test_an_undeclared_option_is_refused_without_its_value():
     adapter, client, _ = _make_adapter()
     with pytest.raises(ConfigurationError, match="does not accept") as caught:
-        adapter.invoke([Message(role="user", content="x")], labels="value-q7")
+        adapter.invoke([Message.user("x")], labels="value-q7")
     assert "value-q7" not in str(caught.value)
     assert client.models.generate_content.call_count == 0
 
 
 def test_a_declared_provider_name_reaches_the_config():
     adapter, _, _ = _make_adapter()
-    request = adapter._request(
-        [Message(role="user", content="u")], {"candidate_count": 1}
-    )
+    request = adapter._request([Message.user("u")], {"candidate_count": 1})
     assert request["config"].candidate_count == 1
 
 
@@ -762,7 +764,7 @@ def _consumed(adapter):
         asyncio.run(
             consume_model_stream(
                 adapter,
-                [Message(role="user", content="hi")],
+                [Message.user("hi")],
                 events=bus,
                 source=StreamSource.PLANNER,
             )
@@ -775,9 +777,9 @@ def test_a_sync_stream_yields_the_usage_it_read_before_failing():
     client.models.generate_content_stream.return_value = _partial_then_failure()
     chunks = []
     with pytest.raises(DegradedResponse):
-        for chunk in adapter.stream([Message(role="user", content="hi")]):
+        for chunk in adapter.stream([Message.user("hi")]):
             chunks.append(chunk)
-    assert [c.content for c in chunks] == ["rea", ""]
+    assert [c.text for c in chunks] == ["rea", ""]
     partial = chunks[-1].usage
     assert (partial.prompt_tokens, partial.completion_tokens) == (9, 1)
     assert partial.done_reason is None

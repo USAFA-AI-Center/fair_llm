@@ -115,19 +115,19 @@ class LinePlanner(AbstractPlanner):
         self, messages: List[Message], user_input: Optional[str]
     ) -> List[Message]:
         """The system prompt, the history, then this turn's user message, if any."""
-        request = [Message(role="system", content=self.system_prompt()), *messages]
+        request = [Message.system(self.system_prompt()), *messages]
         if user_input is not None:
-            request.append(Message(role="user", content=user_input))
+            request.append(Message.user(user_input))
         return coalesce_user_turns(request)
 
     def parse(self, reply: Message) -> Union[ToolCallBatch, FinalAnswer]:
         """Read one reply into a step that carries the reply's usage and text."""
-        text = reply.content.strip()
+        text = reply.text.strip()
         if text.startswith("ANSWER"):
             return FinalAnswer(
                 text=text[len("ANSWER") :].strip(),
                 usage=reply.usage,
-                raw_text=reply.content,
+                raw_text=reply.text,
             )
         if text.startswith("CALL"):
             first_line = text.splitlines()[0]
@@ -137,7 +137,7 @@ class LinePlanner(AbstractPlanner):
             except json.JSONDecodeError:
                 raise PlannerParseError(
                     f"The input after CALL {name} is not one JSON object.",
-                    raw_output=reply.content,
+                    raw_output=reply.text,
                     usage=reply.usage,
                 ) from None
             return ToolCallBatch(
@@ -145,11 +145,11 @@ class LinePlanner(AbstractPlanner):
                 thought=Thought(text=""),
                 actions=(Action(tool_name=name, tool_input=tool_input),),
                 usage=reply.usage,
-                raw_text=reply.content,
+                raw_text=reply.text,
             )
         raise PlannerParseError(
             "Start the reply with CALL or ANSWER.",
-            raw_output=reply.content,
+            raw_output=reply.text,
             usage=reply.usage,
         )
 
@@ -161,7 +161,7 @@ class LinePlanner(AbstractPlanner):
         reply = await self._llm.ainvoke(
             self.build_request(messages, user_input), **options
         )
-        print(f"  [planner] the model replied: {reply.content}")
+        print(f"  [planner] the model replied: {reply.text}")
         return self.parse(reply)
 
     def plan(
@@ -182,7 +182,7 @@ class LinePlanner(AbstractPlanner):
                 f"CALL {action.tool_name} {json.dumps(action.tool_input)}"
                 for action in step.actions
             )
-        return Message(role="assistant", content=content, usage=step.usage)
+        return Message.assistant(content, usage=step.usage)
 
 
 async def main() -> None:

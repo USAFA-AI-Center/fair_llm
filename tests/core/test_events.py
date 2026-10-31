@@ -18,12 +18,15 @@ from fairlib.core.events import (
     ToolBatchScheduledEvent,
     Verdict,
 )
-from fairlib.core.message import Message
+from fairlib.core.message import (
+    Message,
+    TextBlock,
+)
 from fairlib.core.types import SideEffect
 
 
 def _msg(role="user", content="x", importance="normal"):
-    return Message(role=role, content=content, importance=importance)
+    return Message(role=role, content=(TextBlock(content),), importance=importance)
 
 
 class TestToolBatchScheduledEvent:
@@ -70,17 +73,17 @@ class TestMemorySummarizedEventConstruction:
         event = MemorySummarizedEvent(
             dropped=(_msg(content="dropped-1"),),
             kept=(_msg(content="kept-1"),),
-            summary=Message(role="system", content="summary text"),
+            summary=Message.system("summary text"),
         )
         assert len(event.dropped) == 1
         assert len(event.kept) == 1
-        assert event.summary.content == "summary text"
+        assert event.summary.text == "summary text"
 
     def test_default_reason_is_max_history_length_exceeded(self):
         event = MemorySummarizedEvent(
             dropped=(),
             kept=(),
-            summary=Message(role="system", content="s"),
+            summary=Message.system("s"),
         )
         assert event.reason is SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED
 
@@ -88,7 +91,7 @@ class TestMemorySummarizedEventConstruction:
         event = MemorySummarizedEvent(
             dropped=(),
             kept=(),
-            summary=Message(role="system", content="s"),
+            summary=Message.system("s"),
             reason=SummarizationReason.ADAPTER_FAILURE_FALLBACK,
         )
         assert event.reason is SummarizationReason.ADAPTER_FAILURE_FALLBACK
@@ -101,7 +104,7 @@ class TestMemorySummarizedEventImmutability:
         event = MemorySummarizedEvent(
             dropped=(_msg(),),
             kept=(_msg(),),
-            summary=Message(role="system", content="s"),
+            summary=Message.system("s"),
         )
         with pytest.raises(dataclasses.FrozenInstanceError):
             event.reason = "tampered"  # type: ignore[misc]
@@ -112,7 +115,7 @@ class TestMemorySummarizedEventImmutability:
         event = MemorySummarizedEvent(
             dropped=(_msg(),),
             kept=(),
-            summary=Message(role="system", content="s"),
+            summary=Message.system("s"),
         )
         assert isinstance(event.dropped, tuple)
 
@@ -120,7 +123,7 @@ class TestMemorySummarizedEventImmutability:
         event = MemorySummarizedEvent(
             dropped=(),
             kept=(_msg(),),
-            summary=Message(role="system", content="s"),
+            summary=Message.system("s"),
         )
         assert isinstance(event.kept, tuple)
 
@@ -132,7 +135,7 @@ class TestMemorySummarizedEventPayload:
         d1 = _msg(content="dropped-1")
         d2 = _msg(content="dropped-2")
         k1 = _msg(content="kept-1")
-        s = Message(role="system", content="summary of d1 and d2")
+        s = Message.system("summary of d1 and d2")
 
         event = MemorySummarizedEvent(
             dropped=(d1, d2),
@@ -151,7 +154,7 @@ class TestMemorySummarizedEventPayload:
         event = MemorySummarizedEvent(
             dropped=(),
             kept=(_msg(),),
-            summary=Message(role="system", content="<summary unavailable>"),
+            summary=Message.system("<summary unavailable>"),
             reason=SummarizationReason.ADAPTER_FAILURE_FALLBACK,
         )
         assert event.dropped == ()
@@ -850,7 +853,7 @@ class TestToolCallPostEventOutput:
         with pytest.raises(ConfigurationError, match="failed"):
             self._post(succeeded=False, output=TextResult(result="obs"))
 
-    @pytest.mark.parametrize("value", ["obs", {"result": "obs"}, Message("user", "x")])
+    @pytest.mark.parametrize("value", ["obs", {"result": "obs"}, Message.user("x")])
     def test_an_output_that_is_not_a_tool_output_is_refused(self, value) -> None:
         from fairlib.core.errors import ConfigurationError
 

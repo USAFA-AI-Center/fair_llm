@@ -32,7 +32,7 @@ _BUDGET_METHODS = frozenset(
 
 
 def _messages() -> List[Message]:
-    return [Message(role="user", content="hi")]
+    return [Message.user("hi")]
 
 
 def _refuses_next_reserve(budget: CostBudget) -> bool:
@@ -75,7 +75,7 @@ class _StreamModel(AbstractChatModel):
         self.error = error
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        return Message(role="assistant", content="ok")
+        return Message.assistant("ok")
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         return self.invoke(messages)
@@ -88,7 +88,7 @@ class _StreamModel(AbstractChatModel):
     ) -> AsyncIterator[Message]:
         if self.error is not None:
             raise self.error
-        yield Message(role="assistant", content="ok")
+        yield Message.assistant("ok")
 
     def get_model_capabilities(self) -> ModelCapabilities:
         return ModelCapabilities(
@@ -148,7 +148,7 @@ class _DuckStreamModel:
 
     async def astream(self, messages, **kwargs):
         self.calls.append("provider")
-        yield Message(role="assistant", content="paid stream", usage=self.usage)
+        yield Message.assistant("paid stream", usage=self.usage)
 
 
 class TestBudgetAdmission:
@@ -215,7 +215,7 @@ class TestBudgetAdmission:
             None, identity=None, messages=_messages(), budget=budget, llm=llm
         ) as call:
             reply = call.completed(llm.invoke(_messages()))
-        assert reply.content == "ok"
+        assert reply.text == "ok"
         stream_llm = _DuckStreamModel(budget)
         result = asyncio.run(
             consume_model_stream(

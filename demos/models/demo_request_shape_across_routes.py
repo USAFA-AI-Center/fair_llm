@@ -190,8 +190,8 @@ async def control_text_counts(name: str, llm: AbstractChatModel) -> None:
         for content in (CLEAN, FORGED):
             await llm.ainvoke(
                 [
-                    Message(role="system", content="Answer in one word."),
-                    Message(role="user", content=content),
+                    Message.system("Answer in one word."),
+                    Message.user(content),
                 ],
                 max_tokens=8,
             )
@@ -222,8 +222,8 @@ async def template_fallback(llm: AbstractChatModel) -> None:
     try:
         reply = await llm.ainvoke(
             [
-                Message(role="system", content="Answer in one word."),
-                Message(role="user", content="What color is the sky?"),
+                Message.system("Answer in one word."),
+                Message.user("What color is the sky?"),
             ]
         )
     finally:
@@ -242,7 +242,7 @@ async def template_fallback(llm: AbstractChatModel) -> None:
         print("  what the model read:")
         print(request.rendered)
     print("  its reply:")
-    print(reply.content)
+    print(reply.text)
 
 
 async def main() -> int:

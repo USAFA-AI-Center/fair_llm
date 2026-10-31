@@ -19,7 +19,12 @@ from fairlib.conformance import (
     CheckStatus,
     acheck_chat_model_conformance,
 )
-from fairlib.core.message import Message, Usage
+from fairlib.core.message import (
+    MediaBlock,
+    Message,
+    TextBlock,
+    Usage,
+)
 from tests.modules.mal.lb_transport import patched_transport
 
 _MODULE = "fairlib.modules.mal.load_balancer_adapter"
@@ -134,8 +139,10 @@ def test_load_balancer_adapter_conforms():
             billed_failure_mode=billed_failure_mode,
             vision_sample=Message(
                 role="user",
-                content="what is in this image?",
-                images=(b"\xff\xd8\xffconformance-frame",),
+                content=(
+                    TextBlock("what is in this image?"),
+                    MediaBlock("image/png", b"\xff\xd8\xffconformance-frame"),
+                ),
             ),
             timeout_seconds=10,
             construction_stop_case=construction_stop_case,

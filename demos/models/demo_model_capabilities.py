@@ -56,8 +56,11 @@ from fairlib import (
     FairlibError,
     GeminiAdapter,
     HuggingFaceAdapter,
+    MediaBlock,
     Message,
     OllamaAdapter,
+    TextBlock,
+    ToolCallBlock,
 )
 
 VISION_MODEL = os.environ.get("FAIR_LLM_DEMO_VLM", "qwen3-vl-instruct-16k")
@@ -158,10 +161,13 @@ def show_record(label: str, model: AbstractChatModel) -> None:
 
 def ask_about_the_image(model: AbstractChatModel) -> None:
     question = "In one short sentence, what shapes and colors are in this image?"
-    message = Message(role="user", content=question, images=(SAMPLE_JPEG,))
+    message = Message(
+        role="user",
+        content=(TextBlock(question), MediaBlock("image/jpeg", SAMPLE_JPEG)),
+    )
     if model.get_model_capabilities().vision:
         reply = model.invoke([message], max_tokens=REPLY_BUDGET)
-        print(f"  vision declared, so the image was sent: {reply.content.strip()}")
+        print(f"  vision declared, so the image was sent: {reply.text.strip()}")
         return
     try:
         model.invoke([message], max_tokens=REPLY_BUDGET)
@@ -172,10 +178,10 @@ def ask_about_the_image(model: AbstractChatModel) -> None:
 
 def ask_with_a_seed(model: AbstractChatModel) -> None:
     prompt = "Name one primary color. Answer with the color only."
-    message = Message(role="user", content=prompt)
+    message = Message.user(prompt)
     if "seed" in model.get_model_capabilities().generation_options:
         reply = model.invoke([message], max_tokens=REPLY_BUDGET, seed=7)
-        print(f"  seed carried, reply: {reply.content.strip()}")
+        print(f"  seed carried, reply: {reply.text.strip()}")
         return
     try:
         model.invoke([message], max_tokens=REPLY_BUDGET, seed=7)
@@ -183,12 +189,12 @@ def ask_with_a_seed(model: AbstractChatModel) -> None:
     except ConfigurationError as exc:
         print(f"  seed not declared, so the call is refused: {exc}")
     reply = model.invoke([message], max_tokens=REPLY_BUDGET)
-    print(f"  without the seed, reply: {reply.content.strip()}")
+    print(f"  without the seed, reply: {reply.text.strip()}")
 
 
 def ask_with_sampling_options(model: AbstractChatModel) -> None:
     prompt = "Count from 1 to 9 in digits, separated by commas."
-    message = Message(role="user", content=prompt)
+    message = Message.user(prompt)
     declared = model.get_model_capabilities().generation_options
     sent = {}
     left_out = []
@@ -200,16 +206,16 @@ def ask_with_sampling_options(model: AbstractChatModel) -> None:
     reply = model.invoke([message], max_tokens=REPLY_BUDGET, **sent)
     print(f"  options sent: {sent}")
     print(f"  options left out, not declared: {', '.join(left_out) or 'none'}")
-    print(f"  reply: {reply.content.strip()}")
+    print(f"  reply: {reply.text.strip()}")
 
 
 def ask_with_a_schema(model: AbstractChatModel, schema: dict) -> None:
     prompt = "Name one primary color."
-    message = Message(role="user", content=prompt)
+    message = Message.user(prompt)
     reason = model.response_schema_refusal(schema)
     if reason is None:
         reply = model.invoke([message], max_tokens=REPLY_BUDGET, response_schema=schema)
-        text = reply.content.strip()
+        text = reply.text.strip()
         print(f"  the model can carry the schema, so it was sent; reply: {text}")
         try:
             print(f"  the reply reads as one JSON object: {json.loads(text)}")
@@ -225,20 +231,18 @@ def ask_with_a_schema(model: AbstractChatModel, schema: dict) -> None:
 
 
 def send_a_tool_turn(model: AbstractChatModel) -> None:
-    call = {
-        "id": "call-1",
-        "type": "function",
-        "function": {"name": "add", "arguments": {"a": 2, "b": 3}},
-    }
     history = [
-        Message(role="user", content="What is 2 + 3? Use the add tool."),
-        Message(role="assistant", content="", tool_calls=(call,)),
-        Message(role="tool", content="5", tool_call_id="call-1"),
-        Message(role="user", content="State the result in one short sentence."),
+        Message.user("What is 2 + 3? Use the add tool."),
+        Message(
+            role="assistant",
+            content=(ToolCallBlock("call-1", "add", {"a": 2, "b": 3}),),
+        ),
+        Message.tool_result("call-1", "5"),
+        Message.user("State the result in one short sentence."),
     ]
     try:
         reply = model.invoke(history, max_tokens=REPLY_BUDGET)
-        print(f"  the paired tool turn was carried: {reply.content.strip()}")
+        print(f"  the paired tool turn was carried: {reply.text.strip()}")
     except ConfigurationError as exc:
         print(f"  the paired tool turn is refused: {exc}")
 

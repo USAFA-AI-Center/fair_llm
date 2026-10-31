@@ -18,7 +18,12 @@ import pytest
 pytest.importorskip("anthropic", reason="anthropic SDK not installed")
 
 from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
-from fairlib.core.message import DoneReason, Message
+from fairlib.core.message import (
+    DoneReason,
+    MediaBlock,
+    Message,
+    TextBlock,
+)
 
 # ---------------------------------------------------------------------------
 # Helper to build a mock adapter
@@ -112,8 +117,8 @@ class TestPrepareMessages:
     def test_extracts_system_prompt(self):
         adapter, _ = _make_adapter()
         msgs = [
-            Message(role="system", content="Be concise."),
-            Message(role="user", content="Hello"),
+            Message.system("Be concise."),
+            Message.user("Hello"),
         ]
         system_prompt, anthropic_msgs = adapter._prepare_messages(msgs)
         assert system_prompt == "Be concise."
@@ -122,7 +127,7 @@ class TestPrepareMessages:
 
     def test_no_system_prompt(self):
         adapter, _ = _make_adapter()
-        msgs = [Message(role="user", content="Hello")]
+        msgs = [Message.user("Hello")]
         system_prompt, anthropic_msgs = adapter._prepare_messages(msgs)
         assert system_prompt == ""
         assert len(anthropic_msgs) == 1
@@ -130,10 +135,10 @@ class TestPrepareMessages:
     def test_multiple_messages(self):
         adapter, _ = _make_adapter()
         msgs = [
-            Message(role="system", content="System"),
-            Message(role="user", content="Q1"),
-            Message(role="assistant", content="A1"),
-            Message(role="user", content="Q2"),
+            Message.system("System"),
+            Message.user("Q1"),
+            Message.assistant("A1"),
+            Message.user("Q2"),
         ]
         system_prompt, anthropic_msgs = adapter._prepare_messages(msgs)
         assert system_prompt == "System"
@@ -150,9 +155,9 @@ class TestPrepareMessages:
         adapter, _ = _make_adapter()
         system_prompt, anthropic_msgs = adapter._prepare_messages(
             [
-                Message(role="system", content="Sys-A"),
-                Message(role="system", content="Sys-B"),
-                Message(role="user", content="U"),
+                Message.system("Sys-A"),
+                Message.system("Sys-B"),
+                Message.user("U"),
             ]
         )
         assert system_prompt == "Sys-A\n\nSys-B"
@@ -163,10 +168,10 @@ class TestPrepareMessages:
 
         adapter, mocks = _make_adapter()
         msgs = [
-            Message(role="system", content="S"),
-            Message(role="user", content="U"),
-            Message(role="assistant", content="A"),
-            Message(role="system", content="Observation: 5"),
+            Message.system("S"),
+            Message.user("U"),
+            Message.assistant("A"),
+            Message.system("Observation: 5"),
         ]
         with pytest.raises(
             ConfigurationError, match="AnthropicAdapter refused message 3"
@@ -182,8 +187,8 @@ class TestPrepareMessages:
         with pytest.raises(ConfigurationError, match="tool_results"):
             adapter._prepare_messages(
                 [
-                    Message(role="user", content="q"),
-                    Message(role="tool", content="r", tool_call_id=tool_call_id),
+                    Message.user("q"),
+                    Message.tool_result(tool_call_id, "r"),
                 ]
             )
 
@@ -198,9 +203,7 @@ class TestAInvoke:
         response.content = [_text_block("ok")]
         mocks["async_client"].messages.create = AsyncMock(return_value=response)
 
-        asyncio.run(
-            adapter.ainvoke([Message(role="user", content="hi")], temperature=0.4)
-        )
+        asyncio.run(adapter.ainvoke([Message.user("hi")], temperature=0.4))
 
         call = mocks["async_client"].messages.create.call_args.kwargs
         assert call["extra_body"]["temperature"] == 0.4
@@ -212,10 +215,10 @@ class TestAInvoke:
         mock_response.content = [_text_block("Claude says hi")]
         mocks["async_client"].messages.create = AsyncMock(return_value=mock_response)
 
-        result = asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
+        result = asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert isinstance(result, Message)
         assert result.role == "assistant"
-        assert result.content == "Claude says hi"
+        assert result.text == "Claude says hi"
 
     def test_ainvoke_passes_system_prompt_separately(self):
         adapter, mocks = _make_adapter()
@@ -226,8 +229,8 @@ class TestAInvoke:
         asyncio.run(
             adapter.ainvoke(
                 [
-                    Message(role="system", content="Be brief."),
-                    Message(role="user", content="hi"),
+                    Message.system("Be brief."),
+                    Message.user("hi"),
                 ]
             )
         )
@@ -241,7 +244,7 @@ class TestAInvoke:
         mock_response.content = [_text_block("reply")]
         mocks["async_client"].messages.create = AsyncMock(return_value=mock_response)
 
-        asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
+        asyncio.run(adapter.ainvoke([Message.user("hi")]))
         call_kwargs = mocks["async_client"].messages.create.call_args.kwargs
         assert call_kwargs["max_tokens"] == 2048
 
@@ -252,8 +255,8 @@ class TestAInvoke:
         mock_response.content = [_thinking_block(), _text_block("pong")]
         mocks["async_client"].messages.create = AsyncMock(return_value=mock_response)
 
-        result = asyncio.run(adapter.ainvoke([Message(role="user", content="ping")]))
-        assert result.content == "pong"
+        result = asyncio.run(adapter.ainvoke([Message.user("ping")]))
+        assert result.text == "pong"
 
     def test_ainvoke_joins_multiple_text_blocks(self):
         adapter, mocks = _make_adapter()
@@ -265,8 +268,8 @@ class TestAInvoke:
         ]
         mocks["async_client"].messages.create = AsyncMock(return_value=mock_response)
 
-        result = asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
-        assert result.content == "hello world"
+        result = asyncio.run(adapter.ainvoke([Message.user("hi")]))
+        assert result.text == "hello world"
 
     def test_ainvoke_thinking_only_is_malformed(self):
         adapter, mocks = _make_adapter()
@@ -276,7 +279,7 @@ class TestAInvoke:
         mocks["async_client"].messages.create = AsyncMock(return_value=mock_response)
 
         with pytest.raises(DegradedResponse) as ei:
-            asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
+            asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert ei.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
         assert "stop_reason='max_tokens'" in str(ei.value)
 
@@ -287,7 +290,7 @@ class TestAInvoke:
         mocks["async_client"].messages.create = AsyncMock(return_value=mock_response)
 
         with pytest.raises(DegradedResponse) as ei:
-            asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
+            asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert ei.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
 
     def test_ainvoke_on_api_error(self):
@@ -300,7 +303,7 @@ class TestAInvoke:
         # The adapter catches anthropic.APIError specifically, but generic Exception
         # will propagate - test that the adapter doesn't crash silently
         with pytest.raises(Exception):
-            asyncio.run(adapter.ainvoke([Message(role="user", content="hi")]))
+            asyncio.run(adapter.ainvoke([Message.user("hi")]))
 
 
 # TestInvoke
@@ -316,8 +319,8 @@ class TestInvoke:
         mock_response.stop_reason = "end_turn"
         mocks["sync_client"].messages.create = MagicMock(return_value=mock_response)
         mocks["async_client"].messages.create = AsyncMock()
-        result = adapter.invoke([Message(role="user", content="hi")])
-        assert result.content == "sync reply"
+        result = adapter.invoke([Message.user("hi")])
+        assert result.text == "sync reply"
         assert mocks["sync_client"].messages.create.call_count == 1
         assert not mocks["async_client"].messages.create.called
 
@@ -330,8 +333,8 @@ class TestInvoke:
         stream_cm.__enter__ = MagicMock(return_value=stream_obj)
         stream_cm.__exit__ = MagicMock(return_value=False)
         mocks["sync_client"].messages.stream = MagicMock(return_value=stream_cm)
-        chunks = list(adapter.stream([Message(role="user", content="hi")]))
-        assert [c.content for c in chunks] == ["sync ", "stream", ""]
+        chunks = list(adapter.stream([Message.user("hi")]))
+        assert [c.text for c in chunks] == ["sync ", "stream", ""]
         assert chunks[-1].usage.completion_tokens == 3
         assert not mocks["async_client"].messages.stream.called
 
@@ -357,10 +360,8 @@ class TestAStream:
         mock_stream_obj.get_final_message = AsyncMock(return_value=_final_message())
         mocks["async_client"].messages.stream.return_value = mock_stream_cm
 
-        results = asyncio.run(
-            _collect_astream(adapter, [Message(role="user", content="hi")])
-        )
-        assert [m.content for m in results] == ["Hello", " from", " Claude", ""]
+        results = asyncio.run(_collect_astream(adapter, [Message.user("hi")]))
+        assert [m.text for m in results] == ["Hello", " from", " Claude", ""]
         assert all(m.role == "assistant" for m in results)
         assert all(m.usage is None for m in results[:-1])
         usage = results[-1].usage
@@ -383,11 +384,9 @@ class TestAStream:
         mocks["async_client"].messages.stream.return_value = mock_stream_cm
 
         results = asyncio.run(
-            _collect_astream(
-                adapter, [Message(role="user", content="hi")], temperature=0.3
-            )
+            _collect_astream(adapter, [Message.user("hi")], temperature=0.3)
         )
-        assert [m.content for m in results] == ["ok", ""]
+        assert [m.text for m in results] == ["ok", ""]
         call_kwargs = mocks["async_client"].messages.stream.call_args.kwargs
         assert "temperature" not in call_kwargs
         assert call_kwargs["extra_body"]["temperature"] == 0.3
@@ -414,9 +413,7 @@ def test_a_stream_cut_at_the_budget_reports_length_on_its_last_chunk():
     stream_cm.__aenter__ = AsyncMock(return_value=stream_obj)
     stream_cm.__aexit__ = AsyncMock(return_value=False)
     mocks["async_client"].messages.stream.return_value = stream_cm
-    results = asyncio.run(
-        _collect_astream(adapter, [Message(role="user", content="hi")])
-    )
+    results = asyncio.run(_collect_astream(adapter, [Message.user("hi")]))
     assert results[-1].usage.done_reason is DoneReason.LENGTH
 
 
@@ -502,15 +499,13 @@ def test_invoke_temperature_reaches_api_via_extra_body():
         # Replace clients with MockTransport-backed ones (ctors already ran).
         adapter.sync_client = sync_client
         adapter.async_client = async_client
-        reply = adapter.invoke([Message(role="user", content="hi")], temperature=0.3)
-        assert reply.content == "ok"
+        reply = adapter.invoke([Message.user("hi")], temperature=0.3)
+        assert reply.text == "ok"
         assert seen.pop("body")["temperature"] == 0.3
 
-        reply = asyncio.run(
-            adapter.ainvoke([Message(role="user", content="hi")], temperature=0.3)
-        )
+        reply = asyncio.run(adapter.ainvoke([Message.user("hi")], temperature=0.3))
 
-    assert reply.content == "ok"
+    assert reply.text == "ok"
     assert seen["body"]["temperature"] == 0.3
 
 
@@ -541,7 +536,12 @@ def test_images_are_refused_on_the_typed_channel():
     adapter, _ = _make_adapter()
     with pytest.raises(ConfigurationError, match="vision"):
         adapter._prepare_messages(
-            [Message(role="user", content="look", images=(b"img",))]
+            [
+                Message(
+                    role="user",
+                    content=(TextBlock("look"), MediaBlock("image/png", b"img")),
+                )
+            ]
         )
 
 
@@ -592,9 +592,7 @@ def test_stop_reaches_the_api_as_stop_sequences():
         adapter = AnthropicAdapter(api_key="sk-test")
         adapter.sync_client = sync_client
         adapter.async_client = async_client
-        asyncio.run(
-            adapter.ainvoke([Message(role="user", content="hi")], stop=["STOP"])
-        )
+        asyncio.run(adapter.ainvoke([Message.user("hi")], stop=["STOP"]))
 
     assert seen["body"]["stop_sequences"] == ["STOP"]
     assert "stop" not in seen["body"]
@@ -658,7 +656,7 @@ def _anthropic_request_body(**kwargs):
         adapter = AnthropicAdapter(api_key="sk-test")
         adapter.sync_client = sync_client
         adapter.async_client = async_client
-        asyncio.run(adapter.ainvoke([Message(role="user", content="hi")], **kwargs))
+        asyncio.run(adapter.ainvoke([Message.user("hi")], **kwargs))
     return seen["body"]
 
 
@@ -687,9 +685,7 @@ def test_an_option_the_messages_api_lacks_is_refused_typed(option):
 
     adapter, clients = _make_adapter()
     with pytest.raises(ConfigurationError, match=option):
-        asyncio.run(
-            adapter.ainvoke([Message(role="user", content="hi")], **{option: 1})
-        )
+        asyncio.run(adapter.ainvoke([Message.user("hi")], **{option: 1}))
     assert not clients["async_client"].messages.create.called
 
 
@@ -698,9 +694,7 @@ def test_an_undeclared_option_is_refused_without_its_value():
 
     adapter, mocks = _make_adapter()
     with pytest.raises(ConfigurationError, match="does not accept") as caught:
-        asyncio.run(
-            adapter.ainvoke([Message(role="user", content="hi")], metadata="value-q7")
-        )
+        asyncio.run(adapter.ainvoke([Message.user("hi")], metadata="value-q7"))
     assert "value-q7" not in str(caught.value)
     assert not mocks["async_client"].messages.create.called
 
@@ -710,11 +704,7 @@ def test_a_caller_extra_body_is_refused_never_merged():
 
     adapter, mocks = _make_adapter()
     with pytest.raises(ConfigurationError, match="transport setting"):
-        asyncio.run(
-            adapter.ainvoke(
-                [Message(role="user", content="hi")], extra_body={"x": "value-q7"}
-            )
-        )
+        asyncio.run(adapter.ainvoke([Message.user("hi")], extra_body={"x": "value-q7"}))
     assert not mocks["async_client"].messages.create.called
 
 
@@ -785,7 +775,7 @@ def _consumed_stream(adapter):
         asyncio.run(
             consume_model_stream(
                 adapter,
-                [Message(role="user", content="hi")],
+                [Message.user("hi")],
                 events=bus,
                 source=StreamSource.PLANNER,
             )
@@ -800,9 +790,9 @@ def test_a_sync_stream_yields_the_snapshot_usage_before_failing():
     )
     chunks = []
     with pytest.raises(DegradedResponse):
-        for chunk in adapter.stream([Message(role="user", content="hi")]):
+        for chunk in adapter.stream([Message.user("hi")]):
             chunks.append(chunk)
-    assert [c.content for c in chunks] == ["Hel", ""]
+    assert [c.text for c in chunks] == ["Hel", ""]
     partial = chunks[-1].usage
     assert (partial.prompt_tokens, partial.completion_tokens) == (7, 1)
     assert partial.done_reason is None
@@ -841,7 +831,7 @@ def test_a_stream_that_fails_before_its_first_delta_yields_no_usage():
     chunks = []
 
     async def collect():
-        async for chunk in adapter.astream([Message(role="user", content="hi")]):
+        async for chunk in adapter.astream([Message.user("hi")]):
             chunks.append(chunk)
 
     with pytest.raises(DegradedResponse) as caught:

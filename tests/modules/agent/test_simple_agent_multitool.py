@@ -82,7 +82,7 @@ def _result(name, ok=True):
 
 def _added_contents(memory):
     return [
-        call.args[0].content
+        call.args[0].text
         for call in memory.add_message.call_args_list
         if isinstance(call.args[0], Message)
     ]
@@ -549,7 +549,7 @@ def test_malformed_plan_result_takes_corrective_reprompt_path(
     agent = build_agent(mock_components, events=bus)
     mock_components["planner"].aplan = AsyncMock(
         side_effect=[
-            Message(role="assistant", content="not a plan shape"),
+            Message.assistant("not a plan shape"),
             FinalAnswer(text="done"),
         ]
     )

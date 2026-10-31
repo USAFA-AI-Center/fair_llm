@@ -210,7 +210,7 @@ def _adapter(stub: _Stub, timeout: float = 10.0) -> LoadBalancerAdapter:
 
 
 def _request(call_id: int) -> List[Message]:
-    return [Message(role="user", content=f"call {call_id}")]
+    return [Message.user(f"call {call_id}")]
 
 
 def _call_all(
@@ -237,7 +237,7 @@ def _call_all(
         result = await consume_model_stream(
             adapter, _request(call_id), events=bus, source=StreamSource.PLANNER
         )
-        return Message(role="assistant", content=result.text, usage=result.usage)
+        return Message.assistant(result.text, usage=result.usage)
 
     async def main() -> List[object]:
         return list(
@@ -250,7 +250,7 @@ def _call_all(
 def _kind(outcome: object) -> str:
     """A reply's content, or the DegradedResponse kind; anything else is named as untyped."""
     if isinstance(outcome, Message):
-        return outcome.content
+        return outcome.text
     if type(outcome) is DegradedResponse:
         return outcome.kind.value
     return f"untyped {type(outcome).__name__}"

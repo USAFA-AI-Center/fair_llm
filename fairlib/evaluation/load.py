@@ -867,7 +867,7 @@ async def run_load(
     description = model.describe_config()
     marks = _fingerprint(description, profile, options, fingerprint or {})
     requests = [
-        [Message(role="user", content=profile.prompts[i % len(profile.prompts)])]
+        [Message.user(profile.prompts[i % len(profile.prompts)])]
         for i in range(profile.calls)
     ]
     recorder = _Recorder(profile.calls)

@@ -11,6 +11,34 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- **Breaking:** `Message` holds content blocks. `Message.content` is a tuple of `TextBlock`, `MediaBlock`,
+  `ThinkingBlock`, `ToolCallBlock` and `ToolResultBlock`, all root exports, with the `Block` union for annotations. The
+  fields are `role`, `content`, `metadata`, `importance` and `usage`. `Message.text` is the turn's text: its text blocks
+  and tool results joined in order. `Message.user(text)`, `Message.system(text)`, `Message.assistant(text)` and
+  `Message.tool_result(tool_call_id, text)` build a turn in one line, and `Message.with_text(text)` copies one with new
+  text. A string in `content=` is refused with `ConfigurationError`. `MediaBlock(media_type, data)` carries any media
+  type. `ThinkingBlock(text, token)` holds an opaque provider token nothing above the adapters reads. The tool-call data
+  rules (JSON data, finite floats, str keys, the depth limit, stored read-only) apply when a `ToolCallBlock` is built.
+  `images`, `tool_calls`, `tool_call_id` and `name` are derived, read-only properties for adapters that have not moved
+  to blocks, and `images` refuses a media block that is not an image. Migration: `Message(role="user", content=text)` is
+  `Message.user(text)`; `message.content` read as text is `message.text`; `Message(role="tool", content=text,
+  tool_call_id=i, name=n)` is `Message.tool_result(i, text, name=n)`; `images=(data,)` is a
+  `MediaBlock("image/png", data)` beside a `TextBlock` in `content=`; `tool_calls=[{"id": i, "type": "function",
+  "function": {"name": n, "arguments": a}}]` is a `ToolCallBlock(i, n, a)` in `content=`;
+  `dataclasses.replace(message, content=text)` is `message.with_text(text)`. `name` belongs to a tool result, and a name
+  on another role no longer reaches a provider. A turn holds at most one `ToolResultBlock`; more than one is refused
+  with `ConfigurationError`, and each result is its own role "tool" message.
+- A control-token text split across two blocks of one message is refused with `ConfigurationError` on a model that
+  declares that text, whatever blocks lie between the two parts: `Message.text` joins blocks with nothing between them,
+  so the joined text is scanned after each block is neutralized.
+- `request_digest` values change for the same request, since they hash `Message.to_dict`, so a digest saved by an earlier version does not match.
+- **Breaking:** The session record is version 4 and `Message.to_dict` writes `content` as a list of block objects, each
+  with a `type` of `text`, `media` (`data` in base64), `thinking`, `tool_call` or `tool_result`. `Message.from_dict`
+  reads only that shape and refuses a string `content` and the retired keys `tool_calls`, `name`, `tool_call_id` and
+  `images`. `SessionRecord.from_dict` upgrades versions 0 to 3: a string `content` becomes one text block and `tool_calls`,
+  `images`, `name` and `tool_call_id` are dropped, so an older turn's images and tool calls do not survive the load. An
+  older tool turn is left unpaired and fails `tool_turn_violation`, typed, when a request uses it. A request digest is
+  taken over the new shape, so the same request has a new digest.
 - **Breaking:** `fairlib/core/interfaces/` holds the contracts and the value types live in `fairlib/core/`.
   `SubscriptionHandle` is in `fairlib.core.events`. `SideEffect`, `ToolOutput`, `TextResult`, `WorkerSummaryResult`,
   `StringInput`, `ToolRunContext`, `ToolCallResult`, `VerificationContext`, `VerificationResult`, `ModelCapabilities`,

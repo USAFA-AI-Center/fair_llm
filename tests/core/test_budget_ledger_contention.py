@@ -36,7 +36,7 @@ fcntl = pytest.importorskip("fcntl")
 # run in the serial pass of make qa, not beside the parallel workers.
 pytestmark = pytest.mark.serial
 
-_MESSAGES = [Message(role="user", content="hello there")]
+_MESSAGES = [Message.user("hello there")]
 # 10 prompt tokens at 0.001 USD each.
 _USAGE = Usage(prompt_tokens=10, completion_tokens=0)
 _CHARGE = 0.01
@@ -122,7 +122,7 @@ async def _one_call(budget: CostBudget) -> None:
     async with ModelInvocation(
         None, identity=None, messages=_MESSAGES, budget=budget, llm=_StubLLM()
     ) as call:
-        call.completed(Message(role="assistant", content="ok", usage=_USAGE))
+        call.completed(Message.assistant("ok", usage=_USAGE))
 
 
 def test_eight_budgets_on_one_ledger_all_charge_at_the_default_lock_wait(
@@ -251,7 +251,7 @@ def test_a_call_writes_the_ledger_once_at_reserve_and_once_at_settle(
     with ModelInvocation(
         None, identity=None, messages=_MESSAGES, budget=budget, llm=_StubLLM()
     ) as call:
-        call.completed(Message(role="assistant", content="ok", usage=_USAGE))
+        call.completed(Message.assistant("ok", usage=_USAGE))
 
     assert len(writes) == 2
     assert len(exclusive_locks) == 2

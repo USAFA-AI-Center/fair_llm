@@ -22,7 +22,7 @@ from fairlib.core.errors import ConfigurationError
 from fairlib.core.message import Message
 from tests.modules.mal.test_stop_option_per_adapter import _ADAPTERS
 
-_MESSAGES = [Message(role="user", content="hi")]
+_MESSAGES = [Message.user("hi")]
 
 _SCHEMA: Dict[str, Any] = {
     "type": "object",
@@ -305,7 +305,7 @@ def test_openai_removes_the_null_it_added_from_the_reply():
     )
     schema = {**_SCHEMA, "required": ["answer"]}
     message = asyncio.run(adapter.ainvoke(_MESSAGES, response_schema=schema))
-    assert json.loads(message.content) == {"answer": "a"}
+    assert json.loads(message.text) == {"answer": "a"}
 
 
 def test_gemini_refuses_a_schema_beside_another_mime_type():

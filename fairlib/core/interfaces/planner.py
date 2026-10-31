@@ -250,12 +250,12 @@ class AbstractPlanner(abc.ABC):
         commits it and refuses any other shape with ConfigurationError naming
         the planner.
 
-        A planner may instead return a role "tool" message keyed by call_id
-        (stored in Message.tool_call_id), with the raw result as content and
-        the marker present, only when the model declares tool_results in its
-        capabilities (read for each decision, never cached) and the planner's
-        format_turn_for_memory put the matching tool_calls entry on the
-        assistant turn it answers; tool_turn_violation states that rule.
+        A planner may instead return Message.tool_result(call_id, result),
+        keyed by call_id, with the raw result as its text and the marker
+        present, only when the model declares tool_results in its capabilities
+        (read for each decision, never cached) and the planner's
+        format_turn_for_memory put the matching ToolCallBlock on the assistant
+        turn it answers; tool_turn_violation states that rule.
 
         A request the planner composes joins adjacent user turns (an
         observation and the continuation after it, say) with
@@ -279,8 +279,7 @@ class AbstractPlanner(abc.ABC):
         # tool_call_id is meaningful only on a role "tool" message, so the
         # default role "user" shape does not carry it; call_id is accepted
         # for a uniform signature across planners.
-        return Message(
-            role="user",
-            content=observation_text(tool_name, observation),
+        return Message.user(
+            observation_text(tool_name, observation),
             metadata={OBSERVATION_MARKER_KEY: True},
         )

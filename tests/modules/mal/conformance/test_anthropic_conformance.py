@@ -21,7 +21,12 @@ from fairlib.conformance import (
     CheckStatus,
     acheck_chat_model_conformance,
 )
-from fairlib.core.message import Message, Usage
+from fairlib.core.message import (
+    MediaBlock,
+    Message,
+    TextBlock,
+    Usage,
+)
 from fairlib.modules.mal.anthropic_adapter import AnthropicAdapter
 
 _REPLY = "ready."
@@ -168,8 +173,10 @@ def _conforming_case(options=None) -> ChatModelConformanceCase:
         billed_failure_mode=billed_failure_mode,
         vision_sample=Message(
             role="user",
-            content="what is in this image?",
-            images=(b"\xff\xd8\xffconformance-frame",),
+            content=(
+                TextBlock("what is in this image?"),
+                MediaBlock("image/png", b"\xff\xd8\xffconformance-frame"),
+            ),
         ),
         timeout_seconds=10,
         construction_stop_case=(

@@ -38,17 +38,17 @@ def test_response_pool_cycles_deterministically_and_renders():
 def test_checkpoint_rewinds_by_truncating_history(tmp_path):
     agent = _CheckpointAgent()
     agent.memory = WorkingMemory(max_size=10)
-    agent.memory.add_message(Message(role="user", content="one"))
+    agent.memory.add_message(Message.user("one"))
     checkpoint = agent.save_state(
         tmp_path / "checkpoint.json", metadata={"label": "after-one"}
     )
-    agent.memory.add_message(Message(role="assistant", content="two"))
+    agent.memory.add_message(Message.assistant("two"))
 
     assert len(agent.memory.history) == 2
     loaded = agent.load_state(tmp_path / "checkpoint.json")
 
     assert loaded.history_length == checkpoint.history_length == 1
-    assert [m.content for m in agent.memory.history] == ["one"]
+    assert [m.text for m in agent.memory.history] == ["one"]
 
 
 def test_checkpoint_migrates_legacy_position_shape():
@@ -62,9 +62,7 @@ def test_json_session_store_roundtrip_and_registry_recovery(tmp_path):
     store = JsonSessionStore(tmp_path)
     original = _CheckpointAgent()
     original.memory = WorkingMemory(max_size=10)
-    original.memory.add_message(
-        Message(role="user", content="persist me", metadata={"k": "v"})
-    )
+    original.memory.add_message(Message.user("persist me", metadata={"k": "v"}))
     cp = original.save_state(metadata={"tag": "anchor"})
 
     store.save_agent("session-1", original, metadata={"owner": "test"})
@@ -77,7 +75,7 @@ def test_json_session_store_roundtrip_and_registry_recovery(tmp_path):
 
     assert record.metadata == {"owner": "test"}
     assert record.checkpoints[0].checkpoint_id == cp.checkpoint_id
-    assert recovered.memory.history[0].content == "persist me"
+    assert recovered.memory.history[0].text == "persist me"
     assert recovered.memory.history[0].metadata == {"k": "v"}
 
 
@@ -93,7 +91,7 @@ def test_json_session_store_search_and_interrupt_recovery(tmp_path):
     store = JsonSessionStore(tmp_path)
     agent = _CheckpointAgent()
     agent.memory = WorkingMemory(max_size=10)
-    agent.memory.add_message(Message(role="user", content="algebra homework help"))
+    agent.memory.add_message(Message.user("algebra homework help"))
     store.save_agent(
         "math-session",
         agent,
@@ -103,7 +101,7 @@ def test_json_session_store_search_and_interrupt_recovery(tmp_path):
 
     other = _CheckpointAgent()
     other.memory = WorkingMemory(max_size=10)
-    other.memory.add_message(Message(role="user", content="biology lab report"))
+    other.memory.add_message(Message.user("biology lab report"))
     store.save_agent("bio-session", other, status=SessionStatus.COMPLETED)
 
     hits = store.search("algebra")
@@ -124,7 +122,7 @@ def test_an_enum_in_session_and_message_metadata_saves_as_its_value(tmp_path):
     store = JsonSessionStore(tmp_path)
     store.save(
         "s1",
-        [Message(role="assistant", content="hi", metadata={"why": DoneReason.LENGTH})],
+        [Message.assistant("hi", metadata={"why": DoneReason.LENGTH})],
         metadata={"last": SummarizationReason.TOKEN_BUDGET_EXCEEDED},
     )
     record = store.load("s1")
@@ -664,13 +662,13 @@ def test_load_state_rewinds_to_a_foreign_checkpoint() -> None:
     """A checkpoint that is not an AgentCheckpoint is read through its declared members."""
     agent = _CheckpointAgent()
     agent.memory = WorkingMemory(max_size=10)
-    agent.memory.add_message(Message(role="user", content="one"))
-    agent.memory.add_message(Message(role="assistant", content="two"))
+    agent.memory.add_message(Message.user("one"))
+    agent.memory.add_message(Message.assistant("two"))
 
     loaded = agent.load_state(_ForeignCheckpoint(_payload(history_length=1)))
 
     assert loaded.history_length == 1
-    assert [m.content for m in agent.memory.history] == ["one"]
+    assert [m.text for m in agent.memory.history] == ["one"]
 
 
 @pytest.mark.parametrize(
@@ -694,12 +692,12 @@ def test_load_state_refuses_a_foreign_checkpoint_it_cannot_read(
     """A checkpoint fairlib did not write fails by type, and memory is untouched."""
     agent = _CheckpointAgent()
     agent.memory = WorkingMemory(max_size=10)
-    agent.memory.add_message(Message(role="user", content="one"))
+    agent.memory.add_message(Message.user("one"))
 
     with pytest.raises(ConfigurationError):
         agent.load_state(checkpoint)
 
-    assert [m.content for m in agent.memory.history] == ["one"]
+    assert [m.text for m in agent.memory.history] == ["one"]
 
 
 class _HistoryIsNotIterable:
@@ -723,7 +721,7 @@ def test_save_agent_refuses_a_memory_whose_history_cannot_be_read(
     assert list(tmp_path.iterdir()) == []
 
 
-class TestSessionRecordVersion3:
+class TestSessionRecordVersions:
     """A version 2 or older record loads upgraded to the portable message shape."""
 
     @staticmethod
@@ -782,9 +780,9 @@ class TestSessionRecordVersion3:
         assert dict(observation.metadata) == {OBSERVATION_MARKER_KEY: True}
         assert dict(marked.metadata) == {OBSERVATION_MARKER_KEY: True}
         assert dict(kept.metadata) == {"source": "kept", OBSERVATION_MARKER_KEY: True}
-        assert [m.content for m in record.messages] == [m["content"] for m in stored]
+        assert [m.text for m in record.messages] == [m["content"] for m in stored]
         assert _is_observation(observation) is True
-        assert record.version == 3
+        assert record.version == 4
         (line,) = [r.getMessage() for r in caplog.records if "legacy" in r.getMessage()]
         assert "4 system turns" in line
         assert "Observation" not in line
@@ -796,7 +794,7 @@ class TestSessionRecordVersion3:
         stored = [self._m("user", "q"), self._m("system", "late")]
         record = SessionRecord.from_dict(self._v2(stored, version=version))
         assert [m.role for m in record.messages] == ["user", "user"]
-        assert record.version == 3
+        assert record.version == 4
 
     def test_a_version_3_record_loads_as_written(self):
         from fairlib.core.session import SessionRecord
@@ -805,30 +803,30 @@ class TestSessionRecordVersion3:
         record = SessionRecord.from_dict(self._v2(stored, version=3))
         assert [m.role for m in record.messages] == ["user", "system"]
 
-    @pytest.mark.parametrize("version", [4, -1, -5, "3", 3.0, True, None])
+    @pytest.mark.parametrize("version", [5, -1, -5, "4", 4.0, True, None])
     def test_an_unknown_or_ill_typed_version_is_refused(self, version):
         from fairlib.core.session import SessionRecord
 
         with pytest.raises(ConfigurationError):
             SessionRecord.from_dict(self._v2([], version=version))
 
-    @pytest.mark.parametrize("version", [2, 4, True, "3"])
+    @pytest.mark.parametrize("version", [3, 5, True, "4"])
     def test_a_record_built_with_another_version_is_refused(self, version):
         from fairlib.core.session import SessionRecord
 
-        with pytest.raises(ConfigurationError, match="version must be 3"):
+        with pytest.raises(ConfigurationError, match="version must be 4"):
             SessionRecord(session_id="s", version=version)
 
-    def test_an_upgraded_record_saves_as_version_3(self, tmp_path):
+    def test_an_upgraded_record_saves_as_the_current_version(self, tmp_path):
         from fairlib.core.session import JsonSessionStore, SessionRecord
 
         record = SessionRecord.from_dict(
             self._v2([self._m("user", "q"), self._m("system", "late")])
         )
-        assert record.to_dict()["version"] == 3
+        assert record.to_dict()["version"] == 4
         store = JsonSessionStore(tmp_path)
         saved = store.save("legacy", record.messages, status=record.status)
-        assert saved.version == 3
+        assert saved.version == 4
         assert store.load("legacy").messages == record.messages
 
     def test_the_upgrade_is_idempotent_and_one_to_one(self):

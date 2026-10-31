@@ -154,9 +154,7 @@ async def main() -> None:
         calls: list[ModelInvocationEvent] = []
         agent.events.subscribe(ModelInvocationEvent, calls.append)
 
-        question_only = budget.estimate_call_usd(
-            llm, [Message(role="user", content=QUESTION)]
-        )
+        question_only = budget.estimate_call_usd(llm, [Message.user(QUESTION)])
         print(f"estimate of the question alone: {question_only:.4f} USD")
         answer = await agent.arun(QUESTION)
         print(f"first call answered: '{answer}'")

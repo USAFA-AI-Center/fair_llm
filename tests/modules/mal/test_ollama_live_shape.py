@@ -20,7 +20,10 @@ import pytest
 
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelRequestEvent
-from fairlib.core.message import Message
+from fairlib.core.message import (
+    Message,
+    ToolCallBlock,
+)
 
 HOST = "http://localhost:11434"
 TAGS = ("qwen2.5:14b", "llama3.1:8b")
@@ -57,10 +60,10 @@ def _require(tag: str) -> None:
 
 def _portable(nonce: str) -> List[Message]:
     return [
-        Message(role="system", content=f"You are a calculator agent {nonce}."),
-        Message(role="user", content="What is 2 + 3?"),
-        Message(role="assistant", content="I will use the calculator."),
-        Message(role="user", content="Observation: 5\n\nContinue."),
+        Message.system(f"You are a calculator agent {nonce}."),
+        Message.user("What is 2 + 3?"),
+        Message.assistant("I will use the calculator."),
+        Message.user("Observation: 5\n\nContinue."),
     ]
 
 
@@ -112,7 +115,7 @@ def test_the_portable_shape_renders_in_place_and_is_what_the_server_evaluates(ta
         _adapter(tag)._server_render(
             {
                 "model": tag,
-                "messages": [{"role": m.role, "content": m.content} for m in other],
+                "messages": [{"role": m.role, "content": m.text} for m in other],
                 "stream": False,
                 "options": {},
             },
@@ -150,11 +153,18 @@ def test_a_paired_tool_turn_renders_the_call_before_the_tool_turn(tag):
         "function": {"name": "calculator", "arguments": {"expression": "2+3"}},
     }
     messages = [
-        Message(role="system", content="You are a calculator agent."),
-        Message(role="user", content="What is 2 + 3?"),
-        Message(role="assistant", content="", tool_calls=[call]),
-        Message(role="tool", content="fairlib-live-tool-result", tool_call_id="c1"),
-        Message(role="user", content="Continue."),
+        Message.system("You are a calculator agent."),
+        Message.user("What is 2 + 3?"),
+        Message(
+            role="assistant",
+            content=(
+                ToolCallBlock(
+                    call["id"], call["function"]["name"], call["function"]["arguments"]
+                ),
+            ),
+        ),
+        Message.tool_result("c1", "fairlib-live-tool-result"),
+        Message.user("Continue."),
     ]
     adapter = OllamaAdapter(
         model_name=tag,

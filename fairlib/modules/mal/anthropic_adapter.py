@@ -150,7 +150,7 @@ def _reply_of(response: Any) -> Message:
             ),
             usage=usage,
         )
-    return Message(role="assistant", content=text, usage=usage)
+    return Message.assistant(text, usage=usage)
 
 
 def _payload_roles(
@@ -301,11 +301,11 @@ class AnthropicAdapter(AbstractChatModel):
             # The role check guarantees the system messages are the leading
             # run, so they are the system parameter and nothing is moved.
             if msg.role == "system":
-                system_parts.append(msg.content)
+                system_parts.append(msg.text)
             else:
                 # The role check leaves only user and assistant turns here.
                 role = "assistant" if msg.role == "assistant" else "user"
-                anthropic_messages.append({"role": role, "content": msg.content or ""})
+                anthropic_messages.append({"role": role, "content": msg.text or ""})
         return "\n\n".join(system_parts), anthropic_messages
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
@@ -413,11 +413,11 @@ class AnthropicAdapter(AbstractChatModel):
                 ) as stream:
                     partial: Optional[Usage] = None
                     async for text in stream.text_stream:
-                        yield Message(role="assistant", content=text)
+                        yield Message.assistant(text)
                         counted = stream_partial_usage(_snapshot_usage(stream), partial)
                         if counted is not None:
                             partial = counted
-                            yield Message(role="assistant", content="", usage=counted)
+                            yield Message.assistant("", usage=counted)
                     final = await stream.get_final_message()
             except anthropic.APIError as e:
                 raise DegradedResponse.classify(e, provider="anthropic") from e
@@ -425,7 +425,7 @@ class AnthropicAdapter(AbstractChatModel):
             # stream's last chunk carries them.
             usage = usage_from_anthropic_response(final)
             if usage is not None:
-                yield Message(role="assistant", content="", usage=usage)
+                yield Message.assistant("", usage=usage)
 
         async for msg in self._resilience.stream_async(_call):
             yield msg
@@ -461,17 +461,17 @@ class AnthropicAdapter(AbstractChatModel):
             ) as stream:
                 partial: Optional[Usage] = None
                 for text in stream.text_stream:
-                    yield Message(role="assistant", content=text)
+                    yield Message.assistant(text)
                     counted = stream_partial_usage(_snapshot_usage(stream), partial)
                     if counted is not None:
                         partial = counted
-                        yield Message(role="assistant", content="", usage=counted)
+                        yield Message.assistant("", usage=counted)
                 final = stream.get_final_message()
         except anthropic.APIError as e:
             raise DegradedResponse.classify(e, provider="anthropic") from e
         usage = usage_from_anthropic_response(final)
         if usage is not None:
-            yield Message(role="assistant", content="", usage=usage)
+            yield Message.assistant("", usage=usage)
 
     def control_token_texts(self) -> frozenset[str]:
         """An empty set: the wire carries each role as structure, never as text.

@@ -271,12 +271,12 @@ def test_history_feeds_the_message_list_not_the_system_prompt(
 ) -> None:
     # History is conversation, not static instruction: it belongs in the message list, so the
     # system prompt string must not carry it.
-    convo = [Message("user", "Hello there!"), Message("assistant", "Hi!")]
+    convo = [Message.user("Hello there!"), Message.assistant("Hi!")]
     assert "Hello there!" not in builder.build_system_prompt_string()
     messages = builder.build_message_list(convo, "What is the capital of France?")
     assert messages[0].role == "system"
-    assert any(m.content == "Hello there!" for m in messages)
-    assert any(m.content == "What is the capital of France?" for m in messages)
+    assert any(m.text == "Hello there!" for m in messages)
+    assert any(m.text == "What is the capital of France?" for m in messages)
 
 
 def test_repeated_user_input_is_not_dropped(builder: PromptBuilder) -> None:
@@ -285,26 +285,24 @@ def test_repeated_user_input_is_not_dropped(builder: PromptBuilder) -> None:
     # user turn) suppresses the append. Matching anywhere in history would
     # invoke the model with no current user turn.
     history = [
-        Message(role="user", content="yes"),
-        Message(role="assistant", content="Great, done."),
+        Message.user("yes"),
+        Message.assistant("Great, done."),
     ]
     messages = builder.build_message_list(history, "yes")
-    user_turns = [m for m in messages if m.role == "user" and m.content == "yes"]
+    user_turns = [m for m in messages if m.role == "user" and m.text == "yes"]
     assert len(user_turns) == 2
-    assert messages[-1].role == "user" and messages[-1].content == "yes"
+    assert messages[-1].role == "user" and messages[-1].text == "yes"
 
 
 def test_precommitted_last_user_turn_is_not_duplicated(builder: PromptBuilder) -> None:
     # The validator path commits the user turn before building; the builder
     # must not append it a second time.
     history = [
-        Message(role="assistant", content="Earlier answer."),
-        Message(role="user", content="What is 2+2?"),
+        Message.assistant("Earlier answer."),
+        Message.user("What is 2+2?"),
     ]
     messages = builder.build_message_list(history, "What is 2+2?")
-    user_turns = [
-        m for m in messages if m.role == "user" and m.content == "What is 2+2?"
-    ]
+    user_turns = [m for m in messages if m.role == "user" and m.text == "What is 2+2?"]
     assert len(user_turns) == 1
 
 
@@ -912,46 +910,42 @@ def test_every_shipped_input_schema_renders_its_captured_hint(module, name) -> N
 def _observation_message(text: str) -> Message:
     from fairlib.core.message import OBSERVATION_MARKER_KEY
 
-    return Message(
-        role="user",
-        content=f"Observation: {text}",
-        metadata={OBSERVATION_MARKER_KEY: True},
-    )
+    return Message.user(f"Observation: {text}", metadata={OBSERVATION_MARKER_KEY: True})
 
 
 def test_build_message_list_joins_an_observation_with_the_input(
     builder: PromptBuilder,
 ) -> None:
     history = [
-        Message(role="user", content="What is 2 + 3?"),
-        Message(role="assistant", content="I will use the calculator."),
+        Message.user("What is 2 + 3?"),
+        Message.assistant("I will use the calculator."),
         _observation_message("5"),
     ]
     messages = builder.build_message_list(history, "Continue.")
     assert [m.role for m in messages] == ["system", "user", "assistant", "user"]
-    assert messages[-1].content == "Observation: 5\n\nContinue."
+    assert messages[-1].text == "Observation: 5\n\nContinue."
 
 
 def test_build_message_list_never_returns_adjacent_user_turns(
     builder: PromptBuilder,
 ) -> None:
     history = [
-        Message(role="user", content="q"),
-        Message(role="user", content="more of q"),
-        Message(role="assistant", content="a"),
+        Message.user("q"),
+        Message.user("more of q"),
+        Message.assistant("a"),
         _observation_message("1"),
         _observation_message("2"),
     ]
     messages = builder.build_message_list(history, "Continue.")
     roles = [m.role for m in messages]
     assert all(not (a == b == "user") for a, b in zip(roles, roles[1:]))
-    assert messages[-1].content == "Observation: 1\n\nObservation: 2\n\nContinue."
+    assert messages[-1].text == "Observation: 1\n\nObservation: 2\n\nContinue."
 
 
 def test_memory_history_is_not_changed_by_the_join(builder: PromptBuilder) -> None:
     history = [
-        Message(role="user", content="q"),
-        Message(role="assistant", content="a"),
+        Message.user("q"),
+        Message.assistant("a"),
         _observation_message("5"),
     ]
     snapshot = list(history)

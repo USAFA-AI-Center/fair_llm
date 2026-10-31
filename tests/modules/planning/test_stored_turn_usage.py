@@ -38,7 +38,7 @@ class _ReplyModel(AbstractChatModel):
         self.streams = streams
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        return Message(role="assistant", content=self.text, usage=_USAGE)
+        return Message.assistant(self.text, usage=_USAGE)
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         return self.invoke(messages)
@@ -52,8 +52,8 @@ class _ReplyModel(AbstractChatModel):
         if not self.streams:
             raise NotImplementedError
         half = len(self.text) // 2
-        yield Message(role="assistant", content=self.text[:half])
-        yield Message(role="assistant", content=self.text[half:], usage=_USAGE)
+        yield Message.assistant(self.text[:half])
+        yield Message.assistant(self.text[half:], usage=_USAGE)
 
     def get_model_capabilities(self) -> ModelCapabilities:
         return ModelCapabilities(
@@ -134,7 +134,7 @@ def test_consume_model_stream_returns_text_and_usage_and_ends_with_usage():
     result = asyncio.run(
         consume_model_stream(
             _ReplyModel("hello world", streams=True),
-            [Message(role="user", content="hi")],
+            [Message.user("hi")],
             events=bus,
             source=StreamSource.PLANNER,
         )
@@ -158,7 +158,7 @@ def test_consume_model_stream_settles_bound_cost_budget():
     result = asyncio.run(
         consume_model_stream(
             llm,
-            [Message(role="user", content="hi")],
+            [Message.user("hi")],
             events=None,
             source=StreamSource.PLANNER,
         )
@@ -177,7 +177,7 @@ def test_a_simulated_stream_carries_the_replayed_reply_usage():
     result = asyncio.run(
         consume_model_stream(
             _ReplyModel("hello"),
-            [Message(role="user", content="hi")],
+            [Message.user("hi")],
             events=bus,
             source=StreamSource.PLANNER,
         )
@@ -223,15 +223,15 @@ class _HostileUsageModel(_ReplyModel):
     async def astream(
         self, messages: List[Message], **kwargs: Any
     ) -> AsyncIterator[Message]:
-        yield Message(role="assistant", content=self.text[:2])
-        yield _RaisingUsage(role="assistant", content=self.text[2:])
+        yield Message.assistant(self.text[:2])
+        yield _RaisingUsage.assistant(self.text[2:])
 
 
 @pytest.mark.parametrize(
     "reply",
     [
-        Message(role="assistant", content=_JSON_FINAL, usage="not-a-usage"),
-        _RaisingUsage(role="assistant", content=_JSON_FINAL),
+        Message.assistant(_JSON_FINAL, usage="not-a-usage"),
+        _RaisingUsage.assistant(_JSON_FINAL),
     ],
     ids=["non-usage-value", "raising-usage-read"],
 )
@@ -251,13 +251,11 @@ def test_a_stream_chunk_whose_usage_read_raises_keeps_the_text_and_drops_the_usa
     bus = AgentEventBus()
     ends = []
     bus.subscribe(ModelStreamEndEvent, ends.append)
-    model = _HostileUsageModel(
-        "hello", _RaisingUsage(role="assistant", content="hello"), streams=True
-    )
+    model = _HostileUsageModel("hello", _RaisingUsage.assistant("hello"), streams=True)
     result = asyncio.run(
         consume_model_stream(
             model,
-            [Message(role="user", content="hi")],
+            [Message.user("hi")],
             events=bus,
             source=StreamSource.PLANNER,
         )
@@ -267,13 +265,11 @@ def test_a_stream_chunk_whose_usage_read_raises_keeps_the_text_and_drops_the_usa
 
 
 def test_a_simulated_stream_whose_reply_usage_read_raises_replays_the_text():
-    model = _HostileUsageModel(
-        "hello", _RaisingUsage(role="assistant", content="hello")
-    )
+    model = _HostileUsageModel("hello", _RaisingUsage.assistant("hello"))
     result = asyncio.run(
         consume_model_stream(
             model,
-            [Message(role="user", content="hi")],
+            [Message.user("hi")],
             events=AgentEventBus(),
             source=StreamSource.PLANNER,
         )
@@ -290,9 +286,7 @@ class _OneShotStreamModel(_ReplyModel):
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         with self._invocation(messages) as call:
-            return call.completed(
-                Message(role="assistant", content=self.text, usage=_USAGE)
-            )
+            return call.completed(Message.assistant(self.text, usage=_USAGE))
 
     async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
         return await asyncio.to_thread(self.invoke, messages)
@@ -331,7 +325,7 @@ def _consume(llm: AbstractChatModel) -> StreamResult:
     return asyncio.run(
         consume_model_stream(
             llm,
-            [Message(role="user", content="hi")],
+            [Message.user("hi")],
             events=None,
             source=StreamSource.PLANNER,
         )
@@ -373,7 +367,7 @@ def test_an_invocation_on_another_budget_leaves_the_stream_hold_to_the_stream():
 
 
 def test_a_claimed_stream_never_holds_two_reservations_for_one_call():
-    messages = [Message(role="user", content="word " * 80)]
+    messages = [Message.user("word " * 80)]
     llm = _OneShotStreamModel("hello")
     one_reservation = _stream_budget().estimate_call_usd(llm, messages)
     assert one_reservation > 0.0
@@ -397,12 +391,12 @@ class _SideRequestStreamModel(_ReplyModel):
     async def astream(
         self, messages: List[Message], **kwargs: Any
     ) -> AsyncIterator[Message]:
-        side = [Message(role="user", content="side")]
+        side = [Message.user("side")]
         with self._invocation(side) as call:
-            call.completed(Message(role="assistant", content="", usage=_SIDE_USAGE))
+            call.completed(Message.assistant("", usage=_SIDE_USAGE))
         half = len(self.text) // 2
-        yield Message(role="assistant", content=self.text[:half])
-        yield Message(role="assistant", content=self.text[half:], usage=_USAGE)
+        yield Message.assistant(self.text[:half])
+        yield Message.assistant(self.text[half:], usage=_USAGE)
 
 
 def test_an_invocation_for_a_side_request_leaves_the_streamed_call_charged():
@@ -459,7 +453,7 @@ def test_a_zero_priced_stream_reservation_is_adopted_like_any_other():
     budget = _zero_priced_budget(ceiling=2.0)
     llm = _SpendingOneShotStreamModel("hello", spend=5.0)
     llm.bind_cost_budget(budget)
-    messages = [Message(role="user", content="hi")]
+    messages = [Message.user("hi")]
     assert budget.estimate_call_usd(llm, messages) == pytest.approx(0.0)
     # The stream gated this request at its own reserve. What the estimate
     # priced at does not decide who owns the reservation, so the call
@@ -476,7 +470,7 @@ def test_a_replayed_stream_is_gated_even_when_the_stream_priced_at_zero():
     budget = _zero_priced_budget(ceiling=2.0)
     llm = _NoStreamSpendingModel("hello", spend=5.0)
     llm.bind_cost_budget(budget)
-    messages = [Message(role="user", content="hi")]
+    messages = [Message.user("hi")]
     assert budget.estimate_call_usd(llm, messages) == pytest.approx(0.0)
     # The stream took its reservation back before replaying through ainvoke,
     # so the replay reserves for itself and meets the ceiling the spend in

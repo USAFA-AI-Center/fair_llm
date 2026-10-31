@@ -1,32 +1,42 @@
 # <NOT_REVIEWED>
-"""Tests for fairlib.core.message.Message - focused on the importance field.
-
-Existing Message construction patterns must continue to work unchanged; the
-importance field is purely additive with a sensible default.
-"""
+"""Tests for fairlib.core.message: importance, the message wire, usage and the tool-turn rule."""
 
 import pytest
 
-from fairlib.core.message import Message
+from fairlib.core.message import (
+    MediaBlock,
+    Message,
+    TextBlock,
+    ToolCallBlock,
+    ToolResultBlock,
+)
+
+
+def _with_media(data):
+    """A message document holding one media block whose data is data."""
+    return {
+        "role": "u",
+        "content": [{"type": "media", "media_type": "image/png", "data": data}],
+    }
 
 
 class TestMessageImportanceDefault:
-    """A1: importance defaults to 'normal' for backwards compatibility."""
+    """importance defaults to 'normal' on every factory."""
 
     def test_importance_defaults_to_normal_when_not_specified(self):
-        msg = Message(role="user", content="hello")
+        msg = Message.user("hello")
         assert msg.importance == "normal"
 
     def test_importance_default_for_assistant_role(self):
-        msg = Message(role="assistant", content="response")
+        msg = Message.assistant("response")
         assert msg.importance == "normal"
 
     def test_importance_default_for_system_role(self):
-        msg = Message(role="system", content="be helpful")
+        msg = Message.system("be helpful")
         assert msg.importance == "normal"
 
     def test_importance_default_for_tool_role(self):
-        msg = Message(role="tool", content="42", name="calculator", tool_call_id="abc")
+        msg = Message.tool_result("abc", "42", name="calculator")
         assert msg.importance == "normal"
 
 
@@ -34,23 +44,23 @@ class TestMessageImportancePinned:
     """A2: importance='pinned' is accepted and preserved."""
 
     def test_pinned_message_constructs(self):
-        msg = Message(role="user", content="answer is 42", importance="pinned")
+        msg = Message.user("answer is 42", importance="pinned")
         assert msg.importance == "pinned"
 
     def test_pinned_with_all_other_fields(self):
         msg = Message(
             role="assistant",
-            content="reasoning",
-            tool_calls=[{"name": "calc", "args": {"x": 1}}],
-            name="calculator",
-            tool_call_id="call-123",
+            content=(
+                ToolResultBlock("call-123", "calculator", "reasoning"),
+                ToolCallBlock("c1", "calc", {"x": 1}),
+            ),
             metadata={"source": "test"},
             importance="pinned",
         )
         assert msg.importance == "pinned"
         assert msg.role == "assistant"
-        assert msg.content == "reasoning"
-        assert msg.tool_calls == ({"name": "calc", "args": {"x": 1}},)
+        assert msg.text == "reasoning"
+        assert msg.content[1] == ToolCallBlock("c1", "calc", {"x": 1})
         assert msg.name == "calculator"
         assert msg.tool_call_id == "call-123"
         assert msg.metadata == {"source": "test"}
@@ -60,49 +70,29 @@ class TestMessageToDictRoundTrip:
     """A3: to_dict() includes importance so serialization is lossless."""
 
     def test_to_dict_includes_importance_when_default(self):
-        msg = Message(role="user", content="hi")
+        msg = Message.user("hi")
         d = msg.to_dict()
         assert "importance" in d
         assert d["importance"] == "normal"
 
     def test_to_dict_includes_importance_when_pinned(self):
-        msg = Message(role="user", content="answer is 42", importance="pinned")
+        msg = Message.user("answer is 42", importance="pinned")
         d = msg.to_dict()
         assert d["importance"] == "pinned"
 
     def test_to_dict_preserves_all_existing_fields(self):
-        msg = Message(role="tool", content="result", name="t", tool_call_id="x")
+        msg = Message.tool_result("x", "result", name="t")
         d = msg.to_dict()
         assert d["role"] == "tool"
-        assert d["content"] == "result"
-        assert d["name"] == "t"
-        assert d["tool_call_id"] == "x"
+        assert d["content"] == [
+            {
+                "type": "tool_result",
+                "tool_call_id": "x",
+                "name": "t",
+                "content": "result",
+            }
+        ]
         assert d["importance"] == "normal"
-
-
-class TestMessageBackwardsCompatibility:
-    """Existing Message construction patterns from across the codebase must
-    keep working. These are not new tests of new behavior - they pin the
-    contract so the importance addition cannot quietly break callers.
-    """
-
-    def test_minimal_construction_still_works(self):
-        msg = Message(role="user", content="x")
-        assert msg.role == "user"
-        assert msg.content == "x"
-        assert msg.tool_calls is None
-        assert msg.name is None
-        assert msg.tool_call_id is None
-        assert msg.metadata == {}
-
-    def test_kwarg_only_construction(self):
-        msg = Message(role="system", content="instructions", metadata={"k": "v"})
-        assert msg.metadata == {"k": "v"}
-
-    def test_message_remains_a_dataclass(self):
-        import dataclasses
-
-        assert dataclasses.is_dataclass(Message)
 
 
 class TestToolCallBatchConstruction:
@@ -148,53 +138,62 @@ class TestMessageImages:
     """The images field: first-class image carriage on a conversation turn."""
 
     def test_images_default_to_an_empty_tuple(self):
-        message = Message(role="user", content="hi")
+        message = Message.user("hi")
         assert message.images == ()
 
     def test_images_are_excluded_from_repr(self):
         # A frame-sized JPEG in a dataclass repr would dump binary noise
         # into any log line that renders the message.
-        message = Message(role="user", content="hi", images=(b"\xff\xd8jpeg-bytes",))
+        message = Message(
+            role="user",
+            content=(TextBlock("hi"), MediaBlock("image/png", b"\xff\xd8jpeg-bytes")),
+        )
         assert "jpeg-bytes" not in repr(message)
 
     def test_to_dict_encodes_images_as_base64_text(self):
         import base64
 
         raw = b"\xff\xd8\xffnot-really-a-jpeg"
-        message = Message(role="user", content="look", images=(raw,))
+        message = Message(
+            role="user", content=(TextBlock("look"), MediaBlock("image/png", raw))
+        )
         data = message.to_dict()
-        assert data["images"] == [base64.b64encode(raw).decode("ascii")]
+        assert data["content"][1] == {
+            "type": "media",
+            "media_type": "image/png",
+            "data": base64.b64encode(raw).decode("ascii"),
+        }
 
     def test_to_dict_without_images_stays_json_serializable(self):
         import json
 
-        data = Message(role="user", content="hi").to_dict()
-        assert data["images"] == []
+        data = Message.user("hi").to_dict()
+        assert data["content"] == [{"type": "text", "text": "hi"}]
         json.dumps(data)
 
     def test_from_dict_decodes_base64_images(self):
         raw = b"\x00\x01binary"
-        data = Message(role="user", content="look", images=(raw,)).to_dict()
+        data = Message(
+            role="user", content=(TextBlock("look"), MediaBlock("image/png", raw))
+        ).to_dict()
         restored = Message.from_dict(data)
         assert restored.images == (raw,)
 
     def test_from_dict_accepts_raw_bytes_images(self):
         # An in-memory dict that never went through JSON keeps bytes as-is.
-        restored = Message.from_dict(
-            {"role": "user", "content": "look", "images": [b"raw-bytes"]}
-        )
+        restored = Message.from_dict(_with_media(b"raw-bytes"))
         assert restored.images == (b"raw-bytes",)
-
-    def test_from_dict_defaults_images_on_old_payloads(self):
-        # Serialized sessions written before the field existed rehydrate
-        # with no images rather than failing.
-        restored = Message.from_dict({"role": "user", "content": "hi"})
-        assert restored.images == ()
 
     def test_roundtrip_preserves_multiple_images_in_order(self):
         raws = (b"first", b"second", b"third")
         restored = Message.from_dict(
-            Message(role="user", content="all", images=raws).to_dict()
+            Message(
+                role="user",
+                content=(
+                    TextBlock("all"),
+                    *(MediaBlock("image/png", image) for image in raws),
+                ),
+            ).to_dict()
         )
         assert restored.images == raws
 
@@ -210,22 +209,22 @@ class TestMessageImagesMalformed:
         from fairlib.core.errors import ConfigurationError
 
         started = time.monotonic()
-        with pytest.raises(ConfigurationError, match="images entry"):
-            Message.from_dict({"role": "u", "content": "x", "images": [10**18]})
+        with pytest.raises(ConfigurationError, match="media block's data"):
+            Message.from_dict(_with_media(10**18))
         assert time.monotonic() - started < 1.0
 
     @pytest.mark.parametrize("bad", [3.14, None, [300], object()])
     def test_non_bytes_non_text_entries_are_refused(self, bad):
         from fairlib.core.errors import ConfigurationError
 
-        with pytest.raises(ConfigurationError, match="images entry"):
-            Message.from_dict({"role": "u", "content": "x", "images": [bad]})
+        with pytest.raises(ConfigurationError, match="media block's data"):
+            Message.from_dict(_with_media(bad))
 
     def test_invalid_base64_text_is_refused(self):
         from fairlib.core.errors import ConfigurationError
 
         with pytest.raises(ConfigurationError, match="base64"):
-            Message.from_dict({"role": "u", "content": "x", "images": ["ab!"]})
+            Message.from_dict(_with_media("ab!"))
 
     def test_hostile_index_object_is_refused_without_allocating(self):
         from fairlib.core.errors import ConfigurationError
@@ -234,25 +233,17 @@ class TestMessageImagesMalformed:
             def __index__(self):
                 return 3_000_000_000
 
-        with pytest.raises(ConfigurationError, match="images entry"):
-            Message.from_dict({"role": "u", "content": "x", "images": [HostileIndex()]})
-
-    def test_non_list_images_value_is_refused(self):
-        from fairlib.core.errors import ConfigurationError
-
-        with pytest.raises(ConfigurationError, match="expected a list"):
-            Message.from_dict({"role": "u", "content": "x", "images": 5})
-
-    def test_none_images_value_defaults_to_empty(self):
-        message = Message.from_dict({"role": "u", "content": "x", "images": None})
-        assert message.images == ()
+        with pytest.raises(ConfigurationError, match="media block's data"):
+            Message.from_dict(_with_media(HostileIndex()))
 
     def test_bytearray_and_memoryview_entries_pass_through(self):
         message = Message.from_dict(
             {
                 "role": "u",
-                "content": "x",
-                "images": [bytearray(b"one"), memoryview(b"two")],
+                "content": [
+                    {"type": "media", "media_type": "image/png", "data": data}
+                    for data in (bytearray(b"one"), memoryview(b"two"))
+                ],
             }
         )
         assert message.images == (b"one", b"two")
@@ -267,9 +258,7 @@ class TestMessageImagesHostileSubclass:
             def __bytes__(self):
                 raise RuntimeError("hostile bytes subclass")
 
-        message = Message.from_dict(
-            {"role": "u", "content": "x", "images": [HostileBytes(b"payload")]}
-        )
+        message = Message.from_dict(_with_media(HostileBytes(b"payload")))
         assert message.images == (b"payload",)
 
     def test_bytearray_subclass_with_raising_dunder_decodes_by_buffer(self):
@@ -277,9 +266,7 @@ class TestMessageImagesHostileSubclass:
             def __bytes__(self):
                 raise RuntimeError("hostile bytearray subclass")
 
-        message = Message.from_dict(
-            {"role": "u", "content": "x", "images": [HostileArray(b"payload")]}
-        )
+        message = Message.from_dict(_with_media(HostileArray(b"payload")))
         assert message.images == (b"payload",)
 
 
@@ -299,9 +286,7 @@ class TestMessageImagesHostileBuffer:
             def __buffer__(self, flags):
                 raise RuntimeError("hostile buffer override")
 
-        message = Message.from_dict(
-            {"role": "u", "content": "x", "images": [RaisingBuffer(b"true")]}
-        )
+        message = Message.from_dict(_with_media(RaisingBuffer(b"true")))
         assert message.images == (b"true",)
 
     @needs_buffer_dunder
@@ -310,9 +295,7 @@ class TestMessageImagesHostileBuffer:
             def __buffer__(self, flags):
                 return memoryview(b"SUBSTITUTED")
 
-        message = Message.from_dict(
-            {"role": "u", "content": "x", "images": [SubstitutingBuffer(b"true")]}
-        )
+        message = Message.from_dict(_with_media(SubstitutingBuffer(b"true")))
         assert message.images == (b"true",)
 
     @needs_buffer_dunder
@@ -321,9 +304,7 @@ class TestMessageImagesHostileBuffer:
             def __buffer__(self, flags):
                 return memoryview(b"SUBSTITUTED")
 
-        message = Message.from_dict(
-            {"role": "u", "content": "x", "images": [HostileArray(b"true")]}
-        )
+        message = Message.from_dict(_with_media(HostileArray(b"true")))
         assert message.images == (b"true",)
 
 
@@ -341,9 +322,7 @@ class TestMessageImagesHostileStrSubclass:
                 return base64.b64encode(b"SUBSTITUTED")
 
         real = base64.b64encode(b"true").decode("ascii")
-        message = Message.from_dict(
-            {"role": "u", "content": "x", "images": [SubstitutingEncode(real)]}
-        )
+        message = Message.from_dict(_with_media(SubstitutingEncode(real)))
         assert message.images == (b"true",)
 
     def test_raising_encode_override_cannot_cross_the_boundary(self):
@@ -354,9 +333,7 @@ class TestMessageImagesHostileStrSubclass:
                 raise RuntimeError("hostile encode override")
 
         real = base64.b64encode(b"true").decode("ascii")
-        message = Message.from_dict(
-            {"role": "u", "content": "x", "images": [RaisingEncode(real)]}
-        )
+        message = Message.from_dict(_with_media(RaisingEncode(real)))
         assert message.images == (b"true",)
 
     def test_invalid_base64_in_true_content_is_still_refused(self):
@@ -367,9 +344,7 @@ class TestMessageImagesHostileStrSubclass:
                 return 0
 
         with pytest.raises(ConfigurationError, match="base64"):
-            Message.from_dict(
-                {"role": "u", "content": "x", "images": [LyingLength("ab!")]}
-            )
+            Message.from_dict(_with_media(LyingLength("ab!")))
 
 
 class TestUsageType:
@@ -440,15 +415,14 @@ class TestMessageUsageCarriage:
     defaults to None on old payloads and caller-built messages."""
 
     def test_usage_defaults_to_none(self):
-        message = Message(role="assistant", content="hi")
+        message = Message.assistant("hi")
         assert message.usage is None
 
     def test_message_round_trips_usage(self):
         from fairlib.core.message import DoneReason, Usage
 
-        message = Message(
-            role="assistant",
-            content="hi",
+        message = Message.assistant(
+            "hi",
             usage=Usage(
                 prompt_tokens=5,
                 completion_tokens=2,
@@ -461,17 +435,15 @@ class TestMessageUsageCarriage:
         assert restored.usage == message.usage
 
     def test_to_dict_usage_is_none_when_absent(self):
-        data = Message(role="assistant", content="hi").to_dict()
+        data = Message.assistant("hi").to_dict()
         assert data["usage"] is None
 
     def test_from_dict_on_old_payload_without_usage_defaults_none(self):
-        message = Message.from_dict({"role": "assistant", "content": "hi"})
+        message = Message.from_dict({"role": "assistant", "content": []})
         assert message.usage is None
 
     def test_from_dict_null_usage_stays_none(self):
-        message = Message.from_dict(
-            {"role": "assistant", "content": "hi", "usage": None}
-        )
+        message = Message.from_dict({"role": "assistant", "content": [], "usage": None})
         assert message.usage is None
 
 
@@ -558,7 +530,7 @@ class TestMessageImmutability:
     def test_a_field_cannot_be_reassigned(self):
         import dataclasses
 
-        msg = Message(role="user", content="hi")
+        msg = Message.user("hi")
         with pytest.raises(dataclasses.FrozenInstanceError):
             msg.content = "changed"
 
@@ -579,7 +551,7 @@ class TestMessageImmutability:
 
     def test_metadata_is_a_read_only_copy(self):
         source = {"source": "test"}
-        msg = Message(role="user", content="hi", metadata=source)
+        msg = Message.user("hi", metadata=source)
         source["source"] = "changed"
         assert msg.metadata == {"source": "test"}
         with pytest.raises(TypeError):
@@ -588,52 +560,46 @@ class TestMessageImmutability:
     def test_a_changed_copy_is_built_with_replace(self):
         import dataclasses
 
-        msg = Message(role="user", content="hi", metadata={"a": 1})
+        msg = Message.user("hi", metadata={"a": 1})
         changed = dataclasses.replace(
-            msg, content="bye", metadata={**msg.metadata, "b": 2}
+            msg, content=(TextBlock("bye"),), metadata={**msg.metadata, "b": 2}
         )
-        assert (msg.content, dict(msg.metadata)) == ("hi", {"a": 1})
-        assert (changed.content, dict(changed.metadata)) == ("bye", {"a": 1, "b": 2})
+        assert (msg.text, dict(msg.metadata)) == ("hi", {"a": 1})
+        assert (changed.text, dict(changed.metadata)) == ("bye", {"a": 1, "b": 2})
         with pytest.raises(TypeError):
             changed.metadata["c"] = 3
 
     def test_list_fields_are_stored_as_tuples(self):
         msg = Message(
-            role="assistant", content="", tool_calls=[{"id": "c1"}], images=[b"png"]
+            role="assistant",
+            content=[MediaBlock("image/png", b"png")],
         )
-        assert msg.tool_calls == ({"id": "c1"},)
+        assert msg.content == (MediaBlock("image/png", b"png"),)
         assert msg.images == (b"png",)
 
     def test_missing_metadata_reads_as_empty(self):
-        assert dict(Message(role="user", content="hi", metadata=None).metadata) == {}
+        assert dict(Message.user("hi", metadata=None).metadata) == {}
 
     @pytest.mark.parametrize("metadata", [["a"], "text", 5])
     def test_metadata_that_is_not_a_mapping_is_refused(self, metadata):
         from fairlib.core.errors import ConfigurationError
 
         with pytest.raises(ConfigurationError, match="expected a mapping"):
-            Message(role="user", content="hi", metadata=metadata)
-
-    def test_tool_calls_that_are_not_a_list_are_refused(self):
-        from fairlib.core.errors import ConfigurationError
-
-        with pytest.raises(ConfigurationError, match="expected a list"):
-            Message(role="assistant", content="", tool_calls={"id": "c1"})
+            Message.user("hi", metadata=metadata)
 
     def test_to_dict_returns_a_plain_deep_copied_dict_and_list(self):
         msg = Message(
             role="assistant",
-            content="x",
-            tool_calls=[{"id": "c1"}],
+            content=(TextBlock("x"), ToolCallBlock("c1", "calc", {"a": [1]})),
             metadata={"k": [1]},
         )
         data = msg.to_dict()
         assert type(data["metadata"]) is dict
-        assert type(data["tool_calls"]) is list
+        assert type(data["content"]) is list
         data["metadata"]["k"].append(2)
-        data["tool_calls"][0]["id"] = "other"
+        data["content"][1]["id"] = "other"
         assert msg.metadata["k"] == [1]
-        assert msg.tool_calls == ({"id": "c1"},)
+        assert msg.tool_calls[0]["id"] == "c1"
         assert Message.from_dict(msg.to_dict()) == msg
 
     def test_a_message_pickles_and_copies(self):
@@ -644,7 +610,7 @@ class TestMessageImmutability:
 
         msg = Message(
             role="user",
-            content="hi",
+            content=(TextBlock("hi"),),
             metadata={"k": [1]},
             usage=Usage(prompt_tokens=3),
         )
@@ -677,18 +643,17 @@ class TestMessageContainerRefusals:
                 raise RuntimeError("broken item")
 
         with pytest.raises(ConfigurationError, match="metadata could not be read"):
-            Message(role="user", content="hi", metadata=_BrokenMapping())
+            Message.user("hi", metadata=_BrokenMapping())
 
-    @pytest.mark.parametrize("field_name", ["tool_calls", "images"])
-    def test_a_list_whose_iteration_fails_is_refused(self, field_name):
+    def test_a_list_whose_iteration_fails_is_refused(self):
         from fairlib.core.errors import ConfigurationError
 
         class _BrokenList(list):
             def __iter__(self):
                 raise RuntimeError("broken iteration")
 
-        with pytest.raises(ConfigurationError, match=f"{field_name} could not be read"):
-            Message(role="assistant", content="", **{field_name: _BrokenList([b"x"])})
+        with pytest.raises(ConfigurationError, match="content could not be read"):
+            Message(role="assistant", content=_BrokenList([TextBlock("x")]))
 
 
 class TestMessageToDictExpansion:
@@ -705,13 +670,17 @@ class TestMessageToDictExpansion:
 
         msg = Message(
             role="assistant",
-            content="Paris",
+            content=(
+                TextBlock("Paris"),
+                ToolCallBlock("c1", "calc", {"citation": Citation("call", False)}),
+            ),
             metadata={"citation": Citation("Paris", True)},
-            tool_calls=[Citation("call", False)],
         )
         data = msg.to_dict()
         assert data["metadata"] == {"citation": {"span": "Paris", "verified": True}}
-        assert data["tool_calls"] == [{"span": "call", "verified": False}]
+        assert data["content"][1]["arguments"] == {
+            "citation": {"span": "call", "verified": False}
+        }
         json.dumps(data)
 
     def test_an_enum_in_metadata_is_written_as_its_value(self):
@@ -719,9 +688,7 @@ class TestMessageToDictExpansion:
 
         from fairlib.core.message import DoneReason
 
-        msg = Message(
-            role="assistant", content="x", metadata={"why": DoneReason.LENGTH}
-        )
+        msg = Message.assistant("x", metadata={"why": DoneReason.LENGTH})
         data = msg.to_dict()
         assert data["metadata"] == {"why": "length"}
         assert Message.from_dict(json.loads(json.dumps(data))).metadata == {
@@ -738,11 +705,11 @@ class TestCoalesceUserTurns:
         return coalesce_user_turns(messages)
 
     def test_two_adjacent_users_join_with_one_blank_line(self):
-        first = Message(role="user", content="Observation: 5")
-        second = Message(role="user", content="Continue.")
+        first = Message.user("Observation: 5")
+        second = Message.user("Continue.")
         (joined,) = self._join([first, second])
         assert joined.role == "user"
-        assert joined.content == "Observation: 5\n\nContinue."
+        assert joined.text == "Observation: 5\n\nContinue."
         assert dict(joined.metadata) == {}
         assert joined.importance == "normal"
         assert (joined.name, joined.tool_calls, joined.tool_call_id, joined.usage) == (
@@ -753,23 +720,30 @@ class TestCoalesceUserTurns:
         )
 
     def test_three_adjacent_users_join_in_order(self):
-        (joined,) = self._join(
-            [Message(role="user", content=text) for text in ("a", "b", "c")]
-        )
-        assert joined.content == "a\n\nb\n\nc"
+        (joined,) = self._join([Message.user(text) for text in ("a", "b", "c")])
+        assert joined.text == "a\n\nb\n\nc"
 
     def test_images_are_concatenated_in_order(self):
         (joined,) = self._join(
             [
-                Message(role="user", content="a", images=[b"1", b"2"]),
-                Message(role="user", content="b", images=[b"3"]),
+                Message(
+                    role="user",
+                    content=(
+                        TextBlock("a"),
+                        MediaBlock("image/png", b"1"),
+                        MediaBlock("image/png", b"2"),
+                    ),
+                ),
+                Message(
+                    role="user", content=(TextBlock("b"), MediaBlock("image/png", b"3"))
+                ),
             ]
         )
         assert joined.images == (b"1", b"2", b"3")
 
     def test_the_leading_system_message_stays_first_and_a_single_user_is_kept(self):
-        system = Message(role="system", content="S")
-        user = Message(role="user", content="U", metadata={"k": 1})
+        system = Message.system("S")
+        user = Message.user("U", metadata={"k": 1})
         out = self._join([system, user])
         assert out[0] is system
         assert out[1] is user
@@ -777,9 +751,9 @@ class TestCoalesceUserTurns:
     def test_an_assistant_turn_is_a_boundary(self):
         out = self._join(
             [
-                Message(role="user", content="a"),
-                Message(role="assistant", content="b"),
-                Message(role="user", content="c"),
+                Message.user("a"),
+                Message.assistant("b"),
+                Message.user("c"),
             ]
         )
         assert [m.role for m in out] == ["user", "assistant", "user"]
@@ -787,9 +761,9 @@ class TestCoalesceUserTurns:
     def test_a_tool_turn_is_a_boundary(self):
         out = self._join(
             [
-                Message(role="user", content="a"),
-                Message(role="tool", content="r", tool_call_id="c1"),
-                Message(role="user", content="c"),
+                Message.user("a"),
+                Message.tool_result("c1", "r"),
+                Message.user("c"),
             ]
         )
         assert [m.role for m in out] == ["user", "tool", "user"]
@@ -799,40 +773,33 @@ class TestCoalesceUserTurns:
 
     def test_the_inputs_are_not_mutated(self):
         messages = [
-            Message(role="user", content="a"),
-            Message(role="user", content="b"),
+            Message.user("a"),
+            Message.user("b"),
         ]
         snapshot = list(messages)
         self._join(messages)
         assert messages == snapshot
-        assert [m.content for m in messages] == ["a", "b"]
+        assert [m.text for m in messages] == ["a", "b"]
 
 
 class TestHasMarker:
     def test_true_only_for_exact_true(self):
         from fairlib.core.message import OBSERVATION_MARKER_KEY, has_marker
 
-        marked = Message(
-            role="user", content="x", metadata={OBSERVATION_MARKER_KEY: True}
-        )
+        marked = Message.user("x", metadata={OBSERVATION_MARKER_KEY: True})
         assert has_marker(marked, OBSERVATION_MARKER_KEY) is True
 
     def test_a_truthy_non_bool_is_false(self):
         from fairlib.core.message import OBSERVATION_MARKER_KEY, has_marker
 
         for value in (1, "yes", [True]):
-            message = Message(
-                role="user", content="x", metadata={OBSERVATION_MARKER_KEY: value}
-            )
+            message = Message.user("x", metadata={OBSERVATION_MARKER_KEY: value})
             assert has_marker(message, OBSERVATION_MARKER_KEY) is False
 
     def test_absent_is_false(self):
         from fairlib.core.message import CORRECTION_MARKER_KEY, has_marker
 
-        assert (
-            has_marker(Message(role="user", content="x"), CORRECTION_MARKER_KEY)
-            is False
-        )
+        assert has_marker(Message.user("x"), CORRECTION_MARKER_KEY) is False
 
 
 def _call(call_id="c1", arguments=None, **overrides):
@@ -846,7 +813,15 @@ def _call(call_id="c1", arguments=None, **overrides):
 
 
 def _assistant(*entries):
-    return Message(role="assistant", content="", tool_calls=list(entries))
+    return Message(
+        role="assistant",
+        content=tuple(
+            ToolCallBlock(
+                entry["id"], entry["function"]["name"], entry["function"]["arguments"]
+            )
+            for entry in entries
+        ),
+    )
 
 
 class TestToolTurnViolation:
@@ -859,18 +834,20 @@ class TestToolTurnViolation:
         assert (
             self._check(
                 [
-                    Message(role="user", content="q"),
+                    Message.user("q"),
                     _assistant(_call("c1"), _call("c2")),
-                    Message(role="tool", content="r1", tool_call_id="c1"),
-                    Message(role="tool", content="r2", tool_call_id="c2"),
-                    Message(role="user", content="next"),
+                    Message.tool_result("c1", "r1"),
+                    Message.tool_result("c2", "r2"),
+                    Message.user("next"),
                 ]
             )
             is None
         )
 
     def test_an_unkeyed_tool_message_names_its_index(self):
-        found = self._check([_assistant(_call()), Message(role="tool", content="r")])
+        found = self._check(
+            [_assistant(_call()), Message(role="tool", content=(TextBlock("r"),))]
+        )
         assert found.startswith("message 1:")
         assert "no tool_call_id" in found
 
@@ -878,7 +855,7 @@ class TestToolTurnViolation:
         found = self._check(
             [
                 _assistant(_call("c1")),
-                Message(role="tool", content="r", tool_call_id="zz"),
+                Message.tool_result("zz", "r"),
             ]
         )
         assert found.startswith("message 1:")
@@ -888,27 +865,20 @@ class TestToolTurnViolation:
         found = self._check(
             [
                 _assistant(_call("c1")),
-                Message(role="user", content="u"),
-                Message(role="tool", content="r", tool_call_id="c1"),
+                Message.user("u"),
+                Message.tool_result("c1", "r"),
             ]
         )
         assert found.startswith("message 2:")
-
-    def test_a_non_mapping_entry_is_refused(self):
-        found = self._check([_assistant("not a mapping")])
-        assert found.startswith("message 0:")
-        assert "not a mapping" in found
 
     @pytest.mark.parametrize(
         "entry",
         [
             _call(call_id=""),
             _call(call_id=7),
-            _call(type="tool"),
-            {"id": "c1", "type": "function", "function": "calc"},
             {"id": "c1", "type": "function", "function": {"name": "", "arguments": {}}},
         ],
-        ids=["empty-id", "int-id", "wrong-type", "function-not-mapping", "empty-name"],
+        ids=["empty-id", "int-id", "empty-name"],
     )
     def test_a_malformed_entry_is_refused(self, entry):
         assert self._check([_assistant(entry)]).startswith("message 0:")
@@ -977,8 +947,8 @@ class TestToolTurnUniqueness:
         found = self._check(
             [
                 _assistant(_call("c1"), _call("c2")),
-                Message(role="tool", content="r", tool_call_id="c1"),
-                Message(role="tool", content="again", tool_call_id="c1"),
+                Message.tool_result("c1", "r"),
+                Message.tool_result("c1", "again"),
             ]
         )
         assert found == "message 2: a second answer to one tool_calls entry"
@@ -988,9 +958,9 @@ class TestToolTurnUniqueness:
             self._check(
                 [
                     _assistant(_call("c1")),
-                    Message(role="tool", content="r", tool_call_id="c1"),
+                    Message.tool_result("c1", "r"),
                     _assistant(_call("c1")),
-                    Message(role="tool", content="r", tool_call_id="c1"),
+                    Message.tool_result("c1", "r"),
                 ]
             )
             is None
@@ -1046,7 +1016,7 @@ class TestToolCallsAreJsonData:
 
         with pytest.raises(ConfigurationError) as caught:
             _assistant(_call(arguments={"a": [1, leaf]}))
-        assert "tool_calls[0]['function']['arguments']['a'][1]" in str(caught.value)
+        assert "['arguments']['a'][1]" in str(caught.value)
 
     def test_a_key_that_is_not_text_is_refused(self):
         from fairlib.core.errors import ConfigurationError
@@ -1062,7 +1032,7 @@ class TestToolCallsAreJsonData:
         inner = MAX_JSON_DEPTH - 1
         deepest = '{"a": ' + "[" * inner + "]" * inner + "}"
         message = _assistant(_call(arguments=read_json_strict(deepest)))
-        assert json.dumps(message.to_dict()["tool_calls"][0]["function"]["arguments"])
+        assert json.dumps(message.to_dict()["content"][0]["arguments"])
 
     def test_arguments_deeper_than_the_strict_reader_reads_are_refused(self):
         import json

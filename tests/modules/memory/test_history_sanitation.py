@@ -14,19 +14,21 @@ Closes the orphaned-observation bug class (the 281 -> 0 parse-error
 cascade).
 """
 
-from fairlib.core.message import OBSERVATION_MARKER_KEY, Message
+from fairlib.core.message import (
+    OBSERVATION_MARKER_KEY,
+    Message,
+    TextBlock,
+)
 from fairlib.modules.memory.summarization import _sanitize_history as sanitize_history
 
 
 def _msg(role, content):
-    return Message(role=role, content=content)
+    return Message(role=role, content=(TextBlock(content),))
 
 
 def _obs(content):
     """An observation as planners commit it: a marked user turn."""
-    return Message(
-        role="user", content=content, metadata={OBSERVATION_MARKER_KEY: True}
-    )
+    return Message.user(content, metadata={OBSERVATION_MARKER_KEY: True})
 
 
 class TestSanitizeHistoryIsPure:
@@ -180,8 +182,8 @@ class TestBatchObservationRuns:
 
     def test_contiguous_observation_run_after_assistant_is_kept(self):
         history = [
-            Message(role="user", content="go"),
-            Message(role="assistant", content='{"thought": "t", "actions": []}'),
+            Message.user("go"),
+            Message.assistant('{"thought": "t", "actions": []}'),
             _obs("Observation: [read_a] obs-a"),
             _obs("Observation: [read_b] obs-b"),
             _obs("Observation: [read_c] obs-c"),
@@ -191,7 +193,7 @@ class TestBatchObservationRuns:
 
     def test_observation_run_without_assistant_is_still_dropped(self):
         history = [
-            Message(role="user", content="go"),
+            Message.user("go"),
             _obs("Observation: orphan-1"),
             _obs("Observation: orphan-2"),
         ]
@@ -202,13 +204,13 @@ class TestBatchObservationRuns:
 
     def test_non_observation_system_message_breaks_the_run(self):
         history = [
-            Message(role="assistant", content="turn"),
+            Message.assistant("turn"),
             _obs("Observation: kept-1"),
-            Message(role="system", content="You are a helpful assistant."),
+            Message.system("You are a helpful assistant."),
             _obs("Observation: dropped-orphan"),
         ]
         cleaned = sanitize_history(history)
-        contents = [m.content for m in cleaned]
+        contents = [m.text for m in cleaned]
         assert "Observation: kept-1" in contents
         assert "Observation: dropped-orphan" not in contents
 

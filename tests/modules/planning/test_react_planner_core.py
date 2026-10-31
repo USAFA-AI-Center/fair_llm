@@ -7,6 +7,7 @@ the generation options a call forwards, and the action boundary stop.
 """
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -40,7 +41,7 @@ class _EchoLLM:
 
     async def ainvoke(self, messages, **kwargs):
         self.calls += 1
-        return Message(role="assistant", content=self.content)
+        return Message.assistant(self.content)
 
     def describe_config(self):
         from fairlib.core.types import ModelDescription
@@ -114,11 +115,11 @@ def test_ten_step_run_prepares_the_builder_once(monkeypatch):
 def test_cache_invalidates_on_registry_mutation():
     registry = _registry(2)
     planner = ReActPlanner(llm=None, tool_registry=registry)
-    before = planner._prepare_and_build_messages(HISTORY, "go")[0].content
+    before = planner._prepare_and_build_messages(HISTORY, "go")[0].text
     assert "tool_99" not in before
 
     registry.register_tool(_make_tool("tool_99"))
-    after = planner._prepare_and_build_messages(HISTORY, "go")[0].content
+    after = planner._prepare_and_build_messages(HISTORY, "go")[0].text
     assert "tool_99" in after, "a newly registered tool must appear in the prompt"
 
 
@@ -142,7 +143,7 @@ def test_cache_invalidates_on_tool_registry_assignment():
     replacement.register_tool(_Replacement())
     replacement.register_tool(_make_tool("tool_01"))
     planner.tool_registry = replacement
-    prompt = planner._prepare_and_build_messages(HISTORY, "go")[0].content
+    prompt = planner._prepare_and_build_messages(HISTORY, "go")[0].text
     assert "A replacement description the fingerprint cannot see." in prompt
 
 
@@ -155,7 +156,7 @@ def test_cache_invalidates_on_prompt_builder_assignment():
     replacement = PromptBuilder()
     replacement.role_definition = RoleDefinition("A very different role.")
     planner.prompt_builder = replacement
-    prompt = planner._prepare_and_build_messages(HISTORY, "go")[0].content
+    prompt = planner._prepare_and_build_messages(HISTORY, "go")[0].text
     assert "A very different role." in prompt
     # The mandatory rules survive the swap - the parser contract cannot be
     # customized away.
@@ -166,9 +167,9 @@ def test_prepared_builder_is_not_mutated_by_repeat_builds():
     """The cached builder is read-only across builds: repeated plans must not
     re-prepend mandatory rules or grow the catalog."""
     planner = ReActPlanner(llm=None, tool_registry=_registry(2))
-    first = planner._prepare_and_build_messages(HISTORY, "go")[0].content
+    first = planner._prepare_and_build_messages(HISTORY, "go")[0].text
     for _ in range(5):
-        again = planner._prepare_and_build_messages(HISTORY, "go")[0].content
+        again = planner._prepare_and_build_messages(HISTORY, "go")[0].text
     assert first.count("Your entire response is exactly one JSON object") == 1
     assert again.count("Your entire response is exactly one JSON object") == 1
     assert again.count("- tool_00:") == 1
@@ -178,7 +179,11 @@ def test_prepared_builder_is_not_mutated_by_repeat_builds():
 
 
 def test_a_non_string_completion_raises_typed_error():
-    planner = ReActPlanner(llm=_EchoLLM(None), tool_registry=_registry(1))
+    class _NonText(_EchoLLM):
+        async def ainvoke(self, messages, **kwargs):
+            return SimpleNamespace(text=None, usage=None)
+
+    planner = ReActPlanner(llm=_NonText("unused"), tool_registry=_registry(1))
     with pytest.raises(PlannerParseError):
         asyncio.run(planner.aplan(HISTORY, "go"))
 
@@ -219,13 +224,13 @@ def test_cache_invalidates_on_same_name_replacement_after_gc():
     # the replacement.
     del registry._tools["tool_00"]
     registry.register_tool(_Replacement())
-    prompt = planner._prepare_and_build_messages(HISTORY, "go")[0].content
+    prompt = planner._prepare_and_build_messages(HISTORY, "go")[0].text
     assert "Replacement registered after the original was freed." in prompt
 
 
 def _catalog_names(planner: ReActPlanner) -> list:
     """The tool names the planner's rendered catalog lists, in order."""
-    prompt = planner._prepare_and_build_messages(HISTORY, "go")[0].content
+    prompt = planner._prepare_and_build_messages(HISTORY, "go")[0].text
     catalog = prompt.split("# --- Available Tools ---", 1)[1].split("# ---", 1)[0]
     return [
         line[2:].split(":", 1)[0] for line in catalog.splitlines() if line[:2] == "- "
@@ -267,11 +272,11 @@ def test_invalidate_prompt_cache_picks_up_in_place_mutation():
     planner._prepare_and_build_messages(HISTORY, "go")
 
     planner.prompt_builder.role_definition = RoleDefinition("Hot-swapped role.")
-    stale = planner._prepare_and_build_messages(HISTORY, "go")[0].content
+    stale = planner._prepare_and_build_messages(HISTORY, "go")[0].text
     assert "Hot-swapped role." not in stale
 
     planner.invalidate_prompt_cache()
-    fresh = planner._prepare_and_build_messages(HISTORY, "go")[0].content
+    fresh = planner._prepare_and_build_messages(HISTORY, "go")[0].text
     assert "Hot-swapped role." in fresh
 
 
@@ -319,7 +324,7 @@ class _RecordingLLM(_EchoLLM):
     async def ainvoke(self, messages, **kwargs):
         self.calls += 1
         self.kwargs_seen.append(dict(kwargs))
-        return Message(role="assistant", content=self.content, usage=self.usage)
+        return Message.assistant(self.content, usage=self.usage)
 
 
 def test_generation_options_are_forwarded_to_the_model_call():

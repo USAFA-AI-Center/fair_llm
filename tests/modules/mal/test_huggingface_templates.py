@@ -88,6 +88,4 @@ def test_a_refusing_template_reaches_the_caller_as_a_configuration_error():
     # Two user turns in a row pass the role check; the strict template
     # refuses them, and the refusal is typed with the template's message.
     with pytest.raises(ConfigurationError, match="roles must alternate"):
-        adapter._format_prompt(
-            [Message(role="user", content="a"), Message(role="user", content="b")]
-        )
+        adapter._format_prompt([Message.user("a"), Message.user("b")])

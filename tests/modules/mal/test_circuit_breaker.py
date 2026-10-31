@@ -304,7 +304,7 @@ async def test_invoke_async_wait_for_timeout_records_failure(breaker_settings):
 
     async def slow():
         await asyncio.sleep(1.0)
-        return Message(role="assistant", content="hi")
+        return Message.assistant("hi")
 
     with pytest.raises(DegradedResponse) as tripped:
         await resilience.invoke_async(slow)
@@ -339,10 +339,10 @@ async def test_disabled_registry_skips_breaker(breaker_settings):
     registry = resilience._breaker_registry
 
     async def ok():
-        return Message(role="assistant", content="hi")
+        return Message.assistant("hi")
 
     msg = await resilience.invoke_async(ok)
-    assert msg.content == "hi"
+    assert msg.text == "hi"
     assert registry.get("test").state == BreakerState.CLOSED
     assert len(registry.get("test")._failure_times) == 0
 
@@ -642,9 +642,9 @@ async def test_stream_async_chunk_timeout_counts_once(breaker_settings):
     registry = resilience._breaker_registry
 
     async def stalling_stream():
-        yield Message(role="assistant", content="chunk1")
+        yield Message.assistant("chunk1")
         await asyncio.sleep(1.0)
-        yield Message(role="assistant", content="chunk2")
+        yield Message.assistant("chunk2")
 
     with pytest.raises(DegradedResponse):
         async for _ in resilience.stream_async(stalling_stream):
@@ -663,7 +663,7 @@ async def test_stream_async_midstream_failure_counts_once(breaker_settings):
     )
 
     async def failing_stream():
-        yield Message(role="assistant", content="chunk1")
+        yield Message.assistant("chunk1")
         raise fail
 
     with pytest.raises(DegradedResponse):
@@ -680,7 +680,7 @@ async def test_stream_async_success_on_stop_iteration(breaker_settings):
     registry = resilience._breaker_registry
 
     async def ok_stream():
-        yield Message(role="assistant", content="only")
+        yield Message.assistant("only")
 
     chunks = []
     async for chunk in resilience.stream_async(ok_stream):

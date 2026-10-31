@@ -55,21 +55,21 @@ class ScriptedStreamModel(AbstractChatModel):
         self.ainvoke_calls = 0
 
     def invoke(self, messages, **kwargs):
-        return Message(role="assistant", content=self.ainvoke_responses[0])
+        return Message.assistant(self.ainvoke_responses[0])
 
     async def ainvoke(self, messages, **kwargs):
         index = min(self.ainvoke_calls, len(self.ainvoke_responses) - 1)
         self.ainvoke_calls += 1
-        return Message(role="assistant", content=self.ainvoke_responses[index])
+        return Message.assistant(self.ainvoke_responses[index])
 
     def stream(self, messages, **kwargs) -> Generator[Message, None, None]:
-        yield Message(role="assistant", content=self.ainvoke_responses[0])
+        yield Message.assistant(self.ainvoke_responses[0])
 
     async def astream(self, messages, **kwargs) -> AsyncGenerator[Message, None]:
         index = min(self.astream_calls, len(self.astream_scripts) - 1)
         self.astream_calls += 1
         for delta in self.astream_scripts[index]:
-            yield Message(role="assistant", content=delta)
+            yield Message.assistant(delta)
 
     def get_model_capabilities(self) -> ModelCapabilities:
         return ModelCapabilities(
@@ -243,8 +243,8 @@ class NonTextRewriteModel(ScriptedStreamModel):
     async def ainvoke(self, messages, **kwargs):
         self.ainvoke_calls += 1
         if self.ainvoke_calls == 1:
-            return Message(role="assistant", content=KV_COMPLETION)
-        return SimpleNamespace(content=None)
+            return Message.assistant(KV_COMPLETION)
+        return SimpleNamespace(text=None)
 
 
 @pytest.mark.asyncio
@@ -285,7 +285,7 @@ class TestStreamEventIdentity:
         bus.subscribe(ModelStreamEndEvent, ends.append)
         bus.subscribe(ModelRequestEvent, requests.append)
         model.bind_event_bus(bus)
-        messages = [Message(role="user", content="hi")]
+        messages = [Message.user("hi")]
         result = await consume_model_stream(
             model, messages, events=bus, source=StreamSource.PLANNER, step=0
         )
@@ -304,7 +304,7 @@ class TestStreamEventIdentity:
         model.describe_config = lambda: (_ for _ in ()).throw(RuntimeError("no"))
         result = await consume_model_stream(
             model,
-            [Message(role="user", content="hi")],
+            [Message.user("hi")],
             events=None,
             source=StreamSource.PLANNER,
         )
@@ -322,7 +322,7 @@ class TestStreamEventIdentity:
         with pytest.raises(ConfigurationError):
             await consume_model_stream(
                 model,
-                [Message(role="user", content="hi")],
+                [Message.user("hi")],
                 events=AgentEventBus(),
                 source=StreamSource.PLANNER,
             )
@@ -339,7 +339,7 @@ class _UsageOnFinalChunkModel(ScriptedStreamModel):
     async def astream(self, messages, **kwargs) -> AsyncGenerator[Message, None]:
         async for chunk in super().astream(messages, **kwargs):
             yield chunk
-        yield Message(role="assistant", content="", usage=self.usage)
+        yield Message.assistant("", usage=self.usage)
 
 
 @pytest.mark.asyncio
@@ -360,5 +360,5 @@ async def test_a_streamed_approved_rewrite_is_stored_with_its_usage():
     assert answer == "Better answer."
     stored = agent.memory.get_history()[-1]
     assert stored.role == "assistant"
-    assert "Better answer." in stored.content
+    assert "Better answer." in stored.text
     assert stored.usage == usage

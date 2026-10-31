@@ -156,10 +156,8 @@ def _one_line(text: str) -> str:
 
 async def ask(model: AbstractChatModel, system: str, user: str) -> str:
     """One chat turn: system plus user, return the assistant text."""
-    reply = await model.ainvoke(
-        [Message(role="system", content=system), Message(role="user", content=user)]
-    )
-    return reply.content
+    reply = await model.ainvoke([Message.system(system), Message.user(user)])
+    return reply.text
 
 
 def _print_role_table(manager: ModelManager) -> None:

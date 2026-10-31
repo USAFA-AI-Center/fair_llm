@@ -274,7 +274,7 @@ def test_load_prompts_into_agent_reaches_model_after_first_plan(tmp_path) -> Non
         WorkingMemory(),
         tool_executor=ToolExecutor(registry),
     )
-    history = [Message(role="user", content="hi")]
+    history = [Message.user("hi")]
     planner._prepare_and_build_messages(history, "go")  # primes the cache
 
     config = tmp_path / "prompts.json"
@@ -289,7 +289,7 @@ def test_load_prompts_into_agent_reaches_model_after_first_plan(tmp_path) -> Non
     )
     load_prompts_into_agent(str(config), agent)
 
-    prompt = planner._prepare_and_build_messages(history, "go")[0].content
+    prompt = planner._prepare_and_build_messages(history, "go")[0].text
     assert "Hot-reloaded optimizer role." in prompt
 
 

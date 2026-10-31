@@ -75,7 +75,7 @@ class _ScriptedModel(AbstractChatModel):
             manager.get_capability_bag() if manager is not None else None
         )
         self._enforce_model_capability()
-        return Message(role="assistant", content=self._replies.pop(0))
+        return Message.assistant(self._replies.pop(0))
 
     def invoke(self, messages, **kwargs) -> Message:
         return self._next()
@@ -160,7 +160,7 @@ def _team_document(tmp_path) -> str:
 
 def _delegation_observation(manager: SimpleAgent) -> str:
     history = manager.memory.get_history()
-    return "\n".join(str(message.content) for message in history)
+    return "\n".join(str(message.text) for message in history)
 
 
 def test_load_multi_team_without_a_bag_runs_its_delegation(tmp_path) -> None:
@@ -823,7 +823,7 @@ def test_a_worker_tool_wired_after_the_build_with_a_wider_parent_bag_is_refused(
     assert "'late'" in str(info.value)
     assert worker.runs == []
     assert len(llm.seen_bags) == 1
-    history = "\n".join(str(m.content) for m in manager.memory.get_history())
+    history = "\n".join(str(m.text) for m in manager.memory.get_history())
     assert "wider" not in history
 
 
@@ -895,7 +895,7 @@ def test_an_adopter_delegation_binding_a_wider_manager_ends_the_run_typed() -> N
     assert info.value.parent == narrow
     assert info.value.requested == _WIDE
     assert "shell" in str(info.value)
-    history = "\n".join(str(m.content) for m in manager.memory.get_history())
+    history = "\n".join(str(m.text) for m in manager.memory.get_history())
     assert "wider" not in history
 
 

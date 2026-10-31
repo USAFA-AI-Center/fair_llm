@@ -1059,14 +1059,11 @@ async def test_agent_run_with_saved_config_preserves_prompt_surface():
     planner.prompt_builder.role_definition = RoleDefinition("You are a test agent.")
     planner.aplan = AsyncMock(return_value=FinalAnswer(text="done"))
     planner.format_turn_for_memory = MagicMock(
-        side_effect=lambda item: Message(
-            role="assistant", content=getattr(item, "text", repr(item))
-        )
+        side_effect=lambda item: Message.assistant(getattr(item, "text", repr(item)))
     )
     planner.format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="user",
-            content=observation_text(tool_name, observation),
+        side_effect=lambda tool_name, observation, call_id=None: Message.user(
+            observation_text(tool_name, observation),
             metadata={OBSERVATION_MARKER_KEY: True},
         )
     )
@@ -1269,7 +1266,7 @@ def test_capture_prompt_configuration_default_raises():
             return FinalAnswer(content="x")
 
         def format_turn_for_memory(self, step):
-            return Message(role="assistant", content="x")
+            return Message.assistant("x")
 
     with pytest.raises(ConfigurationError, match="prompt configuration capture"):
         MinimalPlanner().capture_prompt_configuration()
@@ -1660,7 +1657,7 @@ def test_export_bare_planner_raises_typed_not_attribute_error():
             return FinalAnswer(content="x")
 
         def format_turn_for_memory(self, step):
-            return Message(role="assistant", content="x")
+            return Message.assistant("x")
 
     llm = _mock_llm()
     registry = ToolRegistry()
@@ -1695,7 +1692,7 @@ class _RegistryPlanner(AbstractPlanner):
         return self.plan(messages, user_input, **kwargs)
 
     def format_turn_for_memory(self, step):
-        return Message(role="assistant", content=step.text)
+        return Message.assistant(step.text)
 
     def capture_prompt_configuration(self):
         return PromptCapture(
@@ -1735,7 +1732,7 @@ class _LlmPlanner(AbstractPlanner):
         return self.plan(messages, user_input, **kwargs)
 
     def format_turn_for_memory(self, step):
-        return Message(role="assistant", content=step.text)
+        return Message.assistant(step.text)
 
     def capture_prompt_configuration(self):
         return PromptCapture(

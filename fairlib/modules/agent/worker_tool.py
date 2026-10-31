@@ -527,9 +527,9 @@ class WorkerAgentTool(AbstractTool):
         """Deliver the condensed summary on the communicator, if wired."""
         if self.communicator is None:
             return
-        message = Message(
-            role="tool",
-            content=result.summary,
+        message = Message.tool_result(
+            None,
+            result.summary,
             name=result.worker_name,
             metadata={
                 WORKER_SUMMARY_MARKER_KEY: True,

@@ -20,10 +20,9 @@ from fairlib.core.message import Message
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.react_planner import ReActPlanner
 
-REQUEST = Message(role="user", content="Fix the failing check and confirm it passes.")
-CALL = Message(
-    role="assistant",
-    content="Thought: run it\nAction:\ntool_name: shell\ntool_input: run the check",
+REQUEST = Message.user("Fix the failing check and confirm it passes.")
+CALL = Message.assistant(
+    "Thought: run it\nAction:\ntool_name: shell\ntool_input: run the check"
 )
 
 
@@ -81,7 +80,7 @@ def test_the_planner_sends_the_continuation_after_the_last_observation():
     assert planner._resolve_user_input(history, None) == _continuation(history)
     messages = planner._prepare_and_build_messages(history, None)
     assert [m.role for m in messages] == ["system", "user", "assistant", "user"]
-    assert messages[-1].content == f"{FAILURE.content}\n\n{_continuation(history)}"
+    assert messages[-1].text == f"{FAILURE.text}\n\n{_continuation(history)}"
 
 
 def test_the_planner_sends_the_continuation_as_the_last_user_turn():
@@ -89,8 +88,8 @@ def test_the_planner_sends_the_continuation_as_the_last_user_turn():
     history = HISTORIES["success"]
     messages = planner._prepare_and_build_messages(history, None)
     assert messages[-1].role == "user"
-    assert messages[-1].content.endswith(_continuation(history))
-    assert messages[-1].content.startswith(SUCCESS.content)
+    assert messages[-1].text.endswith(_continuation(history))
+    assert messages[-1].text.startswith(SUCCESS.text)
 
 
 def test_a_subclass_can_reword_the_continuation():
@@ -100,7 +99,7 @@ def test_a_subclass_can_reword_the_continuation():
 
     planner = _Reworded(llm=None, tool_registry=ToolRegistry())
     messages = planner._prepare_and_build_messages(HISTORIES["success"], None)
-    assert messages[-1].content == f"{SUCCESS.content}\n\nCarry on."
+    assert messages[-1].text == f"{SUCCESS.text}\n\nCarry on."
 
 
 def test_an_explicit_empty_string_is_not_a_continuation():

@@ -1,7 +1,10 @@
 # <NOT_REVIEWED>
 import pytest
 
-from fairlib.core.message import Message
+from fairlib.core.message import (
+    Message,
+    TextBlock,
+)
 from fairlib.modules.communication.in_memory_communicator import InMemoryCommunicator
 
 
@@ -19,7 +22,9 @@ class TestInMemoryCommunicator:
         self, sender_id: str, content: str, role: str = "user"
     ) -> Message:
         """Helper method to create a Message with sender_id in metadata."""
-        return Message(role=role, content=content, metadata={"sender_id": sender_id})
+        return Message(
+            role=role, content=(TextBlock(content),), metadata={"sender_id": sender_id}
+        )
 
     def test_init(self):
         """Test that the communicator initializes correctly."""
@@ -49,10 +54,8 @@ class TestInMemoryCommunicator:
     def test_send_message(self):
         """Test sending a message to an agent."""
         self.communicator.register_agent(self.agent1_id)
-        message = Message(
-            role="user",
-            content="Hello, Agent 1!",
-            metadata={"sender_id": self.agent2_id},
+        message = Message.user(
+            "Hello, Agent 1!", metadata={"sender_id": self.agent2_id}
         )
 
         self.communicator.send_message(self.agent1_id, message)
@@ -211,25 +214,6 @@ class TestInMemoryCommunicator:
         """Test receiving a message from an unregistered agent."""
         result = self.communicator.receive_message(self.agent1_id)
         assert result is None
-
-    def test_message_with_complex_content(self):
-        """Test sending and receiving messages with complex content."""
-        self.communicator.register_agent(self.agent1_id)
-
-        complex_content = {
-            "text": "Hello",
-            "numbers": [1, 2, 3],
-            "nested": {"key": "value"},
-            "boolean": True,
-            "null": None,
-        }
-
-        message = self._create_message(self.agent2_id, complex_content)
-        self.communicator.send_message(self.agent1_id, message)
-
-        received = self.communicator.receive_message(self.agent1_id)
-        assert received == message
-        assert received.content == complex_content
 
     def test_multiple_agents_communication(self):
         """Test communication between multiple agents."""

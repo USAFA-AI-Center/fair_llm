@@ -24,7 +24,13 @@ from fairlib.core.config import (
 )
 from fairlib.core.types import Document
 from fairlib.core.message import (
+    Block,
+    MediaBlock,
     Message,
+    TextBlock,
+    ThinkingBlock,
+    ToolCallBlock,
+    ToolResultBlock,
     Usage,
     DoneReason,
     Thought,
@@ -371,6 +377,12 @@ __all__ = [
     "settings_overlay",
     "Document",
     "Message",
+    "Block",
+    "TextBlock",
+    "MediaBlock",
+    "ThinkingBlock",
+    "ToolCallBlock",
+    "ToolResultBlock",
     "Usage",
     "DoneReason",
     "Thought",

@@ -54,7 +54,7 @@ def print_history(agent: SimpleAgent) -> None:
     history = agent.memory.stored_history()
     print("Message count:", len(history))
     for message in history:
-        preview = message.content.replace("\n", " ")[:80]
+        preview = message.text.replace("\n", " ")[:80]
         print(f"  [{message.role}] {preview}")
 
 

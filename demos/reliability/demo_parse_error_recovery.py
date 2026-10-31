@@ -117,7 +117,7 @@ async def main() -> None:
     for message in agent.memory.stored_history():
         if message.metadata.get(CORRECTION_MARKER_KEY):
             print("\n  [correction] the turn the model read before its retry:")
-            for line in str(message.content).splitlines():
+            for line in str(message.text).splitlines():
                 print(f"    | {line}")
     print(f"\nAgent: {answer}")
 

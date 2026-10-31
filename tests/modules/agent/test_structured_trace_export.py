@@ -97,14 +97,11 @@ async def test_arun_with_trace_returns_append_only_event_trace():
 
     planner.aplan = AsyncMock(side_effect=_aplan)
     planner.format_turn_for_memory = MagicMock(
-        side_effect=lambda item: Message(
-            role="assistant", content=getattr(item, "text", repr(item))
-        )
+        side_effect=lambda item: Message.assistant(getattr(item, "text", repr(item)))
     )
     planner.format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="user",
-            content=observation_text(tool_name, observation),
+        side_effect=lambda tool_name, observation, call_id=None: Message.user(
+            observation_text(tool_name, observation),
             metadata={OBSERVATION_MARKER_KEY: True},
         )
     )
@@ -164,14 +161,11 @@ async def test_batch_turn_tool_events_bucket_under_the_agent_step():
 
     planner.aplan = AsyncMock(side_effect=_aplan)
     planner.format_turn_for_memory = MagicMock(
-        side_effect=lambda item: Message(
-            role="assistant", content=getattr(item, "text", repr(item))
-        )
+        side_effect=lambda item: Message.assistant(getattr(item, "text", repr(item)))
     )
     planner.format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="user",
-            content=observation_text(tool_name, observation),
+        side_effect=lambda tool_name, observation, call_id=None: Message.user(
+            observation_text(tool_name, observation),
             metadata={OBSERVATION_MARKER_KEY: True},
         )
     )

@@ -53,8 +53,8 @@ def main() -> None:
     adapter = OllamaAdapter(model_name=MODEL_NAME)
 
     print("A normal call - the reply carries what it cost and why it stopped:")
-    reply = adapter.invoke([Message(role="user", content="Name three primary colors.")])
-    print(f'  reply: "{reply.content}"')
+    reply = adapter.invoke([Message.user("Name three primary colors.")])
+    print(f'  reply: "{reply.text}"')
     show(reply.usage)
 
     print(
@@ -62,10 +62,10 @@ def main() -> None:
         "\noff mid-answer, and the truncation is not silent:"
     )
     truncated = adapter.invoke(
-        [Message(role="user", content="Name three primary colors.")],
+        [Message.user("Name three primary colors.")],
         num_predict=2,
     )
-    print(f'  reply: "{truncated.content}"')
+    print(f'  reply: "{truncated.text}"')
     show(truncated.usage)
 
     # A caller branches on the DoneReason member, never on the provider's own
@@ -79,7 +79,7 @@ def main() -> None:
             print("  STOP:   the model ended its answer itself; use it as is")
         elif done_reason is DoneReason.LENGTH:
             print(
-                f'  LENGTH: the answer is cut off at "{message.content}"; raise the'
+                f'  LENGTH: the answer is cut off at "{message.text}"; raise the'
                 " output budget or shorten the request"
             )
         else:

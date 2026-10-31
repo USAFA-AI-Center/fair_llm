@@ -34,8 +34,8 @@ _IDENTITY = resolve_model_identity(_describe)
 
 def _messages():
     return [
-        Message(role="system", content="be brief"),
-        Message(role="user", content="hi"),
+        Message.system("be brief"),
+        Message.user("hi"),
     ]
 
 
@@ -53,8 +53,8 @@ class TestCompletedCall:
         with ModelInvocation(
             bus.emit, identity=_IDENTITY, messages=_messages()
         ) as call:
-            reply = call.completed(Message(role="assistant", content="ok", usage=usage))
-        assert reply.content == "ok"
+            reply = call.completed(Message.assistant("ok", usage=usage))
+        assert reply.text == "ok"
         assert len(seen) == 1
         event = seen[0]
         assert event.outcome is ModelInvocationOutcome.COMPLETED
@@ -71,7 +71,7 @@ class TestCompletedCall:
         with ModelInvocation(
             bus.emit, identity=_IDENTITY, messages=_messages()
         ) as call:
-            call.completed(Message(role="assistant", content="ok"))
+            call.completed(Message.assistant("ok"))
         assert seen[0].usage is None
 
     def test_the_event_carries_a_digest_not_the_request(self):
@@ -80,7 +80,7 @@ class TestCompletedCall:
         with ModelInvocation(
             bus.emit, identity=_IDENTITY, messages=_messages()
         ) as call:
-            call.completed(Message(role="assistant", content="ok"))
+            call.completed(Message.assistant("ok"))
         event = seen[0]
         assert event.request_digest == request_digest(_messages())
         for field in dataclasses.fields(event):
@@ -148,8 +148,8 @@ class TestFailedCall:
 class TestNoBus:
     def test_no_bus_means_no_emission_and_no_identity_needed(self):
         with ModelInvocation(None, identity=None, messages=_messages()) as call:
-            reply = call.completed(Message(role="assistant", content="ok"))
-        assert reply.content == "ok"
+            reply = call.completed(Message.assistant("ok"))
+        assert reply.text == "ok"
 
     def test_an_emit_target_without_an_identity_fails_before_the_transport_call(
         self,
@@ -168,7 +168,7 @@ class TestNoBus:
 
             def invoke(self, messages, **kwargs):
                 with self._invocation(messages) as call:
-                    return call.completed(Message(role="assistant", content="ok"))
+                    return call.completed(Message.assistant("ok"))
 
             async def ainvoke(self, messages, **kwargs):
                 return self.invoke(messages)
@@ -198,7 +198,7 @@ class TestNoBus:
         bus = AgentEventBus()
         seen = _collect(bus)
         model.bind_event_bus(bus)
-        assert model.invoke(_messages()).content == "ok"
+        assert model.invoke(_messages()).text == "ok"
         assert seen == []
 
 
@@ -264,7 +264,7 @@ class TestIdentity:
 
             def invoke(self, messages, **kwargs):
                 with self._invocation(messages) as call:
-                    return call.completed(Message(role="assistant", content="ok"))
+                    return call.completed(Message.assistant("ok"))
 
             async def ainvoke(self, messages, **kwargs):
                 return self.invoke(messages)
@@ -312,7 +312,7 @@ class TestRequestDigest:
         circular: dict = {}
         circular["self"] = circular
         for meta in ({"x": Unrenderable()}, circular):
-            message = Message(role="user", content="hi", metadata=meta)
+            message = Message.user("hi", metadata=meta)
             assert request_digest([message]) == DIGEST_UNAVAILABLE
 
     def test_a_failing_call_with_an_unserializable_request_still_emits_its_real_error(
@@ -324,7 +324,7 @@ class TestRequestDigest:
         circular["self"] = circular
         bus = AgentEventBus()
         seen = _collect(bus)
-        messages = [Message(role="user", content="hi", metadata=circular)]
+        messages = [Message.user("hi", metadata=circular)]
         with pytest.raises(DegradedResponse):
             with ModelInvocation(bus.emit, identity=_IDENTITY, messages=messages):
                 raise DegradedResponse.for_kind(
@@ -338,7 +338,7 @@ class TestRequestDigest:
         first = request_digest(_messages())
         assert first == request_digest(_messages())
         assert len(first) == 32
-        other = [Message(role="user", content="hi there")]
+        other = [Message.user("hi there")]
         assert request_digest(other) != first
 
     def test_digest_does_not_contain_the_text(self):
@@ -399,9 +399,7 @@ def _run(bus, messages, reply=None, fail=False):
             raise DegradedResponse.for_kind(
                 DegradedResponse.Kind.TIMEOUT, "slow", provider="fake"
             )
-        call.completed(
-            reply if reply is not None else Message(role="assistant", content="ok")
-        )
+        call.completed(reply if reply is not None else Message.assistant("ok"))
 
 
 class TestAccountingIsTotal:
@@ -446,9 +444,7 @@ class TestAccountingIsTotal:
     def test_a_reply_whose_usage_raises_reports_no_usage(self):
         bus = AgentEventBus()
         seen = _collect(bus)
-        _run(
-            bus, _messages(), reply=_RaisingUsageMessage(role="assistant", content="x")
-        )
+        _run(bus, _messages(), reply=_RaisingUsageMessage.assistant("x"))
         assert seen[0].outcome is ModelInvocationOutcome.COMPLETED
         assert seen[0].usage is None
 
@@ -457,16 +453,14 @@ class TestAccountingIsTotal:
     ):
         bus = AgentEventBus()
         seen = _collect(bus)
-        _run(
-            bus, _messages(), reply=_ShiftingUsageMessage(role="assistant", content="x")
-        )
+        _run(bus, _messages(), reply=_ShiftingUsageMessage.assistant("x"))
         assert seen[0].usage is None or isinstance(seen[0].usage, Usage)
         assert not isinstance(seen[0].usage, str)
 
     def test_a_reply_whose_to_dict_raises_does_not_fail_the_call(self):
         bus = AgentEventBus()
         seen = _collect(bus)
-        _run(bus, [_RaisingToDictMessage(role="user", content="hi")])
+        _run(bus, [_RaisingToDictMessage.user("hi")])
         assert len(seen) == 1
 
     def test_a_bus_whose_emit_raises_does_not_fail_the_call(self):
@@ -476,15 +470,15 @@ class TestAccountingIsTotal:
         "messages, bus",
         [
             (
-                _HostileList([Message(role="user", content="hi")], len_raises=True),
+                _HostileList([Message.user("hi")], len_raises=True),
                 AgentEventBus(),
             ),
             (
-                _HostileList([Message(role="user", content="hi")], iter_raises=True),
+                _HostileList([Message.user("hi")], iter_raises=True),
                 AgentEventBus(),
             ),
-            ([_RaisingToDictMessage(role="user", content="hi")], AgentEventBus()),
-            ([Message(role="user", content="hi")], _RaisingBus()),
+            ([_RaisingToDictMessage.user("hi")], AgentEventBus()),
+            ([Message.user("hi")], _RaisingBus()),
         ],
     )
     def test_accounting_never_replaces_the_in_flight_error(self, messages, bus):
@@ -505,7 +499,7 @@ class TestAccountingIsTotal:
                 raise AssertionError("must not measure without a bus")
 
         with ModelInvocation(None, identity=None, messages=_Untouchable([])) as call:
-            call.completed(_RaisingUsageMessage(role="assistant", content="ok"))
+            call.completed(_RaisingUsageMessage.assistant("ok"))
 
 
 class TestIdentityBoundary:
@@ -536,7 +530,7 @@ class TestIdentityBoundary:
                 return super().__getattribute__(name)
 
             def invoke(self, messages, **kwargs):
-                return Message(role="assistant", content="ok")
+                return Message.assistant("ok")
 
             async def ainvoke(self, messages, **kwargs):
                 return self.invoke(messages)
@@ -567,10 +561,8 @@ class TestIdentityBoundary:
 
 
 def test_an_enum_in_metadata_digests_as_its_value():
-    with_member = Message(
-        role="user", content="hi", metadata={"reason": DoneReason.LENGTH}
-    )
-    with_value = Message(role="user", content="hi", metadata={"reason": "length"})
+    with_member = Message.user("hi", metadata={"reason": DoneReason.LENGTH})
+    with_value = Message.user("hi", metadata={"reason": "length"})
     assert request_digest([with_member]) == request_digest([with_value])
 
 
@@ -616,7 +608,7 @@ class TestStreamBudgetHold:
     def test_a_claim_for_another_request_leaves_the_hold_alone(self):
         budget = object()
         hold = _held(budget)
-        other = request_digest([Message(role="user", content="something else")])
+        other = request_digest([Message.user("something else")])
         assert hold.claim(budget, other) is None
         assert hold.claimed is False
         assert hold.take() == 2.0
@@ -666,7 +658,7 @@ class TestStreamBudgetHold:
         budget = object()
         hold = _held(budget)
         hold.take()
-        other = request_digest([Message(role="user", content="something else")])
+        other = request_digest([Message.user("something else")])
         assert hold.claim(object(), request_digest(_messages())) is None
         assert hold.claim(budget, other) is None
         assert hold.claim(budget, DIGEST_UNAVAILABLE) is None
@@ -700,7 +692,7 @@ class TestStreamBudgetHold:
     def test_an_invocation_for_another_request_reserves_for_itself(self):
         budget = _RecordingBudget(reserve=1.0)
         hold = _held(budget)
-        side = [Message(role="user", content="bookkeeping")]
+        side = [Message.user("bookkeeping")]
         with stream_budget_scope(hold):
             with ModelInvocation(
                 None, identity=None, messages=side, budget=budget, llm=object()
@@ -997,6 +989,6 @@ def test_a_sync_exit_whose_accounting_raises_still_publishes_its_event():
             budget=budget,
             llm=_Estimator(),  # type: ignore[arg-type]
         ) as call:
-            call.completed(Message(role="assistant", content="ok"))
+            call.completed(Message.assistant("ok"))
     assert len(seen) == 1
     assert seen[0].outcome is ModelInvocationOutcome.COMPLETED

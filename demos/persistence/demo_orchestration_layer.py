@@ -182,7 +182,7 @@ async def main() -> None:
             )
         print("The session worker-a left on disk:")
         for message in sessions.load("job-calc").messages:
-            print(f"  [{message.role}] {message.content}")
+            print(f"  [{message.role}] {message.text}")
 
         # A job file that is not JSON lands in the queue's pending folder.
         broken = root / "queue" / "pending" / "job-broken.json"
@@ -203,7 +203,7 @@ async def main() -> None:
             )
         print("worker-b's agent messages (restored, then resumed):")
         for message in agent_b.memory.stored_history():
-            print(f"  [{message.role}] {message.content}")
+            print(f"  [{message.role}] {message.text}")
 
         # Every worker that claims job-extra dies before running it.
         print("\njob-extra: each worker claims it and dies before running it.")

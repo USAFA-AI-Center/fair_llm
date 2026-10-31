@@ -173,8 +173,8 @@ def _adapter(rig: _Rig, timeout: Optional[float] = 10.0) -> LoadBalancerAdapter:
 def test_the_manager_speaks_the_load_balancers_wire_and_reports_health(rigs):
     rig = rigs()
     adapter = _adapter(rig)
-    reply = adapter.invoke([Message(role="user", content="call 1")])
-    assert reply.content.startswith("42 backend-")
+    reply = adapter.invoke([Message.user("call 1")])
+    assert reply.text.startswith("42 backend-")
     assert reply.usage is not None and reply.usage.prompt_tokens == 5
     (body,) = [b for backend in rig.backends for b in backend.bodies]
     assert body["model"] == MODEL
@@ -246,7 +246,7 @@ def test_a_down_backend_answers_500_with_the_lab_managers_error_body(rigs):
     assert rig.stats()["per_backend"]["backend-1"]["failed"] == 1
     adapter = _adapter(rig)
     with pytest.raises(DegradedResponse) as caught:
-        asyncio.run(adapter.ainvoke([Message(role="user", content="call 2")]))
+        asyncio.run(adapter.ainvoke([Message.user("call 2")]))
     rig.release()
     sender.join(10.0)
     assert [r.status_code for r in done[0]] == [200]
@@ -280,7 +280,7 @@ def test_chat_down_serves_the_reads_and_closes_every_chat(rigs):
     with pytest.raises(httpx.RemoteProtocolError):
         httpx.post(f"{rig.url}/chat", json=_chat(0), timeout=5.0)
     with pytest.raises(DegradedResponse) as caught:
-        asyncio.run(adapter.ainvoke([Message(role="user", content="call 1")]))
+        asyncio.run(adapter.ainvoke([Message.user("call 1")]))
     assert caught.value.kind is DegradedResponse.Kind.CONNECTION
     assert rig.stats()["dropped"] == 2
     assert [b.bodies for b in rig.backends] == [[], []]

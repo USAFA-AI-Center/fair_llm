@@ -48,7 +48,7 @@ def _registry() -> ToolRegistry:
 
 def _system_prompt(planner) -> str:
     messages = planner._prepare_and_build_messages([], "test input")
-    return "\n".join(m.content for m in messages if m.role == "system")
+    return "\n".join(m.text for m in messages if m.role == "system")
 
 
 # The call shape of the final_answer sentinel, stated once, in its catalog

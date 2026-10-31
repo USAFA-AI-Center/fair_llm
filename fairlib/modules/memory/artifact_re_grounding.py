@@ -200,15 +200,12 @@ class PathArtifactReGrounder(AbstractArtifactReGrounder):
             body = scrub_untrusted_body(body)
             display = path.name
             refreshed.append(
-                Message(
-                    role="user",
-                    content=(
-                        f"{RE_GROUND_BANNER_OPEN_PREFIX} (untrusted file content): {display} ---\n"
-                        f"{body}\n"
-                        f"{RE_GROUND_BANNER_CLOSE}"
-                    ),
-                    importance="pinned",
+                Message.user(
+                    f"{RE_GROUND_BANNER_OPEN_PREFIX} (untrusted file content): {display} ---\n"
+                    f"{body}\n"
+                    f"{RE_GROUND_BANNER_CLOSE}",
                     metadata={RE_GROUND_MARKER_KEY: True},
+                    importance="pinned",
                 )
             )
         return refreshed

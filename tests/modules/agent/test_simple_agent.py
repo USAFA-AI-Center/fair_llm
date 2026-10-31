@@ -333,7 +333,7 @@ def test_a_tool_calling_the_agents_bound_model_publishes_one_denial():
             with security_manager_scope(
                 BasicSecurityManager(capability_bag=CapabilityBag())
             ):
-                await llm.ainvoke([Message(role="user", content="q")])
+                await llm.ainvoke([Message.user("q")])
             return TextResult(result="unreachable")
 
     agent = _gated_agent(llm, _AskModel())
@@ -451,7 +451,7 @@ def test_a_planner_that_offers_no_registry_gets_an_executor_over_an_empty_one():
         def format_turn_for_memory(
             self, step: Union[ToolCallBatch, FinalAnswer]
         ) -> Message:
-            return Message(role="assistant", content=str(step))
+            return Message.assistant(str(step))
 
     agent = SimpleAgent(llm=ReplyModel(""), planner=_Toolless(), memory=WorkingMemory())
     registry = agent.tool_executor.tool_registry

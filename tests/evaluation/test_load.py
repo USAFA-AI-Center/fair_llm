@@ -76,7 +76,7 @@ class _Fake(AbstractChatModel):
             self.kwargs.append(dict(kwargs))
         what = self.outcome(index)
         if what == "reply":
-            return Message(role="assistant", content="42", usage=_FINAL)
+            return Message.assistant("42", usage=_FINAL)
         if what == "untyped":
             raise ValueError("an untyped failure")
         raise DegradedResponse.for_kind(
@@ -102,10 +102,10 @@ class _Fake(AbstractChatModel):
         if not self.streaming:
             raise NotImplementedError
         await asyncio.sleep(0)
-        yield Message(role="assistant", content="", usage=Usage(prompt_tokens=10))
+        yield Message.assistant("", usage=Usage(prompt_tokens=10))
         await asyncio.sleep(self.ttft_delay)
-        yield Message(role="assistant", content="4")
-        yield Message(role="assistant", content="2", usage=_FINAL)
+        yield Message.assistant("4")
+        yield Message.assistant("2", usage=_FINAL)
 
     def get_model_capabilities(self) -> ModelCapabilities:
         return ModelCapabilities(
@@ -1108,7 +1108,7 @@ def test_a_reply_without_usage_charged_the_reserve_floor_is_owed_what_it_spent(e
     class _NoUsage(_Fake):
         def _answer(self, kwargs: Dict[str, Any]) -> Message:
             super()._answer(kwargs)
-            return Message(role="assistant", content="42")
+            return Message.assistant("42")
 
     model = _NoUsage()
     model.bind_cost_budget(

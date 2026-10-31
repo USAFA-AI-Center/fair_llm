@@ -95,9 +95,7 @@ def test_a_step_less_event_after_the_last_step_belongs_to_the_last_step():
 
 
 def test_a_step_less_event_before_the_first_step_belongs_to_no_step():
-    summarized = MemorySummarizedEvent(
-        dropped=(), kept=(), summary=Message(role="system", content="s")
-    )
+    summarized = MemorySummarizedEvent(dropped=(), kept=(), summary=Message.system("s"))
     trace = _record(_invocation(), summarized, _step(0), _invocation())
     assert [(e.sequence, e.event_type) for e in trace.before_first_step] == [
         (0, "ModelInvocationEvent"),
@@ -170,12 +168,11 @@ async def test_a_failed_run_trace_groups_each_model_call_under_its_step():
 
     planner.aplan = AsyncMock(side_effect=_aplan)
     planner.format_turn_for_memory = MagicMock(
-        side_effect=lambda item: Message(role="assistant", content="turn")
+        side_effect=lambda item: Message.assistant("turn")
     )
     planner.format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="user",
-            content=observation_text(tool_name, observation),
+        side_effect=lambda tool_name, observation, call_id=None: Message.user(
+            observation_text(tool_name, observation),
             metadata={OBSERVATION_MARKER_KEY: True},
         )
     )

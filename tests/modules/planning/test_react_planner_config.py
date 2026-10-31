@@ -193,8 +193,8 @@ def test_a_removed_planner_keyword_is_a_type_error(keyword):
 def test_a_constrained_turn_is_stored_as_json_and_reparses(config, step):
     planner = _planner(config, "constrained")
     stored = planner.format_turn_for_memory(step)
-    assert stored.content.startswith("{")
-    planner.llm.texts = [stored.content]
+    assert stored.text.startswith("{")
+    planner.llm.texts = [stored.text]
     assert asyncio.run(planner.aplan([], "go")) == step
 
 
@@ -274,7 +274,7 @@ def test_a_tool_batch_at_the_planners_count_is_stored_whole(config):
             for index in range(count)
         ),
     )
-    planner.llm.text = planner.format_turn_for_memory(step).content
+    planner.llm.text = planner.format_turn_for_memory(step).text
     assert asyncio.run(planner.aplan([], "go")) == step
 
 
@@ -297,8 +297,8 @@ def test_a_final_answer_whose_text_is_not_a_str_is_refused(config, path):
 def test_a_final_answer_holding_a_lone_surrogate_is_stored_escaped(config, path):
     planner = _planner(config, path)
     stored = planner.format_turn_for_memory(FinalAnswer(text="x\ud800y"))
-    assert '{"text": "x\\ud800y"}' in stored.content
-    stored.content.encode("ascii")
+    assert '{"text": "x\\ud800y"}' in stored.text
+    stored.text.encode("ascii")
 
 
 # The two framework callers that build a FinalAnswer of their own.
@@ -315,7 +315,7 @@ class _OrderedModel(ReplyModel):
     def invoke(self, messages, **kwargs):
         text = self._texts[min(self.calls, len(self._texts) - 1)]
         self.calls += 1
-        return Message(role="assistant", content=text)
+        return Message.assistant(text)
 
 
 def _agent(llm, config):
@@ -356,7 +356,7 @@ def test_an_approved_rewrite_holding_a_lone_surrogate_is_returned_and_stored_esc
     answer = asyncio.run(agent.arun("go", validator=validator))
     assert answer == rewrite
     stored = agent.memory.get_history()[-1]
-    assert '{"text": "Approved x\\ud800y"}' in stored.content
+    assert '{"text": "Approved x\\ud800y"}' in stored.text
 
 
 @pytest.mark.parametrize("config", list(CONFIGS))
@@ -373,4 +373,4 @@ def test_a_hook_block_holding_a_lone_surrogate_ends_the_run_and_is_stored_escape
     assert "Blocked x\ud800y" in answer
     assert llm.calls == 0
     stored = agent.memory.get_history()[-1]
-    assert "x\\ud800y" in stored.content
+    assert "x\\ud800y" in stored.text

@@ -378,7 +378,7 @@ def test_a_message_with_a_non_dict_mapping_in_metadata_still_serializes():
     from fairlib.core.message import Message
     from fairlib.core.model_invocation import DIGEST_UNAVAILABLE, request_digest
 
-    message = Message(role="user", content="x", metadata={"nested": _raising_mapping()})
+    message = Message.user("x", metadata={"nested": _raising_mapping()})
     message.to_dict()
     assert request_digest([message]) != DIGEST_UNAVAILABLE
 
@@ -447,7 +447,7 @@ def test_a_message_that_cannot_be_copied_is_refused_typed_at_save(tmp_path):
     from fairlib.core.message import Message
     from fairlib.core.session import JsonSessionStore
 
-    message = Message(role="user", content="x", metadata={"lock": threading.Lock()})
+    message = Message.user("x", metadata={"lock": threading.Lock()})
     with pytest.raises(ConfigurationError):
         message.to_dict()
     with pytest.raises(ConfigurationError):

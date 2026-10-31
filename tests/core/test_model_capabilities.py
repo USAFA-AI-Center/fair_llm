@@ -83,14 +83,16 @@ class _ReaderModel:
 def _window_warnings(record, monkeypatch, tokens):
     import fairlib.core.interfaces.llm as llm_module
     from fairlib.core.interfaces.llm import AbstractChatModel
-    from fairlib.core.message import Message
+    from fairlib.core.message import (
+        Message,
+    )
 
     warnings = []
     monkeypatch.setattr(
         llm_module.logger, "warning", lambda msg, *args, **kwargs: warnings.append(msg)
     )
     AbstractChatModel._check_context_window_usage(
-        _ReaderModel(record, tokens), [Message(role="user", content="hi")]
+        _ReaderModel(record, tokens), [Message.user("hi")]
     )
     return warnings
 
@@ -366,9 +368,11 @@ class _RaisingBool:
 )
 def test_the_image_check_treats_a_forged_non_bool_vision_as_undeclared(vision):
     from fairlib.core.interfaces.llm import AbstractChatModel
-    from fairlib.core.message import Message
+    from fairlib.core.message import MediaBlock, Message, TextBlock
 
-    image = Message(role="user", content="look", images=(b"\xff\xd8",))
+    image = Message(
+        role="user", content=(TextBlock("look"), MediaBlock("image/png", b"\xff\xd8"))
+    )
     with pytest.raises(ConfigurationError, match="does not declare the vision"):
         AbstractChatModel._refuse_images_without_vision(
             _ReaderModel(_forged(vision=vision)), [image]
@@ -411,10 +415,26 @@ def _checked(messages, tool_results=False, record=None):
     return AbstractChatModel._checked_messages(model, messages)
 
 
-def _msg(role, content="x", **fields):
-    from fairlib.core.message import Message
+def _msg(role, content="x", tool_calls=(), tool_call_id=None):
+    from fairlib.core.message import (
+        Message,
+        TextBlock,
+        ToolCallBlock,
+        ToolResultBlock,
+    )
 
-    return Message(role=role, content=content, **fields)
+    body = (
+        TextBlock(content)
+        if tool_call_id is None
+        else ToolResultBlock(tool_call_id, None, content)
+    )
+    calls = (
+        ToolCallBlock(
+            call["id"], call["function"]["name"], call["function"]["arguments"]
+        )
+        for call in tool_calls
+    )
+    return Message(role=role, content=(body, *calls))
 
 
 def _paired():
@@ -589,8 +609,12 @@ def test_an_images_value_that_is_not_the_stored_tuple_is_refused(images):
     from fairlib.core.interfaces.llm import AbstractChatModel
     from fairlib.core.message import Message
 
-    message = Message(role="user", content="hi")
-    object.__setattr__(message, "images", images)
+    class _Forged(Message):
+        @property
+        def images(self):
+            return images
+
+    message = _Forged.user("hi")
     with pytest.raises(ConfigurationError, match="carrying images"):
         AbstractChatModel._refuse_images_without_vision(
             _ReaderModel(_record(vision=False)), [message]
@@ -602,7 +626,7 @@ def test_an_empty_stored_tuple_passes_the_image_check():
     from fairlib.core.message import Message
 
     AbstractChatModel._refuse_images_without_vision(
-        _ReaderModel(_record(vision=False)), [Message(role="user", content="hi")]
+        _ReaderModel(_record(vision=False)), [Message.user("hi")]
     )
 
 
@@ -841,7 +865,7 @@ def _message_whose_images_read_raises(exc):
                 raise exc
             return super().__getattribute__(name)
 
-    message = _RaisingImagesMessage(role="user", content="hi")
+    message = _RaisingImagesMessage.user("hi")
     _RaisingImagesMessage.armed = True
     return message
 

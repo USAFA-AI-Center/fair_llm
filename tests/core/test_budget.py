@@ -49,7 +49,7 @@ def test_session_gate_refuses_before_call_and_emits_once():
     llm = _StubLLM()
     # 400 chars -> 100 prompt tokens -> 1.0 USD estimate; ceiling is 1.0 so
     # projected == ceiling is allowed; one more token tips it.
-    messages = [Message(role="user", content="x" * 404)]
+    messages = [Message.user("x" * 404)]
     with pytest.raises(BudgetExceededError) as exc_info:
         budget.gate_before_model(llm, messages)
     err = exc_info.value
@@ -108,7 +108,7 @@ def test_settle_ledger_failure_keeps_reply_and_fails_closed(
         estimated_completion_tokens=0,
     )
     llm = _StubLLM()
-    messages = [Message(role="user", content="hello")]
+    messages = [Message.user("hello")]
 
     def _boom(*_a, **_k):
         raise ConfigurationError("day ledger simulated corrupt")
@@ -119,13 +119,11 @@ def test_settle_ledger_failure_keeps_reply_and_fails_closed(
         None, identity=None, messages=messages, budget=budget, llm=llm
     ) as call:
         reply = call.completed(
-            Message(
-                role="assistant",
-                content="paid reply",
-                usage=Usage(prompt_tokens=4, completion_tokens=2),
+            Message.assistant(
+                "paid reply", usage=Usage(prompt_tokens=4, completion_tokens=2)
             )
         )
-    assert reply.content == "paid reply"
+    assert reply.text == "paid reply"
 
     # Readable file: fail-closed may clear on the next reserve (repair path).
     # Corrupt bytes must keep refusing until the file itself is repaired.
@@ -153,7 +151,7 @@ def test_release_ledger_failure_does_not_mask_provider_error(
         estimated_completion_tokens=0,
     )
     llm = _StubLLM()
-    messages = [Message(role="user", content="hello")]
+    messages = [Message.user("hello")]
 
     def _boom(*_a, **_k):
         raise ConfigurationError("day ledger simulated corrupt")
@@ -218,7 +216,7 @@ def test_day_ledger_lock_timeout_keeps_spend_and_allows_next_reserve(
         estimated_completion_tokens=0,
     )
     llm = _StubLLM()
-    messages = [Message(role="user", content="hello")]
+    messages = [Message.user("hello")]
 
     monkeypatch.setattr(budget_mod._DayLedgerFileLock, "_LOCK_TIMEOUT_S", 0.05)
     monkeypatch.setattr(budget_mod._DayLedgerFileLock, "_LOCK_RETRY_S", 0.01)
@@ -237,10 +235,8 @@ def test_day_ledger_lock_timeout_keeps_spend_and_allows_next_reserve(
         None, identity=None, messages=messages, budget=budget, llm=llm
     ) as call:
         call.completed(
-            Message(
-                role="assistant",
-                content="first",
-                usage=Usage(prompt_tokens=4, completion_tokens=2),
+            Message.assistant(
+                "first", usage=Usage(prompt_tokens=4, completion_tokens=2)
             )
         )
     spent_after_first = budget.session_spent_usd
@@ -261,13 +257,11 @@ def test_day_ledger_lock_timeout_keeps_spend_and_allows_next_reserve(
         None, identity=None, messages=messages, budget=budget, llm=llm
     ) as call:
         reply = call.completed(
-            Message(
-                role="assistant",
-                content="paid reply",
-                usage=Usage(prompt_tokens=4, completion_tokens=2),
+            Message.assistant(
+                "paid reply", usage=Usage(prompt_tokens=4, completion_tokens=2)
             )
         )
-    assert reply.content == "paid reply"
+    assert reply.text == "paid reply"
     # Lock timeout must not drop the paid call's session spend, and must not
     # permanently refuse reserves ("until the ledger is repaired").
     spend_kept = budget.session_spent_usd > spent_after_first
@@ -306,7 +300,7 @@ def test_settle_oserror_keeps_session_spend_and_does_not_undercount(
         estimated_completion_tokens=0,
     )
     llm = _StubLLM()
-    messages = [Message(role="user", content="hello")]
+    messages = [Message.user("hello")]
     fail_once = {"done": False}
     replace_n = {"n": 0}
     real_replace = Path.replace
@@ -328,13 +322,9 @@ def test_settle_oserror_keeps_session_spend_and_does_not_undercount(
         None, identity=None, messages=messages, budget=budget, llm=llm
     ) as call:
         reply = call.completed(
-            Message(
-                role="assistant",
-                content="paid",
-                usage=Usage(prompt_tokens=3, completion_tokens=0),
-            )
+            Message.assistant("paid", usage=Usage(prompt_tokens=3, completion_tokens=0))
         )
-    assert reply.content == "paid"
+    assert reply.text == "paid"
     # Paid call cost = 3 * 0.01 = 0.03; must not vanish on write failure.
     assert budget.session_spent_usd == pytest.approx(0.03)
 
@@ -368,7 +358,7 @@ def test_settle_flush_oserror_keeps_session_spend_and_reconciles(
         estimated_completion_tokens=0,
     )
     llm = _StubLLM()
-    messages = [Message(role="user", content="hello")]
+    messages = [Message.user("hello")]
     replace_n = {"n": 0}
     fail_after_reserve = {"on": True}
     real_replace = Path.replace
@@ -388,13 +378,9 @@ def test_settle_flush_oserror_keeps_session_spend_and_reconciles(
         None, identity=None, messages=messages, budget=budget, llm=llm
     ) as call:
         reply = call.completed(
-            Message(
-                role="assistant",
-                content="paid",
-                usage=Usage(prompt_tokens=3, completion_tokens=0),
-            )
+            Message.assistant("paid", usage=Usage(prompt_tokens=3, completion_tokens=0))
         )
-    assert reply.content == "paid"
+    assert reply.text == "paid"
     assert budget.session_spent_usd == pytest.approx(0.03)
 
     fail_after_reserve["on"] = False

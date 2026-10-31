@@ -145,7 +145,7 @@ async def main() -> None:
     for message in agent.memory.stored_history():
         if message.metadata.get(CORRECTION_MARKER_KEY):
             print("\n  [note] the turn the model read after the repeated call:")
-            for line in str(message.content).splitlines():
+            for line in str(message.text).splitlines():
                 print(f"    | {line}")
     print(f"\nAgent: {answer}")
 

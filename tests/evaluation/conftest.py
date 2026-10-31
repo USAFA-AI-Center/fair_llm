@@ -69,9 +69,8 @@ class ScriptedChatModel(AbstractChatModel):
             if isinstance(reply, BaseException):
                 raise reply
             return call.completed(
-                Message(
-                    role="assistant",
-                    content=str(reply),
+                Message.assistant(
+                    str(reply),
                     usage=Usage(
                         prompt_tokens=10,
                         completion_tokens=3,
@@ -123,7 +122,7 @@ class _DeclaringScriptedModel(ScriptedChatModel):
             )
             reply = self.replies[min(self.calls, len(self.replies) - 1)]
             self.calls += 1
-            return call.completed(Message(role="assistant", content=str(reply)))
+            return call.completed(Message.assistant(str(reply)))
 
     def get_model_capabilities(self) -> ModelCapabilities:
         return dataclasses.replace(

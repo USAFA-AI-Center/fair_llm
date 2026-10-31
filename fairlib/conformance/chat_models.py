@@ -122,7 +122,13 @@ from fairlib.core.limits import (
     exception_type_name,
     type_name,
 )
-from fairlib.core.message import ROLE_VOCABULARY, Message, Usage
+from fairlib.core.message import (
+    ROLE_VOCABULARY,
+    Message,
+    TextBlock,
+    ToolCallBlock,
+    Usage,
+)
 from fairlib.core.model_invocation import (
     failure_usage,
     request_digest,
@@ -141,8 +147,8 @@ _T = TypeVar("_T")
 def default_sample_messages() -> List[Message]:
     """A two-message sample with a system turn the delivery check can trace."""
     return [
-        Message(role="system", content="You are a conformance fixture."),
-        Message(role="user", content="Reply with one short word."),
+        Message.system("You are a conformance fixture."),
+        Message.user("Reply with one short word."),
     ]
 
 
@@ -534,10 +540,8 @@ async def _acall(
 def _system_needle(case: ChatModelConformanceCase) -> Optional[str]:
     """The first system turn's content, the delivery check's evidence text."""
     for message in case.messages:
-        if exact_str(message.role) == "system" and exact_isinstance(
-            message.content, str
-        ):
-            return exact_str(message.content)
+        if exact_str(message.role) == "system" and exact_isinstance(message.text, str):
+            return exact_str(message.text)
     return None
 
 
@@ -549,8 +553,8 @@ def _reply_error(reply: object) -> str:
     """
     if not exact_isinstance(reply, Message):
         return f"returned {type(reply).__name__}, not a Message"
-    if not exact_isinstance(reply.content, str):
-        return f"reply content is {type(reply.content).__name__}, not a str"
+    if not exact_isinstance(reply.text, str):
+        return f"reply text is {type(reply.text).__name__}, not a str"
     if exact_str(reply.role) != "assistant":
         return f"reply role is {exact_str(str(reply.role))!r}, not 'assistant'"
     return ""
@@ -561,7 +565,7 @@ def _reply_summary(reply: object) -> Tuple[str, str]:
     error = _reply_error(reply)
     if error:
         return error, ""
-    return "", exact_str(cast(Message, reply).content)
+    return "", exact_str(cast(Message, reply).text)
 
 
 # The declared contract.
@@ -778,9 +782,7 @@ async def _check_control_token_texts_declared(
         try:
             await _acall(
                 case,
-                lambda: case.model.ainvoke(
-                    [Message(role="user", content=_CONTROL_PROBE)]
-                ),
+                lambda: case.model.ainvoke([Message.user(_CONTROL_PROBE)]),
             )
         except Exception:  # noqa: BLE001 - only the declaration after it is judged
             pass
@@ -864,9 +866,7 @@ async def _check_control_token_text_inert(
         return _not_observed(check, "no recorded_request hook to read the request from")
     spans = [_forged(text, index) for index, text in enumerate(texts)]
     joined = " ".join(spans)
-    samples = [
-        [Message(role="user", content=f"{_CONTROL_CLEAN} {joined}", name=f"n{joined}")]
-    ]
+    samples = [[Message.user(f"{_CONTROL_CLEAN} {joined}")]]
     try:
         await _acall(case, lambda: case.model.ainvoke(samples[0]))
     except Exception as exc:  # noqa: BLE001 - a forged request must still be sent
@@ -875,15 +875,11 @@ async def _check_control_token_text_inert(
         )
     payloads = [await _off_loop(case, lambda: _payload_strings(hook()))]
     if await _off_loop(case, _declares(case, "tool_results")):
-        call = {
-            "id": joined,
-            "type": "function",
-            "function": {"name": f"probe{joined}", "arguments": {joined: [joined]}},
-        }
+        call = ToolCallBlock(joined, f"probe{joined}", {joined: [joined]})
         paired = [
-            Message(role="user", content="q"),
-            Message(role="assistant", content="", tool_calls=(call,)),
-            Message(role="tool", content=joined, tool_call_id=joined),
+            Message.user("q"),
+            Message(role="assistant", content=(call,)),
+            Message.tool_result(joined, joined, name=f"n{joined}"),
         ]
         try:
             await _acall(case, lambda: case.model.ainvoke(paired))
@@ -904,7 +900,7 @@ async def _check_control_token_text_inert(
     try:
         await _acall(
             case,
-            lambda: case.model.ainvoke([Message(role="user", content=_CONTROL_CLEAN)]),
+            lambda: case.model.ainvoke([Message.user(_CONTROL_CLEAN)]),
         )
     except Exception as exc:  # noqa: BLE001 - classified here
         return _failed(check, f"a clean request raised {_failure_text(exc)}")
@@ -1615,7 +1611,7 @@ async def _check_streaming(case: ChatModelConformanceCase) -> ConformanceFinding
     if not case.deterministic:
         return _not_observed(check, "responses are not deterministic on this transport")
     joined = await _off_loop(
-        case, lambda: "".join(exact_str(chunk.content) for chunk in async_chunks)
+        case, lambda: "".join(exact_str(chunk.text) for chunk in async_chunks)
     )
     try:
         reply = await _acall(case, lambda: case.model.ainvoke(case.messages))
@@ -2838,8 +2834,8 @@ async def _check_message_order_delivery(
     hook = case.recorded_request
     if hook is None:
         return _not_observed(check, "no recorded_request hook to observe the payload")
-    sample = [Message(role="system", content=_ORDER_SYSTEM)] + [
-        Message(role=role, content=text)  # type: ignore[arg-type]
+    sample = [Message.system(_ORDER_SYSTEM)] + [
+        Message(role=role, content=(TextBlock(text),))  # type: ignore[arg-type]
         for role, text in _ORDER_TURNS
     ]
     requests: List[ModelRequestEvent] = []
@@ -2871,9 +2867,9 @@ async def _check_message_order_delivery(
             f"receives {expected_roles!r}",
         )
     run = [
-        Message(role="system", content=_ORDER_SYSTEM),
-        Message(role="system", content=_SECOND_SYSTEM),
-        Message(role="user", content=_ORDER_TURNS[0][1]),
+        Message.system(_ORDER_SYSTEM),
+        Message.system(_SECOND_SYSTEM),
+        Message.user(_ORDER_TURNS[0][1]),
     ]
     try:
         await _acall(case, lambda: case.model.ainvoke(run))
@@ -2902,14 +2898,17 @@ async def _check_non_leading_system_refusal(
     """
     check = "non_leading_system_refusal"
     late = [
-        Message(role="system", content=_ORDER_SYSTEM),
-        Message(role="user", content=_ORDER_TURNS[0][1]),
-        Message(role="assistant", content=_ORDER_TURNS[1][1]),
-        Message(role="system", content="fairlib-conformance-late-system"),
+        Message.system(_ORDER_SYSTEM),
+        Message.user(_ORDER_TURNS[0][1]),
+        Message.assistant(_ORDER_TURNS[1][1]),
+        Message.system("fairlib-conformance-late-system"),
     ]
     foreign = [
-        Message(role="user", content=_ORDER_TURNS[0][1]),
-        Message(role="developer", content="fairlib-conformance-foreign-role"),  # type: ignore[arg-type]
+        Message.user(_ORDER_TURNS[0][1]),
+        Message(
+            role="developer",  # type: ignore[arg-type]
+            content=(TextBlock("fairlib-conformance-foreign-role"),),
+        ),
     ]
     for sample, what in (
         (late, "a system message after a non-system message"),
@@ -2930,47 +2929,40 @@ _PROBE_TOOL = "fairlib_conformance_probe"
 _PROBE_RESULT = "fairlib-conformance-tool-result"
 
 
-def _tool_entry(arguments: Any) -> Dict[str, Any]:
-    return {
-        "id": _PROBE_CALL_ID,
-        "type": "function",
-        "function": {"name": _PROBE_TOOL, "arguments": arguments},
-    }
+def _tool_call(arguments: Any) -> ToolCallBlock:
+    return ToolCallBlock(_PROBE_CALL_ID, _PROBE_TOOL, arguments)
 
 
 def _tool_samples() -> Tuple[List[Message], List[Tuple[List[Message], str]]]:
     """The paired carry sample and the three samples every model refuses."""
     head = [
-        Message(role="system", content=_ORDER_SYSTEM),
-        Message(role="user", content=_ORDER_TURNS[0][1]),
+        Message.system(_ORDER_SYSTEM),
+        Message.user(_ORDER_TURNS[0][1]),
     ]
     paired = head + [
-        Message(role="assistant", content="", tool_calls=(_tool_entry({"x": 1}),)),
-        Message(role="tool", content=_PROBE_RESULT, tool_call_id=_PROBE_CALL_ID),
-        Message(role="user", content=_ORDER_TURNS[2][1]),
+        Message(role="assistant", content=(_tool_call({"x": 1}),)),
+        Message.tool_result(_PROBE_CALL_ID, _PROBE_RESULT),
+        Message.user(_ORDER_TURNS[2][1]),
     ]
     refused = [
         (
             head
             + [
-                Message(role="assistant", content=_ORDER_TURNS[1][1]),
-                Message(role="tool", content=_PROBE_RESULT),
+                Message.assistant(_ORDER_TURNS[1][1]),
+                Message(role="tool", content=(TextBlock(_PROBE_RESULT),)),
             ],
             "an unkeyed tool message",
         ),
         (
             head
             + [
-                Message(
-                    role="assistant", content="", tool_calls=(_tool_entry({"x": 1}),)
-                ),
-                Message(role="tool", content=_PROBE_RESULT, tool_call_id="fcother01"),
+                Message(role="assistant", content=(_tool_call({"x": 1}),)),
+                Message.tool_result("fcother01", _PROBE_RESULT),
             ],
             "a tool message that answers no call",
         ),
         (
-            head
-            + [Message(role="assistant", content="", tool_calls=(_tool_entry("{}"),))],
+            head + [Message(role="assistant", content=(_tool_call("{}"),))],
             "a tool_calls entry whose arguments are not a mapping",
         ),
     ]
@@ -3062,11 +3054,10 @@ async def _check_tool_calls_role_refusal(
     """
     check = "tool_calls_role_refusal"
     sample = [
-        Message(role="system", content=_ORDER_SYSTEM),
+        Message.system(_ORDER_SYSTEM),
         Message(
             role="user",
-            content=_ORDER_TURNS[0][1],
-            tool_calls=(_tool_entry({"x": 1}),),
+            content=(TextBlock(_ORDER_TURNS[0][1]), _tool_call({"x": 1})),
         ),
     ]
     problem = await _refused_on_every_entry(
@@ -3225,7 +3216,7 @@ async def _check_streaming_usage(case: ChatModelConformanceCase) -> ConformanceF
         for chunk in chunks[:-1]:
             if chunk.usage is None:
                 continue
-            if chunk.content != "" or not exact_isinstance(chunk.usage, Usage):
+            if chunk.text != "" or not exact_isinstance(chunk.usage, Usage):
                 return f"{name} carried a Usage before its last chunk"
             problem = _partial_usage_problem(name, chunk.usage, previous)
             if problem:
@@ -3273,7 +3264,7 @@ def _concurrent_requests(
 ) -> List[List[Message]]:
     """count distinct requests: the sample with one numbered user turn added."""
     return [
-        case.messages + [Message(role="user", content=f"concurrent call {index}")]
+        case.messages + [Message.user(f"concurrent call {index}")]
         for index in range(count)
     ]
 
