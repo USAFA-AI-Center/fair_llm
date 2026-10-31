@@ -2,20 +2,25 @@
 """The minimal partners a conformance suite runs a subject against.
 
 A partner is the least a contract allows, so a component that passes beside
-it asks for nothing beyond the contract. Each one subclasses its interface
+it asks for nothing beyond the contract. Each class subclasses its interface
 directly and implements only what the interface requires, declares the least
-it can, and refuses with a typed error anything beyond the contract. It
-imports nothing from fairlib.modules, adds no public member its interface
-does not declare, takes no keyword catch-all, never asks a peer what it is,
-and does nothing a shipped class does as a courtesy. They are public, so an
-adopter's own test can use them too.
+it can, and refuses with a typed error anything beyond the contract. A callable
+contract's partner is one plain async function. A partner imports nothing from
+fairlib.modules, adds no public member its interface does not declare, takes no
+keyword catch-all, never asks a peer what it is, and does nothing a shipped class
+does as a courtesy. They are public, so an adopter's own test can use them too.
 """
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import Verdict
+from fairlib.core.grounding import SourceLookupResult, SourceLookupStatus
+from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.embedder import AbstractEmbedder
 from fairlib.core.interfaces.memory import AbstractRetriever, AbstractVectorStore
 from fairlib.core.interfaces.tools import AbstractTool, ToolSource
@@ -24,7 +29,15 @@ from fairlib.core.metadata_filter import (
     checked_metadata_filter,
     metadata_matches,
 )
-from fairlib.core.types import Document, ToolSourceContext
+from fairlib.core.types import (
+    CheckContext,
+    CheckResult,
+    Document,
+    TaskSpec,
+    ToolSourceContext,
+    VerificationContext,
+    VerificationResult,
+)
 from fairlib.core.vector_checks import checked_embedding_batch, checked_vector_length
 
 
@@ -134,9 +147,61 @@ class MinimalToolSource(ToolSource):
         return self._tools
 
 
+async def minimal_action_verifier(context: VerificationContext) -> VerificationResult:
+    """Passes a tool outcome with an observation, and rejects one with none."""
+    if context.observation:
+        return VerificationResult.approve()
+    return VerificationResult.reject("The tool gave no observation.")
+
+
+async def minimal_validator(response: str) -> Verdict:
+    """Approves an answer with any text in it, and rejects an empty one."""
+    if response:
+        return Verdict.approve()
+    return Verdict.reject("The answer is empty.")
+
+
+async def minimal_checker(context: CheckContext) -> CheckResult:
+    """Passes a run that answered; it reads nothing in the workspace."""
+    return CheckResult(passed=bool(context.answer))
+
+
+class _MinimalAgent(AbstractAgent):
+    """One answer to every turn, on a bus of its own; it declares nothing else."""
+
+    def __init__(self) -> None:
+        self.events = AgentEventBus()
+
+    async def arun(self, user_input: Any, *, resume: bool = False) -> str:
+        return "A minimal answer."
+
+
+async def minimal_agent_builder(task: TaskSpec, workspace: Path) -> AbstractAgent:
+    """A new agent for each call; it builds no tools, so it refuses a task naming one."""
+    if task.tools:
+        raise ConfigurationError(
+            f"minimal_agent_builder builds no tools; task {task.task_id} names some."
+        )
+    return _MinimalAgent()
+
+
+async def minimal_source_lookup(locator: str) -> SourceLookupResult:
+    """Knows two locators, minimal://found and minimal://absent; any other is unavailable."""
+    if locator == "minimal://found":
+        return SourceLookupResult(SourceLookupStatus.FOUND)
+    if locator == "minimal://absent":
+        return SourceLookupResult(SourceLookupStatus.ABSENT)
+    return SourceLookupResult(SourceLookupStatus.UNAVAILABLE)
+
+
 __all__ = [
     "MinimalEmbedder",
     "MinimalRetriever",
     "MinimalToolSource",
     "MinimalVectorStore",
+    "minimal_action_verifier",
+    "minimal_agent_builder",
+    "minimal_checker",
+    "minimal_source_lookup",
+    "minimal_validator",
 ]

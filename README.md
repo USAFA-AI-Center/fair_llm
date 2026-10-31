@@ -16,7 +16,7 @@ The FAIR framework is built on four core principles that guide its architecture 
 
   * **Advanced Agent Patterns**: Built-in support for the powerful **ReAct (Reason+Act)** cognitive cycle. One planner, `ReActPlanner`, takes its reply format and its per-turn action count as settings: `reply_format=ReplyFormat.JSON_ACTION` (the default, one JSON object per reply, for models like GPT-4 and Claude) or `reply_format=ReplyFormat.KEY_VALUE` (`Thought:` / `Action:` / `tool_name:` / `tool_input:` lines, for smaller or local models that may struggle with strict JSON), and `max_actions_per_turn` (1 by default; a JSON planner with a count above 1 reads several tool calls from one reply).
   * **Multi-Agent Collaboration**: Orchestrate teams of specialized agents with workers-as-tools fan-out. `WorkerAgentTool` wraps any agent as a typed tool and `build_worker_manager` wires a manager that delegates independent sub-tasks concurrently in a single turn, enabling the system to tackle complex, multi-faceted problems.
-  * **Retrieval-Augmented Generation (RAG)**: Easily ground agents in your own documents and data. The framework includes all necessary components for a robust RAG pipeline, including document loaders, text splitters, embedders (`SentenceTransformerEmbedder`), and two queryable vector store backends (`FaissVectorStore` and `ChromaDBVectorStore`) made available to the agent through the `RAGQueryTool`. Retrieved hits are numbered `[S1]..[Sn]` with a cite-only instruction; the tool accumulates a session-scoped `grounded_context` so answers can be verified after multiple retrieves. `CitationVerifier` then checks generated citations and reports a fabrication rate that distinguishes `not_found` from `could_not_check` and `source_unreachable`. External locator lookup is an optional `AbstractSourceLookup` extension point. See `demos/rag/demo_two_sided_grounding.py`. FAISS is the recommended default backend.
+  * **Retrieval-Augmented Generation (RAG)**: Easily ground agents in your own documents and data. The framework includes all necessary components for a robust RAG pipeline, including document loaders, text splitters, embedders (`SentenceTransformerEmbedder`), and two queryable vector store backends (`FaissVectorStore` and `ChromaDBVectorStore`) made available to the agent through the `RAGQueryTool`. Retrieved hits are numbered `[S1]..[Sn]` with a cite-only instruction; the tool accumulates a session-scoped `grounded_context` so answers can be verified after multiple retrieves. `CitationVerifier` then checks generated citations and reports a fabrication rate that distinguishes `not_found` from `could_not_check` and `source_unreachable`. External locator lookup is an optional `SourceLookup`, a plain async function. See `demos/rag/demo_two_sided_grounding.py`. FAISS is the recommended default backend.
   * **Pluggable Model Support**: The **Model Abstraction Layer (MAL)** features concrete adapters for **OpenAI**, **Anthropic**, **Google Gemini**, **HuggingFace Transformers**, **Ollama** (local models), and **LoadBalancerAdapter** (distributed vLLM inference clusters), allowing for unparalleled flexibility in model selection and deployment topology.
   * **Modular & Extensible by Design**: Every core component (LLM, Memory, Tools, Planner) is defined by an `Abstract` base class in the `core/interfaces/` directory. This interface-driven design makes the framework easy to extend and customize.
   * **Prompt Engineering System**: A first-class prompt engineering system lives in `core/prompts/`, providing composable building blocks: `PromptBuilder`, `RoleDefinition`, `FormatInstruction`, `Example`, `ToolInstruction`, and more. Planners merge their own mandatory format instructions with the application content these blocks provide, so prompt content and parse format cannot drift apart.
@@ -24,7 +24,7 @@ The FAIR framework is built on four core principles that guide its architecture 
   * **Streaming Responses**: Opt-in end-to-end token streaming through the agent loop. Enable `streaming.enabled` (or pass `stream=True` to a planner or `SimpleAgent`) and every model call is consumed incrementally and published as typed events (`ModelStreamStartEvent`, `ModelStreamChunkEvent`, `ModelStreamEndEvent`) on the agent event bus, and the planner states each stream's wire format on `ModelStreamStartEvent.reply_format`. A chat surface builds one filter per planner stream with `final_answer_stream_filter(event.reply_format)` (a key-value filter for the text path of a `reply_format=KEY_VALUE` planner, a JSON filter for the text path of a `reply_format=JSON_ACTION` planner at any per-turn count and for every constrained call) to extract just the final-answer text; a stream that states no format gets no filter and the surface prints the returned answer. The run's return value is unchanged. See `demos/events/demo_streaming_agent.py`.
   * **Secure by Design**: The `BasicSecurityManager` screens input, enforces opt-in capability grants and an egress allowlist, and runs tools and model-written code in child processes: a tool declares `IsolationLevel.BOUNDED` to run under compute bounds, or `IsolationLevel.ISOLATED` to run in a child confined by Landlock and seccomp on Linux, and `asandbox_code_execution` runs model-written code only in an isolated child. `ShellTool` runs every command, and `CodeExecutionTool` and `RunPythonTool` every run of a file, in an isolated child. See [Security](#security).
   * **Reliable Structured Output**: Comes with patterns and demos (see `demo_arun_validator.py`) for compelling LLMs to return clean, Pydantic-validated JSON, which is essential for reliable data extraction and tool integration.
-  * **Agent Evaluation**: Measure your own agent on your own tasks. Implement `build_agent(task, workspace)` on an `AbstractEvaluationComposition`, declare each task as a `TaskSpec` with a checker that reads the final answer after the run, and `arun_cell` runs them as one cell: a new agent for every run, every count read from the typed events on the agent's own bus, and the evidence written per task and per call. `write_report` turns the cells into a `SUMMARY.md` table with one row per label. See [Evaluate Your Agent](#evaluate-your-agent).
+  * **Agent Evaluation**: Measure your own agent on your own tasks. Write an async `AgentBuilder` of `(task, workspace)`, declare each task as a `TaskSpec` with an async `Checker` that reads a `CheckContext` after the run and answers a `CheckResult`, and `arun_cell` runs them as one cell: a new agent for every run, every count read from the typed events on the agent's own bus, and the evidence written per task and per call. `write_report` turns the cells into a `SUMMARY.md` table with one row per label. See [Evaluate Your Agent](#evaluate-your-agent).
   * **Agent Configuration Persistence**: Save and reload complete agent configurations - including prompt definitions, tool setup, and model settings - via utilities in `fairlib.modules.agent.factory`. Enables reproducible agent setups, team sharing, and prompt optimization workflows.
 
 ## Getting Started: Your First Agent (5-Minute Quickstart)
@@ -247,7 +247,7 @@ python main.py
 
 ## Evaluate Your Agent
 
-An evaluation runs your agent on tasks you declare and records what happened. You implement one method, `build_agent(task, workspace)`, on an `AbstractEvaluationComposition`, and list each task as a `TaskSpec`: the prompt the agent receives and a checker that decides success from the final answer after the run (the agent never sees it). `arun_cell` builds a new agent for every run of a task, counts the typed events the run publishes on the agent's own bus (`agent.events`), and writes the cell's evidence (`tasks.jsonl`, `calls.jsonl` and `cell.json`) under `out_dir/<label>/rep1`. `write_report(out_dir)` writes `SUMMARY.md`, one row per label and condition. A variant is a second composition, or a `settings_overlay` entered around the call.
+An evaluation runs your agent on tasks you declare and records what happened. You write one async function, an `AgentBuilder` of `(task, workspace)`, and list each task as a `TaskSpec`: the prompt the agent receives and a `Checker`, an async function that decides success after the run (the agent never sees it). It reads a `CheckContext` (the final answer, the run's workspace and its trace) and answers a `CheckResult`, whose optional `score` and `reason` are kept as evidence. `arun_cell` builds a new agent for every run of a task, counts the typed events the run publishes on the agent's own bus (`agent.events`), and writes the cell's evidence (`tasks.jsonl`, `calls.jsonl` and `cell.json`) under `out_dir/<label>/rep1`. `write_report(out_dir)` writes `SUMMARY.md`, one row per label and condition. A variant is a second builder, or a `settings_overlay` entered around the call.
 
 ```python
 import asyncio
@@ -255,7 +255,9 @@ from pathlib import Path
 
 from fairlib import (
     AbstractAgent,
-    AbstractEvaluationComposition,
+    AgentBuilder,
+    CheckContext,
+    CheckResult,
     HuggingFaceAdapter,
     ReActPlanner,
     SafeCalculatorTool,
@@ -269,20 +271,19 @@ from fairlib import (
 )
 
 
-def change_is_correct(answer: str, workspace: Path) -> bool:
+async def change_is_correct(context: CheckContext) -> CheckResult:
     """The verdict, read after the run; the agent never sees it."""
-    return "49" in answer
+    return CheckResult(passed="49" in context.answer)
 
 
-class CalculatorAgents(AbstractEvaluationComposition):
-    def __init__(self, llm):
-        self.llm = llm
-
-    def build_agent(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
+def calculator_agents(llm) -> AgentBuilder:
+    async def build(task: TaskSpec, workspace: Path) -> AbstractAgent:
         registry = ToolRegistry()
         registry.register_tool(SafeCalculatorTool())
-        planner = ReActPlanner(self.llm, registry)
-        return SimpleAgent(llm=self.llm, planner=planner, memory=WorkingMemory())
+        planner = ReActPlanner(llm, registry)
+        return SimpleAgent(llm=llm, planner=planner, memory=WorkingMemory())
+
+    return build
 
 
 async def main() -> None:
@@ -296,10 +297,10 @@ async def main() -> None:
     tasks = [TaskSpec(task_id="change", prompt=prompt, check=change_is_correct)]
     out = Path("evaluation_out")
     cell = await arun_cell(
-        CalculatorAgents(llm), tasks, out_dir=out, label="calculator"
+        calculator_agents(llm), tasks, out_dir=out, label="calculator"
     )
     with settings_overlay({"planner.constrained_decoding": False}):
-        await arun_cell(CalculatorAgents(llm), tasks, out_dir=out, label="text-path")
+        await arun_cell(calculator_agents(llm), tasks, out_dir=out, label="text-path")
     print(cell.successes, "of", len(cell.tasks), "tasks passed")
     print("evidence in", cell.directory)
     write_report(out)
@@ -565,7 +566,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
   * `demos/rag/demo_custom_grounding.py`: Implement `AbstractGroundedContextBuilder` with a one-line-per-source presentation, pass it to `RAGQueryTool(grounder=)`, see its block in the rendered prompt, and verify the answer's `[S<n>]` citations with `CitationVerifier` (Qwen2.5-14B).
   * `demos/rag/demo_document_upload.py`: Uploads become a knowledge base: `save_uploaded_file` and `extract_segments` under upload settings set with `settings_overlay` (`files_directory`, `supported_extensions`, `max_chunk_chars`, OCR with `ocr_dpi` on a scanned PDF, `limits.documents.max_upload_mb`), each bad upload refused with `DocumentProcessingError`, then an agent answers from the uploads through `RAGQueryTool`.
   * `demos/rag/demo_rag_from_documents.py`: A deep dive into Retrieval-Augmented Generation using ChromaDB: chunking with the named strategies, an overlapping `FixedSizeChunker` and a `ChunkingStrategy` of its own, then nearest-first and filtered retrieval, and an agent answering from the README.
-  * `demos/rag/demo_two_sided_grounding.py`: Cite-only source injection through `RAGQueryTool`'s grounder, then citation extraction and verification against a source lookup of your own (`AbstractSourceLookup`), with `GroundingAppliedEvent`, `CitationVerificationEvent` and `CitationVerificationError` when the lookup breaks (`FAIR_LLM_DEMO_MODEL`).
+  * `demos/rag/demo_two_sided_grounding.py`: Cite-only source injection through `RAGQueryTool`'s grounder, then citation extraction and verification against a source lookup of your own (a `SourceLookup`, one async function), with `GroundingAppliedEvent`, `CitationVerificationEvent` and `CitationVerificationError` when the lookup breaks (`FAIR_LLM_DEMO_MODEL`).
   * `demos/rag/demo_faiss_rag_from_readme.py`: RAG using the FAISS vector store backend with cross-encoder re-ranking through a `CrossEncoderScorer` (recommended for most use cases).
 
 ### persistence
@@ -600,7 +601,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 
 ### evaluation
 
-  * `demos/evaluation/demo_evaluation_grid.py`: Evaluate your own agent on your own tasks: three `TaskSpec` word problems whose checkers read only the final answer, an `AbstractEvaluationComposition` that builds a new `SimpleAgent` for every run, with and without `SafeCalculatorTool`, two cells run through `arun_cell` with each `CellResult.directory` and its per-task `TaskResult`s printed, and the `SUMMARY.md` that `write_report` writes, one row per label (Qwen2.5-7B, greedy).
+  * `demos/evaluation/demo_evaluation_grid.py`: Evaluate your own agent on your own tasks: three `TaskSpec` word problems whose async checkers read only the final answer and answer a `CheckResult`, an async `AgentBuilder` that builds a new `SimpleAgent` for every run, with and without `SafeCalculatorTool`, two cells run through `arun_cell` with each `CellResult.directory` and its per-task `TaskResult`s printed, and the `SUMMARY.md` that `write_report` writes, one row per label (Qwen2.5-7B, greedy).
 
 ### autograders
 
@@ -647,12 +648,13 @@ fair_llm/
 |   |   |   |-- chunking.py        (ChunkingStrategy)
 |   |   |   |-- communicator.py
 |   |   |   |-- embedder.py
-|   |   |   |-- evaluation.py      (TaskSpec, AbstractEvaluationComposition)
+|   |   |   |-- evaluation.py      (AgentBuilder, Checker)
 |   |   |   |-- llm.py
 |   |   |   |-- memory.py
 |   |   |   |-- planner.py
 |   |   |   |-- security.py
-|   |   |   `-- tools.py
+|   |   |   |-- tools.py
+|   |   |   `-- validator.py       (Validator)
 |   |   |-- config.py
 |   |   |-- config_schemas.py      (includes MCPServerConfig)
 |   |   |-- mcp_specs.py           (MCPPromptArgument, MCPPromptSpec, MCPResourceSpec)

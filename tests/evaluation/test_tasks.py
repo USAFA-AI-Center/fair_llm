@@ -3,14 +3,16 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Callable, Dict, Optional, Tuple
 
 import pytest
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.types import TaskSpec
-from fairlib.evaluation.composition import _TOOLS, GridComposition
+from fairlib.core.trace import AgentRunTrace
+from fairlib.core.types import CheckContext, CheckResult, TaskSpec
+from fairlib.evaluation.composition import _TOOLS, grid_builder
 from fairlib.evaluation.runner import _fresh_workspace
 from fairlib.evaluation.tasks import (
     FIXTURES_DIR,
@@ -19,6 +21,18 @@ from fairlib.evaluation.tasks import (
     select_tasks,
     task_by_id,
 )
+
+
+def _passed(task: TaskSpec, answer: str, root: Path) -> bool:
+    """What a task's checker decides on answer over the workspace at root."""
+    trace = AgentRunTrace(
+        run_id="r", status="ok", started_at="s", ended_at="e", input="i", output=answer
+    )
+    return asyncio.run(task.check(CheckContext(answer, root, trace))).passed
+
+
+async def _passes(context: CheckContext) -> CheckResult:
+    return CheckResult(passed=True)
 
 
 def _workspace(tmp_path: Path) -> Path:
@@ -103,7 +117,7 @@ def test_every_checker_accepts_its_reference(task, tmp_path: Path) -> None:
     answer, change = REFERENCES[task.task_id]
     if change is not None:
         change(root)
-    assert task.check(answer, root)
+    assert _passed(task, answer, root)
 
 
 @pytest.mark.parametrize("task", TASKS, ids=lambda task: task.task_id)
@@ -111,13 +125,13 @@ def test_every_checker_refuses_an_empty_answer_on_the_untouched_fixtures(
     task, tmp_path: Path
 ) -> None:
     root = _workspace(tmp_path)
-    assert not task.check("", root)
+    assert not _passed(task, "", root)
 
 
 @pytest.mark.parametrize("task", TASKS, ids=lambda task: task.task_id)
 def test_every_checker_refuses_the_prompt_echoed_back(task, tmp_path: Path) -> None:
     root = _workspace(tmp_path)
-    assert not task.check(task.prompt, root)
+    assert not _passed(task, task.prompt, root)
 
 
 def test_the_fixtures_hold_what_the_references_claim() -> None:
@@ -149,13 +163,13 @@ def test_every_fixture_is_ascii() -> None:
 def test_a_write_task_fails_until_the_file_is_written(tmp_path: Path) -> None:
     task = task_by_id("T15")
     root = _workspace(tmp_path)
-    assert not task.check(REFERENCES["T15"][0], root)
+    assert not _passed(task, REFERENCES["T15"][0], root)
 
 
 def test_the_multi_line_task_needs_each_result_on_its_own_line(tmp_path: Path) -> None:
     task = task_by_id("T24")
-    assert not task.check("6 * 7 = 42 and 8 * 9 = 72", tmp_path)
-    assert task.check("42\n72", tmp_path)
+    assert not _passed(task, "6 * 7 = 42 and 8 * 9 = 72", tmp_path)
+    assert _passed(task, "42\n72", tmp_path)
 
 
 def test_numbers_are_read_with_separators_and_decimals() -> None:
@@ -205,12 +219,10 @@ def test_no_fixture_file_is_ignored_by_git() -> None:
 def test_the_grid_refuses_a_tool_list_it_cannot_build(tools, tmp_path: Path) -> None:
     from tests.evaluation.conftest import ScriptedChatModel
 
-    task = TaskSpec(
-        task_id="T99", prompt="prompt", check=lambda answer, root: True, tools=tools
-    )
-    composition = GridComposition(ScriptedChatModel([]), "json_action")
+    task = TaskSpec(task_id="T99", prompt="prompt", check=_passes, tools=tools)
+    builder = grid_builder(ScriptedChatModel([]), "json_action")
     with pytest.raises(ConfigurationError, match="advanced_calculus_tool, edit_file"):
-        composition.build_agent(task, tmp_path)
+        asyncio.run(builder(task, tmp_path))
 
 
 def test_a_checker_reading_a_file_the_agent_replaced_is_a_miss(tmp_path: Path) -> None:
@@ -218,10 +230,10 @@ def test_a_checker_reading_a_file_the_agent_replaced_is_a_miss(tmp_path: Path) -
     draft = root / "notes" / "draft.txt"
     draft.unlink()
     draft.mkdir()
-    assert task_by_id("T16").check("This is the draft line", root) is False
+    assert _passed(task_by_id("T16"), "This is the draft line", root) is False
     hello = root / "out" / "hello.txt"
     hello.symlink_to(root / "notes" / "a.txt")
-    assert task_by_id("T15").check("hello agent", root) is False
+    assert _passed(task_by_id("T15"), "hello agent", root) is False
 
 
 def test_a_checker_reading_through_a_linked_parent_directory_is_a_miss(
@@ -240,8 +252,8 @@ def test_a_checker_reading_through_a_linked_parent_directory_is_a_miss(
     for name in ("notes", "out"):
         shutil.rmtree(root / name)
         (root / name).symlink_to(outside / name, target_is_directory=True)
-    assert task_by_id("T16").check("This is the draft line", root) is False
-    assert task_by_id("T15").check("hello agent", root) is False
+    assert _passed(task_by_id("T16"), "This is the draft line", root) is False
+    assert _passed(task_by_id("T15"), "hello agent", root) is False
 
 
 @pytest.mark.parametrize(
@@ -257,14 +269,14 @@ def test_the_grep_count_task_accepts_a_total_or_the_per_file_counts(
     answer: str, tmp_path: Path
 ) -> None:
     root = _workspace(tmp_path)
-    assert task_by_id("T11").check(answer, root)
+    assert _passed(task_by_id("T11"), answer, root)
 
 
 def test_the_grep_count_task_still_needs_the_files_and_a_count(tmp_path: Path) -> None:
     root = _workspace(tmp_path)
-    check = task_by_id("T11").check
-    assert not check("ERROR appears in logs/app.log and logs/worker.log.", root)
-    assert not check("3 lines match.", root)
+    task = task_by_id("T11")
+    assert not _passed(task, "ERROR appears in logs/app.log and logs/worker.log.", root)
+    assert not _passed(task, "3 lines match.", root)
 
 
 def test_a_file_swapped_for_a_link_after_the_path_check_is_a_miss(

@@ -6,15 +6,20 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Awaitable, Callable
 
 import pytest
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.types import TaskSpec
+from fairlib.core.events import Verdict
+from fairlib.core.grounding import SourceLookupResult
+from fairlib.core.interfaces.agent import AbstractAgent
+from fairlib.core.trace import AgentRunTrace
+from fairlib.core.types import CheckContext, CheckResult, TaskSpec
 
 
-def _always(answer: str, workspace: Path) -> bool:
-    return True
+async def _always(context: CheckContext) -> CheckResult:
+    return CheckResult(passed=True)
 
 
 def test_a_task_needs_only_an_id_a_prompt_and_a_checker() -> None:
@@ -162,12 +167,73 @@ def test_a_task_id_at_the_length_cap_is_accepted() -> None:
     assert TaskSpec(task_id="x" * 128, prompt="p", check=_always).task_id == "x" * 128
 
 
-def test_an_evaluation_composition_must_implement_build_agent() -> None:
-    from fairlib.core.interfaces.evaluation import AbstractEvaluationComposition
+def test_a_check_result_needs_only_whether_it_passed() -> None:
+    result = CheckResult(passed=True)
+    assert result.score is None
+    assert result.reason == ""
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        result.passed = False  # type: ignore[misc]
 
-    class Incomplete(AbstractEvaluationComposition):
-        pass
 
-    with pytest.raises(TypeError, match="build_agent"):
-        Incomplete()  # type: ignore[abstract]
-    assert AbstractEvaluationComposition.build_agent.__isabstractmethod__
+@pytest.mark.parametrize("passed", [1, 0, "yes", None, 1.0])
+def test_a_passed_that_is_not_a_bool_is_refused(passed: object) -> None:
+    with pytest.raises(ConfigurationError, match="passed"):
+        CheckResult(passed=passed)  # type: ignore[arg-type]
+
+
+class _FloatLike(float):
+    """A float whose subclass could read as anything."""
+
+
+@pytest.mark.parametrize(
+    "score",
+    [
+        1,
+        True,
+        "0.5",
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        _FloatLike(0.5),
+    ],
+    ids=repr,
+)
+def test_a_score_that_is_not_a_finite_float_is_refused(score: object) -> None:
+    with pytest.raises(ConfigurationError, match="score"):
+        CheckResult(passed=True, score=score)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("score", [None, 0.0, -1.5, 0.75])
+def test_a_finite_float_score_or_none_is_kept(score: object) -> None:
+    assert CheckResult(passed=True, score=score).score == score  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("reason", [None, 7, b"why"])
+def test_a_reason_that_is_not_text_is_refused(reason: object) -> None:
+    with pytest.raises(ConfigurationError, match="reason"):
+        CheckResult(passed=True, reason=reason)  # type: ignore[arg-type]
+
+
+def test_a_check_context_is_frozen_and_holds_the_answer_workspace_and_trace(
+    tmp_path: Path,
+) -> None:
+    trace = AgentRunTrace(
+        run_id="r", status="ok", started_at="s", ended_at="e", input="i", output="a"
+    )
+    context = CheckContext(answer="a", workspace=tmp_path, trace=trace)
+    assert (context.answer, context.workspace, context.trace) == ("a", tmp_path, trace)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        context.answer = "b"  # type: ignore[misc]
+
+
+def test_the_callable_contracts_are_aliases_the_interfaces_define() -> None:
+    from fairlib.core.interfaces import evaluation, grounding, validator
+
+    assert evaluation.Checker == Callable[[CheckContext], Awaitable[CheckResult]]
+    assert (
+        evaluation.AgentBuilder == Callable[[TaskSpec, Path], Awaitable[AbstractAgent]]
+    )
+    assert grounding.SourceLookup == Callable[[str], Awaitable[SourceLookupResult]]
+    assert validator.Validator == Callable[[str], Awaitable[Verdict]]
+    assert not hasattr(grounding, "AbstractSourceLookup")
+    assert not hasattr(evaluation, "AbstractEvaluationComposition")

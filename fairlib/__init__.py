@@ -133,7 +133,6 @@ from fairlib.core.events import (
     TruncatedFinalAnswerEvent,
     UnverifiedCompletionEvent,
     BreakerStateChangeEvent,
-    Validator,
     Verdict,
     SubscriptionHandle,
 )
@@ -146,11 +145,12 @@ from fairlib.core.types import ReplyFormat
 _LAZY_LOAD_MAP = {
     # Action verification
     "ActionVerifier": "fairlib.core.interfaces.action_verifier",
+    "Validator": "fairlib.core.interfaces.validator",
     "VerificationContext": "fairlib.core.types",
     "VerificationResult": "fairlib.core.types",
     # Two-sided RAG grounding
     "AbstractGroundedContextBuilder": "fairlib.core.interfaces.grounding",
-    "AbstractSourceLookup": "fairlib.core.interfaces.grounding",
+    "SourceLookup": "fairlib.core.interfaces.grounding",
     "CitationCheck": "fairlib.core.grounding",
     "CitationCheckStatus": "fairlib.core.grounding",
     "CitationKind": "fairlib.core.grounding",
@@ -361,10 +361,18 @@ _LAZY_LOAD_MAP = {
     "RetrieverCase": "fairlib.conformance",
     "CrossEncoderScorerCase": "fairlib.conformance",
     "SecurityManagerCase": "fairlib.conformance",
+    "ActionVerifierCase": "fairlib.conformance",
+    "ValidatorCase": "fairlib.conformance",
+    "CheckerCase": "fairlib.conformance",
+    "AgentBuilderCase": "fairlib.conformance",
+    "SourceLookupCase": "fairlib.conformance",
     "check_conformance": "fairlib.conformance",
     # Evaluation
     "TaskSpec": "fairlib.core.types",
-    "AbstractEvaluationComposition": "fairlib.core.interfaces.evaluation",
+    "CheckContext": "fairlib.core.types",
+    "CheckResult": "fairlib.core.types",
+    "AgentBuilder": "fairlib.core.interfaces.evaluation",
+    "Checker": "fairlib.core.interfaces.evaluation",
     "arun_cell": "fairlib.evaluation.runner",
     "CellResult": "fairlib.evaluation.runner",
     "TaskResult": "fairlib.evaluation.runner",
@@ -500,7 +508,7 @@ __all__ = [
     "VerificationContext",
     "VerificationResult",
     "AbstractGroundedContextBuilder",
-    "AbstractSourceLookup",
+    "SourceLookup",
     "CitationCheck",
     "CitationCheckStatus",
     "CitationKind",
@@ -707,10 +715,18 @@ __all__ = [
     "RetrieverCase",
     "CrossEncoderScorerCase",
     "SecurityManagerCase",
+    "ActionVerifierCase",
+    "ValidatorCase",
+    "CheckerCase",
+    "AgentBuilderCase",
+    "SourceLookupCase",
     "check_conformance",
     # Evaluation
     "TaskSpec",
-    "AbstractEvaluationComposition",
+    "CheckContext",
+    "CheckResult",
+    "AgentBuilder",
+    "Checker",
     "arun_cell",
     "CellResult",
     "TaskResult",
@@ -825,10 +841,11 @@ if TYPE_CHECKING:
         AbstractSessionStore,
     )
     from fairlib.core.interfaces.action_verifier import ActionVerifier
+    from fairlib.core.interfaces.validator import Validator
     from fairlib.core.types import VerificationContext, VerificationResult
     from fairlib.core.interfaces.grounding import (
         AbstractGroundedContextBuilder,
-        AbstractSourceLookup,
+        SourceLookup,
     )
     from fairlib.core.grounding import (
         CitationCheck,
@@ -1017,12 +1034,17 @@ if TYPE_CHECKING:
         RetrieverCase,
         CrossEncoderScorerCase,
         SecurityManagerCase,
+        ActionVerifierCase,
+        ValidatorCase,
+        CheckerCase,
+        AgentBuilderCase,
+        SourceLookupCase,
         check_conformance,
     )
 
     # Evaluation
-    from fairlib.core.interfaces.evaluation import AbstractEvaluationComposition
-    from fairlib.core.types import TaskSpec
+    from fairlib.core.interfaces.evaluation import AgentBuilder, Checker
+    from fairlib.core.types import CheckContext, CheckResult, TaskSpec
     from fairlib.evaluation.runner import arun_cell, CellResult, TaskResult
     from fairlib.evaluation.report import write_report
 

@@ -35,7 +35,17 @@ PROMOTED_NAMES = [
     "GradeResult",
     "require_reached_level",
     "TaskSpec",
-    "AbstractEvaluationComposition",
+    "CheckContext",
+    "CheckResult",
+    "AgentBuilder",
+    "Checker",
+    "SourceLookup",
+    "Validator",
+    "ActionVerifierCase",
+    "ValidatorCase",
+    "CheckerCase",
+    "AgentBuilderCase",
+    "SourceLookupCase",
     "arun_cell",
     "CellResult",
     "TaskResult",
@@ -100,9 +110,8 @@ def test_the_evaluation_names_are_exported_from_the_root():
     from fairlib.evaluation import report, runner
 
     assert fairlib.TaskSpec is TaskSpec
-    assert (
-        fairlib.AbstractEvaluationComposition is interface.AbstractEvaluationComposition
-    )
+    assert fairlib.AgentBuilder is interface.AgentBuilder
+    assert fairlib.Checker is interface.Checker
     assert fairlib.arun_cell is runner.arun_cell
     assert fairlib.CellResult is runner.CellResult
     assert fairlib.TaskResult is runner.TaskResult

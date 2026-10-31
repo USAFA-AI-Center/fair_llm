@@ -5,9 +5,8 @@ The runner and the report are typed against fairlib's contracts; this module
 is the one place the grid names concrete implementations, the way a demo
 does. Routes are model aliases in a settings document (routes.yml by
 default) that ModelManager builds, so a route is configuration, never a
-provider class named in code. GridRoutes builds the routes; a
-GridComposition, one per (route, planner), is the grid's
-AbstractEvaluationComposition. Each run gets a fresh registry holding only
+provider class named in code. GridRoutes builds the routes; grid_builder
+gives the grid's AgentBuilder for one (route, planner). Each run gets a fresh registry holding only
 its tools, the file and shell tools rooted at the task's workspace, an
 executor whose security manager carries a capability bag granting exactly
 those tools (CapabilityBag.for_tools: by name and declared capability tag),
@@ -26,7 +25,7 @@ from fairlib.core.config import load_settings
 from fairlib.core.config_schemas import AppSettings
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.agent import AbstractAgent
-from fairlib.core.interfaces.evaluation import AbstractEvaluationComposition
+from fairlib.core.interfaces.evaluation import AgentBuilder
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool
@@ -54,8 +53,8 @@ __all__ = [
     "PLANNERS",
     "ROUTES_FILE",
     "ROUTE_SECTIONS",
-    "GridComposition",
     "GridRoutes",
+    "grid_builder",
     "load_routes",
 ]
 
@@ -191,39 +190,31 @@ class GridRoutes:
         return self._manager.get_model(name)
 
 
-class GridComposition(AbstractEvaluationComposition):
-    """Builds every run's agent for one route and one planner of the grid.
+def grid_builder(llm: AbstractChatModel, planner_name: str) -> AgentBuilder:
+    """The builder of every run's agent for one route and one planner of the grid.
+
+    Each agent has its tools rooted at the run's workspace, and a bag granting
+    exactly those. A grid task lists one or more distinct tool names, each one
+    the grid builds. The agent publishes on a bus of its own.
 
     Args:
         llm: The route's chat model.
         planner_name: A key of PLANNERS.
 
     Raises:
-        ConfigurationError: When planner_name is not a key of PLANNERS.
+        ConfigurationError: When planner_name is not a key of PLANNERS. The
+            builder raises it when a task's tool list is empty, names a tool
+            the grid does not build, or repeats one.
+        MissingExtraError: From the builder, when a tool's package is not
+            installed (the calculus tool needs the math extra).
     """
+    build_planner = PLANNERS.get(planner_name)
+    if build_planner is None:
+        raise ConfigurationError(
+            f"Unknown planner {planner_name!r}; the planners are {', '.join(PLANNERS)}."
+        )
 
-    def __init__(self, llm: AbstractChatModel, planner_name: str) -> None:
-        build_planner = PLANNERS.get(planner_name)
-        if build_planner is None:
-            raise ConfigurationError(
-                f"Unknown planner {planner_name!r}; the planners are "
-                f"{', '.join(PLANNERS)}."
-            )
-        self._llm = llm
-        self._build_planner = build_planner
-
-    def build_agent(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
-        """An agent for task: tools rooted at workspace, a bag granting exactly those.
-
-        A grid task lists one or more distinct tool names, each one the grid
-        builds. The agent publishes on a bus of its own.
-
-        Raises:
-            ConfigurationError: When the task's tool list is empty, names a
-                tool the grid does not build, or repeats one.
-            MissingExtraError: When a tool's package is not installed (the
-                calculus tool needs the math extra).
-        """
+    async def build(task: TaskSpec, workspace: Path) -> AbstractAgent:
         names = task.tools
         if (
             not names
@@ -234,7 +225,6 @@ class GridComposition(AbstractEvaluationComposition):
                 f"Task {task.task_id} must list one or more distinct tools from "
                 f"{', '.join(_TOOLS)}; got {list(names)!r}."
             )
-        llm = self._llm
         registry = ToolRegistry()
         tools = []
         for tool_name in names:
@@ -252,7 +242,7 @@ class GridComposition(AbstractEvaluationComposition):
             config_mod.settings
         ).with_capability_bag(bag)
         executor = ToolExecutor(registry, security)
-        planner = self._build_planner(llm, registry)
+        planner = build_planner(llm, registry)
         return SimpleAgent(
             llm=llm,
             planner=planner,
@@ -260,3 +250,5 @@ class GridComposition(AbstractEvaluationComposition):
             memory=WorkingMemory(),
             max_steps=MAX_STEPS,
         )
+
+    return build

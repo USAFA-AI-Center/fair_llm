@@ -57,7 +57,6 @@ from fairlib.core.events import (
     StreamSource,
     TruncatedFinalAnswerEvent,
     UnverifiedCompletionEvent,
-    Validator,
     Verdict,
 )
 from fairlib.core.generation_options import (
@@ -75,6 +74,7 @@ from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.security import AbstractSecurityManager
+from fairlib.core.interfaces.validator import Validator
 from fairlib.core.limits import (
     bounded,
     exact_int,
@@ -834,7 +834,9 @@ class SimpleAgent(AbstractAgent):
                 was rejected. Carries last_response, last_feedback,
                 attempt_count.
             ValidatorError: when the consumer-supplied validator itself
-                raises. Original exception preserved on __cause__.
+                raises a non-FairlibError exception, which ends the retry
+                loop. Original exception preserved on __cause__. A validator
+                that raises a FairlibError subtype propagates unwrapped.
             ActionVerificationError: when the consumer-supplied action
                 verifier itself raises a non-FairlibError exception, or
                 returns a malformed VerificationResult. Original

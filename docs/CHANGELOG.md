@@ -11,6 +11,41 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- **Breaking:** `AbstractSourceLookup` does not exist. `SourceLookup` in `fairlib.core.interfaces.grounding` is
+  `Callable[[str], Awaitable[SourceLookupResult]]`: it answers found, absent or unavailable, and an unreachable source answers
+  unavailable, never a raise. Migration: `class X(AbstractSourceLookup)` with `def lookup(self, locator)` is
+  `async def lookup(locator)`, or an object with `async def __call__(self, locator)`.
+- **Breaking:** `CitationVerifier.verify` is async, with no sync twin, and takes a `SourceLookup` as `lookup=`. A lookup that
+  answers anything but a `SourceLookupResult` raises `CitationVerificationError`. Migration: `verifier.verify(...)` is
+  `await verifier.verify(...)`; a sync caller writes `asyncio.run(...)`.
+- **Breaking:** `AbstractEvaluationComposition` does not exist. `AgentBuilder` in `fairlib.core.interfaces.evaluation` is
+  `Callable[[TaskSpec, Path], Awaitable[AbstractAgent]]`, and its docstring holds a builder's three rules: a new agent each
+  call, tools that touch files rooted at the workspace, and a run that publishes on `agent.events`. `arun_cell` takes `builder`
+  first and refuses one that is not callable with `ConfigurationError`. Migration: a class with
+  `def build_agent(self, task, workspace)` is `async def build(task, workspace)`, a closure, or an object with
+  `async def __call__(self, task, workspace)`.
+- **Breaking:** `Checker` is `Callable[[CheckContext], Awaitable[CheckResult]]`. `CheckContext` (`answer`, `workspace`, `trace`)
+  and `CheckResult` (`passed`, `score=None`, `reason=""`) are frozen dataclasses in `fairlib.core.types`, and `CheckResult`
+  refuses a `passed` that is not a bool and a `score` that is not None or a finite float with `ConfigurationError`. The runner
+  hands a checker the run's trace, records `score` and `reason` on `TaskResult` and each `tasks.jsonl` row, and records
+  a checker that is not async or answers anything but a `CheckResult` as a miss whose error is a `ConfigurationError`.
+  `task_timeout_seconds` bounds the builder, the run and the checker, each on its own: a builder past it stops the cell with a
+  `ConfigurationError` naming the bound, and a checker past it is a miss whose `error_type` is `TimeoutError`.
+  Migration: `def check(answer, workspace) -> bool` is
+  `async def check(context) -> CheckResult`, reading `context.answer` and `context.workspace`.
+- **Breaking:** `fairlib.evaluation.composition.GridComposition` does not exist. `grid_builder(llm, planner_name)` gives the
+  grid's `AgentBuilder`.
+- **Breaking:** `Validator` lives in `fairlib.core.interfaces.validator`, and `fairlib.core.events` does not hold it.
+  `Verdict` stays in `fairlib.core.events`. Migration: `from fairlib.core.events import Validator` is
+  `from fairlib.core.interfaces.validator import Validator`; `from fairlib import Validator` is unchanged.
+- New: `check_conformance` runs five callable suites, named by `ActionVerifierCase`, `ValidatorCase`, `CheckerCase`,
+  `AgentBuilderCase` and `SourceLookupCase`, each with the shared arm and the contract's own rows. A `SourceLookupCase` names
+  at least one locator, or `ConfigurationError`, and its suite calls the lookup only with locators the case names. Their minimal
+  partners are `minimal_action_verifier`, `minimal_validator`, `minimal_checker`, `minimal_agent_builder` and
+  `minimal_source_lookup` in `fairlib.conformance.partners`.
+- **Breaking:** `CallableContract.arguments` is a callable of the case and a scratch directory that gives the positional
+  samples, and `CallableCase` takes `never_fails`, which reads the row `failure_is_typed` as not applicable. A case that sets
+  it and gives `failing_arguments` is refused with `ConfigurationError`.
 - `TraceRecorder.arun` judges no input. A `Message` of any role reaches the agent, so an agent that accepts the turn runs
   it, and one that refuses it, as `SimpleAgent` refuses a turn that is not a user's with `InvalidAgentInputError`, fails
   that run, with the failure held in `recorder.trace`.

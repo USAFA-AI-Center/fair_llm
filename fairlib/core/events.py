@@ -11,7 +11,7 @@ SubscriptionHandle, what a bus returns from subscribe, lives here too.
 import copy
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING, Awaitable, Callable, Optional
+from typing import TYPE_CHECKING, Optional
 
 from fairlib.core.errors import EventBusError, FairlibError
 from fairlib.core.limits import exact_isinstance, type_name
@@ -76,7 +76,6 @@ __all__ = [
     "ToolCallRetryEvent",
     "TruncatedFinalAnswerEvent",
     "UnverifiedCompletionEvent",
-    "Validator",
     "Verdict",
     "defensive_copy",
 ]
@@ -203,10 +202,6 @@ class Verdict:
     def reject(cls, feedback: str = "") -> "Verdict":
         """Construct a rejected verdict; feedback should say why so the retry has context."""
         return cls(approved=False, feedback=feedback)
-
-
-# The validator contract handed to SimpleAgent.arun.
-Validator = Callable[[str], Awaitable[Verdict]]
 
 
 @dataclass(frozen=True)

@@ -11,7 +11,6 @@ ActionVerifier = Callable[[VerificationContext], Awaitable[VerificationResult]]
 """An async callable from VerificationContext to VerificationResult.
 
 The agent awaits it once for each successful tool outcome, before the
-observation is committed to memory. A verifier that raises, or returns
-anything other than a VerificationResult with str feedback, becomes an
-ActionVerificationError; a FairlibError it raises propagates as raised.
+observation is committed to memory. It returns a VerificationResult with str
+feedback, and one that cannot verify refuses with a FairlibError.
 """

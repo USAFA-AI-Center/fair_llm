@@ -37,8 +37,8 @@ from fairlib.evaluation import _load_files as files
 from fairlib.evaluation import load
 from fairlib.evaluation.composition import (
     PLANNERS,
-    GridComposition,
     GridRoutes,
+    grid_builder,
     load_routes,
 )
 from fairlib.evaluation.conditions import CONDITIONS, applied, condition_by_name
@@ -91,7 +91,7 @@ def _parser() -> argparse.ArgumentParser:
         "--task-timeout",
         type=float,
         default=0.0,
-        help="seconds one task run may take before it is a timed-out miss (0 = none)",
+        help="seconds a task's build, run and check may each take (0 = none)",
     )
     run.add_argument(
         "--dry-run",
@@ -374,13 +374,13 @@ async def _run(args: argparse.Namespace) -> int:
             "declares" if declares_response_schema(llm) else "does not declare",
         )
         for planner_name in planners:
-            composition = GridComposition(llm, planner_name)
+            builder = grid_builder(llm, planner_name)
             for repetition in range(1, args.repeat + 1):
                 # The condition's overlay is entered before the cell's
                 # evidence is touched, so a refused overlay leaves it as it was.
                 with applied(condition):
                     cell = await arun_cell(
-                        composition,
+                        builder,
                         tasks,
                         out_dir=args.out,
                         label=f"{route}.{planner_name}",

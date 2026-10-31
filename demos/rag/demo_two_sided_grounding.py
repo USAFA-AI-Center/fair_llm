@@ -21,7 +21,7 @@ Teaches:
     - GroundedContext and GroundedSource: each source's marker, link and text
     - extract_citations: the citations found in an answer, as ExtractedCitation values
     - CitationKind: whether a citation is a marker, a URL or a DOI
-    - AbstractSourceLookup: a link catalog of our own that answers with a SourceLookupResult
+    - SourceLookup: a plain async function over a link catalog of our own, answering with a SourceLookupResult
     - SourceLookupStatus: found, absent, or unavailable when the catalog cannot say
     - CitationVerifier.verify(lookup=): checks each citation and reports a fabrication rate
     - CitationVerificationEvent: the verifier's counts, for any subscriber
@@ -55,7 +55,6 @@ from urllib.parse import urlparse
 
 from fairlib import (
     AbstractRetriever,
-    AbstractSourceLookup,
     AgentEventBus,
     CitationKind,
     CitationReport,
@@ -135,7 +134,7 @@ class InMemoryRetriever(AbstractRetriever):
         return self._documents[: max(top_k, 0)]
 
 
-class LinkCatalogLookup(AbstractSourceLookup):
+async def catalog_lookup(locator: str) -> SourceLookupResult:
     """Answer whether a link exists from a catalog file of known pages.
 
     The file is read on every lookup, so an update to the catalog is seen at
@@ -143,21 +142,17 @@ class LinkCatalogLookup(AbstractSourceLookup):
     catalog cannot say either way. A missing catalog file is not an answer
     at all, so its FileNotFoundError propagates and the verifier stops.
     """
-
-    def __init__(self, catalog_path: Path) -> None:
-        self.catalog_path = catalog_path
-
-    def lookup(self, locator: str) -> SourceLookupResult:
-        catalog = json.loads(self.catalog_path.read_text(encoding="utf-8"))
-        host = urlparse(locator).netloc
-        if host != catalog["host"]:
-            return SourceLookupResult(
-                SourceLookupStatus.UNAVAILABLE,
-                f"the catalog covers {catalog['host']} only, not {host or locator}",
-            )
-        if locator.rstrip("/") in catalog["pages"]:
-            return SourceLookupResult(SourceLookupStatus.FOUND, "listed")
-        return SourceLookupResult(SourceLookupStatus.ABSENT, "not listed")
+    text = await asyncio.to_thread(CATALOG_PATH.read_text, encoding="utf-8")
+    catalog = json.loads(text)
+    host = urlparse(locator).netloc
+    if host != catalog["host"]:
+        return SourceLookupResult(
+            SourceLookupStatus.UNAVAILABLE,
+            f"the catalog covers {catalog['host']} only, not {host or locator}",
+        )
+    if locator.rstrip("/") in catalog["pages"]:
+        return SourceLookupResult(SourceLookupStatus.FOUND, "listed")
+    return SourceLookupResult(SourceLookupStatus.ABSENT, "not listed")
 
 
 def on_grounding_applied(event: GroundingAppliedEvent) -> None:
@@ -235,7 +230,6 @@ async def main() -> None:
     verifier = CitationVerifier(event_bus=bus)
     CATALOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     CATALOG_PATH.write_text(json.dumps(CATALOG, indent=2), encoding="utf-8")
-    lookup = LinkCatalogLookup(CATALOG_PATH)
 
     questions = [
         "What are the core principles of FAIR-LLM?",
@@ -262,7 +256,7 @@ async def main() -> None:
             if source.locator is None:
                 print("       link: none")
                 continue
-            found: SourceLookupResult = lookup.lookup(source.locator)
+            found: SourceLookupResult = await catalog_lookup(source.locator)
             print(
                 f"       link: {source.locator} -> {found.status.value} "
                 f"({found.detail})"
@@ -278,7 +272,7 @@ async def main() -> None:
             else:
                 print(f"  {citation.kind.value} {citation.locator}")
 
-        report = verifier.verify(answer, context, lookup=lookup)
+        report = await verifier.verify(answer, context, lookup=catalog_lookup)
         _print_report("Citation verification", report)
         runs.append((answer, context))
 
@@ -290,7 +284,7 @@ async def main() -> None:
     for answer, context in runs:
         print(f"\nVerifying again: {answer}")
         try:
-            verifier.verify(answer, context, lookup=lookup)
+            await verifier.verify(answer, context, lookup=catalog_lookup)
         except CitationVerificationError as error:
             print(f"CitationVerificationError: {error}")
             cause = error.__cause__

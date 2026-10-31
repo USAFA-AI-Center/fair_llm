@@ -1,11 +1,11 @@
 # <NOT_REVIEWED>
 """Run a set of tasks as one evaluation cell and record every call's evidence as JSONL.
 
-A cell is one composition run over a set of tasks, named by a label, an
+A cell is one builder run over a set of tasks, named by a label, an
 optional condition name and a repetition. The runner is typed against
-fairlib's contracts only: an AbstractEvaluationComposition builds each run's
-agent over a fresh workspace (a copy of the task's fixtures, or empty when
-it has none), and every concrete class lives in the composition. The
+fairlib's contracts only: an AgentBuilder builds each run's agent over a
+fresh workspace (a copy of the task's fixtures, or empty when it has none),
+and every concrete class lives behind the builder. The
 condition is a name recorded in the evidence; the runner never applies a
 settings overlay, so a caller that runs a variant enters settings_overlay
 (or fairlib.evaluation.conditions.applied) around the call. The overlay is process-global, so
@@ -18,8 +18,8 @@ record with the same request_digest completes it; the AgentStepEvent that
 starts a step opens the next call's events, and the planner and tool events
 after a reply belong to the call that produced it. Every count in a task row
 is read from a typed event on the agent's own bus (agent.events), never
-inferred from memory; the verdict is the task's deterministic checker over
-the answer and the workspace. A row also records how many calls carried a
+inferred from memory; the verdict is the task's checker over the answer, the
+workspace and the run's trace, with its score and reason kept as evidence. A row also records how many calls carried a
 schema (ModelRequestEvent.response_schema_digest), the calls a declaring
 route declined to constrain (ConstrainedDecodingDeclinedEvent), the final
 answers returned although cut off (TruncatedFinalAnswerEvent), and the tool
@@ -46,6 +46,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import errno
+import inspect
 import json
 import os
 import re
@@ -58,6 +59,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import (
     Any,
+    Awaitable,
     Dict,
     FrozenSet,
     List,
@@ -66,6 +68,7 @@ from typing import (
     Sequence,
     Set,
     Tuple,
+    TypeVar,
     cast,
 )
 
@@ -91,7 +94,7 @@ from fairlib.core.events import (
     TruncatedFinalAnswerEvent,
 )
 from fairlib.core.interfaces.agent import AbstractAgent
-from fairlib.core.interfaces.evaluation import AbstractEvaluationComposition
+from fairlib.core.interfaces.evaluation import AgentBuilder
 from fairlib.core.json_utils import plain_data, read_json_strict
 from fairlib.core.limits import (
     exact_isinstance,
@@ -107,7 +110,7 @@ from fairlib.core.prompts.schema_render import example_placeholder
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_input_schema import input_json_schema
 from fairlib.core.trace import AgentRunTrace, TraceRecorder
-from fairlib.core.types import TaskSpec, _plain_name
+from fairlib.core.types import CheckContext, CheckResult, TaskSpec, _plain_name
 
 __all__ = [
     "MAX_RERUN_WAIT_SECONDS",
@@ -142,6 +145,8 @@ failure) is a miss, because the request the agent built or the reply it got
 is at fault, and that is what the evaluation measures.
 """
 
+_T = TypeVar("_T")
+
 _OPERATIONAL_KIND_VALUES = frozenset(kind.value for kind in OPERATIONAL_FAILURE_KINDS)
 
 COUNTED_EVENTS: Tuple[type, ...] = (
@@ -172,9 +177,9 @@ class TaskResult:
     steps, model_calls and parse_failures. The runner reads error_type for
     a re-run's first_attempt_error_type, and CellResult.successes reads
     success. task_id keys the row. answer, error_type, error_text,
-    tool_calls, degraded, wall_seconds, attempts and
-    first_attempt_error_type are evidence for the person reading the row:
-    what the agent answered, how it failed, and how long it took.
+    tool_calls, degraded, wall_seconds, attempts, first_attempt_error_type,
+    score and reason are evidence for the person reading the row: what the
+    agent answered, how it failed, how long it took, and what the checker said.
     placeholder_inputs is None when the copies could not be judged.
     """
 
@@ -205,6 +210,8 @@ class TaskResult:
     declined_calls: int = 0
     truncated_final_answers: int = 0
     placeholder_inputs: Optional[int] = 0
+    score: Optional[float] = None
+    reason: str = ""
 
     @property
     def gap(self) -> bool:
@@ -462,7 +469,7 @@ def _task_result(
     events: Sequence[FairlibEvent],
     answer: Optional[str],
     error: Optional[BaseException],
-    success: bool,
+    verdict: Optional[CheckResult],
     wall_seconds: float,
     *,
     tool_fields: Optional[Mapping[str, FrozenSet[str]]],
@@ -479,7 +486,9 @@ def _task_result(
     steps = [e.step for e in events if isinstance(e, AgentStepEvent)]
     return TaskResult(
         task_id=task.task_id,
-        success=success,
+        success=verdict is not None and verdict.passed,
+        score=None if verdict is None else verdict.score,
+        reason="" if verdict is None else verdict.reason,
         answer=answer,
         error_type=None if error is None else exception_type_name(error),
         error_text=None if error is None else exception_text(error),
@@ -628,49 +637,102 @@ def _fresh_workspace(task: TaskSpec, destination: Path) -> Path:
     return destination
 
 
-def _built_agent(
-    composition: AbstractEvaluationComposition,
+async def _within(started: Awaitable[_T], seconds: float) -> _T:
+    """What started answers, bounded by seconds when they are above 0.
+
+    Raises:
+        TimeoutError: When started is past the bound.
+    """
+    if seconds > 0:
+        return await asyncio.wait_for(started, timeout=seconds)
+    return await started
+
+
+async def _built_agent(
+    builder: AgentBuilder,
     task: TaskSpec,
     workspace: Path,
     built: weakref.WeakValueDictionary[int, AbstractAgent],
+    task_timeout_seconds: float,
 ) -> AbstractAgent:
-    """The new agent composition builds for one run of task, checked.
+    """The new agent builder builds for one run of task, checked.
 
-    built holds every agent this cell's composition returned, weakly and by
+    built holds every agent this cell's builder returned, weakly and by
     identity: an agent's own equality never decides, and an agent the
-    composition no longer holds cannot come back.
+    builder no longer holds cannot come back. The builder's own failures are
+    classified inside the bound, so a TimeoutError it raises is not read as
+    the bound's.
 
     Raises:
-        ConfigurationError: When build_agent raises an exception that is
+        ConfigurationError: When the builder raises an exception that is
             not a FairlibError or an ImportError (it is wrapped, naming its
-            type and text), the result is not an AbstractAgent, or it is an agent
-            the composition returned before in this cell (a reused agent
-            carries one run's memory into the next).
-        FairlibError: The composition's own, as it raised it.
+            type and text), is not async, is past task_timeout_seconds, the
+            result is not an AbstractAgent, or it is an agent the builder
+            returned before in this cell (a reused agent carries one run's
+            memory into the next).
+        FairlibError: The builder's own, as it raised it.
         ImportError: A missing optional dependency, as it was raised.
     """
+
+    async def building() -> AbstractAgent:
+        try:
+            return await builder(task, workspace)
+        except Exception as exc:  # noqa: BLE001 - a plugin's raw error is wrapped, typed
+            if exact_isinstance(exc, (FairlibError, ImportError)):
+                raise
+            raise ConfigurationError(
+                f"The agent builder raised {exception_type_name(exc)}: "
+                f"{exception_text(exc)}"
+            ) from exc
+
     try:
-        agent = composition.build_agent(task, workspace)
-    except Exception as exc:  # noqa: BLE001 - a plugin's raw error is wrapped, typed
-        if exact_isinstance(exc, (FairlibError, ImportError)):
-            raise
+        agent = await _within(building(), task_timeout_seconds)
+    except TimeoutError as exc:
         raise ConfigurationError(
-            f"{type_name(composition)}.build_agent raised "
-            f"{exception_type_name(exc)}: {exception_text(exc)}"
+            f"The agent builder did not finish task {task.task_id}'s build within "
+            f"task_timeout_seconds ({task_timeout_seconds})."
         ) from exc
     if not exact_isinstance(agent, AbstractAgent):
         raise ConfigurationError(
-            f"{type_name(composition)}.build_agent must return an AbstractAgent; got "
-            f"{type_name(agent)}."
+            f"The agent builder must return an AbstractAgent; got {type_name(agent)}."
         )
     if built.get(id(agent)) is agent:
         raise ConfigurationError(
-            f"{type_name(composition)}.build_agent returned an agent it returned "
-            f"before in this cell (task {task.task_id}); build a new agent for "
-            "every run, so no run sees another run's memory."
+            "The agent builder returned an agent it returned before in this cell "
+            f"(task {task.task_id}); build a new agent for every run, so no run "
+            "sees another run's memory."
         )
     built[id(agent)] = agent
     return agent
+
+
+async def _verdict(
+    task: TaskSpec, context: CheckContext, task_timeout_seconds: float
+) -> CheckResult:
+    """The task's checker's verdict on one run, as a CheckResult of fairlib's own.
+
+    It is built again from what the checker answered, so a subclass cannot hold
+    a field CheckResult refuses in the evidence.
+
+    Raises:
+        ConfigurationError: When the checker is not async, or answers anything
+            but a CheckResult. The caller catches it and records a miss.
+        TimeoutError: When the checker is past task_timeout_seconds. The caller
+            catches it and records a miss.
+    """
+    started = task.check(context)
+    if not inspect.isawaitable(started):
+        raise ConfigurationError(
+            f"Task {task.task_id}'s check must be async; calling it gave "
+            f"{type_name(started)}."
+        )
+    answer = await _within(started, task_timeout_seconds)
+    if not exact_isinstance(answer, CheckResult):
+        raise ConfigurationError(
+            f"Task {task.task_id}'s check must answer a CheckResult; got "
+            f"{type_name(answer)}."
+        )
+    return CheckResult(passed=answer.passed, score=answer.score, reason=answer.reason)
 
 
 def _agent_bus(agent: AbstractAgent) -> AgentEventBus:
@@ -692,7 +754,7 @@ def _agent_bus(agent: AbstractAgent) -> AgentEventBus:
 def _unsubscribe(bus: AgentEventBus, handles: Sequence[SubscriptionHandle]) -> None:
     """Remove every subscription in handles from bus, logging any that fails.
 
-    The bus is the composition's, and a failure to unsubscribe is logged by
+    The bus is the builder's agent's, and a failure to unsubscribe is logged by
     its real type and text rather than raised, so it never replaces the
     run's own error or result.
     """
@@ -709,7 +771,7 @@ def _unsubscribe(bus: AgentEventBus, handles: Sequence[SubscriptionHandle]) -> N
 
 
 async def _run_task(
-    composition: AbstractEvaluationComposition,
+    builder: AgentBuilder,
     task: TaskSpec,
     task_timeout_seconds: float,
     built: weakref.WeakValueDictionary[int, AbstractAgent],
@@ -723,12 +785,15 @@ async def _run_task(
     of the run, or of the checker, is a recorded result (its type and text
     on the row, and a warning); a failure to build the workspace or the
     agent, or a refused agent (_built_agent, _agent_bus), is the harness's
-    own and propagates.
+    own and propagates. task_timeout_seconds bounds the build, the run and the
+    check, each on its own, and wall_seconds on the result is the run alone.
     """
     counted: List[FairlibEvent] = []
     with tempfile.TemporaryDirectory(prefix="fairlib-eval-") as tmp:
         workspace = _fresh_workspace(task, Path(tmp).resolve() / "workspace")
-        agent = _built_agent(composition, task, workspace, built)
+        agent = await _built_agent(
+            builder, task, workspace, built, task_timeout_seconds
+        )
         bus = _agent_bus(agent)
         recorder = TraceRecorder(bus)
         tool_fields = _tool_fields(agent)
@@ -736,17 +801,15 @@ async def _run_task(
         error: Optional[BaseException] = None
         handles: List[SubscriptionHandle] = []
         wall = 0.0
-        success = False
+        verdict: Optional[CheckResult] = None
         try:
             for kind in COUNTED_EVENTS:
                 handles.append(bus.subscribe(kind, counted.append))
             started = time.monotonic()
             try:
-                run = recorder.arun(agent, task.prompt)
-                if task_timeout_seconds > 0:
-                    answer = await asyncio.wait_for(run, timeout=task_timeout_seconds)
-                else:
-                    answer = await run
+                answer = await _within(
+                    recorder.arun(agent, task.prompt), task_timeout_seconds
+                )
             except Exception as exc:  # noqa: BLE001 - a failed task is a recorded result
                 error = exc
                 logger.warning(
@@ -757,8 +820,14 @@ async def _run_task(
                 )
             wall = time.monotonic() - started
             if answer is not None:
+                # The recorder sets its trace on every path once the run started.
+                trace = cast(AgentRunTrace, recorder.trace)
                 try:
-                    success = bool(task.check(answer, workspace))
+                    verdict = await _verdict(
+                        task,
+                        CheckContext(answer, workspace, trace),
+                        task_timeout_seconds,
+                    )
                 except Exception as exc:  # noqa: BLE001 - a checker failure is a miss
                     error = exc
                     logger.warning(
@@ -784,7 +853,7 @@ async def _run_task(
         counted,
         answer,
         error,
-        success,
+        verdict,
         wall,
         tool_fields=tool_fields,
     )
@@ -942,7 +1011,7 @@ def _check_fixtures(tasks: Sequence[TaskSpec], directory: Path) -> None:
 
 
 async def arun_cell(
-    composition: AbstractEvaluationComposition,
+    builder: AgentBuilder,
     tasks: Sequence[TaskSpec],
     *,
     out_dir: Path,
@@ -954,35 +1023,45 @@ async def arun_cell(
 ) -> CellResult:
     """Run tasks as one cell and write its evidence under out_dir.
 
-    composition builds a new agent for every run of a task. The cell is
-    named by label, the optional condition name and repetition; its
-    evidence goes to cell_directory(out_dir, label, condition=condition,
-    repetition=repetition), and a rerun of the same cell replaces it.
-    condition is recorded, never applied: a caller that runs a variant
-    enters settings_overlay around this call.
+    builder builds a new agent for every run of a task, each over a fresh
+    workspace: a copy of the task's fixtures, or an empty directory when it
+    has none. The cell is named by label, the optional condition name and
+    repetition; its evidence goes to cell_directory(out_dir, label,
+    condition=condition, repetition=repetition), and a rerun of the same cell
+    replaces it. condition is recorded, never applied: a caller that runs a
+    variant passes a second builder, or enters settings_overlay around this
+    call.
 
     A task that fails and whose run met an operational provider failure
     (OPERATIONAL_FAILURE_KINDS) is a gap: it is
-    re-run once after the longer of the provider's retry_after (at most
-    MAX_RERUN_WAIT_SECONDS) and task_delay_seconds, and its verdict is the
-    second run's; both attempts' calls are written, each tagged with its
-    attempt, and the row records the attempts and the first attempt's error.
-    task_delay_seconds also paces consecutive tasks, for a route whose quota
-    counts requests. task_timeout_seconds bounds one run (0 = unbounded); a
-    run past it is a miss whose error is the timeout.
+    re-run once, with a new agent over a fresh workspace, after the longer of
+    the provider's retry_after (at most MAX_RERUN_WAIT_SECONDS) and
+    task_delay_seconds, and its verdict is the second run's; both attempts'
+    calls are written, each tagged with its attempt, and the row records the
+    attempts and the first attempt's error. task_delay_seconds also paces
+    consecutive tasks, for a route whose quota counts requests.
+
+    A checker that raises, or answers anything but a CheckResult, gives its
+    run a recorded miss naming the failure, and the cell goes on.
+
+    task_timeout_seconds bounds the builder, the run and the checker, each on
+    its own, not one budget across the three (0 = unbounded). A builder past it
+    stops the cell with a ConfigurationError naming the bound. A run or a
+    checker past it is a miss whose error is the timeout, and wall_seconds
+    counts the run alone. A checker's blocking work handed to asyncio.to_thread
+    cannot be cancelled, so the cell moves on and that thread outlives it.
 
     The settings overlay a variant runs under is process-global, so run
     variants one after another, never as concurrent cells.
 
-    The composition, the tasks, the names, the seconds, the cell's path and
+    The builder, the tasks, the names, the seconds, the cell's path and
     every task's fixture tree are checked before the cell's evidence is
     touched, so a refused cell leaves an earlier run's evidence as it was;
     each run's workspace checks its tree again.
 
     Raises:
-        ConfigurationError: When composition is not an
-            AbstractEvaluationComposition; tasks is not a sequence (a str
-            included), is empty, holds an entry that is not a TaskSpec, or
+        ConfigurationError: When builder is not callable; tasks is not a
+            sequence (a str included), is empty, holds an entry that is not a TaskSpec, or
             repeats a task_id; out_dir is not a str or an os.PathLike; a
             task_id, label or condition is not a plain name, or a label or
             condition is named like a report file; repetition is not an int
@@ -991,17 +1070,17 @@ async def arun_cell(
             does not resolve, is reached through a link under out_dir, or
             holds an evidence file that is not a regular file; a task's
             fixture tree is refused or holds the cell's evidence directory;
-            or build_agent raises an exception that is not a FairlibError or
-            an ImportError, returns something that is not an AbstractAgent,
-            returns an agent it returned before in this cell, or returns an
-            agent with no event bus.
-        FairlibError: An error build_agent raised, as it raised it.
-        ImportError: A missing optional dependency build_agent hit.
+            or the builder raises an exception that is not a FairlibError or
+            an ImportError, is past task_timeout_seconds, returns something
+            that is not an AbstractAgent, returns an agent it returned before
+            in this cell, or returns an agent with no event bus.
+        FairlibError: An error the builder raised, as it raised it.
+        ImportError: A missing optional dependency the builder hit.
     """
-    if not exact_isinstance(composition, AbstractEvaluationComposition):
+    if not callable(builder):
         raise ConfigurationError(
-            "A cell's composition must be an AbstractEvaluationComposition; got "
-            f"{type_name(composition)}."
+            "A cell's builder must be an async callable (an AgentBuilder); got "
+            f"{type_name(builder)}."
         )
     checked = _checked_tasks(tasks)
     if not exact_isinstance(out_dir, (str, os.PathLike)):
@@ -1040,7 +1119,7 @@ async def arun_cell(
             await asyncio.sleep(task_delay_seconds)
         row_identity = {**identity, "task_id": task.task_id}
         result, calls, retry_after = await _run_task(
-            composition, task, task_timeout_seconds, built
+            builder, task, task_timeout_seconds, built
         )
         _write_jsonl(
             directory / "calls.jsonl",
@@ -1061,7 +1140,7 @@ async def arun_cell(
             if delay > 0:
                 await asyncio.sleep(delay)
             result, calls, _ = await _run_task(
-                composition, task, task_timeout_seconds, built
+                builder, task, task_timeout_seconds, built
             )
             result = dataclasses.replace(
                 result, attempts=2, first_attempt_error_type=first_error

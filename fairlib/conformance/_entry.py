@@ -7,6 +7,18 @@ from typing import Dict
 
 from fairlib.conformance._report import ConformanceReport
 from fairlib.conformance._runner import ConformanceCase, Suite, run_suite
+from fairlib.conformance.callables import ACTION_VERIFIER_SUITE as _ACTION_VERIFIERS
+from fairlib.conformance.callables import AGENT_BUILDER_SUITE as _AGENT_BUILDERS
+from fairlib.conformance.callables import CHECKER_SUITE as _CHECKERS
+from fairlib.conformance.callables import SOURCE_LOOKUP_SUITE as _SOURCE_LOOKUPS
+from fairlib.conformance.callables import VALIDATOR_SUITE as _VALIDATORS
+from fairlib.conformance.callables import (
+    ActionVerifierCase,
+    AgentBuilderCase,
+    CheckerCase,
+    SourceLookupCase,
+    ValidatorCase,
+)
 from fairlib.conformance.embedders import SUITE as _EMBEDDERS
 from fairlib.conformance.embedders import EmbedderCase
 from fairlib.conformance.retrievers import RETRIEVER_SUITE as _RETRIEVERS
@@ -22,11 +34,16 @@ from fairlib.core.errors import ConfigurationError
 from fairlib.core.limits import type_name
 
 _SUITES: Dict[type, Suite] = {
+    ActionVerifierCase: _ACTION_VERIFIERS,
+    AgentBuilderCase: _AGENT_BUILDERS,
+    CheckerCase: _CHECKERS,
     CrossEncoderScorerCase: _SCORERS,
     EmbedderCase: _EMBEDDERS,
     RetrieverCase: _RETRIEVERS,
     SecurityManagerCase: _SECURITY_MANAGERS,
+    SourceLookupCase: _SOURCE_LOOKUPS,
     ToolSourceCase: _TOOL_SOURCES,
+    ValidatorCase: _VALIDATORS,
     VectorStoreCase: _VECTOR_STORES,
 }
 

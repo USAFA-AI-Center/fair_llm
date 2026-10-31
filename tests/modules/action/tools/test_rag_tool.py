@@ -132,11 +132,11 @@ class TestRAGQueryToolSessionGrounding:
         from fairlib.core.grounding import CitationCheckStatus
         from fairlib.modules.memory.citation_verifier import CitationVerifier
 
-        report = CitationVerifier().verify(
-            "Second retrieval supports this [S2].", context
+        report = asyncio.run(
+            CitationVerifier().verify("Second retrieval supports this [S2].", context)
         )
         assert report.checks[0].status is CitationCheckStatus.VERIFIED
-        bad = CitationVerifier().verify("Invented [S99].", context)
+        bad = asyncio.run(CitationVerifier().verify("Invented [S99].", context))
         assert bad.checks[0].status is CitationCheckStatus.NOT_FOUND
 
     def test_a_run_start_restarts_at_s1(self):

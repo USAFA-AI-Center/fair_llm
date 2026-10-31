@@ -217,6 +217,20 @@ def test_the_walk_finds_the_partners_by_reading_the_module() -> None:
     assert set(partner_classes(_SOURCE)) <= set(partners.__all__)
 
 
+def test_every_public_partner_function_is_exported_and_async() -> None:
+    """A callable contract's partner is one plain async function, found by the walk."""
+    public = [
+        node
+        for node in ast.parse(_SOURCE).body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and not node.name.startswith("_")
+    ]
+    assert {node.name for node in public} == {
+        name for name in partners.__all__ if name.startswith("minimal_")
+    }
+    assert all(isinstance(node, ast.AsyncFunctionDef) for node in public)
+
+
 def test_a_clean_partner_passes() -> None:
     assert partner_violations(_HEADER + _BODY) == []
 

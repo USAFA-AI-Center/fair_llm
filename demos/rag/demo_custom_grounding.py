@@ -192,7 +192,7 @@ async def main() -> None:
     if context is None:
         print("\nNo search ran, so there is nothing to verify.")
         return
-    report = CitationVerifier().verify(answer, context)
+    report = await CitationVerifier().verify(answer, context)
     print("\nCitations in the answer:")
     if not report.checks:
         print("  none")

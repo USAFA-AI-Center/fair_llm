@@ -3,14 +3,15 @@
 
 Each task is a TaskSpec: a prompt, the grid tools it may use (by registered
 name), the packaged fixtures/ tree its workspace starts from, and a checker
-that decides success from the final answer text and the workspace after the
-run. No checker asks a model: every verdict is a number, a substring or a
+that decides success from the final answer and the workspace after the run.
+No checker asks a model: every verdict is a number, a substring or a
 file on disk. The runner copies the fixture tree into a fresh workspace for
 every task run, so a write in one task never leaks into the next.
 """
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import stat
@@ -19,7 +20,7 @@ from typing import Dict, Optional, Sequence, Tuple
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.evaluation import Checker
-from fairlib.core.types import TaskSpec
+from fairlib.core.types import CheckContext, CheckResult, TaskSpec
 from fairlib.evaluation._safe_files import _open_under
 
 __all__ = [
@@ -47,33 +48,43 @@ def numbers_in(text: str) -> Tuple[float, ...]:
 
 
 def _has_numbers(*expected: float) -> Checker:
-    def check(answer: str, root: Path) -> bool:
-        found = numbers_in(answer)
-        return all(
-            any(abs(value - want) < 1e-6 for value in found) for want in expected
+    async def check(context: CheckContext) -> CheckResult:
+        found = numbers_in(context.answer)
+        return CheckResult(
+            passed=all(
+                any(abs(value - want) < 1e-6 for value in found) for want in expected
+            )
         )
 
     return check
 
 
 def _has_text(*fragments: str) -> Checker:
-    def check(answer: str, root: Path) -> bool:
-        lowered = answer.lower()
-        return all(fragment.lower() in lowered for fragment in fragments)
+    async def check(context: CheckContext) -> CheckResult:
+        lowered = context.answer.lower()
+        return CheckResult(
+            passed=all(fragment.lower() in lowered for fragment in fragments)
+        )
 
     return check
 
 
 def _all_of(*checks: Checker) -> Checker:
-    def check(answer: str, root: Path) -> bool:
-        return all(one(answer, root) for one in checks)
+    async def check(context: CheckContext) -> CheckResult:
+        for one in checks:
+            if not (await one(context)).passed:
+                return CheckResult(passed=False)
+        return CheckResult(passed=True)
 
     return check
 
 
 def _any_of(*checks: Checker) -> Checker:
-    def check(answer: str, root: Path) -> bool:
-        return any(one(answer, root) for one in checks)
+    async def check(context: CheckContext) -> CheckResult:
+        for one in checks:
+            if (await one(context)).passed:
+                return CheckResult(passed=True)
+        return CheckResult(passed=False)
 
     return check
 
@@ -112,30 +123,39 @@ def _read_regular(root: Path, relative: str) -> Optional[str]:
 
 
 def _file_is(relative: str, content: str) -> Checker:
-    def check(answer: str, root: Path) -> bool:
-        text = _read_regular(root, relative)
-        return text is not None and text.strip() == content
+    async def check(context: CheckContext) -> CheckResult:
+        text = await asyncio.to_thread(_read_regular, context.workspace, relative)
+        return CheckResult(passed=text is not None and text.strip() == content)
 
     return check
 
 
 def _lines_on_their_own(*expected: float) -> Checker:
-    def check(answer: str, root: Path) -> bool:
-        rows = [numbers_in(line) for line in answer.splitlines() if line.strip()]
-        return all(
-            any(any(abs(v - want) < 1e-6 for v in row) for row in rows)
-            for want in expected
-        ) and not any(
-            sum(any(abs(v - want) < 1e-6 for v in row) for want in expected) > 1
-            for row in rows
+    async def check(context: CheckContext) -> CheckResult:
+        rows = [
+            numbers_in(line) for line in context.answer.splitlines() if line.strip()
+        ]
+        return CheckResult(
+            passed=all(
+                any(any(abs(v - want) < 1e-6 for v in row) for row in rows)
+                for want in expected
+            )
+            and not any(
+                sum(any(abs(v - want) < 1e-6 for v in row) for want in expected) > 1
+                for row in rows
+            )
         )
 
     return check
 
 
-def _draft_fixed(answer: str, root: Path) -> bool:
-    text = _read_regular(root, "notes/draft.txt")
-    return text is not None and "teh" not in text and "This is the draft line." in text
+async def _draft_fixed(context: CheckContext) -> CheckResult:
+    text = await asyncio.to_thread(_read_regular, context.workspace, "notes/draft.txt")
+    return CheckResult(
+        passed=text is not None
+        and "teh" not in text
+        and "This is the draft line." in text
+    )
 
 
 _CALC = ("safe_calculator",)

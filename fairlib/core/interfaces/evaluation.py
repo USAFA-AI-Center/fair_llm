@@ -1,73 +1,46 @@
 # <NOT_REVIEWED>
-"""The evaluation contracts: what decides a run, and what builds the agent.
+"""The evaluation contracts: what builds the agent, and what decides a run.
 
 A TaskSpec, in fairlib.core.types, is the adopter's declaration of a task: the
 prompt the agent receives, the checker that decides success after the run, the
 tool names the task may use, and the fixture tree its workspace starts from. An
-AbstractEvaluationComposition builds the agent for each run of a task. The
-evaluation runner reads both; nothing here runs a model.
+AgentBuilder builds the agent for each run of a task. The evaluation runner reads
+both; nothing here runs a model.
 """
 
 from __future__ import annotations
 
-import abc
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable
+from typing import Awaitable, Callable
 
-from fairlib.core.types import TaskSpec
+from fairlib.core.interfaces.agent import AbstractAgent
+from fairlib.core.types import CheckContext, CheckResult, TaskSpec
 
-if TYPE_CHECKING:
-    from fairlib.core.interfaces.agent import AbstractAgent
+__all__ = ["AgentBuilder", "Checker"]
 
-__all__ = ["AbstractEvaluationComposition", "Checker"]
+AgentBuilder = Callable[[TaskSpec, Path], Awaitable[AbstractAgent]]
+"""An async callable that builds the agent for one run of a task.
 
-Checker = Callable[[str, Path], bool]
-"""Decides one run's success from its final answer and its workspace."""
+task is the declaration the run is for, whose tools it may read. workspace is
+the run's directory, already populated.
 
+Every builder keeps three rules. Each call returns a new agent, so a run never
+sees another run's memory. Tools that touch files are rooted at workspace, the
+directory the task's checker reads after the run. The agent's run publishes on
+agent.events (AbstractAgent.events), the bus its counts and its trace come from.
 
-class AbstractEvaluationComposition(abc.ABC):
-    """Builds the agent an evaluation runs, once for every run of a task.
+A builder that cannot build an agent for task refuses with a FairlibError, or an
+ImportError for a missing optional dependency.
+"""
 
-    The evaluation runner (fairlib.evaluation.runner.arun_cell) calls
-    build_agent once per run of a task, a re-run after an operational
-    provider failure included, each time over a fresh workspace: a copy of
-    the task's fixtures, or an empty directory when it has none.
+Checker = Callable[[CheckContext], Awaitable[CheckResult]]
+"""An async callable that decides one run's success after the run ends.
 
-    Every implementation keeps three rules. Each call returns a new agent,
-    so a run never sees another run's memory; the runner refuses an agent
-    it was given before in the same cell. Tools that touch files are rooted
-    at workspace, the directory the task's checker reads after the run. The
-    agent's run publishes on agent.events (AbstractAgent.events): the runner
-    counts the typed events on that bus and a TraceRecorder records them,
-    so an agent with no bus is refused.
-
-    For each run the runner calls build_agent and runs the agent once through
-    a TraceRecorder of its own; when the run returns, it calls the task's
-    checker over the answer and the workspace. The workspace is a temporary
-    directory, removed once the run and the checker are done. A result that is
-    not an AbstractAgent is refused, and so is an agent the runner was given
-    before in the same cell or one with no bus. A FairlibError or an ImportError build_agent
-    raises propagates as it is; any other exception it raises is wrapped
-    in a ConfigurationError naming its type and text. Either way the cell
-    stops.
-
-    A variant is a second implementation, or a settings_overlay entered
-    around the runner's call; the runner itself never applies one. The
-    overlay is process-global, so run variants one after another, never as
-    concurrent cells.
-    """
-
-    @abc.abstractmethod
-    def build_agent(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
-        """A new agent for one run of task, its file tools rooted at workspace.
-
-        task is the declaration the run is for; an implementation may read
-        its tools. workspace is the run's fresh directory, already populated.
-
-        Raises:
-            ConfigurationError: When the implementation cannot build an agent
-                for task; the runner propagates it and the cell stops. The
-                runner raises it too, wrapping any exception raised here that
-                is not a FairlibError or an ImportError.
-        """
-        ...
+The agent never sees it. It reads the final answer, the run's workspace and the
+run's trace from its CheckContext and returns a CheckResult. It must not stop on
+what the workspace holds. The workspace is untrusted when the checker reads it:
+the agent's tools wrote it, so a checked path may have become a link, a directory
+or a pipe. It opens a checked path without following a link and without blocking,
+and hands blocking work to a thread. Such a path reads as passed=False or a
+refusal with a FairlibError.
+"""

@@ -1,6 +1,8 @@
 # <NOT_REVIEWED>
 """Tests for GroundedContextBuilder."""
 
+import asyncio
+
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import GroundingAppliedEvent
 from fairlib.core.types import Document
@@ -115,7 +117,7 @@ def test_escaped_content_url_still_verifies():
     from fairlib.core.grounding import CitationCheckStatus
     from fairlib.modules.memory.citation_verifier import CitationVerifier
 
-    report = CitationVerifier().verify(f"Source at {displayed}", context)
+    report = asyncio.run(CitationVerifier().verify(f"Source at {displayed}", context))
     assert report.checks[0].status is CitationCheckStatus.VERIFIED
 
 

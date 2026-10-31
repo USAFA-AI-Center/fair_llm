@@ -39,7 +39,9 @@ class _CountCase(CallableCase):
 
 
 _ASYNC_SUITE = callable_suite(
-    CallableContract(name="Count", arguments=("text",), returns=int)
+    CallableContract(
+        name="Count", arguments=lambda case, scratch: ("text",), returns=int
+    )
 )
 
 
@@ -82,7 +84,8 @@ def test_a_callable_suite_appends_its_semantic_rows_after_the_arm() -> None:
 
     row = Check(name="semantic", duty="Count", run=run)
     suite = callable_suite(
-        CallableContract(name="Count", arguments=(), returns=int), (row,)
+        CallableContract(name="Count", arguments=lambda case, scratch: (), returns=int),
+        (row,),
     )
     assert tuple(check.name for check in suite.checks) == (*_ARM, "semantic")
 

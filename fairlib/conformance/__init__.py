@@ -17,6 +17,13 @@ from fairlib.conformance._report import (
     ConformanceReport,
 )
 from fairlib.conformance._runner import ConformanceCase
+from fairlib.conformance.callables import (
+    ActionVerifierCase,
+    AgentBuilderCase,
+    CheckerCase,
+    SourceLookupCase,
+    ValidatorCase,
+)
 from fairlib.conformance.chat_models import (
     ChatModelConformanceCase,
     ConcurrencyGate,
@@ -36,7 +43,10 @@ from fairlib.conformance.tools import (
 from fairlib.conformance.vector_stores import VectorStoreCase
 
 __all__ = [
+    "ActionVerifierCase",
+    "AgentBuilderCase",
     "ChatModelConformanceCase",
+    "CheckerCase",
     "CheckStatus",
     "ConcurrencyGate",
     "ConformanceCase",
@@ -46,8 +56,10 @@ __all__ = [
     "EmbedderCase",
     "RetrieverCase",
     "SecurityManagerCase",
+    "SourceLookupCase",
     "ToolConformanceCase",
     "ToolSourceCase",
+    "ValidatorCase",
     "VectorStoreCase",
     "acheck_chat_model_conformance",
     "acheck_tool_conformance",

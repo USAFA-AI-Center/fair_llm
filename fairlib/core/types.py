@@ -2,21 +2,22 @@
 """The value types the interfaces and the modules share.
 
 An interface in core/interfaces/ holds contract only and imports from here the
-values its signatures name. This module imports nothing from core/interfaces/.
-It holds the RAG Document, what a tool declares and returns, the outcome of a
-tool call and of its verification, what a model declares about itself, a
-planner's reply format with the labels of a key-value reply, an evaluation task,
-a queued job, a session's status, a response pool's cursor, and the structured
-grading output.
+values its signatures name. This module imports nothing from core/interfaces/ at
+run time. It holds the RAG Document, what a tool declares and returns, the outcome
+of a tool call and of its verification, what a model declares about itself, a
+planner's reply format with the labels of a key-value reply, an evaluation task
+with what its checker reads and answers, a queued job, a session's status, a
+response pool's cursor, and the structured grading output.
 """
 
+import math
 import re
 import string
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, cast
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, cast
 
 from pydantic import (
     BaseModel,
@@ -42,6 +43,10 @@ from fairlib.core.generation_options import (
 )
 from fairlib.core.limits import bounded, exact_isinstance, exact_str, type_name
 from fairlib.core.security_context import is_security_refusal
+
+if TYPE_CHECKING:
+    from fairlib.core.interfaces.evaluation import Checker
+    from fairlib.core.trace import AgentRunTrace
 
 
 class Document:
@@ -555,15 +560,69 @@ def _plain_name(value: object, what: str) -> str:
     return name
 
 
+@dataclass(frozen=True)
+class CheckContext:
+    """What a checker reads about one finished run.
+
+    The workspace is untrusted when the checker reads it: the agent's tools
+    wrote it, so a checked path may have become a link, a directory or a pipe.
+
+    Attributes:
+        answer: The run's final answer.
+        workspace: The directory the run's file tools were rooted at.
+        trace: The run's record, with every event it published.
+    """
+
+    answer: str
+    workspace: Path
+    trace: "AgentRunTrace"
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    """A checker's verdict on one run.
+
+    Attributes:
+        passed: Whether the run succeeded, the verdict the evaluation counts.
+        score: A finer measure to keep as evidence, or None.
+        reason: Why, for the person reading the evidence.
+
+    Raises:
+        ConfigurationError: When passed is not a bool, score is neither None
+            nor a finite float, or reason is not a str.
+    """
+
+    passed: bool
+    score: Optional[float] = None
+    reason: str = ""
+
+    def __post_init__(self) -> None:
+        if type(self.passed) is not bool:
+            raise ConfigurationError(
+                f"A CheckResult's passed must be a bool; got {type_name(self.passed)}."
+            )
+        if self.score is not None and (
+            type(self.score) is not float or not math.isfinite(self.score)
+        ):
+            raise ConfigurationError(
+                "A CheckResult's score must be a finite float or None; got a "
+                f"{type_name(self.score)} that is not."
+            )
+        if not exact_isinstance(self.reason, str):
+            raise ConfigurationError(
+                f"A CheckResult's reason must be a str; got {type_name(self.reason)}."
+            )
+        object.__setattr__(self, "reason", exact_str(self.reason))
+
+
 @dataclass(frozen=True, kw_only=True)
 class TaskSpec:
     """One task an agent is evaluated on.
 
-    The checker runs once per run, synchronously, after the run ends, and
-    the agent never sees it. It reads the final answer and the run's
-    workspace. The workspace is untrusted when the checker reads it: the
-    agent's tools wrote it, so a checked path may have become a link, a
-    directory or a pipe.
+    The checker is awaited once per run, after the run ends, and the agent
+    never sees it. It reads a CheckContext and returns a CheckResult. The
+    workspace is untrusted when the checker reads it: the agent's tools wrote
+    it, so a checked path may have become a link, a directory or a pipe.
 
     The fixture tree is the adopter's declaration, not something an agent
     writes. The runner copies it into a fresh workspace for every run, and
@@ -577,9 +636,9 @@ class TaskSpec:
             '_', starting with a letter or digit and not ending with '.'),
             unique within a cell: evidence is keyed by it.
         prompt: The user request the agent receives.
-        check: Decides success from the final answer and the workspace.
+        check: Decides success after the run, from a CheckContext.
         tools: The tool names the task may use, held as a tuple; a
-            composition reads them to build the task's agent.
+            builder reads them to build the task's agent.
         fixtures: The directory each run's workspace is copied from, or
             None for a workspace that starts empty.
 
@@ -590,7 +649,7 @@ class TaskSpec:
 
     task_id: str
     prompt: str
-    check: Callable[[str, Path], bool]
+    check: "Checker"
     tools: Sequence[str] = ()
     fixtures: Optional[Path] = None
 
