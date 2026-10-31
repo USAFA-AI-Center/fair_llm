@@ -11,6 +11,34 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- **Breaking:** the tool executor is one concrete class, `ToolExecutor` in `fairlib.core.tool_executor`;
+  `AbstractToolExecutor`, `fairlib.core.interfaces.executor` and `fairlib.modules.action.executor` do not exist, and every
+  signature that takes an executor names `ToolExecutor`. An adopter passes tools, never a dispatcher, and `SimpleAgent`
+  refuses anything else with `ConfigurationError`. Migration: `from fairlib import ToolExecutor` is unchanged, a deep import
+  is `from fairlib.core.tool_executor import ToolExecutor`, and an executor of your own becomes a tool or a subclass.
+- **Breaking:** `ToolExecutor.run(*, run_id=None)`, an async context manager that yields the run id, owns a run's duties:
+  it uses the id it is given or mints one, binds and resets the run's security manager, calls `begin_run` on the executor's
+  own manager, and calls `on_run_start` on every registered tool. `start_run` does not exist, and `SimpleAgent` opens one
+  `run()` per `arun` and mints no id of its own. A run belongs to the task that entered it and the tasks it starts, and a
+  nested run does every duty again. Migration: `tool_executor.start_run(ToolRunContext(run_id=...))` in a loop of your own
+  is `async with tool_executor.run(run_id=...):` around its dispatches.
+- **Breaking:** `aexecute` and `aexecute_batch` outside a run of that executor are refused with `ConfigurationError`.
+  `aexecute_batch` still returns a security refusal as a failed `ToolCallResult` and does not raise it, so a custom loop
+  reads `ToolCallResult.security_refusal` itself, and one that ignores it sees a failed result. Migration: dispatch inside
+  `async with executor.run():`.
+- `SimpleAgent.arun` refuses bad `generation_options` and a bad user turn before the run starts, so neither calls
+  `begin_run` or `on_run_start` nor clears a stateless agent's memory.
+- **Breaking:** `MCPServer.arun` is one run of its executor for the server's life, so `begin_run` and a served tool's
+  `on_run_start` fire once per server, run-scoped tool state spans all of the server's clients, and a spent EXTERNAL call
+  ceiling stays spent. A run that cannot start raises its typed error from `arun` and `run`, and the transport does not
+  open. `MCPServer` refuses an executor that is not a `ToolExecutor` or holds no security manager; it no longer guards the
+  executor's own members.
+- **Breaking:** `ToolExecutor` reads `tool.isolation`, `tool.output_schema`, `tool.required_capability`,
+  `tool.reaches_network` and `tool.network_egress` directly, and an unknown tool is its one lookup refusal: a registry that
+  raises anything but `ToolNotFoundError` from `get_by_name`, returns `None`, or cannot list its tools gets no special
+  handling, and `SimpleAgent` no longer checks the shape of what `aexecute_batch` returns. Migration: a tool subclasses
+  `AbstractTool`, and a registry subclass keeps `ToolRegistry`'s lookup contract.
+- `fairlib.core.security_context.is_security_refusal` is the name of the reader `ToolCallResult.security_refusal` uses.
 - **Breaking:** the tool registry is one concrete class, `ToolRegistry` in `fairlib.core.tool_registry`;
   `AbstractToolRegistry` and `fairlib.modules.action.tools.registry` do not exist, and every signature that takes a
   registry names `ToolRegistry`. `CompositeToolRegistry` and `MCPToolRegistry` subclass it, and so hold `register_group`

@@ -9,9 +9,9 @@ from collections.abc import AsyncIterator, Iterator
 import pytest
 
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.tool_executor import ToolExecutor
 
 _SHIPPED_ADAPTERS = [
     ("fairlib.modules.mal.openai_adapter", "OpenAIAdapter"),
@@ -29,7 +29,7 @@ def test_acall_base_parameter_is_any() -> None:
 
 
 def test_the_executor_types_its_event_bus_at_runtime() -> None:
-    hints = typing.get_type_hints(AbstractToolExecutor.bind_event_bus)
+    hints = typing.get_type_hints(ToolExecutor.bind_event_bus)
     assert hints["bus"] is AgentEventBus
 
 

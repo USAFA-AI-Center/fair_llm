@@ -54,7 +54,7 @@ def _mark_security_refusal(refusal: BaseException) -> None:
     )
 
 
-def _is_security_refusal(value: object) -> bool:
+def is_security_refusal(value: object) -> bool:
     """Whether value is a refusal _mark_security_refusal recorded, by identity."""
     held = _SECURITY_REFUSALS.get(id(value))
     return held is not None and held() is value

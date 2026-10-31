@@ -363,13 +363,11 @@ class BaseAgent(ABC):
     ) -> str:
         """Run the agent's reasoning loop on one user turn.
 
-        An implementation whose loop dispatches tools through an
-        AbstractToolExecutor calls its start_run once at the start of each
-        run, resumed runs included, before the first model call (for example
-        self.tool_executor.start_run(ToolRunContext(run_id=uuid4().hex))), so
-        every registered tool starts its run-scoped state; SimpleAgent does.
-        An implementation whose loop dispatches through aexecute_batch raises
-        the first result's security_refusal (ToolCallResult) before it
+        An implementation whose loop dispatches tools through a ToolExecutor
+        opens one run around its dispatches, resumed runs included, before the
+        first model call (async with self.tool_executor.run():), since a
+        dispatch outside a run is refused; SimpleAgent does. It also reads the
+        first result's security_refusal (ToolCallResult) and raises it before it
         renders any observation of that batch, dispatching no retry after
         it, so a refused call never reaches the model or memory; SimpleAgent
         does.

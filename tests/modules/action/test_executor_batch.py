@@ -20,9 +20,9 @@ from fairlib.core.events import (
     ToolCallPostEvent,
     ToolCallPreEvent,
 )
-from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Action
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     SideEffect,
@@ -31,7 +31,7 @@ from fairlib.core.types import (
     ToolCallResult,
     ToolOutput,
 )
-from fairlib.modules.action.executor import ToolExecutor
+from tests.dispatching import dispatch_batch
 
 
 class _Tracker:
@@ -111,7 +111,7 @@ async def test_order_preserved_all_read_only():
     ]
     ex = _executor(*tools, tracker=tracker)
 
-    results = await ex.aexecute_batch(_calls("r0", "r1", "r2", "r3"))
+    results = await dispatch_batch(ex, _calls("r0", "r1", "r2", "r3"))
 
     assert [r.tool_name for r in results] == ["r0", "r1", "r2", "r3"]
     assert all(r.succeeded for r in results)
@@ -126,7 +126,7 @@ async def test_read_only_run_concurrently():
     ]
     ex = _executor(*tools, tracker=tracker)
 
-    await ex.aexecute_batch(_calls("r0", "r1", "r2", "r3"))
+    await dispatch_batch(ex, _calls("r0", "r1", "r2", "r3"))
 
     assert tracker.max_in_flight == 4
 
@@ -143,7 +143,7 @@ async def test_mutating_is_a_barrier():
     ]
     ex = _executor(*tools, tracker=tracker)
 
-    results = await ex.aexecute_batch(_calls("r0", "r1", "m", "r2", "r3"))
+    results = await dispatch_batch(ex, _calls("r0", "r1", "m", "r2", "r3"))
 
     # Two read groups of two, with the mutating call alone between them. If the
     # mutating call overlapped any read, the high-water mark would be 3+.
@@ -157,7 +157,7 @@ async def test_external_is_sequential_not_parallel():
     tools = [_InstrumentedTool(f"e{i}", SideEffect.EXTERNAL, tracker) for i in range(3)]
     ex = _executor(*tools, tracker=tracker)
 
-    await ex.aexecute_batch(_calls("e0", "e1", "e2"))
+    await dispatch_batch(ex, _calls("e0", "e1", "e2"))
 
     # EXTERNAL is a barrier: only READ_ONLY is parallel-safe per the contract.
     assert tracker.max_in_flight == 1
@@ -174,7 +174,7 @@ async def test_mixed_order_preserved():
     ]
     ex = _executor(*tools, tracker=tracker)
 
-    results = await ex.aexecute_batch(_calls("r0", "m", "e", "r1"))
+    results = await dispatch_batch(ex, _calls("r0", "m", "e", "r1"))
 
     assert [r.tool_name for r in results] == ["r0", "m", "e", "r1"]
     assert [r.side_effect for r in results] == [
@@ -195,7 +195,7 @@ async def test_parallel_failure_isolated():
     ]
     ex = _executor(*tools, tracker=tracker)
 
-    results = await ex.aexecute_batch(_calls("r0", "boom", "r2"))
+    results = await dispatch_batch(ex, _calls("r0", "boom", "r2"))
 
     assert [r.tool_name for r in results] == ["r0", "boom", "r2"]
     assert results[0].succeeded and results[2].succeeded
@@ -213,7 +213,7 @@ async def test_sequential_failure_does_not_abort_remainder():
     ]
     ex = _executor(*tools, tracker=tracker)
 
-    results = await ex.aexecute_batch(_calls("m0", "m1"))
+    results = await dispatch_batch(ex, _calls("m0", "m1"))
 
     assert not results[0].succeeded
     assert results[1].succeeded
@@ -228,7 +228,7 @@ async def test_semaphore_bounds_concurrency():
     ]
     ex = _executor(*tools, tracker=tracker, max_parallel_tools=2)
 
-    await ex.aexecute_batch(_calls("r0", "r1", "r2", "r3", "r4"))
+    await dispatch_batch(ex, _calls("r0", "r1", "r2", "r3", "r4"))
 
     assert tracker.max_in_flight == 2
 
@@ -240,7 +240,7 @@ async def test_unknown_tool_is_a_barrier_and_typed_failure():
         _InstrumentedTool("r0", SideEffect.READ_ONLY, tracker), tracker=tracker
     )
 
-    results = await ex.aexecute_batch(_calls("r0", "ghost"))
+    results = await dispatch_batch(ex, _calls("r0", "ghost"))
 
     assert results[0].succeeded
     assert not results[1].succeeded
@@ -263,7 +263,7 @@ async def test_side_effect_reassigned_after_registration_is_a_barrier():
     ex = _executor(*tools, tracker=tracker)
     reassigned.side_effect = "oops"  # type: ignore[assignment]
 
-    results = await ex.aexecute_batch(_calls("r0", "r1", "m", "r2", "r3"))
+    results = await dispatch_batch(ex, _calls("r0", "r1", "m", "r2", "r3"))
 
     assert [r.tool_name for r in results] == ["r0", "r1", "m", "r2", "r3"]
     assert all(r.succeeded for r in results)
@@ -279,17 +279,18 @@ async def test_parallel_disabled_degrades_to_sequential():
     par_tools = [
         _InstrumentedTool(f"r{i}", SideEffect.READ_ONLY, tracker_par) for i in range(4)
     ]
-    parallel = await _executor(*par_tools, tracker=tracker_par).aexecute_batch(
-        _calls("r0", "r1", "r2", "r3")
+    parallel = await dispatch_batch(
+        _executor(*par_tools, tracker=tracker_par), _calls("r0", "r1", "r2", "r3")
     )
 
     tracker_seq = _Tracker()
     seq_tools = [
         _InstrumentedTool(f"r{i}", SideEffect.READ_ONLY, tracker_seq) for i in range(4)
     ]
-    sequential = await _executor(
-        *seq_tools, tracker=tracker_seq, parallel_read_only=False
-    ).aexecute_batch(_calls("r0", "r1", "r2", "r3"))
+    sequential = await dispatch_batch(
+        _executor(*seq_tools, tracker=tracker_seq, parallel_read_only=False),
+        _calls("r0", "r1", "r2", "r3"),
+    )
 
     assert tracker_seq.max_in_flight == 1
     # Same ordered observations whether scheduled in parallel or sequentially.
@@ -299,7 +300,7 @@ async def test_parallel_disabled_degrades_to_sequential():
 @pytest.mark.asyncio
 async def test_empty_batch_returns_empty():
     ex = _executor(_InstrumentedTool("r0", SideEffect.READ_ONLY, _Tracker()))
-    assert await ex.aexecute_batch([]) == []
+    assert await dispatch_batch(ex, []) == []
 
 
 @pytest.mark.asyncio
@@ -318,7 +319,7 @@ async def test_events_emitted():
     ]
     ex = _executor(*tools, tracker=tracker, events=bus)
 
-    await ex.aexecute_batch(_calls("r0", "r1", "m"))
+    await dispatch_batch(ex, _calls("r0", "r1", "m"))
 
     assert len(scheduled) == 1
     groups = scheduled[0].groups
@@ -362,30 +363,13 @@ async def test_events_carry_agent_step_when_passed():
     ]
     ex = _executor(*tools, tracker=tracker, events=bus)
 
-    await ex.aexecute_batch(_calls("r0", "r1"), step=7)
+    await dispatch_batch(ex, _calls("r0", "r1"), step=7)
 
     assert scheduled[0].step == 7
     assert [e.step for e in pres] == [7, 7]
     assert [e.step for e in posts] == [7, 7]
     assert sorted(e.call_index for e in pres) == [0, 1]
     assert sorted(e.call_index for e in posts) == [0, 1]
-
-
-def test_aexecute_batch_is_abstract():
-    """The agent loop dispatches every turn through aexecute_batch, so the
-    ABC requires it: a subclass implementing only aexecute is incomplete
-    and fails at construction, not at first batch turn."""
-
-    class _SingleCallOnly(AbstractToolExecutor):
-        @property
-        def tool_registry(self):
-            return ToolRegistry()
-
-        async def aexecute(self, tool_name: str, tool_input: object) -> str:
-            return f"{tool_name}:{tool_input}"
-
-    with pytest.raises(TypeError):
-        _SingleCallOnly()
 
 
 class _UntypedRaisingTool(_InstrumentedTool):
@@ -411,7 +395,7 @@ async def test_untyped_tool_raise_becomes_failed_result():
     ]
     ex = _executor(*tools, tracker=tracker)
 
-    results = await ex.aexecute_batch(_calls("ok", "bad"))
+    results = await dispatch_batch(ex, _calls("ok", "bad"))
 
     assert [r.tool_name for r in results] == ["ok", "bad"]
     assert results[0].succeeded
@@ -446,8 +430,8 @@ async def test_uncopyable_tool_input_never_raises_across_batch_boundary():
     ]
     ex = _executor(*tools, tracker=tracker, events=bus)
 
-    results = await ex.aexecute_batch(
-        [Action("r0", _Uncopyable()), Action("r1", {"input": "x"})]
+    results = await dispatch_batch(
+        ex, [Action("r0", _Uncopyable()), Action("r1", {"input": "x"})]
     )
 
     assert len(results) == 2
@@ -472,7 +456,7 @@ async def test_pre_event_fires_at_call_time_not_schedule_time():
     ]
     ex = _executor(*tools, tracker=tracker, events=bus, max_parallel_tools=1)
 
-    await ex.aexecute_batch(_calls("r0", "r1", "r2"))
+    await dispatch_batch(ex, _calls("r0", "r1", "r2"))
 
     in_flight = 0
     for entry in sequence:
@@ -497,8 +481,8 @@ async def test_original_batch_size_overrides_scheduled_event_batch_size():
     ex = _executor(*tools, tracker=tracker, events=bus)
 
     # The turn had 3 calls; index 1 was vetoed before dispatch.
-    await ex.aexecute_batch(
-        _calls("r0", "r2"), step=4, call_indices=[0, 2], original_batch_size=3
+    await dispatch_batch(
+        ex, _calls("r0", "r2"), step=4, call_indices=[0, 2], original_batch_size=3
     )
 
     assert len(scheduled) == 1
@@ -518,7 +502,7 @@ async def test_batch_of_one_emits_scheduled_event():
     tools = [_InstrumentedTool("r0", SideEffect.READ_ONLY, tracker)]
     ex = _executor(*tools, tracker=tracker, events=bus)
 
-    await ex.aexecute_batch(_calls("r0"), step=0)
+    await dispatch_batch(ex, _calls("r0"), step=0)
 
     assert len(scheduled) == 1
     assert scheduled[0].batch_size == 1
@@ -544,8 +528,9 @@ def _run_one(tool: AbstractTool) -> ToolCallResult:
     registry = ToolRegistry()
     registry.register_tool(tool)
     (result,) = asyncio.run(
-        ToolExecutor(registry).aexecute_batch(
-            [Action(tool_name=tool.name, tool_input={"input": "x"})]
+        dispatch_batch(
+            ToolExecutor(registry),
+            [Action(tool_name=tool.name, tool_input={"input": "x"})],
         )
     )
     return result
@@ -555,7 +540,7 @@ def test_an_untyped_exception_from_a_tool_logs_at_error_with_its_traceback(caplo
     """A tool that raises a raw exception broke the tool contract: loud."""
     import logging
 
-    with caplog.at_level(logging.INFO, logger="fairlib.modules.action.executor"):
+    with caplog.at_level(logging.INFO, logger="fairlib.core.tool_executor"):
         result = _run_one(_RaisingTool("buggy", KeyError("missing")))
 
     assert result.succeeded is False
@@ -571,7 +556,7 @@ def test_a_typed_tool_failure_is_not_logged_as_an_error(caplog):
     import logging
 
     failure = ToolInvocationError("no such city", tool_name="typed")
-    with caplog.at_level(logging.INFO, logger="fairlib.modules.action.executor"):
+    with caplog.at_level(logging.INFO, logger="fairlib.core.tool_executor"):
         result = _run_one(_RaisingTool("typed", failure))
 
     assert result.succeeded is False
@@ -583,7 +568,7 @@ def test_a_typed_non_invocation_failure_from_a_tool_is_not_logged_as_an_error(ca
     """Any fairlib error type is a typed failure, not a broken tool contract."""
     import logging
 
-    with caplog.at_level(logging.INFO, logger="fairlib.modules.action.executor"):
+    with caplog.at_level(logging.INFO, logger="fairlib.core.tool_executor"):
         result = _run_one(_RaisingTool("typed", ConfigurationError("not set up")))
 
     assert result.succeeded is False

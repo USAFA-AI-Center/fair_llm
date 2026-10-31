@@ -38,6 +38,7 @@ from fairlib.core.message import (
     current_request_index,
     tool_turn_violation,
 )
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_observations import repeated_call_note
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
@@ -50,7 +51,6 @@ from fairlib.core.types import (
     VerificationContext,
     VerificationResult,
 )
-from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileTool
 from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
 from fairlib.modules.agent.simple_agent import SimpleAgent

@@ -46,14 +46,15 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.sandbox import BoundedDispatch, ComputeBounds, IsolationLevel
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import StringInput, TextResult
-from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellTool
 from fairlib.modules.security import bounded_runner, confinement
 from fairlib.modules.security import sandbox_worker as protocol
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from fairlib.modules.security.bounded_runner import BoundedRunner
+from tests.dispatching import dispatch_one
 from tests.modules.conftest import (
     _HOST_SUPPORT,
     PATIENCE_SECONDS,
@@ -954,7 +955,7 @@ def _shell(executor: ToolExecutor, command: str, timeout: Optional[int] = None) 
     if timeout is not None:
         payload["timeout"] = timeout
     return asyncio.run(
-        asyncio.wait_for(executor.aexecute("shell", payload), PATIENCE_SECONDS / 3)
+        asyncio.wait_for(dispatch_one(executor, "shell", payload), PATIENCE_SECONDS / 3)
     )
 
 

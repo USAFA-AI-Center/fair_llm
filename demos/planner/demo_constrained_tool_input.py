@@ -164,14 +164,17 @@ async def one_step(llm: AbstractChatModel, constrained: bool) -> None:
     if isinstance(step, FinalAnswer):
         print(f"  the model answered without a tool call: {step.text}")
         return
-    for action in step.actions:
-        try:
-            observation = await executor.aexecute(action.tool_name, action.tool_input)
-            print(
-                f"  accepted: {action.tool_name} {action.tool_input!r} -> {observation}"
-            )
-        except FairlibError as exc:
-            print(f"  refused: {type(exc).__name__}: {exc}")
+    async with executor.run():
+        for action in step.actions:
+            try:
+                observation = await executor.aexecute(
+                    action.tool_name, action.tool_input
+                )
+                print(
+                    f"  accepted: {action.tool_name} {action.tool_input!r} -> {observation}"
+                )
+            except FairlibError as exc:
+                print(f"  refused: {type(exc).__name__}: {exc}")
 
 
 async def full_run(

@@ -264,8 +264,7 @@ _LAZY_LOAD_MAP = {
     "ModelManager": "fairlib.modules.mal.model_manager",
     # Tool Components
     "ToolRegistry": "fairlib.core.tool_registry",
-    "ToolExecutor": "fairlib.modules.action.executor",
-    "AbstractToolExecutor": "fairlib.core.interfaces.executor",
+    "ToolExecutor": "fairlib.core.tool_executor",
     "ToolCallResult": "fairlib.core.types",
     "ToolOutput": "fairlib.core.types",
     "TextResult": "fairlib.core.types",
@@ -604,7 +603,6 @@ __all__ = [
     # Tool Components
     "ToolRegistry",
     "ToolExecutor",
-    "AbstractToolExecutor",
     "ToolCallResult",
     # Bounded subprocess seam
     "JsonValue",
@@ -875,9 +873,8 @@ if TYPE_CHECKING:
     from fairlib.modules.mal.model_manager import ModelManager
 
     # Tool Components
-    from fairlib.core.interfaces.executor import AbstractToolExecutor
     from fairlib.core.types import ToolCallResult
-    from fairlib.modules.action.executor import ToolExecutor
+    from fairlib.core.tool_executor import ToolExecutor
     from fairlib.core.tool_registry import ToolRegistry
 
     # Built-in & Custom Tools

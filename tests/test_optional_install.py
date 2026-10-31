@@ -243,8 +243,8 @@ def _mcp_config() -> Any:
 
 
 def _tool_executor() -> Any:
+    from fairlib.core.tool_executor import ToolExecutor
     from fairlib.core.tool_registry import ToolRegistry
-    from fairlib.modules.action.executor import ToolExecutor
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
     return ToolExecutor(ToolRegistry(), BasicSecurityManager())

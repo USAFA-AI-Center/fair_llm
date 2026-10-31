@@ -92,7 +92,6 @@ from fairlib.core.events import (
     TruncatedFinalAnswerEvent,
 )
 from fairlib.core.interfaces.evaluation import AbstractEvaluationComposition
-from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.trace import AbstractAgentRunTrace
 from fairlib.core.json_utils import plain_data, read_json_strict
 from fairlib.core.limits import (
@@ -106,6 +105,7 @@ from fairlib.core.limits import (
 from fairlib.core.log import get_logger
 from fairlib.core.persistence import write_text_atomic
 from fairlib.core.prompts.schema_render import example_placeholder
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_input_schema import input_json_schema
 from fairlib.core.types import TaskSpec, _plain_name
 
@@ -393,12 +393,12 @@ def _tool_fields(agent: BaseAgent) -> Optional[Dict[str, FrozenSet[str]]]:
     """Each tool's top-level input keys, read from the agent's executor registry.
 
     None when the placeholder copies cannot be judged: the agent has no
-    AbstractToolExecutor, or a tool's input schema has no JSON Schema. The
+    ToolExecutor, or a tool's input schema has no JSON Schema. The
     row then records placeholder_inputs as None (shown as "-"), never as a
     measured 0.
     """
     executor = getattr(agent, "tool_executor", None)
-    if not isinstance(executor, AbstractToolExecutor):
+    if not isinstance(executor, ToolExecutor):
         return None
     fields: Dict[str, FrozenSet[str]] = {}
     for name, tool in executor.tool_registry.get_all_tools().items():

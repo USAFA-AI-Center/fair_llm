@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from fairlib.core.errors import ToolInputValidationError
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import FinalAnswer, ToolCallBatch
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     ReplyFormat,
@@ -21,13 +22,13 @@ from fairlib.core.types import (
     TextResult,
     ToolOutput,
 )
-from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileInput
 from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepInput
 from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileInput
 from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellInput
 from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileInput
 from fairlib.modules.planning.react_planner import ReActPlanner
+from tests.dispatching import dispatch_one
 from tests.modules.planning.scripted_model import ReplyModel
 
 
@@ -132,8 +133,8 @@ def test_a_json_planner_passes_every_key_and_the_executor_refuses_an_undeclared_
     assert _only_input(step) == tool_input
     executor = ToolExecutor(registry)
     with pytest.raises(ToolInputValidationError, match="'extra'"):
-        asyncio.run(executor.aexecute("open", tool_input))
-    asyncio.run(executor.aexecute("open", {"file": "a.txt"}))
+        asyncio.run(dispatch_one(executor, "open", tool_input))
+    asyncio.run(dispatch_one(executor, "open", {"file": "a.txt"}))
     assert getattr(registry.get_all_tools()["open"], "received") == [
         _AliasOnlyInput(file="a.txt")
     ]

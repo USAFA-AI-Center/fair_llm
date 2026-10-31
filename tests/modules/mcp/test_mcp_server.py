@@ -6,36 +6,65 @@ import pytest
 
 pytest.importorskip("mcp")
 
+import asyncio
 import logging
 import re
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from contextlib import asynccontextmanager
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Tuple
+from unittest.mock import patch
 
-from mcp import types
+from mcp import ClientSession, types
+from mcp.shared.memory import (
+    create_client_server_memory_streams,
+    create_connected_server_and_client_session,
+)
 from pydantic import AnyUrl, BaseModel
 
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
-from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.mcp_specs import MCPPromptArgument, MCPPromptSpec, MCPResourceSpec
-from fairlib.core.message import Action
 from fairlib.core.sandbox import IsolationLevel
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import SideEffect, TextResult, ToolCallResult
-from fairlib.modules.action.executor import ToolExecutor
+from fairlib.core.types import SideEffect, TextResult, ToolRunContext
 from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
     SafeCalculatorTool,
 )
+from fairlib.modules.mcp.server import mcp_server
 from fairlib.modules.mcp.server.mcp_server import MCPServer
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 
+@asynccontextmanager
+async def _serving(server: MCPServer) -> AsyncIterator[ClientSession]:
+    """A client session on server.arun, stdio swapped for in-memory streams.
+
+    Only the transport is replaced: arun and the SDK's own server.run are the
+    ones a real client reaches, so each handler runs in the task the SDK starts
+    for its request.
+    """
+    async with create_client_server_memory_streams() as (client, served):
+
+        @asynccontextmanager
+        async def in_memory_stdio() -> AsyncIterator[Any]:
+            yield served
+
+        with patch.object(mcp_server, "stdio_server", in_memory_stdio):
+            async with asyncio.TaskGroup() as group:
+                serving = group.create_task(server.arun())
+                try:
+                    async with ClientSession(*client) as session:
+                        await session.initialize()
+                        yield session
+                finally:
+                    serving.cancel()
+
+
 async def _call(server: MCPServer, name: str, arguments: dict) -> types.CallToolResult:
     """Call a server tool as an MCP client does, over in-memory streams."""
-    from mcp.shared.memory import create_connected_server_and_client_session
-
-    async with create_connected_server_and_client_session(server._server) as session:
+    async with _serving(server) as session:
         return await session.call_tool(name, arguments)
 
 
@@ -115,13 +144,11 @@ async def test_error_text_is_bounded():
 
 async def _call_through_client(name: str, arguments: dict):
     """Call a fairlib server tool from a fairlib client over in-memory streams."""
-    from mcp.shared.memory import create_connected_server_and_client_session
-
     from fairlib import MCPServerConfig
     from fairlib.modules.mcp.client.mcp_client import MCPClient
 
     client = MCPClient(MCPServerConfig(name="local", transport="stdio", command="x"))
-    async with create_connected_server_and_client_session(_server()._server) as session:
+    async with _serving(_server()) as session:
         client.session = session
         client._connected = True
         # The in-memory session wraps anything raised inside it in a task
@@ -139,8 +166,6 @@ async def test_client_reads_a_successful_result_as_text():
 
 @pytest.mark.asyncio
 async def test_client_raises_typed_on_a_server_reported_tool_error():
-    from fairlib.core.errors import ToolInvocationError
-
     outcome = await _call_through_client("safe_calculator", {"expression": "2 +"})
     assert type(outcome) is ToolInvocationError
     assert outcome.tool_name == "safe_calculator"
@@ -150,7 +175,6 @@ async def test_client_raises_typed_on_a_server_reported_tool_error():
 @pytest.mark.asyncio
 async def test_client_bounds_a_server_reported_error_text():
     from fairlib import MCPServerConfig
-    from fairlib.core.errors import ToolInvocationError
     from fairlib.modules.mcp.client.mcp_client import MCPClient
 
     class FakeSession:
@@ -206,9 +230,7 @@ async def test_a_key_the_published_schema_closes_is_refused_by_a_standard_valida
 
 
 async def _with_session(server: MCPServer, use):
-    from mcp.shared.memory import create_connected_server_and_client_session
-
-    async with create_connected_server_and_client_session(server._server) as session:
+    async with _serving(server) as session:
         return await use(session)
 
 
@@ -279,70 +301,16 @@ def test_two_prompts_with_one_name_are_refused():
         MCPServer(_executor(), prompts=[spec, spec])
 
 
-class _RecordingExecutor(AbstractToolExecutor):
-    """An executor of the adopter's own: it records each call and answers it."""
+class _RecordingExecutor(ToolExecutor):
+    """An executor that records each call and answers it, so a test reads what was asked."""
 
     def __init__(self, registry: ToolRegistry) -> None:
-        self._registry = registry
-        self.security_manager = BasicSecurityManager()
+        super().__init__(registry, BasicSecurityManager())
         self.calls: List[Tuple[str, object]] = []
-
-    @property
-    def tool_registry(self) -> ToolRegistry:
-        return self._registry
 
     async def aexecute(self, tool_name: str, tool_input: object) -> str:
         self.calls.append((tool_name, tool_input))
         return "answered by the adopter's executor"
-
-    async def aexecute_batch(
-        self,
-        calls: Sequence[Action],
-        *,
-        step: Optional[int] = None,
-        call_indices: Optional[Sequence[int]] = None,
-        original_batch_size: Optional[int] = None,
-    ) -> List[ToolCallResult]:
-        raise NotImplementedError
-
-
-class _RegistryReadsAs(_RecordingExecutor):
-    """An executor whose tool_registry answers with a value it is given."""
-
-    def __init__(self, answer: Any) -> None:
-        super().__init__(ToolRegistry())
-        self._answer = answer
-
-    @property
-    def tool_registry(self) -> ToolRegistry:
-        return self._answer
-
-
-class _RegistryRaises(_RecordingExecutor):
-    """An executor whose tool_registry raises an untyped exception."""
-
-    def __init__(self) -> None:
-        super().__init__(ToolRegistry())
-
-    @property
-    def tool_registry(self) -> ToolRegistry:
-        raise RuntimeError("the registry is gone")
-
-
-class _RegistryRaisesTyped(_RecordingExecutor):
-    """An executor whose tool_registry raises a fairlib error of its own."""
-
-    def __init__(self) -> None:
-        super().__init__(ToolRegistry())
-
-    @property
-    def tool_registry(self) -> ToolRegistry:
-        raise ToolInvocationError("the registry is locked", tool_name="registry")
-
-
-def test_a_fairlib_error_from_the_registry_read_passes_on() -> None:
-    with pytest.raises(ToolInvocationError, match="the registry is locked"):
-        MCPServer(_RegistryRaisesTyped())
 
 
 def test_the_executor_is_a_required_argument() -> None:
@@ -356,24 +324,12 @@ def test_the_executor_is_a_required_argument() -> None:
     ids=["none", "a-registry", "an-object"],
 )
 def test_a_value_that_is_not_an_executor_is_refused(value: object) -> None:
-    with pytest.raises(ConfigurationError, match="AbstractToolExecutor") as info:
+    with pytest.raises(ConfigurationError, match="ToolExecutor") as info:
         MCPServer(value)
     assert str(info.value).endswith(
         "; wrap a registry in one, for example "
         "MCPServer(ToolExecutor(registry, BasicSecurityManager()))"
     )
-
-
-@pytest.mark.parametrize(
-    "executor",
-    [_RegistryReadsAs(None), _RegistryReadsAs(object()), _RegistryRaises()],
-    ids=["none", "an-object", "raises"],
-)
-def test_an_executor_whose_registry_is_not_a_registry_is_refused(
-    executor: AbstractToolExecutor,
-) -> None:
-    with pytest.raises(ConfigurationError, match="tool_registry"):
-        MCPServer(executor)
 
 
 @pytest.mark.asyncio
@@ -396,6 +352,147 @@ async def test_a_call_is_dispatched_through_the_given_executor() -> None:
     assert result.isError is False
     assert result.content[0].text == "answered by the adopter's executor"
     assert executor.calls == [("safe_calculator", {"expression": "1"})]
+
+
+class _RunStartRecorder(SafeCalculatorTool):
+    """A calculator that records each run it is started in."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.run_ids: List[str] = []
+
+    def on_run_start(self, context: ToolRunContext) -> None:
+        self.run_ids.append(context.run_id)
+
+
+class _CountingManager(BasicSecurityManager):
+    """Counts the runs it begins."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.begun = 0
+
+    def begin_run(self) -> None:
+        self.begun += 1
+        super().begin_run()
+
+
+@pytest.mark.asyncio
+async def test_one_run_of_the_executor_spans_every_call_of_a_server() -> None:
+    tool = _RunStartRecorder()
+    manager = _CountingManager()
+    server = MCPServer(_executor(tool, security_manager=manager))
+    async with _serving(server) as session:
+        for _ in range(3):
+            result = await session.call_tool(tool.name, {"expression": "1 + 1"})
+            assert result.isError is False, result.content[0].text
+    assert manager.begun == 1
+    assert len(tool.run_ids) == 1
+
+
+class _ExternalInput(BaseModel):
+    text: str
+
+
+class _ExternalTool(AbstractTool):
+    """An EXTERNAL tool that counts the calls that reach it."""
+
+    name = "external"
+    description = "Sends a text somewhere outside."
+    input_schema = _ExternalInput
+    output_schema = TextResult
+    side_effect = SideEffect.EXTERNAL
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reached = 0
+
+    async def acall(self, tool_input: _ExternalInput) -> TextResult:
+        self.reached += 1
+        return TextResult(result=tool_input.text)
+
+
+@pytest.mark.asyncio
+async def test_the_external_ceiling_bounds_a_client_across_its_calls() -> None:
+    """A ceiling of 2 stops the third call, through the SDK's own server.run."""
+    tool = _ExternalTool()
+    manager = BasicSecurityManager()
+    manager.set_external_tool_ceiling(2)
+    server = MCPServer(_executor(tool, security_manager=manager))
+    async with _serving(server) as session:
+        results = [
+            await session.call_tool(tool.name, {"text": "sent"}) for _ in range(4)
+        ]
+    assert [result.isError for result in results] == [False, False, True, True]
+    assert tool.reached == 2
+    assert "ceiling" in results[2].content[0].text
+
+
+@pytest.mark.asyncio
+async def test_a_spent_ceiling_stays_spent_for_a_later_client_session() -> None:
+    """The run is the server's, so a second session on it starts with what is left."""
+    tool = _ExternalTool()
+    manager = BasicSecurityManager()
+    manager.set_external_tool_ceiling(1)
+    executor = _executor(tool, security_manager=manager)
+    server = MCPServer(executor)
+    async with executor.run():
+        for expected in (False, True):
+            async with create_connected_server_and_client_session(
+                server._server
+            ) as session:
+                result = await session.call_tool(tool.name, {"text": "sent"})
+            assert result.isError is expected
+    assert tool.reached == 1
+
+
+@pytest.mark.asyncio
+async def test_a_handler_runs_inside_the_run_arun_opened() -> None:
+    """A handler is a task the SDK starts, and it inherits the active run."""
+    result = await _call(_server(), "safe_calculator", {"expression": "2 + 3"})
+    assert result.isError is False, result.content[0].text
+    assert "outside a run" not in result.content[0].text
+
+
+@pytest.mark.asyncio
+async def test_a_call_outside_a_run_is_refused_and_the_tool_does_not_run(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Serving the handlers without arun opens no run, so no tool is dispatched."""
+    tool = _ExternalTool()
+    server = MCPServer(_executor(tool))
+    with caplog.at_level(
+        logging.WARNING, logger="fairlib.modules.mcp.server.mcp_server"
+    ):
+        async with create_connected_server_and_client_session(
+            server._server
+        ) as session:
+            result = await session.call_tool(tool.name, {"text": "sent"})
+    assert result.isError is True
+    assert result.content[0].text == (
+        "Error executing tool 'external': refused by the server's security "
+        "configuration"
+    )
+    assert tool.reached == 0
+    assert "outside a run" in caplog.text
+
+
+def _no_transport() -> None:
+    """A stdio_server that fails the test if a server opens its transport."""
+    pytest.fail("the transport opened for a run that could not start")
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_cannot_start_fails_at_server_start_typed() -> None:
+    class _FailsToStart(SafeCalculatorTool):
+        def on_run_start(self, context: ToolRunContext) -> None:
+            raise RuntimeError("cannot start")
+
+    server = MCPServer(_executor(_FailsToStart()))
+    with patch.object(mcp_server, "stdio_server", _no_transport):
+        with pytest.raises(ToolInvocationError, match="cannot start") as info:
+            await server.arun()
+    assert info.value.tool_name == "safe_calculator"
 
 
 @pytest.mark.asyncio
@@ -437,7 +534,7 @@ async def test_an_egress_refusal_reaches_the_client_as_a_tool_error() -> None:
 
 
 class _AnsweringExecutor(_RecordingExecutor):
-    """An adopter's executor whose aexecute answers with what behaviour does."""
+    """An executor whose aexecute answers with what behaviour does."""
 
     def __init__(self, behaviour: Callable[[], object]) -> None:
         registry = ToolRegistry()
@@ -470,9 +567,8 @@ def _raise_unrenderable() -> object:
     [
         (_raise_long, "Tool 'safe_calculator' raised: xxx"),
         (_raise_unrenderable, "<unrenderable _UnrenderableError>"),
-        (lambda: None, "the executor returned a NoneType, not a str."),
     ],
-    ids=["long-untyped-raise", "unrenderable-raise", "returns-none"],
+    ids=["long-untyped-raise", "unrenderable-raise"],
 )
 async def test_an_adopter_executors_failure_reaches_the_client_as_a_bounded_tool_error(
     behaviour: Callable[[], object], expected: str
@@ -583,34 +679,6 @@ def test_an_executor_with_no_security_manager_is_refused() -> None:
         "an MCP server faces external clients; give its executor a security "
         "manager, for example ToolExecutor(registry, BasicSecurityManager())"
     )
-
-
-class _ManagerReadRaises(_RecordingExecutor):
-    """An executor whose security_manager read raises what it is given."""
-
-    def __init__(self, error: Exception) -> None:
-        super().__init__(ToolRegistry())
-        self._error = error
-
-    @property
-    def security_manager(self) -> Optional[AbstractSecurityManager]:  # type: ignore[override]
-        raise self._error
-
-    @security_manager.setter
-    def security_manager(self, value: Optional[AbstractSecurityManager]) -> None:
-        pass
-
-
-def test_an_untyped_raise_reading_the_security_manager_is_refused() -> None:
-    with pytest.raises(ConfigurationError, match="security_manager") as info:
-        MCPServer(_ManagerReadRaises(RuntimeError("the manager is gone")))
-    assert "RuntimeError: the manager is gone" in str(info.value)
-
-
-def test_a_fairlib_error_reading_the_security_manager_passes_on() -> None:
-    error = ToolInvocationError("the manager is locked", tool_name="manager")
-    with pytest.raises(ToolInvocationError, match="the manager is locked"):
-        MCPServer(_ManagerReadRaises(error))
 
 
 class _BagReadRaises(BasicSecurityManager):

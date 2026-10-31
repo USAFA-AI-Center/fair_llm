@@ -15,9 +15,9 @@ from typing import Tuple, Union
 import pytest
 
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, ToolOutput
-from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.edit_file import (
     EditFileInput,
     EditFileTool,
@@ -36,6 +36,7 @@ from fairlib.modules.action.tools.builtin_tools.write_file import (
     WriteFileTool,
 )
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from tests.dispatching import dispatch_one
 
 
 @pytest.fixture()
@@ -1735,7 +1736,8 @@ async def test_write_file_allowed_under_egress_allowlist(tree: Path) -> None:
     registry.register_tool(WriteFileTool(tree))
     mgr = BasicSecurityManager(allowed_egress=[("api.openai.com", 443)])
     ex = ToolExecutor(registry, security_manager=mgr)
-    observation = await ex.aexecute(
+    observation = await dispatch_one(
+        ex,
         "write_file",
         {"path": "allowlisted.txt", "content": "ok"},
     )

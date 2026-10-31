@@ -43,9 +43,9 @@ from fairlib.core.interfaces.security import (
     bounded_tool_request,
 )
 from fairlib.core.sandbox import IsolationLevel
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect
-from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools import shell_tool as shell_mod
 from fairlib.modules.action.tools.builtin_tools.shell_tool import (
     DEFAULT_SHELL_EXECUTABLES,
@@ -55,6 +55,7 @@ from fairlib.modules.action.tools.builtin_tools.shell_tool import (
 )
 from fairlib.modules.security import bounded_io
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from tests.dispatching import dispatch_one
 from tests.modules.conftest import (
     PATIENCE_SECONDS,
     _force_kill,
@@ -102,7 +103,7 @@ def _shell(executor: ToolExecutor, command: str, timeout: Optional[int] = None) 
     payload: dict[str, Any] = {"command": command}
     if timeout is not None:
         payload["timeout"] = timeout
-    return asyncio.run(executor.aexecute("shell", payload))
+    return asyncio.run(dispatch_one(executor, "shell", payload))
 
 
 def _marker() -> str:
@@ -419,7 +420,7 @@ def test_no_manager_refuses(root):
     registry = ToolRegistry()
     registry.register_tool(ShellTool(root))
     with pytest.raises(ToolInvocationError) as caught:
-        asyncio.run(ToolExecutor(registry).aexecute("shell", {"command": "echo"}))
+        asyncio.run(dispatch_one(ToolExecutor(registry), "shell", {"command": "echo"}))
     assert isinstance(caught.value.__cause__, SandboxUnavailableError)
 
 

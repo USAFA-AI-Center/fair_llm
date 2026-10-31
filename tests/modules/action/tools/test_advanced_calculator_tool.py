@@ -622,11 +622,12 @@ from fairlib.core.sandbox import (
     ComputeBounds,
     IsolationLevel,
 )
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ModelDescription
-from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.agent.factory import AgentFactory
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from tests.dispatching import dispatch_batch, dispatch_one
 from tests.modules.conftest import _wait_group_gone, linux_only
 
 # One input of each outcome the tool has: a derivative, an indefinite and a
@@ -765,7 +766,9 @@ class TestAMemoryErrorInProcess:
 
         monkeypatch.setattr(module, "diff", exhausted)
         with pytest.raises(ToolInvocationError) as info:
-            asyncio.run(_executor(None).aexecute("advanced_calculus_tool", _SIMPLE))
+            asyncio.run(
+                dispatch_one(_executor(None), "advanced_calculus_tool", _SIMPLE)
+            )
         assert info.value.tool_name == "advanced_calculus_tool"
         assert type(info.value.__cause__) is MemoryError
 
@@ -779,7 +782,9 @@ class TestAMemoryErrorInProcess:
 
         monkeypatch.setattr(AdvancedCalculusTool, "_build", exhausted)
         with pytest.raises(ToolInvocationError) as info:
-            asyncio.run(_executor(None).aexecute("advanced_calculus_tool", _SIMPLE))
+            asyncio.run(
+                dispatch_one(_executor(None), "advanced_calculus_tool", _SIMPLE)
+            )
         assert type(info.value.__cause__) is MemoryError
 
 
@@ -790,7 +795,7 @@ def _executor(manager) -> ToolExecutor:
 
 
 def _dispatch(executor: ToolExecutor, request: CalculusInput) -> str:
-    return asyncio.run(executor.aexecute("advanced_calculus_tool", _wire(request)))
+    return asyncio.run(dispatch_one(executor, "advanced_calculus_tool", _wire(request)))
 
 
 def _dispatched(executor: ToolExecutor, request: CalculusInput) -> tuple:
@@ -800,7 +805,8 @@ def _dispatched(executor: ToolExecutor, request: CalculusInput) -> tuple:
 class TestTheExecutorReadsTheFields:
     def test_a_model_written_call_with_number_bounds_is_answered(self):
         observation = asyncio.run(
-            _executor(None).aexecute(
+            dispatch_one(
+                _executor(None),
                 "advanced_calculus_tool",
                 {
                     "operation": "integral",
@@ -861,7 +867,7 @@ class TestTheExecutorReadsTheFields:
         registry.register_tool(AdvancedCalculusTool())
         executor = ToolExecutor(registry, events=bus)
         call = Action(tool_name="advanced_calculus_tool", tool_input=tool_input)
-        [result] = asyncio.run(executor.aexecute_batch([call]))
+        [result] = asyncio.run(dispatch_batch(executor, [call]))
         assert calls == []
         assert result.succeeded is False
         assert type(result.error) is ToolInputValidationError
@@ -893,7 +899,7 @@ class TestTheBoundedChild:
             )
         )
         observation = asyncio.run(
-            agent.tool_executor.aexecute("advanced_calculus_tool", _wire(_SIMPLE))
+            dispatch_one(agent.tool_executor, "advanced_calculus_tool", _wire(_SIMPLE))
         )
         assert ("answer", observation) == _in_process(_SIMPLE)
         assert len(spawned) == 1

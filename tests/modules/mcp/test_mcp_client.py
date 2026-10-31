@@ -20,6 +20,7 @@ import pytest
 
 from fairlib import MCPServerConfig
 from fairlib.core.errors import MCPError
+from tests.dispatching import dispatch_one
 
 
 def _fields_by_key(model):
@@ -699,8 +700,8 @@ class TestMCPToolAdapter:
             from pydantic import ValidationError
 
             from fairlib.core.errors import ToolInputValidationError
+            from fairlib.core.tool_executor import ToolExecutor
             from fairlib.core.tool_registry import ToolRegistry
-            from fairlib.modules.action.executor import ToolExecutor
             from fairlib.modules.mcp.client.mcp_client import MCP_INSTALLED
             from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
 
@@ -734,9 +735,9 @@ class TestMCPToolAdapter:
                 registry.register_tool(adapter)
                 executor = ToolExecutor(registry)
                 with pytest.raises(ToolInputValidationError):
-                    asyncio.run(executor.aexecute("t", {"smuggled": "x"}))
+                    asyncio.run(dispatch_one(executor, "t", {"smuggled": "x"}))
                 assert calls == [{}]
-                asyncio.run(executor.aexecute("t", {}))
+                asyncio.run(dispatch_one(executor, "t", {}))
                 assert calls == [{}, {}]
 
         except ImportError:

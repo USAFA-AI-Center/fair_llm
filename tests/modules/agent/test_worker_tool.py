@@ -28,10 +28,11 @@ from fairlib.core.errors import (
 )
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.message import Action
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, WorkerSummaryResult
-from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.agent.worker_tool import WorkerAgentTool, WorkerSubtaskInput
+from tests.dispatching import dispatch_batch
 
 
 class _EchoWorker(BaseAgent):
@@ -275,7 +276,7 @@ def test_non_str_return_surfaces_as_failed_result_through_executor():
     executor = ToolExecutor(registry)
 
     results = asyncio.run(
-        executor.aexecute_batch([Action("broken", {"subtask": "task"})])
+        dispatch_batch(executor, [Action("broken", {"subtask": "task"})])
     )
 
     assert not results[0].succeeded
@@ -306,7 +307,7 @@ def test_empty_worker_answer_surfaces_as_failed_result_through_executor():
     executor = ToolExecutor(registry)
 
     results = asyncio.run(
-        executor.aexecute_batch([Action("editor", {"subtask": "task"})])
+        dispatch_batch(executor, [Action("editor", {"subtask": "task"})])
     )
 
     assert not results[0].succeeded
@@ -323,7 +324,7 @@ def test_a_subtask_object_runs_through_the_real_executor():
     executor = ToolExecutor(registry)
 
     results = asyncio.run(
-        executor.aexecute_batch([Action("echo_worker", {"subtask": "hi"})])
+        dispatch_batch(executor, [Action("echo_worker", {"subtask": "hi"})])
     )
 
     assert results[0].succeeded
@@ -339,11 +340,12 @@ def test_raising_worker_becomes_failed_result_not_a_raise():
     executor = ToolExecutor(registry)
 
     results = asyncio.run(
-        executor.aexecute_batch(
+        dispatch_batch(
+            executor,
             [
                 Action("fragile", {"subtask": "task a"}),
                 Action("sibling", {"subtask": "task b"}),
-            ]
+            ],
         )
     )
 
@@ -483,9 +485,9 @@ def test_attenuation_rejects_widening_worker_bag():
 def test_attenuation_installs_child_bag_on_worker_executor():
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.interfaces.tools import AbstractTool
+    from fairlib.core.tool_executor import ToolExecutor
     from fairlib.core.tool_registry import ToolRegistry
     from fairlib.core.types import StringInput, TextResult
-    from fairlib.modules.action.executor import ToolExecutor
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
     class _OkTool(AbstractTool):
@@ -532,9 +534,9 @@ def test_attenuation_does_not_mutate_shared_parent_security_manager():
     """Regression: child bag install must not rewrite the parent's grants."""
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.interfaces.tools import AbstractTool
+    from fairlib.core.tool_executor import ToolExecutor
     from fairlib.core.tool_registry import ToolRegistry
     from fairlib.core.types import StringInput, TextResult
-    from fairlib.modules.action.executor import ToolExecutor
     from fairlib.modules.agent.worker_manager import _propagate_security_manager
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
@@ -604,6 +606,7 @@ def test_default_requested_bag_empty_paths_hosts_and_worker_model():
     from fairlib.core.interfaces.llm import AbstractChatModel
     from fairlib.core.interfaces.tools import AbstractTool
     from fairlib.core.message import Message
+    from fairlib.core.tool_executor import ToolExecutor
     from fairlib.core.tool_registry import ToolRegistry
     from fairlib.core.types import (
         ModelCapabilities,
@@ -611,7 +614,6 @@ def test_default_requested_bag_empty_paths_hosts_and_worker_model():
         StringInput,
         TextResult,
     )
-    from fairlib.modules.action.executor import ToolExecutor
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
     class _Echo(AbstractTool):
@@ -872,9 +874,9 @@ def test_nested_worker_cannot_recover_tool_absent_from_delegator():
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.errors import CapabilityAttenuationError
     from fairlib.core.interfaces.tools import AbstractTool
+    from fairlib.core.tool_executor import ToolExecutor
     from fairlib.core.tool_registry import ToolRegistry
     from fairlib.core.types import StringInput, TextResult
-    from fairlib.modules.action.executor import ToolExecutor
     from fairlib.modules.agent.worker_manager import _wire_isolation, _worker_ceilings
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 

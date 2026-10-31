@@ -38,6 +38,7 @@ from fairlib.core.message import (
     ToolCallBatch,
     observation_text,
 )
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     SideEffect,
@@ -46,7 +47,6 @@ from fairlib.core.types import (
     ToolCallResult,
     ToolOutput,
 )
-from fairlib.modules.action.executor import ToolExecutor
 
 
 def _real_read_tool(tool_name):
@@ -203,34 +203,6 @@ def test_real_executor_emits_per_call_events_when_wired_only_to_agent(mock_compo
     assert all(e.succeeded for e in post)
 
 
-def test_non_emitting_executor_is_accepted_and_stays_silent(mock_components):
-    # An executor that emits no events keeps the ABC no-op bind_event_bus
-    # default and has no event_bus of its own; the agent binds its bus in and
-    # accepts it (it has nothing to make observable), never rejecting it.
-    from fairlib.core.interfaces.executor import AbstractToolExecutor
-    from fairlib.modules.agent.simple_agent import SimpleAgent
-
-    class _NonEmittingExecutor(AbstractToolExecutor):
-        @property
-        def tool_registry(self):
-            return ToolRegistry()
-
-        async def aexecute(self, tool_name, tool_input):
-            return "obs"
-
-        async def aexecute_batch(self, calls, **kwargs):
-            return [_result(c.tool_name) for c in calls]
-
-    agent = SimpleAgent(
-        llm=mock_components["llm"],
-        planner=mock_components["planner"],
-        tool_executor=_NonEmittingExecutor(),
-        memory=mock_components["memory"],
-        events=AgentEventBus(),
-    )
-    assert agent.tool_executor.event_bus is None
-
-
 def test_batch_path_defers_events_to_executor_when_bus_shared(
     mock_components, build_agent
 ):
@@ -238,25 +210,13 @@ def test_batch_path_defers_events_to_executor_when_bus_shared(
     pre = []
     bus.subscribe(ToolCallPreEvent, pre.append)
 
-    class _SharedBusExecutor:
-        # Quacks like an executor whose event_bus IS the agent's bus; emits
-        # nothing itself so any Pre event seen here is the loop double-emitting.
-        security_manager = None
-
-        def __init__(self, bus):
-            self.event_bus = bus
-
-        def start_run(self, context):
-            # No tools are registered, so a run starts nothing.
-            pass
-
-        async def aexecute(self, tool_name, tool_input):
-            return "obs"
-
+    class _SharedBusExecutor(ToolExecutor):
+        # An executor whose event_bus IS the agent's bus; emits nothing itself
+        # so any Pre event seen here is the loop double-emitting.
         async def aexecute_batch(self, calls, **kwargs):
             return [_result(c.tool_name) for c in calls]
 
-    mock_components["tool_executor"] = _SharedBusExecutor(bus)
+    mock_components["tool_executor"] = _SharedBusExecutor(ToolRegistry(), events=bus)
     agent = build_agent(mock_components, events=bus)
     batch = ToolCallBatch(
         thought=Thought(text="t"),
@@ -272,21 +232,11 @@ def test_batch_path_defers_events_to_executor_when_bus_shared(
 
 
 def test_constructor_raises_on_mismatched_event_buses(mock_components, build_agent):
-    class _OtherBusExecutor:
-        security_manager = None
-
-        def __init__(self):
-            self.event_bus = AgentEventBus()
-
-        async def aexecute(self, tool_name, tool_input):
-            return "obs"
-
-        async def aexecute_batch(self, calls):
-            return []
-
     from fairlib.core.errors import ConfigurationError
 
-    mock_components["tool_executor"] = _OtherBusExecutor()
+    mock_components["tool_executor"] = ToolExecutor(
+        ToolRegistry(), events=AgentEventBus()
+    )
     with pytest.raises(ConfigurationError):
         build_agent(mock_components, events=AgentEventBus())
     mock_components["llm"].bind_event_bus.assert_not_called()
@@ -558,48 +508,6 @@ def test_malformed_plan_result_takes_corrective_reprompt_path(
 
     assert result == "done"
     assert len(parse_events) == 1
-
-
-def test_short_batch_results_raise_configuration_error(mock_components, build_agent):
-    """An executor that breaks the 1:1 results contract fails the turn loudly
-    instead of committing an unbalanced history."""
-    from fairlib.core.errors import ConfigurationError
-
-    agent = build_agent(mock_components)
-    batch = ToolCallBatch(
-        thought=Thought(text="t"),
-        actions=(Action("a", {"input": "x"}), Action("b", {"input": "y"})),
-    )
-    mock_components["planner"].aplan = AsyncMock(return_value=batch)
-    mock_components["tool_executor"].aexecute_batch = AsyncMock(
-        return_value=[_result("a")]
-    )
-
-    with pytest.raises(ConfigurationError):
-        asyncio.run(agent.arun("go"))
-
-
-def test_batch_dispatch_untyped_raise_becomes_configuration_error(
-    mock_components,
-    build_agent,
-):
-    """An executor whose aexecute_batch raises an untyped error crosses the
-    fairlib boundary as a typed ConfigurationError, never a raw exception."""
-    from fairlib.core.errors import ConfigurationError
-
-    agent = build_agent(mock_components)
-    batch = ToolCallBatch(
-        thought=Thought(text="t"),
-        actions=(Action("a", {"input": "x"}), Action("b", {"input": "y"})),
-    )
-    mock_components["planner"].aplan = AsyncMock(return_value=batch)
-    mock_components["tool_executor"].aexecute_batch = AsyncMock(
-        side_effect=KeyError("untyped boom")
-    )
-
-    with pytest.raises(ConfigurationError) as excinfo:
-        asyncio.run(agent.arun("go"))
-    assert isinstance(excinfo.value.__cause__, KeyError)
 
 
 def test_real_executor_batch_events_carry_call_index_and_pre_precedes_post(

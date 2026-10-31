@@ -21,6 +21,7 @@ from fairlib.core.message import (
     TextBlock,
     observation_text,
 )
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     ReplyFormat,
@@ -29,9 +30,9 @@ from fairlib.core.types import (
     TextResult,
     ToolOutput,
 )
-from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.memory.summarization import _is_observation, _sanitize_history
 from fairlib.modules.planning.react_planner import ReActPlanner
+from tests.dispatching import dispatch_batch
 
 
 class _MinimalPlanner(AbstractPlanner):
@@ -145,12 +146,13 @@ def test_a_one_action_planner_takes_the_interface_observation(reply_format):
 @pytest.mark.asyncio
 async def test_batch_threads_call_id_through_success_and_failure():
     executor = ToolExecutor(_registry())
-    results = await executor.aexecute_batch(
+    results = await dispatch_batch(
+        executor,
         [
             Action("echo_tool", {"input": "hi"}, call_id="call_1"),
             Action("fail_tool", {"input": "x"}, call_id="call_2"),
             Action("echo_tool", {"input": "unkeyed"}),
-        ]
+        ],
     )
     assert [r.call_id for r in results] == ["call_1", "call_2", None]
     assert [r.succeeded for r in results] == [True, False, True]

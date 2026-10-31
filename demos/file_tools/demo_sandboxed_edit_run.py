@@ -286,21 +286,24 @@ async def main():
         bagless.bind_event_bus(reader_bus)
         reader_executor = ToolExecutor(reader_registry, bagless, events=reader_bus)
         print(f"No bag; read_file declares {reader.path_grants}.")
-        text = await reader_executor.aexecute(
-            "read_file", {"path": "app/calculator.py"}
-        )
-        print(f"Isolated read_file of app/calculator.py with no bag:\n{text}")
+        async with reader_executor.run():
+            text = await reader_executor.aexecute(
+                "read_file", {"path": "app/calculator.py"}
+            )
+            print(f"Isolated read_file of app/calculator.py with no bag:\n{text}")
 
-        with tempfile.TemporaryDirectory() as elsewhere:
-            outside = Path(elsewhere).resolve() / "secret.txt"
-            outside.write_text("Outside the root; never read.\n")
-            escape = f"../{outside.parent.name}/secret.txt"
-            print(f"\nIsolated read_file of {escape!r}, outside the root, with no bag:")
-            try:
-                await reader_executor.aexecute("read_file", {"path": escape})
-                print("  read (this line should never print)")
-            except FairlibError as exc:
-                print(f"  refused: {type(exc).__name__}: {exc}")
+            with tempfile.TemporaryDirectory() as elsewhere:
+                outside = Path(elsewhere).resolve() / "secret.txt"
+                outside.write_text("Outside the root; never read.\n")
+                escape = f"../{outside.parent.name}/secret.txt"
+                print(
+                    f"\nIsolated read_file of {escape!r}, outside the root, with no bag:"
+                )
+                try:
+                    await reader_executor.aexecute("read_file", {"path": escape})
+                    print("  read (this line should never print)")
+                except FairlibError as exc:
+                    print(f"  refused: {type(exc).__name__}: {exc}")
 
 
 if __name__ == "__main__":

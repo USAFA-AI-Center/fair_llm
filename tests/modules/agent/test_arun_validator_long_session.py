@@ -29,6 +29,8 @@ from fairlib import (
     AgentEventBus,
     MemorySummarizedEvent,
     ResponseRepeatEvent,
+    ToolExecutor,
+    ToolRegistry,
     Verdict,
 )
 from fairlib.core.errors import PromptConfigurationUnsupportedError
@@ -109,27 +111,6 @@ class _ScriptedPlanner:
         return Message.assistant(thought.text)
 
 
-class _NoopExecutor:
-    """The ReAct loop never fires a tool in this test (planner returns
-    FinalAnswer immediately), so the executor needs no behavior.
-    """
-
-    security_manager = None
-
-    def execute(self, tool_name, tool_input):  # pragma: no cover
-        return ""
-
-    def bind_event_bus(self, bus):
-        # No-op, matching the AbstractToolExecutor default. The agent binds
-        # its bus into every collaborator it owns; a non-emitting executor
-        # accepts and ignores it.
-        pass
-
-    def start_run(self, context):
-        # No tools are registered, so a run starts nothing.
-        pass
-
-
 @pytest.mark.asyncio
 async def test_60_turn_adversarial_session_with_validator_recovery():
     """Run a 60-turn agent session; on turns 30 and 50 the validator
@@ -172,7 +153,7 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
     agent = SimpleAgent(
         llm=agent_llm,
         planner=_ScriptedPlanner(),
-        tool_executor=_NoopExecutor(),
+        tool_executor=ToolExecutor(ToolRegistry()),
         memory=memory,
         max_steps=2,
         events=bus,

@@ -16,6 +16,7 @@ from fairlib.core.message import (
     Thought,
     ToolCallBatch,
 )
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_observations import synthetic_tool_observation
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
@@ -25,7 +26,7 @@ from fairlib.core.types import (
     ToolCallResult,
     ToolOutput,
 )
-from fairlib.modules.action.executor import ToolExecutor
+from tests.dispatching import dispatch_batch, dispatch_one
 
 
 def test_a_call_that_never_ran_says_so_and_that_no_result_exists():
@@ -77,7 +78,7 @@ def _executor_with(*tools) -> ToolExecutor:
 def test_executor_none_render_raises_typed_failure():
     ex = _executor_with(_NoneRenderTool())
     with pytest.raises(ToolInvocationError) as excinfo:
-        asyncio.run(ex.aexecute("null_render", {"input": "hello"}))
+        asyncio.run(dispatch_one(ex, "null_render", {"input": "hello"}))
     assert "no result from it" in str(excinfo.value).lower()
     assert "Tool 'null_render' gave no result" in str(excinfo.value)
     assert excinfo.value.tool_name == "null_render"
@@ -86,7 +87,9 @@ def test_executor_none_render_raises_typed_failure():
 def test_executor_batch_none_render_marks_failure():
     ex = _executor_with(_NoneRenderTool())
     results = asyncio.run(
-        ex.aexecute_batch([Action(tool_name="null_render", tool_input={"input": "hi"})])
+        dispatch_batch(
+            ex, [Action(tool_name="null_render", tool_input={"input": "hi"})]
+        )
     )
     assert len(results) == 1
     assert "no result from it" in results[0].observation.lower()

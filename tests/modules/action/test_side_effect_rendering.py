@@ -10,6 +10,7 @@ from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolBatchScheduledEvent
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Action
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     SideEffect,
@@ -18,7 +19,7 @@ from fairlib.core.types import (
     ToolCallResult,
     ToolOutput,
 )
-from fairlib.modules.action.executor import ToolExecutor
+from tests.dispatching import dispatch_batch
 
 
 class _DeclaringTool(AbstractTool):
@@ -52,7 +53,7 @@ async def _dispatch(
         parallel_read_only=parallel_read_only,
         max_parallel_tools=8,
     )
-    results = await executor.aexecute_batch(_calls("a", "b"))
+    results = await dispatch_batch(executor, _calls("a", "b"))
     return results, scheduled
 
 

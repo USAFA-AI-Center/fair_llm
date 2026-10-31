@@ -1,14 +1,15 @@
 # <NOT_REVIEWED>
-"""The run boundary on the tool contract: on_run_start and AbstractToolExecutor.start_run."""
+"""The run boundary on the tool contract: on_run_start and ToolExecutor.run."""
 
 from typing import List
 
+import pytest
 from pydantic import BaseModel
 
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, TextResult, ToolOutput, ToolRunContext
-from fairlib.modules.action.executor import ToolExecutor
 
 
 class _Input(BaseModel):
@@ -37,7 +38,8 @@ def test_on_run_start_by_default_does_nothing():
     assert tool.calls == 3
 
 
-def test_start_run_calls_every_registered_tool_in_registration_order():
+@pytest.mark.asyncio
+async def test_run_calls_every_registered_tool_in_registration_order():
     started: List[tuple] = []
 
     def recording(tool_name: str) -> AbstractTool:
@@ -53,5 +55,6 @@ def test_start_run_calls_every_registered_tool_in_registration_order():
     for tool_name in ("zeta", "alpha", "mid"):
         registry.register_tool(recording(tool_name))
     registry.register_tool(_PlainTool())
-    ToolExecutor(registry).start_run(ToolRunContext(run_id="run-7"))
+    async with ToolExecutor(registry).run(run_id="run-7"):
+        pass
     assert started == [("zeta", "run-7"), ("alpha", "run-7"), ("mid", "run-7")]

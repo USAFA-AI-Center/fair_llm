@@ -40,7 +40,6 @@ PROMOTED_NAMES = [
     "CellResult",
     "TaskResult",
     "write_report",
-    "AbstractToolExecutor",
     "MCPPromptArgument",
     "MCPPromptSpec",
     "MCPResourceSpec",
@@ -112,11 +111,10 @@ def test_the_evaluation_names_are_exported_from_the_root():
 
 def test_the_executor_settings_mcp_and_chunking_types_are_exported_from_the_root():
     """Each name at the root is the object its core module defines."""
-    from fairlib.core import config_schemas, mcp_specs
-    from fairlib.core.interfaces import chunking, executor
+    from fairlib.core import config_schemas, mcp_specs, tool_executor
+    from fairlib.core.interfaces import chunking
 
-    assert fairlib.AbstractToolExecutor is executor.AbstractToolExecutor
-    assert issubclass(fairlib.ToolExecutor, fairlib.AbstractToolExecutor)
+    assert fairlib.ToolExecutor is tool_executor.ToolExecutor
     assert fairlib.AppSettings is config_schemas.AppSettings
     assert type(fairlib.settings) is fairlib.AppSettings
     assert fairlib.MCPPromptArgument is mcp_specs.MCPPromptArgument

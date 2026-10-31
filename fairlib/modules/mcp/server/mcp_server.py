@@ -4,8 +4,10 @@
 MCP server that exposes fair_llm tools, prompts, and resources to external MCP
 clients such as Claude Desktop. Tool calls go through the executor the adopter
 passes, so a served tool gets that executor's security manager (its input
-scan, egress check, capability bag and isolation decision). The server starts
-no agent run, so no tool's on_run_start is called.
+scan, egress check, capability bag and isolation decision). A server's life is
+one run of that executor: a tool's on_run_start and the manager's begin_run
+fire once per server, not per call, so run-scoped tool state spans all of the
+server's clients, and a spent EXTERNAL call ceiling stays spent.
 """
 
 import asyncio
@@ -62,21 +64,19 @@ else:
         Tool = None
 
 from fairlib.core.errors import ConfigurationError, FairlibError, ToolInvocationError
-from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
 from fairlib.core.limits import (
     bounded,
     exact_isinstance,
-    exact_str,
     exception_text,
     exception_type_name,
     type_name,
 )
 from fairlib.core.log import get_logger
 from fairlib.core.mcp_specs import MCPPromptSpec, MCPResourceSpec
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_input_schema import input_json_schema
-from fairlib.core.tool_registry import ToolRegistry
 
 logger = get_logger(__name__)
 
@@ -88,55 +88,6 @@ _ERROR_TEXT_CHARS = 4000
 # refused; the refusal's detail names that configuration, so it stays in the
 # server's log.
 _SECURITY_REFUSAL_TEXT = "refused by the server's security configuration"
-
-
-def _registry_of(tool_executor: AbstractToolExecutor) -> ToolRegistry:
-    """The registry the executor dispatches from, read once and checked.
-
-    The property belongs to whoever wrote the executor, so its answer is
-    classified by its real type. A fairlib error it raises passes on; any
-    other raise is refused as a ConfigurationError.
-    """
-    try:
-        registry = tool_executor.tool_registry
-    except FairlibError:
-        raise
-    except Exception as exc:
-        raise ConfigurationError(
-            "MCPServer reads the tools it serves from tool_executor.tool_registry, "
-            f"which raised {exception_type_name(exc)}: {exception_text(exc)}"
-        ) from exc
-    if not exact_isinstance(registry, ToolRegistry):
-        raise ConfigurationError(
-            "MCPServer reads the tools it serves from tool_executor.tool_registry, "
-            f"which must be a ToolRegistry, not a {type_name(registry)}."
-        )
-    return registry
-
-
-def _require_security_manager(tool_executor: AbstractToolExecutor) -> None:
-    """Refuse an executor that holds no security manager.
-
-    The attribute belongs to whoever wrote the executor, so it is read as
-    the registry is: a fairlib error it raises passes on, any other raise is
-    refused as a ConfigurationError. Only None is refused, so a duck-typed
-    manager serves.
-    """
-    try:
-        manager = tool_executor.security_manager
-    except FairlibError:
-        raise
-    except Exception as exc:
-        raise ConfigurationError(
-            "MCPServer reads tool_executor.security_manager, which raised "
-            f"{exception_type_name(exc)}: {exception_text(exc)}"
-        ) from exc
-    if manager is None:
-        raise ConfigurationError(
-            "MCPServer refuses an executor with no security manager: an MCP "
-            "server faces external clients; give its executor a security "
-            "manager, for example ToolExecutor(registry, BasicSecurityManager())"
-        )
 
 
 def _specs(value: object, keyword: str, spec_type: type) -> Sequence[Any]:
@@ -216,7 +167,7 @@ class MCPServer:
 
     def __init__(
         self,
-        tool_executor: AbstractToolExecutor,
+        tool_executor: ToolExecutor,
         name: str = "fair_llm_tools",
         version: str = "1.0.0",
         prompts: Optional[Sequence[MCPPromptSpec]] = None,
@@ -239,9 +190,8 @@ class MCPServer:
 
         Raises:
             MissingExtraError: If mcp is not installed (the mcp extra).
-            ConfigurationError: If tool_executor is not an
-                AbstractToolExecutor, its tool_registry is not a
-                ToolRegistry, its security_manager is None, prompts
+            ConfigurationError: If tool_executor is not a ToolExecutor, its
+                security_manager is None, prompts
                 or resources is not a list or tuple of its spec type, two
                 prompts share a name, two resources share a URI once
                 normalized, or a resource URI does not parse.
@@ -251,16 +201,21 @@ class MCPServer:
 
             missing_extra_error(extra="mcp", purpose="MCPServer", package="mcp")
 
-        if not exact_isinstance(tool_executor, AbstractToolExecutor):
+        if not exact_isinstance(tool_executor, ToolExecutor):
             raise ConfigurationError(
-                "MCPServer takes the AbstractToolExecutor that dispatches its "
+                "MCPServer takes the ToolExecutor that dispatches its "
                 f"tool calls, not a {type_name(tool_executor)}; wrap a registry "
                 "in one, for example "
                 "MCPServer(ToolExecutor(registry, BasicSecurityManager()))"
             )
+        if tool_executor.security_manager is None:
+            raise ConfigurationError(
+                "MCPServer refuses an executor with no security manager: an MCP "
+                "server faces external clients; give its executor a security "
+                "manager, for example ToolExecutor(registry, BasicSecurityManager())"
+            )
         self._executor = tool_executor
-        self._registry = _registry_of(tool_executor)
-        _require_security_manager(tool_executor)
+        self._registry = tool_executor.tool_registry
         self._name = name
         self._prompts = _prompts_by_name(_specs(prompts, "prompts", MCPPromptSpec))
         self._resources = _resources_by_uri(
@@ -302,18 +257,15 @@ class MCPServer:
             A failure is returned as the protocol's tool error, a result
             with isError set, so the client reads it as a failed call
             rather than as the tool's output. Its text is bounded, since it
-            can carry the client's own input back.
+            can carry the client's own input back. The dispatch happens in
+            the run arun opened, which this handler's task inherits.
             """
             try:
                 result = await self._executor.aexecute(name, arguments)
             except Exception as exc:
                 return _tool_error(name, _failure_detail(name, exc))
-            if not exact_isinstance(result, str):
-                return _tool_error(
-                    name, f"the executor returned a {type_name(result)}, not a str."
-                )
             return CallToolResult(
-                content=[TextContent(type="text", text=exact_str(result))],
+                content=[TextContent(type="text", text=result)],
                 isError=False,
             )
 
@@ -382,24 +334,31 @@ class MCPServer:
         return input_json_schema(tool.input_schema)
 
     def run(self) -> None:
-        """Run the stdio server, blocking until terminated."""
+        """Run the stdio server, blocking until terminated; arun says what it raises."""
         logger.info(f"Starting MCP server '{self._name}'...")
         asyncio.run(self.arun())
 
     async def arun(self) -> None:
-        """Run the stdio server inside an existing event loop."""
-        async with stdio_server() as (read_stream, write_stream):
-            init_options = self._server.create_initialization_options()
-            await self._server.run(read_stream, write_stream, init_options)
+        """Run the stdio server inside an existing event loop, as one executor run.
+
+        Raises:
+            FairlibError: The run's own refusal, as ToolExecutor.run raises it,
+                when the run cannot start. The transport does not open.
+        """
+        async with self._executor.run():
+            async with stdio_server() as (read_stream, write_stream):
+                init_options = self._server.create_initialization_options()
+                await self._server.run(read_stream, write_stream, init_options)
 
 
 def _failure_detail(name: str, exc: Exception) -> str:
     """The text a client reads for a call the executor failed.
 
     A ConfigurationError from the executor is a refusal by the server's
-    security configuration (its capability bag could not be read, or the
-    executor's manager is wider than the enclosing scope's); its detail is
-    logged here and the client reads a fixed text. A fairlib error is shown
+    security configuration (its capability bag could not be read, the
+    executor's manager is wider than the enclosing scope's, or the handler
+    runs outside a run of the executor); its detail is logged here and the
+    client reads a fixed text. A fairlib error is shown
     as it is. Any other raise is a defect in the executor, logged once with
     its traceback and shown as ToolInvocationError.wrap renders it.
     """

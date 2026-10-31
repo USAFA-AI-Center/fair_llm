@@ -151,7 +151,8 @@ async def show_validation_rejection(registry: ToolRegistry) -> None:
     )
     print(f"Calling schedule_event with a bad location: {bad_input}")
     try:
-        await executor.aexecute("schedule_event", bad_input)
+        async with executor.run():
+            await executor.aexecute("schedule_event", bad_input)
     except ToolInputValidationError as exc:
         print(f"Rejected before the tool ran -> {type(exc).__name__}: {exc}")
         print("schema_hint carried on the error (what the loop echoes back):")
@@ -167,7 +168,8 @@ async def show_validation_rejection(registry: ToolRegistry) -> None:
     }
     print(f"Calling schedule_event with an undeclared nested key: {extra_input}")
     try:
-        await executor.aexecute("schedule_event", extra_input)
+        async with executor.run():
+            await executor.aexecute("schedule_event", extra_input)
     except ToolInputValidationError as exc:
         print(f"Rejected before the tool ran -> {type(exc).__name__}: {exc}")
         print(exc.schema_hint)

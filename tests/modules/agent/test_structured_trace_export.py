@@ -20,9 +20,9 @@ from fairlib.core.message import (
     ToolCallBatch,
     observation_text,
 )
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, TextResult, ToolOutput
-from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.agent.simple_agent import SimpleAgent
 
 

@@ -17,9 +17,10 @@ from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolCallPostEvent
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Action
+from fairlib.core.tool_executor import OBSERVATION_TRUNCATION_MARKER, ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, ToolCallResult, ToolOutput
-from fairlib.modules.action.executor import OBSERVATION_TRUNCATION_MARKER, ToolExecutor
+from tests.dispatching import dispatch_batch, dispatch_one
 
 
 class _CountInput(BaseModel):
@@ -76,7 +77,7 @@ def test_a_batch_post_event_carries_the_typed_output():
     executor, tool, posts = _wired()
 
     results = asyncio.run(
-        executor.aexecute_batch([Action(tool_name="count", tool_input={"n": 3})])
+        dispatch_batch(executor, [Action(tool_name="count", tool_input={"n": 3})])
     )
 
     assert len(posts) == 1
@@ -101,7 +102,7 @@ def test_a_subscriber_cannot_mutate_the_output_the_result_carries():
 
     bus.subscribe(ToolCallPostEvent, _tamper)
     results = asyncio.run(
-        executor.aexecute_batch([Action(tool_name="count", tool_input={"n": 2})])
+        dispatch_batch(executor, [Action(tool_name="count", tool_input={"n": 2})])
     )
 
     kept = results[0].output
@@ -113,11 +114,12 @@ def test_a_failed_call_carries_no_output():
     executor, _, posts = _wired()
 
     results = asyncio.run(
-        executor.aexecute_batch(
+        dispatch_batch(
+            executor,
             [
                 Action(tool_name="count", tool_input={"n": -1}),
                 Action(tool_name="missing", tool_input={"n": 1}),
-            ]
+            ],
         )
     )
 
@@ -130,7 +132,7 @@ def test_a_failed_call_carries_no_output():
 def test_the_single_call_path_carries_the_typed_output():
     executor, _, posts = _wired()
 
-    observation = asyncio.run(executor.aexecute("count", {"n": 4}))
+    observation = asyncio.run(dispatch_one(executor, "count", {"n": 4}))
 
     assert observation == "counted 4: 0,1,2,3"
     assert len(posts) == 1
@@ -142,7 +144,7 @@ def test_the_output_is_whole_when_the_observation_is_cut():
     executor, _, posts = _wired(max_observation_chars=40)
 
     asyncio.run(
-        executor.aexecute_batch([Action(tool_name="count", tool_input={"n": 50})])
+        dispatch_batch(executor, [Action(tool_name="count", tool_input={"n": 50})])
     )
 
     assert posts[0].observation.endswith(OBSERVATION_TRUNCATION_MARKER)

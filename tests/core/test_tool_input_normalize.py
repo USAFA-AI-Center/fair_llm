@@ -64,6 +64,7 @@ from typing_extensions import TypedDict
 from fairlib.core.errors import ToolInputValidationError
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.prompts.schema_render import input_errors_message
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_input_schema import (
     ITERABLE_SCALARS,
     input_json_schema,
@@ -72,8 +73,8 @@ from fairlib.core.tool_input_schema import (
 )
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, TextResult
-from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from tests.dispatching import dispatch_one
 
 # The calls a value's own methods made while a row ran.
 _CALLS: list[str] = []
@@ -531,7 +532,7 @@ def test_a_value_the_security_scan_cannot_serialize_is_an_input_refusal():
     tool = _Recorder(_Raw)
     executor.tool_registry.register_tool(tool)
     with pytest.raises(ToolInputValidationError) as caught:
-        asyncio.run(executor.aexecute("probe", {"data": b"\xff\xfe"}))
+        asyncio.run(dispatch_one(executor, "probe", {"data": b"\xff\xfe"}))
     assert "security scan cannot read as JSON text" in str(caught.value)
     assert caught.value.schema_hint
     assert tool.received == []

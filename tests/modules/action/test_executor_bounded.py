@@ -30,11 +30,12 @@ from fairlib.core.sandbox import (
     RaisedInChild,
 )
 from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
-from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from fairlib.modules.security.sandbox_selftest import SelftestTool
+from tests.dispatching import dispatch_batch, dispatch_one
 from tests.modules.conftest import _HOST_SUPPORT, linux_only, supported_host_only
 
 
@@ -126,7 +127,7 @@ def _executor(
 
 
 def _run(executor: ToolExecutor, tool_name: str, text: str) -> str:
-    return asyncio.run(executor.aexecute(tool_name, {"input": text}))
+    return asyncio.run(dispatch_one(executor, tool_name, {"input": text}))
 
 
 class TestThePolicyAtDispatch:
@@ -256,8 +257,8 @@ class TestWhatComesBack:
         registry.register_tool(_Declared())
         executor = ToolExecutor(registry, manager, events=bus)
         results = asyncio.run(
-            executor.aexecute_batch(
-                [Action(tool_name="declared_tool", tool_input={"input": "x"})]
+            dispatch_batch(
+                executor, [Action(tool_name="declared_tool", tool_input={"input": "x"})]
             )
         )
         assert len(manager.requests) == 1
@@ -272,8 +273,8 @@ class TestWhatComesBack:
         manager = _RecordingManager(_result(value=None, raised=raised))
         executor = _executor(_Declared(), manager)
         results = asyncio.run(
-            executor.aexecute_batch(
-                [Action(tool_name="declared_tool", tool_input={"input": "x"})]
+            dispatch_batch(
+                executor, [Action(tool_name="declared_tool", tool_input={"input": "x"})]
             )
         )
         assert len(results) == 1 and results[0].succeeded is False
@@ -311,7 +312,7 @@ class TestThroughTheRealChild:
         call = Action(
             tool_name="sandbox_selftest_tool", tool_input={"input": "sleep:30"}
         )
-        [result] = asyncio.run(executor.aexecute_batch([call]))
+        [result] = asyncio.run(dispatch_batch(executor, [call]))
         assert result.succeeded is False
         error = result.error
         assert type(error) is ResourceExhaustedError
@@ -682,8 +683,8 @@ class TestTheDeclarationIsABackstop:
         tool = _IsolatedDeclared()
         executor = _executor(tool, _AnswersNone(_result()))
         results = asyncio.run(
-            executor.aexecute_batch(
-                [Action(tool_name="isolated_tool", tool_input={"input": "x"})]
+            dispatch_batch(
+                executor, [Action(tool_name="isolated_tool", tool_input={"input": "x"})]
             )
         )
         assert len(results) == 1 and results[0].succeeded is False
@@ -826,8 +827,8 @@ class TestAnInstanceWeakerThanItsClass:
         tool.isolation = None
         executor = _executor(tool, None)
         results = asyncio.run(
-            executor.aexecute_batch(
-                [Action(tool_name="declared_tool", tool_input={"input": "x"})]
+            dispatch_batch(
+                executor, [Action(tool_name="declared_tool", tool_input={"input": "x"})]
             )
         )
         assert len(results) == 1 and results[0].succeeded is False

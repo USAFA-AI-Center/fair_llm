@@ -52,9 +52,9 @@ from fairlib.core.sandbox import (
     is_bounded_entry_point,
 )
 from fairlib.core.security_context import security_manager_scope
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect
-from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools import code_execution_tool as cet
 from fairlib.modules.action.tools.code_execution_tool import (
     CodeExecutionInput,
@@ -70,6 +70,7 @@ from fairlib.modules.security.code_drivers import (
     OutcomeCounter,
     run_tests,
 )
+from tests.dispatching import dispatch_batch, dispatch_one
 from tests.modules.conftest import linux_only, supported_host_only
 
 TESTS_ADD = "from solution import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n"
@@ -504,7 +505,7 @@ def test_no_manager_through_the_executor_is_a_tool_failure(case):
     executor = ToolExecutor(registry)
     with pytest.raises(ToolInvocationError) as caught:
         asyncio.run(
-            executor.aexecute("run_code_with_tests", _write_case(case, GOOD_ADD))
+            dispatch_one(executor, "run_code_with_tests", _write_case(case, GOOD_ADD))
         )
     assert isinstance(caught.value.__cause__, SandboxUnavailableError)
 
@@ -796,8 +797,10 @@ def _grade(
 ) -> tuple[str, str]:
     """Write the case files and grade them; the status of the report and its whole text."""
     text = asyncio.run(
-        (executor or _executor(case)).aexecute(
-            "run_code_with_tests", _write_case(case, student, tests)
+        dispatch_one(
+            (executor or _executor(case)),
+            "run_code_with_tests",
+            _write_case(case, student, tests),
         )
     )
     match = _STATUS.search(text)
@@ -938,8 +941,10 @@ class TestInTheIsolatedChild:
         (case / CODE_FILE).write_text(GOOD_ADD, encoding="utf-8")
         (case / "tests" / "test_add.py").write_text(TESTS_ADD, encoding="utf-8")
         text = asyncio.run(
-            _executor(case).aexecute(
-                "run_code_with_tests", {"test_file": "tests/test_add.py"}
+            dispatch_one(
+                _executor(case),
+                "run_code_with_tests",
+                {"test_file": "tests/test_add.py"},
             )
         )
         assert "Pytest Output (exit 0, passed)" in text, text
@@ -965,7 +970,9 @@ class TestInTheIsolatedChild:
         (case / CODE_FILE).write_text(GOOD_ADD, encoding="utf-8")
         (case / "--co.py").write_text(TESTS_ADD, encoding="utf-8")
         text = asyncio.run(
-            _executor(case).aexecute("run_code_with_tests", {"test_file": "--co.py"})
+            dispatch_one(
+                _executor(case), "run_code_with_tests", {"test_file": "--co.py"}
+            )
         )
         assert "Pytest Output (exit 0, passed)" in text, text
 
@@ -1029,8 +1036,8 @@ class TestInTheIsolatedChild:
         async def both() -> list[str]:
             return list(
                 await asyncio.gather(
-                    executor.aexecute("run_code_with_tests", tagged("FIRST")),
-                    executor.aexecute("run_code_with_tests", tagged("SECOND")),
+                    dispatch_one(executor, "run_code_with_tests", tagged("FIRST")),
+                    dispatch_one(executor, "run_code_with_tests", tagged("SECOND")),
                 )
             )
 
@@ -1550,13 +1557,14 @@ def test_a_nested_run_inside_a_bounded_child_is_the_tools_failure(case):
     def in_child():
         _bind_isolation(IsolationLevel.BOUNDED)
         return asyncio.run(
-            executor.aexecute_batch(
+            dispatch_batch(
+                executor,
                 [
                     Action(
                         tool_name="run_code_with_tests",
                         tool_input=submission,
                     )
-                ]
+                ],
             )
         )
 

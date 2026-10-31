@@ -126,6 +126,11 @@ from fairlib.core.tool_declarations import (
     tool_name_refusal,
     validate_network_egress_declaration,
 )
+from fairlib.core.tool_executor import (
+    OBSERVATION_TRUNCATION_MARKER,
+    ToolExecutor,
+    _hold_to_class,
+)
 from fairlib.core.tool_input_schema import (
     input_json_schema,
     input_schema_keys,
@@ -135,11 +140,6 @@ from fairlib.core.tool_input_schema import (
 )
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, ToolOutput, ToolRunContext
-from fairlib.modules.action.executor import (
-    OBSERVATION_TRUNCATION_MARKER,
-    ToolExecutor,
-    _hold_to_class,
-)
 from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
 
 _SNIPPET_CHARS = 80
@@ -291,8 +291,16 @@ class ToolConformanceCase:
         if reset:
             self.prepare()
         return exact_str(
-            await self.bounded(executor.aexecute(self.tool.name, tool_input))
+            await self.bounded(_dispatch_in_run(executor, self.tool.name, tool_input))
         )
+
+
+async def _dispatch_in_run(
+    executor: ToolExecutor, tool_name: str, tool_input: object
+) -> str:
+    """Dispatch one call in a run of its own, the only way a tool is dispatched."""
+    async with executor.run():
+        return await executor.aexecute(tool_name, tool_input)
 
 
 class ResetHookError(ConfigurationError):
@@ -1299,17 +1307,25 @@ async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceF
         case.prepare()
         direct = exact_str(
             await case.bounded(
-                ToolExecutor(
-                    local, case._executor_manager(), max_observation_chars=cap
-                ).aexecute(case.tool.name, payload)
+                _dispatch_in_run(
+                    ToolExecutor(
+                        local, case._executor_manager(), max_observation_chars=cap
+                    ),
+                    case.tool.name,
+                    payload,
+                )
             )
         )
         case.prepare()
         through_composite = exact_str(
             await case.bounded(
-                ToolExecutor(
-                    composite, case._executor_manager(), max_observation_chars=cap
-                ).aexecute(case.tool.name, payload)
+                _dispatch_in_run(
+                    ToolExecutor(
+                        composite, case._executor_manager(), max_observation_chars=cap
+                    ),
+                    case.tool.name,
+                    payload,
+                )
             )
         )
     except ResetHookError as exc:
@@ -1337,9 +1353,15 @@ async def _check_observation_backstop(case: ToolConformanceCase) -> ConformanceF
             case.prepare()
             composite_full = exact_str(
                 await case.bounded(
-                    ToolExecutor(
-                        composite, case._executor_manager(), max_observation_chars=0
-                    ).aexecute(case.tool.name, payload)
+                    _dispatch_in_run(
+                        ToolExecutor(
+                            composite,
+                            case._executor_manager(),
+                            max_observation_chars=0,
+                        ),
+                        case.tool.name,
+                        payload,
+                    )
                 )
             )
         except Exception as exc:

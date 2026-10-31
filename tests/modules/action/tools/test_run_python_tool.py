@@ -45,9 +45,9 @@ from fairlib.core.sandbox import (
     is_bounded_entry_point,
 )
 from fairlib.core.security_context import security_manager_scope
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect
-from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools import run_python_tool as rpt
 from fairlib.modules.action.tools.run_python_tool import (
     PythonRunResult,
@@ -57,6 +57,7 @@ from fairlib.modules.action.tools.run_python_tool import (
 from fairlib.modules.security import code_drivers
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from fairlib.modules.security.code_drivers import REPORT_CAP_CHARS, TRUNCATED
+from tests.dispatching import dispatch_one
 from tests.modules.conftest import linux_only, supported_host_only
 
 WALL = 60
@@ -527,8 +528,8 @@ def _run(
 ) -> tuple[str, str]:
     """The status of the run and its whole observation."""
     text = asyncio.run(
-        _executor(case, wall_seconds=wall_seconds).aexecute(
-            "run_python", {"file": file}
+        dispatch_one(
+            _executor(case, wall_seconds=wall_seconds), "run_python", {"file": file}
         )
     )
     match = _STATUS.search(text)
@@ -750,6 +751,8 @@ class TestAMemoryErrorInTheScript:
         compute(memory_bytes=_MEMORY_BOUND, wall_seconds=120)
         (case / "main.py").write_text("held = bytearray(2 * 1024**3)\n")
         with pytest.raises(ResourceExhaustedError) as caught:
-            asyncio.run(_executor(case).aexecute("run_python", {"file": "main.py"}))
+            asyncio.run(
+                dispatch_one(_executor(case), "run_python", {"file": "main.py"})
+            )
         assert caught.value.bound is Bound.MEMORY
         assert caught.value.tool_name == "run_python"

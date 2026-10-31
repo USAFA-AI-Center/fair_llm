@@ -648,7 +648,6 @@ fair_llm/
 |   |   |   |-- communicator.py
 |   |   |   |-- embedder.py
 |   |   |   |-- evaluation.py      (TaskSpec, AbstractEvaluationComposition)
-|   |   |   |-- executor.py
 |   |   |   |-- llm.py
 |   |   |   |-- memory.py
 |   |   |   |-- planner.py
@@ -659,23 +658,23 @@ fair_llm/
 |   |   |-- config_schemas.py      (includes MCPServerConfig)
 |   |   |-- mcp_specs.py           (MCPPromptArgument, MCPPromptSpec, MCPResourceSpec)
 |   |   |-- message.py
+|   |   |-- tool_executor.py
 |   |   |-- tool_registry.py
 |   |   |-- prompts/               (prompt items + builders + wire models)
 |   |   `-- types.py
 |   |-- evaluation/                (arun_cell, write_report, the grid command line)
 |   |-- modules/
 |   |   |-- action/
-|   |   |   |-- tools/
-|   |   |   |   |-- builtin_tools/
-|   |   |   |   |   |-- safe_calculator.py
-|   |   |   |   |   `-- shell_tool.py      (ShellTool, DEFAULT_SHELL_EXECUTABLES)
-|   |   |   |   |-- advanced_calculus_tool.py
-|   |   |   |   |-- code_execution_tool.py (CodeExecutionTool, CodeTestReport)
-|   |   |   |   |-- composite_registry.py  (CompositeToolRegistry)
-|   |   |   |   |-- grading_tool.py
-|   |   |   |   |-- rag_tool.py
-|   |   |   |   `-- run_python_tool.py     (RunPythonTool, PythonRunResult)
-|   |   |   `-- executor.py
+|   |   |   `-- tools/
+|   |   |       |-- builtin_tools/
+|   |   |       |   |-- safe_calculator.py
+|   |   |       |   `-- shell_tool.py      (ShellTool, DEFAULT_SHELL_EXECUTABLES)
+|   |   |       |-- advanced_calculus_tool.py
+|   |   |       |-- code_execution_tool.py (CodeExecutionTool, CodeTestReport)
+|   |   |       |-- composite_registry.py  (CompositeToolRegistry)
+|   |   |       |-- grading_tool.py
+|   |   |       |-- rag_tool.py
+|   |   |       `-- run_python_tool.py     (RunPythonTool, PythonRunResult)
 |   |   |-- agent/
 |   |   |   |-- factory.py                 (save_agent_config, load_agent)
 |   |   |   |-- simple_agent.py

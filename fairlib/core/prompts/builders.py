@@ -201,7 +201,7 @@ class PromptBuilder:
         each entry then states the tool's side effect, and the catalog opens
         with the one rule sentence saying which adjacent calls run at the same
         time. Both
-        follow the rule AbstractToolExecutor states, with the setting
+        follow the rule ToolExecutor states, with the setting
         tool_dispatch.parallel_read_only read here; an executor built with an
         explicit parallel_read_only that differs from the setting is not
         described by this catalog.

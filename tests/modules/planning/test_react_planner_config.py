@@ -319,7 +319,7 @@ class _OrderedModel(ReplyModel):
 
 
 def _agent(llm, config):
-    from fairlib.modules.action.executor import ToolExecutor
+    from fairlib.core.tool_executor import ToolExecutor
     from fairlib.modules.agent.simple_agent import SimpleAgent
     from fairlib.modules.memory.base import WorkingMemory
 

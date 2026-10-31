@@ -201,13 +201,14 @@ async def main() -> None:
     registry = ToolRegistry()
     registry.register_tool(PingTool())
     executor = ToolExecutor(registry, security_manager=security)
-    await executor.aexecute("external_ping", {})
-    print(f"after the first call: count={security.get_external_tool_count()}")
-    try:
+    async with executor.run():
         await executor.aexecute("external_ping", {})
-        print("the second EXTERNAL call ran")
-    except BudgetExceededError as exc:
-        report_refusal(exc)
+        print(f"after the first call: count={security.get_external_tool_count()}")
+        try:
+            await executor.aexecute("external_ping", {})
+            print("the second EXTERNAL call ran")
+        except BudgetExceededError as exc:
+            report_refusal(exc)
 
 
 if __name__ == "__main__":

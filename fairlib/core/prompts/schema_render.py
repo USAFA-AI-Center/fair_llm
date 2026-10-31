@@ -490,7 +490,7 @@ def render_side_effect_hint(side_effect: SideEffect, parallel_read_only: bool) -
 
     A call may run at the same time as adjacent calls only when its side
     effect is parallel_safe and the setting tool_dispatch.parallel_read_only
-    is on, the rule AbstractToolExecutor states; every other call runs alone.
+    is on, the rule ToolExecutor states; every other call runs alone.
 
     Raises:
         ConfigurationError: When side_effect is not a SideEffect member.

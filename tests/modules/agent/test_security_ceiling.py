@@ -32,6 +32,7 @@ from fairlib.core.message import Action, Message
 from fairlib.core.sandbox import IsolationLevel
 from fairlib.core.security_context import security_manager_scope
 from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     SideEffect,
@@ -40,13 +41,13 @@ from fairlib.core.types import (
     ToolCallResult,
     ToolOutput,
 )
-from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from tests.dispatching import dispatch_batch, dispatch_one
 from tests.modules.planning.scripted_model import GatedScriptModel
 
 MODEL = "ceiling-model"
@@ -211,7 +212,7 @@ def test_an_ambient_manager_is_kept_when_the_executor_has_none() -> None:
         assert asyncio.run(agent.arun("read the secret")) == "done"
         with pytest.raises(ToolInvocationError) as info:
             asyncio.run(
-                ToolExecutor(_registry(secret)).aexecute("secret", {"input": "x"})
+                dispatch_one(ToolExecutor(_registry(secret)), "secret", {"input": "x"})
             )
     assert info.value.kind is ToolInvocationError.Kind.CAPABILITY_DENIED
     assert secret.runs == []
@@ -293,8 +294,24 @@ def test_a_name_grant_under_a_tag_grant_is_refused_with_the_name_or_tag_text() -
     executor = ToolExecutor(_registry(echo), by_name)
     with _scope("echo.cap"):
         with pytest.raises(CapabilityAttenuationError, match="same name or tag"):
-            asyncio.run(executor.aexecute("echo", {"input": "x"}))
+            asyncio.run(dispatch_one(executor, "echo", {"input": "x"}))
     assert echo.runs == []
+
+
+async def _swapped_batch(executor: ToolExecutor, calls: List[Action]) -> Any:
+    """A batch whose executor took its manager after the run opened, so only the dispatch reads it."""
+    manager, executor.security_manager = executor.security_manager, None
+    async with executor.run():
+        executor.security_manager = manager
+        return await executor.aexecute_batch(calls)
+
+
+async def _swapped_one(executor: ToolExecutor, tool_name: str, tool_input: Any) -> str:
+    """One call whose executor took its manager after the run opened."""
+    manager, executor.security_manager = executor.security_manager, None
+    async with executor.run():
+        executor.security_manager = manager
+        return await executor.aexecute(tool_name, tool_input)
 
 
 def test_the_snapshot_refusal_settles_every_call_and_aexecute_raises_it() -> None:
@@ -308,9 +325,9 @@ def test_the_snapshot_refusal_settles_every_call_and_aexecute_raises_it() -> Non
         Action(tool_name="echo", tool_input={"input": "b"}),
     ]
     with _scope("echo"):
-        results = asyncio.run(executor.aexecute_batch(calls))
+        results = asyncio.run(_swapped_batch(executor, calls))
         with pytest.raises(CapabilityAttenuationError):
-            asyncio.run(executor.aexecute("echo", {"input": "c"}))
+            asyncio.run(_swapped_one(executor, "echo", {"input": "c"}))
     assert [r.succeeded for r in results] == [False, False]
     assert all(
         isinstance(r.security_refusal, CapabilityAttenuationError) for r in results
@@ -370,9 +387,9 @@ def test_a_nested_worker_refusal_settles_and_is_raised_by_the_caller(entry) -> N
     call = Action(tool_name="delegate", tool_input={"subtask": "go"})
     if entry == "aexecute":
         with pytest.raises(CapabilityAttenuationError, match="other"):
-            asyncio.run(executor.aexecute(call.tool_name, call.tool_input))
+            asyncio.run(dispatch_one(executor, call.tool_name, call.tool_input))
         return
-    (result,) = asyncio.run(executor.aexecute_batch([call]))
+    (result,) = asyncio.run(dispatch_batch(executor, [call]))
     assert not result.succeeded
     assert isinstance(result.security_refusal, CapabilityAttenuationError)
 
@@ -387,9 +404,9 @@ def test_a_delegation_time_widening_refusal_settles_and_is_raised_by_the_caller(
     call = Action(tool_name="delegate", tool_input={"subtask": "go"})
     if entry == "aexecute":
         with pytest.raises(CapabilityAttenuationError, match=REFUSAL_TEXT):
-            asyncio.run(executor.aexecute(call.tool_name, call.tool_input))
+            asyncio.run(dispatch_one(executor, call.tool_name, call.tool_input))
     else:
-        (result,) = asyncio.run(executor.aexecute_batch([call]))
+        (result,) = asyncio.run(dispatch_batch(executor, [call]))
         assert not result.succeeded
         assert isinstance(result.security_refusal, CapabilityAttenuationError)
     assert worker.seen == []
@@ -404,11 +421,12 @@ def test_a_refusal_in_a_parallel_group_lets_every_sibling_settle() -> None:
     executor = ToolExecutor(_registry(tool, slow), events=bus, parallel_read_only=True)
 
     async def run() -> tuple:
-        results = await executor.aexecute_batch(
+        results = await dispatch_batch(
+            executor,
             [
                 Action(tool_name="slow", tool_input={"input": "s"}),
                 Action(tool_name="delegate", tool_input={"subtask": "go"}),
-            ]
+            ],
         )
         return results, len(asyncio.all_tasks())
 
@@ -619,9 +637,9 @@ def test_a_bag_read_refusal_settles_every_batch_call_and_aexecute_raises_it_type
         Action(tool_name="echo", tool_input={"input": "b"}),
     ]
     with _scope("echo"):
-        results = asyncio.run(executor.aexecute_batch(calls))
+        results = asyncio.run(_swapped_batch(executor, calls))
         with pytest.raises(ConfigurationError, match=manager.__name__) as info:
-            asyncio.run(executor.aexecute("echo", {"input": "c"}))
+            asyncio.run(_swapped_one(executor, "echo", {"input": "c"}))
     assert type(info.value) is ConfigurationError
     assert [r.succeeded for r in results] == [False, False]
     causes = [r.error.__cause__ if r.error is not None else None for r in results]
@@ -639,7 +657,7 @@ def test_a_snapshot_refusal_is_a_fresh_error_for_each_call_of_the_batch() -> Non
     executor = ToolExecutor(_registry(echo), BasicSecurityManager())
     calls = [Action(tool_name="echo", tool_input={"input": str(n)}) for n in range(3)]
     with _scope("echo"):
-        results = asyncio.run(executor.aexecute_batch(calls))
+        results = asyncio.run(_swapped_batch(executor, calls))
     refusals = [r.security_refusal for r in results]
     assert all(type(r) is CapabilityAttenuationError for r in refusals)
     assert len({id(r) for r in refusals}) == 3
@@ -873,9 +891,9 @@ def test_an_adopter_refusal_is_the_cause_of_each_calls_own_typed_refusal(
         Action(tool_name="echo", tool_input={"input": "b"}),
     ]
     with _scope("echo"):
-        results = asyncio.run(executor.aexecute_batch(calls))
+        results = asyncio.run(_swapped_batch(executor, calls))
         with pytest.raises(ConfigurationError) as info:
-            asyncio.run(executor.aexecute("echo", {"input": "c"}))
+            asyncio.run(_swapped_one(executor, "echo", {"input": "c"}))
     refusals = [result.security_refusal for result in results]
     assert all(type(refusal) is expected for refusal in refusals)
     assert refusals[0] is not refusals[1]
@@ -1068,12 +1086,12 @@ def test_the_seam_holds_the_same_manager_without_reading_its_bag() -> None:
 
 def test_a_refused_bag_read_at_the_seam_is_a_security_refusal() -> None:
     """A bag read the seam's hold makes is the typed reader's, so the refusal it raises is marked."""
-    from fairlib.core.security_context import _is_security_refusal
+    from fairlib.core.security_context import is_security_refusal
 
     with security_manager_scope(_RaisingBagManager()):
         with pytest.raises(ConfigurationError, match="_RaisingBagManager") as info:
             _bind_with_scope(_bagged("echo"))
-    assert _is_security_refusal(info.value)
+    assert is_security_refusal(info.value)
 
 
 _OTHER_ONLY = CapabilityBag.from_grants(tools=["other"], models=[MODEL])
@@ -1101,7 +1119,7 @@ def test_a_bag_reader_that_is_not_callable_is_refused_and_the_tool_never_runs(
     make: Any,
 ) -> None:
     """A present get_capability_bag that is not callable is refused, never read as no bag."""
-    from fairlib.core.security_context import _bag_of, _is_security_refusal
+    from fairlib.core.security_context import _bag_of, is_security_refusal
 
     echo = _Recorded("echo")
     llm = _RecordingModel(_turn(("echo", {"input": "x"})), _final("done"))
@@ -1112,7 +1130,7 @@ def test_a_bag_reader_that_is_not_callable_is_refused_and_the_tool_never_runs(
     assert echo.runs == []
     with pytest.raises(ConfigurationError) as read:
         _bag_of(make())
-    assert _is_security_refusal(read.value)
+    assert is_security_refusal(read.value)
 
 
 def test_a_manager_without_a_bag_reader_still_carries_no_bag() -> None:
@@ -1167,7 +1185,7 @@ def test_a_dispatch_method_that_is_not_callable_ends_the_run_and_the_tool_never_
 
 def test_available_levels_that_is_not_callable_is_refused() -> None:
     """The levels a refusal reports are read by the same strict reader."""
-    from fairlib.modules.action.executor import _levels_of
+    from fairlib.core.tool_executor import _levels_of
 
     manager = BasicSecurityManager()
     manager.available_levels = frozenset()  # type: ignore[method-assign,assignment]
@@ -1250,9 +1268,9 @@ def test_an_attenuation_refusal_routes_as_one_whichever_read_failed(read: str) -
     call = [Action(tool_name="echo", tool_input={"input": "a"})]
     if read == "snapshot":
         with _scope("echo"):
-            (result,) = asyncio.run(executor.aexecute_batch(call))
+            (result,) = asyncio.run(_swapped_batch(executor, call))
     else:
-        (result,) = asyncio.run(executor.aexecute_batch(call))
+        (result,) = asyncio.run(dispatch_batch(executor, call))
     refusal = result.security_refusal
     assert isinstance(refusal, CapabilityAttenuationError)
     assert refusal is raised[0] or refusal.__cause__ is raised[0]
@@ -1275,7 +1293,7 @@ def test_an_exact_attenuation_refusal_is_rebuilt_with_its_own_cause() -> None:
         Action(tool_name="echo", tool_input={"input": "b"}),
     ]
     with _scope("echo"):
-        results = asyncio.run(executor.aexecute_batch(calls))
+        results = asyncio.run(_swapped_batch(executor, calls))
     refusals = [result.security_refusal for result in results]
     assert all(type(r) is CapabilityAttenuationError for r in refusals)
     assert refusals[0] is not refusals[1]
@@ -1307,14 +1325,14 @@ def test_a_begin_run_that_cannot_be_read_as_a_method_ends_the_run_before_the_mod
     make: Any,
 ) -> None:
     """The run's start reads begin_run through the strict reader: refused typed, never skipped."""
-    from fairlib.core.security_context import _is_security_refusal
+    from fairlib.core.security_context import is_security_refusal
 
     echo = _Recorded("echo")
     llm = _RecordingModel(_final("done"))
     agent = _agent(llm, echo, manager=make())
     with pytest.raises(ConfigurationError, match="begin_run") as info:
         asyncio.run(agent.arun("hi"))
-    assert _is_security_refusal(info.value)
+    assert is_security_refusal(info.value)
     if make is _BeginRunUnreadable:
         assert type(info.value.__cause__) is RuntimeError
         assert "hook store offline" in str(info.value)
@@ -1414,7 +1432,7 @@ _NOT_A_MANAGER_NAME_READ = {
 # Names ending in _manager tested for truth that do not hold a security
 # manager, keyed by file and name, each with the reason.
 _NOT_A_SECURITY_MANAGER = {
-    "modules/action/executor.py:duck_manager": (
+    "core/tool_executor.py:duck_manager": (
         "a bool: whether the manager sits outside AbstractSecurityManager"
     ),
     "modules/agent/factory.py:for_multi_agent_manager": (
@@ -1848,7 +1866,7 @@ def test_a_manager_method_whose_read_raises_ends_the_run_typed_and_the_tool_neve
     method: str, shape: str
 ) -> None:
     """A read that raises is refused, marked and chained, never read as an absent method."""
-    from fairlib.core.security_context import _is_security_refusal
+    from fairlib.core.security_context import is_security_refusal
 
     bag = CapabilityBag.from_grants(tools=["echo"], models=[MODEL])
     manager = _raising_read_manager(method, shape, bag)
@@ -1861,7 +1879,7 @@ def test_a_manager_method_whose_read_raises_ends_the_run_typed_and_the_tool_neve
         with pytest.raises(ConfigurationError, match=method) as info:
             asyncio.run(agent.arun("hi"))
     assert type(info.value) is ConfigurationError
-    assert _is_security_refusal(info.value)
+    assert is_security_refusal(info.value)
     assert type(info.value.__cause__) is _RAISING_READ_CAUSE[shape]
     assert "backend down" in str(info.value)
     assert echo.runs == []
@@ -2010,8 +2028,8 @@ def test_an_adopter_refusal_whose_field_read_raises_is_rebuilt_with_that_field_n
     executor = ToolExecutor(_registry(echo), _Refusing())
     with _scope("echo"):
         (result,) = asyncio.run(
-            executor.aexecute_batch(
-                [Action(tool_name="echo", tool_input={"input": "a"})]
+            _swapped_batch(
+                executor, [Action(tool_name="echo", tool_input={"input": "a"})]
             )
         )
     refusal = result.security_refusal
@@ -2031,7 +2049,7 @@ def test_a_memory_error_reading_an_adopter_refusals_field_propagates(
     refusal_type: type,
 ) -> None:
     """Rebuilding the per-call copy never reads a MemoryError as a missing field."""
-    from fairlib.modules.action.executor import _SecuritySnapshot
+    from fairlib.core.tool_executor import _SecuritySnapshot
 
     snapshot = _SecuritySnapshot(manager=None, refusal=refusal_type())
     with pytest.raises(MemoryError):

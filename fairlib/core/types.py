@@ -41,7 +41,7 @@ from fairlib.core.generation_options import (
     option_name_labels,
 )
 from fairlib.core.limits import bounded, exact_isinstance, exact_str, type_name
-from fairlib.core.security_context import _is_security_refusal
+from fairlib.core.security_context import is_security_refusal
 
 
 class Document:
@@ -178,9 +178,9 @@ class ToolRunContext:
     """What a tool is told when an agent run starts; the argument of AbstractTool.on_run_start.
 
     Attributes:
-        run_id: An id unique to the run (a uuid4 hex string in SimpleAgent),
-            the same for every tool of that run, for a tool that keys its
-            run-scoped state per run.
+        run_id: The id ToolExecutor.run was given, or the uuid4 hex string it
+            minted, the same for every tool of that run, for a tool that keys
+            its run-scoped state per run.
     """
 
     run_id: str
@@ -276,7 +276,7 @@ class ToolCallResult:
             refusal = cast(ConfigurationError, cause)
             if exact_isinstance(
                 refusal, CapabilityAttenuationError
-            ) or _is_security_refusal(refusal):
+            ) or is_security_refusal(refusal):
                 return refusal
         return None
 

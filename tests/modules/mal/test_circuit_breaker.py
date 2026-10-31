@@ -568,9 +568,9 @@ def test_an_adapter_breaker_change_reaches_every_bound_bus(breaker_settings):
 def test_simple_agent_wires_event_bus_to_llm():
     from unittest.mock import MagicMock
 
-    from fairlib.core.interfaces.executor import AbstractToolExecutor
     from fairlib.core.interfaces.llm import AbstractChatModel
     from fairlib.core.interfaces.planner import AbstractPlanner
+    from fairlib.core.tool_executor import ToolExecutor
     from fairlib.modules.agent.simple_agent import SimpleAgent
     from fairlib.modules.memory.base import WorkingMemory
 
@@ -583,7 +583,9 @@ def test_simple_agent_wires_event_bus_to_llm():
             llm=None,
             max_actions_per_turn=None,
         ),
-        tool_executor=MagicMock(spec=AbstractToolExecutor),
+        tool_executor=MagicMock(
+            spec=ToolExecutor, event_bus=None, security_manager=None
+        ),
         memory=WorkingMemory(),
     )
     # The model is bound for each run, not at construction.

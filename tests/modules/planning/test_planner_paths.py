@@ -34,10 +34,10 @@ from fairlib.core.events import (
 )
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import FinalAnswer, Message, ToolCallBatch
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_input_schema import action_json_schema
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ReplyFormat, SideEffect, TextResult
-from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning import react_planner

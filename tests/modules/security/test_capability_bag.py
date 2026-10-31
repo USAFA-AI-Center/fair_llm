@@ -22,9 +22,9 @@ from fairlib.core.errors import (
 )
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, StringInput, TextResult
-from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 
@@ -105,11 +105,11 @@ def test_executor_denies_ungranted_tool():
     security = BasicSecurityManager(capability_bag=bag)
     executor = ToolExecutor(registry, security)
 
-    ok = asyncio.run(executor.aexecute("echo", {"input": "hi"}))
+    ok = asyncio.run(dispatch_one(executor, "echo", {"input": "hi"}))
     assert ok == "hi"
 
     with pytest.raises(ToolInvocationError) as exc_info:
-        asyncio.run(executor.aexecute("shell", {"input": "ls"}))
+        asyncio.run(dispatch_one(executor, "shell", {"input": "ls"}))
     assert exc_info.value.kind is ToolInvocationError.Kind.CAPABILITY_DENIED
 
 
@@ -119,14 +119,14 @@ def test_executor_allows_by_capability_tag():
     bag = CapabilityBag.from_grants(tools=["echo.cap"])
     security = BasicSecurityManager(capability_bag=bag)
     executor = ToolExecutor(registry, security)
-    assert asyncio.run(executor.aexecute("echo", {"input": "x"})) == "x"
+    assert asyncio.run(dispatch_one(executor, "echo", {"input": "x"})) == "x"
 
 
 def test_no_bag_permits_all_tools():
     registry = ToolRegistry()
     registry.register_tool(_ShellishTool())
     executor = ToolExecutor(registry, BasicSecurityManager())
-    assert asyncio.run(executor.aexecute("shell", {"input": "x"})) == "ran"
+    assert asyncio.run(dispatch_one(executor, "shell", {"input": "x"})) == "ran"
 
 
 def test_check_path_and_model_denied():
@@ -241,7 +241,7 @@ def test_capability_denied_event_on_tool_deny():
         registry, BasicSecurityManager(capability_bag=bag), events=bus
     )
     with pytest.raises(ToolInvocationError):
-        asyncio.run(executor.aexecute("shell", {"input": "x"}))
+        asyncio.run(dispatch_one(executor, "shell", {"input": "x"}))
     assert len(seen) == 1
     assert seen[0].grant_kind == "tool"
     assert seen[0].resource == "shell"
@@ -264,7 +264,7 @@ def test_executor_path_e2e_rooted_tool(tmp_path):
     registry.register_tool(ReadFileTool(root=root))
     executor = ToolExecutor(registry, BasicSecurityManager(capability_bag=bag))
     with pytest.raises(ToolInvocationError) as exc_info:
-        asyncio.run(executor.aexecute("read_file", {"path": "ok.txt"}))
+        asyncio.run(dispatch_one(executor, "read_file", {"path": "ok.txt"}))
     assert exc_info.value.kind is ToolInvocationError.Kind.CAPABILITY_DENIED
 
 
@@ -283,7 +283,9 @@ def test_glob_respects_path_capability(tmp_path):
     registry = ToolRegistry()
     registry.register_tool(GlobTool(root=root))
     executor = ToolExecutor(registry, BasicSecurityManager(capability_bag=bag))
-    rendered = asyncio.run(executor.aexecute("glob", {"pattern": "**/*", "limit": 50}))
+    rendered = asyncio.run(
+        dispatch_one(executor, "glob", {"pattern": "**/*", "limit": 50})
+    )
     assert "ok.txt" in rendered
     assert "secret.txt" not in rendered
 
@@ -567,6 +569,7 @@ import tempfile
 from typing import Any, Iterator
 
 from fairlib.core.sandbox import BoundedResult, IsolationLevel
+from tests.dispatching import dispatch_one
 
 _bounded_linux_only = pytest.mark.skipif(
     not sys.platform.startswith("linux"),

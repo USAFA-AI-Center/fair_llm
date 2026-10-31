@@ -18,6 +18,7 @@ from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import DoneReason, FinalAnswer, Message, ToolCallBatch, Usage
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     ModelCapabilities,
@@ -27,7 +28,6 @@ from fairlib.core.types import (
     TextResult,
     ToolOutput,
 )
-from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileInput
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory

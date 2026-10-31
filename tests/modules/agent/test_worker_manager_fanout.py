@@ -36,9 +36,9 @@ from fairlib.core.message import (
     Provenance,
     observation_text,
 )
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ModelDescription, SideEffect
-from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool

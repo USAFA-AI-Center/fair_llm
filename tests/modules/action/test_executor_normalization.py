@@ -17,15 +17,16 @@ from typing_extensions import TypedDict
 from fairlib.core.errors import ToolInputValidationError
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Action
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
-from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepInput
 from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileInput
 from fairlib.modules.action.tools.builtin_tools.safe_calculator import CalculatorInput
 from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellInput
 from fairlib.modules.action.tools.code_execution_tool import CodeExecutionInput
 from fairlib.modules.agent.worker_tool import WorkerSubtaskInput
+from tests.dispatching import dispatch_batch, dispatch_one
 
 
 class _PairInput(BaseModel):
@@ -57,7 +58,7 @@ def _run(schema: type[BaseModel], tool_input: object) -> tuple[Any, str]:
     tool = _recording_tool("probe", schema)
     registry = ToolRegistry()
     registry.register_tool(tool)
-    observation = asyncio.run(ToolExecutor(registry).aexecute("probe", tool_input))
+    observation = asyncio.run(dispatch_one(ToolExecutor(registry), "probe", tool_input))
     return tool, observation
 
 
@@ -66,7 +67,7 @@ def _refused(schema: type[BaseModel], tool_input: object) -> ToolInputValidation
     registry = ToolRegistry()
     registry.register_tool(tool)
     with pytest.raises(ToolInputValidationError) as caught:
-        asyncio.run(ToolExecutor(registry).aexecute("probe", tool_input))
+        asyncio.run(dispatch_one(ToolExecutor(registry), "probe", tool_input))
     assert tool.received == []
     assert caught.value.tool_name == "probe"
     assert caught.value.schema_hint is not None
@@ -140,8 +141,9 @@ def test_the_batch_observation_of_a_refusal_carries_the_hint():
     registry = ToolRegistry()
     registry.register_tool(tool)
     results = asyncio.run(
-        ToolExecutor(registry).aexecute_batch(
-            [Action(tool_name="read_file", tool_input="path:run_checks.py")]
+        dispatch_batch(
+            ToolExecutor(registry),
+            [Action(tool_name="read_file", tool_input="path:run_checks.py")],
         )
     )
     assert tool.received == []
@@ -219,7 +221,7 @@ def test_a_key_given_to_a_tool_that_takes_no_input_is_refused(tool_input):
     registry = ToolRegistry()
     registry.register_tool(tool)
     with pytest.raises(ToolInputValidationError) as caught:
-        asyncio.run(ToolExecutor(registry).aexecute("probe", tool_input))
+        asyncio.run(dispatch_one(ToolExecutor(registry), "probe", tool_input))
     assert tool.received == []
     assert "'x'" in str(caught.value)
     assert caught.value.schema_hint == (
@@ -897,7 +899,7 @@ def test_a_refused_input_schema_reached_past_registration_fails_the_call():
     registry = ToolRegistry()
     registry._register_tool(tool)
     with pytest.raises(ToolInvocationError) as caught:
-        asyncio.run(ToolExecutor(registry).aexecute("probe", {"A": "1"}))
+        asyncio.run(dispatch_one(ToolExecutor(registry), "probe", {"A": "1"}))
     assert not isinstance(caught.value, ToolInputValidationError)
     assert "RootModel" in str(caught.value)
     assert tool.received == []

@@ -336,11 +336,11 @@ SimpleAgent's:
 \begin{lstlisting}[language=Python]
 # In a new file like modules/agent/plan_executor_agent.py
 from core.base_agent import BaseAgent
-from core.interfaces.executor import AbstractToolExecutor
+from fairlib.core.tool_executor import ToolExecutor
 # ... other imports
 
 class PlanExecutorAgent(BaseAgent):
-    def __init__(self, planner: PlanGenerator, executor: AbstractToolExecutor):
+    def __init__(self, planner: PlanGenerator, executor: ToolExecutor):
         self.planner = planner
         self.executor = executor
 

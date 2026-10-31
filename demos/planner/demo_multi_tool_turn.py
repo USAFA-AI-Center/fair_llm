@@ -258,7 +258,8 @@ async def main() -> None:
         _in_flight["reads_during_write"] = 0
         write_log.clear()
         print(f"\n[direct batch, {label}] read, read, read, write, read")
-        results = await batch_executor.aexecute_batch(calls)
+        async with batch_executor.run():
+            results = await batch_executor.aexecute_batch(calls)
         print(f"  results in call order:     {[r.observation for r in results]}")
         print(f"  peak concurrent reads:     {_in_flight['max']}")
         print(f"  reads in flight at write:  {_in_flight['reads_during_write']}")

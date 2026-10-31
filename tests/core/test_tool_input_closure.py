@@ -108,6 +108,7 @@ from typing_extensions import NotRequired, TypedDict
 from fairlib.core.errors import ConfigurationError, ToolInputValidationError
 from fairlib.core.interfaces.security import _tool_input_wire
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_input_schema import (
     _ACCEPTED_NODE_KINDS,
     _KEY_KINDS,
@@ -119,7 +120,6 @@ from fairlib.core.tool_input_schema import (
 )
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, TextResult
-from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.mal.schema_dialects import (
     _ANNOTATIONS,
     _CARRIED,
@@ -134,6 +134,7 @@ from fairlib.modules.mal.schema_dialects import (
     without_added_nulls,
 )
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from tests.dispatching import dispatch_one
 
 SEEDS = (20260929, 20260930, 20261001)
 SCHEMAS = 200
@@ -1688,7 +1689,7 @@ async def _dispatch(
     if path == "validate":
         return validate_tool_input(schema, given, tool_name=name), ""
     if path in ("exec", "exec_sm"):
-        observation = await executors[path].aexecute(name, given)
+        observation = await dispatch_one(executors[path], name, given)
         received = _RECEIVED.get(name)
         if received is None and "ToolInputValidationError" not in observation:
             return None, "a refusal that is not a typed input refusal"

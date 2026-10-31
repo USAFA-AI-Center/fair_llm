@@ -12,6 +12,7 @@ from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolBatchScheduledEvent, ToolCallRetryEvent
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Action, FinalAnswer, Thought, ToolCallBatch
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     SideEffect,
@@ -20,7 +21,6 @@ from fairlib.core.types import (
     ToolCallResult,
     ToolOutput,
 )
-from fairlib.modules.action.executor import ToolExecutor
 
 _MAX_TOOL_RETRY_AFTER_SECONDS = 60.0
 
@@ -771,60 +771,6 @@ def test_clamp_tool_retry_after_accepts_only_a_positive_number(value, expected):
     from fairlib.modules.agent.tool_retry import clamp_tool_retry_after
 
     assert clamp_tool_retry_after(value) == expected
-
-
-class _HostileStrException(Exception):
-    def __str__(self):
-        raise RuntimeError("hostile __str__")
-
-
-def test_executor_raising_a_hostile_exception_is_a_typed_error(
-    mock_components, build_agent
-):
-    """A custom executor that raises out of aexecute_batch is a broken
-    executor, reported as ConfigurationError even when its exception
-    cannot be rendered."""
-    from fairlib.core.errors import ConfigurationError
-
-    agent = build_agent(mock_components)
-    action = Action(tool_name="flaky", tool_input={"input": "x"})
-    mock_components["planner"].aplan = AsyncMock(
-        return_value=ToolCallBatch(thought=Thought(text="try"), actions=(action,))
-    )
-    mock_components["tool_executor"].aexecute_batch = AsyncMock(
-        side_effect=_HostileStrException("payload")
-    )
-
-    with pytest.raises(ConfigurationError) as info:
-        asyncio.run(agent.arun("go"))
-    assert "<unrenderable _HostileStrException>" in str(info.value)
-
-
-class _HostileClassException(Exception):
-    @property
-    def __class__(self):
-        raise RuntimeError("hostile __class__")
-
-
-def test_executor_raising_a_hostile_class_is_a_typed_error(
-    mock_components, build_agent
-):
-    """The broken-executor check classifies by real type, so a __class__
-    property that raises still ends in ConfigurationError."""
-    from fairlib.core.errors import ConfigurationError
-
-    agent = build_agent(mock_components)
-    action = Action(tool_name="flaky", tool_input={"input": "x"})
-    mock_components["planner"].aplan = AsyncMock(
-        return_value=ToolCallBatch(thought=Thought(text="try"), actions=(action,))
-    )
-    mock_components["tool_executor"].aexecute_batch = AsyncMock(
-        side_effect=_HostileClassException("payload")
-    )
-
-    with pytest.raises(ConfigurationError) as info:
-        asyncio.run(agent.arun("go"))
-    assert "payload" in str(info.value)
 
 
 def test_an_unset_max_tool_retries_reads_the_setting(mock_components, build_agent):

@@ -15,10 +15,11 @@ from fairlib.core.prompts.schema_render import (
     NO_FIELDS_CLOSED_LINE,
     NO_FIELDS_UNLISTED_LINE,
 )
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_input_schema import UnlistedKeysInput, input_json_schema
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
+from tests.dispatching import dispatch_one
 
 
 def _adapter(schema: dict) -> tuple[MCPToolAdapter, MagicMock]:
@@ -50,12 +51,12 @@ def test_a_schema_synthesis_cannot_build_falls_back_to_an_open_bag(monkeypatch):
     registry = ToolRegistry()
     registry.register_tool(adapter)
     executor = ToolExecutor(registry)
-    asyncio.run(executor.aexecute("odd", {"__init__": "x"}))
+    asyncio.run(dispatch_one(executor, "odd", {"__init__": "x"}))
     assert client.call_tool.await_count == 1
     # The executor passes an undeclared key on to the open bag; the adapter
     # itself refuses a key the server's schema does not declare.
     with pytest.raises(ToolInputValidationError, match="'other'"):
-        asyncio.run(executor.aexecute("odd", {"__init__": "x", "other": 1}))
+        asyncio.run(dispatch_one(executor, "odd", {"__init__": "x", "other": 1}))
     assert client.call_tool.await_count == 1
 
 
@@ -120,7 +121,7 @@ def test_a_fallback_display_name_never_takes_another_propertys_wire_key(hygiene_
     assert keys == ["field_0_0", "field_0"]
     registry = ToolRegistry()
     registry.register_tool(adapter)
-    asyncio.run(ToolExecutor(registry).aexecute("odd", {"field_0": "X"}))
+    asyncio.run(dispatch_one(ToolExecutor(registry), "odd", {"field_0": "X"}))
     client.call_tool.assert_awaited_once_with("odd", {"field_0": "X"})
 
 
@@ -130,7 +131,7 @@ def test_a_schema_property_and_a_field_0_property_each_reach_their_own_key():
     )
     registry = ToolRegistry()
     registry.register_tool(adapter)
-    asyncio.run(ToolExecutor(registry).aexecute("odd", {"field_0": "X"}))
+    asyncio.run(dispatch_one(ToolExecutor(registry), "odd", {"field_0": "X"}))
     client.call_tool.assert_awaited_once_with("odd", {"field_0": "X"})
 
 
@@ -144,7 +145,7 @@ def test_a_no_property_tool_refusal_quotes_a_long_key_bounded_with_the_hint():
     registry = ToolRegistry()
     registry.register_tool(adapter)
     with pytest.raises(ToolInputValidationError) as caught:
-        asyncio.run(ToolExecutor(registry).aexecute("odd", {long_key: 1}))
+        asyncio.run(dispatch_one(ToolExecutor(registry), "odd", {long_key: 1}))
     message = str(caught.value)
     assert "k" * (MAX_QUOTED_KEY_CHARS + 1) not in message
     assert "k" * (MAX_QUOTED_KEY_CHARS // 2) in message
@@ -162,7 +163,7 @@ def test_two_raw_names_that_clean_alike_each_reach_their_own_key(hygiene_on):
     assert keys == ["x y_0", "x y"]
     registry = ToolRegistry()
     registry.register_tool(adapter)
-    asyncio.run(ToolExecutor(registry).aexecute("odd", {"x y_0": "A", "x y": "B"}))
+    asyncio.run(dispatch_one(ToolExecutor(registry), "odd", {"x y_0": "A", "x y": "B"}))
     client.call_tool.assert_awaited_once_with("odd", {"x\ny": "A", "x y": "B"})
 
 
@@ -222,12 +223,12 @@ def test_the_executor_refuses_a_key_to_a_no_property_tool_and_sends_the_empty_ob
     registry.register_tool(adapter)
     executor = ToolExecutor(registry)
     with pytest.raises(ToolInputValidationError) as caught:
-        asyncio.run(executor.aexecute("odd", {"query": "x"}))
+        asyncio.run(dispatch_one(executor, "odd", {"query": "x"}))
     assert (
         caught.value.schema_hint == f"{NO_FIELDS_CLOSED_LINE}\n    Example input: {{}}"
     )
     assert client.call_tool.await_count == 0
-    asyncio.run(executor.aexecute("odd", {}))
+    asyncio.run(dispatch_one(executor, "odd", {}))
     client.call_tool.assert_awaited_once_with("odd", {})
 
 

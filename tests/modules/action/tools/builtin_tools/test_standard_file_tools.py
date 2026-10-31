@@ -20,9 +20,9 @@ from fairlib.core.errors import (
 )
 from fairlib.core.interfaces.security import bounded_tool_request
 from fairlib.core.sandbox import is_json_value
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, StringInput, ToolOutput
-from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileTool
 from fairlib.modules.action.tools.builtin_tools.glob_tool import GlobInput, GlobTool
 from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepInput, GrepTool
@@ -39,6 +39,7 @@ from fairlib.modules.action.tools.builtin_tools.replace_file import (
     ReplaceFileTool,
 )
 from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileTool
+from tests.dispatching import dispatch_one
 
 
 @pytest.fixture
@@ -209,7 +210,7 @@ async def test_read_file_refuses_a_start_line_below_one_and_an_offset(tree, tool
     registry = ToolRegistry()
     registry.register_tool(ReadFileTool(tree))
     with pytest.raises(ToolInputValidationError):
-        await ToolExecutor(registry).aexecute("read_file", tool_input)
+        await dispatch_one(ToolExecutor(registry), "read_file", tool_input)
 
 
 @pytest.mark.asyncio
@@ -547,8 +548,8 @@ def _rooted_tools(tree: Path) -> dict:
 
 
 def _executor_for(tool):
+    from fairlib.core.tool_executor import ToolExecutor
     from fairlib.core.tool_registry import ToolRegistry
-    from fairlib.modules.action.executor import ToolExecutor
 
     registry = ToolRegistry()
     registry.register_tool(tool)
@@ -571,7 +572,7 @@ async def test_a_nul_byte_in_a_path_is_refused_typed_by_every_rooted_tool(
 
     monkeypatch.setattr(tool, "acall", never)
     with pytest.raises(ToolInputValidationError) as caught:
-        await _executor_for(tool).aexecute(name, tool_input)
+        await dispatch_one(_executor_for(tool), name, tool_input)
     assert "NUL" in str(caught.value)
     assert caught.value.schema_hint
 
@@ -600,7 +601,7 @@ async def test_a_parent_or_absolute_pattern_is_refused_before_any_filesystem_rea
     executor = _executor_for(tool)
     walked.clear()
     with pytest.raises(ToolInputValidationError) as caught:
-        await executor.aexecute(name, tool_input)
+        await dispatch_one(executor, name, tool_input)
     assert "relative to the tool's root" in str(caught.value)
     assert walked == []
 
@@ -636,7 +637,7 @@ async def test_a_missing_path_names_where_it_was_looked_for(tmp_path, name, tool
         for key, value in tool_input.items()
     }
     with pytest.raises(ToolInvocationError) as caught:
-        await _executor_for(tool).aexecute(name, given)
+        await dispatch_one(_executor_for(tool), name, given)
     message = str(caught.value)
     assert "does not exist" in message
     assert "relative to the tool's root directory 'proj'" in message

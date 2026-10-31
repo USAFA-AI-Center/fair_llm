@@ -558,8 +558,8 @@ def _int_site(site: str, value: object, tmp_path, monkeypatch) -> None:
 
     from fairlib.core.budget import CostBudget
     from fairlib.core.interfaces.llm import AbstractChatModel
+    from fairlib.core.tool_executor import ToolExecutor
     from fairlib.core.tool_registry import ToolRegistry
-    from fairlib.modules.action.executor import ToolExecutor
     from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileTool
     from fairlib.modules.memory.summarization import SummarizingMemory
 

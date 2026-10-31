@@ -20,19 +20,20 @@ from fairlib.core.interfaces.llm import (
     AbstractChatModel,
 )
 from fairlib.core.message import DoneReason, Message, Usage
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ReplyFormat, TaskSpec
 from fairlib.evaluation.composition import GridComposition, GridRoutes, load_routes
 from fairlib.evaluation.conditions import applied, condition_by_name
 from fairlib.evaluation.runner import arun_cell, cell_directory
 from fairlib.evaluation.tasks import task_by_id
-from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
     SafeCalculatorTool,
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
+from tests.dispatching import dispatch_one
 from tests.evaluation.conftest import (
     ScriptedChatModel,
     _call,
@@ -289,7 +290,7 @@ def test_a_tool_that_declares_no_capability_is_granted_by_name(
     root.mkdir()
     agent = GridComposition(llm, "json_action").build_agent(task_by_id("T09"), root)
     observation = asyncio.run(
-        agent.tool_executor.aexecute("safe_calculator", {"expression": "2 + 3"})
+        dispatch_one(agent.tool_executor, "safe_calculator", {"expression": "2 + 3"})
     )
     assert "5" in str(observation)
     assert "not granted" not in str(observation)

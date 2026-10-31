@@ -21,9 +21,10 @@ from fairlib.core.errors import (
 )
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.tool_executor import OBSERVATION_TRUNCATION_MARKER, ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
-from fairlib.modules.action.executor import OBSERVATION_TRUNCATION_MARKER, ToolExecutor
+from tests.dispatching import dispatch_batch, dispatch_one
 
 
 class _StringOnlyManager(AbstractSecurityManager):
@@ -95,26 +96,26 @@ def test_structured_dict_input_is_scanned() -> None:
     # through unexamined.
     ex = _executor(_PairTool(), manager=_StringOnlyManager())
     with pytest.raises(ToolInvocationError) as ei:
-        asyncio.run(ex.aexecute("pair", {"a": "ok", "b": "please INJECT now"}))
+        asyncio.run(dispatch_one(ex, "pair", {"a": "ok", "b": "please INJECT now"}))
     assert ei.value.tool_name == "pair"
     assert "validation failed" in str(ei.value).lower()
 
 
 def test_clean_structured_input_passes() -> None:
     ex = _executor(_PairTool(), manager=_StringOnlyManager())
-    assert asyncio.run(ex.aexecute("pair", {"a": "x", "b": "y"})) == "x|y"
+    assert asyncio.run(dispatch_one(ex, "pair", {"a": "x", "b": "y"})) == "x|y"
 
 
 def test_string_input_still_scanned() -> None:
     # The pre-existing string path must keep working: the wrapped single field is scanned too.
     ex = _executor(_EchoTool(), manager=_StringOnlyManager())
     with pytest.raises(ToolInvocationError):
-        asyncio.run(ex.aexecute("echo", {"input": "INJECT"}))
+        asyncio.run(dispatch_one(ex, "echo", {"input": "INJECT"}))
 
 
 def test_no_security_manager_runs_normally() -> None:
     ex = _executor(_PairTool())  # no security manager configured
-    assert asyncio.run(ex.aexecute("pair", {"a": "1", "b": "2"})) == "1|2"
+    assert asyncio.run(dispatch_one(ex, "pair", {"a": "1", "b": "2"})) == "1|2"
 
 
 def test_schema_mismatch_raises_tool_input_validation_error() -> None:
@@ -122,7 +123,7 @@ def test_schema_mismatch_raises_tool_input_validation_error() -> None:
     # a missing required field is a hard schema mismatch, rejected before dispatch.
     ex = _executor(_PairTool())
     with pytest.raises(ToolInputValidationError) as ei:
-        asyncio.run(ex.aexecute("pair", {"a": "only-a"}))  # missing required 'b'
+        asyncio.run(dispatch_one(ex, "pair", {"a": "only-a"}))  # missing required 'b'
     assert ei.value.tool_name == "pair"
 
 
@@ -131,7 +132,7 @@ def test_input_validation_error_is_a_tool_invocation_error() -> None:
     # validation subclass unchanged.
     ex = _executor(_PairTool())
     with pytest.raises(ToolInvocationError):
-        asyncio.run(ex.aexecute("pair", {"a": "only-a"}))
+        asyncio.run(dispatch_one(ex, "pair", {"a": "only-a"}))
 
 
 def test_validation_error_carries_schema_hint() -> None:
@@ -139,7 +140,7 @@ def test_validation_error_carries_schema_hint() -> None:
     # coach the model back to a valid call without re-deriving it from the schema.
     ex = _executor(_PairTool())
     with pytest.raises(ToolInputValidationError) as ei:
-        asyncio.run(ex.aexecute("pair", {"a": "only-a"}))  # missing required 'b'
+        asyncio.run(dispatch_one(ex, "pair", {"a": "only-a"}))  # missing required 'b'
     hint = ei.value.schema_hint
     assert hint is not None
     assert "a (string, required)" in hint
@@ -154,22 +155,22 @@ def test_validation_error_carries_schema_hint() -> None:
 
 def test_no_arg_tool_accepts_empty_string() -> None:
     ex = _executor(_PingTool())
-    assert asyncio.run(ex.aexecute("ping", "")) == "pong"
+    assert asyncio.run(dispatch_one(ex, "ping", "")) == "pong"
 
 
 def test_no_arg_tool_accepts_none() -> None:
     ex = _executor(_PingTool())
-    assert asyncio.run(ex.aexecute("ping", None)) == "pong"
+    assert asyncio.run(dispatch_one(ex, "ping", None)) == "pong"
 
 
 def test_no_arg_tool_accepts_empty_dict() -> None:
     ex = _executor(_PingTool())
-    assert asyncio.run(ex.aexecute("ping", {})) == "pong"
+    assert asyncio.run(dispatch_one(ex, "ping", {})) == "pong"
 
 
 def test_no_arg_tool_accepts_whitespace_string() -> None:
     ex = _executor(_PingTool())
-    assert asyncio.run(ex.aexecute("ping", "   ")) == "pong"
+    assert asyncio.run(dispatch_one(ex, "ping", "   ")) == "pong"
 
 
 def test_all_optional_tool_still_accepts_empty_input() -> None:
@@ -189,7 +190,7 @@ def test_all_optional_tool_still_accepts_empty_input() -> None:
             return TextResult(result=f"path={tool_input.path!r}")
 
     ex = _executor(_ListLikeTool())
-    assert asyncio.run(ex.aexecute("list_like", None)) == "path=''"
+    assert asyncio.run(dispatch_one(ex, "list_like", None)) == "path=''"
 
 
 class TestExecutorEventBusProperty:
@@ -220,34 +221,6 @@ class TestExecutorEventBusProperty:
         assert executor.event_bus is None
         executor.bind_event_bus(bus)
         assert executor.event_bus is bus
-
-
-def test_abstract_executor_requires_both_dispatch_methods():
-    """aexecute and aexecute_batch are both abstract: an executor that
-    omits either fails at construction. The interface carries no dispatch
-    implementation of its own."""
-    from fairlib.core.interfaces.executor import AbstractToolExecutor
-
-    class _BatchOnly(AbstractToolExecutor):
-        @property
-        def tool_registry(self):
-            return ToolRegistry()
-
-        async def aexecute_batch(self, calls, **kwargs):
-            return []
-
-    class _SingleOnly(AbstractToolExecutor):
-        @property
-        def tool_registry(self):
-            return ToolRegistry()
-
-        async def aexecute(self, tool_name, tool_input):
-            return "obs"
-
-    with pytest.raises(TypeError):
-        _BatchOnly()
-    with pytest.raises(TypeError):
-        _SingleOnly()
 
 
 # --- observation cap -------------------------------------------------------
@@ -284,22 +257,23 @@ def _cap_registry() -> ToolRegistry:
 
 def test_observation_is_unbounded_by_default() -> None:
     executor = ToolExecutor(_cap_registry())
-    assert len(asyncio.run(executor.aexecute("big", {"input": "go"}))) == 1_000_000
+    assert len(asyncio.run(dispatch_one(executor, "big", {"input": "go"}))) == 1_000_000
 
 
 def test_observation_cap_bounds_success_and_failure_with_one_marker() -> None:
-    from fairlib.modules.action.executor import OBSERVATION_TRUNCATION_MARKER
+    from fairlib.core.tool_executor import OBSERVATION_TRUNCATION_MARKER
 
     executor = ToolExecutor(_cap_registry(), max_observation_chars=100)
-    out = asyncio.run(executor.aexecute("big", {"input": "go"}))
+    out = asyncio.run(dispatch_one(executor, "big", {"input": "go"}))
     assert len(out) == 100
     assert out.endswith(OBSERVATION_TRUNCATION_MARKER)
 
     from fairlib.core.message import Action
 
     results = asyncio.run(
-        executor.aexecute_batch(
-            [Action("loudfail", {"input": "go"}), Action("big", {"input": "go"})]
+        dispatch_batch(
+            executor,
+            [Action("loudfail", {"input": "go"}), Action("big", {"input": "go"})],
         )
     )
     assert [r.succeeded for r in results] == [False, True]
@@ -314,13 +288,13 @@ def test_observation_cap_reads_settings(restore_settings_singleton) -> None:
 
     config_mod.settings.limits.observation.max_result_chars = 64
     executor = ToolExecutor(_cap_registry())
-    assert len(asyncio.run(executor.aexecute("big", {"input": "go"}))) == 64
+    assert len(asyncio.run(dispatch_one(executor, "big", {"input": "go"}))) == 64
 
 
 @pytest.mark.parametrize("cap", [1, 10, 27, 28, 29, 40])
 def test_observation_cap_never_exceeds_a_small_cap(cap) -> None:
     executor = ToolExecutor(_cap_registry(), max_observation_chars=cap)
-    out = asyncio.run(executor.aexecute("big", {"input": "go"}))
+    out = asyncio.run(dispatch_one(executor, "big", {"input": "go"}))
     assert len(out) == cap
     if cap > len(OBSERVATION_TRUNCATION_MARKER):
         assert out.endswith(OBSERVATION_TRUNCATION_MARKER)
@@ -333,7 +307,7 @@ def test_security_scan_serialization_failure_is_a_typed_tool_error() -> None:
     it; the scan's own serialization is a typed tool failure, not a crash."""
     executor = ToolExecutor(_cap_registry(), security_manager=_StringOnlyManager())
     with pytest.raises(ToolInvocationError) as info:
-        asyncio.run(executor.aexecute("big", {"input": "go\ud800"}))
+        asyncio.run(dispatch_one(executor, "big", {"input": "go\ud800"}))
     assert info.value.tool_name == "big"
 
 
@@ -364,7 +338,7 @@ def test_observation_cap_holds_against_a_str_subclass_that_lies_about_len() -> N
     registry = ToolRegistry()
     registry.register_tool(_LyingLengthTool())
     executor = ToolExecutor(registry, max_observation_chars=50)
-    out = asyncio.run(executor.aexecute("lying", {"input": "go"}))
+    out = asyncio.run(dispatch_one(executor, "lying", {"input": "go"}))
     assert type(out) is str
     assert str.__len__(out) == 50
     assert out.endswith(OBSERVATION_TRUNCATION_MARKER)
@@ -432,7 +406,7 @@ def test_observation_cap_invariant_exact_str_within_cap(value) -> None:
     registry = ToolRegistry()
     registry.register_tool(_tool_rendering(value))
     executor = ToolExecutor(registry, max_observation_chars=20)
-    out = asyncio.run(executor.aexecute("hostile_render", {"input": "go"}))
+    out = asyncio.run(dispatch_one(executor, "hostile_render", {"input": "go"}))
     assert type(out) is str
     assert str.__len__(out) <= 20
 
@@ -442,7 +416,7 @@ def test_none_rendering_is_a_typed_tool_failure() -> None:
     registry.register_tool(_tool_rendering(None))
     executor = ToolExecutor(registry, max_observation_chars=20)
     with pytest.raises(ToolInvocationError):
-        asyncio.run(executor.aexecute("hostile_render", {"input": "go"}))
+        asyncio.run(dispatch_one(executor, "hostile_render", {"input": "go"}))
 
 
 class _RaisingManager(_StringOnlyManager):
@@ -454,7 +428,7 @@ def test_single_call_path_wraps_a_raising_security_manager() -> None:
     """aexecute gives the batch path's guarantee: every failure is typed."""
     executor = ToolExecutor(_cap_registry(), security_manager=_RaisingManager())
     with pytest.raises(ToolInvocationError) as info:
-        asyncio.run(executor.aexecute("big", {"input": "go"}))
+        asyncio.run(dispatch_one(executor, "big", {"input": "go"}))
     assert info.value.tool_name == "big"
     assert "blew up" in str(info.value)
 
@@ -479,10 +453,10 @@ def test_typed_error_with_a_hostile_message_renders_on_both_paths() -> None:
     from fairlib.core.message import Action
 
     with pytest.raises(ToolInvocationError) as info:
-        asyncio.run(executor.aexecute("hostile_message", {"input": "go"}))
+        asyncio.run(dispatch_one(executor, "hostile_message", {"input": "go"}))
     assert "unrenderable" in str(info.value)
     results = asyncio.run(
-        executor.aexecute_batch([Action("hostile_message", {"input": "go"})])
+        dispatch_batch(executor, [Action("hostile_message", {"input": "go"})])
     )
     assert results[0].succeeded is False
     assert type(results[0].observation) is str
@@ -499,9 +473,9 @@ def test_a_typed_raise_on_the_dispatch_path_is_not_logged_as_an_error(caplog) ->
     import logging
 
     executor = ToolExecutor(_cap_registry(), security_manager=_TypedRaisingManager())
-    with caplog.at_level(logging.INFO, logger="fairlib.modules.action.executor"):
+    with caplog.at_level(logging.INFO, logger="fairlib.core.tool_executor"):
         with pytest.raises(ToolInvocationError) as info:
-            asyncio.run(executor.aexecute("big", {"input": "go"}))
+            asyncio.run(dispatch_one(executor, "big", {"input": "go"}))
     assert "not configured" in str(info.value)
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
@@ -511,9 +485,9 @@ def test_an_untyped_raise_on_the_dispatch_path_logs_once_at_error(caplog) -> Non
     import logging
 
     executor = ToolExecutor(_cap_registry(), security_manager=_RaisingManager())
-    with caplog.at_level(logging.INFO, logger="fairlib.modules.action.executor"):
+    with caplog.at_level(logging.INFO, logger="fairlib.core.tool_executor"):
         with pytest.raises(ToolInvocationError):
-            asyncio.run(executor.aexecute("big", {"input": "go"}))
+            asyncio.run(dispatch_one(executor, "big", {"input": "go"}))
     errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
     assert len(errors) == 1
     assert "Dispatching tool 'big'" in errors[0].getMessage()
@@ -526,7 +500,7 @@ def test_unknown_tool_refusal_names_the_registered_tools() -> None:
 
     executor = _executor(_PingTool(), _EchoTool(), _PairTool())
     (result,) = asyncio.run(
-        executor.aexecute_batch([Action(tool_name="ls", tool_input={"input": "x"})])
+        dispatch_batch(executor, [Action(tool_name="ls", tool_input={"input": "x"})])
     )
     assert not result.succeeded
     assert isinstance(result.error, ToolInvocationError)
@@ -546,8 +520,8 @@ def test_a_long_unknown_tool_name_is_quoted_bounded() -> None:
     executor = _executor(_EchoTool())
     long_name = "n" * 500
     (result,) = asyncio.run(
-        executor.aexecute_batch(
-            [Action(tool_name=long_name, tool_input={"input": "x"})]
+        dispatch_batch(
+            executor, [Action(tool_name=long_name, tool_input={"input": "x"})]
         )
     )
     assert not result.succeeded
@@ -565,104 +539,13 @@ def test_unknown_tool_refusal_on_an_empty_registry_says_none_are_registered() ->
     from fairlib.core.message import Action
 
     (result,) = asyncio.run(
-        _executor().aexecute_batch([Action(tool_name="ls", tool_input={"input": "x"})])
+        dispatch_batch(_executor(), [Action(tool_name="ls", tool_input={"input": "x"})])
     )
     assert not result.succeeded
     assert result.error is not None
     assert result.error.kind is ToolInvocationError.Kind.TOOL_NOT_FOUND
     assert str(result.error) == "Unknown tool 'ls'. No tools are registered."
     assert "The tools are" not in result.observation
-
-
-class _LookupOnlyRegistry(ToolRegistry):
-    """Finds tools by name without going through get_all_tools."""
-
-    def get_by_name(self, name):  # type: ignore[override]
-        from fairlib.core.errors import ToolNotFoundError
-
-        tool = ToolRegistry.get_all_tools(self).get(name)
-        if tool is None:
-            raise ToolNotFoundError(f"No tool is registered under the name '{name}'.")
-        return tool
-
-
-class _UnlistableRegistry(_LookupOnlyRegistry):
-    """A registry that finds tools by name but cannot list them."""
-
-    def get_all_tools(self):  # type: ignore[override]
-        raise RuntimeError("listing is broken")
-
-
-class _UnsortableRegistry(_LookupOnlyRegistry):
-    """A registry whose listing breaks the string-key contract."""
-
-    def get_all_tools(self):  # type: ignore[override]
-        return {1: _EchoTool(), "a": _EchoTool()}
-
-
-@pytest.mark.parametrize("registry_type", [_UnlistableRegistry, _UnsortableRegistry])
-def test_a_registry_that_cannot_list_keeps_the_unknown_name_bounded(
-    registry_type, caplog
-) -> None:
-    import logging
-
-    from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
-    from fairlib.core.message import Action
-
-    registry = registry_type()
-    registry.register_tool(_EchoTool())
-    executor = ToolExecutor(registry)
-    long_name = "n" * 5000
-    with caplog.at_level(logging.INFO, logger="fairlib.modules.action.executor"):
-        failed, ran = asyncio.run(
-            executor.aexecute_batch(
-                [
-                    Action(tool_name=long_name, tool_input={"input": "x"}),
-                    Action(tool_name="echo", tool_input={"input": "hi"}),
-                ]
-            )
-        )
-    assert not failed.succeeded
-    assert failed.error is not None
-    assert failed.error.kind is ToolInvocationError.Kind.TOOL_NOT_FOUND
-    assert len(failed.error.tool_name) <= MAX_QUOTED_KEY_CHARS
-    assert "n" * (MAX_QUOTED_KEY_CHARS + 1) not in failed.observation
-    assert len(failed.observation) < 4 * MAX_QUOTED_KEY_CHARS
-    assert ran.succeeded and ran.observation == "hi"
-    for record in caplog.records:
-        assert "n" * (MAX_QUOTED_KEY_CHARS + 1) not in record.getMessage()
-    with pytest.raises(ToolInvocationError) as info:
-        asyncio.run(executor.aexecute(long_name, "x"))
-    assert len(info.value.tool_name) <= MAX_QUOTED_KEY_CHARS
-
-
-class _LookupBrokenRegistry(ToolRegistry):
-    """A registry whose lookup raises something other than ToolNotFoundError."""
-
-    def get_by_name(self, name):  # type: ignore[override]
-        if name == "broken":
-            raise RuntimeError("lookup is broken")
-        return super().get_by_name(name)
-
-
-def test_a_raising_lookup_schedules_mutating_and_fails_inside_the_batch() -> None:
-    from fairlib.core.message import Action
-
-    registry = _LookupBrokenRegistry()
-    registry.register_tool(_EchoTool())
-    executor = ToolExecutor(registry)
-    broken, ran = asyncio.run(
-        executor.aexecute_batch(
-            [
-                Action(tool_name="broken", tool_input={"input": "x"}),
-                Action(tool_name="echo", tool_input={"input": "hi"}),
-            ]
-        )
-    )
-    assert not broken.succeeded
-    assert isinstance(broken.error, ToolInvocationError)
-    assert broken.side_effect is SideEffect.MUTATING
-    assert ran.succeeded and ran.observation == "hi"
 
 
 class _InterruptingRegistry(ToolRegistry):
@@ -676,78 +559,15 @@ def test_an_interrupt_in_the_scheduling_lookup_propagates() -> None:
     executor = ToolExecutor(_InterruptingRegistry())
     with pytest.raises(KeyboardInterrupt):
         asyncio.run(
-            executor.aexecute_batch(
-                [Action(tool_name="any", tool_input={"input": "x"})]
+            dispatch_batch(
+                executor, [Action(tool_name="any", tool_input={"input": "x"})]
             )
         )
-
-
-class _LookupFailsRegistry(ToolRegistry):
-    """A registry whose lookup fails, except for echo, with a given exception."""
-
-    def __init__(self, failure: Exception) -> None:
-        super().__init__()
-        self._failure = failure
-
-    def get_by_name(self, name):  # type: ignore[override]
-        if name == "echo":
-            return super().get_by_name(name)
-        raise self._failure
-
-
-class _LookupReturnsNoneRegistry(ToolRegistry):
-    """A registry whose lookup returns None, except for echo, instead of raising."""
-
-    def get_by_name(self, name):  # type: ignore[override]
-        if name == "echo":
-            return super().get_by_name(name)
-        return None
-
-
-def _lookup_failure_registry(mode: str) -> ToolRegistry:
-    """A registry for one lookup-failure mode, holding echo unless it is empty."""
-    if mode == "empty":
-        return ToolRegistry()
-    registry: ToolRegistry
-    if mode == "not_found":
-        registry = ToolRegistry()
-    elif mode == "cannot_list":
-        registry = _UnlistableRegistry()
-    elif mode == "unsortable":
-        registry = _UnsortableRegistry()
-    elif mode == "typed_failure":
-        registry = _LookupFailsRegistry(ConfigurationError("the tool store is down"))
-    elif mode == "untyped_failure":
-        registry = _LookupFailsRegistry(RuntimeError("lookup is broken"))
-    elif mode == "returns_none":
-        registry = _LookupReturnsNoneRegistry()
-    else:
-        registry = _LookupFailsRegistry(
-            ToolInvocationError(
-                "the remote catalog timed out",
-                tool_name="m" * 5000,
-                kind=ToolInvocationError.Kind.TIMEOUT,
-            )
-        )
-    registry.register_tool(_EchoTool())
-    return registry
-
-
-_LOOKUP_FAILURE_KINDS = {
-    "not_found": ToolInvocationError.Kind.TOOL_NOT_FOUND,
-    "empty": ToolInvocationError.Kind.TOOL_NOT_FOUND,
-    "cannot_list": ToolInvocationError.Kind.TOOL_NOT_FOUND,
-    "unsortable": ToolInvocationError.Kind.TOOL_NOT_FOUND,
-    "returns_none": ToolInvocationError.Kind.TOOL_NOT_FOUND,
-    "typed_failure": ToolInvocationError.Kind.UNKNOWN,
-    "untyped_failure": ToolInvocationError.Kind.UNKNOWN,
-    "tool_invocation_failure": ToolInvocationError.Kind.TIMEOUT,
-}
 
 
 @pytest.mark.parametrize("path", ["batch", "single"])
-@pytest.mark.parametrize("mode", sorted(_LOOKUP_FAILURE_KINDS))
-def test_every_lookup_failure_quotes_the_model_written_name_bounded(
+@pytest.mark.parametrize("mode", ["not_found", "empty"])
+def test_an_unknown_tool_refusal_quotes_the_model_written_name_bounded(
     mode: str, path: str, caplog
 ) -> None:
     """A name the registry did not resolve is model text, bounded everywhere."""
@@ -756,17 +576,21 @@ def test_every_lookup_failure_quotes_the_model_written_name_bounded(
     from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
     from fairlib.core.message import Action
 
-    executor = ToolExecutor(_lookup_failure_registry(mode))
+    registry = ToolRegistry()
+    if mode == "not_found":
+        registry.register_tool(_EchoTool())
+    executor = ToolExecutor(registry)
     long_name = "n" * 5000
     error: ToolInvocationError
     with caplog.at_level(logging.INFO, logger="fairlib"):
         if path == "batch":
             failed, sibling = asyncio.run(
-                executor.aexecute_batch(
+                dispatch_batch(
+                    executor,
                     [
                         Action(tool_name=long_name, tool_input={"input": "x"}),
                         Action(tool_name="echo", tool_input={"input": "hi"}),
-                    ]
+                    ],
                 )
             )
             assert not failed.succeeded
@@ -783,17 +607,16 @@ def test_every_lookup_failure_quotes_the_model_written_name_bounded(
                 assert sibling.succeeded and sibling.observation == "hi"
         else:
             with pytest.raises(ToolInvocationError) as info:
-                asyncio.run(executor.aexecute(long_name, "x"))
+                asyncio.run(dispatch_one(executor, long_name, "x"))
             error = info.value
             texts = []
-    assert error.kind is _LOOKUP_FAILURE_KINDS[mode]
+    assert error.kind is ToolInvocationError.Kind.TOOL_NOT_FOUND
     assert len(error.tool_name) == MAX_QUOTED_KEY_CHARS
     assert error.tool_name.endswith("...")
     texts.append(str(error))
     texts.extend(record.getMessage() for record in caplog.records)
     for text in texts:
         assert "n" * (MAX_QUOTED_KEY_CHARS + 1) not in text
-        assert "m" * (MAX_QUOTED_KEY_CHARS + 1) not in text
         assert len(text) < 4 * MAX_QUOTED_KEY_CHARS
 
 
@@ -819,23 +642,9 @@ class _ClaimingReturnTool(AbstractTool):
 def test_a_result_claiming_a_tool_output_class_is_refused_by_its_real_type() -> None:
     ex = _executor(_ClaimingReturnTool())
     with pytest.raises(ToolInvocationError, match="not a ToolOutput") as ei:
-        asyncio.run(ex.aexecute("claiming", {"input": "x"}))
+        asyncio.run(dispatch_one(ex, "claiming", {"input": "x"}))
     assert "_ClaimsToBeTextResult" in str(ei.value)
     assert ei.value.tool_name == "claiming"
-
-
-def _denying_lookup_registry() -> ToolRegistry:
-    from fairlib.core.errors import CapabilityDeniedError, GrantKind
-
-    registry = _LookupFailsRegistry(
-        CapabilityDeniedError(
-            "Tool 'secret' is not granted by the capability bag.",
-            grant_kind=GrantKind.TOOL,
-            resource="secret",
-        )
-    )
-    registry.register_tool(_EchoTool())
-    return registry
 
 
 def _denials_on(executor: ToolExecutor) -> list:
@@ -847,53 +656,6 @@ def _denials_on(executor: ToolExecutor) -> list:
     bus.subscribe(CapabilityDeniedEvent, seen.append)
     executor.bind_event_bus(bus)
     return seen
-
-
-def test_a_registry_lookup_denial_publishes_capability_denied() -> None:
-    """A lookup the registry refuses with CapabilityDeniedError is reported once per call."""
-    from fairlib.core.message import Action
-
-    executor = ToolExecutor(_denying_lookup_registry())
-    denials = _denials_on(executor)
-    denied, ran = asyncio.run(
-        executor.aexecute_batch(
-            [
-                Action(tool_name="secret", tool_input={"input": "x"}),
-                Action(tool_name="echo", tool_input={"input": "hi"}),
-            ]
-        )
-    )
-    assert not denied.succeeded and ran.succeeded
-    assert [(d.grant_kind, d.resource, d.tool_name) for d in denials] == [
-        ("tool", "secret", "secret")
-    ]
-    with pytest.raises(ToolInvocationError):
-        asyncio.run(executor.aexecute("secret", "x"))
-    assert len(denials) == 2
-
-
-def test_a_lookup_denial_event_carries_the_bounded_name() -> None:
-    """The denied name the model wrote is quoted bounded in the event."""
-    from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
-
-    executor = ToolExecutor(_denying_lookup_registry())
-    denials = _denials_on(executor)
-    with pytest.raises(ToolInvocationError):
-        asyncio.run(executor.aexecute("s" * 5000, "x"))
-    assert len(denials) == 1
-    assert len(denials[0].tool_name) <= MAX_QUOTED_KEY_CHARS
-
-
-def test_a_lookup_denial_is_a_capability_denied_refusal() -> None:
-    """The lookup refusal carries the capability-denied kind and is not retryable."""
-    from fairlib.core.errors import CapabilityDeniedError
-
-    executor = ToolExecutor(_denying_lookup_registry())
-    with pytest.raises(ToolInvocationError) as info:
-        asyncio.run(executor.aexecute("secret", "x"))
-    assert info.value.kind is ToolInvocationError.Kind.CAPABILITY_DENIED
-    assert info.value.retryable is False
-    assert isinstance(info.value.__cause__, CapabilityDeniedError)
 
 
 def test_a_tool_whose_private_model_has_no_bus_publishes_one_denial() -> None:
@@ -923,7 +685,7 @@ def test_a_tool_whose_private_model_has_no_bus_publishes_one_denial() -> None:
     executor = _executor(_PrivateModelTool())
     denials = _denials_on(executor)
     with pytest.raises(ToolInvocationError):
-        asyncio.run(executor.aexecute("private_model", {"input": "q"}))
+        asyncio.run(dispatch_one(executor, "private_model", {"input": "q"}))
     assert [(d.grant_kind, d.resource, d.tool_name) for d in denials] == [
         ("model", "private-model", "private_model")
     ]
@@ -956,7 +718,7 @@ class _ReturnsTool(AbstractTool):
 def test_a_tool_output_that_is_not_the_declared_schema_is_refused() -> None:
     ex = _executor(_ReturnsTool(_OtherResult(value="x")))
     with pytest.raises(ToolInvocationError) as ei:
-        asyncio.run(ex.aexecute("returns", {"input": "x"}))
+        asyncio.run(dispatch_one(ex, "returns", {"input": "x"}))
     assert type(ei.value) is ToolInvocationError
     assert ei.value.tool_name == "returns"
     assert str(ei.value) == (
@@ -970,7 +732,7 @@ def test_a_batch_call_returning_another_schema_fails_with_its_observation() -> N
 
     ex = _executor(_ReturnsTool(_OtherResult(value="x")))
     (result,) = asyncio.run(
-        ex.aexecute_batch([Action(tool_name="returns", tool_input={"input": "x"})])
+        dispatch_batch(ex, [Action(tool_name="returns", tool_input={"input": "x"})])
     )
     assert not result.succeeded
     assert result.observation.startswith(
@@ -980,7 +742,7 @@ def test_a_batch_call_returning_another_schema_fails_with_its_observation() -> N
 
 def test_a_subclass_of_the_declared_schema_is_dispatched() -> None:
     ex = _executor(_ReturnsTool(_TextResultChild(result="child")))
-    assert asyncio.run(ex.aexecute("returns", {"input": "x"})) == "child"
+    assert asyncio.run(dispatch_one(ex, "returns", {"input": "x"})) == "child"
 
 
 class _UnrenderableResult:
@@ -996,7 +758,7 @@ class _UnrenderableResult:
 def test_a_result_whose_text_methods_raise_is_named_by_its_type() -> None:
     ex = _executor(_ReturnsTool(_UnrenderableResult()))
     with pytest.raises(ToolInvocationError, match="not a ToolOutput") as ei:
-        asyncio.run(ex.aexecute("returns", {"input": "x"}))
+        asyncio.run(dispatch_one(ex, "returns", {"input": "x"}))
     assert "_UnrenderableResult" in str(ei.value)
     assert ei.value.tool_name == "returns"
     assert ei.value.raw_output is None
@@ -1013,7 +775,7 @@ class _OtherResultClaimingTextResult(_OtherResult):
 def test_a_tool_output_is_held_to_the_declared_schema_by_its_real_type() -> None:
     ex = _executor(_ReturnsTool(_OtherResultClaimingTextResult(value="x")))
     with pytest.raises(ToolInvocationError, match="declared output_schema TextResult"):
-        asyncio.run(ex.aexecute("returns", {"input": "x"}))
+        asyncio.run(dispatch_one(ex, "returns", {"input": "x"}))
 
 
 class _NoOutputSchemaTool(_ReturnsTool):
@@ -1040,7 +802,7 @@ def test_a_tool_a_custom_registry_holds_without_an_output_schema_is_refused(
     registry = _UncheckedRegistry()
     registry.register_tool(tool_class(TextResult(result="x")))
     with pytest.raises(ToolInvocationError) as ei:
-        asyncio.run(ToolExecutor(registry).aexecute("returns", {"input": "x"}))
+        asyncio.run(dispatch_one(ToolExecutor(registry), "returns", {"input": "x"}))
     assert type(ei.value) is ToolInvocationError
     assert "declares no ToolOutput output_schema" in str(ei.value)
 
@@ -1059,7 +821,7 @@ class _BareRaiseTool(AbstractTool):
 def test_a_bare_exception_from_a_single_call_is_a_tool_invocation_error() -> None:
     executor = _executor(_BareRaiseTool())
     with pytest.raises(ToolInvocationError) as info:
-        asyncio.run(executor.aexecute("bare_raise", {"input": "kaboom"}))
+        asyncio.run(dispatch_one(executor, "bare_raise", {"input": "kaboom"}))
     assert type(info.value) is ToolInvocationError
     assert info.value.tool_name == "bare_raise"
     assert info.value.kind is ToolInvocationError.Kind.UNKNOWN

@@ -453,7 +453,7 @@ class TestActionBoundaryStop:
 
     def test_a_tool_input_cut_at_the_boundary_ends_in_the_typed_parse_failure(self):
         """The cut reply fails to parse on every retry; nothing is dispatched."""
-        from fairlib.modules.action.executor import ToolExecutor
+        from fairlib.core.tool_executor import ToolExecutor
         from fairlib.modules.agent.simple_agent import SimpleAgent
         from fairlib.modules.memory.base import WorkingMemory
         from tests.modules.planning.scripted_model import ReplyModel

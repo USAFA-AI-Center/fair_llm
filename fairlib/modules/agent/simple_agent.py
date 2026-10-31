@@ -17,7 +17,6 @@ verification (post-action checks), and screening (the shared outcome shape).
 
 import dataclasses
 import difflib
-import uuid
 from typing import (
     Any,
     Dict,
@@ -61,7 +60,6 @@ from fairlib.core.events import (
 )
 from fairlib.core.generation_options import checked_generation_options
 from fairlib.core.interfaces.action_verifier import ActionVerifier
-from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.lifecycle_hooks import (
     AbstractLifecycleHooks,
     LifecycleHookRunner,
@@ -94,20 +92,14 @@ from fairlib.core.message import (
     tool_turn_violation,
 )
 from fairlib.core.model_invocation import reply_usage
-from fairlib.core.security_context import (
-    _manager_method,
-    current_security_manager,
-    reset_security_manager,
-    set_security_manager,
-)
 from fairlib.core.streaming import consume_model_stream
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_observations import (
     repeated_call_note,
     synthetic_tool_observation,
 )
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import ToolCallResult, ToolRunContext
-from fairlib.modules.action.executor import ToolExecutor
+from fairlib.core.types import ToolCallResult
 from fairlib.modules.agent.hooks import (
     apply_post_tool_hook,
     run_pre_model_hook,
@@ -173,7 +165,7 @@ def _planner_member(planner: AbstractPlanner, member: str) -> Any:
 
 
 def require_shared_tool_registry(
-    planner: AbstractPlanner, tool_executor: AbstractToolExecutor
+    planner: AbstractPlanner, tool_executor: ToolExecutor
 ) -> None:
     """Require the planner's optional catalog to share the executor's registry."""
     planner_reg = _planner_member(planner, "tool_registry")
@@ -254,7 +246,7 @@ class SimpleAgent(BaseAgent):
         stateless: bool = False,
         *,
         role_description: Optional[str] = None,
-        tool_executor: Optional[AbstractToolExecutor] = None,
+        tool_executor: Optional[ToolExecutor] = None,
         events: Optional[AgentEventBus] = None,
         repeated_call_threshold: Optional[int] = None,
         max_parse_attempts: Optional[int] = None,
@@ -486,20 +478,20 @@ class SimpleAgent(BaseAgent):
         return _planner_ceiling(planner, self._max_actions_per_turn_limit)
 
     @property
-    def tool_executor(self) -> AbstractToolExecutor:
+    def tool_executor(self) -> ToolExecutor:
         """The executor that runs this agent's tool calls."""
         return self._tool_executor
 
     @tool_executor.setter
-    def tool_executor(self, executor: Optional[AbstractToolExecutor]) -> None:
+    def tool_executor(self, executor: Optional[ToolExecutor]) -> None:
         """Install an executor, at construction or later, under the construction checks.
 
         None installs a ToolExecutor over the planner's registry, or over a
         fresh empty ToolRegistry when the planner offers none, with no
-        security manager. The executor must serve the planner's registry
-        and must not be bound to a bus other than this agent's; each is
-        refused with ConfigurationError before anything changes, so a
-        refused assignment leaves the current executor in place. An
+        security manager. The executor must be a ToolExecutor, must serve the
+        planner's registry and must not be bound to a bus other than this
+        agent's; each is refused with ConfigurationError before anything
+        changes, so a refused assignment leaves the current executor in place. An
         accepted executor is bound to this agent's bus, and so is its
         security manager.
         """
@@ -508,10 +500,16 @@ class SimpleAgent(BaseAgent):
             executor = ToolExecutor(
                 planner_reg if planner_reg is not None else ToolRegistry()
             )
+        if not isinstance(executor, ToolExecutor):
+            raise ConfigurationError(
+                "SimpleAgent takes a ToolExecutor, not a "
+                f"{type_name(executor)}: fairlib owns dispatch, so an adopter "
+                "passes tools, for example ToolExecutor(registry)."
+            )
         # An executor already bound to a different bus is a conflict, not a
         # fallback: its tool events would land where no subscriber sees them.
-        exec_bus = getattr(executor, "event_bus", None)
-        if isinstance(exec_bus, AgentEventBus) and exec_bus is not self.events:
+        exec_bus = executor.event_bus
+        if exec_bus is not None and exec_bus is not self.events:
             raise ConfigurationError(
                 "SimpleAgent and its ToolExecutor were constructed with "
                 "different event buses; per-call tool events from batch "
@@ -524,7 +522,7 @@ class SimpleAgent(BaseAgent):
         require_shared_tool_registry(self.planner, executor)
         if exec_bus is not self.events:
             executor.bind_event_bus(self.events)
-        security = getattr(executor, "security_manager", None)
+        security = executor.security_manager
         if isinstance(security, AbstractSecurityManager):
             security.bind_event_bus(self.events)
         self._tool_executor = executor
@@ -690,12 +688,7 @@ class SimpleAgent(BaseAgent):
                 any dispatch or tool read of the run, raised as a refusal
                 of a call is; when the executor's own manager holds
                 begin_run as something not callable, or reading it raises,
-                raised before any model call; or when the wired tool
-                executor breaks the
-                batch contract - it returned a result list not aligned 1:1
-                with the turn's actions, or raised from aexecute_batch (a
-                tool's own failure never raises here; it becomes a failure
-                observation on the typed result).
+                raised before any model call.
             ValidatorRejectedError: when every attempt under validator=
                 was rejected. Carries last_response, last_feedback,
                 attempt_count.
@@ -727,16 +720,16 @@ class SimpleAgent(BaseAgent):
         # nothing from another agent's run on a shared model.
         self.llm.bind_event_bus(self.events)
         try:
-            # The run's security manager: the executor's own, which the seam
-            # holds under the enclosing scope's bag, or the enclosing one when
-            # it has none.
-            _own_manager = self.tool_executor.security_manager
-            _sec_token = set_security_manager(
-                current_security_manager() if _own_manager is None else _own_manager
-            )
-            try:
-                return await self._arun_with_security_bound(
-                    user_input,
+            # What the run's entry refuses starts no run: no begin_run and no
+            # on_run_start for a call that never got to run.
+            generation_options = checked_generation_options(generation_options)
+            user_msg, current_request = normalize_user_input(user_input)
+            # The executor owns the run's duties: its id, the security
+            # binding, begin_run and every tool's on_run_start.
+            async with self.tool_executor.run():
+                return await self._arun_in_run(
+                    user_msg,
+                    current_request,
                     resume=resume,
                     validator=validator,
                     action_verifier=action_verifier,
@@ -745,14 +738,13 @@ class SimpleAgent(BaseAgent):
                     similarity_threshold=similarity_threshold,
                     generation_options=generation_options,
                 )
-            finally:
-                reset_security_manager(_sec_token)
         finally:
             self.llm.unbind_event_bus(self.events)
 
-    async def _arun_with_security_bound(
+    async def _arun_in_run(
         self,
-        user_input: Union[str, Message],
+        user_msg: Message,
+        current_request: str,
         *,
         resume: bool = False,
         validator: Optional[Validator] = None,
@@ -762,25 +754,10 @@ class SimpleAgent(BaseAgent):
         similarity_threshold: float = 0.95,
         generation_options: Optional[Mapping[str, Any]] = None,
     ) -> str:
-        # The run's generation options are a provider-neutral contract of the
-        # agent channel; a name outside it is refused here.
-        generation_options = checked_generation_options(generation_options)
-        # The executor's own manager begins the run (its per-run EXTERNAL
-        # counter), read by the strict reader: a begin_run held as a value,
-        # or one whose read raises, ends the run typed before any model call.
-        security_manager = getattr(self.tool_executor, "security_manager", None)
-        begin = (
-            None
-            if security_manager is None
-            else _manager_method(security_manager, "begin_run")
-        )
-        if begin is not None:
-            begin()
         # For stateless worker agents, clear memory at the start of each task.
         if self.stateless and not resume:
             self.memory.clear()
 
-        user_msg, current_request = normalize_user_input(user_input)
         active_verifier = (
             action_verifier if action_verifier is not None else self._action_verifier
         )
@@ -789,10 +766,6 @@ class SimpleAgent(BaseAgent):
             active_hooks = self._lifecycle_hooks
         else:
             warn_if_hooks_register_no_points(active_hooks)
-
-        # Every registered tool starts its run-scoped state, once per run and
-        # resumed runs included, before the run's first model call.
-        self.tool_executor.start_run(ToolRunContext(run_id=uuid.uuid4().hex))
 
         # Fast path: no validator.
         if validator is None:
@@ -1122,33 +1095,14 @@ class SimpleAgent(BaseAgent):
             # effect, returns one result per action in order, and emits the
             # per-call events; a vetoed call never reaches it, so call_indices
             # keeps the survivors' original turn positions on those events.
-            dispatch_failure: Optional[Exception] = None
             results: List[ToolCallResult] = []
             if dispatch_actions:
-                try:
-                    results = await self.tool_executor.aexecute_batch(
-                        dispatch_actions,
-                        step=step,
-                        call_indices=(dispatch_indices if veto_by_index else None),
-                        original_batch_size=(len(actions) if veto_by_index else None),
-                    )
-                except Exception as exc:
-                    # A tool failure is a failed result by contract, so a
-                    # raise here means a broken executor.
-                    dispatch_failure = exc
-            if dispatch_failure is None and len(results) != len(dispatch_actions):
-                dispatch_failure = ConfigurationError(
-                    f"Tool executor returned {len(results)} results for "
-                    f"{len(dispatch_actions)} actions; aexecute_batch must "
-                    "return exactly one result per action, in order."
+                results = await self.tool_executor.aexecute_batch(
+                    dispatch_actions,
+                    step=step,
+                    call_indices=(dispatch_indices if veto_by_index else None),
+                    original_batch_size=(len(actions) if veto_by_index else None),
                 )
-            if dispatch_failure is not None:
-                if exact_isinstance(dispatch_failure, FairlibError):
-                    raise dispatch_failure
-                raise ConfigurationError(
-                    "Tool executor raised an untyped error during batch "
-                    f"dispatch: {exception_text(dispatch_failure)}"
-                ) from dispatch_failure
             self._raise_security_refusal(results)
             if self.max_tool_retries > 0 and dispatch_actions:
                 results = await retry_retryable_tool_failures(

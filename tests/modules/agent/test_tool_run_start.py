@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Message
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     Document,
@@ -19,7 +20,6 @@ from fairlib.core.types import (
     ToolOutput,
     ToolRunContext,
 )
-from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.rag_tool import RAGQueryTool
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory

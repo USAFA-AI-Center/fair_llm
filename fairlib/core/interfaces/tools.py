@@ -173,10 +173,9 @@ class AbstractTool(ABC):
         A tool that numbers or gathers across its calls within one run (a
         grounding tool's [S1], [S2] markers) starts that state again here,
         and what the previous run left stays readable until then.
-        SimpleAgent calls it on every registered tool once at the start of
-        each run, resumed runs included, through
-        AbstractToolExecutor.start_run and before the run's first model
-        call; an agent loop of one's own calls start_run itself.
+        ToolExecutor.run calls it on every registered tool once at the start
+        of each run, resumed runs included; SimpleAgent opens that run before
+        its first model call, and an agent loop of one's own opens it itself.
 
         It is not a dispatch: no isolation, egress check or compute bound
         applies, and the method of an ISOLATED tool runs in the parent on the

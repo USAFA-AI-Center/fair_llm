@@ -30,6 +30,7 @@ from fairlib.conformance import (
     check_tool_conformance,
 )
 from fairlib.conformance.tools import _CHECKS
+from fairlib.core import tool_executor as executor_module
 from fairlib.core.errors import (
     ConfigurationError,
     SandboxUnavailableError,
@@ -53,7 +54,6 @@ from fairlib.core.tool_declarations import (
     tool_name_refusal,
 )
 from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
-from fairlib.modules.action import executor as executor_module
 from fairlib.modules.security import confinement
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from fairlib.modules.security.sandbox_selftest import SelftestTool

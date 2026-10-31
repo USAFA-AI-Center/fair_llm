@@ -1,11 +1,15 @@
 # <NOT_REVIEWED>
-# action/executor.py
+"""The one tool executor: fairlib finds and runs the tools an agent decides to use."""
 
 import asyncio
 import json
+import uuid
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from dataclasses import fields as dataclass_fields
 from typing import (
+    AsyncIterator,
     Callable,
     List,
     NoReturn,
@@ -41,7 +45,6 @@ from fairlib.core.events import (
     ToolCallPreEvent,
     defensive_copy,
 )
-from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.security import AbstractSecurityManager, dispatch_bounds
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS, read_json_strict
@@ -60,9 +63,10 @@ from fairlib.core.prompts.schema_render import render_schema_hint
 from fairlib.core.sandbox import BoundedDispatch, IsolationLevel, isolation_satisfies
 from fairlib.core.security_context import (
     _effective_security_manager,
-    _is_security_refusal,
     _manager_method,
     _mark_security_refusal,
+    current_security_manager,
+    is_security_refusal,
     reset_security_manager,
     set_security_manager,
 )
@@ -77,9 +81,21 @@ from fairlib.core.tool_input_schema import (
 )
 from fairlib.core.tool_observations import synthetic_tool_observation
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import SideEffect, StringInput, ToolCallResult, ToolOutput
+from fairlib.core.types import (
+    SideEffect,
+    StringInput,
+    ToolCallResult,
+    ToolOutput,
+    ToolRunContext,
+)
 
 logger = get_logger(__name__)
+
+# The executors whose runs enclose this context, innermost last. A task a run
+# starts inherits them, and a task started elsewhere does not.
+_ACTIVE_RUNS: ContextVar[Tuple["ToolExecutor", ...]] = ContextVar(
+    "fairlib_active_tool_runs", default=()
+)
 
 
 @dataclass(frozen=True)
@@ -162,7 +178,7 @@ def _hold_to_declaration(
     reaches. BOUNDED answered None stays in-process, the shared policy's
     own answer while nothing is configured.
     """
-    declared = getattr(tool, "isolation", None)
+    declared = tool.isolation
     if declared is None:
         return
     if type(declared) is not IsolationLevel:
@@ -202,10 +218,10 @@ def _hold_to_class(
     bound or none. A class that declares no level, or a value that is not
     an IsolationLevel on either side, is left to the checks that follow.
     """
-    declared = getattr(type(tool), "isolation", None)
+    declared = type(tool).isolation
     if type(declared) is not IsolationLevel:
         return
-    held = getattr(tool, "isolation", None)
+    held = tool.isolation
     if held is not None and type(held) is not IsolationLevel:
         return
     if held is not None and isolation_satisfies(held, declared):
@@ -246,7 +262,7 @@ def _is_payload_schema(schema: object) -> bool:
     return isinstance(schema, type) and issubclass(schema, StringInput)
 
 
-def _declared_output(tool: object, tool_name: str, result: object) -> ToolOutput:
+def _declared_output(tool: AbstractTool, tool_name: str, result: object) -> ToolOutput:
     """Return result when it is an instance of the tool's declared output_schema.
 
     The one check of an in-process result. The result and the schema are the tool's objects: the
@@ -264,7 +280,7 @@ def _declared_output(tool: object, tool_name: str, result: object) -> ToolOutput
             tool_name=tool_name,
         )
     try:
-        schema = getattr(tool, "output_schema", None)
+        schema = tool.output_schema
         if exact_isinstance(schema, type) and issubclass(schema, ToolOutput):
             declared: Optional[Type[ToolOutput]] = schema
             declared_name = exact_str(schema.__name__)
@@ -289,24 +305,76 @@ def _declared_output(tool: object, tool_name: str, result: object) -> ToolOutput
     return result
 
 
-class ToolExecutor(AbstractToolExecutor):
+class ToolExecutor:
     """
     Finds and runs the tools an agent decides to use.
 
-    It owns the seam between the planner's raw tool_input and the typed tool
-    contract: find the tool, validate the input, normalize it into the tool's
-    input schema, await the tool, and render its typed output back to the
-    observation string. Every failure on this path is raised as a typed
+    An adopter passes tools, never a dispatcher: ToolExecutor(registry) goes
+    to SimpleAgent, and a custom loop dispatches inside a run of its own:
+
+        async with self.tool_executor.run():
+            results = await self.tool_executor.aexecute_batch(calls, step=step)
+
+    run owns a run's duties; a dispatch outside a run is refused with
+    ConfigurationError. The agent trusts what this class returns, so a subclass
+    whose aexecute_batch returns a short list or raises has a defect of its own.
+
+    The executor owns the seam between the planner's raw tool_input and the
+    typed tool contract: find the tool, validate the input, normalize it into
+    the tool's input schema, await the tool, and render its typed output back
+    to the observation string. Every failure on this path is raised as a typed
     ToolInvocationError, which the agent loop turns into the tool-failure
     observation.
 
+    Conversion never dispatches input the schema rejects, never drops or
+    picks from what the model wrote, and never guesses where a value ends.
+    Every value is validated once by validate_tool_input
+    (fairlib.core.tool_input_schema): a dict, an already-built model of any
+    class, the tool's own included (read under its wire keys; one that
+    holds no dict is refused), and a string holding exactly one JSON object
+    (read by read_json_strict, the reader validate_tool_input uses), which
+    takes the same path as that object sent as a dict. The value is read as
+    its wire dump in the input language (text; dict, list, tuple, set,
+    frozenset and deque with their subclasses read as their base; models and
+    dataclasses as their fields; enum members; IPv4Network and IPv6Network;
+    non-iterable values); any other iterable is refused by its type; the
+    result is validated once and the tool receives that validated instance.
+    Pydantic validates with extra="forbid" at validation time, so a key the
+    schema does not declare is refused at any depth, named by its dotted path
+    in a ToolInputValidationError before the tool runs; a schema that declares
+    extra="allow" validates with its declared configuration, declaring
+    extra at every level, and the tool decides on the other keys. A union
+    takes an input when one of its members does. A StringInput schema takes
+    an object without the input key, or a model holding no dict, as JSON
+    text in input, since it is its payload; the same object sent as a dict
+    or as JSON text reads alike. A blank string is a no-argument call for a
+    schema with no required field and is refused for any other schema.
+
+    Any other string is refused, for every schema, StringInput included:
+    bare text, field=value text, a markdown fence, text before or after the
+    object, a JSON string literal, or any other JSON value.
+
+    Every refusal is a ToolInputValidationError raised before dispatch, with
+    the schema hint. The hint and the catalog name each field by its wire
+    key, the one key the schema validates it by (its alias, or its name). A
+    tool whose input_schema has no input JSON Schema (a registry that
+    bypassed register_tool) fails the call with ToolInvocationError, not an
+    input error.
+
     A turn's batch of tool calls goes through aexecute_batch, which schedules
-    by each tool's side_effect member:
-    contiguous calls whose member is SideEffect.parallel_safe (READ_ONLY,
-    EXTERNAL_READ) run concurrently (bounded by max_parallel_tools), while
-    every other call runs as a sequential barrier. Results come back in the
-    original call order, and a failed call is a typed result rather than an
-    exception across the batch boundary.
+    by each tool's side_effect member: contiguous calls whose member is
+    SideEffect.parallel_safe (READ_ONLY, EXTERNAL_READ) run concurrently
+    (bounded by max_parallel_tools), while every other call runs as a
+    sequential barrier. Results come back in the original call order, and a
+    failed call is a typed result rather than an exception across the batch
+    boundary.
+
+    An executor serves one bus (the agent refuses a shared executor bound to
+    another bus), while a chat model is the one component fairlib shares
+    across agents, so only the chat model's bind adds a bus beside those
+    already bound. With a bus, each ToolCallPostEvent holds the outcome its
+    ToolCallResult holds: succeeded, the observation, the error, and, for a
+    call that succeeded, a defensive copy of output.
     """
 
     def __init__(
@@ -417,6 +485,73 @@ class ToolExecutor(AbstractToolExecutor):
         """
         self._events = bus
 
+    @asynccontextmanager
+    async def run(self, *, run_id: Optional[str] = None) -> AsyncIterator[str]:
+        """One run of this executor, the scope every dispatch happens in; yields the run id.
+
+        Entering binds the run's security manager (this executor's own, held
+        under the enclosing scope's bag, or the enclosing one when it has
+        none), calls begin_run on the executor's own manager where it holds
+        one, and calls on_run_start on every registered tool, in registration
+        order, with run_id, or with an id minted here when it is None. Leaving
+        resets the binding on every exit.
+
+        A run belongs to the task that entered it and the tasks that task
+        starts, so runs on one executor at once stay apart. A nested run does
+        every duty again, and the run around it stands when it ends. A loop
+        that dispatches tools opens one run per agent run, resumed runs
+        included, before its first model call.
+
+        A run is entered and left in one task, so it never spans a yield in an
+        async generator: its token cannot be reset from another task, and the
+        suspended run reads as active to the generator's caller. A task started
+        inside a run keeps the run's context, even if it outlives the run. A
+        body run through loop.run_in_executor gets no context and is refused,
+        where asyncio.to_thread copies it.
+
+        Raises:
+            CapabilityAttenuationError: When the executor's manager carries no
+                bag, or a bag wider than the enclosing scope's. Nothing starts.
+            ConfigurationError: When reading a manager's bag is refused, or
+                the manager holds begin_run as something not callable or
+                reading it raises.
+            ToolInvocationError: When a tool's on_run_start raises something
+                other than a FairlibError, which propagates as it is. The
+                tools after it are not started, and the body does not run.
+        """
+        manager = self.security_manager
+        security_token = set_security_manager(
+            current_security_manager() if manager is None else manager
+        )
+        try:
+            begin = None if manager is None else _manager_method(manager, "begin_run")
+            if begin is not None:
+                begin()
+            run_id = uuid.uuid4().hex if run_id is None else run_id
+            context = ToolRunContext(run_id=run_id)
+            for tool_name, tool in self.tool_registry.get_all_tools().items():
+                try:
+                    tool.on_run_start(context)
+                except FairlibError:
+                    raise
+                except Exception as exc:
+                    raise ToolInvocationError.wrap(tool_name, exc) from exc
+            run_token = _ACTIVE_RUNS.set((*_ACTIVE_RUNS.get(), self))
+            try:
+                yield run_id
+            finally:
+                _ACTIVE_RUNS.reset(run_token)
+        finally:
+            reset_security_manager(security_token)
+
+    def _require_run(self) -> None:
+        """Refuse a dispatch made outside a run of this executor."""
+        if not any(held is self for held in _ACTIVE_RUNS.get()):
+            raise ConfigurationError(
+                "A tool was dispatched outside a run of this ToolExecutor. "
+                "Dispatch inside: async with executor.run(): ..."
+            )
+
     async def aexecute(self, tool_name: str, tool_input: object) -> str:
         """
         Find the named tool, normalize and validate its input, run it, and
@@ -424,24 +559,30 @@ class ToolExecutor(AbstractToolExecutor):
 
         Args:
             tool_name: The name of the tool to execute.
-            tool_input: The raw input the planner produced for the tool.
+            tool_input: The raw input the planner produced for the tool,
+                converted under the rules in the class docstring.
 
         Returns:
             The rendered observation string from the tool's typed output.
 
         Raises:
-            ToolInvocationError: on a missing tool, rejected input, a
-                normalization failure, or a failure inside the tool.
+            ToolInvocationError: on a missing tool, rejected input (the
+                subclass ToolInputValidationError, with the schema hint), a
+                refused security scan, or a failure inside the tool. It
+                carries the tool name, so a caller routes on it without
+                parsing the observation.
             BudgetExceededError: when the EXTERNAL call ceiling refuses the
                 call.
             CapabilityAttenuationError: when the call was refused because
                 the executor's security manager is wider than the enclosing
                 scope's, or a nested agent or delegation was refused so.
-            ConfigurationError: when the call was refused because a
-                security manager's bag answer is not a CapabilityBag, or
-                reading it raised, wherever the dispatch or the tool read
-                it (ToolCallResult.security_refusal).
+            ConfigurationError: when the dispatch is outside a run of this
+                executor, or when the call was refused because a security
+                manager's bag answer is not a CapabilityBag, or reading it
+                raised, wherever the dispatch or the tool read it
+                (ToolCallResult.security_refusal).
         """
+        self._require_run()
         action = Action(tool_name=tool_name, tool_input=tool_input)
         security = self._security_snapshot()
         side_effect = self._scheduling_side_effect(action)
@@ -479,19 +620,8 @@ class ToolExecutor(AbstractToolExecutor):
         tool_input = action.tool_input
         try:
             tool = self.tool_registry.get_by_name(tool_name)
-        except Exception as exc:
-            # Every lookup failure leaves through this one refusal, so a name
-            # the registry did not resolve is never echoed raw.
-            self._refuse_lookup(tool_name, exc)
-        if tool is None:
-            # A registry that answers a miss with None instead of raising has
-            # still not resolved the name; it is refused as not found.
-            self._refuse_lookup(
-                tool_name,
-                ToolNotFoundError(
-                    f"Tool registry {type_name(self.tool_registry)} returned no tool."
-                ),
-            )
+        except ToolNotFoundError as exc:
+            self._refuse_unknown_tool(tool_name, exc)
 
         model = self._normalize_input(tool, tool_input)
 
@@ -501,10 +631,7 @@ class ToolExecutor(AbstractToolExecutor):
             check_cap = _manager_method(manager, "check_tool_capability")
             if check_cap is not None:
                 try:
-                    check_cap(
-                        tool_name,
-                        getattr(tool, "required_capability", None),
-                    )
+                    check_cap(tool_name, tool.required_capability)
                 except CapabilityDeniedError as exc:
                     self._emit_capability_denied(
                         tool_name=tool_name,
@@ -673,79 +800,22 @@ class ToolExecutor(AbstractToolExecutor):
             )
         return result, self._cap_observation(rendered)
 
-    def _refuse_lookup(self, tool_name: str, exc: Exception) -> NoReturn:
-        """Raise the typed failure for a call whose tool lookup did not succeed.
+    def _refuse_unknown_tool(self, tool_name: str, exc: ToolNotFoundError) -> NoReturn:
+        """Raise the TOOL_NOT_FOUND refusal, listing the names the model can call.
 
-        The single exit for every lookup failure on the dispatch path. A name
-        the registry did not resolve is model output, so it is quoted bounded
-        to MAX_QUOTED_KEY_CHARS in the message, as the error's tool_name (the
-        observation prefix), and nowhere else; log lines name only the
-        registry's type and the exception's type. A registered tool's name
-        never comes here and is never altered.
-
-        A ToolNotFoundError is a TOOL_NOT_FOUND refusal listing the registered
-        names the model can call, or saying none are registered; a registry
-        that cannot list them breaks its contract, is logged once as a defect,
-        and the refusal says the tools could not be listed. A
-        CapabilityDeniedError is a CAPABILITY_DENIED refusal, not retryable,
-        published as one CapabilityDeniedEvent naming the bounded name, as
-        the executor's own grant check is. Any other failure
-        breaks the lookup contract too: it is wrapped with the bounded name,
-        so a ToolInvocationError keeps its kind and any other exception is
-        classified (a ConfigurationError or RuntimeError is UNKNOWN), and an
-        untyped one is logged once as a registry defect.
+        A name the registry did not resolve is model output, so it is quoted
+        bounded to MAX_QUOTED_KEY_CHARS in the message and as the error's
+        tool_name (the observation prefix), and nowhere else. A registered
+        tool's name never comes here and is never altered.
         """
         quoted = bounded(tool_name, MAX_QUOTED_KEY_CHARS)
-        if exact_isinstance(exc, ToolNotFoundError):
-            try:
-                names = ", ".join(sorted(self.tool_registry.get_all_tools()))
-            except Exception as list_exc:
-                logger.error(
-                    "Tool registry %s could not list its tools for an "
-                    "unknown-tool refusal (%s).",
-                    type_name(self.tool_registry),
-                    exception_type_name(list_exc),
-                    exc_info=list_exc,
-                )
-                raise ToolInvocationError(
-                    f"Unknown tool {quoted!r}. The registered tools could not "
-                    "be listed.",
-                    tool_name=quoted,
-                    kind=ToolInvocationError.Kind.TOOL_NOT_FOUND,
-                ) from list_exc
-            listed = f"The tools are: {names}." if names else "No tools are registered."
-            raise ToolInvocationError(
-                f"Unknown tool {quoted!r}. {listed}",
-                tool_name=quoted,
-                kind=ToolInvocationError.Kind.TOOL_NOT_FOUND,
-            ) from exc
-        if exact_isinstance(exc, CapabilityDeniedError):
-            # The registry refused the lookup under a capability bag: the
-            # same typed refusal and event as the executor's own grant check.
-            self._emit_capability_denied(
-                tool_name=quoted,
-                grant_kind=exc.grant_kind,
-                resource=bounded(exc.resource, MAX_QUOTED_KEY_CHARS),
-                reason=exception_text(exc),
-            )
-            raise ToolInvocationError(
-                exception_text(exc),
-                tool_name=quoted,
-                kind=ToolInvocationError.Kind.CAPABILITY_DENIED,
-                retryable=False,
-            ) from exc
-        if not exact_isinstance(exc, FairlibError):
-            logger.error(
-                "Tool registry %s raised an untyped %s looking up a tool; the "
-                "call fails with its text.",
-                type_name(self.tool_registry),
-                exception_type_name(exc),
-                exc_info=exc,
-            )
-        wrapped = ToolInvocationError.wrap(quoted, exc)
-        if wrapped is exc:
-            raise wrapped
-        raise wrapped from exc
+        names = ", ".join(sorted(self.tool_registry.get_all_tools()))
+        listed = f"The tools are: {names}." if names else "No tools are registered."
+        raise ToolInvocationError(
+            f"Unknown tool {quoted!r}. {listed}",
+            tool_name=quoted,
+            kind=ToolInvocationError.Kind.TOOL_NOT_FOUND,
+        ) from exc
 
     def _dispatch_for(
         self,
@@ -815,23 +885,47 @@ class ToolExecutor(AbstractToolExecutor):
     ) -> List[ToolCallResult]:
         """Schedule a turn's tool calls by side-effect class, preserving order.
 
-        Contiguous calls whose member is SideEffect.parallel_safe (READ_ONLY,
-        EXTERNAL_READ) form a parallel group bounded by max_parallel_tools;
-        each other call is a sequential barrier. Groups run in input order,
-        so a barrier observes everything before it and is observed by
-        everything after it. The returned list is aligned 1:1 with calls,
-        and a failed call is a ToolCallResult with succeeded False rather
-        than an exception. With parallel_read_only False every call is a
-        barrier.
+        Every turn's tool calls arrive here, a single-action turn as a batch
+        of one. Contiguous calls whose member is SideEffect.parallel_safe
+        (READ_ONLY, EXTERNAL_READ) form a parallel group bounded by
+        max_parallel_tools; each other call is a sequential barrier. Groups
+        run in input order, so a barrier observes everything before it and is
+        observed by everything after it. With parallel_read_only False every
+        call is a barrier, and a call whose tool cannot be found is MUTATING.
+        Text generated from the same two reads, such as a prompt catalog,
+        does not describe an executor given an explicit override of the
+        setting.
 
-        step is the agent loop step the batch belongs to and is stamped on
-        every event; None means a direct drive outside any agent loop.
-        call_indices, when given, must match len(calls) and supplies each
-        call's original index within the turn for the events' call_index
-        field, so a batch filtered by a lifecycle-hook veto keeps its original
-        positions. original_batch_size likewise reports the turn's true size
-        on the ToolBatchScheduledEvent.
+        The returned list is aligned 1:1 with calls, each result copying its
+        call's call_id, and a succeeded result carries as output the ToolOutput
+        its observation was rendered from. A failed call is a ToolCallResult
+        with succeeded False carrying the typed error, never aborts another
+        call and never raises across the batch boundary. A call refused for
+        security (a CapabilityAttenuationError, or a refused bag answer)
+        settles the same way, as a failed result read through
+        ToolCallResult.security_refusal: this method returns it and does not
+        raise it. A loop raises it before it renders any observation of the
+        batch, as SimpleAgent does; a custom loop that ignores a refusal sees a
+        failed result, and its observation reaches whatever the loop feeds.
+
+        Args:
+            calls: The turn's tool calls.
+            step: The agent loop step the batch belongs to, stamped on every
+                event; None means a direct drive outside any agent loop.
+            call_indices: When given, must match len(calls) and supplies each
+                call's original index within the turn for the events'
+                call_index field, so a batch filtered by a lifecycle-hook veto
+                keeps its original positions.
+            original_batch_size: The turn's true size on the
+                ToolBatchScheduledEvent, when some calls were vetoed before
+                dispatch or a partial retry reports fewer calls than the turn
+                started with.
+
+        Raises:
+            ConfigurationError: When the dispatch is outside a run of this
+                executor, or call_indices does not match calls.
         """
+        self._require_run()
         calls = list(calls)
         if not calls:
             return []
@@ -1007,13 +1101,13 @@ class ToolExecutor(AbstractToolExecutor):
     def _scheduling_side_effect(self, action: Action) -> SideEffect:
         """The side-effect class used to schedule a call.
 
-        An unknown tool name, a lookup the registry fails with any other
-        exception, or a side_effect that is not a SideEffect member (one
-        reassigned after registration) is scheduled as MUTATING, the most
-        conservative class. Scheduling runs before _arun_one and outside its
-        capture, so the lookup's failure is not raised here: it surfaces,
-        typed, when _arun_one runs the call. Only an exception that is not an
-        Exception (KeyboardInterrupt, SystemExit) propagates.
+        An unknown tool name, a tool whose side_effect read raises, or a
+        side_effect that is not a SideEffect member (one reassigned after
+        registration) is scheduled as MUTATING, the most conservative class.
+        Scheduling runs before _arun_one and outside its capture, so the
+        failure is not raised here: it surfaces, typed, when _arun_one runs
+        the call. Only an exception that is not an Exception
+        (KeyboardInterrupt, SystemExit) propagates.
         """
         try:
             declared = self.tool_registry.get_by_name(action.tool_name).side_effect
@@ -1089,8 +1183,8 @@ class ToolExecutor(AbstractToolExecutor):
                 "are still validated.",
                 type(manager).__name__,
             )
-        reaches_network = getattr(tool, "reaches_network", False)
-        egress = getattr(tool, "network_egress", None)
+        reaches_network = tool.reaches_network
+        egress = tool.network_egress
         if is_verified_no_agent_side_egress(egress):
             logger.info(
                 "Network egress: tool '%s' verified no agent-side TCP (stdio MCP).",
@@ -1152,7 +1246,7 @@ class ToolExecutor(AbstractToolExecutor):
                 tool_name=tool.name,
                 kind=ToolInvocationError.Kind.EGRESS_DENIED,
             )
-        for host, port in egress:
+        for host, port in cast(Sequence[Tuple[str, int]], egress):
             try:
                 validate_egress(host, port)
             except CapabilityDeniedError as exc:
@@ -1176,7 +1270,7 @@ class ToolExecutor(AbstractToolExecutor):
             except ConfigurationError as exc:
                 if exact_isinstance(
                     exc, CapabilityAttenuationError
-                ) or _is_security_refusal(exc):
+                ) or is_security_refusal(exc):
                     # The manager's own refusal (a refused bag read inside
                     # the host check) decided no host: it is passed on
                     # unchanged, never reported as an egress denial.
@@ -1337,8 +1431,7 @@ class ToolExecutor(AbstractToolExecutor):
     def _normalize_input(self, tool: AbstractTool, tool_input: object) -> BaseModel:
         """Turn the planner's raw tool_input into an instance of the tool's input schema.
 
-        The conversion rules are AbstractToolExecutor's (its class
-        docstring). Every value is validated by validate_tool_input
+        The conversion rules are in the class docstring. Every value is validated by validate_tool_input
         (_validated, the one place a tool input is validated): a dict, a
         model instance of any class, the tool's own included (read under
         its wire keys, input_wire_dump), and a string holding exactly one

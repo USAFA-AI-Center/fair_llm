@@ -25,11 +25,12 @@ from fairlib.core.errors import PlannerParseError, ToolInputValidationError
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import FINAL_ANSWER_TOOL, FinalAnswer, ToolCallBatch
 from fairlib.core.prompts import render_schema_example, render_schema_hint
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_input_schema import FinalAnswerInput
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ReplyFormat, SideEffect, TextResult
-from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.planning.react_planner import ReActPlanner
+from tests.dispatching import dispatch_one
 from tests.modules.planning.scripted_model import ReplyModel, SchemaReplyModel
 from tests.modules.planning.test_final_answer_advertised import _shipped_tool_names
 
@@ -178,7 +179,7 @@ def _executor_hint(name: str) -> str:
         return render_schema_hint(FinalAnswerInput)
     bad = {"undeclared": 1} if _SCHEMAS[name] is _ClosedInput else {}
     with pytest.raises(ToolInputValidationError) as caught:
-        asyncio.run(ToolExecutor(_registry()).aexecute(name, bad))
+        asyncio.run(dispatch_one(ToolExecutor(_registry()), name, bad))
     assert caught.value.schema_hint is not None
     return caught.value.schema_hint
 

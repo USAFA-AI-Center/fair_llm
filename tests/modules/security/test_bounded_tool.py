@@ -40,6 +40,7 @@ from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from fairlib.modules.security.bounded_io import ReplyReader
 from fairlib.modules.security.bounded_tool import run_tool
 from fairlib.modules.security.sandbox_selftest import SelftestTool
+from tests.dispatching import dispatch_one
 from tests.modules.conftest import linux_only, supported_host_only
 
 _WALL = ComputeBounds(wall_seconds=10)
@@ -999,8 +1000,8 @@ def _through_executor(
     tool: AbstractTool, manager: Any, tool_input: Any, bus: Any = None
 ) -> str:
     """Dispatch one call the way an agent does, with the executor on bus."""
+    from fairlib.core.tool_executor import ToolExecutor
     from fairlib.core.tool_registry import ToolRegistry
-    from fairlib.modules.action.executor import ToolExecutor
 
     registry = ToolRegistry()
     registry.register_tool(tool)
@@ -1008,7 +1009,7 @@ def _through_executor(
     if isinstance(tool_input, str):
         # A StringInput tool's command is the input field of one JSON object.
         tool_input = {"input": tool_input}
-    return asyncio.run(executor.aexecute(tool.name, tool_input))
+    return asyncio.run(dispatch_one(executor, tool.name, tool_input))
 
 
 @pytest.fixture
@@ -1903,7 +1904,7 @@ class TestTheBagCommandReadsTheCeilingStrictly:
     def test_a_ceiling_held_as_a_value_fails_the_bag_command_typed(self) -> None:
         """The diagnostic ceiling read is the strict reader's: a value held there fails the command."""
         from fairlib.core.security_context import (
-            _is_security_refusal,
+            is_security_refusal,
             security_manager_scope,
         )
         from fairlib.modules.security.sandbox_selftest import _bound_bag_view
@@ -1917,7 +1918,7 @@ class TestTheBagCommandReadsTheCeilingStrictly:
                 _bound_bag_view()
             with pytest.raises(ConfigurationError, match="get_external_tool_ceiling"):
                 asyncio.run(SelftestTool().acall(StringInput(input="bag")))
-        assert _is_security_refusal(info.value)
+        assert is_security_refusal(info.value)
 
     def test_a_manager_without_the_ceiling_reports_none(self) -> None:
         """A manager that offers no get_external_tool_ceiling reports no ceiling."""

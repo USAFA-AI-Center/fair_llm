@@ -35,7 +35,7 @@ _CLASSIFIES = {"isinstance", "issubclass", "exact_isinstance"}
 # reach for. This table only shrinks.
 _SUITE_IMPORTS: Mapping[str, Set[str]] = {
     "tools.py": {
-        "fairlib.modules.action.executor",
+        "fairlib.core.tool_executor",
         "fairlib.modules.action.tools.composite_registry",
         "fairlib.core.tool_registry",
         "fairlib.modules.security",

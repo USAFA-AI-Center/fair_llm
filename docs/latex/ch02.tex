@@ -307,7 +307,7 @@ planner.prompt_builder.examples.append(
 
 Once the Planner produces an Action, the SimpleAgent passes it to the
 ToolExecutor. The ToolExecutor.execute() method from
-modules/action/executor.py is simple but robust. It's
+core/tool_executor.py is simple but robust. It's
 responsible for finding the tool in the ToolRegistry, (optionally)
 validating input with the SecurityManager, running the
 tool's .use() method, and handling errors gracefully.

@@ -24,7 +24,6 @@ import pytest
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.events import ToolCallPostEvent, ToolCallPreEvent
-from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
@@ -33,6 +32,7 @@ from fairlib.core.message import (
     Provenance,
     observation_text,
 )
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_observations import synthetic_tool_observation
 from fairlib.core.types import SideEffect, TextResult, ToolCallResult
 from fairlib.modules.agent.simple_agent import SimpleAgent
@@ -226,7 +226,7 @@ def _make_components(memory):
             llm=None,
             max_actions_per_turn=None,
         ),
-        "tool_executor": MagicMock(spec=AbstractToolExecutor),
+        "tool_executor": MagicMock(spec=ToolExecutor),
         "memory": memory,
         "llm": MagicMock(spec=AbstractChatModel),
     }
@@ -251,9 +251,10 @@ def _make_components(memory):
     )
     executor = components["tool_executor"]
     # Capture the bus the agent binds in at construction so the batch bridge
-    # can emit tool events the way the real executor does (emission moved from
-    # the agent to the executor). A spec'd mock's event_bus stays a child mock,
-    # so the agent treats it as busless and binds its own bus in here.
+    # can emit tool events the way the real executor does. The mock starts
+    # busless, so the agent binds its own bus in here.
+    executor.event_bus = None
+    executor.security_manager = None
     executor._bound_event_bus = None
 
     def _capture_bus(bus):
