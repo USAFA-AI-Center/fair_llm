@@ -18,7 +18,7 @@ from typing_extensions import TypeAliasType
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.tools import AbstractTool
-from fairlib.core.message import Message
+from fairlib.core.message import Message, Provenance
 from fairlib.core.prompts import (
     Example,
     FormatInstruction,
@@ -908,9 +908,7 @@ def test_every_shipped_input_schema_renders_its_captured_hint(module, name) -> N
 
 
 def _observation_message(text: str) -> Message:
-    from fairlib.core.message import OBSERVATION_MARKER_KEY
-
-    return Message.user(f"Observation: {text}", metadata={OBSERVATION_MARKER_KEY: True})
+    return Message.user(f"Observation: {text}", provenance=Provenance.OBSERVATION)
 
 
 def test_build_message_list_joins_an_observation_with_the_input(
@@ -951,7 +949,7 @@ def test_memory_history_is_not_changed_by_the_join(builder: PromptBuilder) -> No
     snapshot = list(history)
     builder.build_message_list(history, "Continue.")
     assert history == snapshot
-    assert history[-1].metadata == {"fairlib.observation": True}
+    assert history[-1].provenance is Provenance.OBSERVATION
 
 
 class _WritingTool(_EchoTool):

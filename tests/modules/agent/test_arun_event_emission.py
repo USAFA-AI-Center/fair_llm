@@ -29,7 +29,14 @@ from fairlib.core.errors import (
     PlannerParseError,
     ToolInvocationError,
 )
-from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
+from fairlib.core.message import (
+    Action,
+    FinalAnswer,
+    Message,
+    Provenance,
+    Thought,
+    ToolCallBatch,
+)
 
 
 def _planner_returns_final_answer(comps, text="answer"):
@@ -639,7 +646,7 @@ class TestParseErrorEventStepAndRetryOrdering:
             for i, (r, c) in enumerate(roles)
             if r == "user" and "could not be used" in c
         )
-        assert history[retry_idx].metadata == {"fairlib.correction": True}
+        assert history[retry_idx].provenance is Provenance.CORRECTION
         assert user_idx < retry_idx
         # First plan call carried the request; the retry step is a
         # continuation step with the user turn already in history.

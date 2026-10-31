@@ -9,10 +9,10 @@ from fairlib import ToolCallPostEvent, ToolCallPreEvent
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import (
-    OBSERVATION_MARKER_KEY,
     Action,
     FinalAnswer,
     Message,
+    Provenance,
     Thought,
     ToolCallBatch,
 )
@@ -115,7 +115,7 @@ async def test_agent_applies_synthetic_when_aexecute_returns_none(
     )
     mock_components["planner"].format_observation_for_memory = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
-            observation, metadata={OBSERVATION_MARKER_KEY: True}
+            observation, provenance=Provenance.OBSERVATION
         )
     )
     mock_components["tool_executor"].aexecute = AsyncMock(return_value=None)
@@ -163,7 +163,7 @@ async def test_agent_batch_applies_synthetic_when_observation_is_none(
     )
     mock_components["planner"].format_observation_for_memory = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
-            observation, metadata={OBSERVATION_MARKER_KEY: True}
+            observation, provenance=Provenance.OBSERVATION
         )
     )
     broken_result = ToolCallResult(
@@ -225,7 +225,7 @@ async def test_agent_batch_applies_synthetic_when_observation_is_none(
         call.args[0].text
         for call in mock_components["memory"].add_message.call_args_list
         if isinstance(call.args[0], Message)
-        and call.args[0].metadata.get(OBSERVATION_MARKER_KEY) is True
+        and call.args[0].provenance is Provenance.OBSERVATION
     ]
     calc_obs = committed[0]
     assert calc_obs.startswith("Error in tool")

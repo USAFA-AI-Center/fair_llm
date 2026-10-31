@@ -27,17 +27,15 @@ from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import (
-    CORRECTION_MARKER_KEY,
-    OBSERVATION_MARKER_KEY,
     Action,
     FinalAnswer,
     Message,
+    Provenance,
     TextBlock,
     Thought,
     ToolCallBatch,
     ToolCallBlock,
     current_request_index,
-    has_marker,
     tool_turn_violation,
 )
 from fairlib.core.tool_observations import repeated_call_note
@@ -141,9 +139,7 @@ class _NativeStepsPlanner(_StepsPlanner):
         )
 
     def format_observation_for_memory(self, tool_name, observation, call_id=None):
-        return Message.tool_result(
-            call_id, observation, metadata={OBSERVATION_MARKER_KEY: True}
-        )
+        return Message.tool_result(call_id, observation)
 
 
 class _LookupTool(AbstractTool):
@@ -227,7 +223,7 @@ def _trips(agent: SimpleAgent) -> List[LoopGuardTrippedEvent]:
 
 
 def _notes(history: List[Message]) -> List[Message]:
-    return [m for m in history if has_marker(m, CORRECTION_MARKER_KEY)]
+    return [m for m in history if m.provenance is Provenance.CORRECTION]
 
 
 A = _call("lookup", "a")
@@ -286,7 +282,7 @@ async def test_a_re_run_after_a_change_trips_only_when_its_output_is_unchanged(
 
 
 @pytest.mark.asyncio
-async def test_each_trip_commits_one_marked_note_after_the_turn_observations():
+async def test_each_trip_commits_one_stamped_note_after_the_turn_observations():
     agent = _agent([_turn(A), _turn(B), _turn(A), _turn(A)])
     heard = _trips(agent)
     assert await agent.arun("go") == "done"
@@ -310,10 +306,11 @@ async def test_each_trip_commits_one_marked_note_after_the_turn_observations():
     for note in notes:
         assert note.role == "user"
         assert note.text == _sentence("lookup")
-        assert dict(note.metadata) == {CORRECTION_MARKER_KEY: True}
+        assert note.provenance is Provenance.CORRECTION
+        assert note.metadata == {}
     # The note follows its turn's observation, and the observation is the
     # tool's own block, unchanged.
-    assert has_marker(history[6], OBSERVATION_MARKER_KEY)
+    assert history[6].provenance is Provenance.OBSERVATION
     assert "value of a" in history[6].text
     assert _sentence("lookup") not in history[6].text
     assert len(heard) == len(notes)
@@ -363,7 +360,7 @@ async def test_a_batch_turn_gets_one_note_with_one_sentence_per_repeated_call():
         "user",
         "user",
     ]
-    assert [has_marker(m, OBSERVATION_MARKER_KEY) for m in history[5:8]] == [
+    assert [m.provenance is Provenance.OBSERVATION for m in history[5:8]] == [
         True,
         True,
         True,
@@ -427,7 +424,8 @@ async def test_the_note_survives_a_session_save_and_load(tmp_path: Path):
     (note,) = _notes(history)
     assert note.role == "user"
     assert note.text == _sentence("lookup")
-    assert dict(note.metadata) == {CORRECTION_MARKER_KEY: True}
+    assert note.provenance is Provenance.CORRECTION
+    assert note.metadata == {}
 
 
 @pytest.mark.asyncio
@@ -471,7 +469,7 @@ async def test_the_note_follows_native_tool_turns_without_breaking_them():
         "assistant",
     ]
     assert history[5].text == _sentence("lookup")
-    assert dict(history[5].metadata) == {CORRECTION_MARKER_KEY: True}
+    assert history[5].provenance is Provenance.CORRECTION
     assert tool_turn_violation(history) is None
     assert [e.count for e in heard] == [2]
 

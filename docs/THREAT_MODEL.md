@@ -103,19 +103,18 @@ the instruction or sent in place. Only an assistant message carries
 `tool_calls`; `tool_calls` on any other role is refused the same way. A role
 "tool" message reaches a provider only on a model that declares
 `tool_results`, and only when it answers a `tool_calls` entry of the
-assistant turn before it (`tool_turn_violation`); the observation and
-correction markers are metadata the framework writes, and user input
-carrying one is refused.
+assistant turn before it (`tool_turn_violation`); a message's `provenance` is
+the framework's to write, and user input carrying one is refused.
 
 A resumed session comes from the session store, which is trusted storage:
 whoever can write it can write the conversation. A leading stored system
 record is the system instruction of the resumed run. A system record after
 the conversation began is upgraded at load, without reading its content, to
-a marked user turn.
+a user turn whose provenance is written by its position.
 
 A user-role observation carries the authority of a user turn: the model
 reads tool output with the same standing as the person's own request, and
-the marker is metadata the model never sees. The role keeps tool output out
+its provenance is a field the model never sees. The role keeps tool output out
 of the system instruction; it does not make that output trustworthy. The
 mitigation for instructions inside tool output is the input validation on
 tool results and narrow capability grants, not the role.

@@ -44,8 +44,6 @@ from pathlib import Path
 from typing import Sequence
 
 from fairlib import (
-    RE_GROUND_MARKER_KEY,
-    SUMMARY_MARKER_KEY,
     AbstractArtifactReGrounder,
     AgentEventBus,
     HuggingFaceAdapter,
@@ -54,6 +52,7 @@ from fairlib import (
     Message,
     PathArtifactReGrounder,
     PlannerParseError,
+    Provenance,
     ReActPlanner,
     ReadFileTool,
     RoleDefinition,
@@ -62,7 +61,6 @@ from fairlib import (
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
-    has_marker,
 )
 
 # qwen25-14b by default: after compaction the 7B model sometimes answers the
@@ -142,7 +140,7 @@ def on_compaction(event: MemorySummarizedEvent) -> None:
             print(f"           snipped observation now:\n{message.text}")
     print(f"           summary:\n{event.summary.text}")
     for message in event.kept:
-        if has_marker(message, RE_GROUND_MARKER_KEY):
+        if message.provenance is Provenance.RE_GROUND:
             print(f"           re-grounded ({message.role}, pinned):\n{message.text}")
 
 
@@ -169,9 +167,9 @@ async def show_layout(memory: SummarizingMemory, overhead: int) -> None:
         tags = []
         if message.importance == "pinned":
             tags.append("pinned")
-        if has_marker(message, RE_GROUND_MARKER_KEY):
+        if message.provenance is Provenance.RE_GROUND:
             tags.append("re-ground")
-        if has_marker(message, SUMMARY_MARKER_KEY):
+        if message.provenance is Provenance.SUMMARY:
             tags.append("summary")
         label = f" [{', '.join(tags)}]" if tags else ""
         print(f"    {message.role:9s}{label}:\n{message.text}")

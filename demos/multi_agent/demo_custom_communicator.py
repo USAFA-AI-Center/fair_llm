@@ -19,8 +19,6 @@ Teaches:
         addressed to
     - Message: the role "tool" summary fairlib posts, named for the worker
         tool, with the delegation's details in its metadata
-    - WORKER_SUMMARY_MARKER_KEY and has_marker: the metadata key that marks
-        a message as a worker summary, and the check that reads it
 
 You will see:
     The summary arriving in the manager's mailbox while the manager runs,
@@ -43,7 +41,6 @@ from collections import deque
 from typing import Deque, Dict, Optional, Sequence
 
 from fairlib import (
-    WORKER_SUMMARY_MARKER_KEY,
     AbstractChatModel,
     AbstractCommunicator,
     HuggingFaceAdapter,
@@ -56,7 +53,6 @@ from fairlib import (
     WorkerAgentTool,
     WorkingMemory,
     build_worker_manager,
-    has_marker,
 )
 
 MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
@@ -138,9 +134,9 @@ async def main() -> None:
     print(f"\nThe {MANAGER_ID} mailbox, read back:")
     message = mailbox.receive_message(MANAGER_ID)
     while message is not None:
-        # A mailbox may hold other messages too; the marker key in the
-        # metadata is what tells a worker summary apart.
-        if has_marker(message, WORKER_SUMMARY_MARKER_KEY):
+        # A mailbox may hold other messages too; a worker summary is the
+        # role "tool" one, a tool's result posted with no call to answer.
+        if message.role == "tool":
             print("  A worker summary")
         else:
             print("  A message")

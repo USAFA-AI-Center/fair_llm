@@ -7,7 +7,6 @@ from typing import Optional, Tuple, Union
 from fairlib.core.errors import InvalidAgentInputError, PlannerParseError
 from fairlib.core.log import get_logger
 from fairlib.core.message import (
-    FRAMEWORK_MARKER_KEYS,
     Action,
     Message,
     Thought,
@@ -25,9 +24,8 @@ def normalize_user_input(user_input: Union[str, Message]) -> Tuple[Message, str]
     Only a role="user" Message or a non-empty string is accepted: None is the
     planner's continuation signal, so an empty user turn would silently
     build a prompt with neither a request nor the continuation nudge. A
-    Message whose metadata carries a framework marker key is refused, so user
-    input never claims to be an observation, a correction, a summary or a
-    re-grounded artifact.
+    Message holding a provenance is refused, so user input never claims to be
+    an observation, a correction, a summary or a re-grounded artifact.
     """
     if isinstance(user_input, Message):
         if user_input.role != "user":
@@ -36,11 +34,10 @@ def normalize_user_input(user_input: Union[str, Message]) -> Tuple[Message, str]
                 f"{user_input.role!r}; the user-turn entry point "
                 f"requires role='user'."
             )
-        carried = [key for key in FRAMEWORK_MARKER_KEYS if key in user_input.metadata]
-        if carried:
+        if user_input.provenance is not None:
             raise InvalidAgentInputError(
-                "SimpleAgent received a user Message whose metadata carries the "
-                f"framework marker key {carried[0]!r}; markers are written by the "
+                "SimpleAgent received a user Message with provenance "
+                f"{user_input.provenance.name}; provenance is written by the "
                 "framework only."
             )
         content = user_input.text

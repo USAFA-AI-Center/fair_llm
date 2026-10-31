@@ -30,8 +30,8 @@ Teaches:
         first consecutive failure, 2 on the second), will_retry (True when
         the agent will correct and run the planner again), raw_output and
         missing_labels
-    - the correction: a user turn carrying the parse error's wording and
-        CORRECTION_MARKER_KEY in its metadata, kept in memory
+    - the correction: a user turn carrying the parse error's wording, with
+        Provenance.CORRECTION as its provenance, kept in memory
     - SimpleAgent(max_parse_attempts=...): None reads
         agent.max_parse_attempts (2 in settings.yml); max_steps sits above
         it, because a retry needs a step left
@@ -57,10 +57,10 @@ Run:
 import asyncio
 
 from fairlib import (
-    CORRECTION_MARKER_KEY,
     HuggingFaceAdapter,
     PlannerParseError,
     PlannerParseErrorEvent,
+    Provenance,
     ReActPlanner,
     ReplyFormat,
     SimpleAgent,
@@ -115,7 +115,7 @@ async def main() -> None:
     agent = build_agent(llm, max_parse_attempts=None)
     answer = await agent.arun(QUESTION)
     for message in agent.memory.stored_history():
-        if message.metadata.get(CORRECTION_MARKER_KEY):
+        if message.provenance is Provenance.CORRECTION:
             print("\n  [correction] the turn the model read before its retry:")
             for line in str(message.text).splitlines():
                 print(f"    | {line}")

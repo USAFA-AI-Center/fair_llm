@@ -14,15 +14,11 @@ from fairlib.core.errors import ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import MemorySummarizedEvent
 from fairlib.core.message import (
-    CORRECTION_MARKER_KEY,
-    FRAMEWORK_MARKER_KEYS,
-    OBSERVATION_MARKER_KEY,
-    RE_GROUND_MARKER_KEY,
-    SUMMARY_MARKER_KEY,
     Message,
+    Provenance,
     current_request_index,
-    has_marker,
 )
+from fairlib.modules.memory._compaction_text import SUMMARY_BANNER_OPEN
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.memory.summarization import SummarizingMemory
 
@@ -48,9 +44,7 @@ def _call(step: str) -> Message:
 
 
 def _observation(value: str) -> Message:
-    return Message.user(
-        f"Observation: {value}", metadata={OBSERVATION_MARKER_KEY: True}
-    )
+    return Message.user(f"Observation: {value}", provenance=Provenance.OBSERVATION)
 
 
 def _final(text: str) -> Message:
@@ -58,14 +52,12 @@ def _final(text: str) -> Message:
 
 
 def _correction(text: str) -> Message:
-    return Message.user(text, metadata={CORRECTION_MARKER_KEY: True})
+    return Message.user(text, provenance=Provenance.CORRECTION)
 
 
 def _genuine_requests(history):
     return [
-        i
-        for i, m in enumerate(history)
-        if m.role == "user" and not any(has_marker(m, k) for k in FRAMEWORK_MARKER_KEYS)
+        i for i, m in enumerate(history) if m.role == "user" and m.provenance is None
     ]
 
 
@@ -78,9 +70,9 @@ class TestCurrentRequestIndex:
         history = [
             _user("the real request"),
             _call("a"),
-            Message.user("recap", metadata={SUMMARY_MARKER_KEY: True}),
-            Message.user("file text", metadata={RE_GROUND_MARKER_KEY: True}),
-            Message.user("keyed obs", metadata={OBSERVATION_MARKER_KEY: True}),
+            Message.user("recap", provenance=Provenance.SUMMARY),
+            Message.user("file text", provenance=Provenance.RE_GROUND),
+            Message.user("keyed obs", provenance=Provenance.OBSERVATION),
         ]
         assert current_request_index(history) == 0
 
@@ -112,8 +104,8 @@ class TestCurrentRequestIndex:
         ]
         assert current_request_index(history) == 2
 
-    def test_a_truthy_non_bool_marker_does_not_hide_a_request(self):
-        history = [Message.user("q", metadata={OBSERVATION_MARKER_KEY: 1})]
+    def test_a_metadata_key_does_not_hide_a_request(self):
+        history = [Message.user("q", metadata={"fairlib.observation": True})]
         assert current_request_index(history) == 0
 
     def test_no_request_is_none(self):
@@ -193,7 +185,7 @@ class TestMidTurnCompaction:
 
         position = history.index(current)
         before = history[:position]
-        assert before and all(m.metadata.get(SUMMARY_MARKER_KEY) for m in before)
+        assert before and all(m.provenance is Provenance.SUMMARY for m in before)
         assert history[position + 1].role == "assistant"
         # The summary exchange, the request and the next step alternate roles.
         roles = [m.role for m in history[: position + 2]]
@@ -395,7 +387,6 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
 
     @pytest.mark.asyncio
     async def test_earlier_turns_precede_the_request_and_its_steps_follow_it(self):
-        from fairlib.core.message import SUMMARY_BODY_KEY
         from fairlib.modules.memory import summarization
 
         bus = AgentEventBus()
@@ -412,14 +403,14 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
         at = history.index(q2)
         before, after = history[:at], history[at + 1 :]
         assert [m.text for m in before][0] == summarization._SUMMARY_USER_PROMPT
-        assert all(m.metadata.get(SUMMARY_MARKER_KEY) for m in before)
+        assert all(m.provenance is Provenance.SUMMARY for m in before)
         assert "BODY-1" in before[-1].text
         # The request's own summarized steps come after it, framed as steps
         # already taken for it, then the verbatim tail.
         assert after[-2:] == steps[-2:]
         framed = after[:-2]
-        assert framed and all(m.metadata.get(SUMMARY_MARKER_KEY) for m in framed)
-        body = next(m for m in framed if m.metadata.get(SUMMARY_BODY_KEY))
+        assert framed and all(m.provenance is Provenance.SUMMARY for m in framed)
+        body = next(m for m in framed if SUMMARY_BANNER_OPEN in m.text)
         assert "BODY-2" in body.text
         assert "steps already taken" in body.text.lower()
         # The request is the user turn before the steps summary, so the
@@ -448,7 +439,7 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
         for event in events:
             assert q2 not in event.dropped
             assert q2 in event.kept
-            assert event.summary.metadata.get(SUMMARY_BODY_KEY)
+            assert SUMMARY_BANNER_OPEN in event.summary.text
 
     @pytest.mark.asyncio
     async def test_a_pinned_step_stays_verbatim_between_the_request_and_its_summary(
@@ -479,9 +470,7 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
 
     @staticmethod
     def _summary_bodies(history):
-        from fairlib.core.message import SUMMARY_BODY_KEY
-
-        bodies = [m for m in history if m.metadata.get(SUMMARY_BODY_KEY)]
+        bodies = [m for m in history if SUMMARY_BANNER_OPEN in m.text]
         assert len(bodies) == 2
         return bodies[0], bodies[1]
 

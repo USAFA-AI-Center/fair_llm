@@ -12,10 +12,10 @@ from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import (
-    OBSERVATION_MARKER_KEY,
     Action,
     FinalAnswer,
     Message,
+    Provenance,
     Thought,
     ToolCallBatch,
     observation_text,
@@ -102,7 +102,7 @@ async def test_arun_with_trace_returns_append_only_event_trace():
     planner.format_observation_for_memory = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation_text(tool_name, observation),
-            metadata={OBSERVATION_MARKER_KEY: True},
+            provenance=Provenance.OBSERVATION,
         )
     )
 
@@ -166,7 +166,7 @@ async def test_batch_turn_tool_events_bucket_under_the_agent_step():
     planner.format_observation_for_memory = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation_text(tool_name, observation),
-            metadata={OBSERVATION_MARKER_KEY: True},
+            provenance=Provenance.OBSERVATION,
         )
     )
 

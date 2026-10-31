@@ -17,11 +17,10 @@ from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.message import (
-    CORRECTION_MARKER_KEY,
-    OBSERVATION_MARKER_KEY,
     Action,
     FinalAnswer,
     Message,
+    Provenance,
     TextBlock,
     Thought,
     ToolCallBatch,
@@ -283,12 +282,10 @@ class TestALengthCutBatchIsNeverDispatched:
         assert errors[0].will_retry is True
         assert "retu" in (errors[0].raw_output or "")
         history = await agent.memory.aget_history()
-        corrections = [
-            m for m in history if m.metadata.get(CORRECTION_MARKER_KEY) is True
-        ]
+        corrections = [m for m in history if m.provenance is Provenance.CORRECTION]
         assert [m.role for m in corrections] == ["user"]
         assert "cut off by the output budget" in corrections[0].text
-        # The truncation correction is a marked user turn, never the turn's
+        # The truncation correction is a stamped user turn, never the turn's
         # request: the request stays the conversation's own message.
 
         index = current_request_index(history[: history.index(corrections[0]) + 1])
@@ -758,9 +755,9 @@ def _one_call_then_done(call_id=None):
     ]
 
 
-class TestCorrectionsAreMarkedUserTurns:
+class TestCorrectionsAreStampedUserTurns:
     @pytest.mark.asyncio
-    async def test_a_parse_failure_correction_is_a_marked_user_turn(self):
+    async def test_a_parse_failure_correction_is_a_stamped_user_turn(self):
         from fairlib.core.errors import PlannerParseError
 
         class _FailsOnce(_FakePlanner):
@@ -781,7 +778,7 @@ class TestCorrectionsAreMarkedUserTurns:
         assert [m.role for m in history] == ["user", "user", "assistant"]
         request, correction, _ = history
         assert request.text == "What is 2 + 3?"
-        assert dict(correction.metadata) == {CORRECTION_MARKER_KEY: True}
+        assert correction.provenance is Provenance.CORRECTION
         assert "could not be used" in correction.text
 
     def test_a_correction_is_never_the_turn_request(self):
@@ -790,35 +787,10 @@ class TestCorrectionsAreMarkedUserTurns:
             Message.user("What is 2 + 3?"),
             Message.user(
                 "Your previous response could not be used.",
-                metadata={CORRECTION_MARKER_KEY: True},
+                provenance=Provenance.CORRECTION,
             ),
         ]
         assert current_request_index(history) == 0
-
-
-class TestFrameworkMarkersOnUserInput:
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "key",
-        [
-            "fairlib.observation",
-            "fairlib.correction",
-            "fairlib.summary",
-            "fairlib.re_grounded",
-        ],
-    )
-    async def test_a_user_message_carrying_a_marker_is_refused(self, key):
-        from fairlib.core.errors import InvalidAgentInputError
-
-        agent = SimpleAgent(
-            llm=_DummyLLM(),
-            planner=_FakePlanner([FinalAnswer(text="done")]),
-            tool_executor=ToolExecutor(ToolRegistry()),
-            memory=WorkingMemory(),
-        )
-        with pytest.raises(InvalidAgentInputError, match=key):
-            await agent.arun(Message.user("hi", metadata={key: True}))
-        assert await agent.memory.aget_history() == []
 
 
 class _ObservationShapePlanner(_FakePlanner):
@@ -850,33 +822,22 @@ class TestTheObservationIsCheckedAtCommit:
         ("shape", "llm_class", "match"),
         [
             (
-                lambda text, call_id: Message.system(
-                    text, metadata={OBSERVATION_MARKER_KEY: True}
-                ),
+                lambda text, call_id: Message.system(text),
                 _DummyLLM,
                 "role 'system'",
             ),
             (
-                lambda text, call_id: Message.user(text),
-                _DummyLLM,
-                "without OBSERVATION_MARKER_KEY",
-            ),
-            (
-                lambda text, call_id: Message.tool_result(
-                    "c1", text, metadata={OBSERVATION_MARKER_KEY: True}
-                ),
+                lambda text, call_id: Message.tool_result("c1", text),
                 _DummyLLM,
                 "does not declare tool_results",
             ),
             (
-                lambda text, call_id: Message.tool_result(
-                    "c1", text, metadata={OBSERVATION_MARKER_KEY: True}
-                ),
+                lambda text, call_id: Message.tool_result("c1", text),
                 _ToolResultsLLM,
                 "breaks the tool-turn rule",
             ),
         ],
-        ids=["role-system", "unmarked", "tool-on-false-model", "tool-unpaired"],
+        ids=["role-system", "tool-on-false-model", "tool-unpaired"],
     )
     async def test_a_wrong_observation_is_refused_naming_the_planner(
         self, shape, llm_class, match
@@ -893,7 +854,7 @@ class TestTheObservationIsCheckedAtCommit:
             await agent.arun("hi")
         assert "_ObservationShapePlanner" in str(caught.value)
         history = await agent.memory.aget_history()
-        assert not any(m.metadata.get(OBSERVATION_MARKER_KEY) for m in history)
+        assert not any(m.provenance is Provenance.OBSERVATION for m in history)
 
     @pytest.mark.asyncio
     async def test_a_paired_tool_observation_is_accepted_on_a_declaring_model(self):
@@ -920,9 +881,7 @@ class TestTheObservationIsCheckedAtCommit:
             llm=_ToolResultsLLM(),
             planner=_NativePlanner(
                 _one_call_then_done("c1"),
-                lambda text, call_id: Message.tool_result(
-                    call_id, text, metadata={OBSERVATION_MARKER_KEY: True}
-                ),
+                lambda text, call_id: Message.tool_result(call_id, text),
             ),
             tool_executor=ToolExecutor(_echo_registry()),
             memory=WorkingMemory(),
@@ -947,9 +906,7 @@ def test_a_tool_observation_check_names_a_model_whose_type_name_raises():
             return _DummyLLM().get_model_capabilities()
 
     fake = SimpleNamespace(planner=object(), llm=_NamelessModel())
-    observation = Message.tool_result(
-        "c1", "x", metadata={OBSERVATION_MARKER_KEY: True}
-    )
+    observation = Message.tool_result("c1", "x")
     step = Message.assistant("")
     with pytest.raises(ConfigurationError, match="does not declare tool_results"):
         SimpleAgent._checked_observation(fake, step, observation)
@@ -1012,7 +969,7 @@ def _ceiling_limit(value):
 
 async def _observations(agent):
     history = await agent.memory.aget_history()
-    return [m for m in history if m.metadata.get(OBSERVATION_MARKER_KEY)]
+    return [m for m in history if m.provenance is Provenance.OBSERVATION]
 
 
 class TestThePerTurnCeilingIsThePlannersCount:

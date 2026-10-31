@@ -782,26 +782,6 @@ class TestCoalesceUserTurns:
         assert [m.text for m in messages] == ["a", "b"]
 
 
-class TestHasMarker:
-    def test_true_only_for_exact_true(self):
-        from fairlib.core.message import OBSERVATION_MARKER_KEY, has_marker
-
-        marked = Message.user("x", metadata={OBSERVATION_MARKER_KEY: True})
-        assert has_marker(marked, OBSERVATION_MARKER_KEY) is True
-
-    def test_a_truthy_non_bool_is_false(self):
-        from fairlib.core.message import OBSERVATION_MARKER_KEY, has_marker
-
-        for value in (1, "yes", [True]):
-            message = Message.user("x", metadata={OBSERVATION_MARKER_KEY: value})
-            assert has_marker(message, OBSERVATION_MARKER_KEY) is False
-
-    def test_absent_is_false(self):
-        from fairlib.core.message import CORRECTION_MARKER_KEY, has_marker
-
-        assert has_marker(Message.user("x"), CORRECTION_MARKER_KEY) is False
-
-
 def _call(call_id="c1", arguments=None, **overrides):
     entry = {
         "id": call_id,
@@ -916,19 +896,10 @@ def test_tool_calls_round_trip_through_to_dict():
     assert loaded.messages == (message,)
 
 
-def test_correction_marker_key_is_exported_beside_the_observation_marker():
+def test_the_turn_helpers_are_root_exports():
     import fairlib
     from fairlib.core import message as message_module
 
-    assert fairlib.CORRECTION_MARKER_KEY == "fairlib.correction"
-    assert fairlib.OBSERVATION_MARKER_KEY == message_module.OBSERVATION_MARKER_KEY
-    assert fairlib.FRAMEWORK_MARKER_KEYS == (
-        "fairlib.observation",
-        "fairlib.correction",
-        "fairlib.summary",
-        "fairlib.re_grounded",
-    )
-    assert fairlib.has_marker is message_module.has_marker
     assert fairlib.coalesce_user_turns is message_module.coalesce_user_turns
     assert fairlib.tool_turn_violation is message_module.tool_turn_violation
 
@@ -989,18 +960,6 @@ class TestToolCallsContainerShape:
         message = _assistant(_call(arguments={"a": shared, "b": shared}))
         (stored,) = message.tool_calls
         assert stored["function"]["arguments"] == {"a": {"k": 1}, "b": {"k": 1}}
-
-
-def test_every_marker_key_but_the_summary_body_is_a_framework_marker():
-    from fairlib.core import message as message_module
-
-    marker_keys = {
-        value
-        for name, value in vars(message_module).items()
-        if name.endswith("_MARKER_KEY")
-    }
-    assert marker_keys == set(message_module.FRAMEWORK_MARKER_KEYS)
-    assert message_module.SUMMARY_BODY_KEY not in message_module.FRAMEWORK_MARKER_KEYS
 
 
 class TestToolCallsAreJsonData:

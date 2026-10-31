@@ -29,7 +29,7 @@ from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.memory import AbstractArtifactReGrounder
 from fairlib.core.limits import exception_text
 from fairlib.core.log import get_logger
-from fairlib.core.message import RE_GROUND_MARKER_KEY, Message
+from fairlib.core.message import Message, Provenance
 from fairlib.modules.memory._compaction_text import (
     RE_GROUND_BANNER_CLOSE,
     RE_GROUND_BANNER_OPEN_PREFIX,
@@ -204,7 +204,7 @@ class PathArtifactReGrounder(AbstractArtifactReGrounder):
                     f"{RE_GROUND_BANNER_OPEN_PREFIX} (untrusted file content): {display} ---\n"
                     f"{body}\n"
                     f"{RE_GROUND_BANNER_CLOSE}",
-                    metadata={RE_GROUND_MARKER_KEY: True},
+                    provenance=Provenance.RE_GROUND,
                     importance="pinned",
                 )
             )

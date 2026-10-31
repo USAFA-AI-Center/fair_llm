@@ -45,7 +45,6 @@ import time
 from typing import Dict, List, Optional, Tuple
 
 from fairlib import (
-    OBSERVATION_MARKER_KEY,
     AbstractToolRegistry,
     AgentEventBus,
     FairlibError,
@@ -54,6 +53,7 @@ from fairlib import (
     MCPServerConfig,
     MCPToolRegistry,
     PromptBuilder,
+    Provenance,
     ReActPlanner,
     RoleDefinition,
     SafeCalculatorTool,
@@ -67,7 +67,6 @@ from fairlib import (
     WorkerAgentTool,
     WorkingMemory,
     build_worker_manager,
-    has_marker,
 )
 
 DEFAULT_BRAVE_SSE_URL = "http://localhost:8080/sse"
@@ -326,7 +325,7 @@ async def run_scripted_question(
 
     print("\n  Manager memory (one observation per delegation, in call order):")
     for message in manager.memory.get_history():
-        if has_marker(message, OBSERVATION_MARKER_KEY):
+        if message.provenance is Provenance.OBSERVATION:
             print(f"    {message.text[:140]}")
 
 

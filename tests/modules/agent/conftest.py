@@ -28,7 +28,11 @@ from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.message import OBSERVATION_MARKER_KEY, Message, observation_text
+from fairlib.core.message import (
+    Message,
+    Provenance,
+    observation_text,
+)
 from fairlib.core.tool_observations import synthetic_tool_observation
 from fairlib.core.types import SideEffect, TextResult, ToolCallResult
 from fairlib.modules.agent.simple_agent import SimpleAgent
@@ -239,7 +243,7 @@ def _make_components(memory):
     components["planner"].format_observation_for_memory = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation_text(tool_name, observation),
-            metadata={OBSERVATION_MARKER_KEY: True},
+            provenance=Provenance.OBSERVATION,
         )
     )
     components["planner"].format_turn_for_memory = MagicMock(

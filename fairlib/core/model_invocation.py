@@ -79,12 +79,12 @@ DIGEST_UNAVAILABLE = "unavailable"
 def request_digest(messages: Sequence[Message]) -> str:
     """Return a stable hex digest of the request messages, never their text.
 
-    Two requests with the same roles, content, images, and metadata share a
-    digest, so a subscriber can correlate repeated calls; the digest cannot
-    be reversed into the request. The digest is accounting, so it never
-    fails the call it describes: a request that cannot be serialized (a
-    metadata value that cannot be rendered, or one that refers to itself)
-    digests to DIGEST_UNAVAILABLE.
+    Two requests with the same roles, content blocks, metadata, importance,
+    usage, and provenance share a digest, so a subscriber can correlate
+    repeated calls; the digest cannot be reversed into the request. The
+    digest is accounting, so it never fails the call it describes: a request
+    that cannot be serialized (a metadata value that cannot be rendered, or
+    one that refers to itself) digests to DIGEST_UNAVAILABLE.
     """
     try:
         payload = json.dumps(

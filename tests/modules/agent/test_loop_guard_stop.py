@@ -9,13 +9,12 @@ import pytest
 from fairlib.core.errors import ConfigurationError, LoopGuardStoppedError
 from fairlib.core.events import LoopGuardTrippedEvent
 from fairlib.core.message import (
-    CORRECTION_MARKER_KEY,
     Action,
     FinalAnswer,
     Message,
+    Provenance,
     Thought,
     ToolCallBatch,
-    has_marker,
 )
 
 
@@ -106,7 +105,7 @@ async def test_stop_on_trip_ends_the_run_at_the_first_repeat_with_no_note(
     assert (stopped.threshold, stopped.step) == (2, 2)
     assert [(e.step, e.count, e.threshold) for e in heard] == [(2, 2, 2)]
     history = stopped.partial_history
-    assert [m for m in history if has_marker(m, CORRECTION_MARKER_KEY)] == []
+    assert [m for m in history if m.provenance is Provenance.CORRECTION] == []
     # The repeated call ran and its turn is committed, so the history ends with it.
     assert [m.role for m in history] == ["user"] + ["assistant", "user"] * 3
     assert "value of a" in history[-1].text

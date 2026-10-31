@@ -4,7 +4,6 @@ from typing import TYPE_CHECKING, List, Optional, Union
 
 from fairlib.core.errors import PromptConfigurationUnsupportedError
 from fairlib.core.message import (
-    OBSERVATION_MARKER_KEY,
     FinalAnswer,
     Message,
     ToolCallBatch,
@@ -235,15 +234,15 @@ class AbstractPlanner(abc.ABC):
         back in history. The default is concrete so a planner that keeps the
         standard stored shape overrides nothing.
 
-        The returned Message carries the OBSERVATION_MARKER_KEY entry in its
-        metadata. Memory recognizes an observation by that marker alone (read
-        through has_marker), so an override that drops it hides its
-        observations from sanitation and summarization in long sessions. The
-        default shape is a role "user" message whose content is the
-        framework observation block observation_text builds: the result
-        between an opening <observation tool="NAME"> line and a closing
-        </observation> line, so the model sees which tool spoke and where its
-        output ends, in a single call and in a batch alike. It is a user turn
+        The agent writes the returned message's provenance when it commits it,
+        so an implementer writes none. Whoever commits the returned message
+        sets Provenance.OBSERVATION on it; a user-role message committed
+        without it is read as the request. The
+        default shape is a role "user" message whose content is the framework
+        observation block observation_text builds: the result between an
+        opening <observation tool="NAME"> line and a closing </observation>
+        line, so the model sees which tool spoke and where its output ends, in
+        a single call and in a batch alike. It is a user turn
         in position, the one shape every provider carries. A planner that
         overrides this method and keeps the text shape builds its content
         with observation_text. The agent checks the returned message when it
@@ -251,9 +250,9 @@ class AbstractPlanner(abc.ABC):
         the planner.
 
         A planner may instead return Message.tool_result(call_id, result),
-        keyed by call_id, with the raw result as its text and the marker
-        present, only when the model declares tool_results in its capabilities
-        (read for each decision, never cached) and the planner's
+        keyed by call_id, with the raw result as its text, only when the model
+        declares tool_results in its capabilities (read for each decision, never
+        cached) and the planner's
         format_turn_for_memory put the matching ToolCallBlock on the assistant
         turn it answers; tool_turn_violation states that rule.
 
@@ -279,7 +278,4 @@ class AbstractPlanner(abc.ABC):
         # tool_call_id is meaningful only on a role "tool" message, so the
         # default role "user" shape does not carry it; call_id is accepted
         # for a uniform signature across planners.
-        return Message.user(
-            observation_text(tool_name, observation),
-            metadata={OBSERVATION_MARKER_KEY: True},
-        )
+        return Message.user(observation_text(tool_name, observation))

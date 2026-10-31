@@ -18,8 +18,8 @@ from fairlib.core.errors import ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import MemorySummarizedEvent, SummarizationReason
 from fairlib.core.message import (
-    OBSERVATION_MARKER_KEY,
     Message,
+    Provenance,
     TextBlock,
 )
 from fairlib.modules.memory.artifact_re_grounding import PathArtifactReGrounder
@@ -43,7 +43,7 @@ class _FakeLLM:
 def _obs(content: str) -> Message:
     return Message.user(
         content if content.startswith("Observation: ") else f"Observation: {content}",
-        metadata={OBSERVATION_MARKER_KEY: True},
+        provenance=Provenance.OBSERVATION,
     )
 
 
@@ -200,7 +200,7 @@ async def test_re_ground_replaces_rather_than_accumulates(tmp_path: Path):
         mem.add_message(Message.user(f"u{i}"))
         mem.add_message(Message.assistant(f"a{i}"))
     out = await mem.aget_history()
-    re_grounds = [m for m in out if m.metadata.get("fairlib.re_grounded")]
+    re_grounds = [m for m in out if m.provenance is Provenance.RE_GROUND]
     assert len(re_grounds) == 1
     assert "v2" in re_grounds[0].text
     assert "v1" not in re_grounds[0].text
@@ -567,13 +567,7 @@ def test_negative_token_estimate_does_not_disable_budget():
 async def test_oversized_reground_skipped_on_llm_path(tmp_path: Path):
     class HugeReGrounder:
         def refresh(self):
-            return [
-                Message.system(
-                    "Z" * 20000,
-                    metadata={"fairlib.re_grounded": True},
-                    importance="pinned",
-                )
-            ]
+            return [Message.system("Z" * 20000, importance="pinned")]
 
     llm = _FakeLLM(response_text="ok")
     mem = summ_mod.SummarizingMemory(
@@ -611,17 +605,19 @@ async def test_strip_reground_only_still_refreshes_artifact(tmp_path: Path):
     mem.add_message(Message.user("u1"))
     mem.add_message(Message.assistant("a1"))
     # Simulate a prior compaction that injected a large stale re-ground.
-    stale = Message.system(
-        "--- Re-grounded artifact ---\n" + ("OLD" * 2000) + "\n--- End ---",
-        metadata={"fairlib.re_grounded": True},
-        importance="pinned",
+    stale = replace(
+        Message.system(
+            "--- Re-grounded artifact ---\n" + ("OLD" * 2000) + "\n--- End ---",
+            importance="pinned",
+        ),
+        provenance=Provenance.RE_GROUND,
     )
     mem.history.append(stale)
     mem.add_message(Message.user("u2"))
     mem.add_message(Message.assistant("a2"))
     # Budget exceeded only because of the stale re-ground blob.
     small_tokens = mem._estimated_history_tokens(
-        [m for m in mem.history if not m.metadata.get("fairlib.re_grounded")]
+        [m for m in mem.history if m.provenance is not Provenance.RE_GROUND]
     )
     mem.max_context_tokens = small_tokens + 200
     assert mem._over_token_budget()
@@ -830,7 +826,7 @@ def test_reground_user_role_not_system(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_prior_summary_marker_not_content_sniff():
+async def test_prior_summary_provenance_not_content_sniff():
     """S-1: banner substring in user message must not trigger stall path."""
     llm = _FakeLLM(response_text="real summary")
     mem = summ_mod.SummarizingMemory(
@@ -1028,7 +1024,7 @@ async def test_summary_b7_branch_uses_ack_not_recap_request():
         mem.add_message(Message.assistant(f"a{i}"))
     out = await mem.aget_history()
     summary_users = [
-        m for m in out if m.role == "user" and m.metadata.get("fairlib.summary")
+        m for m in out if m.role == "user" and m.provenance is Provenance.SUMMARY
     ]
     assert summary_users
     trailing = summary_users[-1]
@@ -1055,7 +1051,7 @@ async def test_event_summary_carries_llm_body_not_recap_prompt():
         mem.add_message(Message.assistant(f"a{i}"))
     await mem.aget_history()
     assert events
-    assert events[-1].summary.metadata.get("fairlib.summary_body")
+    assert events[-1].summary.provenance is Provenance.SUMMARY
     assert "REAL_SUMMARY_BODY" in events[-1].summary.text
     assert events[-1].summary.text != summ_mod._SUMMARY_USER_PROMPT
 
@@ -1117,7 +1113,6 @@ def test_a_binary_file_over_the_byte_cap_is_skipped_too(tmp_path: Path, caplog):
 # output) are the two external-text channels compaction turns into prompt
 # messages. Both are bounded, invisible-stripped, and banner-neutralized.
 
-from fairlib.core.message import SUMMARY_BODY_KEY  # noqa: E402
 from fairlib.modules.memory._compaction_text import (  # noqa: E402
     RE_GROUND_BANNER_CLOSE,
     SUMMARY_BANNER_CLOSE,
@@ -1231,7 +1226,7 @@ async def test_llm_summary_body_is_bounded_stripped_and_banner_neutralized(hygie
         )
     history = await mem.aget_history()
     assert llm.calls == 1
-    bodies = [m for m in history if m.metadata.get(SUMMARY_BODY_KEY)]
+    bodies = [m for m in history if SUMMARY_BANNER_OPEN in m.text]
     assert len(bodies) == 1
     body = bodies[0].text
     assert _ZWSP not in body and _RLO not in body

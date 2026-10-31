@@ -36,7 +36,7 @@ Teaches:
     - LoopGuardTrippedEvent: one per repeated call that reaches the
         threshold, with count, threshold and step
     - the note: a user turn after the observations, naming the repeated
-        call, with CORRECTION_MARKER_KEY in its metadata, kept in memory
+        call, with Provenance.CORRECTION as its provenance, kept in memory
     - agent.loop_guard.stop_on_trip, set with settings_overlay: the agent
         reads it once, when it is built, and on it the first trip raises
     - LoopGuardStoppedError out of arun, caught by its type
@@ -62,11 +62,11 @@ import asyncio
 from pydantic import BaseModel, Field
 
 from fairlib import (
-    CORRECTION_MARKER_KEY,
     AbstractTool,
     HuggingFaceAdapter,
     LoopGuardStoppedError,
     LoopGuardTrippedEvent,
+    Provenance,
     ReActPlanner,
     SideEffect,
     SimpleAgent,
@@ -143,7 +143,7 @@ async def main() -> None:
     agent = build_agent(llm)
     answer = await agent.arun(QUESTION)
     for message in agent.memory.stored_history():
-        if message.metadata.get(CORRECTION_MARKER_KEY):
+        if message.provenance is Provenance.CORRECTION:
             print("\n  [note] the turn the model read after the repeated call:")
             for line in str(message.text).splitlines():
                 print(f"    | {line}")

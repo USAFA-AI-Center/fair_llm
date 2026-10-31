@@ -200,11 +200,13 @@ async def test_e_subsequent_sync_get_history_also_contains_pinned():
 def _build_agent_session_with_user_role_observations():
     """A 60+ message agent session: each step is request, action, user-role observation.
 
-    Observations carry OBSERVATION_MARKER_KEY in the user role, as the
-    default planner writes them; one correction carries CORRECTION_MARKER_KEY;
+    Observations hold Provenance.OBSERVATION in the user role, as the
+    agent commits them; one correction holds Provenance.CORRECTION;
     the answer submission early in the session is pinned.
     """
-    from fairlib.core.message import CORRECTION_MARKER_KEY, OBSERVATION_MARKER_KEY
+    from fairlib.core.message import (
+        Provenance,
+    )
 
     msgs = [Message.system("You are a math tutor.")]
     step = 0
@@ -215,14 +217,14 @@ def _build_agent_session_with_user_role_observations():
         msgs.append(Message.assistant(f"Action: calc {step}"))
         msgs.append(
             Message.user(
-                f"Observation: result {step}", metadata={OBSERVATION_MARKER_KEY: True}
+                f"Observation: result {step}", provenance=Provenance.OBSERVATION
             )
         )
         if step == 3:
             msgs.append(
                 Message.user(
                     "Your previous response could not be used.",
-                    metadata={CORRECTION_MARKER_KEY: True},
+                    provenance=Provenance.CORRECTION,
                 )
             )
         step += 1
@@ -233,7 +235,9 @@ def _build_agent_session_with_user_role_observations():
 @pytest.mark.asyncio
 async def test_a_60_turn_session_with_user_role_observations_keeps_the_contract():
     """Pinning, the event, the summarizer's labels and the role contract hold together."""
-    from fairlib.core.message import OBSERVATION_MARKER_KEY, has_marker
+    from fairlib.core.message import (
+        Provenance,
+    )
 
     llm = _DeterministicSummarizerLLM()
     events = []
@@ -254,7 +258,7 @@ async def test_a_60_turn_session_with_user_role_observations_keeps_the_contract(
     (event,) = events
     assert _PINNED_CONTENT in [m.text for m in event.kept]
     assert _PINNED_CONTENT not in [m.text for m in event.dropped]
-    # The summarizer read observations and the correction by their markers,
+    # The summarizer read observations and the correction by their provenance,
     # never as system text, and never read the pinned turn.
     transcript = "\n".join(str(m.text) for m in llm.last_prompt)
     assert "observation: Observation: result 0" in transcript
@@ -262,14 +266,14 @@ async def test_a_60_turn_session_with_user_role_observations_keeps_the_contract(
     assert "system: Observation" not in transcript
     assert _PINNED_CONTENT not in transcript
     # The returned history keeps the role contract: system messages form a
-    # leading run only, and every kept observation is still a marked user turn.
+    # leading run only, and every kept observation is still a stamped user turn.
     roles = [m.role for m in out]
     first_other = next(i for i, role in enumerate(roles) if role != "system")
     assert "system" not in roles[first_other:]
-    kept_observations = [m for m in out if has_marker(m, OBSERVATION_MARKER_KEY)]
+    kept_observations = [m for m in out if m.provenance is Provenance.OBSERVATION]
     assert kept_observations
     assert all(m.role == "user" for m in kept_observations)
-    # The turn request is the conversation's own last question, not a marked turn.
+    # The turn request is the conversation's own last question, not a stamped turn.
     index = current_request_index(out)
     assert index is not None
     assert out[index].text == "The last question of the session."

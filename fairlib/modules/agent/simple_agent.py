@@ -84,16 +84,14 @@ from fairlib.core.limits import (
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import (
-    CORRECTION_MARKER_KEY,
-    OBSERVATION_MARKER_KEY,
     Action,
     DoneReason,
     FinalAnswer,
     Message,
+    Provenance,
     ToolCallBatch,
     Usage,
     coalesce_user_turns,
-    has_marker,
     tool_turn_violation,
 )
 from fairlib.core.model_invocation import reply_usage
@@ -1034,7 +1032,7 @@ class SimpleAgent(BaseAgent):
                             "output budget before it was complete. Restate "
                             "your thought process concisely and finish the "
                             "Action block.",
-                            metadata={CORRECTION_MARKER_KEY: True},
+                            provenance=Provenance.CORRECTION,
                         )
                     else:
                         logger.warning(
@@ -1052,13 +1050,13 @@ class SimpleAgent(BaseAgent):
                             f"Your previous response could not be used: {wording} "
                             "Restate your thought process and try again. You MUST "
                             "adhere to formatting instructions!",
-                            metadata={CORRECTION_MARKER_KEY: True},
+                            provenance=Provenance.CORRECTION,
                         )
                     # Commit the pending user turn before the correction so
                     # history keeps conversational order; the retry then runs
                     # as a continuation step. The correction is a user turn in
-                    # position carrying CORRECTION_MARKER_KEY, so it is never
-                    # read as the conversation's own request.
+                    # position with a provenance, so it is never read as the
+                    # conversation's own request.
                     for pending in turn_messages:
                         self.memory.add_message(pending)
                     turn_messages = []
@@ -1304,7 +1302,7 @@ class SimpleAgent(BaseAgent):
                 turn_messages.append(
                     Message.user(
                         repeated_call_note(repeated_tool_names),
-                        metadata={CORRECTION_MARKER_KEY: True},
+                        provenance=Provenance.CORRECTION,
                     )
                 )
 
@@ -1723,14 +1721,14 @@ class SimpleAgent(BaseAgent):
         return text, reply_usage(response_msg)
 
     def _checked_observation(self, step_turn: Message, observation: Any) -> Message:
-        """Return the planner's observation when it has a shape every model carries.
+        """Return the planner's observation, stamped, when every model carries its shape.
 
-        The accepted shapes are a role "user" message carrying
-        OBSERVATION_MARKER_KEY, and a role "tool" message carrying the
-        marker when the model declares tool_results and the message answers
-        a tool_calls entry of this step's assistant turn
-        (tool_turn_violation). Anything else would reach the model as a turn
-        it refuses or misreads, so it is refused before it is committed.
+        The accepted shapes are a role "user" message, and a role "tool"
+        message when the model declares tool_results and the message answers a
+        tool_calls entry of this step's assistant turn (tool_turn_violation).
+        Anything else would reach the model as a turn it refuses or misreads,
+        so it is refused before it is committed. The returned copy holds
+        Provenance.OBSERVATION, so a planner has no provenance to write.
 
         Raises:
             ConfigurationError: Naming the planner class and the rule, when
@@ -1742,13 +1740,8 @@ class SimpleAgent(BaseAgent):
                 f"{planner_name}.format_observation_for_memory returned "
                 f"{type_name(observation)}; it must return a Message."
             )
-        if not has_marker(observation, OBSERVATION_MARKER_KEY):
-            raise ConfigurationError(
-                f"{planner_name}.format_observation_for_memory returned a message "
-                "without OBSERVATION_MARKER_KEY; an observation carries the marker."
-            )
         if observation.role == "user":
-            return observation
+            return dataclasses.replace(observation, provenance=Provenance.OBSERVATION)
         if observation.role == "tool":
             if self.llm.get_model_capabilities().tool_results is not True:
                 raise ConfigurationError(
@@ -1762,7 +1755,7 @@ class SimpleAgent(BaseAgent):
                     f"{planner_name}.format_observation_for_memory returned a role "
                     f"'tool' observation that breaks the tool-turn rule: {violation}."
                 )
-            return observation
+            return dataclasses.replace(observation, provenance=Provenance.OBSERVATION)
         role = observation.role
         shown = repr(role) if type(role) is str else type_name(role)
         raise ConfigurationError(

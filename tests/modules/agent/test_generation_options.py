@@ -15,7 +15,7 @@ import fairlib.core.config as config_mod
 from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.events import PlannerParseErrorEvent
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.message import DoneReason, FinalAnswer, Message, Usage
+from fairlib.core.message import DoneReason, FinalAnswer, Message, Provenance, Usage
 from fairlib.core.types import ModelCapabilities, ModelDescription
 
 
@@ -93,7 +93,7 @@ def test_a_truncated_turn_is_reported_as_truncation_not_format(
     # The correction the retry runs with names the budget, not the format.
     correction = mock_components["memory"].add_message.call_args_list[-2].args[0]
     assert correction.role == "user"
-    assert correction.metadata == {"fairlib.correction": True}
+    assert correction.provenance is Provenance.CORRECTION
     assert "cut off by the output budget" in correction.text
     assert "formatting instructions" not in correction.text
     # Policy off: the retry keeps the run's budget.

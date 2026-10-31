@@ -47,7 +47,6 @@ import time
 from typing import List, Optional
 
 from fairlib import (
-    OBSERVATION_MARKER_KEY,
     AbstractChatModel,
     AbstractTool,
     AgentEventBus,
@@ -55,6 +54,7 @@ from fairlib import (
     CapabilityBag,
     ConfigurationError,
     HuggingFaceAdapter,
+    Provenance,
     ReActPlanner,
     SafeCalculatorTool,
     SideEffect,
@@ -70,7 +70,6 @@ from fairlib import (
     WorkerAgentTool,
     WorkingMemory,
     build_worker_manager,
-    has_marker,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct")
@@ -281,7 +280,7 @@ async def main() -> None:
 
     print("\nManager memory (one observation per delegation, in call order):")
     for message in manager_memory.get_history():
-        if has_marker(message, OBSERVATION_MARKER_KEY):
+        if message.provenance is Provenance.OBSERVATION:
             print(f"  {message.text[:160]}")
 
 

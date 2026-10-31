@@ -27,8 +27,8 @@ Teaches:
         the agent's own
     - LifecycleHookError: raised when a hook itself raises; the run ends at
         once, and the cause is on __cause__
-    - has_marker(message, OBSERVATION_MARKER_KEY): picks the tool
-        observations out of memory
+    - Message.provenance: Provenance.OBSERVATION picks the tool observations
+        out of memory
 
 You will see:
     Each turn's hook lines, with the before and after of every change: the
@@ -53,7 +53,6 @@ import os
 from pydantic import BaseModel, Field
 
 from fairlib import (
-    OBSERVATION_MARKER_KEY,
     AbstractLifecycleHooks,
     AbstractTool,
     CallableLifecycleHooks,
@@ -66,6 +65,7 @@ from fairlib import (
     PostToolHookContext,
     PreModelHookContext,
     PreToolHookContext,
+    Provenance,
     ReActPlanner,
     RoleDefinition,
     SafeCalculatorTool,
@@ -76,7 +76,6 @@ from fairlib import (
     ToolOutput,
     ToolRegistry,
     WorkingMemory,
-    has_marker,
 )
 
 # Default matches demos/getting_started/demo_single_agent_calculator.py; override with
@@ -272,7 +271,7 @@ async def main() -> None:
         answer = await agent.arun(question)
         print("  Observations this turn, as memory holds them:")
         for message in agent.memory.get_history():
-            if has_marker(message, OBSERVATION_MARKER_KEY):
+            if message.provenance is Provenance.OBSERVATION:
                 print(f"    {message.text}")
         print(f"Agent: {answer}")
 

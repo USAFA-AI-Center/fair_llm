@@ -22,7 +22,11 @@ import pytest
 from pydantic import BaseModel, ConfigDict, Field
 
 from fairlib.core.interfaces.tools import AbstractTool
-from fairlib.core.message import OBSERVATION_MARKER_KEY, Message, observation_text
+from fairlib.core.message import (
+    Message,
+    Provenance,
+    observation_text,
+)
 from fairlib.core.types import (
     ReplyFormat,
     SideEffect,
@@ -109,7 +113,7 @@ def _history() -> list:
         Message.assistant("Thought: I should look this up."),
         Message.user(
             observation_text("echo_tool", "Paris"),
-            metadata={OBSERVATION_MARKER_KEY: True},
+            provenance=Provenance.OBSERVATION,
         ),
     ]
 

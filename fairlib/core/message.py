@@ -86,42 +86,6 @@ def observation_text(tool_name: str, text: str) -> str:
     return f'{OBSERVATION_OPEN} tool="{name}">\n{body}\n{_OBSERVATION_CLOSE}>'
 
 
-# Metadata key stamped on every observation Message so memory recognizes an
-# observation by the marker alone, whatever its role; the block text is never
-# read for that. A session saved before the marker existed is stamped when it
-# is loaded (SessionRecord.from_dict).
-OBSERVATION_MARKER_KEY = "fairlib.observation"
-
-# Metadata key stamped on a framework correction: the user-role turn the agent
-# commits when a reply was cut off or could not be used, and the note it
-# commits after a turn whose calls repeat earlier calls of the run with the
-# same result. current_request_index skips it, so a correction is never read
-# as the conversation's own request.
-CORRECTION_MARKER_KEY = "fairlib.correction"
-
-# Metadata key stamped on artifact re-ground messages. SummarizingMemory strips
-# earlier messages carrying it before injecting a fresh one, so re-grounds
-# replace rather than accumulate.
-RE_GROUND_MARKER_KEY = "fairlib.re_grounded"
-
-# Metadata key stamped on summary messages built by SummarizingMemory.
-SUMMARY_MARKER_KEY = "fairlib.summary"
-
-# Metadata key stamped only on the message carrying the summary body, to tell
-# it apart from the paired acknowledgement turn.
-SUMMARY_BODY_KEY = "fairlib.summary_body"
-
-# The framework marker keys a message may carry, at most one per message. A
-# caller-built user message carrying one of them is refused at the agent's
-# entry point, so user text never claims a framework role. SUMMARY_BODY_KEY is
-# not one: it rides beside SUMMARY_MARKER_KEY on the summary body only.
-FRAMEWORK_MARKER_KEYS: Tuple[str, ...] = (
-    OBSERVATION_MARKER_KEY,
-    CORRECTION_MARKER_KEY,
-    SUMMARY_MARKER_KEY,
-    RE_GROUND_MARKER_KEY,
-)
-
 # The sentinel tool name a planner emits to declare the task complete. Code
 # compares against this constant (case-insensitive, via the planner base).
 FINAL_ANSWER_TOOL = "final_answer"
@@ -462,6 +426,27 @@ _BLOCK_KEYS: Dict[str, Tuple[str, ...]] = {
 }
 
 
+class Provenance(Enum):
+    """Which part of the framework wrote a message.
+
+    A message has one origin or none: Message.provenance is None on a turn the
+    conversation itself supplied, and one of these on a turn the framework
+    wrote, whatever role it is stored in.
+
+    OBSERVATION is a tool's result, in either shape, as the agent commits it.
+    CORRECTION is a user-role turn the agent commits when a reply was cut off
+    or could not be used, or after a turn whose calls repeat earlier calls of
+    the run with the same result. SUMMARY is a turn of a compaction summary
+    exchange. RE_GROUND is an artifact re-read after compaction, which replaces
+    an earlier one rather than accumulating.
+    """
+
+    OBSERVATION = "observation"
+    CORRECTION = "correction"
+    SUMMARY = "summary"
+    RE_GROUND = "re_ground"
+
+
 class DoneReason(Enum):
     """Why a provider stopped generating, normalized across providers.
 
@@ -557,6 +542,20 @@ class Usage:
         )
 
 
+def _provenance_from_wire(value: Any) -> Optional[Provenance]:
+    """The member a message document names, None for null, refusing anything else."""
+    if value is None:
+        return None
+    if type(value) is str:
+        try:
+            return Provenance(value)
+        except ValueError:
+            pass
+    raise ConfigurationError(
+        "Message.from_dict: the message's provenance names no Provenance member."
+    )
+
+
 @dataclass(frozen=True)
 class Message:
     """One conversation turn; the unit stored in an agent's memory.
@@ -575,10 +574,10 @@ class Message:
     not copied.
 
     Raises:
-        ConfigurationError: When metadata is not a mapping, content is not a
-            list or tuple of blocks, or content holds more than one
-            ToolResultBlock: a turn answers one call, so each result is its
-            own role "tool" message.
+        ConfigurationError: When metadata is not a mapping, provenance is
+            neither a Provenance member nor None, content is not a list or tuple
+            of blocks, or content holds more than one ToolResultBlock: a turn
+            answers one call, so each result is its own role "tool" message.
     """
 
     role: Role
@@ -588,9 +587,10 @@ class Message:
     """The blocks of this turn, in order; read its text with Message.text."""
 
     metadata: Mapping[str, Any] = field(default_factory=dict)
-    """Extra data such as timestamps, sources, or framework marker keys.
+    """The caller's own data, such as timestamps or sources.
 
-    Read-only; build a changed copy with
+    fairlib reads no key of it to tell what a message is. Read-only; build a
+    changed copy with
     dataclasses.replace(message, metadata={**message.metadata, key: value}).
     """
 
@@ -613,7 +613,17 @@ class Message:
     and downstream cost accounting can observe it.
     """
 
+    provenance: Optional[Provenance] = None
+    """Which part of the framework wrote this turn, or None if the conversation did."""
+
     def __post_init__(self) -> None:
+        if self.provenance is not None and not exact_isinstance(
+            self.provenance, Provenance
+        ):
+            raise ConfigurationError(
+                f"Message provenance is {type_name(self.provenance)}; expected a "
+                "Provenance member or None."
+            )
         metadata = {} if self.metadata is None else self.metadata
         if not exact_isinstance(metadata, (Mapping,)):
             raise ConfigurationError(
@@ -654,6 +664,7 @@ class Message:
         *,
         metadata: Optional[Mapping[str, Any]] = None,
         importance: Literal["pinned", "normal"] = "normal",
+        provenance: Optional[Provenance] = None,
     ) -> "Message":
         """A user turn holding text."""
         return cls(
@@ -661,6 +672,7 @@ class Message:
             content=(TextBlock(text),),
             metadata={} if metadata is None else metadata,
             importance=importance,
+            provenance=provenance,
         )
 
     @classmethod
@@ -687,6 +699,7 @@ class Message:
         metadata: Optional[Mapping[str, Any]] = None,
         importance: Literal["pinned", "normal"] = "normal",
         usage: Optional["Usage"] = None,
+        provenance: Optional[Provenance] = None,
     ) -> "Message":
         """An assistant turn holding text, with the telemetry of the call that made it."""
         return cls(
@@ -695,6 +708,7 @@ class Message:
             metadata={} if metadata is None else metadata,
             importance=importance,
             usage=usage,
+            provenance=provenance,
         )
 
     @classmethod
@@ -834,6 +848,7 @@ class Message:
                 dict(self.metadata),
                 self.importance,
                 self.usage,
+                self.provenance,
             ),
         )
 
@@ -845,7 +860,8 @@ class Message:
         "tool_call" (arguments with read-only mappings as dicts and tuples as
         lists) or "tool_result". metadata goes through plain_data, the
         dataclasses.asdict expansion that also reads the read-only metadata and
-        writes an enum member as its value. from_dict reads this shape back.
+        writes an enum member as its value. provenance is its member's value, or
+        None. from_dict reads this shape back.
         """
         return {
             "role": plain_data(self.role),
@@ -853,6 +869,9 @@ class Message:
             "metadata": plain_data(self.metadata),
             "importance": plain_data(self.importance),
             "usage": self.usage.to_dict() if self.usage is not None else None,
+            "provenance": (
+                self.provenance.value if self.provenance is not None else None
+            ),
         }
 
     @classmethod
@@ -867,10 +886,11 @@ class Message:
         Raises:
             ConfigurationError: When data is not a Mapping or cannot be read,
                 role is missing or not a str, content is missing or not a list
-                of blocks to_dict wrote (see _block_from_dict), or a retired
-                key is present - the same type SessionRecord.from_dict and
-                AgentCheckpoint.from_dict raise for a malformed persisted
-                record, so one catch handles an unreadable session file.
+                of blocks to_dict wrote (see _block_from_dict), provenance names
+                no Provenance member, or a retired key is present - the same
+                type SessionRecord.from_dict and AgentCheckpoint.from_dict raise
+                for a malformed persisted record, so one catch handles an
+                unreadable session file.
         """
         if not exact_isinstance(data, Mapping):
             raise ConfigurationError(
@@ -915,6 +935,7 @@ class Message:
             metadata=entry.get("metadata", {}),
             importance=entry.get("importance", "normal"),
             usage=Usage.from_dict(raw_usage) if raw_usage is not None else None,
+            provenance=_provenance_from_wire(entry.get("provenance")),
         )
 
 
@@ -994,34 +1015,19 @@ class ToolCallBatch:
             )
 
 
-def has_marker(message: Message, key: str) -> bool:
-    """Whether message carries the framework marker key set to exactly True.
-
-    Markers are metadata the framework writes and are never parsed from
-    content; a truthy value that is not the bool True does not count, so a
-    value's own truth method never runs. Every framework reader of a marker
-    goes through this one read.
-    """
-    return message.metadata.get(key) is True
-
-
 def current_request_index(messages: Sequence[Message]) -> Optional[int]:
     """Return the index of the request of the turn in progress, or None.
 
     The request is the latest user message the conversation itself supplied.
-    Messages the framework writes in the user role (a tool observation, an
-    agent correction, a compaction summary exchange, a re-grounded artifact)
-    carry a framework marker, read through has_marker, and are never the
-    request. A memory that bounds its history keeps this message verbatim, at
-    its place in the returned history.
+    A user-role message the framework wrote (a tool observation, an agent
+    correction, a compaction summary exchange, a re-grounded artifact) holds
+    a Message.provenance and is never the request. A memory that bounds its
+    history keeps this message verbatim, at its place in the returned history.
     """
     for index in range(len(messages) - 1, -1, -1):
         message = messages[index]
-        if message.role != "user":
-            continue
-        if any(has_marker(message, key) for key in FRAMEWORK_MARKER_KEYS):
-            continue
-        return index
+        if message.role == "user" and message.provenance is None:
+            return index
     return None
 
 
@@ -1033,7 +1039,7 @@ def coalesce_user_turns(messages: Sequence[Message]) -> List[Message]:
     empty, its importance normal, and it has no other block and no usage. A run
     of one is returned as the same object, other roles and the order are
     untouched, and the input is never mutated. This works on the list sent to
-    a model, never on memory, which keeps the separate marked messages. The
+    a model, never on memory, which keeps the separate messages. The
     join adds no boundary a reader could recover from the text, so nothing in
     fairlib parses a joined turn back apart.
     """

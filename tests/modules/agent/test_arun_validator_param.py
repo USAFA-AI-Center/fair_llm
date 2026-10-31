@@ -984,15 +984,17 @@ async def test_the_rewrite_after_a_batch_strictly_alternates(
     real_memory_components, build_agent
 ):
     """Observations and the request are joined into one user turn for the rewrite;
-    memory keeps them as separate marked messages."""
-    from fairlib.core.message import OBSERVATION_MARKER_KEY
+    memory keeps them as separate stamped messages."""
+    from fairlib.core.message import (
+        Provenance,
+    )
 
     memory = real_memory_components["memory"]
     for message in (
         Message.user("earlier request"),
         Message.assistant("batch of two calls"),
-        Message.user("Observation: 1", metadata={OBSERVATION_MARKER_KEY: True}),
-        Message.user("Observation: 2", metadata={OBSERVATION_MARKER_KEY: True}),
+        Message.user("Observation: 1", provenance=Provenance.OBSERVATION),
+        Message.user("Observation: 2", provenance=Provenance.OBSERVATION),
     ):
         memory.add_message(message)
     messages = await _rewrite_messages(real_memory_components, build_agent)

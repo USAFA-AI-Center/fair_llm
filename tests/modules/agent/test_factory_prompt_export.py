@@ -15,9 +15,9 @@ from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import (
-    OBSERVATION_MARKER_KEY,
     FinalAnswer,
     Message,
+    Provenance,
     observation_text,
 )
 from fairlib.core.prompts import RoleDefinition
@@ -1064,7 +1064,7 @@ async def test_agent_run_with_saved_config_preserves_prompt_surface():
     planner.format_observation_for_memory = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation_text(tool_name, observation),
-            metadata={OBSERVATION_MARKER_KEY: True},
+            provenance=Provenance.OBSERVATION,
         )
     )
     agent = SimpleAgent(

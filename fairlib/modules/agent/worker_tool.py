@@ -65,9 +65,6 @@ from fairlib.core.types import SideEffect, ToolOutput, WorkerSummaryResult
 
 logger = get_logger(__name__)
 
-# Metadata key stamped on communicator messages that carry a worker summary.
-WORKER_SUMMARY_MARKER_KEY = "fairlib.worker_summary"
-
 # WorkerAgentTool ids on the running task's delegation chain. A context
 # variable, so the chain follows nested managers into their dispatch tasks
 # while sibling delegations in one batch do not see each other.
@@ -532,7 +529,6 @@ class WorkerAgentTool(AbstractTool):
             result.summary,
             name=result.worker_name,
             metadata={
-                WORKER_SUMMARY_MARKER_KEY: True,
                 "sender_id": result.worker_agent_id,
                 "worker_name": result.worker_name,
                 "delegation_id": result.delegation_id,

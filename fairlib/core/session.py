@@ -22,13 +22,7 @@ from fairlib.core.interfaces.session import AbstractSessionRecord, AbstractSessi
 from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import exact_isinstance, exception_text, type_name
 from fairlib.core.log import get_logger
-from fairlib.core.message import (
-    _RETIRED_MESSAGE_KEYS,
-    CORRECTION_MARKER_KEY,
-    FRAMEWORK_MARKER_KEYS,
-    OBSERVATION_MARKER_KEY,
-    Message,
-)
+from fairlib.core.message import _RETIRED_MESSAGE_KEYS, Message, Provenance
 from fairlib.core.persistence import (
     checked_storage_id,
     is_storage_id,
@@ -46,6 +40,17 @@ SESSION_RECORD_VERSION = 4
 
 # The version from which every system message opens the conversation.
 _USER_ROLE_VERSION = 3
+
+# Keys of a message's metadata at version 3 and older that fairlib wrote; a
+# record at the current version holds them as ordinary caller keys.
+_RETIRED_METADATA_KEYS = (
+    "fairlib.observation",
+    "fairlib.correction",
+    "fairlib.re_grounded",
+    "fairlib.summary",
+    "fairlib.summary_body",
+    "fairlib.worker_summary",
+)
 
 
 def _utc_now() -> str:
@@ -95,11 +100,11 @@ class SessionRecord(AbstractSessionRecord[AgentCheckpoint]):
         Versions 0 to 3 load upgraded to the current version: at versions 0, 1
         and 2 every system message after the first non-system message becomes a
         user message (see _upgrade_legacy_messages), and at every older version
-        a string content becomes one text block and the retired message keys
-        are dropped (see _retired_message_keys_dropped). The record is written
-        as the current version at the next save. A record at the current
-        version holds blocks only: a string content and the retired keys
-        tool_calls, name, tool_call_id and images are refused. A custom session
+        a string content becomes one text block and the retired message and
+        metadata keys are dropped (see _retired_message_keys_dropped). The
+        record is written as the current version at the next save. A record at
+        the current version holds blocks only: a string content and the retired
+        keys tool_calls, name, tool_call_id and images are refused. A custom session
         store loads through this method, so it inherits the upgrade.
 
         Raises:
@@ -234,8 +239,10 @@ def _retired_message_keys_dropped(entry: Any) -> Any:
     and tool calls do not survive the load. name belongs to a tool result, and
     a name on another role no longer reaches a provider. An older tool turn is
     left without its call id, so tool_turn_violation refuses it, typed, when a
-    request uses it. An entry that is not a dict, or whose content is not a
-    str, keeps what it holds for Message.from_dict to judge.
+    request uses it. The retired metadata keys are dropped unread too, so an
+    older turn's framework facts do not survive the load either. An entry that
+    is not a dict, or whose content or metadata has another shape, keeps what
+    it holds for Message.from_dict to judge.
     """
     if not exact_isinstance(entry, dict):
         return entry
@@ -244,6 +251,12 @@ def _retired_message_keys_dropped(entry: Any) -> Any:
     }
     if type(kept.get("content")) is str:
         kept["content"] = [{"type": "text", "text": kept["content"]}]
+    if exact_isinstance(kept.get("metadata"), dict):
+        kept["metadata"] = {
+            key: value
+            for key, value in kept["metadata"].items()
+            if key not in _RETIRED_METADATA_KEYS
+        }
     return kept
 
 
@@ -251,14 +264,13 @@ def _upgrade_legacy_messages(messages: Any) -> tuple[Any, int]:
     """Return a version 2 or older message list with system turns placed, and how many turns changed.
 
     Every system message after the first non-system message becomes a user
-    message with its metadata kept. One that carries no framework marker is
-    stamped by position, the rule memory sanitation pairs observations by: it
-    is an observation (OBSERVATION_MARKER_KEY) when it follows an assistant
-    turn or an observation, and a correction (CORRECTION_MARKER_KEY)
-    otherwise. The upgrade is one message for one message, inspects no
-    content, and changes nothing on a list already in the current shape. An
-    entry that is not a dict with dict metadata is left as stored, for
-    Message.from_dict to judge.
+    message with its metadata kept, and its provenance is written by position,
+    the rule memory sanitation pairs observations by: it is an observation when
+    it follows an assistant turn or an observation, and a correction otherwise.
+    The upgrade is one message for one message, inspects no content, and
+    changes nothing on a list already in the current shape. An entry that is
+    not a dict with dict metadata is left as stored, for Message.from_dict to
+    judge.
     """
     if not exact_isinstance(messages, list):
         return messages, 0
@@ -281,22 +293,22 @@ def _upgrade_legacy_messages(messages: Any) -> tuple[Any, int]:
         if not began or not exact_isinstance(metadata, dict):
             upgraded.append(entry)
             continue
-        metadata = dict(metadata)
-        if not any(metadata.get(key) is True for key in FRAMEWORK_MARKER_KEYS):
-            previous = upgraded[-1] if upgraded else None
-            previous_role = (
-                previous.get("role") if exact_isinstance(previous, dict) else None
-            )
-            follows_a_turn = exact_isinstance(previous, dict) and (
-                (type(previous_role) is str and previous_role == "assistant")
-                or (
-                    exact_isinstance(previous.get("metadata"), dict)
-                    and previous["metadata"].get(OBSERVATION_MARKER_KEY) is True
-                )
-            )
-            key = OBSERVATION_MARKER_KEY if follows_a_turn else CORRECTION_MARKER_KEY
-            metadata[key] = True
-        upgraded.append({**entry, "role": "user", "metadata": metadata})
+        previous = upgraded[-1] if upgraded else None
+        before = previous if exact_isinstance(previous, dict) else {}
+        role_before = before.get("role")
+        origin_before = before.get("provenance")
+        follows_a_turn = (type(role_before) is str and role_before == "assistant") or (
+            type(origin_before) is str and origin_before == Provenance.OBSERVATION.value
+        )
+        provenance = Provenance.OBSERVATION if follows_a_turn else Provenance.CORRECTION
+        upgraded.append(
+            {
+                **entry,
+                "role": "user",
+                "metadata": dict(metadata),
+                "provenance": provenance.value,
+            }
+        )
         changed += 1
     return upgraded, changed
 

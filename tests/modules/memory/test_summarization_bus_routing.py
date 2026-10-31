@@ -14,7 +14,10 @@ import pytest
 
 from fairlib import AgentEventBus, MemorySummarizedEvent, SummarizationReason
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.message import OBSERVATION_MARKER_KEY, Message
+from fairlib.core.message import (
+    Message,
+    Provenance,
+)
 from fairlib.modules.memory.summarization import SummarizingMemory
 
 
@@ -82,14 +85,10 @@ class TestSanitizationOnRead:
         )
         # Orphan observation in position 0 (no preceding assistant).
         memory.history = [
-            Message.user(
-                "Observation: orphaned", metadata={OBSERVATION_MARKER_KEY: True}
-            ),
+            Message.user("Observation: orphaned", provenance=Provenance.OBSERVATION),
             Message.user("hi"),
             Message.assistant("planner action"),
-            Message.user(
-                "Observation: paired", metadata={OBSERVATION_MARKER_KEY: True}
-            ),
+            Message.user("Observation: paired", provenance=Provenance.OBSERVATION),
         ]
 
         returned = await memory.aget_history()
@@ -108,9 +107,7 @@ class TestSanitizationOnRead:
             messages_to_keep_at_end=4,
         )
         memory.history = [
-            Message.user(
-                "Observation: orphaned", metadata={OBSERVATION_MARKER_KEY: True}
-            ),
+            Message.user("Observation: orphaned", provenance=Provenance.OBSERVATION),
             Message.user("hi"),
         ]
         snapshot = list(memory.history)
@@ -127,9 +124,7 @@ class TestSanitizationOnRead:
             messages_to_keep_at_end=4,
         )
         memory.history = [
-            Message.user(
-                "Observation: orphaned", metadata={OBSERVATION_MARKER_KEY: True}
-            ),
+            Message.user("Observation: orphaned", provenance=Provenance.OBSERVATION),
             Message.user("hi"),
         ]
 

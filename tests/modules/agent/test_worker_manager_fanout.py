@@ -32,9 +32,8 @@ from fairlib.core.events import (
 )
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import (
-    OBSERVATION_MARKER_KEY,
     Message,
-    has_marker,
+    Provenance,
     observation_text,
 )
 from fairlib.core.types import ModelDescription, SideEffect
@@ -135,7 +134,7 @@ def _observations(manager):
     return [
         m.text
         for m in manager.memory.get_history()
-        if has_marker(m, OBSERVATION_MARKER_KEY)
+        if m.provenance is Provenance.OBSERVATION
     ]
 
 

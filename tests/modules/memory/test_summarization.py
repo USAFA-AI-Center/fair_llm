@@ -10,8 +10,8 @@ from fairlib.core.errors import AdapterError, ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import MemorySummarizedEvent, SummarizationReason
 from fairlib.core.message import (
-    OBSERVATION_MARKER_KEY,
     Message,
+    Provenance,
     TextBlock,
 )
 
@@ -413,9 +413,9 @@ class TestSummarizingMemoryPinningAsync:
         # Layout: [first] + 3 pinned middle + 2 last_n (total 6 > 4). The
         # summarizable slice (non-pinned middle) is empty, so the
         # all-pinned branch fires. An orphaned observation sits in last_n:
-        # a marked observation not preceded by an assistant.
+        # a stamped observation not preceded by an assistant.
         orphan = Message.user(
-            "Observation: orphaned", metadata={OBSERVATION_MARKER_KEY: True}
+            "Observation: orphaned", provenance=Provenance.OBSERVATION
         )
         msgs = [
             Message.system("first"),
@@ -846,9 +846,7 @@ async def test_tail_slice_never_splits_batch_turn_from_its_observations():
     mem.add_message(Message.assistant("batch turn"))
     for i in range(4):
         mem.add_message(
-            Message.user(
-                f"Observation: o{i + 1}", metadata={OBSERVATION_MARKER_KEY: True}
-            )
+            Message.user(f"Observation: o{i + 1}", provenance=Provenance.OBSERVATION)
         )
     # 10 messages > 8 triggers summarization; a naive tail of 4 would be
     # exactly the four observations, beheading the batch turn.
@@ -884,9 +882,7 @@ async def test_walk_back_that_cannot_compress_skips_the_llm_entirely():
     mem.add_message(Message.assistant("batch turn"))
     for i in range(8):
         mem.add_message(
-            Message.user(
-                f"Observation: o{i + 1}", metadata={OBSERVATION_MARKER_KEY: True}
-            )
+            Message.user(f"Observation: o{i + 1}", provenance=Provenance.OBSERVATION)
         )
     # 11 messages > 10; the tail walk-back reaches back to the assistant head,
     # leaving middle = [old summary] only - compression cannot shrink this.
@@ -913,9 +909,7 @@ def test_sync_get_history_keeps_batch_turn_with_its_observations():
     mem.add_message(Message.assistant("batch turn"))
     for i in range(6):
         mem.add_message(
-            Message.user(
-                f"Observation: o{i + 1}", metadata={OBSERVATION_MARKER_KEY: True}
-            )
+            Message.user(f"Observation: o{i + 1}", provenance=Provenance.OBSERVATION)
         )
 
     history = mem.get_history()
@@ -928,10 +922,12 @@ def test_sync_get_history_keeps_batch_turn_with_its_observations():
     assert "batch turn" in contents
 
 
-def _marked_observation(text):
-    from fairlib.core.message import OBSERVATION_MARKER_KEY
+def _stamped_observation(text):
+    from fairlib.core.message import (
+        Provenance,
+    )
 
-    return Message.user(f"Observation: {text}", metadata={OBSERVATION_MARKER_KEY: True})
+    return Message.user(f"Observation: {text}", provenance=Provenance.OBSERVATION)
 
 
 @pytest.mark.asyncio
@@ -947,18 +943,20 @@ async def test_the_summarizer_request_is_system_then_one_user_turn():
     assert [m.role for m in fake_llm.last_prompt] == ["system", "user"]
 
 
-def test_a_prefix_without_the_marker_is_not_an_observation():
+def test_a_prefix_without_the_provenance_is_not_an_observation():
     for role in ("system", "user", "tool"):
         message = Message(role=role, content=(TextBlock("Observation: 5"),))
         assert summ_mod._is_observation(message) is False
-    assert summ_mod._is_observation(_marked_observation("5")) is True
-    forged = Message.user("x", metadata={"fairlib.observation": 1})
+    assert summ_mod._is_observation(_stamped_observation("5")) is True
+    forged = Message.user("x", metadata={"fairlib.observation": True})
     assert summ_mod._is_observation(forged) is False
 
 
 @pytest.mark.asyncio
-async def test_the_transcript_labels_observations_and_corrections_by_marker():
-    from fairlib.core.message import CORRECTION_MARKER_KEY
+async def test_the_transcript_labels_observations_and_corrections_by_provenance():
+    from fairlib.core.message import (
+        Provenance,
+    )
 
     fake_llm = _FakeLLM()
     mem = summ_mod.SummarizingMemory(
@@ -968,14 +966,14 @@ async def test_the_transcript_labels_observations_and_corrections_by_marker():
         Message.user("What is 2 + 3?"),
         Message.user(
             "Your previous response could not be used.",
-            metadata={CORRECTION_MARKER_KEY: True},
+            provenance=Provenance.CORRECTION,
         ),
         Message.assistant("Thought: add"),
-        _marked_observation("5"),
+        _stamped_observation("5"),
         Message.assistant("The answer is 5."),
         Message.user("And 4 + 4?"),
         Message.assistant("Thought: add"),
-        _marked_observation("8"),
+        _stamped_observation("8"),
         Message.assistant("The answer is 8."),
     ):
         mem.add_message(message)
@@ -996,11 +994,11 @@ async def test_a_cut_directly_after_an_observation_keeps_alternation():
     for message in (
         Message.user("U1"),
         Message.assistant("call 1"),
-        _marked_observation("1"),
+        _stamped_observation("1"),
         Message.assistant("A1"),
         Message.user("U2"),
         Message.assistant("call 2"),
-        _marked_observation("2"),
+        _stamped_observation("2"),
         Message.assistant("A2"),
     ):
         mem.add_message(message)
@@ -1023,8 +1021,8 @@ async def test_a_cut_directly_before_an_observation_keeps_the_run_whole():
         Message.assistant("A2"),
         Message.user("U3"),
         Message.assistant("call 3"),
-        _marked_observation("3a"),
-        _marked_observation("3b"),
+        _stamped_observation("3a"),
+        _stamped_observation("3b"),
     ):
         mem.add_message(message)
     out = await mem.aget_history()
@@ -1108,12 +1106,13 @@ def _whole(content: str) -> Message:
 
 def _turn_with_steps() -> list:
     """Earlier turns, then a request whose own steps run past the limit."""
-    observation = {OBSERVATION_MARKER_KEY: True}
     msgs = _mk_msgs(n_user_assistant_pairs=2)
     msgs.append(Message.user("the request"))
     for step in ("a", "b", "c"):
         msgs.append(Message.assistant(f"Action: step {step}"))
-        msgs.append(Message.user(f"Observation: {step}", metadata=observation))
+        msgs.append(
+            Message.user(f"Observation: {step}", provenance=Provenance.OBSERVATION)
+        )
     return msgs
 
 

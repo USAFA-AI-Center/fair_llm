@@ -44,16 +44,11 @@ from fairlib.core.limits import (
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import (
-    CORRECTION_MARKER_KEY,
-    OBSERVATION_MARKER_KEY,
-    RE_GROUND_MARKER_KEY,
-    SUMMARY_BODY_KEY,
-    SUMMARY_MARKER_KEY,
     DoneReason,
     Message,
+    Provenance,
     coalesce_user_turns,
     current_request_index,
-    has_marker,
 )
 from fairlib.modules.memory._compaction_text import (
     SUMMARY_BANNER_CLOSE,
@@ -110,7 +105,7 @@ def _summary_defect(reply: Optional[Message]) -> Optional[SummarizationReason]:
 
 def _is_prior_summary_message(msg: Message) -> bool:
     """Whether msg is part of a prior compaction summary exchange."""
-    if has_marker(msg, SUMMARY_MARKER_KEY):
+    if msg.provenance is Provenance.SUMMARY:
         return True
     content = msg.text or ""
     return content == _SUMMARY_USER_PROMPT
@@ -132,33 +127,30 @@ def _pinned_observation_snip_note() -> Message:
         f"{SUMMARY_BANNER_OPEN}\n"
         "<cheap pass: pinned observation content snipped>\n"
         f"{SUMMARY_BANNER_CLOSE}",
-        metadata={SUMMARY_MARKER_KEY: True},
+        provenance=Provenance.SUMMARY,
     )
 
 
 def _is_observation(msg: Message) -> bool:
     """Whether msg is a tool observation.
 
-    Every observation built by format_observation_for_memory carries the
-    OBSERVATION_MARKER_KEY metadata entry, whatever role it uses (the
-    role "user" text shape and the keyed role "tool" shape alike), and the
-    marker alone decides: content is never read for it. A session stored
-    before the marker existed is stamped when it loads
-    (SessionRecord.from_dict).
+    Provenance alone decides, whatever role the message uses (the role "user"
+    text shape and the keyed role "tool" shape alike): content is never read
+    for it.
     """
-    return has_marker(msg, OBSERVATION_MARKER_KEY)
+    return msg.provenance is Provenance.OBSERVATION
 
 
 def _transcript_label(msg: Message) -> str:
     """The label a message carries in the transcript the summarizer reads.
 
     An observation reads "observation" and a correction "correction", by
-    their markers, whatever role they are stored in; any other message reads
+    their provenance, whatever role they are stored in; any other message reads
     as its role, so tool output is never labelled system.
     """
-    if has_marker(msg, OBSERVATION_MARKER_KEY):
+    if msg.provenance is Provenance.OBSERVATION:
         return "observation"
-    if has_marker(msg, CORRECTION_MARKER_KEY):
+    if msg.provenance is Provenance.CORRECTION:
         return "correction"
     return msg.role
 
@@ -166,7 +158,7 @@ def _transcript_label(msg: Message) -> str:
 def _sanitize_history(messages: List[Message]) -> List[Message]:
     """Return a sanitized copy of messages with orphaned observations dropped.
 
-    An observation (a message carrying OBSERVATION_MARKER_KEY) is orphaned
+    An observation (a message with Provenance.OBSERVATION) is orphaned
     when it is not part of a contiguous run of observations immediately
     following an assistant message, the planner's tool-call turn. A
     multi-action turn commits one assistant message followed by N
@@ -430,7 +422,7 @@ class SummarizingMemory(AbstractMemory):
         self._plugin_degraded_emitted.add(plugin)
         placeholder = Message.assistant(
             f"<compaction plugin degraded: {plugin}>",
-            metadata={SUMMARY_MARKER_KEY: True},
+            provenance=Provenance.SUMMARY,
         )
         self._emit_summarized_event(
             dropped=(),
@@ -484,10 +476,10 @@ class SummarizingMemory(AbstractMemory):
 
     def _strip_prior_re_grounds(self, messages: Sequence[Message]) -> List[Message]:
         """Drop previously injected re-ground messages so they do not accumulate."""
-        return [m for m in messages if not has_marker(m, RE_GROUND_MARKER_KEY)]
+        return [m for m in messages if m.provenance is not Provenance.RE_GROUND]
 
     def _mark_re_ground(self, messages: Sequence[Message]) -> List[Message]:
-        """Ensure re-ground messages carry the stamp and stay pinned.
+        """Ensure re-ground messages hold their provenance and stay pinned.
 
         Preserves the implementation role (user by default from
         PathArtifactReGrounder), which keeps untrusted file content out of
@@ -502,14 +494,8 @@ class SummarizingMemory(AbstractMemory):
                     type(msg).__name__,
                 )
                 continue
-            meta = dict(msg.metadata or {})
-            meta[RE_GROUND_MARKER_KEY] = True
             marked.append(
-                replace(
-                    msg,
-                    importance="pinned",
-                    metadata=meta,
-                )
+                replace(msg, importance="pinned", provenance=Provenance.RE_GROUND)
             )
         return marked
 
@@ -660,8 +646,8 @@ class SummarizingMemory(AbstractMemory):
         preceding_role: Optional[str],
         following_role: Optional[str] = None,
         steps: bool = False,
-    ) -> Tuple[Message, ...]:
-        """Build summary message(s) for role-faithful reinjection.
+    ) -> Tuple[Tuple[Message, ...], Message]:
+        """Build summary message(s) for role-faithful reinjection, and name the body.
 
         Prefer a user/assistant exchange when alternation is preserved. When
         the verbatim tail begins with assistant, inject the summary as a user
@@ -678,6 +664,10 @@ class SummarizingMemory(AbstractMemory):
         at max_summary_chars, invisible-stripped, and banner-neutralized
         before framing, so the summary cannot smuggle a zero-width payload,
         forge a second banner pair, or exceed the history it replaced.
+
+        Returns:
+            The messages of the exchange, then the one of them holding the
+            summary body, which MemorySummarizedEvent carries.
         """
         body = clean_untrusted_body(assistant_body, self.max_summary_chars)
         if steps:
@@ -685,19 +675,16 @@ class SummarizingMemory(AbstractMemory):
         ack_prompt = _STEPS_SUMMARY_ACK_PROMPT if steps else _SUMMARY_ACK_PROMPT
         user_prompt = _STEPS_SUMMARY_USER_PROMPT if steps else _SUMMARY_USER_PROMPT
         summary_content = f"{SUMMARY_BANNER_OPEN}\n{body}\n{SUMMARY_BANNER_CLOSE}"
-        summary_body_meta = {SUMMARY_MARKER_KEY: True, SUMMARY_BODY_KEY: True}
-        if preceding_role == "user" and following_role == "assistant":
-            return (
-                Message.assistant(summary_content, metadata=summary_body_meta),
-                Message.user(ack_prompt, metadata={SUMMARY_MARKER_KEY: True}),
-            )
+        origin = Provenance.SUMMARY
+        if preceding_role != "user" and following_role == "assistant":
+            body = Message.user(summary_content, provenance=origin)
+            return (body,), body
+        body = Message.assistant(summary_content, provenance=origin)
         if following_role == "assistant":
-            return (Message.user(summary_content, metadata=summary_body_meta),)
+            return (body, Message.user(ack_prompt, provenance=origin)), body
         if preceding_role == "user":
-            return (Message.assistant(summary_content, metadata=summary_body_meta),)
-        recap_msg = Message.user(user_prompt, metadata={SUMMARY_MARKER_KEY: True})
-        assistant_msg = Message.assistant(summary_content, metadata=summary_body_meta)
-        return recap_msg, assistant_msg
+            return (body,), body
+        return (Message.user(user_prompt, provenance=origin), body), body
 
     def get_history(self) -> List[Message]:
         """
@@ -784,7 +771,7 @@ class SummarizingMemory(AbstractMemory):
 
         # Replace prior re-grounds rather than accumulate them across cycles.
         stripped_re_grounds = any(
-            has_marker(m, RE_GROUND_MARKER_KEY) for m in self.history
+            m.provenance is Provenance.RE_GROUND for m in self.history
         )
         self.history = self._strip_prior_re_grounds(self.history)
         self._sync_pinned_count()
@@ -925,7 +912,7 @@ class SummarizingMemory(AbstractMemory):
                         f"{SUMMARY_BANNER_OPEN}\n"
                         "<cheap pass: pinned observation content snipped>\n"
                         f"{SUMMARY_BANNER_CLOSE}",
-                        metadata={SUMMARY_MARKER_KEY: True},
+                        provenance=Provenance.SUMMARY,
                     )
                     self._emit_summarized_event(
                         dropped=dropped_pins,
@@ -1091,15 +1078,17 @@ class SummarizingMemory(AbstractMemory):
             return self._return_sanitized()
 
         earlier_messages: Tuple[Message, ...] = ()
+        earlier_body: Optional[Message] = None
         if earlier_summary is not None:
-            earlier_messages = self._summary_exchange(
+            earlier_messages, earlier_body = self._summary_exchange(
                 earlier_summary.text or "",
                 preceding_role=earlier_roles[0],
                 following_role=earlier_roles[1],
             )
         steps_messages: Tuple[Message, ...] = ()
+        steps_body: Optional[Message] = None
         if steps_summary is not None:
-            steps_messages = self._summary_exchange(
+            steps_messages, steps_body = self._summary_exchange(
                 steps_summary.text or "",
                 preceding_role=steps_roles[0],
                 following_role=steps_roles[1],
@@ -1145,18 +1134,13 @@ class SummarizingMemory(AbstractMemory):
 
         # One event per summary, each with the original messages it
         # replaced (the summarizer read their snipped copies).
-        for summary_messages, dropped in (
-            (earlier_messages, earlier),
-            (steps_messages, steps),
-        ):
-            if not summary_messages:
+        for body, dropped in ((earlier_body, earlier), (steps_body, steps)):
+            if body is None:
                 continue
             self._emit_summarized_event(
                 dropped=tuple(dropped),
                 kept=tuple(self.history),
-                summary=next(
-                    m for m in summary_messages if has_marker(m, SUMMARY_BODY_KEY)
-                ),
+                summary=body,
                 reason=reason,
             )
 

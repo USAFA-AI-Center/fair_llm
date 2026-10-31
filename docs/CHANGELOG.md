@@ -11,6 +11,33 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- **Breaking:** `Message.provenance` says which part of the framework wrote a turn, and `Message.metadata` is the
+  caller's alone. `Provenance` is an enum and a root export, with the members `OBSERVATION`, `CORRECTION`, `SUMMARY` and
+  `RE_GROUND`; the field is `None` on a turn the conversation supplied. `Message.user` and `Message.assistant` take
+  `provenance=`, and a value that is not a member or `None` is refused with `ConfigurationError`. `has_marker`,
+  `FRAMEWORK_MARKER_KEYS`, `OBSERVATION_MARKER_KEY`, `CORRECTION_MARKER_KEY`, `RE_GROUND_MARKER_KEY`,
+  `SUMMARY_MARKER_KEY`, `SUMMARY_BODY_KEY` and `WORKER_SUMMARY_MARKER_KEY` do not exist. Migration: `has_marker(message,
+  OBSERVATION_MARKER_KEY)` is `message.provenance is Provenance.OBSERVATION`, and the same for the other members;
+  `metadata={SUMMARY_MARKER_KEY: True}` is `provenance=Provenance.SUMMARY`. A key such as `fairlib.observation` in
+  `metadata` is an ordinary key, and fairlib reads no key of `metadata` to tell what a message is.
+- **Breaking:** `SimpleAgent` writes `Provenance.OBSERVATION` when it commits what `format_observation_for_memory`
+  returned, so a custom planner writes nothing, and only the shape refusals apply to what it returns.
+  `SummarizingMemory` writes `Provenance.RE_GROUND` on what a re-grounder returns. Migration: drop
+  `metadata={OBSERVATION_MARKER_KEY: True}` from an override of `format_observation_for_memory`.
+- `SimpleAgent` refuses a user `Message` holding a provenance with `InvalidAgentInputError`, and accepts any `metadata`.
+- **Breaking:** a worker summary on a communicator is recognized by its block: the role "tool" message whose
+  `ToolResultBlock` has no `tool_call_id` and names the worker. Migration: `has_marker(message,
+  WORKER_SUMMARY_MARKER_KEY)` is `message.role == "tool"` on a mailbox that holds no other tool results.
+- `MemorySummarizedEvent.summary` is the turn holding the summary body, and the event is how a reader finds it.
+- **Breaking:** the session record's message documents write `provenance`, the member's value or null, on record version
+  4; `Message.from_dict` refuses a value naming no member and reads a missing one as `None`. `SessionRecord.from_dict`
+  drops the keys `fairlib.observation`, `fairlib.correction`, `fairlib.re_grounded`, `fairlib.summary`,
+  `fairlib.summary_body` and `fairlib.worker_summary` from the `metadata` of a record at version 3 or older, unread, so
+  a user-role observation, correction or summary stored by one of those versions loads as a plain user turn. A late
+  system turn in a record at version 2 or older is stamped by position, whatever key it carried: an observation after an
+  assistant turn or an observation, a correction otherwise. At version 4 those keys are ordinary.
+- `request_digest` values change for the same request, since `Message.to_dict` holds `provenance`, and a digest saved by
+  an earlier version does not match.
 - **Breaking:** `Message` holds content blocks. `Message.content` is a tuple of `TextBlock`, `MediaBlock`,
   `ThinkingBlock`, `ToolCallBlock` and `ToolResultBlock`, all root exports, with the `Block` union for annotations. The
   fields are `role`, `content`, `metadata`, `importance` and `usage`. `Message.text` is the turn's text: its text blocks

@@ -3,7 +3,7 @@
 
 _sanitize_history is a pure function over List[Message] that enforces
 the planner-action / observation pairing invariant, keyed on
-OBSERVATION_MARKER_KEY. It is the
+Provenance.OBSERVATION. It is the
 belt-and-suspenders companion to AbstractPlanner.format_turn_for_memory
 (v0.3.1) - even when a buggy planner or a partial-commit code path
 leaves orphans behind, the sanitizer keeps history coherent before it
@@ -15,8 +15,8 @@ cascade).
 """
 
 from fairlib.core.message import (
-    OBSERVATION_MARKER_KEY,
     Message,
+    Provenance,
     TextBlock,
 )
 from fairlib.modules.memory.summarization import _sanitize_history as sanitize_history
@@ -27,8 +27,8 @@ def _msg(role, content):
 
 
 def _obs(content):
-    """An observation as planners commit it: a marked user turn."""
-    return Message.user(content, metadata={OBSERVATION_MARKER_KEY: True})
+    """An observation as the agent commits it: a stamped user turn."""
+    return Message.user(content, provenance=Provenance.OBSERVATION)
 
 
 class TestSanitizeHistoryIsPure:
@@ -48,7 +48,7 @@ class TestSanitizeHistoryIsPure:
 
 
 class TestObservationOrphanDropping:
-    """The core invariant: a message carrying OBSERVATION_MARKER_KEY is
+    """The core invariant: a message with Provenance.OBSERVATION is
     valid only when immediately preceded by an assistant message (the
     planner's tool-call turn) or a kept observation.
     """
@@ -115,7 +115,7 @@ class TestObservationOrphanDropping:
 
 
 class TestNonObservationSystemMessagesPreserved:
-    """Only messages carrying OBSERVATION_MARKER_KEY are subject to the
+    """Only messages with Provenance.OBSERVATION are subject to the
     pairing check. Other messages (role descriptions, summary anchors,
     text that merely starts with the observation label) flow through
     unchanged.
@@ -139,7 +139,7 @@ class TestNonObservationSystemMessagesPreserved:
 
     def test_does_not_strip_observation_substring_in_non_prefix(self):
         # A message whose content mentions 'Observation:' is not an
-        # observation: only the metadata marker makes one.
+        # observation: only the provenance makes one.
         messages = [
             _msg("system", "Reminder: Use Observation: for tool output."),
             _msg("user", "ok"),
@@ -148,7 +148,7 @@ class TestNonObservationSystemMessagesPreserved:
 
     def test_observation_without_trailing_space_is_not_an_observation(self):
         # Text that starts with the observation label is not an
-        # observation without the marker, so it is not subject to the
+        # observation without the provenance, so it is not subject to the
         # pairing check and is never dropped as an orphan.
         messages = [
             _msg("user", "hi"),
@@ -215,9 +215,9 @@ class TestBatchObservationRuns:
         assert "Observation: dropped-orphan" not in contents
 
 
-def test_a_labelled_system_message_without_the_marker_is_never_dropped():
+def test_a_labelled_system_message_without_the_provenance_is_never_dropped():
     messages = [
-        _msg("system", "Observation: text with the label but no marker"),
+        _msg("system", "Observation: text with the label but no provenance"),
         _msg("user", "hi"),
     ]
     assert sanitize_history(messages) == messages

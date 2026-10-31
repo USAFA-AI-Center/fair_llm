@@ -306,6 +306,7 @@ class TestContentRefusal:
             "metadata",
             "importance",
             "usage",
+            "provenance",
         ]
 
 
@@ -548,6 +549,7 @@ class TestWire:
             "metadata": {"k": "v"},
             "importance": "pinned",
             "usage": Usage(prompt_tokens=3).to_dict(),
+            "provenance": None,
         }
 
     def test_the_wire_is_json_and_round_trips(self):

@@ -451,7 +451,7 @@ def test_isolation_clears_worker_memory_between_delegations():
 
 
 def test_communicator_receives_provenance_tagged_summary():
-    from fairlib.modules.agent.worker_tool import WORKER_SUMMARY_MARKER_KEY
+    from fairlib.core.message import ToolResultBlock
     from fairlib.modules.communication.in_memory_communicator import (
         InMemoryCommunicator,
     )
@@ -463,7 +463,7 @@ def test_communicator_receives_provenance_tagged_summary():
     msg = comm.receive_message("manager")
     assert msg is not None
     assert msg.text == result.summary == "echo:report"
-    assert msg.metadata.get(WORKER_SUMMARY_MARKER_KEY) is True
+    assert msg.content == (ToolResultBlock(None, "echo_worker", "echo:report"),)
     assert msg.metadata.get("delegation_id") == result.delegation_id
     assert msg.metadata.get("worker_name") == "echo_worker"
     assert comm.receive_message("manager") is None

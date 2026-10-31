@@ -10,7 +10,7 @@ from fairlib.core.base_agent import BaseAgent
 from fairlib.core.checkpoint import AgentCheckpoint
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
-from fairlib.core.message import Message
+from fairlib.core.message import Message, Provenance
 from fairlib.core.session import JsonSessionStore, SessionRegistry
 from fairlib.core.types import SessionStatus
 from fairlib.modules.memory.base import WorkingMemory
@@ -741,13 +741,9 @@ class TestSessionRecordVersions:
     def _m(role, content, **metadata):
         return {"role": role, "content": content, "metadata": metadata}
 
-    def test_non_leading_system_turns_become_marked_user_turns(self, caplog):
+    def test_non_leading_system_turns_become_stamped_user_turns(self, caplog):
         import logging
 
-        from fairlib.core.message import (
-            CORRECTION_MARKER_KEY,
-            OBSERVATION_MARKER_KEY,
-        )
         from fairlib.core.session import SessionRecord
         from fairlib.modules.memory.summarization import _is_observation
 
@@ -757,7 +753,7 @@ class TestSessionRecordVersions:
             self._m("system", "Your previous response could not be used."),
             self._m("assistant", "I will use the calculator."),
             self._m("system", "Observation: 5"),
-            self._m("system", "Observation: 6", **{OBSERVATION_MARKER_KEY: True}),
+            self._m("system", "Observation: 6", **{"fairlib.observation": True}),
             self._m("system", "Observation: 7", source="kept"),
             self._m("tool", "8"),
         ]
@@ -774,12 +770,16 @@ class TestSessionRecordVersions:
             "user",
             "tool",
         ]
-        leading, _, correction, _, observation, marked, kept, _ = record.messages
+        leading, _, correction, _, observation, carried, kept, _ = record.messages
         assert leading.metadata == {}
-        assert dict(correction.metadata) == {CORRECTION_MARKER_KEY: True}
-        assert dict(observation.metadata) == {OBSERVATION_MARKER_KEY: True}
-        assert dict(marked.metadata) == {OBSERVATION_MARKER_KEY: True}
-        assert dict(kept.metadata) == {"source": "kept", OBSERVATION_MARKER_KEY: True}
+        assert correction.provenance is Provenance.CORRECTION
+        assert observation.provenance is Provenance.OBSERVATION
+        assert carried.provenance is Provenance.OBSERVATION
+        assert kept.provenance is Provenance.OBSERVATION
+        assert correction.metadata == {}
+        assert observation.metadata == {}
+        assert carried.metadata == {}
+        assert kept.metadata == {"source": "kept"}
         assert [m.text for m in record.messages] == [m["content"] for m in stored]
         assert _is_observation(observation) is True
         assert record.version == 4
