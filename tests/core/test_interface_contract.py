@@ -129,7 +129,7 @@ def _root_name(node: ast.expr) -> str:
 
 
 def _target_texts(target: ast.expr) -> Iterator[str]:
-    """Yield each name an assignment target binds: a, (b, *c) gives a, b and c."""
+    """Yield each name an assignment target binds: a, (b, c) gives a, b and c."""
     if isinstance(target, (ast.Tuple, ast.List)):
         for element in target.elts:
             yield from _target_texts(element)
