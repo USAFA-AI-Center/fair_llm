@@ -180,6 +180,13 @@ _LAZY_LOAD_MAP = {
     "SessionRecord": "fairlib.core.session",
     "SessionRegistry": "fairlib.core.session",
     "SessionStatus": "fairlib.core.types",
+    # The session log
+    "SessionLog": "fairlib.core.session_log",
+    "TranscriptView": "fairlib.core.session_log",
+    "NeedsInput": "fairlib.core.session_records",
+    "InputRequest": "fairlib.core.session_records",
+    "InputResponse": "fairlib.core.session_records",
+    "ResumeInput": "fairlib.core.session_records",
     "TraceEventRecord": "fairlib.core.trace",
     "TraceRecorder": "fairlib.core.trace",
     "TraceStepRecord": "fairlib.core.trace",
@@ -517,6 +524,12 @@ __all__ = [
     "SessionRecord",
     "SessionRegistry",
     "SessionStatus",
+    "SessionLog",
+    "TranscriptView",
+    "NeedsInput",
+    "InputRequest",
+    "InputResponse",
+    "ResumeInput",
     "TraceEventRecord",
     "TraceRecorder",
     "TraceStepRecord",
@@ -703,6 +716,13 @@ if TYPE_CHECKING:
         SessionRegistry,
     )
     from fairlib.core.types import SessionStatus
+    from fairlib.core.session_log import SessionLog, TranscriptView
+    from fairlib.core.session_records import (
+        InputRequest,
+        InputResponse,
+        NeedsInput,
+        ResumeInput,
+    )
     from fairlib.core.trace import (
         AgentRunTrace,
         TraceEventRecord,

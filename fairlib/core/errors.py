@@ -1163,7 +1163,7 @@ class ToolInputValidationError(ToolInvocationError):
 
 
 class InvalidAgentInputError(FairlibError):
-    """Raised when an agent entry point receives malformed input, such as a Message whose role is not user."""
+    """Raised when an agent entry point or a session log receives malformed input, such as a Message whose role is not user."""
 
 
 class MaxStepsExceeded(FairlibError):

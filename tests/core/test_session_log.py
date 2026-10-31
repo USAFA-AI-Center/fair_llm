@@ -1,0 +1,1120 @@
+# <NOT_REVIEWED>
+"""The session log: one writer, a pure fold, and the view it folds to."""
+
+import ast
+import inspect
+import json
+from pathlib import Path
+from typing import Any, List, Sequence
+
+import pytest
+
+import fairlib
+import fairlib.core.session
+import fairlib.core.session_log
+import fairlib.core.session_records
+from fairlib.core.errors import ConfigurationError, InvalidAgentInputError
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import FairlibEvent
+from fairlib.core.message import Message, Provenance
+from fairlib.core.session_log import CallState, SessionLog, TranscriptView, TurnFold
+from fairlib.core.session_records import (
+    SESSION_RECORD_TYPES,
+    Answered,
+    Commit,
+    InputRequest,
+    InputResponse,
+    Pending,
+    PendingCall,
+    Range,
+    Reset,
+    Rewound,
+    RunState,
+    Status,
+    record_from_dict,
+)
+from fairlib.core.types import SessionStatus
+
+
+def _user(text: str) -> Commit:
+    return Commit("user", Message.user(text))
+
+
+def _step(text: str, *call_ids: str) -> Commit:
+    return Commit("step", Message.assistant(text), call_ids=call_ids)
+
+
+def _observation(call_id: str, text: str = "") -> Commit:
+    return Commit(
+        "observation",
+        Message.user(text or f"result of {call_id}", provenance=Provenance.OBSERVATION),
+        call_ids=(call_id,),
+    )
+
+
+def _pending(*calls: PendingCall) -> Pending:
+    return Pending(RunState(run_id="run-1"), calls)
+
+
+def _texts(log: SessionLog) -> List[str]:
+    return [message.text for message in TranscriptView(log).messages]
+
+
+async def _append_each(log: SessionLog, records: Sequence[Any]) -> None:
+    for record in records:
+        await log.append([record])
+
+
+class TestWriting:
+    @pytest.mark.asyncio
+    async def test_a_log_mints_its_id(self) -> None:
+        first, second = SessionLog(), SessionLog()
+        assert first.session_id
+        assert first.session_id != second.session_id
+
+    def test_append_rewind_and_reset_are_async(self) -> None:
+        for member in (SessionLog.append, SessionLog.rewind, SessionLog.reset):
+            assert inspect.iscoroutinefunction(member)
+
+    @pytest.mark.asyncio
+    async def test_append_stamps_session_position_and_version(self) -> None:
+        log = SessionLog()
+        assert log.position == 0
+        await log.append([_user("a"), _user("b")])
+        await log.append([_user("c")])
+        assert [r.position for r in log.records] == [0, 1, 2]
+        assert {r.session_id for r in log.records} == {log.session_id}
+        assert {r.format_version for r in log.records} == {1}
+        assert log.position == 3
+
+    @pytest.mark.asyncio
+    async def test_the_last_record_of_an_append_is_the_boundary(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a"), _user("b"), _user("c")])
+        await log.append([_user("d")])
+        assert [r.boundary for r in log.records] == [False, False, True, True]
+
+    @pytest.mark.asyncio
+    async def test_an_empty_append_writes_nothing(self) -> None:
+        log = SessionLog()
+        await log.append([])
+        assert log.records == ()
+        assert log.position == 0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("bad", ["text", 3, _user("single"), None, {"a": 1}])
+    async def test_append_takes_a_list_or_tuple(self, bad: Any) -> None:
+        log = SessionLog()
+        with pytest.raises(InvalidAgentInputError, match="list or tuple"):
+            await log.append(bad)
+
+    @pytest.mark.asyncio
+    async def test_append_refuses_what_is_not_a_record_and_writes_nothing(self) -> None:
+        log = SessionLog()
+        with pytest.raises(InvalidAgentInputError, match="not a session record"):
+            await log.append([_user("kept out"), Message.user("not a record")])
+        assert log.records == ()
+
+    @pytest.mark.asyncio
+    async def test_records_cannot_be_changed_through_the_read(self) -> None:
+        """Only append writes a record: the read is a tuple of frozen records."""
+        log = SessionLog()
+        await log.append([_user("a")])
+        assert isinstance(log.records, tuple)
+
+    @pytest.mark.asyncio
+    async def test_rewind_and_reset_write_only_through_append(
+        self, monkeypatch
+    ) -> None:
+        """Every change to the view goes through the one write."""
+        log = SessionLog()
+        await log.append([_user("a")])
+        seen: List[Any] = []
+        original = SessionLog.append
+
+        async def spy(self: SessionLog, records: Any) -> None:
+            seen.extend(records)
+            await original(self, records)
+
+        monkeypatch.setattr(SessionLog, "append", spy)
+        await log.rewind(0)
+        await log.reset()
+        assert [type(record) for record in seen] == [Rewound, Reset]
+
+    def test_only_one_method_writes_to_the_record_list(self) -> None:
+        source = Path(inspect.getsourcefile(SessionLog)).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        cls = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "SessionLog"
+        )
+        writers = {
+            method.name
+            for method in cls.body
+            if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef))
+            for node in ast.walk(method)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Attribute)
+            and node.func.value.attr == "_records"
+            and node.func.attr
+            in {"append", "extend", "insert", "pop", "remove", "clear", "sort"}
+        }
+        assert writers == {"_write"}
+
+
+class TestPurity:
+    @pytest.mark.asyncio
+    async def test_a_read_changes_nothing(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a"), _step("s", "c1"), _observation("c1")])
+        before = log.records
+        view = TranscriptView(log)
+        first, second = view.messages, view.messages
+        assert first == second
+        assert log.records == before
+        assert log.position == 3
+
+    @pytest.mark.asyncio
+    async def test_the_same_records_fold_to_the_same_view(self) -> None:
+        records = [
+            _user("a"),
+            _step("s", "c1"),
+            _observation("c1"),
+            Status(SessionStatus.COMPLETED),
+            _user("b"),
+        ]
+        first, second = SessionLog(), SessionLog()
+        await first.append(records)
+        await _append_each(second, records)
+        assert _texts(first) == _texts(second)
+
+    @pytest.mark.asyncio
+    async def test_a_record_read_back_from_json_folds_the_same(self) -> None:
+        """What the fold reads is exactly what a store could hold."""
+        log = SessionLog()
+        await log.append([_user("a"), _step("s", "c1"), _observation("c1")])
+        await log.append([Range(0, 1, "trim", messages=(Message.user("kept"),))])
+        documents = json.loads(json.dumps([r.to_dict() for r in log.records]))
+        back = tuple(record_from_dict(document) for document in documents)
+        assert back == log.records
+        replay = SessionLog()
+        await replay.append(list(back))
+        assert TranscriptView(replay).messages == TranscriptView(log).messages
+
+    def test_the_fold_reads_no_model(self) -> None:
+        """The view is a sync read over records, and the module knows no higher layer."""
+        assert not inspect.iscoroutinefunction(
+            inspect.getattr_static(TranscriptView, "messages").fget
+        )
+        assert not inspect.iscoroutinefunction(
+            inspect.getattr_static(SessionLog, "turn").fget
+        )
+        tree = ast.parse(Path(inspect.getsourcefile(SessionLog)).read_text("utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                assert node.module is not None
+                assert node.module.startswith(("fairlib.core", "dataclasses", "typing"))
+
+    @pytest.mark.asyncio
+    async def test_a_view_is_never_the_stored_list(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a")])
+        assert isinstance(TranscriptView(log).messages, tuple)
+
+    @pytest.mark.asyncio
+    async def test_a_view_follows_its_log(self) -> None:
+        log = SessionLog()
+        view = TranscriptView(log)
+        assert view.messages == ()
+        await log.append([_user("a")])
+        assert [m.text for m in view.messages] == ["a"]
+        await log.append([_user("b")])
+        assert [m.text for m in view.messages] == ["a", "b"]
+
+
+class TestRewind:
+    @pytest.mark.asyncio
+    async def test_a_boundary_returns_the_view_there(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a")])
+        mark = log.position
+        before = TranscriptView(log).messages
+        await log.append([_step("s", "c1"), _observation("c1")])
+        await log.rewind(mark)
+        assert TranscriptView(log).messages == before
+
+    @pytest.mark.asyncio
+    async def test_position_zero_is_always_a_boundary(self) -> None:
+        log = SessionLog()
+        await log.rewind(0)
+        await log.append([_user("a")])
+        await log.rewind(0)
+        assert _texts(log) == []
+
+    @pytest.mark.asyncio
+    async def test_a_position_inside_an_append_is_refused_and_writes_nothing(
+        self,
+    ) -> None:
+        log = SessionLog()
+        await log.append([_user("a"), _step("s", "c1"), _observation("c1")])
+        before = log.records
+        for inside in (1, 2):
+            with pytest.raises(InvalidAgentInputError, match="boundary"):
+                await log.rewind(inside)
+        assert log.records == before
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("position", [99, 2])
+    async def test_a_position_past_the_log_is_refused(self, position: int) -> None:
+        log = SessionLog()
+        await log.append([_user("a")])
+        with pytest.raises(InvalidAgentInputError, match="boundary"):
+            await log.rewind(position)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("position", ["0", None, True, 1.0, [0]])
+    async def test_a_position_that_is_not_one_is_refused_typed(
+        self, position: Any
+    ) -> None:
+        log = SessionLog()
+        await log.append([_user("a")])
+        with pytest.raises(ConfigurationError):
+            await log.rewind(position)
+
+    @pytest.mark.asyncio
+    async def test_a_direct_append_of_a_rewound_is_held_to_the_same_rule(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a"), _user("b")])
+        with pytest.raises(InvalidAgentInputError, match="boundary"):
+            await log.append([Rewound(1)])
+
+    @pytest.mark.asyncio
+    async def test_a_rewind_keeps_every_earlier_record(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a")])
+        await log.append([_user("b")])
+        await log.rewind(1)
+        assert len(log.records) == 3
+        assert isinstance(log.records[-1], Rewound)
+        assert log.position == 3
+
+    @pytest.mark.asyncio
+    async def test_a_new_append_after_a_rewind_builds_on_the_view_there(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a")])
+        mark = log.position
+        await log.append([_user("dropped")])
+        await log.rewind(mark)
+        await log.append([_user("b")])
+        assert _texts(log) == ["a", "b"]
+
+    @pytest.mark.asyncio
+    async def test_rewinding_past_a_rewind_returns_the_view_of_that_moment(
+        self,
+    ) -> None:
+        """A position held before an earlier rewind still names the view it was read at."""
+        log = SessionLog()
+        await log.append([_user("a")])
+        first = log.position
+        await log.append([_user("b")])
+        second = log.position
+        await log.rewind(first)
+        await log.append([_user("c")])
+        assert _texts(log) == ["a", "c"]
+        await log.rewind(second)
+        assert _texts(log) == ["a", "b"]
+
+    @pytest.mark.asyncio
+    async def test_a_bookmark_read_after_a_rewind_stands(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a")])
+        await log.append([_user("b")])
+        await log.rewind(1)
+        mark = log.position
+        await log.append([_user("c")])
+        await log.rewind(mark)
+        assert _texts(log) == ["a"]
+
+    @pytest.mark.asyncio
+    async def test_rewinding_to_where_a_log_stands_changes_no_view(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a")])
+        await log.rewind(log.position)
+        assert _texts(log) == ["a"]
+
+    @pytest.mark.asyncio
+    async def test_many_rewinds_to_where_the_log_stands_read_without_recursion(
+        self,
+    ) -> None:
+        """Each target holds the same one record, so this proves depth and not cost."""
+        log = SessionLog()
+        await log.append([_user("a")])
+        for _ in range(3000):
+            await log.rewind(log.position)
+        assert _texts(log) == ["a"]
+
+    @pytest.mark.asyncio
+    async def test_rewinds_to_distinct_targets_each_read_the_view_there(self) -> None:
+        """Every target keeps its own scope, back through the log and forward again."""
+        log = SessionLog()
+        marks = []
+        for index in range(30):
+            await log.append([_user(f"t{index}")])
+            marks.append((log.position, _texts(log)))
+        for mark, view in [*reversed(marks), *marks]:
+            await log.rewind(mark)
+            assert _texts(log) == view
+
+    @pytest.mark.asyncio
+    async def test_exactly_the_boundaries_of_the_records_can_be_rewound_to(
+        self,
+    ) -> None:
+        log = SessionLog()
+        await log.append([_user("a"), _user("b")])
+        await log.append([_user("c")])
+        await log.append([])
+        await log.append([_user("d"), _user("e"), _user("f")])
+        await log.reset()
+        before = log.records
+        for position in range(log.position + 1):
+            if position == 0 or before[position - 1].boundary:
+                await log.rewind(position)
+            else:
+                with pytest.raises(InvalidAgentInputError, match="boundary"):
+                    await log.rewind(position)
+
+    @pytest.mark.asyncio
+    async def test_a_refused_append_leaves_no_boundary_behind(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a")])
+        with pytest.raises(InvalidAgentInputError):
+            await log.append([_user("b"), "not a record"])
+        await log.append([_user("c"), _user("d")])
+        with pytest.raises(InvalidAgentInputError, match="boundary"):
+            await log.rewind(2)
+
+    @pytest.mark.asyncio
+    async def test_a_rewound_names_no_boundary_of_its_own_append(self) -> None:
+        log = SessionLog()
+        with pytest.raises(InvalidAgentInputError, match="boundary"):
+            await log.append([_user("a"), Rewound(1)])
+        assert log.records == ()
+
+
+class TestReset:
+    @pytest.mark.asyncio
+    async def test_a_reset_empties_the_view_and_keeps_the_records(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a"), _step("s", "c1"), _observation("c1")])
+        await log.reset()
+        assert _texts(log) == []
+        assert len(log.records) == 4
+        assert isinstance(log.records[-1], Reset)
+        first = log.records[0]
+        assert isinstance(first, Commit)
+        assert first.message.text == "a"
+
+    @pytest.mark.asyncio
+    async def test_the_view_grows_again_after_a_reset(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a")])
+        await log.reset()
+        await log.append([_user("b")])
+        assert _texts(log) == ["b"]
+
+    @pytest.mark.asyncio
+    async def test_a_rewind_to_before_a_reset_returns_that_view(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a")])
+        mark = log.position
+        await log.reset()
+        await log.rewind(mark)
+        assert _texts(log) == ["a"]
+
+
+class TestRange:
+    @pytest.mark.asyncio
+    async def test_it_replaces_its_span_with_literal_messages(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a")])
+        await log.append([_user("b")])
+        await log.append([_user("c")])
+        literal = Message.user("summary", provenance=Provenance.SUMMARY)
+        await log.append([Range(0, 2, "compaction", messages=(literal,))])
+        assert TranscriptView(log).messages[0] is literal
+        assert _texts(log) == ["summary", "c"]
+
+    @pytest.mark.asyncio
+    async def test_its_coordinates_are_log_positions_not_view_indexes(self) -> None:
+        """Records the view skips hold positions, and they shift nothing."""
+        log = SessionLog()
+        await log.append(
+            [
+                Status(SessionStatus.RUNNING),
+                _user("a"),
+                Status(SessionStatus.RUNNING),
+                _user("b"),
+                _user("c"),
+            ]
+        )
+        await log.append([Range(3, 4, "snip", messages=(Message.user("B"),))])
+        assert _texts(log) == ["a", "B", "c"]
+
+    @pytest.mark.asyncio
+    async def test_an_item_left_out_of_the_view_shifts_nothing(self) -> None:
+        """A step still unsettled reads as nothing, and later positions stand."""
+        log = SessionLog()
+        await log.append([_user("a"), _step("s", "c1")])
+        await log.append([_observation("c1")])
+        await log.append([_user("b")])
+        await log.append([Range(3, 4, "snip", messages=(Message.user("B"),))])
+        assert _texts(log) == ["a", "s", "result of c1", "B"]
+
+    @pytest.mark.asyncio
+    async def test_an_empty_replacement_drops_the_span(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a")])
+        await log.append([_user("b")])
+        await log.append([Range(0, 1, "trim")])
+        assert _texts(log) == ["b"]
+
+    @pytest.mark.asyncio
+    async def test_a_range_goes_out_of_scope_with_a_rewind(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a")])
+        await log.append([_user("b")])
+        mark = log.position
+        await log.append([Range(0, 2, "compaction", messages=(Message.user("s"),))])
+        assert _texts(log) == ["s"]
+        await log.rewind(mark)
+        assert _texts(log) == ["a", "b"]
+
+    @pytest.mark.asyncio
+    async def test_a_later_range_can_replace_an_earlier_ones_messages(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a")])
+        await log.append([_user("b")])
+        await log.append([Range(0, 2, "compaction", messages=(Message.user("s1"),))])
+        await log.append([_user("c")])
+        await log.append([Range(0, 4, "compaction", messages=(Message.user("s2"),))])
+        assert _texts(log) == ["s2"]
+
+    @pytest.mark.asyncio
+    async def test_it_cannot_cover_what_comes_after_it(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a")])
+        with pytest.raises(ConfigurationError, match="own position"):
+            await log.append([Range(0, 5, "trim")])
+        assert len(log.records) == 1
+
+
+class TestRangeOverAnUnfinishedStep:
+    @pytest.mark.asyncio
+    async def test_it_is_refused_at_append_and_writes_nothing(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a"), _step("s", "c1"), _pending(PendingCall("c1"))])
+        before = log.records
+        with pytest.raises(InvalidAgentInputError, match="unfinished"):
+            await log.append([Range(1, 2, "trim")])
+        with pytest.raises(InvalidAgentInputError, match="unfinished"):
+            await log.append([Range(0, 3, "trim")])
+        assert log.records == before
+
+    @pytest.mark.asyncio
+    async def test_a_range_before_the_step_stands(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a")])
+        await log.append([_step("s", "c1")])
+        await log.append([Range(0, 1, "trim")])
+        assert len(log.records) == 3
+
+    @pytest.mark.asyncio
+    async def test_a_step_written_earlier_in_the_same_append_counts(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a")])
+        with pytest.raises(InvalidAgentInputError, match="unfinished"):
+            await log.append([_step("s", "c1"), Range(0, 2, "trim")])
+        assert len(log.records) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_settled_step_can_be_replaced(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a"), _step("s", "c1"), _observation("c1")])
+        await log.append([Range(0, 3, "compaction", messages=(Message.user("s"),))])
+        assert _texts(log) == ["s"]
+
+    @pytest.mark.asyncio
+    async def test_one_turn_goes_in_one_append_or_not_at_all(self) -> None:
+        """A refused record anywhere in the turn leaves the log as it stood."""
+        log = SessionLog()
+        await log.append([_user("a")])
+        with pytest.raises(InvalidAgentInputError):
+            await log.append([_step("s", "c1"), _observation("c1"), "not a record"])
+        assert len(log.records) == 1
+        assert log.position == 1
+
+
+class TestOrphanRule:
+    @pytest.mark.asyncio
+    async def test_a_step_with_an_unsettled_call_is_not_in_the_view(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a"), _step("s", "c1", "c2"), _observation("c1")])
+        assert _texts(log) == ["a"]
+        await log.append([_observation("c2")])
+        assert _texts(log) == ["a", "s", "result of c1", "result of c2"]
+
+    @pytest.mark.asyncio
+    async def test_observations_read_in_call_order(self) -> None:
+        log = SessionLog()
+        await log.append([_step("s", "c1", "c2", "c3")])
+        await log.append([_observation("c3")])
+        await log.append([_observation("c1")])
+        await log.append([_observation("c2")])
+        assert _texts(log) == ["s", "result of c1", "result of c2", "result of c3"]
+
+    @pytest.mark.asyncio
+    async def test_an_observation_never_reads_without_its_call(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a"), _observation("c1"), _user("b")])
+        assert _texts(log) == ["a", "b"]
+
+    @pytest.mark.asyncio
+    async def test_a_range_over_the_call_leaves_its_observation_out(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a")])
+        await log.append(
+            [_step("s", "c1", "c2"), _observation("c1"), _observation("c2")]
+        )
+        await log.append([Range(1, 2, "trim")])
+        assert _texts(log) == ["a"]
+
+    @pytest.mark.asyncio
+    async def test_a_range_over_an_observation_leaves_its_call_out(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a")])
+        await log.append(
+            [_step("s", "c1", "c2"), _observation("c1"), _observation("c2")]
+        )
+        await log.append([_user("b")])
+        await log.append([Range(2, 3, "trim")])
+        assert _texts(log) == ["a", "b"]
+
+    @pytest.mark.asyncio
+    async def test_a_literal_observation_with_no_call_before_it_is_left_out(
+        self,
+    ) -> None:
+        """The read rule holds whichever memory or compactor made the view."""
+        orphan = Message.user("old result", provenance=Provenance.OBSERVATION)
+        log = SessionLog()
+        await log.append([_user("a")])
+        await log.append([Range(0, 1, "trim", messages=(orphan,))])
+        await log.append([_user("b")])
+        assert _texts(log) == ["b"]
+
+    @pytest.mark.asyncio
+    async def test_a_literal_call_and_observation_read_as_written(self) -> None:
+        """A snip takes the whole group, and its replacement reads literally."""
+        log = SessionLog()
+        await log.append([_step("s", "c1"), _observation("c1")])
+        literal = (
+            Message.assistant("s"),
+            Message.user("snipped", provenance=Provenance.OBSERVATION),
+            Message.user("snipped too", provenance=Provenance.OBSERVATION),
+        )
+        await log.append([Range(0, 2, "snip", messages=literal)])
+        assert TranscriptView(log).messages == literal
+
+    @pytest.mark.asyncio
+    async def test_a_second_observation_for_one_call_reads_once(self) -> None:
+        log = SessionLog()
+        await log.append([_step("s", "c1"), _observation("c1", "first")])
+        await log.append([_observation("c1", "second")])
+        assert _texts(log) == ["s", "first"]
+
+    @pytest.mark.asyncio
+    async def test_a_final_answer_is_a_step_with_no_calls(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a"), _step("done")])
+        assert _texts(log) == ["a", "done"]
+
+    @pytest.mark.asyncio
+    async def test_a_correction_reads_in_place(self) -> None:
+        log = SessionLog()
+        correction = Commit(
+            "correction", Message.user("try again", provenance=Provenance.CORRECTION)
+        )
+        await log.append([_user("a"), _step("s", "c1"), _observation("c1"), correction])
+        assert _texts(log) == ["a", "s", "result of c1", "try again"]
+
+
+class TestCallIds:
+    """Two different calls never share one id, so a second step under an id is refused."""
+
+    @pytest.mark.asyncio
+    async def test_a_later_step_reusing_a_call_id_is_refused_and_writes_nothing(
+        self,
+    ) -> None:
+        log = SessionLog()
+        await log.append([_user("a"), _step("s", "c1"), _observation("c1")])
+        before, view = log.records, TranscriptView(log).messages
+        with pytest.raises(InvalidAgentInputError, match="c1"):
+            await log.append([_step("again", "c1")])
+        assert log.records == before
+        assert TranscriptView(log).messages == view
+
+    @pytest.mark.asyncio
+    async def test_a_step_reusing_a_call_id_of_its_own_append_is_refused(self) -> None:
+        log = SessionLog()
+        with pytest.raises(InvalidAgentInputError, match="c1"):
+            await log.append(
+                [_user("a"), _step("s", "c1"), _observation("c1"), _step("t", "c1")]
+            )
+        assert log.records == ()
+
+    @pytest.mark.asyncio
+    async def test_a_step_sharing_one_of_several_ids_is_refused(self) -> None:
+        log = SessionLog()
+        await log.append([_step("s", "c1", "c2")])
+        with pytest.raises(InvalidAgentInputError, match="c2"):
+            await log.append([_step("t", "c3", "c2")])
+
+    @pytest.mark.asyncio
+    async def test_a_rewind_does_not_free_a_call_id(self) -> None:
+        """A rewound step's call may have run, and a tool dedupes on its id."""
+        log = SessionLog()
+        await log.append([_user("a")])
+        mark = log.position
+        await log.append([_step("s", "c1"), _observation("c1")])
+        await log.rewind(mark)
+        with pytest.raises(InvalidAgentInputError, match="c1"):
+            await log.append([_step("another plan", "c1")])
+
+    @pytest.mark.asyncio
+    async def test_a_reset_does_not_free_a_call_id(self) -> None:
+        log = SessionLog()
+        await log.append([_step("s", "c1"), _observation("c1")])
+        await log.reset()
+        with pytest.raises(InvalidAgentInputError, match="c1"):
+            await log.append([_step("t", "c1")])
+
+    @pytest.mark.asyncio
+    async def test_a_refused_append_leaves_its_call_ids_free(self) -> None:
+        log = SessionLog()
+        with pytest.raises(InvalidAgentInputError):
+            await log.append([_step("s", "c1"), "not a record"])
+        await log.append([_step("s", "c1")])
+        assert _states(log) == ["may_have_started"]
+
+    @pytest.mark.asyncio
+    async def test_a_call_id_is_held_by_its_own_log_only(self) -> None:
+        first, second = SessionLog(), SessionLog()
+        await first.append([_step("s", "c1")])
+        await second.append([_step("s", "c1")])
+        assert len(second.records) == 1
+
+    @pytest.mark.asyncio
+    async def test_observations_of_a_held_call_are_not_steps(self) -> None:
+        log = SessionLog()
+        await log.append([_step("s", "c1")])
+        await log.append([_observation("c1", "first")])
+        await log.append([_observation("c1", "second")])
+        assert _texts(log) == ["s", "first"]
+
+
+class _RecordsThatRefuseAWalk(list):
+    """Records whose every walk fails, which proves a write did not read them all."""
+
+    def __iter__(self) -> Any:
+        raise AssertionError("An append walked every earlier record.")
+
+
+class TestAppendCost:
+    @pytest.mark.asyncio
+    async def test_an_ordinary_append_walks_no_earlier_record(self) -> None:
+        """Its cost follows what it appends, so a long log costs it nothing."""
+        log = SessionLog()
+        await log.append([_user("a")])
+        mark = log.position
+        await log.append([_step("s", "c1"), _observation("c1")])
+        log._records = _RecordsThatRefuseAWalk(list.copy(log._records))
+        await log.append([_user("b")])
+        await log.append([_step("t", "c2"), _observation("c2")])
+        await log.append([Status(SessionStatus.RUNNING)])
+        await log.append([_step("u", "c3"), _pending(PendingCall("c3"))])
+        await log.append([_yes("r1")])
+        await log.rewind(mark)
+        await log.reset()
+        assert log.position == 12
+        with pytest.raises(InvalidAgentInputError, match="c2"):
+            await log.append([_step("v", "c2")])
+        with pytest.raises(InvalidAgentInputError, match="boundary"):
+            await log.rewind(2)
+
+
+def _ask(request_id: str, prompt: str = "May I?") -> InputRequest:
+    return InputRequest(
+        prompt, tool_name="deploy", origin="authorizer", request_id=request_id
+    )
+
+
+def _yes(request_id: str) -> Answered:
+    return Answered(InputResponse(request_id, allowed=True))
+
+
+def _states(log: SessionLog) -> List[str]:
+    return [call.state for call in log.turn.calls]
+
+
+class TestTurnFold:
+    def test_the_fold_is_a_read_on_the_log(self) -> None:
+        """A custom agent reads session_log.turn, and only stamped records reach it."""
+        assert not hasattr(fairlib.core.session_log, "turn_fold")
+        assert isinstance(SessionLog().turn, TurnFold)
+        assert CallState("c1", "settled").unanswered == ()
+
+    @pytest.mark.asyncio
+    async def test_reading_the_turn_writes_nothing(self) -> None:
+        log = SessionLog()
+        await log.append([_step("s", "c1")])
+        before = log.records
+        assert log.turn == log.turn
+        assert log.records == before
+
+    @pytest.mark.asyncio
+    async def test_an_empty_log_has_no_turn(self) -> None:
+        fold = SessionLog().turn
+        assert fold.step is None
+        assert fold.calls == ()
+        assert fold.unfinished is False
+        assert fold.pending == ()
+
+    @pytest.mark.asyncio
+    async def test_each_call_of_the_last_step_has_one_state(self) -> None:
+        log = SessionLog()
+        await log.append(
+            [
+                _user("a"),
+                _step("s", "settled", "paused", "answered", "behind", "started"),
+                _observation("settled"),
+                _pending(
+                    PendingCall("paused", requests=(_ask("r-paused"),)),
+                    PendingCall("answered", requests=(_ask("r-answered"),)),
+                    PendingCall("behind"),
+                ),
+            ]
+        )
+        await log.append([_yes("r-answered")])
+        fold = log.turn
+        assert [(c.call_id, c.state) for c in fold.calls] == [
+            ("settled", "settled"),
+            ("paused", "paused"),
+            ("answered", "answered"),
+            ("behind", "not_dispatched"),
+            ("started", "may_have_started"),
+        ]
+        assert fold.unfinished is True
+        assert fold.step is not None and fold.step.position == 1
+
+    @pytest.mark.asyncio
+    async def test_a_settled_step_is_finished(self) -> None:
+        log = SessionLog()
+        await log.append([_step("s", "c1"), _observation("c1")])
+        fold = log.turn
+        assert _states(log) == ["settled"]
+        assert fold.unfinished is False
+
+    @pytest.mark.asyncio
+    async def test_a_final_answer_has_no_calls_to_settle(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a"), _step("done")])
+        assert log.turn.unfinished is False
+
+    @pytest.mark.asyncio
+    async def test_a_later_user_turn_ends_the_earlier_step_in_the_fold(self) -> None:
+        log = SessionLog()
+        await log.append([_step("s", "c1"), _user("next")])
+        fold = log.turn
+        assert fold.step is None
+        assert fold.unfinished is False
+
+    @pytest.mark.asyncio
+    async def test_a_correction_does_not_hide_the_step(self) -> None:
+        log = SessionLog()
+        correction = Commit("correction", Message.user("x"))
+        await log.append([_step("s", "c1"), correction])
+        assert _states(log) == ["may_have_started"]
+
+    @pytest.mark.asyncio
+    async def test_a_range_leaves_the_fold_reading_the_records(self) -> None:
+        log = SessionLog()
+        await log.append([_step("s", "c1"), _observation("c1")])
+        await log.append([Range(0, 2, "compaction", messages=(Message.user("s"),))])
+        assert _states(log) == ["settled"]
+
+    @pytest.mark.asyncio
+    async def test_the_latest_pending_states_what_waits(self) -> None:
+        """An Ask's answers are the latest round's, so a second round asks again."""
+        log = SessionLog()
+        await log.append(
+            [_step("s", "c1"), _pending(PendingCall("c1", requests=(_ask("r1"),)))]
+        )
+        await log.append([_yes("r1")])
+        await log.append(
+            [_pending(PendingCall("c1", requests=(_ask("r2", "Again?"),)))]
+        )
+        assert _states(log) == ["paused"]
+        assert [request.request_id for request in log.pending] == ["r2"]
+
+    @pytest.mark.asyncio
+    async def test_an_answered_call_stays_answered_behind_a_later_pass(self) -> None:
+        log = SessionLog()
+        await log.append(
+            [_step("s", "c1"), _pending(PendingCall("c1", requests=(_ask("r1"),)))]
+        )
+        await log.append([_yes("r1")])
+        await log.append([_pending(PendingCall("c1"))])
+        assert _states(log) == ["answered"]
+
+    @pytest.mark.asyncio
+    async def test_the_same_answer_again_changes_nothing(self) -> None:
+        log = SessionLog()
+        await log.append(
+            [_step("s", "c1"), _pending(PendingCall("c1", requests=(_ask("r1"),)))]
+        )
+        await log.append([_yes("r1")])
+        await log.append([_yes("r1")])
+        assert log.pending == ()
+        assert _states(log) == ["answered"]
+
+
+class TestPendingRead:
+    @pytest.mark.asyncio
+    async def test_it_reads_what_waits_with_no_run(self) -> None:
+        log = SessionLog()
+        assert log.pending == ()
+        request = _ask("r1")
+        await log.append(
+            [
+                _user("a"),
+                _step("s", "c1"),
+                _pending(PendingCall("c1", requests=(request,))),
+            ]
+        )
+        assert log.pending == (request,)
+
+    @pytest.mark.asyncio
+    async def test_answering_clears_it(self) -> None:
+        log = SessionLog()
+        await log.append(
+            [
+                _step("s", "c1", "c2"),
+                _pending(
+                    PendingCall("c1", requests=(_ask("r1"),)),
+                    PendingCall("c2", requests=(_ask("r2"),)),
+                ),
+            ]
+        )
+        await log.append([_yes("r1")])
+        assert [request.request_id for request in log.pending] == ["r2"]
+        await log.append([_yes("r2")])
+        assert log.pending == ()
+
+    @pytest.mark.asyncio
+    async def test_a_rewound_puts_a_pending_out_of_scope(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a")])
+        mark = log.position
+        await log.append(
+            [_step("s", "c1"), _pending(PendingCall("c1", requests=(_ask("r1"),)))]
+        )
+        assert len(log.pending) == 1
+        await log.rewind(mark)
+        assert log.pending == ()
+        assert log.turn.unfinished is False
+
+    @pytest.mark.asyncio
+    async def test_a_reset_puts_a_pending_out_of_scope(self) -> None:
+        log = SessionLog()
+        await log.append(
+            [_step("s", "c1"), _pending(PendingCall("c1", requests=(_ask("r1"),)))]
+        )
+        await log.reset()
+        assert log.pending == ()
+        assert log.turn.unfinished is False
+
+    @pytest.mark.asyncio
+    async def test_rewinding_to_a_paused_position_brings_the_pause_back(self) -> None:
+        log = SessionLog()
+        request = _ask("r1")
+        await log.append(
+            [_step("s", "c1"), _pending(PendingCall("c1", requests=(request,)))]
+        )
+        paused = log.position
+        await log.append([_yes("r1")])
+        await log.append([_observation("c1")])
+        assert log.pending == ()
+        assert _texts(log) == ["s", "result of c1"]
+        await log.rewind(paused)
+        assert log.pending == (request,)
+        assert _texts(log) == []
+        assert _states(log) == ["paused"]
+
+    @pytest.mark.asyncio
+    async def test_a_rewind_after_a_reset_brings_the_pause_back(self) -> None:
+        log = SessionLog()
+        request = _ask("r1")
+        await log.append(
+            [_step("s", "c1"), _pending(PendingCall("c1", requests=(request,)))]
+        )
+        paused = log.position
+        await log.reset()
+        await log.rewind(paused)
+        assert log.pending == (request,)
+
+    @pytest.mark.asyncio
+    async def test_it_reads_the_same_pause_from_the_records_alone(self) -> None:
+        """A later process holding the same records reads the same pause."""
+        log = SessionLog()
+        await log.append(
+            [_step("s", "c1"), _pending(PendingCall("c1", requests=(_ask("r1"),)))]
+        )
+        documents = json.loads(json.dumps([r.to_dict() for r in log.records]))
+        later = tuple(record_from_dict(document) for document in documents)
+        replay = SessionLog()
+        await replay.append(list(later))
+        assert replay.pending == log.pending
+
+
+class TestPublishing:
+    @pytest.mark.asyncio
+    async def test_every_record_type_reaches_a_bound_bus(self) -> None:
+        bus = AgentEventBus()
+        seen: List[FairlibEvent] = []
+        bus.subscribe_all(seen.append)
+        log = SessionLog()
+        log.bind_event_bus(bus)
+        await log.append(
+            [
+                _user("a"),
+                _step("s", "c1"),
+                Status(SessionStatus.RUNNING),
+                _pending(PendingCall("c1", requests=(_ask("r1"),))),
+            ]
+        )
+        await log.append([_yes("r1")])
+        await log.append([Range(0, 1, "trim")])
+        await log.rewind(0)
+        await log.reset()
+        assert seen == list(log.records)
+        assert {type(event) for event in seen} == set(SESSION_RECORD_TYPES)
+        assert all(event.session_id == log.session_id for event in seen)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("cls", SESSION_RECORD_TYPES)
+    async def test_a_subscriber_can_name_each_record_type(self, cls: type) -> None:
+        bus = AgentEventBus()
+        seen: List[Any] = []
+        bus.subscribe(cls, seen.append)
+        log = SessionLog()
+        log.bind_event_bus(bus)
+        await log.append(
+            [
+                _user("a"),
+                _step("s", "c1"),
+                Status(SessionStatus.RUNNING),
+                _pending(PendingCall("c1", requests=(_ask("r1"),))),
+            ]
+        )
+        await log.append([_yes("r1")])
+        await log.append([Range(0, 1, "trim")])
+        await log.rewind(0)
+        await log.reset()
+        assert seen and all(type(event) is cls for event in seen)
+
+    @pytest.mark.asyncio
+    async def test_what_is_published_is_what_is_stored(self) -> None:
+        bus = AgentEventBus()
+        seen: List[Any] = []
+        bus.subscribe(Commit, seen.append)
+        log = SessionLog()
+        log.bind_event_bus(bus)
+        await log.append([_user("a"), _user("b")])
+        assert seen[0] is log.records[0]
+        assert [event.position for event in seen] == [0, 1]
+        assert [event.boundary for event in seen] == [False, True]
+
+    @pytest.mark.asyncio
+    async def test_a_subscriber_reads_the_record_it_was_told_of(self) -> None:
+        """Publishing follows the write, so a subscriber's read sees the record."""
+        bus = AgentEventBus()
+        positions: List[int] = []
+        log = SessionLog()
+        bus.subscribe(Commit, lambda event: positions.append(log.position))
+        log.bind_event_bus(bus)
+        await log.append([_user("a"), _user("b")])
+        assert positions == [2, 2]
+
+    @pytest.mark.asyncio
+    async def test_a_refused_append_publishes_nothing(self) -> None:
+        bus = AgentEventBus()
+        seen: List[Any] = []
+        bus.subscribe_all(seen.append)
+        log = SessionLog()
+        log.bind_event_bus(bus)
+        with pytest.raises(InvalidAgentInputError):
+            await log.append([_user("a"), Rewound(7)])
+        assert seen == []
+
+    @pytest.mark.asyncio
+    async def test_a_log_with_no_bus_publishes_to_nobody(self) -> None:
+        log = SessionLog()
+        await log.append([_user("a")])
+        assert len(log.records) == 1
+        assert "no bus" in (SessionLog.__doc__ or "")
+
+    @pytest.mark.asyncio
+    async def test_a_later_bind_replaces_the_bus(self) -> None:
+        first, second = AgentEventBus(), AgentEventBus()
+        one: List[Any] = []
+        two: List[Any] = []
+        first.subscribe_all(one.append)
+        second.subscribe_all(two.append)
+        log = SessionLog()
+        log.bind_event_bus(first)
+        await log.append([_user("a")])
+        log.bind_event_bus(second)
+        await log.append([_user("b")])
+        assert (len(one), len(two)) == (1, 1)
+
+
+class TestRootExports:
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "SessionLog",
+            "TranscriptView",
+            "NeedsInput",
+            "InputRequest",
+            "InputResponse",
+            "ResumeInput",
+        ],
+    )
+    def test_a_reader_imports_it_from_the_root(self, name: str) -> None:
+        assert name in fairlib.__all__
+        assert getattr(fairlib, name) is not None
+
+    @pytest.mark.parametrize(
+        "name",
+        ["Commit", "Range", "Rewound", "Reset", "Status", "Pending", "Answered"],
+    )
+    def test_a_record_is_public_in_its_module_and_not_at_the_root(
+        self, name: str
+    ) -> None:
+        assert name not in fairlib.__all__
+        assert not hasattr(fairlib, name)
+        assert getattr(fairlib.core.session_records, name) is not None
+
+    def test_the_root_session_record_is_still_the_stored_session(self) -> None:
+        assert fairlib.SessionRecord is fairlib.core.session.SessionRecord

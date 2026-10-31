@@ -3076,6 +3076,26 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Added
 
+- The session log: `SessionLog` and `TranscriptView` in `fairlib.core.session_log` and exported from `fairlib`, and the
+  durable records `Commit`, `Range`, `Rewound`, `Reset`, `Status`, `Pending` and `Answered`, with their union `LogRecord`, in
+  `fairlib.core.session_records`. `SessionLog()` holds its records in this process under a minted id. Its async `append` is
+  the only write: it stamps each record with its session id and position, marks the last record of the append as the
+  boundary, writes nothing when any record is refused, and publishes each record on the bus `bind_event_bus` set. An append's
+  cost follows what it appends, but for a `Range`, which folds. It refuses, with `InvalidAgentInputError`, a step reusing a
+  call id of any step already in the log, whatever a rewind or reset has moved, since two different calls never share an id.
+  `records`, `position`, `turn` and `pending` read with no run, `await rewind(position)` takes only an append boundary, and
+  `await reset()` empties the view and keeps the records. `TranscriptView(log).messages` is a pure fold: a `Range` replaces
+  its span, given in log positions, with literal messages; a step reads only when each of its calls has an observation, with
+  them in call order; and an observation never reads without its call. `log.turn` is a `TurnFold` saying what each call of the
+  last step is, each a `CallState`. Each record is a direct `FairlibEvent` subclass with `to_dict` and a format version, and
+  `record_from_dict` refuses a newer one with `ConfigurationError`. No agent writes a log yet, so a run behaves as it did.
+- The values a pause carries, in `fairlib.core.session_records`: `RunState`, frozen, each field's type checked at construction
+  and refused with `ConfigurationError`, so a corrupt stored record is refused where it is read. It is JSON by construction
+  but for `generation_options`, whose mappings and lists are read-only at every depth and which `Pending` checks. With it,
+  `guard_digest`, under which `1` and `1.0` read alike; and `NeedsInput`, `InputRequest`, `InputResponse` and `ResumeInput`,
+  exported from `fairlib`. `InputResponse.allowed` has no default and must be a real bool. An empty `ResumeInput` raises
+  `InvalidAgentInputError`, and `Pending` refuses a value that is not JSON with `ConfigurationError`. A commit's `Message` is
+  checked when a store writes it.
 - `AbstractToolExecutor`, `AppSettings`, `ChunkingStrategy`, `GrantKind`, `MCPPromptSpec`, `MCPResourceSpec` and
   `MCPPromptArgument` are exported from `fairlib`. The three MCP spec types are defined in `fairlib.core.mcp_specs` and
   `ChunkingStrategy` in `fairlib.core.interfaces.chunking`; resolving them needs no `mcp` extra.
