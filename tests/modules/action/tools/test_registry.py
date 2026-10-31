@@ -20,14 +20,8 @@ from fairlib.core.errors import (
     ToolLookupError,
     ToolNotFoundError,
 )
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    AbstractToolRegistry,
-    SideEffect,
-    StringInput,
-    TextResult,
-    ToolOutput,
-)
+from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
 from fairlib.modules.action.tools._rooted import RootedFileTool
 from fairlib.modules.action.tools.builtin_tools.glob_tool import GlobTool
 from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepTool

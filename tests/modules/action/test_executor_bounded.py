@@ -18,14 +18,7 @@ from fairlib.core.errors import (
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolCallPostEvent
 from fairlib.core.interfaces.security import AbstractSecurityManager
-from fairlib.core.interfaces.tools import (
-    VERIFIED_NO_AGENT_SIDE_EGRESS,
-    AbstractTool,
-    SideEffect,
-    StringInput,
-    TextResult,
-    ToolOutput,
-)
+from fairlib.core.interfaces.tools import VERIFIED_NO_AGENT_SIDE_EGRESS, AbstractTool
 from fairlib.core.message import Action
 from fairlib.core.sandbox import (
     BOUNDED_TOOL_ENTRY_POINT,
@@ -36,6 +29,7 @@ from fairlib.core.sandbox import (
     IsolationLevel,
     RaisedInChild,
 )
+from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager

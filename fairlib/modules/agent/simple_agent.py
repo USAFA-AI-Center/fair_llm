@@ -62,10 +62,7 @@ from fairlib.core.events import (
 from fairlib.core.generation_options import checked_generation_options
 from fairlib.core.interfaces.action_verifier import ActionVerifier
 from fairlib.core.interfaces.event_bus import AbstractEventBus
-from fairlib.core.interfaces.executor import (
-    AbstractToolExecutor,
-    ToolCallResult,
-)
+from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.lifecycle_hooks import (
     AbstractLifecycleHooks,
     LifecycleHookRunner,
@@ -74,7 +71,6 @@ from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.security import AbstractSecurityManager
-from fairlib.core.interfaces.tools import ToolRunContext
 from fairlib.core.limits import (
     bounded,
     exact_int,
@@ -112,6 +108,7 @@ from fairlib.core.tool_observations import (
     repeated_call_note,
     synthetic_tool_observation,
 )
+from fairlib.core.types import ToolCallResult, ToolRunContext
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.hooks import (

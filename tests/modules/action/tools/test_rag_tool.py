@@ -145,7 +145,7 @@ class TestRAGQueryToolSessionGrounding:
         assert bad.checks[0].status is CitationCheckStatus.NOT_FOUND
 
     def test_a_run_start_restarts_at_s1(self):
-        from fairlib.core.interfaces.tools import ToolRunContext
+        from fairlib.core.types import ToolRunContext
 
         retriever = _FakeRetriever(docs=[Document(page_content="only-chunk")])
         tool = RAGQueryTool(retriever, top_k=1)

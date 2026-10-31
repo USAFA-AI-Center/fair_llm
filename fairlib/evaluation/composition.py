@@ -26,10 +26,11 @@ from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.config import load_settings
 from fairlib.core.config_schemas import AppSettings
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.evaluation import AbstractEvaluationComposition, TaskSpec
+from fairlib.core.interfaces.evaluation import AbstractEvaluationComposition
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.planner import AbstractPlanner, ReplyFormat
+from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+from fairlib.core.types import ReplyFormat, TaskSpec
 from fairlib.evaluation.runner import cell_directory
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileTool

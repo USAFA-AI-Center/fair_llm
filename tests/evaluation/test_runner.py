@@ -15,15 +15,12 @@ import pytest
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.interfaces.evaluation import (
-    AbstractEvaluationComposition,
-    TaskSpec,
-)
+from fairlib.core.interfaces.evaluation import AbstractEvaluationComposition
 from fairlib.core.interfaces.llm import (
     AbstractChatModel,
 )
-from fairlib.core.interfaces.planner import ReplyFormat
 from fairlib.core.message import DoneReason, Message, Usage
+from fairlib.core.types import ReplyFormat, TaskSpec
 from fairlib.evaluation.composition import GridComposition, GridRoutes, load_routes
 from fairlib.evaluation.conditions import applied, condition_by_name
 from fairlib.evaluation.runner import arun_cell, cell_directory

@@ -24,7 +24,6 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.tools import SideEffect, ToolOutput
 from fairlib.core.json_utils import read_leading_json
 from fairlib.core.limits import (
     exact_int,
@@ -36,6 +35,7 @@ from fairlib.core.limits import (
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
+from fairlib.core.types import SideEffect, ToolOutput
 from fairlib.modules.action.tools._rooted import (
     RootedContentTool,
     checked_relative_path,

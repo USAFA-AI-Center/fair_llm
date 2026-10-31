@@ -18,8 +18,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
-from fairlib.core.interfaces.llm import ModelCapabilities
 from fairlib.core.message import Message
+from fairlib.core.types import ModelCapabilities
 
 # ---------------------------------------------------------------------------
 # Helpers to build a mock adapter without hitting real model loading

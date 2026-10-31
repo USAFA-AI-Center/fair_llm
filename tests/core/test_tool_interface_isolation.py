@@ -3,13 +3,9 @@
 
 import pytest
 
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    StringInput,
-    TextResult,
-)
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.sandbox import IsolationLevel
+from fairlib.core.types import SideEffect, StringInput, TextResult
 
 
 class _PlainTool(AbstractTool):

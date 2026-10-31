@@ -102,9 +102,6 @@ from fairlib.core.interfaces.security import (
 )
 from fairlib.core.interfaces.tools import (
     AbstractTool,
-    SideEffect,
-    ToolOutput,
-    ToolRunContext,
     declares_network_reach,
     is_verified_no_agent_side_egress,
     tool_name_refusal,
@@ -136,6 +133,7 @@ from fairlib.core.tool_input_schema import (
     input_wire_dump,
     validate_tool_input,
 )
+from fairlib.core.types import SideEffect, ToolOutput, ToolRunContext
 from fairlib.modules.action.executor import (
     OBSERVATION_TRUNCATION_MARKER,
     ToolExecutor,

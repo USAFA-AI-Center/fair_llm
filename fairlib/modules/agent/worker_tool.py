@@ -52,12 +52,7 @@ from fairlib.core.errors import (
 from fairlib.core.interfaces.communicator import AbstractCommunicator
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.security import AbstractSecurityManager
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    ToolOutput,
-    WorkerSummaryResult,
-)
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import bounded, exception_text, limit, type_name
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
@@ -66,6 +61,7 @@ from fairlib.core.security_context import (
     reset_security_manager,
     set_security_manager,
 )
+from fairlib.core.types import SideEffect, ToolOutput, WorkerSummaryResult
 
 logger = get_logger(__name__)
 

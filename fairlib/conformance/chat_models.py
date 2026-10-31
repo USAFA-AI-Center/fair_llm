@@ -109,8 +109,6 @@ from fairlib.core.generation_options import (
 )
 from fairlib.core.interfaces.llm import (
     AbstractChatModel,
-    ModelCapabilities,
-    ModelDescription,
     _concurrency_floor,
     _provider_option_aliases,
     _provider_option_names,
@@ -132,6 +130,7 @@ from fairlib.core.model_invocation import (
 )
 from fairlib.core.security_context import security_manager_scope
 from fairlib.core.streaming import consume_model_stream
+from fairlib.core.types import ModelCapabilities, ModelDescription
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
 _SNIPPET_CHARS = 80

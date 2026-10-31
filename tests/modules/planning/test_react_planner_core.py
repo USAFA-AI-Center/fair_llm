@@ -11,16 +11,11 @@ import asyncio
 import pytest
 
 from fairlib.core.errors import ConfigurationError, PlannerParseError
-from fairlib.core.interfaces.planner import ReplyFormat
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    TextResult,
-    ToolOutput,
-)
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Message
 from fairlib.core.prompts import PromptBuilder
 from fairlib.core.prompts.items import ToolInstruction
+from fairlib.core.types import ReplyFormat, SideEffect, TextResult, ToolOutput
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.react_planner import ReActPlanner
 from tests.modules.planning.scripted_model import (
@@ -48,7 +43,7 @@ class _EchoLLM:
         return Message(role="assistant", content=self.content)
 
     def describe_config(self):
-        from fairlib.core.interfaces.llm import ModelDescription
+        from fairlib.core.types import ModelDescription
 
         return ModelDescription(
             adapter="Mock", model_name="m", provider="mal", adapter_kwargs={}
@@ -61,7 +56,7 @@ class _EchoLLM:
     max_stop = None
 
     def get_model_capabilities(self):
-        from fairlib.core.interfaces.llm import ModelCapabilities
+        from fairlib.core.types import ModelCapabilities
 
         return ModelCapabilities(
             streaming=False,

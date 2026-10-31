@@ -30,7 +30,7 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.interfaces.security import require_reached_level
-from fairlib.core.interfaces.tools import AbstractTool, SideEffect
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import (
     exact_int,
     exact_isinstance,
@@ -46,6 +46,7 @@ from fairlib.core.sandbox import (
     PathGrants,
 )
 from fairlib.core.security_context import current_security_manager
+from fairlib.core.types import SideEffect
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.security import AbstractSecurityManager

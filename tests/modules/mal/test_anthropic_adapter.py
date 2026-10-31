@@ -515,7 +515,7 @@ def test_invoke_temperature_reaches_api_via_extra_body():
 
 
 def test_describe_config():
-    from fairlib.core.interfaces.llm import ModelDescription
+    from fairlib.core.types import ModelDescription
 
     adapter, _ = _make_adapter(
         model_name="claude-3-opus-20240229", options={"temperature": 0.2}

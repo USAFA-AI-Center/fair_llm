@@ -12,22 +12,12 @@ from fairlib.core.events import (
     ActionVerificationEvent,
     UnverifiedCompletionEvent,
 )
-from fairlib.core.interfaces.action_verifier import (
-    VerificationContext,
-    VerificationResult,
-)
-from fairlib.core.interfaces.executor import ToolCallResult
 from fairlib.core.interfaces.lifecycle_hooks import (
     CallableLifecycleHooks,
     HookResult,
     PostToolHookContext,
 )
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    TextResult,
-    ToolOutput,
-)
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import (
     OBSERVATION_MARKER_KEY,
     Action,
@@ -37,6 +27,14 @@ from fairlib.core.message import (
     ToolCallBatch,
 )
 from fairlib.core.tool_observations import rejected_tool_observation
+from fairlib.core.types import (
+    SideEffect,
+    TextResult,
+    ToolCallResult,
+    ToolOutput,
+    VerificationContext,
+    VerificationResult,
+)
 from fairlib.modules.action.executor import OBSERVATION_TRUNCATION_MARKER, ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent

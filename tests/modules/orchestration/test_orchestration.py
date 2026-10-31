@@ -33,10 +33,9 @@ from fairlib.core.events import (
     JobReleasedEvent,
     JobRestartEvent,
 )
-from fairlib.core.interfaces.orchestration import JobStatus
-from fairlib.core.interfaces.session import SessionStatus
 from fairlib.core.message import Message
 from fairlib.core.session import JsonSessionStore
+from fairlib.core.types import JobStatus, SessionStatus
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.orchestration import CheckpointWorkRunner, FileWorkQueue
 

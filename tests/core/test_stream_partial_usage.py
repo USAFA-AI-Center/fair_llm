@@ -17,13 +17,10 @@ from fairlib.core.errors import DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelStreamEndEvent, StreamFinishReason, StreamSource
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import (
-    AbstractChatModel,
-    ModelCapabilities,
-    ModelDescription,
-)
+from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import DoneReason, Message, Usage
 from fairlib.core.streaming import consume_model_stream
+from fairlib.core.types import ModelCapabilities, ModelDescription
 from fairlib.modules.mal.resilience import Resilience
 
 # 100 prompt tokens at 0.001 and 5 completion tokens at 0.002 cost 0.11 USD.

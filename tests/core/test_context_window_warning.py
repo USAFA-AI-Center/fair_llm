@@ -5,12 +5,9 @@ import logging
 from typing import AsyncGenerator, Generator
 
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import (
-    AbstractChatModel,
-    ModelCapabilities,
-    ModelDescription,
-)
+from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
+from fairlib.core.types import ModelCapabilities, ModelDescription
 
 
 class FakeChatModel(AbstractChatModel):

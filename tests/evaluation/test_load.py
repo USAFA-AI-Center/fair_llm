@@ -24,12 +24,9 @@ import pytest
 from fairlib.core.budget import CostBudget, CostRates
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import (
-    AbstractChatModel,
-    ModelCapabilities,
-    ModelDescription,
-)
+from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import DoneReason, Message, Usage
+from fairlib.core.types import ModelCapabilities, ModelDescription
 from fairlib.evaluation import LoadProfile, LoadReport, run_load
 from fairlib.evaluation import _load_files as files
 from fairlib.evaluation import load as load_module

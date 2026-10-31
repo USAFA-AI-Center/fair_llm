@@ -50,7 +50,8 @@ from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Usage
 
 if TYPE_CHECKING:
-    from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+    from fairlib.core.interfaces.llm import AbstractChatModel
+    from fairlib.core.types import ModelDescription
 
 __all__ = [
     "DIGEST_UNAVAILABLE",

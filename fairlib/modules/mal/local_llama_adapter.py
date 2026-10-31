@@ -26,15 +26,12 @@ from urllib.parse import urlsplit, urlunsplit
 
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import (
-    AbstractChatModel,
-    ModelCapabilities,
-    ModelDescription,
-)
+from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import exact_str, exception_text, exception_type_name
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Role, Usage
+from fairlib.core.types import ModelCapabilities, ModelDescription
 from fairlib.modules.mal._sync_bridge import (
     LoopBoundClient,
     built_client,

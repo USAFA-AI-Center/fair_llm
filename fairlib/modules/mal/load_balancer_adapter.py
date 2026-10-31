@@ -36,12 +36,7 @@ from fairlib.core.errors import (
     DegradedResponse,
     FairlibError,
 )
-from fairlib.core.interfaces.llm import (
-    AbstractChatModel,
-    ModelCapabilities,
-    ModelDescription,
-    declares_response_schema,
-)
+from fairlib.core.interfaces.llm import AbstractChatModel, declares_response_schema
 from fairlib.core.limits import (
     bounded,
     clamp_retry_after_seconds,
@@ -52,6 +47,7 @@ from fairlib.core.limits import (
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Role, Usage
+from fairlib.core.types import ModelCapabilities, ModelDescription
 from fairlib.modules.mal._sync_bridge import (
     LoopBoundClient,
     back_off,

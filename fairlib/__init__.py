@@ -42,7 +42,7 @@ from fairlib.core.message import (
     observation_text,
     tool_turn_violation,
 )
-from fairlib.core.interfaces.tools import SideEffect
+from fairlib.core.types import SideEffect
 from fairlib.core.errors import (
     FairlibError,
     PlannerParseError,
@@ -132,19 +132,20 @@ from fairlib.core.events import (
     BreakerStateChangeEvent,
     Validator,
     Verdict,
+    SubscriptionHandle,
 )
 from fairlib.core.budget import BudgetScope, CostBudget, CostRates
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.interfaces.event_bus import AbstractEventBus, SubscriptionHandle
-from fairlib.core.interfaces.planner import ReplyFormat
+from fairlib.core.interfaces.event_bus import AbstractEventBus
+from fairlib.core.types import ReplyFormat
 # isort: on
 
 # Component name -> module path, used by __getattr__ below.
 _LAZY_LOAD_MAP = {
     # Action verification
     "ActionVerifier": "fairlib.core.interfaces.action_verifier",
-    "VerificationContext": "fairlib.core.interfaces.action_verifier",
-    "VerificationResult": "fairlib.core.interfaces.action_verifier",
+    "VerificationContext": "fairlib.core.types",
+    "VerificationResult": "fairlib.core.types",
     # Two-sided RAG grounding
     "AbstractGroundedContextBuilder": "fairlib.core.interfaces.grounding",
     "AbstractSourceLookup": "fairlib.core.interfaces.grounding",
@@ -174,10 +175,10 @@ _LAZY_LOAD_MAP = {
     "AgentRunTrace": "fairlib.core.trace",
     "JsonSessionStore": "fairlib.core.session",
     "ResponsePool": "fairlib.utils.response_pool",
-    "ResponsePoolState": "fairlib.core.interfaces.response_pool",
+    "ResponsePoolState": "fairlib.core.types",
     "SessionRecord": "fairlib.core.session",
     "SessionRegistry": "fairlib.core.session",
-    "SessionStatus": "fairlib.core.interfaces.session",
+    "SessionStatus": "fairlib.core.types",
     "TraceEventRecord": "fairlib.core.trace",
     "TraceRecorder": "fairlib.core.trace",
     "TraceStepRecord": "fairlib.core.trace",
@@ -191,13 +192,13 @@ _LAZY_LOAD_MAP = {
     "PromptContent": "fairlib.core.prompts.models",
     # Core Interfaces (for type hinting and custom implementations)
     "AbstractChatModel": "fairlib.core.interfaces.llm",
-    "ModelDescription": "fairlib.core.interfaces.llm",
-    "ModelCapabilities": "fairlib.core.interfaces.llm",
+    "ModelDescription": "fairlib.core.types",
+    "ModelCapabilities": "fairlib.core.types",
     "AbstractPlanner": "fairlib.core.interfaces.planner",
     "AbstractStreamFilter": "fairlib.core.interfaces.streaming",
     "AbstractTool": "fairlib.core.interfaces.tools",
     "AbstractToolRegistry": "fairlib.core.interfaces.tools",
-    "ToolRunContext": "fairlib.core.interfaces.tools",
+    "ToolRunContext": "fairlib.core.types",
     "AbstractMemory": "fairlib.core.interfaces.memory",
     "AbstractArtifactReGrounder": "fairlib.core.interfaces.memory",
     "AbstractVectorStore": "fairlib.core.interfaces.memory",
@@ -233,8 +234,8 @@ _LAZY_LOAD_MAP = {
     "write_text_atomic": "fairlib.core.persistence",
     # Orchestration
     "AbstractWorkQueue": "fairlib.core.interfaces.orchestration",
-    "JobRecord": "fairlib.core.interfaces.orchestration",
-    "JobStatus": "fairlib.core.interfaces.orchestration",
+    "JobRecord": "fairlib.core.types",
+    "JobStatus": "fairlib.core.types",
     "FileWorkQueue": "fairlib.modules.orchestration",
     "CheckpointWorkRunner": "fairlib.modules.orchestration",
     # Planners
@@ -265,11 +266,11 @@ _LAZY_LOAD_MAP = {
     "ToolRegistry": "fairlib.modules.action.tools.registry",
     "ToolExecutor": "fairlib.modules.action.executor",
     "AbstractToolExecutor": "fairlib.core.interfaces.executor",
-    "ToolCallResult": "fairlib.core.interfaces.executor",
-    "ToolOutput": "fairlib.core.interfaces.tools",
-    "TextResult": "fairlib.core.interfaces.tools",
-    "WorkerSummaryResult": "fairlib.core.interfaces.tools",
-    "StringInput": "fairlib.core.interfaces.tools",
+    "ToolCallResult": "fairlib.core.types",
+    "ToolOutput": "fairlib.core.types",
+    "TextResult": "fairlib.core.types",
+    "WorkerSummaryResult": "fairlib.core.types",
+    "StringInput": "fairlib.core.types",
     "CapabilityBag": "fairlib.core.capability_bag",
     # Bounded subprocess seam
     "JsonValue": "fairlib.core.sandbox",
@@ -349,7 +350,7 @@ _LAZY_LOAD_MAP = {
     "SecurityManagerCase": "fairlib.conformance",
     "check_conformance": "fairlib.conformance",
     # Evaluation
-    "TaskSpec": "fairlib.core.interfaces.evaluation",
+    "TaskSpec": "fairlib.core.types",
     "AbstractEvaluationComposition": "fairlib.core.interfaces.evaluation",
     "arun_cell": "fairlib.evaluation.runner",
     "CellResult": "fairlib.evaluation.runner",
@@ -705,7 +706,7 @@ if TYPE_CHECKING:
         SessionRecord,
         SessionRegistry,
     )
-    from fairlib.core.interfaces.session import SessionStatus
+    from fairlib.core.types import SessionStatus
     from fairlib.core.trace import (
         AgentRunTrace,
         TraceEventRecord,
@@ -724,19 +725,13 @@ if TYPE_CHECKING:
     from fairlib.core.prompts.models import PromptCapture, PromptContent
 
     # Core Interfaces
-    from fairlib.core.interfaces.llm import (
-        AbstractChatModel,
-        ModelCapabilities,
-        ModelDescription,
-    )
+    from fairlib.core.interfaces.llm import AbstractChatModel
+    from fairlib.core.types import ModelCapabilities, ModelDescription
     from fairlib.core.interfaces.planner import AbstractPlanner
     from fairlib.core.interfaces.streaming import AbstractStreamFilter
-    from fairlib.core.interfaces.tools import (
-        AbstractTool,
-        AbstractToolRegistry,
+    from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+    from fairlib.core.types import (
         ToolRunContext,
-    )
-    from fairlib.core.interfaces.tools import (
         StringInput,
         TextResult,
         ToolOutput,
@@ -790,11 +785,8 @@ if TYPE_CHECKING:
         AbstractTraceEventRecord,
         AbstractTraceStepRecord,
     )
-    from fairlib.core.interfaces.action_verifier import (
-        ActionVerifier,
-        VerificationContext,
-        VerificationResult,
-    )
+    from fairlib.core.interfaces.action_verifier import ActionVerifier
+    from fairlib.core.types import VerificationContext, VerificationResult
     from fairlib.core.interfaces.grounding import (
         AbstractGroundedContextBuilder,
         AbstractSourceLookup,
@@ -819,7 +811,7 @@ if TYPE_CHECKING:
         PreModelHookContext,
         PreToolHookContext,
     )
-    from fairlib.core.interfaces.response_pool import ResponsePoolState
+    from fairlib.core.types import ResponsePoolState
 
     # Agent Primitives & Orchestrators
     from fairlib.core.base_agent import BaseAgent
@@ -850,11 +842,8 @@ if TYPE_CHECKING:
     from fairlib.core.persistence import strict_json_data, write_text_atomic
 
     # Orchestration
-    from fairlib.core.interfaces.orchestration import (
-        AbstractWorkQueue,
-        JobRecord,
-        JobStatus,
-    )
+    from fairlib.core.interfaces.orchestration import AbstractWorkQueue
+    from fairlib.core.types import JobRecord, JobStatus
     from fairlib.modules.orchestration import CheckpointWorkRunner, FileWorkQueue
 
     # Planners
@@ -886,7 +875,8 @@ if TYPE_CHECKING:
     from fairlib.modules.mal.model_manager import ModelManager
 
     # Tool Components
-    from fairlib.core.interfaces.executor import AbstractToolExecutor, ToolCallResult
+    from fairlib.core.interfaces.executor import AbstractToolExecutor
+    from fairlib.core.types import ToolCallResult
     from fairlib.modules.action.executor import ToolExecutor
     from fairlib.modules.action.tools.registry import ToolRegistry
 
@@ -992,10 +982,8 @@ if TYPE_CHECKING:
     )
 
     # Evaluation
-    from fairlib.core.interfaces.evaluation import (
-        TaskSpec,
-        AbstractEvaluationComposition,
-    )
+    from fairlib.core.interfaces.evaluation import AbstractEvaluationComposition
+    from fairlib.core.types import TaskSpec
     from fairlib.evaluation.runner import arun_cell, CellResult, TaskResult
     from fairlib.evaluation.report import write_report
 

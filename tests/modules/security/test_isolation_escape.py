@@ -45,8 +45,8 @@ from fairlib.core.errors import (
     SandboxWorkerError,
     ToolInvocationError,
 )
-from fairlib.core.interfaces.tools import StringInput, TextResult
 from fairlib.core.sandbox import BoundedDispatch, ComputeBounds, IsolationLevel
+from fairlib.core.types import StringInput, TextResult
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellTool
 from fairlib.modules.action.tools.registry import ToolRegistry
@@ -484,13 +484,9 @@ _ADOPTER_SOURCE = """
 import errno
 import json
 
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    StringInput,
-    TextResult,
-)
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.sandbox import IsolationLevel, bounded_entry_point
+from fairlib.core.types import SideEffect, StringInput, TextResult
 
 
 def _attempt(path):
@@ -793,13 +789,9 @@ import json
 import os
 import subprocess
 
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    StringInput,
-    TextResult,
-)
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.sandbox import IsolationLevel
+from fairlib.core.types import SideEffect, StringInput, TextResult
 
 
 def _run(argv):
@@ -1030,13 +1022,9 @@ _CRASH_SOURCE = """
 import json
 import os
 
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    StringInput,
-    TextResult,
-)
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.sandbox import IsolationLevel
+from fairlib.core.types import SideEffect, StringInput, TextResult
 
 
 class CrashTool(AbstractTool):

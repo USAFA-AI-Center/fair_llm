@@ -32,11 +32,7 @@ else:
         ANTHROPIC_INSTALLED = False
 
 from fairlib.core.errors import AdapterError, DegradedResponse
-from fairlib.core.interfaces.llm import (
-    AbstractChatModel,
-    ModelCapabilities,
-    ModelDescription,
-)
+from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.limits import (
     bounded,
     exact_isinstance,
@@ -44,6 +40,7 @@ from fairlib.core.limits import (
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Role, Usage
+from fairlib.core.types import ModelCapabilities, ModelDescription
 from fairlib.modules.mal.resilience import Resilience
 from fairlib.modules.mal.schema_dialects import (
     ANTHROPIC,

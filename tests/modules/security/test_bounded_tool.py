@@ -24,13 +24,7 @@ from fairlib.core.interfaces.security import (
     bounded_tool_output,
     bounded_tool_request,
 )
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    StringInput,
-    TextResult,
-    ToolOutput,
-)
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.sandbox import (
     BOUNDED_TOOL_ENTRY_POINT,
     Bound,
@@ -40,6 +34,7 @@ from fairlib.core.sandbox import (
     IsolationLevel,
     RaisedInChild,
 )
+from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
 from fairlib.modules.security import sandbox_worker as protocol
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from fairlib.modules.security.bounded_io import ReplyReader

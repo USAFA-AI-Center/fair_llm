@@ -22,14 +22,10 @@ from fairlib.core.events import (
     Verdict,
 )
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import (
-    AbstractChatModel,
-    ModelCapabilities,
-    ModelDescription,
-)
-from fairlib.core.interfaces.planner import ReplyFormat
+from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
 from fairlib.core.trace import TraceRecorder
+from fairlib.core.types import ModelCapabilities, ModelDescription, ReplyFormat
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent

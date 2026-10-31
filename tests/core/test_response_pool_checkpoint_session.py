@@ -10,9 +10,9 @@ from fairlib.core.base_agent import BaseAgent
 from fairlib.core.checkpoint import AgentCheckpoint
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
-from fairlib.core.interfaces.session import SessionStatus
 from fairlib.core.message import Message
 from fairlib.core.session import JsonSessionStore, SessionRegistry
+from fairlib.core.types import SessionStatus
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.utils.response_pool import ResponsePool
 

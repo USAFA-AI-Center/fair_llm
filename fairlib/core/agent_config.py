@@ -23,9 +23,9 @@ from pydantic import (
 from pydantic_core import PydanticCustomError
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.planner import ReplyFormat
 from fairlib.core.limits import exact_isinstance, exception_text
 from fairlib.core.prompts.models import PromptsSection
+from fairlib.core.types import ReplyFormat
 from fairlib.core.version import __version__ as fairlib_version
 
 _SUPPORTED_VERSIONS = frozenset({"1.0", "1.1", "1.2", "1.3"})

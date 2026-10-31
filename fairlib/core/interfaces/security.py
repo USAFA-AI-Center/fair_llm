@@ -24,11 +24,7 @@ from fairlib.core.errors import (
     ToolInputValidationError,
     ToolInvocationError,
 )
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    ToolOutput,
-    declares_network_reach,
-)
+from fairlib.core.interfaces.tools import AbstractTool, declares_network_reach
 from fairlib.core.limits import (
     bounded,
     exact_isinstance,
@@ -53,6 +49,7 @@ from fairlib.core.sandbox import (
 )
 from fairlib.core.security_context import _bag_of
 from fairlib.core.tool_input_schema import input_wire_dump
+from fairlib.core.types import ToolOutput
 
 if TYPE_CHECKING:
     from fairlib.core.capability_bag import CapabilityBag

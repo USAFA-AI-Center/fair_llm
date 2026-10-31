@@ -9,15 +9,15 @@ import pytest
 from pydantic import BaseModel
 
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.message import Message
+from fairlib.core.types import (
+    Document,
     SideEffect,
     TextResult,
     ToolOutput,
     ToolRunContext,
 )
-from fairlib.core.message import Message
-from fairlib.core.types import Document
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.rag_tool import RAGQueryTool
 from fairlib.modules.action.tools.registry import ToolRegistry

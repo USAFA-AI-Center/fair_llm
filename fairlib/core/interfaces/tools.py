@@ -11,8 +11,6 @@ strings themselves and never hand-format error strings.
 """
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
-from enum import Enum
 from typing import (
     Any,
     Dict,
@@ -50,113 +48,7 @@ from fairlib.core.message import FINAL_ANSWER_TOOL
 from fairlib.core.sandbox import IsolationLevel, JsonValue, PathGrants
 from fairlib.core.text_hygiene import LONE_SURROGATE
 from fairlib.core.tool_input_schema import input_json_schema
-
-
-class SideEffect(Enum):
-    """The class of side effect a tool has, used to decide how to dispatch it.
-
-    A tool declares exactly one value, the most restrictive that applies. The
-    value is the dispatch-safety summary, not an enumeration of everything
-    the tool touches (that is the domain of required_capability). READ_ONLY
-    and EXTERNAL_READ are safe to run in parallel (parallel_safe is the one
-    predicate that says so); only READ_ONLY may be cached. MUTATING and
-    EXTERNAL both run sequentially and are never cached; they differ only in
-    whether the effect lands on local state or on a remote service, which
-    informs capability and security reasoning rather than dispatch.
-    EXTERNAL_READ reaches the network like EXTERNAL but is idempotent.
-    Session-stateful device tools (a PLC connection that mutates remote
-    state across calls) use EXTERNAL, not EXTERNAL_READ, even when
-    individual calls look like reads.
-
-    The rule for picking a value: if the tool mutates local state at all it
-    is MUTATING; otherwise if it reaches outward and is idempotent read-only
-    it is EXTERNAL_READ; otherwise if it only reaches outward (network, an
-    LLM, an external service) it is EXTERNAL; otherwise it is READ_ONLY.
-
-    Parallel dispatch is cooperative: the executor gathers a READ_ONLY or
-    EXTERNAL_READ group on one event loop, so an acall that blocks
-    (time.sleep, subprocess calls, synchronous HTTP or file I/O) holds the
-    loop and the group degrades to sequential cost with no error and no
-    event to say so. A tool whose body blocks must hand the blocking work to
-    a thread (asyncio.to_thread) to run in parallel with its siblings, and a
-    body handed to a thread owns every piece of state it touches: state a
-    library keeps for the whole process (a global figure stack, a shared
-    HTTP session) gets one serialization point in the tool.
-    """
-
-    READ_ONLY = "read_only"
-    MUTATING = "mutating"
-    EXTERNAL = "external"
-    EXTERNAL_READ = "external_read"
-
-    @property
-    def parallel_safe(self) -> bool:
-        """Whether calls with this side effect may run at the same time.
-
-        True for READ_ONLY and EXTERNAL_READ, False for MUTATING and EXTERNAL.
-        This is the one predicate an executor schedules by and a prompt
-        catalog renders from; read a tool's member through
-        scheduling_side_effect.
-        """
-        return self in (SideEffect.READ_ONLY, SideEffect.EXTERNAL_READ)
-
-
-class ToolOutput(BaseModel):
-    """Base class for every tool's typed output.
-
-    A tool returns an instance of its declared output_schema, which is a
-    subclass of this; an instance of a subclass of output_schema is one too.
-    The executor and AbstractTool.invoke refuse any other result with
-    ToolInvocationError, as the bounded child path does. The executor turns
-    that instance into the observation string by calling render(). The
-    default rendering is the JSON form of the model, which is readable by
-    the planner and round-trips for any consumer that wants the structured
-    value back.
-    """
-
-    def render(self) -> str:
-        """Return the observation string the planner sees for this output."""
-        return self.model_dump_json()
-
-
-class TextResult(ToolOutput):
-    """The shared output schema for a tool whose result is plain text. Its
-    rendering is the text verbatim."""
-
-    result: str
-
-    def render(self) -> str:
-        return self.result
-
-
-class WorkerSummaryResult(ToolOutput):
-    """Provenance-tagged final answer from a worker delegation.
-
-    The manager observes only the summary field via render(); provenance
-    fields travel on the typed object (and optionally via the communicator).
-    The worker's internal transcript is cleared and never enters the parent's
-    context; summary is the worker's final answer string (not a transcript).
-    """
-
-    summary: str
-    worker_name: str
-    ok: bool = True
-    parent_agent_id: str = ""
-    worker_agent_id: str = ""
-    delegation_id: str = ""
-
-    def render(self) -> str:
-        return self.summary
-
-
-class StringInput(BaseModel):
-    """The shared input schema for a tool that takes a single string.
-
-    Declare StringInput for a tool that parses its own payload: a JSON object
-    sent to it arrives in input as text.
-    """
-
-    input: str
+from fairlib.core.types import SideEffect, StringInput, ToolOutput, ToolRunContext
 
 
 def is_payload_schema(schema: object) -> bool:
@@ -248,19 +140,6 @@ def validate_network_egress_declaration(
                 f"Tool '{tool_name}' network_egress[{idx}] port must be "
                 f"in range 0..65535, got {port}"
             )
-
-
-@dataclass(frozen=True)
-class ToolRunContext:
-    """What a tool is told when an agent run starts; the argument of AbstractTool.on_run_start.
-
-    Attributes:
-        run_id: An id unique to the run (a uuid4 hex string in SimpleAgent),
-            the same for every tool of that run, for a tool that keys its
-            run-scoped state per run.
-    """
-
-    run_id: str
 
 
 class AbstractTool(ABC):

@@ -616,13 +616,13 @@ from fairlib.core.agent_config import parse_agent_document
 from fairlib.core.errors import ResourceExhaustedError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolCallPostEvent
-from fairlib.core.interfaces.llm import ModelDescription
 from fairlib.core.message import Action
 from fairlib.core.sandbox import (
     Bound,
     ComputeBounds,
     IsolationLevel,
 )
+from fairlib.core.types import ModelDescription
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.factory import AgentFactory

@@ -19,8 +19,8 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.interfaces.security import bounded_tool_request
-from fairlib.core.interfaces.tools import SideEffect, StringInput, ToolOutput
 from fairlib.core.sandbox import is_json_value
+from fairlib.core.types import SideEffect, StringInput, ToolOutput
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileTool
 from fairlib.modules.action.tools.builtin_tools.glob_tool import GlobInput, GlobTool

@@ -505,7 +505,7 @@ def test_huggingface_bind_event_bus_stores_the_bus_without_a_breaker():
     # is kept for the per-call accounting event and the identity is read
     # once from describe_config.
     from fairlib.core.event_bus import AgentEventBus
-    from fairlib.core.interfaces.llm import ModelDescription
+    from fairlib.core.types import ModelDescription
     from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
 
     bus = AgentEventBus()

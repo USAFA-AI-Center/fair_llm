@@ -301,7 +301,7 @@ def test_gpu_not_available_disables_gpu(tmp_path, monkeypatch):
 def test_an_enum_in_document_metadata_persists_as_its_value(tmp_path, monkeypatch):
     import json
 
-    from fairlib.core.interfaces.tools import SideEffect
+    from fairlib.core.types import SideEffect
 
     _install_fake_faiss(monkeypatch)
     _install_no_torch(monkeypatch)

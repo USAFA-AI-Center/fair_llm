@@ -16,7 +16,7 @@ import json
 import pytest
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.llm import ModelCapabilities, ModelDescription
+from fairlib.core.types import ModelCapabilities, ModelDescription
 from fairlib.modules.agent.factory import AgentFactory, load_agent, load_multi_agent
 
 
@@ -401,7 +401,7 @@ def test_a_removed_planner_name_is_refused_naming_the_supported_values(name) -> 
 def test_a_document_with_no_planner_record_builds_the_default_planner(
     tmp_path,
 ) -> None:
-    from fairlib.core.interfaces.planner import ReplyFormat
+    from fairlib.core.types import ReplyFormat
     from fairlib.modules.planning.react_planner import ReActPlanner
 
     config = tmp_path / "agent.json"
@@ -417,7 +417,7 @@ def test_a_document_with_no_planner_record_builds_the_default_planner(
 
 def test_a_planner_record_reads_the_reply_format_by_value() -> None:
     from fairlib.core.agent_config import parse_agent_document
-    from fairlib.core.interfaces.planner import ReplyFormat
+    from fairlib.core.types import ReplyFormat
 
     spec = parse_agent_document(
         {

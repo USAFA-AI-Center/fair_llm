@@ -14,8 +14,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from fairlib.core.errors import PlannerParseError
-from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
+from fairlib.core.types import ModelDescription
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.react_planner import ReActPlanner
 

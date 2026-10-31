@@ -5,8 +5,8 @@
 from typing import NamedTuple, Optional
 
 from fairlib.core.events import defensive_copy
-from fairlib.core.interfaces.tools import ToolOutput
 from fairlib.core.limits import bounded, exact_isinstance, limit
+from fairlib.core.types import ToolOutput
 
 __all__ = [
     "ToolCallScreeningOutcome",

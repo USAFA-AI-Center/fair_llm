@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import abc
-from enum import Enum
 from typing import TYPE_CHECKING, Any, Generic, Iterable, Mapping, Optional, Self
 
 from typing_extensions import TypeVar
@@ -12,19 +11,10 @@ from typing_extensions import TypeVar
 from fairlib.core.interfaces._read_members import checked_members
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
 from fairlib.core.message import Message
+from fairlib.core.types import SessionStatus
 
 if TYPE_CHECKING:
     from fairlib.core.base_agent import BaseAgent
-
-
-class SessionStatus(Enum):
-    """Lifecycle status for a persisted session."""
-
-    IDLE = "idle"
-    RUNNING = "running"
-    COMPLETED = "completed"
-    FAILED = "failed"
-    INTERRUPTED = "interrupted"
 
 
 CheckpointT = TypeVar(
@@ -209,5 +199,4 @@ class AbstractSessionStore(abc.ABC):
 __all__ = [
     "AbstractSessionRecord",
     "AbstractSessionStore",
-    "SessionStatus",
 ]

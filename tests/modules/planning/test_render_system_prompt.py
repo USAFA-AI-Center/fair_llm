@@ -9,9 +9,9 @@ reassemble the prompt from code and content by hand.
 
 import pytest
 
-from fairlib.core.interfaces.planner import ReplyFormat
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.types import (
+    ReplyFormat,
     SideEffect,
     StringInput,
     TextResult,

@@ -42,8 +42,8 @@ from fairlib.core.interfaces.security import (
     AbstractSecurityManager,
     bounded_tool_request,
 )
-from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.sandbox import IsolationLevel
+from fairlib.core.types import SideEffect
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools import shell_tool as shell_mod
 from fairlib.modules.action.tools.builtin_tools.shell_tool import (

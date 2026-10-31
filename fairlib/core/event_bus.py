@@ -6,8 +6,8 @@ from collections import defaultdict
 from typing import Any, Callable, Dict, List, Tuple, TypeVar
 
 from fairlib.core.errors import EventBusError
-from fairlib.core.events import FairlibEvent
-from fairlib.core.interfaces.event_bus import AbstractEventBus, SubscriptionHandle
+from fairlib.core.events import FairlibEvent, SubscriptionHandle
+from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.limits import limit
 from fairlib.core.log import get_logger
 

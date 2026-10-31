@@ -192,7 +192,7 @@ def test_faiss_store_incremental_add_filter_and_json_mapping(tmp_path, monkeypat
 
 
 def test_metadata_matches_compares_an_enum_member_as_its_value():
-    from fairlib.core.interfaces.tools import SideEffect
+    from fairlib.core.types import SideEffect
     from fairlib.modules.memory.filters import metadata_matches
 
     member = SideEffect.READ_ONLY
@@ -250,7 +250,7 @@ class _RaisesOnCompare:
 
 
 def test_a_stored_value_of_another_type_never_matches_and_is_never_compared():
-    from fairlib.core.interfaces.tools import SideEffect
+    from fairlib.core.types import SideEffect
     from fairlib.modules.memory.filters import metadata_matches
 
     member = SideEffect.READ_ONLY

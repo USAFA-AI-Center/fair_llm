@@ -17,13 +17,10 @@ from pydantic import ValidationError
 
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import AdapterError, ConfigurationError, ToolInvocationError
-from fairlib.core.interfaces.llm import (
-    AbstractChatModel,
-    ModelCapabilities,
-    ModelDescription,
-)
+from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.limits import exception_text
 from fairlib.core.message import Message
+from fairlib.core.types import ModelCapabilities, ModelDescription
 from fairlib.modules.action.tools.grading_tool import (
     GradeCodeFromRubricTool,
     GradeCodeInput,
@@ -620,8 +617,8 @@ def test_a_rate_limited_model_call_keeps_its_kind_and_retryability(case):
 @_TOOLS
 def test_the_tools_declare_their_root_and_its_read_grant(case, tool_cls, tool_input):
     """A grading tool reads its root and only its root; its contract is unchanged."""
-    from fairlib.core.interfaces.tools import SideEffect
     from fairlib.core.sandbox import PathGrants
+    from fairlib.core.types import SideEffect
 
     tool = tool_cls(_RecordingLLM(), case)
     assert tool.root == case.resolve()

@@ -16,9 +16,9 @@ from typing import Annotated, Mapping, Optional
 from pydantic import AfterValidator, BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
-from fairlib.core.interfaces.tools import ToolOutput
 from fairlib.core.limits import exact_int
 from fairlib.core.sandbox import JsonValue
+from fairlib.core.types import ToolOutput
 from fairlib.modules.action.tools._rooted import (
     RootedFileTool,
     checked_relative_path,

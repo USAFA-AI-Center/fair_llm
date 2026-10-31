@@ -21,8 +21,8 @@ from fairlib.core.interfaces.lifecycle_hooks import (
     HookResult,
     PreModelHookContext,
 )
-from fairlib.core.interfaces.planner import ReplyFormat
 from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
+from fairlib.core.types import ReplyFormat
 from fairlib.modules.planning.react_planner import ReActPlanner
 from tests.modules.planning.scripted_model import (
     ReplyModel,

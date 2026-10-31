@@ -18,7 +18,6 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Callable, Optional
 
 from fairlib.core.errors import ConfigurationError, FairlibError
-from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.json_utils import (
     MAX_QUOTED_KEY_CHARS,
 )
@@ -38,6 +37,7 @@ from fairlib.core.tool_input_schema import (
     is_json_text,
     resolve_ref,
 )
+from fairlib.core.types import SideEffect
 
 __all__ = [
     "render_schema_fields",

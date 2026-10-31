@@ -2594,7 +2594,7 @@ class TestWhichRunsCollectFiles:
 class TestAToolDispatchLeavesFilesBehind:
     def _dispatch(self, command: str) -> BoundedResult:
         from fairlib.core.interfaces.security import bounded_tool_request
-        from fairlib.core.interfaces.tools import StringInput
+        from fairlib.core.types import StringInput
         from fairlib.modules.security.sandbox_selftest import SelftestTool
 
         return BoundedRunner().run(

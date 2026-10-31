@@ -38,10 +38,6 @@ from fairlib.core.errors import (
 from fairlib.core.interfaces.tools import (
     VERIFIED_NO_AGENT_SIDE_EGRESS,
     AbstractTool,
-    SideEffect,
-    StringInput,
-    TextResult,
-    ToolOutput,
     tool_name_refusal,
 )
 from fairlib.core.sandbox import (
@@ -56,6 +52,7 @@ from fairlib.core.security_context import (
     current_security_manager,
     security_manager_scope,
 )
+from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
 from fairlib.modules.action import executor as executor_module
 from fairlib.modules.security import confinement
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
@@ -2222,7 +2219,7 @@ def test_a_blocking_declared_attribute_is_a_timed_out_finding_not_a_hung_loop():
 
 
 def test_the_suite_starts_a_run_before_each_behavioural_call_and_checks_on_run_start():
-    from fairlib.core.interfaces.tools import ToolRunContext
+    from fairlib.core.types import ToolRunContext
 
     class _RunNumbering(EchoTool):
         """Numbers its calls per run, as a grounding tool numbers its sources."""

@@ -22,9 +22,9 @@ import fairlib.core.config as config_mod
 from fairlib.conformance import ToolConformanceCase, check_tool_conformance
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.capability_bag import CapabilityBag
-from fairlib.core.interfaces.tools import AbstractTool, StringInput
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Message
-from fairlib.core.types import Document
+from fairlib.core.types import Document, StringInput
 from fairlib.modules.action.tools.advanced_calculus_tool import (
     AdvancedCalculusTool,
     CalculusInput,

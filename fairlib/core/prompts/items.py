@@ -9,12 +9,12 @@ from typing import Callable, Iterable, List, Optional
 from pydantic import BaseModel
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.limits import exact_isinstance, exact_str, type_name
 from fairlib.core.prompts.schema_render import (
     render_schema_hint,
     render_side_effect_hint,
 )
+from fairlib.core.types import SideEffect
 
 
 def entry_name(item: object) -> Optional[str]:

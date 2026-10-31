@@ -22,14 +22,11 @@ from fairlib.core.events import (
     StreamSource,
 )
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import (
-    AbstractChatModel,
-    ModelCapabilities,
-    ModelDescription,
-)
+from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message, Usage
 from fairlib.core.model_invocation import ModelInvocation, resolve_model_identity
 from fairlib.core.streaming import consume_model_stream
+from fairlib.core.types import ModelCapabilities, ModelDescription
 
 _MESSAGES = [Message(role="user", content="hello there")]
 # 10 prompt tokens at 0.001 USD each.

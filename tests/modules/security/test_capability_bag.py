@@ -21,12 +21,8 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    StringInput,
-    TextResult,
-)
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.types import SideEffect, StringInput, TextResult
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
@@ -294,13 +290,10 @@ def test_glob_respects_path_capability(tmp_path):
 
 def test_model_capability_enforced_on_planner():
     from fairlib.core.errors import CapabilityDeniedError
-    from fairlib.core.interfaces.llm import (
-        AbstractChatModel,
-        ModelCapabilities,
-        ModelDescription,
-    )
+    from fairlib.core.interfaces.llm import AbstractChatModel
     from fairlib.core.message import Message
     from fairlib.core.security_context import security_manager_scope
+    from fairlib.core.types import ModelCapabilities, ModelDescription
     from fairlib.modules.planning.react_planner import ReActPlanner
 
     class _StubLLM(AbstractChatModel):
@@ -474,13 +467,10 @@ def test_model_capability_blocks_grading_tool_ainvoke(tmp_path):
     import json
 
     from fairlib.core.errors import CapabilityDeniedError
-    from fairlib.core.interfaces.llm import (
-        AbstractChatModel,
-        ModelCapabilities,
-        ModelDescription,
-    )
+    from fairlib.core.interfaces.llm import AbstractChatModel
     from fairlib.core.message import Message
     from fairlib.core.security_context import security_manager_scope
+    from fairlib.core.types import ModelCapabilities, ModelDescription
     from fairlib.modules.action.tools.grading_tool import (
         GradeEssayFromRubricTool,
         GradeEssayInput,

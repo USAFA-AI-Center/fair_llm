@@ -40,13 +40,11 @@ from fairlib.core.events import (
     defensive_copy,
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
-from fairlib.core.interfaces.executor import AbstractToolExecutor, ToolCallResult
+from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.security import AbstractSecurityManager, dispatch_bounds
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     AbstractToolRegistry,
-    SideEffect,
-    ToolOutput,
     _declared_output,
     is_payload_schema,
     is_verified_no_agent_side_egress,
@@ -81,6 +79,7 @@ from fairlib.core.tool_input_schema import (
     validate_tool_input,
 )
 from fairlib.core.tool_observations import synthetic_tool_observation
+from fairlib.core.types import SideEffect, ToolCallResult, ToolOutput
 
 logger = get_logger(__name__)
 

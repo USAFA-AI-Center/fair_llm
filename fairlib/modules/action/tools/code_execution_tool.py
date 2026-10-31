@@ -21,9 +21,9 @@ from pydantic import AfterValidator, BaseModel, Field, model_validator
 from pydantic_core import PydanticCustomError
 
 from fairlib.core.errors import ConfigurationError, ResourceBoundExceededError
-from fairlib.core.interfaces.tools import ToolOutput
 from fairlib.core.limits import bounded
 from fairlib.core.sandbox import Bound, BoundedResult
+from fairlib.core.types import ToolOutput
 from fairlib.modules.action.tools._rooted import (
     RootedCodeTool,
     checked_relative_path,

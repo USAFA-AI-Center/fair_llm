@@ -10,12 +10,7 @@ from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    TextResult,
-    ToolOutput,
-)
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import (
     OBSERVATION_MARKER_KEY,
     Action,
@@ -25,6 +20,7 @@ from fairlib.core.message import (
     ToolCallBatch,
     observation_text,
 )
+from fairlib.core.types import SideEffect, TextResult, ToolOutput
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
@@ -140,8 +136,8 @@ async def test_batch_turn_tool_events_bucket_under_the_agent_step():
     """A batch turn's tool events carry the agent loop step, so
     TraceRecorder buckets them under that step instead of scattering them
     across step-index buckets, and call_index addresses the position."""
-    from fairlib.core.interfaces.tools import StringInput
     from fairlib.core.message import ToolCallBatch
+    from fairlib.core.types import StringInput
 
     planner = MagicMock(
         spec=AbstractPlanner, tool_registry=None, llm=None, max_actions_per_turn=None

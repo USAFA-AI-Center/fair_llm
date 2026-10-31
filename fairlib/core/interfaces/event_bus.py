@@ -10,7 +10,7 @@ emits; consumers subscribe.
 import abc
 from typing import Callable, TypeVar
 
-from fairlib.core.events import FairlibEvent
+from fairlib.core.events import FairlibEvent, SubscriptionHandle
 
 E = TypeVar("E", bound=FairlibEvent)
 
@@ -27,7 +27,7 @@ class AbstractEventBus(abc.ABC):
     @abc.abstractmethod
     def subscribe(
         self, event_type: type[E], callback: Callable[[E], None]
-    ) -> "SubscriptionHandle":
+    ) -> SubscriptionHandle:
         """Register a callback to receive events of exactly event_type.
 
         Dispatch is by exact type, not isinstance: a subscriber to a parent
@@ -48,7 +48,7 @@ class AbstractEventBus(abc.ABC):
         ...
 
     @abc.abstractmethod
-    def unsubscribe(self, handle: "SubscriptionHandle") -> None:
+    def unsubscribe(self, handle: SubscriptionHandle) -> None:
         """Remove the subscription identified by handle.
 
         Idempotent: calling twice with the same handle, or with a handle
@@ -69,29 +69,3 @@ class AbstractEventBus(abc.ABC):
         value that is not a FairlibEvent raises EventBusError.
         """
         ...
-
-
-class SubscriptionHandle:
-    """Opaque token returned from AbstractEventBus.subscribe.
-
-    Handles are equality-comparable and hashable, so they can be stored in
-    sets or dict keys. The internal representation and printable form belong
-    to the concrete bus; do not parse repr or depend on the underlying id
-    value.
-    """
-
-    __slots__ = ("_id",)
-
-    def __init__(self, id_: int) -> None:
-        self._id = id_
-
-    def __repr__(self) -> str:
-        return f"SubscriptionHandle({self._id})"
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, SubscriptionHandle):
-            return NotImplemented
-        return self._id == other._id
-
-    def __hash__(self) -> int:
-        return hash(self._id)

@@ -30,14 +30,14 @@ from fairlib.core.events import (
     ToolCallPostEvent,
     ToolCallPreEvent,
 )
-from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
-from fairlib.core.interfaces.tools import SideEffect
+from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import (
     OBSERVATION_MARKER_KEY,
     Message,
     has_marker,
     observation_text,
 )
+from fairlib.core.types import ModelDescription, SideEffect
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent

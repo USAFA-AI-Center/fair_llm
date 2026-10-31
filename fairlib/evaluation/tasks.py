@@ -18,7 +18,8 @@ from pathlib import Path
 from typing import Dict, Optional, Sequence, Tuple
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.evaluation import Checker, TaskSpec
+from fairlib.core.interfaces.evaluation import Checker
+from fairlib.core.types import TaskSpec
 from fairlib.evaluation._safe_files import _open_under
 
 __all__ = [

@@ -13,12 +13,9 @@ from typing import Any, AsyncIterator, Iterator, List, Type
 import pytest
 
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import (
-    AbstractChatModel,
-    ModelCapabilities,
-    ModelDescription,
-)
+from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import DoneReason, Message, Usage
+from fairlib.core.types import ModelCapabilities, ModelDescription
 
 
 def _final(text: str) -> str:

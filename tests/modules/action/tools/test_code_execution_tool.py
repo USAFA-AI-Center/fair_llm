@@ -40,7 +40,6 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.interfaces.security import AbstractSecurityManager
-from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.message import Action
 from fairlib.core.sandbox import (
     Bound,
@@ -53,6 +52,7 @@ from fairlib.core.sandbox import (
     is_bounded_entry_point,
 )
 from fairlib.core.security_context import security_manager_scope
+from fairlib.core.types import SideEffect
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools import code_execution_tool as cet
 from fairlib.modules.action.tools.code_execution_tool import (

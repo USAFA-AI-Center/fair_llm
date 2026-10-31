@@ -20,7 +20,7 @@ from typing import Annotated
 from pydantic import AfterValidator, BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
-from fairlib.core.interfaces.tools import ToolOutput
+from fairlib.core.types import ToolOutput
 from fairlib.modules.action.tools._rooted import (
     RootedWriteTool,
     checked_relative_path,

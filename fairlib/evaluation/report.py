@@ -48,9 +48,9 @@ from typing import (
 )
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.evaluation import _plain_name
 from fairlib.core.limits import bounded
 from fairlib.core.persistence import _read_capped, write_text_atomic
+from fairlib.core.types import _plain_name
 from fairlib.evaluation._safe_files import _open_under
 from fairlib.evaluation.runner import cell_directory
 

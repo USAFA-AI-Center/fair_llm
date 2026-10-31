@@ -14,8 +14,9 @@ import pytest
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import AbstractChatModel, ModelCapabilities
+from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
+from fairlib.core.types import ModelCapabilities
 
 
 class _GuardOnlySelf:

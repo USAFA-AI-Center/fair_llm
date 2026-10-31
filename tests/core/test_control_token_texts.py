@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import OrderedDict, UserDict, defaultdict, deque, namedtuple
 from collections.abc import Mapping
 from types import MappingProxyType
@@ -11,12 +12,9 @@ from typing import Any, AsyncIterator, Iterator, List
 import pytest
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.llm import (
-    AbstractChatModel,
-    ModelCapabilities,
-    ModelDescription,
-)
+from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
+from fairlib.core.types import ModelCapabilities, ModelDescription
 
 
 class _Undeclared(AbstractChatModel):
@@ -250,16 +248,14 @@ def test_no_declared_text_survives_in_any_field_of_random_text() -> None:
 def test_an_equal_declaration_rebuilds_no_pattern(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from fairlib.core.interfaces import llm
-
     compiled: List[str] = []
-    real = llm.re.compile
+    real = re.compile
 
     def counting(pattern: str) -> Any:
         compiled.append(pattern)
         return real(pattern)
 
-    monkeypatch.setattr(llm.re, "compile", counting)
+    monkeypatch.setattr(re, "compile", counting)
     model = _Declared()
     model.declared = frozenset({"<|im_end|>"})
     first = model._control_text_pattern()

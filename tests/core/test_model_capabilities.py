@@ -7,8 +7,8 @@ import pytest
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import ModelCapabilities
 from fairlib.core.json_utils import plain_data
+from fairlib.core.types import ModelCapabilities
 
 
 def _record(**overrides):

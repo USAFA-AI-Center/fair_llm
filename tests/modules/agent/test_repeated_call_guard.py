@@ -18,29 +18,15 @@ from fairlib.core.errors import ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import LoopGuardTrippedEvent
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.action_verifier import (
-    VerificationContext,
-    VerificationResult,
-)
 from fairlib.core.interfaces.lifecycle_hooks import (
     CallableLifecycleHooks,
     HookResult,
     PostToolHookContext,
 )
-from fairlib.core.interfaces.llm import (
-    AbstractChatModel,
-    ModelCapabilities,
-    ModelDescription,
-)
+from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    StringInput,
-    TextResult,
-    ToolOutput,
-)
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import (
     CORRECTION_MARKER_KEY,
     OBSERVATION_MARKER_KEY,
@@ -53,6 +39,16 @@ from fairlib.core.message import (
     tool_turn_violation,
 )
 from fairlib.core.tool_observations import repeated_call_note
+from fairlib.core.types import (
+    ModelCapabilities,
+    ModelDescription,
+    SideEffect,
+    StringInput,
+    TextResult,
+    ToolOutput,
+    VerificationContext,
+    VerificationResult,
+)
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileTool
 from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool

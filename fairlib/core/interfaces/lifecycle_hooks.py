@@ -28,10 +28,10 @@ from fairlib.core.events import (
     LifecycleHookEvent,
     LifecycleHookPoint,
 )
-from fairlib.core.interfaces.tools import ToolOutput
 from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import bounded, exception_text, exception_type_name
 from fairlib.core.message import Message
+from fairlib.core.types import ToolOutput
 
 
 def serialize_hook_audit_value(value: Any, *, max_len: int = 0) -> str:

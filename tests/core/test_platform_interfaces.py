@@ -406,7 +406,7 @@ def test_a_session_record_missing_a_member_is_refused_where_the_runner_resumes(
 ) -> None:
     import asyncio
 
-    from fairlib.core.interfaces.orchestration import JobStatus
+    from fairlib.core.types import JobStatus
     from fairlib.modules.orchestration import CheckpointWorkRunner, FileWorkQueue
 
     class _ForeignRecordStore(JsonSessionStore):

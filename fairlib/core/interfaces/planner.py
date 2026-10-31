@@ -1,7 +1,6 @@
 # <NOT_REVIEWED>
 import abc
 import string
-from enum import Enum
 from typing import TYPE_CHECKING, List, Optional, Tuple, Union
 
 from fairlib.core.errors import PromptConfigurationUnsupportedError
@@ -18,21 +17,6 @@ if TYPE_CHECKING:
     from fairlib.core.interfaces.llm import AbstractChatModel
     from fairlib.core.interfaces.tools import AbstractToolRegistry
     from fairlib.core.prompts.models import PromptCapture, PromptContent
-
-
-class ReplyFormat(Enum):
-    """The wire format a planner's model call is asked to write.
-
-    The planner that opens a PLANNER stream states it on the start event,
-    so a consumer chooses the stream filter for that stream from the event
-    (final_answer_stream_filter) and never reads the planner's class.
-    KEY_VALUE: the Thought / Action / tool_name / tool_input lines.
-    JSON_ACTION: one JSON object holding a thought and the action, or the
-    actions, the planner parses.
-    """
-
-    KEY_VALUE = "key_value"
-    JSON_ACTION = "json_action"
 
 
 # The labels of a KEY_VALUE reply, in the order a reply writes them.

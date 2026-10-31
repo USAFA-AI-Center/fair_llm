@@ -17,13 +17,7 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 from typing_extensions import TypeAliasType
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    StringInput,
-    TextResult,
-    ToolOutput,
-)
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Message
 from fairlib.core.prompts import (
     Example,
@@ -31,6 +25,7 @@ from fairlib.core.prompts import (
     PromptBuilder,
     RoleDefinition,
 )
+from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
 from fairlib.modules.action.tools.registry import ToolRegistry
 
 
@@ -809,7 +804,7 @@ def test_a_recursive_type_alias_renders_its_name_where_it_recurs() -> None:
 # The catalog hint of every shipped tool input schema, captured before the
 # renderer read the input JSON Schema; the rendering must not drift.
 _SHIPPED_HINTS = {
-    ("fairlib.core.interfaces.tools", "StringInput"): (
+    ("fairlib.core.types", "StringInput"): (
         "    input (string, required): no description\n"
         '    Example input: {"input": "[input]"}'
     ),

@@ -62,7 +62,7 @@ from pydantic.dataclasses import dataclass as pydantic_dataclass
 from typing_extensions import TypedDict
 
 from fairlib.core.errors import ToolInputValidationError
-from fairlib.core.interfaces.tools import AbstractTool, SideEffect, TextResult
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.prompts.schema_render import input_errors_message
 from fairlib.core.tool_input_schema import (
     ITERABLE_SCALARS,
@@ -70,6 +70,7 @@ from fairlib.core.tool_input_schema import (
     input_wire_dump,
     validate_tool_input,
 )
+from fairlib.core.types import SideEffect, TextResult
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager

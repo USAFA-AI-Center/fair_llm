@@ -10,7 +10,6 @@ from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import ModelCapabilities, ModelDescription
 from fairlib.core.message import DoneReason, Message, Usage
 from fairlib.core.model_invocation import (
     DIGEST_UNAVAILABLE,
@@ -21,6 +20,7 @@ from fairlib.core.model_invocation import (
     resolve_model_identity,
     stream_budget_scope,
 )
+from fairlib.core.types import ModelCapabilities, ModelDescription
 
 
 def _describe() -> ModelDescription:

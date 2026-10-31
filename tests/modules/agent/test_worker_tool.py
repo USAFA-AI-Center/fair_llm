@@ -27,8 +27,8 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.tools import SideEffect, WorkerSummaryResult
 from fairlib.core.message import Action
+from fairlib.core.types import SideEffect, WorkerSummaryResult
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.worker_tool import WorkerAgentTool, WorkerSubtaskInput
@@ -60,7 +60,8 @@ def _wired(tool, communicator):
     """Wire tool's summary communicator the one way fairlib does, through build_worker_manager."""
     from unittest.mock import MagicMock
 
-    from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+    from fairlib.core.interfaces.llm import AbstractChatModel
+    from fairlib.core.types import ModelDescription
     from fairlib.modules.agent.worker_manager import build_worker_manager
 
     llm = MagicMock(spec=AbstractChatModel)
@@ -483,7 +484,8 @@ def test_attenuation_rejects_widening_worker_bag():
 
 def test_attenuation_installs_child_bag_on_worker_executor():
     from fairlib.core.capability_bag import CapabilityBag
-    from fairlib.core.interfaces.tools import AbstractTool, StringInput, TextResult
+    from fairlib.core.interfaces.tools import AbstractTool
+    from fairlib.core.types import StringInput, TextResult
     from fairlib.modules.action.executor import ToolExecutor
     from fairlib.modules.action.tools.registry import ToolRegistry
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
@@ -531,7 +533,8 @@ def test_attenuation_installs_child_bag_on_worker_executor():
 def test_attenuation_does_not_mutate_shared_parent_security_manager():
     """Regression: child bag install must not rewrite the parent's grants."""
     from fairlib.core.capability_bag import CapabilityBag
-    from fairlib.core.interfaces.tools import AbstractTool, StringInput, TextResult
+    from fairlib.core.interfaces.tools import AbstractTool
+    from fairlib.core.types import StringInput, TextResult
     from fairlib.modules.action.executor import ToolExecutor
     from fairlib.modules.action.tools.registry import ToolRegistry
     from fairlib.modules.agent.worker_manager import _propagate_security_manager
@@ -600,13 +603,15 @@ def test_failed_delegation_still_clears_worker_memory():
 def test_default_requested_bag_empty_paths_hosts_and_worker_model():
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.errors import CapabilityAttenuationError
-    from fairlib.core.interfaces.llm import (
-        AbstractChatModel,
+    from fairlib.core.interfaces.llm import AbstractChatModel
+    from fairlib.core.interfaces.tools import AbstractTool
+    from fairlib.core.message import Message
+    from fairlib.core.types import (
         ModelCapabilities,
         ModelDescription,
+        StringInput,
+        TextResult,
     )
-    from fairlib.core.interfaces.tools import AbstractTool, StringInput, TextResult
-    from fairlib.core.message import Message
     from fairlib.modules.action.executor import ToolExecutor
     from fairlib.modules.action.tools.registry import ToolRegistry
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
@@ -753,7 +758,8 @@ def test_build_worker_manager_does_not_mutate_caller_security_manager():
     from unittest.mock import MagicMock
 
     from fairlib.core.capability_bag import CapabilityBag
-    from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+    from fairlib.core.interfaces.llm import AbstractChatModel
+    from fairlib.core.types import ModelDescription
     from fairlib.modules.agent.worker_manager import build_worker_manager
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
@@ -791,13 +797,10 @@ def test_bare_baseagent_model_attenuation_binds_ambient_scope():
     """Bare BaseAgent workers must run under the child model bag."""
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.errors import CapabilityDeniedError
-    from fairlib.core.interfaces.llm import (
-        AbstractChatModel,
-        ModelCapabilities,
-        ModelDescription,
-    )
+    from fairlib.core.interfaces.llm import AbstractChatModel
     from fairlib.core.message import Message
     from fairlib.core.security_context import security_manager_scope
+    from fairlib.core.types import ModelCapabilities, ModelDescription
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
     class _StubLLM(AbstractChatModel):
@@ -872,7 +875,8 @@ def test_nested_worker_cannot_recover_tool_absent_from_delegator():
     """Grandchild must not obtain a tool the intermediate worker never held."""
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.errors import CapabilityAttenuationError
-    from fairlib.core.interfaces.tools import AbstractTool, StringInput, TextResult
+    from fairlib.core.interfaces.tools import AbstractTool
+    from fairlib.core.types import StringInput, TextResult
     from fairlib.modules.action.executor import ToolExecutor
     from fairlib.modules.action.tools.registry import ToolRegistry
     from fairlib.modules.agent.worker_manager import _wire_isolation, _worker_ceilings
@@ -1034,7 +1038,8 @@ def test_a_fresh_child_manager_publishes_on_the_worker_executor_bus():
 def _mock_manager_llm():
     from unittest.mock import MagicMock
 
-    from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+    from fairlib.core.interfaces.llm import AbstractChatModel
+    from fairlib.core.types import ModelDescription
 
     llm = MagicMock(spec=AbstractChatModel)
     llm.describe_config.return_value = ModelDescription(

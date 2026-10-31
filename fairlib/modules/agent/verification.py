@@ -10,11 +10,7 @@ from fairlib.core.errors import (
     FairlibError,
 )
 from fairlib.core.events import ActionVerificationEvent, defensive_copy
-from fairlib.core.interfaces.action_verifier import (
-    ActionVerifier,
-    VerificationContext,
-    VerificationResult,
-)
+from fairlib.core.interfaces.action_verifier import ActionVerifier
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.limits import (
     exact_isinstance,
@@ -23,6 +19,7 @@ from fairlib.core.limits import (
     type_name,
 )
 from fairlib.core.tool_observations import rejected_tool_observation
+from fairlib.core.types import VerificationContext, VerificationResult
 from fairlib.modules.agent.screening import (
     ToolCallScreeningOutcome,
     bound_feedback,

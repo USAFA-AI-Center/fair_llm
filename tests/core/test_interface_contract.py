@@ -8,9 +8,14 @@ a type subscript or an f-string is left to review.
 tests/core/interface_contract_allowed.txt lists the violations still in the
 tree. A new violation fails, a listed line that no longer exists fails, and an
 unsorted or duplicated list fails.
+
+A second walk holds the import paths: a name is read through an interface module
+only when that module defines it or holds it from a sibling interface, so a value
+type an interface merely imports for its signatures is read from its own home.
 """
 
 import ast
+import re
 from collections import Counter
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
@@ -20,8 +25,15 @@ from typing import Any
 
 import pytest
 
-INTERFACES = Path(__file__).resolve().parents[2] / "fairlib" / "core" / "interfaces"
+REPOSITORY = Path(__file__).resolve().parents[2]
+INTERFACES = REPOSITORY / "fairlib" / "core" / "interfaces"
 ALLOWED = Path(__file__).with_name("interface_contract_allowed.txt")
+SOURCE_TREES = ("fairlib", "tests", "demos", "tutorials")
+INTERFACE_PACKAGE = "fairlib.core.interfaces"
+# An import written inside a string: source a test or a tool writes to a file.
+_EMBEDDED_IMPORT = re.compile(
+    r"from\s+fairlib\.core\.interfaces\.(\w+)\s+import\s+(\([^)]*\)|[^\n]*)"
+)
 
 # Plain sync members a contract keeps on purpose, because they are pure and do no
 # I/O. Each key is file::qualname and each value is a one-line reason. It stays
@@ -585,6 +597,163 @@ def _module_violations(
                 yield imported, "private-name"
         elif not _is_docstring(statement):
             yield MODULE, "module-statement"
+
+
+def _imported_module(statement: ast.ImportFrom, file: str) -> str:
+    """Return the dotted module a from-import reads, a relative one resolved against file."""
+    if not statement.level:
+        return statement.module or ""
+    package = file.split("/")[:-1]
+    base = package[: len(package) - statement.level + 1]
+    return ".".join([*base, *([statement.module] if statement.module else [])])
+
+
+def _contract_names(file: str, tree: ast.Module) -> frozenset[str]:
+    """Return what an interface module may be read for: its own names and its siblings' contracts.
+
+    Its own are its classes, functions and assignments. An import from anywhere else
+    does not count: that name is read from where it lives.
+    """
+    names: set[str] = set()
+    for statement in _module_statements(tree):
+        if isinstance(statement, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            names.add(statement.name)
+        elif isinstance(statement, ast.ImportFrom):
+            module = _imported_module(statement, f"fairlib/core/interfaces/{file}")
+            if module.startswith(f"{INTERFACE_PACKAGE}."):
+                names.update(alias.asname or alias.name for alias in statement.names)
+        else:
+            names.update(_bound_names(statement))
+    return frozenset(names)
+
+
+def _dotted(node: ast.expr) -> str:
+    """Return the text of a plain dotted read: a.b.c gives a.b.c, and f().c nothing."""
+    parts: list[str] = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    return ".".join([node.id, *reversed(parts)]) if isinstance(node, ast.Name) else ""
+
+
+def _own_nodes(scope: ast.AST) -> Iterator[ast.AST]:
+    """Yield the nodes of a scope, a nested function's body left to that function."""
+    pending = list(ast.iter_child_nodes(scope))
+    while pending:
+        node = pending.pop()
+        yield node
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            pending.extend(ast.iter_child_nodes(node))
+
+
+def _interface_module_bindings(scope: ast.AST, file: str) -> dict[str, str]:
+    """Return what a scope's imports bind to an interface module: the bound text and the module.
+
+    from fairlib.core.interfaces import llm binds llm, and
+    import fairlib.core.interfaces.llm binds its whole dotted path.
+    """
+    bindings: dict[str, str] = {}
+    prefix = f"{INTERFACE_PACKAGE}."
+    for node in _own_nodes(scope):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.startswith(prefix):
+                    stem = alias.name.removeprefix(prefix)
+                    bindings[alias.asname or alias.name] = stem
+        elif (
+            isinstance(node, ast.ImportFrom)
+            and _imported_module(node, file) == INTERFACE_PACKAGE
+        ):
+            for alias in node.names:
+                bindings[alias.asname or alias.name] = alias.name
+    return bindings
+
+
+def _reads_of_interface_names(
+    file: str, tree: ast.Module
+) -> Iterator[tuple[int, str, str]]:
+    """Yield the line, interface module and name of each read a file makes through a module.
+
+    Five forms read a name: a from-import, an attribute of an imported module, a
+    from-import written inside a string (source a test or a tool writes to a file),
+    a dotted path in a string (a patch target) and a name-to-module entry of a dict
+    literal (a lazy export map). A read made through importlib is left to review.
+    """
+    prefix = f"{INTERFACE_PACKAGE}."
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            module = _imported_module(node, file)
+            if module.startswith(prefix):
+                stem = module.removeprefix(prefix)
+                for alias in node.names:
+                    yield node.lineno, stem, alias.name
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            for stem, listed in _EMBEDDED_IMPORT.findall(node.value):
+                for item in listed.strip("()").split(","):
+                    name = item.split("#")[0].split(" as ")[0].strip()
+                    if name:
+                        yield node.lineno, stem, name
+            text = node.value.removeprefix(prefix)
+            if text != node.value and text.count(".") == 1 and text.isascii():
+                stem, name = text.split(".")
+                if stem.isidentifier() and name.isidentifier():
+                    yield node.lineno, stem, name
+        elif isinstance(node, ast.Dict):
+            for key, value in zip(node.keys, node.values):
+                if _is_text(value) and _is_text(key):
+                    text = str(ast.literal_eval(value))
+                    stem = text.removeprefix(prefix)
+                    if stem != text and stem.isidentifier():
+                        yield key.lineno, stem, str(ast.literal_eval(key))
+    scopes = (
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    )
+    for scope in [tree, *scopes]:
+        bindings = _interface_module_bindings(scope, file)
+        if bindings:
+            for node in ast.walk(scope):
+                if isinstance(node, ast.Attribute):
+                    stem = bindings.get(_dotted(node.value))
+                    if stem is not None and not _is_dunder(node.attr):
+                        yield node.lineno, stem, node.attr
+
+
+def reads_through_interfaces(
+    sources: Mapping[str, str], interfaces: Mapping[str, str]
+) -> list[str]:
+    """Return a line for each read of a name through an interface module that does not hold it.
+
+    Sources map a path relative to the repository to its text. Interfaces are read
+    as read_interface_sources returns them, and a module not among them holds
+    nothing, so a read through a deleted module is reported too.
+    """
+    defined = {
+        file.removesuffix(".py").replace("/", "."): _contract_names(
+            file, ast.parse(text)
+        )
+        for file, text in interfaces.items()
+    }
+    return sorted(
+        f"{file}:{line}: {INTERFACE_PACKAGE}.{stem}.{name}"
+        for file, text in sources.items()
+        for line, stem, name in _reads_of_interface_names(file, ast.parse(text))
+        if name not in defined.get(stem, frozenset())
+    )
+
+
+def read_source_trees(root: Path = REPOSITORY) -> dict[str, str]:
+    """Return every Python file of the source trees by its path relative to root.
+
+    This file is left out: its planted snippets read the stale paths on purpose.
+    """
+    return {
+        path.relative_to(root).as_posix(): path.read_text("utf-8")
+        for tree in SOURCE_TREES
+        for path in sorted((root / tree).rglob("*.py"))
+        if path != Path(__file__).resolve()
+    }
 
 
 def violations_in(
@@ -1609,3 +1778,177 @@ def test_every_sync_exemption_names_a_sync_member_with_a_one_line_reason() -> No
     assert stale_sync_exemptions(read_interface_sources(), SYNC_BY_CONTRACT) == []
     for reason in SYNC_BY_CONTRACT.values():
         assert reason.strip() and "\n" not in reason
+
+
+THROUGH_INTERFACE = {
+    "tools.py": "from fairlib.core.types import SideEffect\n"
+    "from fairlib.core.interfaces.base import Sibling\n"
+    "from .base import Other as Renamed\n"
+    "class AbstractTool(ABC):\n    pass\n"
+    "LIMIT: int = 1\n"
+}
+
+
+@pytest.mark.parametrize(
+    ("source", "file"),
+    [
+        pytest.param(
+            "from fairlib.core.interfaces.tools import SideEffect\n",
+            "sample.py",
+            id="from-import",
+        ),
+        pytest.param(
+            "def f():\n    from fairlib.core.interfaces.tools import SideEffect\n",
+            "sample.py",
+            id="from-import in a function",
+        ),
+        pytest.param(
+            "if TYPE_CHECKING:\n    from fairlib.core.interfaces.tools import SideEffect\n",
+            "sample.py",
+            id="from-import under type checking",
+        ),
+        pytest.param(
+            "from .tools import SideEffect\n",
+            "fairlib/core/interfaces/llm.py",
+            id="relative sibling",
+        ),
+        pytest.param(
+            "from ..interfaces.tools import SideEffect\n",
+            "fairlib/core/sub/events.py",
+            id="relative through the package",
+        ),
+        pytest.param(
+            "from fairlib.core.interfaces.gone import SideEffect\n",
+            "sample.py",
+            id="module that no longer exists",
+        ),
+        pytest.param(
+            "from fairlib.core.interfaces import tools\ntools.SideEffect\n",
+            "sample.py",
+            id="attribute of a module from the package",
+        ),
+        pytest.param(
+            "import fairlib.core.interfaces.tools as t\nt.SideEffect\n",
+            "sample.py",
+            id="attribute of an aliased module",
+        ),
+        pytest.param(
+            "import fairlib.core.interfaces.tools\n"
+            "fairlib.core.interfaces.tools.SideEffect\n",
+            "sample.py",
+            id="attribute of the dotted module",
+        ),
+        pytest.param(
+            "def f():\n"
+            "    from fairlib.core.interfaces import tools\n"
+            "    tools.SideEffect\n",
+            "sample.py",
+            id="attribute of a module imported in a function",
+        ),
+        pytest.param(
+            'patch("fairlib.core.interfaces.tools.SideEffect")\n',
+            "sample.py",
+            id="dotted string",
+        ),
+        pytest.param(
+            'SOURCE = """\nfrom fairlib.core.interfaces.tools import SideEffect\n"""\n',
+            "sample.py",
+            id="import written in a string",
+        ),
+        pytest.param(
+            'SOURCE = """\nfrom fairlib.core.interfaces.tools import (\n'
+            '    AbstractTool,\n    SideEffect as Effect,  # a note\n)\n"""\n',
+            "sample.py",
+            id="parenthesized import written in a string",
+        ),
+        pytest.param(
+            'SOURCE = f"""\nfrom fairlib.core.interfaces.tools import SideEffect\n{1}"""\n',
+            "sample.py",
+            id="import written in an f-string",
+        ),
+        pytest.param(
+            '_LAZY = {"SideEffect": "fairlib.core.interfaces.tools"}\n',
+            "sample.py",
+            id="lazy export map entry",
+        ),
+    ],
+)
+def test_a_planted_read_through_an_interface_is_reported(
+    source: str, file: str
+) -> None:
+    found = reads_through_interfaces({file: source}, THROUGH_INTERFACE)
+    assert len(found) == 1, found
+    assert found[0].startswith(f"{file}:")
+    assert found[0].endswith(".SideEffect")
+
+
+def test_a_star_import_through_an_interface_is_reported() -> None:
+    source = "from fairlib.core.interfaces.tools import *\n"
+    assert reads_through_interfaces({"sample.py": source}, THROUGH_INTERFACE) == [
+        "sample.py:1: fairlib.core.interfaces.tools.*"
+    ]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param(
+            "from fairlib.core.interfaces.tools import AbstractTool, LIMIT\n",
+            id="names the module defines",
+        ),
+        pytest.param(
+            "from fairlib.core.types import SideEffect\n", id="the value type's home"
+        ),
+        pytest.param(
+            "from fairlib.core.interfaces.tools import Sibling, Renamed\n",
+            id="contracts the module holds from a sibling interface",
+        ),
+        pytest.param(
+            "from fairlib.core.interfaces import tools\ntools.AbstractTool\n",
+            id="attribute the module defines",
+        ),
+        pytest.param(
+            "import fairlib.core.interfaces.tools as t\nt.__name__\n",
+            id="dunder attribute",
+        ),
+        pytest.param(
+            "def f():\n"
+            "    from fairlib.core.interfaces import tools\n"
+            "    tools.AbstractTool\n"
+            "def g(tools):\n"
+            "    tools.SideEffect\n",
+            id="a parameter named like a module another function imported",
+        ),
+        pytest.param(
+            'patch("fairlib.core.interfaces.tools.AbstractTool")\n',
+            id="dotted string to a defined name",
+        ),
+        pytest.param(
+            '"""See fairlib.core.interfaces.tools.SideEffect in prose."""\n',
+            id="prose in a docstring",
+        ),
+        pytest.param(
+            'SOURCE = """\nfrom fairlib.core.interfaces.tools import (\n'
+            '    AbstractTool,\n    LIMIT,\n)\n"""\n',
+            id="import written in a string of names the module defines",
+        ),
+        pytest.param(
+            '_LAZY = {"AbstractTool": "fairlib.core.interfaces.tools"}\n',
+            id="lazy export map entry to a defined name",
+        ),
+        pytest.param(
+            '_LAZY = {"SideEffect": "fairlib.core.types"}\n',
+            id="lazy export map entry to the home",
+        ),
+    ],
+)
+def test_a_read_of_what_the_module_defines_is_not_reported(source: str) -> None:
+    assert reads_through_interfaces({"sample.py": source}, THROUGH_INTERFACE) == []
+
+
+def test_no_source_reads_a_name_through_an_interface_that_does_not_define_it() -> None:
+    sources = read_source_trees()
+    assert "fairlib/__init__.py" in sources
+    assert "tests/test_public_api.py" in sources
+    found = reads_through_interfaces(sources, read_interface_sources())
+    assert not found, "\n".join(found)

@@ -13,15 +13,11 @@ from fairlib.core.errors import BudgetExceededError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelStreamEndEvent, StreamSource
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import (
-    AbstractChatModel,
-    ModelCapabilities,
-    ModelDescription,
-)
-from fairlib.core.interfaces.planner import ReplyFormat
+from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import DoneReason, FinalAnswer, Message, ToolCallBatch, Usage
 from fairlib.core.model_invocation import StreamBudgetHold
 from fairlib.core.streaming import StreamResult, consume_model_stream
+from fairlib.core.types import ModelCapabilities, ModelDescription, ReplyFormat
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.react_planner import ReActPlanner
 

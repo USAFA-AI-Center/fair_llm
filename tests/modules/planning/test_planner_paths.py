@@ -32,10 +32,10 @@ from fairlib.core.events import (
     PlannerParseErrorEvent,
     ToolCallPreEvent,
 )
-from fairlib.core.interfaces.planner import ReplyFormat
-from fairlib.core.interfaces.tools import AbstractTool, SideEffect, TextResult
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import FinalAnswer, Message, ToolCallBatch
 from fairlib.core.tool_input_schema import action_json_schema
+from fairlib.core.types import ReplyFormat, SideEffect, TextResult
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
@@ -501,7 +501,7 @@ def test_a_decline_reason_is_bounded_and_a_non_text_one_is_named_by_type(
 def test_options_declared_in_a_collection_that_is_not_a_frozenset_declare_nothing(
     declared,
 ):
-    from fairlib.core.interfaces.llm import ModelCapabilities
+    from fairlib.core.types import ModelCapabilities
 
     class _Loose(SchemaReplyModel):
         def get_model_capabilities(self) -> Any:

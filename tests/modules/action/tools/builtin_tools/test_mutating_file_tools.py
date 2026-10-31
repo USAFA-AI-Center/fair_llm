@@ -15,7 +15,7 @@ from typing import Tuple, Union
 import pytest
 
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
-from fairlib.core.interfaces.tools import SideEffect, ToolOutput
+from fairlib.core.types import SideEffect, ToolOutput
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.edit_file import (
     EditFileInput,

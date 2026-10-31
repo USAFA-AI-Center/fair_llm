@@ -29,13 +29,14 @@ from fairlib.core.events import (
     ModelStreamStartEvent,
     PlannerParseErrorEvent,
     ResponseRepeatEvent,
+    SubscriptionHandle,
     ToolBatchScheduledEvent,
     ToolCallPostEvent,
     ToolCallPreEvent,
     ToolCallRetryEvent,
     TruncatedFinalAnswerEvent,
 )
-from fairlib.core.interfaces.event_bus import AbstractEventBus, SubscriptionHandle
+from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.trace import (
     AbstractAgentRunTrace,
     AbstractTraceEventRecord,

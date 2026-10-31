@@ -18,8 +18,8 @@ from fairlib.core.events import (
     ToolBatchScheduledEvent,
     Verdict,
 )
-from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.message import Message
+from fairlib.core.types import SideEffect
 
 
 def _msg(role="user", content="x", importance="normal"):
@@ -330,7 +330,7 @@ class TestToolCallEventStepAndCallIndex:
 
     def test_step_accepts_none_for_direct_drives(self):
         from fairlib.core.events import ToolCallPostEvent, ToolCallPreEvent
-        from fairlib.core.interfaces.tools import TextResult
+        from fairlib.core.types import TextResult
 
         pre = ToolCallPreEvent(step=None, tool_name="t", tool_input="x", call_index=2)
         post = ToolCallPostEvent(
@@ -829,7 +829,7 @@ class TestToolCallPostEventOutput:
         return ToolCallPostEvent(**fields)
 
     def test_a_succeeded_event_carries_its_tool_output(self) -> None:
-        from fairlib.core.interfaces.tools import TextResult
+        from fairlib.core.types import TextResult
 
         output = TextResult(result="obs")
         assert self._post(output=output).output is output
@@ -845,7 +845,7 @@ class TestToolCallPostEventOutput:
 
     def test_a_failed_event_with_an_output_is_refused(self) -> None:
         from fairlib.core.errors import ConfigurationError
-        from fairlib.core.interfaces.tools import TextResult
+        from fairlib.core.types import TextResult
 
         with pytest.raises(ConfigurationError, match="failed"):
             self._post(succeeded=False, output=TextResult(result="obs"))

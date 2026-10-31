@@ -4,6 +4,7 @@
 Events are frozen dataclasses subclassing FairlibEvent, so a subscriber
 cannot mutate what other subscribers see. Verdict, the validator return
 type, lives here next to the validator-retry event.
+SubscriptionHandle, what a bus returns from subscribe, lives here too.
 """
 
 import copy
@@ -12,8 +13,6 @@ from enum import Enum
 from typing import TYPE_CHECKING, Awaitable, Callable, Optional
 
 from fairlib.core.errors import FairlibError
-from fairlib.core.interfaces.planner import ReplyFormat
-from fairlib.core.interfaces.tools import SideEffect, ToolOutput
 from fairlib.core.limits import exact_isinstance, type_name
 from fairlib.core.message import Message, Role, Usage
 from fairlib.core.prompts.models import PromptContent
@@ -23,11 +22,13 @@ from fairlib.core.sandbox import (
     IsolationLevel,
     isolation_satisfies,
 )
+from fairlib.core.types import ReplyFormat, SideEffect, ToolOutput
 
 if TYPE_CHECKING:
     from fairlib.core.budget import BudgetScope
 
 __all__ = [
+    "SubscriptionHandle",
     "ChatTemplateFallbackEvent",
     "ChatTemplateFallbackReason",
     "ActionVerificationEvent",
@@ -121,6 +122,32 @@ class LifecycleHookAction(Enum):
     PROCEED = "proceed"
     MODIFY = "modify"
     VETO = "veto"
+
+
+class SubscriptionHandle:
+    """Opaque token returned from AbstractEventBus.subscribe.
+
+    Handles are equality-comparable and hashable, so they can be stored in
+    sets or dict keys. The internal representation and printable form belong
+    to the concrete bus; do not parse repr or depend on the underlying id
+    value.
+    """
+
+    __slots__ = ("_id",)
+
+    def __init__(self, id_: int) -> None:
+        self._id = id_
+
+    def __repr__(self) -> str:
+        return f"SubscriptionHandle({self._id})"
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, SubscriptionHandle):
+            return NotImplemented
+        return self._id == other._id
+
+    def __hash__(self) -> int:
+        return hash(self._id)
 
 
 @dataclass(frozen=True)

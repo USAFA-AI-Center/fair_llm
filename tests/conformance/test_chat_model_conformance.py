@@ -24,13 +24,10 @@ from fairlib.conformance import (
 from fairlib.conformance.chat_models import _CHECKS
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import (
-    AbstractChatModel,
-    ModelCapabilities,
-    ModelDescription,
-)
+from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import DoneReason, Message, Usage
 from fairlib.core.security_context import enforce_model_capability_for_llm
+from fairlib.core.types import ModelCapabilities, ModelDescription
 
 # The usage of the reply billed_failure_accounting has the fake refuse.
 _BILLED_USAGE = Usage(prompt_tokens=1000, completion_tokens=50)

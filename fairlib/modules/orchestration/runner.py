@@ -16,12 +16,8 @@ from typing import Optional
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import ConfigurationError, FairlibError, LeaseLostError
-from fairlib.core.interfaces.orchestration import AbstractWorkQueue, JobRecord
-from fairlib.core.interfaces.session import (
-    AbstractSessionRecord,
-    AbstractSessionStore,
-    SessionStatus,
-)
+from fairlib.core.interfaces.orchestration import AbstractWorkQueue
+from fairlib.core.interfaces.session import AbstractSessionRecord, AbstractSessionStore
 from fairlib.core.limits import (
     exact_isinstance,
     exact_str,
@@ -29,6 +25,7 @@ from fairlib.core.limits import (
     exception_type_name,
     type_name,
 )
+from fairlib.core.types import JobRecord, SessionStatus
 from fairlib.modules.orchestration.limits import (
     backoff_for_attempt,
     orchestration_limits,

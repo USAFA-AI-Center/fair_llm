@@ -202,7 +202,7 @@ def test_chromadb_similarity_search_handles_empty_results(monkeypatch):
 
 
 def test_chromadb_add_documents_writes_an_enum_in_metadata_as_its_value(monkeypatch):
-    from fairlib.core.interfaces.tools import SideEffect
+    from fairlib.core.types import SideEffect
 
     _install_fake_chromadb(monkeypatch)
     client = _FakeClient()
@@ -219,7 +219,7 @@ def test_chromadb_add_documents_writes_an_enum_in_metadata_as_its_value(monkeypa
 
 
 def test_chromadb_similarity_search_sends_an_enum_filter_as_its_value(monkeypatch):
-    from fairlib.core.interfaces.tools import SideEffect
+    from fairlib.core.types import SideEffect
 
     _install_fake_chromadb(monkeypatch)
     client = _FakeClient()

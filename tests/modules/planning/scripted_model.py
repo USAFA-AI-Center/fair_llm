@@ -10,18 +10,16 @@ from pydantic import BaseModel, Field
 
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.event_bus import AbstractEventBus
-from fairlib.core.interfaces.llm import (
-    AbstractChatModel,
+from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.message import FinalAnswer, Message, ToolCallBatch
+from fairlib.core.types import (
     ModelCapabilities,
     ModelDescription,
-)
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
     SideEffect,
     TextResult,
     ToolOutput,
 )
-from fairlib.core.message import FinalAnswer, Message, ToolCallBatch
 from fairlib.modules.action.tools.registry import ToolRegistry
 
 # A one-message history, for a planner call that is not the first turn.

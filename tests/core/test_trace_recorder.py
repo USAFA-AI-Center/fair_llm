@@ -98,8 +98,8 @@ def test_an_enum_in_run_trace_metadata_saves_as_its_value(tmp_path):
 
 
 def test_an_enum_dict_key_is_traced_as_its_value():
-    from fairlib.core.interfaces.tools import SideEffect
     from fairlib.core.trace import _to_trace_payload
+    from fairlib.core.types import SideEffect
 
     assert _to_trace_payload({SideEffect.READ_ONLY: 1}) == {"read_only": 1}
 
@@ -291,7 +291,8 @@ def test_a_traced_run_records_a_refused_reply_as_one_parse_error_event():
 
     from pydantic import BaseModel
 
-    from fairlib.core.interfaces.tools import AbstractTool, SideEffect, TextResult
+    from fairlib.core.interfaces.tools import AbstractTool
+    from fairlib.core.types import SideEffect, TextResult
     from fairlib.modules.action.executor import ToolExecutor
     from fairlib.modules.action.tools.registry import ToolRegistry
     from fairlib.modules.agent.simple_agent import SimpleAgent
@@ -391,7 +392,7 @@ def test_a_post_events_typed_output_is_traced_as_json_data(tmp_path):
     import json
 
     from fairlib.core.events import ToolCallPostEvent
-    from fairlib.core.interfaces.tools import ToolOutput
+    from fairlib.core.types import ToolOutput
 
     class _RunResult(ToolOutput):
         exit_code: int

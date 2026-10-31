@@ -8,10 +8,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic_core import PydanticCustomError
 
 from fairlib.core.errors import ToolInputValidationError, ToolInvocationError
-from fairlib.core.interfaces.tools import AbstractTool, SideEffect, ToolOutput
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import bounded, exception_text, exception_type_name
 from fairlib.core.optional_deps import missing_extra_error
 from fairlib.core.sandbox import IsolationLevel
+from fairlib.core.types import SideEffect, ToolOutput
 
 try:
     import sympy

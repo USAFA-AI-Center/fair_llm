@@ -9,7 +9,7 @@ from typing import Callable, Dict, Optional, Tuple
 import pytest
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.evaluation import TaskSpec
+from fairlib.core.types import TaskSpec
 from fairlib.evaluation.composition import _TOOLS, GridComposition
 from fairlib.evaluation.runner import _fresh_workspace
 from fairlib.evaluation.tasks import (

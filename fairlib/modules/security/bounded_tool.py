@@ -36,11 +36,12 @@ from fairlib.core.errors import (
     ToolInputValidationError,
     ToolInvocationError,
 )
-from fairlib.core.interfaces.tools import AbstractTool, ToolOutput
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import exception_text, type_name
 from fairlib.core.sandbox import JsonValue, bounded_entry_point
 from fairlib.core.security_context import reset_security_manager, set_security_manager
 from fairlib.core.tool_input_schema import validate_tool_input
+from fairlib.core.types import ToolOutput
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.security import AbstractSecurityManager

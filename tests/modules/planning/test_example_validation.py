@@ -13,16 +13,16 @@ from pydantic import BaseModel, Field
 
 import fairlib.modules.planning.key_value_reply as kv
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.planner import ReplyFormat
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.prompts import Example, PromptBuilder
+from fairlib.core.prompts.models import PromptContent
+from fairlib.core.types import (
+    ReplyFormat,
     SideEffect,
     StringInput,
     TextResult,
     ToolOutput,
 )
-from fairlib.core.prompts import Example, PromptBuilder
-from fairlib.core.prompts.models import PromptContent
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.example_turns import (
     json_example_turns,

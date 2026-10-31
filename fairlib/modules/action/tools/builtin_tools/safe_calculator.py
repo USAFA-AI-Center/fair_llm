@@ -7,12 +7,9 @@ import operator as op
 from pydantic import BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    ToolOutput,
-)
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import exception_text
+from fairlib.core.types import SideEffect, ToolOutput
 
 
 class CalculatorInput(BaseModel):

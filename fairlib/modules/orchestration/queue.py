@@ -34,11 +34,7 @@ from fairlib.core.events import (
     JobReleasedEvent,
     JobRestartEvent,
 )
-from fairlib.core.interfaces.orchestration import (
-    AbstractWorkQueue,
-    JobRecord,
-    JobStatus,
-)
+from fairlib.core.interfaces.orchestration import AbstractWorkQueue
 from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import (
     exact_isinstance,
@@ -60,6 +56,7 @@ from fairlib.core.persistence import (
     write_text_atomic,
 )
 from fairlib.core.posix_file_lock import PosixFileLock
+from fairlib.core.types import JobRecord, JobStatus
 from fairlib.modules.orchestration.limits import (
     backoff_for_attempt,
     orchestration_limits,

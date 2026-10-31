@@ -10,44 +10,9 @@ behind AbstractWorkQueue so a networked store can replace the file backend.
 from __future__ import annotations
 
 import abc
-from dataclasses import dataclass
-from enum import Enum
 from typing import Any, Mapping, Optional, Sequence
 
-
-class JobStatus(Enum):
-    """Lifecycle of one queued job."""
-
-    PENDING = "pending"
-    CLAIMED = "claimed"
-    SUCCEEDED = "succeeded"
-    FAILED = "failed"
-
-
-@dataclass(frozen=True)
-class JobRecord:
-    """One durable work item in the orchestration queue.
-
-    result is the answer the run returned when the job succeeded; it is None
-    while the job is pending or claimed and on every failed record, so a
-    caller reads what a finished job produced from the queue, not from the
-    agent that ran it.
-    """
-
-    job_id: str
-    payload: Mapping[str, Any]
-    status: JobStatus = JobStatus.PENDING
-    attempt: int = 0
-    worker_id: Optional[str] = None
-    last_error: Optional[str] = None
-    lineage: tuple[str, ...] = ()
-    # Monotonic claim fence: reclaim issues a new token; prior workers must
-    # stop when confirm_claim / complete rejects the stale token.
-    lease_token: Optional[str] = None
-    # Set when the job returns to pending after a crash/reclaim; consumed once.
-    restart_reason: Optional[str] = None
-    restart_backoff_seconds: Optional[float] = None
-    result: Optional[str] = None
+from fairlib.core.types import JobRecord, JobStatus
 
 
 class AbstractWorkQueue(abc.ABC):

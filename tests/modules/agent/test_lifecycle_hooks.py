@@ -15,11 +15,6 @@ from fairlib.core.events import (
     ToolCallPreEvent,
     UnverifiedCompletionEvent,
 )
-from fairlib.core.interfaces.action_verifier import (
-    VerificationContext,
-    VerificationResult,
-)
-from fairlib.core.interfaces.executor import ToolCallResult
 from fairlib.core.interfaces.lifecycle_hooks import (
     AbstractLifecycleHooks,
     CallableLifecycleHooks,
@@ -29,7 +24,6 @@ from fairlib.core.interfaces.lifecycle_hooks import (
     PreToolHookContext,
     serialize_hook_audit_value,
 )
-from fairlib.core.interfaces.tools import SideEffect, TextResult
 from fairlib.core.message import (
     OBSERVATION_MARKER_KEY,
     Action,
@@ -37,6 +31,13 @@ from fairlib.core.message import (
     Message,
     Thought,
     ToolCallBatch,
+)
+from fairlib.core.types import (
+    SideEffect,
+    TextResult,
+    ToolCallResult,
+    VerificationContext,
+    VerificationResult,
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
 

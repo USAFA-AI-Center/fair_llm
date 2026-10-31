@@ -19,9 +19,10 @@ from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
-from fairlib.core.interfaces.session import AbstractSessionStore, SessionStatus
+from fairlib.core.interfaces.session import AbstractSessionStore
 from fairlib.core.message import Message
 from fairlib.core.session import JsonSessionStore, SessionRecord
+from fairlib.core.types import SessionStatus
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.memory.summarization import SummarizingMemory
 

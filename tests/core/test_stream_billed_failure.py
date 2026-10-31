@@ -15,13 +15,10 @@ from fairlib.core.events import (
     StreamSource,
 )
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import (
-    AbstractChatModel,
-    ModelCapabilities,
-    ModelDescription,
-)
+from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message, Usage
 from fairlib.core.streaming import consume_model_stream
+from fairlib.core.types import ModelCapabilities, ModelDescription
 
 # 1000 prompt tokens at 0.001 and 50 completion tokens at 0.002 cost 1.1 USD.
 _BILLED = Usage(prompt_tokens=1000, completion_tokens=50)

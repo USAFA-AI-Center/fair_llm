@@ -19,12 +19,6 @@ from fairlib import AbstractRetriever, AbstractTool
 from fairlib.core.errors import FairlibError, ToolInvocationError
 from fairlib.core.grounding import GroundedContext, GroundedSource, documents_from_hits
 from fairlib.core.interfaces.grounding import AbstractGroundedContextBuilder
-from fairlib.core.interfaces.tools import (
-    SideEffect,
-    TextResult,
-    ToolOutput,
-    ToolRunContext,
-)
 from fairlib.core.limits import (
     bounded,
     exact_isinstance,
@@ -34,7 +28,13 @@ from fairlib.core.limits import (
 )
 from fairlib.core.log import get_logger
 from fairlib.core.text_hygiene import strip_invisible_text
-from fairlib.core.types import Document
+from fairlib.core.types import (
+    Document,
+    SideEffect,
+    TextResult,
+    ToolOutput,
+    ToolRunContext,
+)
 from fairlib.modules.memory.grounding import GroundedContextBuilder
 
 # Configure a logger for this specific module

@@ -377,12 +377,12 @@ def test_the_escape_mix_family_and_the_literal_reader_are_removed() -> None:
         assert not hasattr(json_utils, name), name
 
 
-def test_reply_format_is_defined_beside_the_planner_interface() -> None:
+def test_reply_format_is_defined_with_the_core_value_types() -> None:
     import fairlib
-    from fairlib.core.interfaces import planner
+    from fairlib.core.types import ReplyFormat
 
-    assert fairlib.ReplyFormat is planner.ReplyFormat
-    assert planner.ReplyFormat.__module__ == "fairlib.core.interfaces.planner"
+    assert fairlib.ReplyFormat is ReplyFormat
+    assert ReplyFormat.__module__ == "fairlib.core.types"
 
 
 def test_core_events_does_not_list_reply_format() -> None:

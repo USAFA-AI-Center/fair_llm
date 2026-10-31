@@ -20,15 +20,16 @@ from fairlib.core.events import (
     ToolCallPostEvent,
     ToolCallPreEvent,
 )
-from fairlib.core.interfaces.executor import AbstractToolExecutor, ToolCallResult
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
+from fairlib.core.interfaces.executor import AbstractToolExecutor
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.message import Action
+from fairlib.core.types import (
     SideEffect,
     StringInput,
     TextResult,
+    ToolCallResult,
     ToolOutput,
 )
-from fairlib.core.message import Action
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 

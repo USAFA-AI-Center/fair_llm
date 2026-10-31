@@ -23,9 +23,6 @@ from fairlib.core.errors import (
 from fairlib.core.interfaces.tools import (
     VERIFIED_NO_AGENT_SIDE_EGRESS,
     AbstractTool,
-    SideEffect,
-    TextResult,
-    ToolOutput,
     is_verified_no_agent_side_egress,
 )
 from fairlib.core.limits import (
@@ -43,6 +40,7 @@ from fairlib.core.prompts.schema_render import (
 )
 from fairlib.core.text_hygiene import LONE_SURROGATE, collapse_untrusted_text
 from fairlib.core.tool_input_schema import UnlistedKeysInput
+from fairlib.core.types import SideEffect, TextResult, ToolOutput
 from fairlib.modules.mcp.client.mcp_client import render_server_text
 
 if TYPE_CHECKING:

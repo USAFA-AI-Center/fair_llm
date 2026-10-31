@@ -12,15 +12,15 @@ import re
 
 import pytest
 
-from fairlib.core.interfaces.planner import ReplyFormat
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.message import FINAL_ANSWER_TOOL
+from fairlib.core.types import (
+    ReplyFormat,
     SideEffect,
     StringInput,
     TextResult,
     ToolOutput,
 )
-from fairlib.core.message import FINAL_ANSWER_TOOL
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.react_planner import ReActPlanner
 

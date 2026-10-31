@@ -13,14 +13,11 @@ from fairlib.core.budget import CostBudget
 from fairlib.core.errors import ConfigurationError, DayLedgerBusyError
 from fairlib.core.events import StreamSource
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import (
-    AbstractChatModel,
-    ModelCapabilities,
-    ModelDescription,
-)
+from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message, Usage
 from fairlib.core.model_invocation import ModelInvocation
 from fairlib.core.streaming import consume_model_stream
+from fairlib.core.types import ModelCapabilities, ModelDescription
 
 _CORE = Path(__file__).resolve().parents[2] / "fairlib" / "core"
 _BUDGET_METHODS = frozenset(

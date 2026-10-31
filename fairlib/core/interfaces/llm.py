@@ -13,7 +13,6 @@ import math
 import re
 import threading
 import unicodedata
-from dataclasses import dataclass
 from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
@@ -66,6 +65,7 @@ from fairlib.core.model_invocation import (
     response_schema_digest,
 )
 from fairlib.core.security_context import enforce_model_capability_for_llm
+from fairlib.core.types import ModelCapabilities, ModelDescription
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.event_bus import AbstractEventBus
@@ -74,18 +74,6 @@ from ..message import ROLE_VOCABULARY, Message, Role, tool_turn_violation
 
 logger = get_logger(__name__)
 
-
-@dataclass(frozen=True)
-class ModelDescription:
-    """Serializable model identity for agent config export."""
-
-    adapter: str
-    model_name: str
-    provider: str
-    adapter_kwargs: Dict[str, Any]
-
-
-_CAPABILITY_FLAGS = ("streaming", "tool_calling", "vision", "tool_results")
 
 # The neutral names a model may declare and a call may carry: the run's
 # generation options and the call-only ones.
@@ -560,136 +548,6 @@ def _merged_stop(
             "stops configured on the model, the run and the call are combined."
         )
     return merged
-
-
-@dataclass(frozen=True)
-class ModelCapabilities:
-    """What a chat model can do, declared by its adapter in provider-neutral terms.
-
-    Every field is required, so an adapter states the whole vocabulary and
-    a consumer branches on the record without knowing which provider it
-    holds. streaming is whether stream and astream deliver the reply as it
-    is generated rather than in one piece; tool_calling whether the
-    provider takes native tool definitions; vision whether the payload
-    path carries a message's images; max_context_window the model's
-    context length in tokens, or None when the adapter cannot know it;
-    generation_options the provider-neutral option names the adapter
-    carries to the provider (a subset of GENERATION_OPTION_NAMES and
-    CALL_ONLY_OPTION_NAMES; a model declares response_schema only when it
-    constrains its reply to the schema a call passes).
-
-    tool_results is whether the model carries a native tool-result turn.
-    True means a role "tool" message whose tool_call_id equals the id of a
-    tool_calls entry on the nearest preceding assistant message (with only
-    role "tool" messages between them) reaches the provider as its
-    tool-result turn in position, after that assistant turn rendered with
-    its calls. False means the model refuses a role "tool" message and an
-    assistant message carrying tool_calls: such a message is never dropped
-    and never sent as text. The field has no default, so an adapter decides
-    it. A value may settle while the model is in use (a local server whose
-    template is read on the first request that carries a tool turn), so a
-    caller reads the record for each decision and never caches it.
-
-    max_stop_sequences is the most stop sequences the provider takes in one
-    request, or None when it states no limit. The field has no default, so
-    an adapter decides it; a model that carries stop and declares a limit
-    refuses a longer stop list with ConfigurationError before any transport
-    call (the option check every entry runs), never sends it for the
-    provider to reject. The list counted is the stops configured on the
-    model, the run's and the call's combined (_merged_option_layers). A
-    caller that adds stops of its own, as the text planners add their
-    action boundary, reads the limit first.
-
-    guaranteed_concurrent_calls is a floor: invoke and ainvoke each serve
-    at least that many calls in flight at once (the largest count so
-    guaranteed) before any call can wait on a bound of the adapter's client
-    side, such as a local model's one generation at a time or a transport's
-    connection pool; more may run. None declares no such bound. The field
-    has no default, so an adapter decides it, and a call that waits on the
-    bound ends in a typed outcome within its timeout.
-
-    A value of the wrong type, a window, a stop limit or a concurrency
-    floor that is not a positive int, or an option name outside the neutral
-    vocabulary is refused with ConfigurationError at construction; an
-    unknown field is refused by the dataclass itself. Each field must be
-    exactly its declared type (a subclass is refused), so the record never
-    runs a value's own methods while it is checked or rendered.
-    """
-
-    streaming: bool
-    tool_calling: bool
-    vision: bool
-    max_context_window: Optional[int]
-    generation_options: frozenset[str]
-    tool_results: bool
-    max_stop_sequences: Optional[int]
-    guaranteed_concurrent_calls: Optional[int]
-
-    def __post_init__(self) -> None:
-        for name in _CAPABILITY_FLAGS:
-            value = getattr(self, name)
-            if type(value) is not bool:
-                raise ConfigurationError(
-                    f"ModelCapabilities.{name} must be a bool, got {type_name(value)}"
-                )
-        window = self.max_context_window
-        if window is not None and type(window) is not int:
-            raise ConfigurationError(
-                "ModelCapabilities.max_context_window must be a positive int or "
-                f"None, got {type_name(window)}"
-            )
-        # The magnitude is read through int's own bit_length, as optional_int
-        # does, so a window a later render could not format is refused here;
-        # the refusal names the size, never the value, for the same reason.
-        if window is not None and (window <= 0 or int.bit_length(window) > 64):
-            raise ConfigurationError(
-                "ModelCapabilities.max_context_window must be a positive int of "
-                f"at most 64 bits or None, got a {int.bit_length(window)}-bit "
-                f"{'negative' if window < 0 else 'non-negative'} int"
-            )
-        limit = self.max_stop_sequences
-        if limit is not None and type(limit) is not int:
-            raise ConfigurationError(
-                "ModelCapabilities.max_stop_sequences must be a positive int or "
-                f"None, got {type_name(limit)}"
-            )
-        # Bounded and named by size like the window, never by value.
-        if limit is not None and (limit <= 0 or int.bit_length(limit) > 64):
-            raise ConfigurationError(
-                "ModelCapabilities.max_stop_sequences must be a positive int of "
-                f"at most 64 bits or None, got a {int.bit_length(limit)}-bit "
-                f"{'negative' if limit < 0 else 'non-negative'} int"
-            )
-        floor = self.guaranteed_concurrent_calls
-        if floor is not None and type(floor) is not int:
-            raise ConfigurationError(
-                "ModelCapabilities.guaranteed_concurrent_calls must be a positive "
-                f"int or None, got {type_name(floor)}"
-            )
-        # Bounded and named by size like the window, never by value.
-        if floor is not None and (floor <= 0 or int.bit_length(floor) > 64):
-            raise ConfigurationError(
-                "ModelCapabilities.guaranteed_concurrent_calls must be a positive "
-                f"int of at most 64 bits or None, got a {int.bit_length(floor)}-bit "
-                f"{'negative' if floor < 0 else 'non-negative'} int"
-            )
-        options = self.generation_options
-        if type(options) is not frozenset:
-            raise ConfigurationError(
-                "ModelCapabilities.generation_options must be a frozenset of "
-                f"str, got {type_name(options)}"
-            )
-        unknown = [
-            name
-            for name in options
-            if type(name) is not str or name not in _CALL_OPTION_NAMES
-        ]
-        if unknown:
-            raise ConfigurationError(
-                "ModelCapabilities.generation_options names outside the neutral "
-                f"vocabulary ({', '.join(sorted(_CALL_OPTION_NAMES))}): "
-                f"{option_name_labels(unknown)}"
-            )
 
 
 def declares_response_schema(model: "AbstractChatModel") -> bool:

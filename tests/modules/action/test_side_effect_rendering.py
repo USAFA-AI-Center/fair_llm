@@ -13,17 +13,19 @@ import pytest
 
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolBatchScheduledEvent
-from fairlib.core.interfaces.executor import ToolCallResult
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     AbstractToolRegistry,
-    SideEffect,
-    StringInput,
-    TextResult,
-    ToolOutput,
     scheduling_side_effect,
 )
 from fairlib.core.message import Action
+from fairlib.core.types import (
+    SideEffect,
+    StringInput,
+    TextResult,
+    ToolCallResult,
+    ToolOutput,
+)
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 

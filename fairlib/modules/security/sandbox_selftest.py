@@ -51,13 +51,7 @@ from fairlib.core.errors import (
     ToolInputValidationError,
     ToolInvocationError,
 )
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    StringInput,
-    TextResult,
-    ToolOutput,
-)
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import exception_text
 from fairlib.core.persistence import write_text_atomic
 from fairlib.core.sandbox import IsolationLevel, JsonValue, bounded_entry_point
@@ -67,6 +61,7 @@ from fairlib.core.security_context import (
     current_isolation,
     current_security_manager,
 )
+from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
 from fairlib.modules.security.confinement import prctl, syscall, table_for_machine
 
 _PIPE_ATOMIC_BYTES = 4096

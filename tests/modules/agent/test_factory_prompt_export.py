@@ -10,15 +10,10 @@ from pydantic import BaseModel
 
 from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
-from fairlib.core.interfaces.planner import AbstractPlanner, ReplyFormat
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    TextResult,
-    ToolOutput,
-)
+from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import (
     OBSERVATION_MARKER_KEY,
     FinalAnswer,
@@ -27,6 +22,13 @@ from fairlib.core.message import (
 )
 from fairlib.core.prompts import RoleDefinition
 from fairlib.core.prompts.models import PromptCapture, PromptContent
+from fairlib.core.types import (
+    ModelDescription,
+    ReplyFormat,
+    SideEffect,
+    TextResult,
+    ToolOutput,
+)
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.factory import (

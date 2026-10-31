@@ -13,8 +13,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
-from fairlib.core.interfaces.llm import ModelDescription
 from fairlib.core.message import DoneReason, Message
+from fairlib.core.types import ModelDescription
 
 # ---------------------------------------------------------------------------
 # Helper to build a mock adapter

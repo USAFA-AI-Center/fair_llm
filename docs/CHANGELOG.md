@@ -11,6 +11,15 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- **Breaking:** `fairlib/core/interfaces/` holds the contracts and the value types live in `fairlib/core/`.
+  `SubscriptionHandle` is in `fairlib.core.events`. `SideEffect`, `ToolOutput`, `TextResult`, `WorkerSummaryResult`,
+  `StringInput`, `ToolRunContext`, `ToolCallResult`, `VerificationContext`, `VerificationResult`, `ModelCapabilities`,
+  `ModelDescription`, `ReplyFormat`, `TaskSpec`, `JobRecord`, `JobStatus`, `SessionStatus` and `ResponsePoolState` are
+  in `fairlib.core.types`. The root exports hold the same names, so `from fairlib import SideEffect, ToolOutput` is the
+  path to use. Migration: a deep import through an interface module, such as
+  `from fairlib.core.interfaces.tools import ToolOutput`, is `from fairlib.core.types import ToolOutput`, and the module
+  `fairlib.core.interfaces.response_pool` does not exist. A test holds every source file to reading a name through an
+  interface module only when that module defines it or holds it from a sibling interface.
 - **Breaking:** `fairlib.conformance` has one entry, `async check_conformance(case) -> ConformanceReport`, dispatching
   on the case's type and refusing an unknown type with `ConfigurationError`. A case is a frozen, keyword-only
   `ConformanceCase` holding `make` (a fresh subject per check, sync or async), `name` and `timeout_seconds` (positive

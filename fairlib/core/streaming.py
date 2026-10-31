@@ -34,7 +34,6 @@ from fairlib.core.events import (
 )
 from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.planner import ReplyFormat
 from fairlib.core.message import Message, Usage
 from fairlib.core.model_invocation import (
     DIGEST_UNAVAILABLE,
@@ -46,6 +45,7 @@ from fairlib.core.model_invocation import (
     resolve_model_identity,
     stream_budget_scope,
 )
+from fairlib.core.types import ReplyFormat
 
 # Process-wide monotonic stream ids; next() on itertools.count is atomic under CPython.
 _STREAM_IDS = itertools.count(1)

@@ -59,15 +59,12 @@ from fairlib.core.events import (
     StreamFinishReason,
     StreamSource,
 )
-from fairlib.core.interfaces.llm import (
-    AbstractChatModel,
-    ModelDescription,
-    _concurrency_floor,
-)
+from fairlib.core.interfaces.llm import AbstractChatModel, _concurrency_floor
 from fairlib.core.limits import exact_isinstance, exception_type_name
 from fairlib.core.message import Message, Usage
 from fairlib.core.model_invocation import request_digest
 from fairlib.core.streaming import consume_model_stream
+from fairlib.core.types import ModelDescription
 
 __all__ = [
     "LoadProfile",

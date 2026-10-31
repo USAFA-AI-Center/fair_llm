@@ -9,8 +9,7 @@ from typing import List, Optional, Tuple
 from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.events import ToolCallRetryEvent, defensive_copy
 from fairlib.core.interfaces.event_bus import AbstractEventBus
-from fairlib.core.interfaces.executor import AbstractToolExecutor, ToolCallResult
-from fairlib.core.interfaces.tools import SideEffect
+from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.limits import (
     clamp_retry_after_seconds,
     exact_isinstance,
@@ -18,6 +17,7 @@ from fairlib.core.limits import (
     limit_float,
 )
 from fairlib.core.message import Action
+from fairlib.core.types import SideEffect, ToolCallResult
 
 __all__ = ["clamp_tool_retry_after", "retry_retryable_tool_failures"]
 

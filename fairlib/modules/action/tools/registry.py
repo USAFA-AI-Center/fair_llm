@@ -10,10 +10,10 @@ from fairlib.core.errors import ConfigurationError, ToolGroupNotFoundError
 from fairlib.core.interfaces.tools import (
     AbstractTool,
     AbstractToolRegistry,
-    SideEffect,
     validate_network_egress_declaration,
 )
 from fairlib.core.log import get_logger
+from fairlib.core.types import SideEffect
 
 logger = get_logger(__name__)
 

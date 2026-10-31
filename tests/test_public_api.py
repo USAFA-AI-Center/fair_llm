@@ -110,9 +110,10 @@ def test_the_code_and_grading_results_are_exported_from_the_root():
 def test_the_evaluation_names_are_exported_from_the_root():
     """Each evaluation name at the root is the object its module defines."""
     from fairlib.core.interfaces import evaluation as interface
+    from fairlib.core.types import TaskSpec
     from fairlib.evaluation import report, runner
 
-    assert fairlib.TaskSpec is interface.TaskSpec
+    assert fairlib.TaskSpec is TaskSpec
     assert (
         fairlib.AbstractEvaluationComposition is interface.AbstractEvaluationComposition
     )

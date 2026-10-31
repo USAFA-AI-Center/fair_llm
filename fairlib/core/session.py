@@ -18,11 +18,7 @@ from fairlib.core.base_agent import BaseAgent, _agent_memory, _stored_agent_hist
 from fairlib.core.checkpoint import AgentCheckpoint, _agent_checkpoint_from_members
 from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
-from fairlib.core.interfaces.session import (
-    AbstractSessionRecord,
-    AbstractSessionStore,
-    SessionStatus,
-)
+from fairlib.core.interfaces.session import AbstractSessionRecord, AbstractSessionStore
 from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import exact_isinstance, exception_text, type_name
 from fairlib.core.log import get_logger
@@ -41,6 +37,7 @@ from fairlib.core.persistence import (
     strict_json_data,
     write_text_atomic,
 )
+from fairlib.core.types import SessionStatus
 
 logger = get_logger(__name__)
 

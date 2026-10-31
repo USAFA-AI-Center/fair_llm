@@ -48,7 +48,6 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.interfaces.security import _program_names_refusal
-from fairlib.core.interfaces.tools import SideEffect, ToolOutput
 from fairlib.core.limits import (
     exception_text,
     exception_type_name,
@@ -57,6 +56,7 @@ from fairlib.core.limits import (
 )
 from fairlib.core.sandbox import IsolationLevel, JsonValue
 from fairlib.core.security_context import current_isolation
+from fairlib.core.types import SideEffect, ToolOutput
 from fairlib.modules.action.tools._rooted import _RootedTool
 
 DEFAULT_SHELL_EXECUTABLES: Tuple[str, ...] = (

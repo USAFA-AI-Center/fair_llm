@@ -70,7 +70,7 @@ def test_agent_calls_aget_history_not_get_history(mock_components):
 
 
 def _real_agent(role_description=None, **overrides):
-    from fairlib.core.interfaces.planner import ReplyFormat
+    from fairlib.core.types import ReplyFormat
     from fairlib.modules.action.executor import ToolExecutor
     from fairlib.modules.action.tools.registry import ToolRegistry
     from fairlib.modules.memory.base import WorkingMemory
@@ -260,7 +260,7 @@ def test_the_agent_binds_its_bus_on_any_abstract_security_manager():
 
 
 def _gated_agent(llm, *tools, manager=None):
-    from fairlib.core.interfaces.planner import ReplyFormat
+    from fairlib.core.types import ReplyFormat
     from fairlib.modules.action.executor import ToolExecutor
     from fairlib.modules.action.tools.registry import ToolRegistry
     from fairlib.modules.memory.base import WorkingMemory
@@ -309,14 +309,10 @@ def test_a_model_denial_through_the_agent_publishes_exactly_one_event():
 def test_a_tool_calling_the_agents_bound_model_publishes_one_denial():
     """A tool whose call to the agent's own model is denied is reported once, by the model."""
     from fairlib.core.capability_bag import CapabilityBag
-    from fairlib.core.interfaces.tools import (
-        AbstractTool,
-        SideEffect,
-        StringInput,
-        TextResult,
-    )
+    from fairlib.core.interfaces.tools import AbstractTool
     from fairlib.core.message import Message
     from fairlib.core.security_context import security_manager_scope
+    from fairlib.core.types import SideEffect, StringInput, TextResult
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
     from tests.modules.planning.scripted_model import GatedScriptModel
 
@@ -525,13 +521,9 @@ def test_a_tool_that_needs_a_security_manager_is_refused_under_the_default_execu
     """The default executor has no security manager, so an isolated tool is refused."""
     from fairlib.core.errors import SandboxUnavailableError, ToolInvocationError
     from fairlib.core.events import ToolCallPostEvent
-    from fairlib.core.interfaces.tools import (
-        AbstractTool,
-        SideEffect,
-        StringInput,
-        TextResult,
-    )
+    from fairlib.core.interfaces.tools import AbstractTool
     from fairlib.core.sandbox import IsolationLevel
+    from fairlib.core.types import SideEffect, StringInput, TextResult
     from fairlib.modules.memory.base import WorkingMemory
     from fairlib.modules.planning.react_planner import ReActPlanner
     from tests.modules.planning.scripted_model import GatedScriptModel

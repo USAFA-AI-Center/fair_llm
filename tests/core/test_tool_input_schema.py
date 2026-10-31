@@ -54,7 +54,7 @@ from pydantic.json_schema import Examples, SkipJsonSchema
 from typing_extensions import TypedDict
 
 from fairlib.core.errors import ConfigurationError, ToolInputValidationError
-from fairlib.core.interfaces.tools import AbstractTool, SideEffect, TextResult
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.tool_input_schema import (
     input_json_schema,
     input_schema_keys,
@@ -64,6 +64,7 @@ from fairlib.core.tool_input_schema import (
     resolve_ref,
     validate_tool_input,
 )
+from fairlib.core.types import SideEffect, TextResult
 from fairlib.modules.action.tools.registry import ToolRegistry
 
 

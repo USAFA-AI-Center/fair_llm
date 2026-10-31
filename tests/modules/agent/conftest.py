@@ -24,13 +24,13 @@ import pytest
 
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.events import ToolCallPostEvent, ToolCallPreEvent
-from fairlib.core.interfaces.executor import AbstractToolExecutor, ToolCallResult
+from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.interfaces.tools import SideEffect, TextResult
 from fairlib.core.message import OBSERVATION_MARKER_KEY, Message, observation_text
 from fairlib.core.tool_observations import synthetic_tool_observation
+from fairlib.core.types import SideEffect, TextResult, ToolCallResult
 from fairlib.modules.agent.simple_agent import SimpleAgent
 
 

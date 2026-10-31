@@ -15,7 +15,6 @@ from pydantic import (
 )
 from pydantic_core import PydanticCustomError
 
-from fairlib.core.interfaces.planner import ReplyFormat
 from fairlib.core.prompts.builders import PromptBuilder
 from fairlib.core.prompts.items import (
     Example,
@@ -24,6 +23,7 @@ from fairlib.core.prompts.items import (
     entry_name,
     repeated_names,
 )
+from fairlib.core.types import ReplyFormat
 
 
 def _validate_mandatory_instructions_list(value: Any) -> Any:

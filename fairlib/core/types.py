@@ -1,8 +1,20 @@
 # <NOT_REVIEWED>
-"""General-purpose data types shared across the framework, such as the RAG Document."""
+"""The value types the interfaces and the modules share.
 
-from collections.abc import Mapping
-from typing import Any, Dict, List, Optional
+An interface in core/interfaces/ holds contract only and imports from here the
+values its signatures name. This module imports nothing from core/interfaces/.
+It holds the RAG Document, what a tool declares and returns, the outcome of a
+tool call and of its verification, what a model declares about itself, a
+planner's reply format, an evaluation task, a queued job, a session's status, a
+response pool's cursor, and the structured grading output.
+"""
+
+import re
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from enum import Enum
+from pathlib import Path
+from typing import Any, Dict, List, Optional, cast
 
 from pydantic import (
     BaseModel,
@@ -15,6 +27,19 @@ from pydantic import (
     model_validator,
 )
 from pydantic_core import PydanticCustomError
+
+from fairlib.core.errors import (
+    CapabilityAttenuationError,
+    ConfigurationError,
+    ToolInvocationError,
+)
+from fairlib.core.generation_options import (
+    CALL_ONLY_OPTION_NAMES,
+    GENERATION_OPTION_NAMES,
+    option_name_labels,
+)
+from fairlib.core.limits import bounded, exact_isinstance, exact_str, type_name
+from fairlib.core.security_context import _is_security_refusal
 
 
 class Document:
@@ -35,6 +60,597 @@ class Document:
         return (
             f"Document(content='{self.page_content[:50]}...', metadata={self.metadata})"
         )
+
+
+# What a tool declares, takes and returns.
+
+
+class SideEffect(Enum):
+    """The class of side effect a tool has, used to decide how to dispatch it.
+
+    A tool declares exactly one value, the most restrictive that applies. The
+    value is the dispatch-safety summary, not an enumeration of everything
+    the tool touches (that is the domain of required_capability). READ_ONLY
+    and EXTERNAL_READ are safe to run in parallel (parallel_safe is the one
+    predicate that says so); only READ_ONLY may be cached. MUTATING and
+    EXTERNAL both run sequentially and are never cached; they differ only in
+    whether the effect lands on local state or on a remote service, which
+    informs capability and security reasoning rather than dispatch.
+    EXTERNAL_READ reaches the network like EXTERNAL but is idempotent.
+    Session-stateful device tools (a PLC connection that mutates remote
+    state across calls) use EXTERNAL, not EXTERNAL_READ, even when
+    individual calls look like reads.
+
+    The rule for picking a value: if the tool mutates local state at all it
+    is MUTATING; otherwise if it reaches outward and is idempotent read-only
+    it is EXTERNAL_READ; otherwise if it only reaches outward (network, an
+    LLM, an external service) it is EXTERNAL; otherwise it is READ_ONLY.
+
+    Parallel dispatch is cooperative: the executor gathers a READ_ONLY or
+    EXTERNAL_READ group on one event loop, so an acall that blocks
+    (time.sleep, subprocess calls, synchronous HTTP or file I/O) holds the
+    loop and the group degrades to sequential cost with no error and no
+    event to say so. A tool whose body blocks must hand the blocking work to
+    a thread (asyncio.to_thread) to run in parallel with its siblings, and a
+    body handed to a thread owns every piece of state it touches: state a
+    library keeps for the whole process (a global figure stack, a shared
+    HTTP session) gets one serialization point in the tool.
+    """
+
+    READ_ONLY = "read_only"
+    MUTATING = "mutating"
+    EXTERNAL = "external"
+    EXTERNAL_READ = "external_read"
+
+    @property
+    def parallel_safe(self) -> bool:
+        """Whether calls with this side effect may run at the same time.
+
+        True for READ_ONLY and EXTERNAL_READ, False for MUTATING and EXTERNAL.
+        This is the one predicate an executor schedules by and a prompt
+        catalog renders from; read a tool's member through
+        scheduling_side_effect.
+        """
+        return self in (SideEffect.READ_ONLY, SideEffect.EXTERNAL_READ)
+
+
+class ToolOutput(BaseModel):
+    """Base class for every tool's typed output.
+
+    A tool returns an instance of its declared output_schema, which is a
+    subclass of this; an instance of a subclass of output_schema is one too.
+    The executor and AbstractTool.invoke refuse any other result with
+    ToolInvocationError, as the bounded child path does. The executor turns
+    that instance into the observation string by calling render(). The
+    default rendering is the JSON form of the model, which is readable by
+    the planner and round-trips for any consumer that wants the structured
+    value back.
+    """
+
+    def render(self) -> str:
+        """Return the observation string the planner sees for this output."""
+        return self.model_dump_json()
+
+
+class TextResult(ToolOutput):
+    """The shared output schema for a tool whose result is plain text. Its
+    rendering is the text verbatim."""
+
+    result: str
+
+    def render(self) -> str:
+        return self.result
+
+
+class WorkerSummaryResult(ToolOutput):
+    """Provenance-tagged final answer from a worker delegation.
+
+    The manager observes only the summary field via render(); provenance
+    fields travel on the typed object (and optionally via the communicator).
+    The worker's internal transcript is cleared and never enters the parent's
+    context; summary is the worker's final answer string (not a transcript).
+    """
+
+    summary: str
+    worker_name: str
+    ok: bool = True
+    parent_agent_id: str = ""
+    worker_agent_id: str = ""
+    delegation_id: str = ""
+
+    def render(self) -> str:
+        return self.summary
+
+
+class StringInput(BaseModel):
+    """The shared input schema for a tool that takes a single string.
+
+    Declare StringInput for a tool that parses its own payload: a JSON object
+    sent to it arrives in input as text.
+    """
+
+    input: str
+
+
+@dataclass(frozen=True)
+class ToolRunContext:
+    """What a tool is told when an agent run starts; the argument of AbstractTool.on_run_start.
+
+    Attributes:
+        run_id: An id unique to the run (a uuid4 hex string in SimpleAgent),
+            the same for every tool of that run, for a tool that keys its
+            run-scoped state per run.
+    """
+
+    run_id: str
+
+
+# The outcome of one tool call, and of the check made on it.
+
+
+@dataclass(frozen=True)
+class ToolCallResult:
+    """The outcome of one tool call within a batch, in original call order.
+
+    A batch never raises for an individual call's failure: a failed call is a
+    result with succeeded False whose error carries the typed
+    ToolInvocationError, so one call's failure cannot abort another and the
+    returned list stays aligned 1:1 with the input calls.
+
+    The observation is the rendered string the model reads; output is the
+    typed value it was rendered from. ToolCallPostEvent carries both, so a
+    caller or a subscriber that needs the tool's result reads output and
+    never parses the observation.
+
+    Attributes:
+        tool_name: The registered name of the tool this result is for.
+        observation: The rendered observation string - the tool's output on
+            success, or the human-readable failure text on failure.
+        succeeded: True iff the tool returned without raising.
+        side_effect: The side-effect member used to schedule this call, read
+            through scheduling_side_effect: a member whose
+            SideEffect.parallel_safe holds may run with its neighbours,
+            every other member is a sequential barrier. An unknown tool, and
+            a tool that declares no SideEffect member, is MUTATING.
+        error: The typed ToolInvocationError when succeeded is False, else None.
+        call_id: The provider call id copied from the Action that produced
+            this result, when the planner supplied one. None for text
+            planners; a native tool-calling planner uses it to key the
+            observation back to the provider's tool_call_id.
+        output: The ToolOutput the call returned, an instance of the tool's
+            output_schema (validated in the parent when the call ran in a
+            child), from which the observation was rendered; it is whole when
+            the observation is cut to the executor's cap. Set when succeeded
+            is True, None when it is False; the pairing is checked at
+            construction, so an executor cannot report a success without
+            the value it succeeded with.
+
+    A call refused for security settles like any failed call, with the
+    refusal as its error's __cause__; security_refusal reads it. That is a
+    CapabilityAttenuationError (a manager bound wider than the bag already
+    bound, a nested agent's refusal, a worker bag wider than its parent),
+    or the ConfigurationError a security manager's bag answer was refused
+    with (a read that raised or answered something other than a
+    CapabilityBag, or a method the manager holds that is not callable),
+    wherever the dispatch or the tool read it.
+    """
+
+    tool_name: str
+    observation: str
+    succeeded: bool
+    side_effect: SideEffect
+    error: Optional[ToolInvocationError] = None
+    call_id: Optional[str] = None
+    output: Optional[ToolOutput] = None
+
+    def __post_init__(self) -> None:
+        if self.succeeded:
+            if not exact_isinstance(self.output, ToolOutput):
+                raise ConfigurationError(
+                    "A succeeded ToolCallResult carries the call's ToolOutput "
+                    f"as output, not a {type_name(self.output)}."
+                )
+        elif self.output is not None:
+            raise ConfigurationError(
+                "A failed ToolCallResult carries no output; it carries a "
+                f"{type_name(self.output)}."
+            )
+
+    @property
+    def security_refusal(self) -> Optional[ConfigurationError]:
+        """The security refusal this call was refused with, else None.
+
+        It is the error's __cause__ when that is a CapabilityAttenuationError
+        by its real type, or a ConfigurationError the typed bag reader
+        raised for this call, or the executor settled for it from the
+        dispatch's refused security snapshot, read by identity, so a
+        ConfigurationError the tool raises for itself is not one. An agent
+        loop that dispatches through aexecute_batch raises it before it
+        renders any observation of the batch, so the refusal never reaches
+        the model or memory.
+        """
+        if self.error is None:
+            return None
+        cause = self.error.__cause__
+        if exact_isinstance(cause, ConfigurationError):
+            refusal = cast(ConfigurationError, cause)
+            if exact_isinstance(
+                refusal, CapabilityAttenuationError
+            ) or _is_security_refusal(refusal):
+                return refusal
+        return None
+
+
+@dataclass(frozen=True)
+class VerificationContext:
+    """Inputs for verifying one tool outcome before it is committed to memory.
+
+    output is a copy of the ToolOutput the tool returned, an instance of its
+    output_schema, whole even when the observation was cut to the
+    executor's cap. observation is the text the model reads, after any
+    post-tool hook rewrote it. A verifier that checks the tool's result
+    reads output and never parses the observation.
+    """
+
+    step: int
+    tool_name: str
+    tool_input: Any
+    observation: str
+    output: ToolOutput
+    call_id: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class VerificationResult:
+    """Outcome of a post-action verification check."""
+
+    passed: bool
+    feedback: str = ""
+
+    @classmethod
+    def approve(cls) -> "VerificationResult":
+        """Return a passing result with no feedback."""
+        return cls(passed=True, feedback="")
+
+    @classmethod
+    def reject(cls, feedback: str = "") -> "VerificationResult":
+        """Return a failing result carrying feedback for the model."""
+        return cls(passed=False, feedback=feedback)
+
+
+# What a model declares about itself.
+
+
+@dataclass(frozen=True)
+class ModelDescription:
+    """Serializable model identity for agent config export."""
+
+    adapter: str
+    model_name: str
+    provider: str
+    adapter_kwargs: Dict[str, Any]
+
+
+_CAPABILITY_FLAGS = ("streaming", "tool_calling", "vision", "tool_results")
+
+# The neutral names a model may declare and a call may carry: the run's
+# generation options and the call-only ones.
+_CALL_OPTION_NAMES: frozenset[str] = GENERATION_OPTION_NAMES | CALL_ONLY_OPTION_NAMES
+
+
+@dataclass(frozen=True)
+class ModelCapabilities:
+    """What a chat model can do, declared by its adapter in provider-neutral terms.
+
+    Every field is required, so an adapter states the whole vocabulary and
+    a consumer branches on the record without knowing which provider it
+    holds. streaming is whether stream and astream deliver the reply as it
+    is generated rather than in one piece; tool_calling whether the
+    provider takes native tool definitions; vision whether the payload
+    path carries a message's images; max_context_window the model's
+    context length in tokens, or None when the adapter cannot know it;
+    generation_options the provider-neutral option names the adapter
+    carries to the provider (a subset of GENERATION_OPTION_NAMES and
+    CALL_ONLY_OPTION_NAMES; a model declares response_schema only when it
+    constrains its reply to the schema a call passes).
+
+    tool_results is whether the model carries a native tool-result turn.
+    True means a role "tool" message whose tool_call_id equals the id of a
+    tool_calls entry on the nearest preceding assistant message (with only
+    role "tool" messages between them) reaches the provider as its
+    tool-result turn in position, after that assistant turn rendered with
+    its calls. False means the model refuses a role "tool" message and an
+    assistant message carrying tool_calls: such a message is never dropped
+    and never sent as text. The field has no default, so an adapter decides
+    it. A value may settle while the model is in use (a local server whose
+    template is read on the first request that carries a tool turn), so a
+    caller reads the record for each decision and never caches it.
+
+    max_stop_sequences is the most stop sequences the provider takes in one
+    request, or None when it states no limit. The field has no default, so
+    an adapter decides it; a model that carries stop and declares a limit
+    refuses a longer stop list with ConfigurationError before any transport
+    call (the option check every entry runs), never sends it for the
+    provider to reject. The list counted is the stops configured on the
+    model, the run's and the call's combined (_merged_option_layers). A
+    caller that adds stops of its own, as the text planners add their
+    action boundary, reads the limit first.
+
+    guaranteed_concurrent_calls is a floor: invoke and ainvoke each serve
+    at least that many calls in flight at once (the largest count so
+    guaranteed) before any call can wait on a bound of the adapter's client
+    side, such as a local model's one generation at a time or a transport's
+    connection pool; more may run. None declares no such bound. The field
+    has no default, so an adapter decides it, and a call that waits on the
+    bound ends in a typed outcome within its timeout.
+
+    A value of the wrong type, a window, a stop limit or a concurrency
+    floor that is not a positive int, or an option name outside the neutral
+    vocabulary is refused with ConfigurationError at construction; an
+    unknown field is refused by the dataclass itself. Each field must be
+    exactly its declared type (a subclass is refused), so the record never
+    runs a value's own methods while it is checked or rendered.
+    """
+
+    streaming: bool
+    tool_calling: bool
+    vision: bool
+    max_context_window: Optional[int]
+    generation_options: frozenset[str]
+    tool_results: bool
+    max_stop_sequences: Optional[int]
+    guaranteed_concurrent_calls: Optional[int]
+
+    def __post_init__(self) -> None:
+        for name in _CAPABILITY_FLAGS:
+            value = getattr(self, name)
+            if type(value) is not bool:
+                raise ConfigurationError(
+                    f"ModelCapabilities.{name} must be a bool, got {type_name(value)}"
+                )
+        window = self.max_context_window
+        if window is not None and type(window) is not int:
+            raise ConfigurationError(
+                "ModelCapabilities.max_context_window must be a positive int or "
+                f"None, got {type_name(window)}"
+            )
+        # The magnitude is read through int's own bit_length, as optional_int
+        # does, so a window a later render could not format is refused here;
+        # the refusal names the size, never the value, for the same reason.
+        if window is not None and (window <= 0 or int.bit_length(window) > 64):
+            raise ConfigurationError(
+                "ModelCapabilities.max_context_window must be a positive int of "
+                f"at most 64 bits or None, got a {int.bit_length(window)}-bit "
+                f"{'negative' if window < 0 else 'non-negative'} int"
+            )
+        limit = self.max_stop_sequences
+        if limit is not None and type(limit) is not int:
+            raise ConfigurationError(
+                "ModelCapabilities.max_stop_sequences must be a positive int or "
+                f"None, got {type_name(limit)}"
+            )
+        # Bounded and named by size like the window, never by value.
+        if limit is not None and (limit <= 0 or int.bit_length(limit) > 64):
+            raise ConfigurationError(
+                "ModelCapabilities.max_stop_sequences must be a positive int of "
+                f"at most 64 bits or None, got a {int.bit_length(limit)}-bit "
+                f"{'negative' if limit < 0 else 'non-negative'} int"
+            )
+        floor = self.guaranteed_concurrent_calls
+        if floor is not None and type(floor) is not int:
+            raise ConfigurationError(
+                "ModelCapabilities.guaranteed_concurrent_calls must be a positive "
+                f"int or None, got {type_name(floor)}"
+            )
+        # Bounded and named by size like the window, never by value.
+        if floor is not None and (floor <= 0 or int.bit_length(floor) > 64):
+            raise ConfigurationError(
+                "ModelCapabilities.guaranteed_concurrent_calls must be a positive "
+                f"int of at most 64 bits or None, got a {int.bit_length(floor)}-bit "
+                f"{'negative' if floor < 0 else 'non-negative'} int"
+            )
+        options = self.generation_options
+        if type(options) is not frozenset:
+            raise ConfigurationError(
+                "ModelCapabilities.generation_options must be a frozenset of "
+                f"str, got {type_name(options)}"
+            )
+        unknown = [
+            name
+            for name in options
+            if type(name) is not str or name not in _CALL_OPTION_NAMES
+        ]
+        if unknown:
+            raise ConfigurationError(
+                "ModelCapabilities.generation_options names outside the neutral "
+                f"vocabulary ({', '.join(sorted(_CALL_OPTION_NAMES))}): "
+                f"{option_name_labels(unknown)}"
+            )
+
+
+# The wire format a planner asks a model to write.
+
+
+class ReplyFormat(Enum):
+    """The wire format a planner's model call is asked to write.
+
+    The planner that opens a PLANNER stream states it on the start event,
+    so a consumer chooses the stream filter for that stream from the event
+    (final_answer_stream_filter) and never reads the planner's class.
+    KEY_VALUE: the Thought / Action / tool_name / tool_input lines.
+    JSON_ACTION: one JSON object holding a thought and the action, or the
+    actions, the planner parses.
+    """
+
+    KEY_VALUE = "key_value"
+    JSON_ACTION = "json_action"
+
+
+# The task an evaluation runs.
+
+_PLAIN_NAME_CHARS = 128
+"""The longest plain name: one path component, well inside every file system's limit."""
+
+
+def _plain_name(value: object, what: str) -> str:
+    """value as an exact str when it is a plain name, refused otherwise.
+
+    A plain name is 1 to 128 letters, digits, '.', '-' and '_', starting
+    with a letter or digit and not ending with '.'. It names an evidence
+    file or directory, so it is stricter than core.sandbox.is_plain_name,
+    which allows '|', whitespace, newlines and a leading dot; a trailing
+    dot is refused because some file systems drop it, so two names would
+    share a path.
+
+    Raises:
+        ConfigurationError: When value is not a str or not a plain name; the
+            message names what and a bounded echo of value.
+    """
+    name = exact_str(value) if exact_isinstance(value, str) else None
+    if (
+        name is None
+        or len(name) > _PLAIN_NAME_CHARS
+        or not re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9_-])?", name)
+    ):
+        shown = type_name(value) if name is None else bounded(repr(name), 80)
+        raise ConfigurationError(
+            f"{what} must be a plain name (1 to {_PLAIN_NAME_CHARS} letters, "
+            "digits, '.', '-' and '_', starting with a letter or digit and not "
+            f"ending with '.'); got {shown}."
+        )
+    return name
+
+
+@dataclass(frozen=True, kw_only=True)
+class TaskSpec:
+    """One task an agent is evaluated on.
+
+    The checker runs once per run, synchronously, after the run ends, and
+    the agent never sees it. It reads the final answer and the run's
+    workspace. The workspace is untrusted when the checker reads it: the
+    agent's tools wrote it, so a checked path may have become a link, a
+    directory or a pipe.
+
+    The fixture tree is the adopter's declaration, not something an agent
+    writes. The runner copies it into a fresh workspace for every run, and
+    refuses a tree holding a link or anything but regular files and
+    directories before any agent is built. fixtures itself, and any
+    directory above it, may be a link: it is resolved first, and only the
+    tree under it must hold no link.
+
+    Attributes:
+        task_id: A plain name (1 to 128 letters, digits, '.', '-' and
+            '_', starting with a letter or digit and not ending with '.'),
+            unique within a cell: evidence is keyed by it.
+        prompt: The user request the agent receives.
+        check: Decides success from the final answer and the workspace.
+        tools: The tool names the task may use, held as a tuple; a
+            composition reads them to build the task's agent.
+        fixtures: The directory each run's workspace is copied from, or
+            None for a workspace that starts empty.
+
+    Raises:
+        ConfigurationError: When a field does not have the type above, or
+            task_id is not a plain name.
+    """
+
+    task_id: str
+    prompt: str
+    check: Callable[[str, Path], bool]
+    tools: Sequence[str] = ()
+    fixtures: Optional[Path] = None
+
+    def __post_init__(self) -> None:
+        # Held as an exact str: it names evidence files and table rows.
+        object.__setattr__(
+            self, "task_id", _plain_name(self.task_id, "An evaluation task_id")
+        )
+        if not exact_isinstance(self.prompt, str):
+            raise ConfigurationError(
+                f"Task {self.task_id} needs a str prompt; got {type_name(self.prompt)}."
+            )
+        object.__setattr__(self, "prompt", exact_str(self.prompt))
+        if not callable(self.check):
+            raise ConfigurationError(
+                f"Task {self.task_id} needs a callable check; got "
+                f"{type_name(self.check)}."
+            )
+        if exact_isinstance(self.tools, str) or not exact_isinstance(
+            self.tools, Sequence
+        ):
+            raise ConfigurationError(
+                f"Task {self.task_id} needs tools as a sequence of tool names; got "
+                f"{type_name(self.tools)}."
+            )
+        # Read once: a sequence may yield different items on a second read.
+        names = tuple(self.tools)
+        for index, name in enumerate(names):
+            if not exact_isinstance(name, str):
+                raise ConfigurationError(
+                    f"Task {self.task_id} needs tools as a sequence of tool names; "
+                    f"item {index} is {type_name(name)}."
+                )
+        object.__setattr__(self, "tools", tuple(exact_str(name) for name in names))
+        if self.fixtures is not None and not exact_isinstance(self.fixtures, Path):
+            raise ConfigurationError(
+                f"Task {self.task_id} needs fixtures as a Path or None; got "
+                f"{type_name(self.fixtures)}."
+            )
+
+
+# What the work queue, the session store and the response pool hold.
+
+
+class JobStatus(Enum):
+    """Lifecycle of one queued job."""
+
+    PENDING = "pending"
+    CLAIMED = "claimed"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True)
+class JobRecord:
+    """One durable work item in the orchestration queue.
+
+    result is the answer the run returned when the job succeeded; it is None
+    while the job is pending or claimed and on every failed record, so a
+    caller reads what a finished job produced from the queue, not from the
+    agent that ran it.
+    """
+
+    job_id: str
+    payload: Mapping[str, Any]
+    status: JobStatus = JobStatus.PENDING
+    attempt: int = 0
+    worker_id: Optional[str] = None
+    last_error: Optional[str] = None
+    lineage: tuple[str, ...] = ()
+    # Monotonic claim fence: reclaim issues a new token; prior workers must
+    # stop when confirm_claim / complete rejects the stale token.
+    lease_token: Optional[str] = None
+    # Set when the job returns to pending after a crash/reclaim; consumed once.
+    restart_reason: Optional[str] = None
+    restart_backoff_seconds: Optional[float] = None
+    result: Optional[str] = None
+
+
+class SessionStatus(Enum):
+    """Lifecycle status for a persisted session."""
+
+    IDLE = "idle"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    INTERRUPTED = "interrupted"
+
+
+@dataclass(frozen=True)
+class ResponsePoolState:
+    """Serializable cursor state for a ResponsePool."""
+
+    index: int
 
 
 # Structured grading output for the autograder tools.

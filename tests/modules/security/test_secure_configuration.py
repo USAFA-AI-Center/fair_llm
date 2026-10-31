@@ -17,14 +17,9 @@ import pytest
 from fairlib import BasicSecurityManager, CapabilityBag, ReadFileTool, ToolRegistry
 from fairlib.core.errors import CapabilityDeniedError, GrantKind, ToolInvocationError
 from fairlib.core.events import CapabilityDeniedEvent, ToolCallPostEvent
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    StringInput,
-    TextResult,
-    ToolOutput,
-)
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.security_context import current_security_manager
+from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
 from fairlib.modules.mal.openai_adapter import OpenAIAdapter
 from tests.modules.security import secure_configuration_helpers
 from tests.modules.security.secure_configuration_helpers import (

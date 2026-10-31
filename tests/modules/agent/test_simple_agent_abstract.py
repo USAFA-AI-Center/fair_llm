@@ -14,11 +14,7 @@ from typing import List, Tuple, Union
 import pytest
 
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import (
-    AbstractChatModel,
-    ModelCapabilities,
-    ModelDescription,
-)
+from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.message import (
     CORRECTION_MARKER_KEY,
@@ -29,6 +25,7 @@ from fairlib.core.message import (
     Thought,
     ToolCallBatch,
 )
+from fairlib.core.types import ModelCapabilities, ModelDescription
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
@@ -156,13 +153,8 @@ class TestSimpleAgentWorksWithArbitraryAbstractPlanner:
         # First step: call a tool. Second step: final answer.
         registry = ToolRegistry()
 
-        from fairlib.core.interfaces.tools import (
-            AbstractTool,
-            SideEffect,
-            StringInput,
-            TextResult,
-            ToolOutput,
-        )
+        from fairlib.core.interfaces.tools import AbstractTool
+        from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
 
         class _EchoTool(AbstractTool):
             name = "echo"
@@ -209,11 +201,8 @@ class _RecordingTool:
     def build():
         from pydantic import BaseModel
 
-        from fairlib.core.interfaces.tools import (
-            AbstractTool,
-            SideEffect,
-            TextResult,
-        )
+        from fairlib.core.interfaces.tools import AbstractTool
+        from fairlib.core.types import SideEffect, TextResult
 
         class _In(BaseModel):
             content: str
@@ -744,13 +733,8 @@ class TestALengthCutFinalAnswerIsNotComplete:
 
 
 def _echo_registry():
-    from fairlib.core.interfaces.tools import (
-        AbstractTool,
-        SideEffect,
-        StringInput,
-        TextResult,
-        ToolOutput,
-    )
+    from fairlib.core.interfaces.tools import AbstractTool
+    from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
 
     class _EchoTool(AbstractTool):
         name = "echo"

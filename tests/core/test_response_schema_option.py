@@ -26,9 +26,9 @@ from fairlib.core.generation_options import (
     checked_generation_options,
     generation_options_scope,
 )
-from fairlib.core.interfaces.llm import ModelCapabilities
 from fairlib.core.message import Message
 from fairlib.core.model_invocation import response_schema_digest
+from fairlib.core.types import ModelCapabilities
 from tests.conformance.test_chat_model_conformance import ConformingFakeModel
 
 _SCHEMA: Dict[str, Any] = {

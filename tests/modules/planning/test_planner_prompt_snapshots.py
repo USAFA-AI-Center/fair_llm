@@ -21,15 +21,15 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel, ConfigDict, Field
 
-from fairlib.core.interfaces.planner import ReplyFormat
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.message import OBSERVATION_MARKER_KEY, Message, observation_text
+from fairlib.core.types import (
+    ReplyFormat,
     SideEffect,
     StringInput,
     TextResult,
     ToolOutput,
 )
-from fairlib.core.message import OBSERVATION_MARKER_KEY, Message, observation_text
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.planning.react_planner import ReActPlanner
 

@@ -28,14 +28,7 @@ from fairlib.core.events import (
     ToolCallPreEvent,
     UnverifiedCompletionEvent,
 )
-from fairlib.core.interfaces.executor import ToolCallResult
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    StringInput,
-    TextResult,
-    ToolOutput,
-)
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import (
     OBSERVATION_OPEN,
     Action,
@@ -44,6 +37,13 @@ from fairlib.core.message import (
     Thought,
     ToolCallBatch,
     observation_text,
+)
+from fairlib.core.types import (
+    SideEffect,
+    StringInput,
+    TextResult,
+    ToolCallResult,
+    ToolOutput,
 )
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry

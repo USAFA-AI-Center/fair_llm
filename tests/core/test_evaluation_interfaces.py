@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.evaluation import TaskSpec
+from fairlib.core.types import TaskSpec
 
 
 def _always(answer: str, workspace: Path) -> bool:

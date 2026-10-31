@@ -304,7 +304,7 @@ class TestGetModelCapabilities:
 
 
 def test_describe_config():
-    from fairlib.core.interfaces.llm import ModelDescription
+    from fairlib.core.types import ModelDescription
 
     adapter, _ = _make_adapter(model_name="llama3", host="http://ollama:11434")
     assert adapter.describe_config() == ModelDescription(
@@ -327,7 +327,7 @@ def test_credential_option_is_rejected_before_config_export():
 
 
 def test_describe_config_preserves_ipv6_host():
-    from fairlib.core.interfaces.llm import ModelDescription
+    from fairlib.core.types import ModelDescription
 
     adapter, _ = _make_adapter(model_name="llama3", host="http://[::1]:11434")
     assert adapter.describe_config() == ModelDescription(

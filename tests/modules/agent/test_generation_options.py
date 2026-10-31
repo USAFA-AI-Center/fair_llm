@@ -14,12 +14,9 @@ import pytest
 import fairlib.core.config as config_mod
 from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.events import PlannerParseErrorEvent
-from fairlib.core.interfaces.llm import (
-    AbstractChatModel,
-    ModelCapabilities,
-    ModelDescription,
-)
+from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import DoneReason, FinalAnswer, Message, Usage
+from fairlib.core.types import ModelCapabilities, ModelDescription
 
 
 def _final(text="done"):

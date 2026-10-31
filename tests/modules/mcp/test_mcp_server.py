@@ -15,17 +15,13 @@ from pydantic import AnyUrl, BaseModel
 
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
-from fairlib.core.interfaces.executor import AbstractToolExecutor, ToolCallResult
+from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.security import AbstractSecurityManager
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    AbstractToolRegistry,
-    SideEffect,
-    TextResult,
-)
+from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
 from fairlib.core.mcp_specs import MCPPromptArgument, MCPPromptSpec, MCPResourceSpec
 from fairlib.core.message import Action
 from fairlib.core.sandbox import IsolationLevel
+from fairlib.core.types import SideEffect, TextResult, ToolCallResult
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
     SafeCalculatorTool,

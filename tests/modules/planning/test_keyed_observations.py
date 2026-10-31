@@ -10,19 +10,20 @@ set a call id are byte-unaffected.
 
 import pytest
 
-from fairlib.core.interfaces.planner import AbstractPlanner, ReplyFormat
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    StringInput,
-    TextResult,
-    ToolOutput,
-)
+from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import (
     OBSERVATION_MARKER_KEY,
     Action,
     Message,
     observation_text,
+)
+from fairlib.core.types import (
+    ReplyFormat,
+    SideEffect,
+    StringInput,
+    TextResult,
+    ToolOutput,
 )
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry

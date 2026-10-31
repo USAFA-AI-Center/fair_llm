@@ -7,121 +7,16 @@ dispatches a turn's calls.
 """
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, List, Optional, Sequence, cast
+from typing import TYPE_CHECKING, List, Optional, Sequence
 
-from fairlib.core.errors import (
-    CapabilityAttenuationError,
-    ConfigurationError,
-    FairlibError,
-    ToolInvocationError,
-)
+from fairlib.core.errors import FairlibError, ToolInvocationError
 from fairlib.core.interfaces.event_bus import AbstractEventBus
-from fairlib.core.interfaces.tools import (
-    AbstractToolRegistry,
-    SideEffect,
-    ToolOutput,
-    ToolRunContext,
-)
-from fairlib.core.limits import exact_isinstance, type_name
+from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.message import Action
-from fairlib.core.security_context import _is_security_refusal
+from fairlib.core.types import ToolCallResult, ToolRunContext
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.security import AbstractSecurityManager
-
-
-@dataclass(frozen=True)
-class ToolCallResult:
-    """The outcome of one tool call within a batch, in original call order.
-
-    A batch never raises for an individual call's failure: a failed call is a
-    result with succeeded False whose error carries the typed
-    ToolInvocationError, so one call's failure cannot abort another and the
-    returned list stays aligned 1:1 with the input calls.
-
-    The observation is the rendered string the model reads; output is the
-    typed value it was rendered from. ToolCallPostEvent carries both, so a
-    caller or a subscriber that needs the tool's result reads output and
-    never parses the observation.
-
-    Attributes:
-        tool_name: The registered name of the tool this result is for.
-        observation: The rendered observation string - the tool's output on
-            success, or the human-readable failure text on failure.
-        succeeded: True iff the tool returned without raising.
-        side_effect: The side-effect member used to schedule this call, read
-            through scheduling_side_effect: a member whose
-            SideEffect.parallel_safe holds may run with its neighbours,
-            every other member is a sequential barrier. An unknown tool, and
-            a tool that declares no SideEffect member, is MUTATING.
-        error: The typed ToolInvocationError when succeeded is False, else None.
-        call_id: The provider call id copied from the Action that produced
-            this result, when the planner supplied one. None for text
-            planners; a native tool-calling planner uses it to key the
-            observation back to the provider's tool_call_id.
-        output: The ToolOutput the call returned, an instance of the tool's
-            output_schema (validated in the parent when the call ran in a
-            child), from which the observation was rendered; it is whole when
-            the observation is cut to the executor's cap. Set when succeeded
-            is True, None when it is False; the pairing is checked at
-            construction, so an executor cannot report a success without
-            the value it succeeded with.
-
-    A call refused for security settles like any failed call, with the
-    refusal as its error's __cause__; security_refusal reads it. That is a
-    CapabilityAttenuationError (a manager bound wider than the bag already
-    bound, a nested agent's refusal, a worker bag wider than its parent),
-    or the ConfigurationError a security manager's bag answer was refused
-    with (a read that raised or answered something other than a
-    CapabilityBag, or a method the manager holds that is not callable),
-    wherever the dispatch or the tool read it.
-    """
-
-    tool_name: str
-    observation: str
-    succeeded: bool
-    side_effect: SideEffect
-    error: Optional[ToolInvocationError] = None
-    call_id: Optional[str] = None
-    output: Optional[ToolOutput] = None
-
-    def __post_init__(self) -> None:
-        if self.succeeded:
-            if not exact_isinstance(self.output, ToolOutput):
-                raise ConfigurationError(
-                    "A succeeded ToolCallResult carries the call's ToolOutput "
-                    f"as output, not a {type_name(self.output)}."
-                )
-        elif self.output is not None:
-            raise ConfigurationError(
-                "A failed ToolCallResult carries no output; it carries a "
-                f"{type_name(self.output)}."
-            )
-
-    @property
-    def security_refusal(self) -> Optional[ConfigurationError]:
-        """The security refusal this call was refused with, else None.
-
-        It is the error's __cause__ when that is a CapabilityAttenuationError
-        by its real type, or a ConfigurationError the typed bag reader
-        raised for this call, or the executor settled for it from the
-        dispatch's refused security snapshot, read by identity, so a
-        ConfigurationError the tool raises for itself is not one. An agent
-        loop that dispatches through aexecute_batch raises it before it
-        renders any observation of the batch, so the refusal never reaches
-        the model or memory.
-        """
-        if self.error is None:
-            return None
-        cause = self.error.__cause__
-        if exact_isinstance(cause, ConfigurationError):
-            refusal = cast(ConfigurationError, cause)
-            if exact_isinstance(
-                refusal, CapabilityAttenuationError
-            ) or _is_security_refusal(refusal):
-                return refusal
-        return None
 
 
 class AbstractToolExecutor(ABC):

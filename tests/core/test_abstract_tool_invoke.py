@@ -9,12 +9,8 @@ import pytest
 from pydantic import BaseModel
 
 from fairlib.core.errors import ToolInputValidationError, ToolInvocationError
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    TextResult,
-    ToolOutput,
-)
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.types import SideEffect, TextResult, ToolOutput
 
 
 class _BoomInput(BaseModel):

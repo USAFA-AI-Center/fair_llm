@@ -107,7 +107,7 @@ from typing_extensions import NotRequired, TypedDict
 
 from fairlib.core.errors import ConfigurationError, ToolInputValidationError
 from fairlib.core.interfaces.security import _tool_input_wire
-from fairlib.core.interfaces.tools import AbstractTool, SideEffect, TextResult
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.tool_input_schema import (
     _ACCEPTED_NODE_KINDS,
     _KEY_KINDS,
@@ -117,6 +117,7 @@ from fairlib.core.tool_input_schema import (
     input_wire_dump,
     validate_tool_input,
 )
+from fairlib.core.types import SideEffect, TextResult
 from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.mal.schema_dialects import (
@@ -2099,7 +2100,7 @@ def _planner_and_executor_accept(planner: Any, schema: Any, text: str) -> bool:
 
 @pytest.mark.parametrize("seed", SEEDS)
 def test_each_planners_strict_path_agrees_with_the_action_schema(seed):
-    from fairlib.core.interfaces.planner import ReplyFormat
+    from fairlib.core.types import ReplyFormat
     from fairlib.modules.planning.react_planner import ReActPlanner
 
     problems: list[str] = []

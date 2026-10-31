@@ -127,7 +127,6 @@ from fairlib.core.errors import (
     SandboxWorkerError,
 )
 from fairlib.core.interfaces.security import _program_names_refusal
-from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.limits import (
     bounded,
     exception_text,
@@ -150,6 +149,7 @@ from fairlib.core.sandbox import (
     names_missing_module,
 )
 from fairlib.core.security_context import current_isolation
+from fairlib.core.types import SideEffect
 from fairlib.modules.security import confinement
 from fairlib.modules.security import sandbox_worker as protocol
 from fairlib.modules.security.bounded_io import (
