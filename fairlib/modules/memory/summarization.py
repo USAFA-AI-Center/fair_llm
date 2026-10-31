@@ -30,9 +30,9 @@ from dataclasses import replace
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from fairlib.core.errors import AdapterError, CapabilityDeniedError, ConfigurationError
+from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import MemorySummarizedEvent, SummarizationReason
 from fairlib.core.generation_options import checked_generation_options
-from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractArtifactReGrounder, AbstractMemory
 from fairlib.core.limits import (
@@ -230,7 +230,7 @@ class SummarizingMemory(AbstractMemory):
         max_history_length: int = 10,
         messages_to_keep_at_end: int = 4,
         *,
-        events: Optional[AbstractEventBus] = None,
+        events: Optional[AgentEventBus] = None,
         max_context_tokens: Optional[int] = None,
         overhead_token_count: int = 0,
         observation_snip_chars: Optional[int] = None,
@@ -251,7 +251,7 @@ class SummarizingMemory(AbstractMemory):
                 MemorySummarizedEvent is emitted on the bus so multi-
                 subscriber consumers can observe summarization through the
                 same surface they observe SimpleAgent events. Callers wiring
-                a shared bus should pass the same AbstractEventBus instance
+                a shared bus should pass the same AgentEventBus instance
                 here and to SimpleAgent so memory and agent events surface on
                 one stream.
             max_context_tokens: Optional token budget. When set, compaction also

@@ -77,7 +77,7 @@ from fairlib.core.posix_file_lock import PosixFileLock
 from fairlib.core.text_hygiene import log_safe
 
 if TYPE_CHECKING:
-    from fairlib.core.interfaces.event_bus import AbstractEventBus
+    from fairlib.core.event_bus import AgentEventBus
     from fairlib.core.interfaces.llm import AbstractChatModel
 
 logger = get_logger(__name__)
@@ -215,7 +215,7 @@ class CostBudget:
         rates: Optional[CostRates] = None,
         estimated_completion_tokens: int = 0,
         day_ledger_path: Optional[Path] = None,
-        events: Optional["AbstractEventBus"] = None,
+        events: Optional["AgentEventBus"] = None,
     ) -> None:
         if session_usd_ceiling < 0 or day_usd_ceiling < 0:
             raise ConfigurationError(
@@ -275,7 +275,7 @@ class CostBudget:
         # Reserved for corrupt/unreadable ledger; transient OSError uses pending deltas.
         self._ledger_unusable = False
         # Weak set of emitter buses; shared/factory-reused budgets must not pin agents.
-        self._attachments: "weakref.WeakSet[AbstractEventBus]" = weakref.WeakSet()
+        self._attachments: "weakref.WeakSet[AgentEventBus]" = weakref.WeakSet()
         if events is not None:
             self.attach(events)
 
@@ -284,9 +284,7 @@ class CostBudget:
         return self._session_ceiling <= 0.0 and self._day_ceiling <= 0.0
 
     @classmethod
-    def from_settings(
-        cls, *, events: Optional["AbstractEventBus"] = None
-    ) -> "CostBudget":
+    def from_settings(cls, *, events: Optional["AgentEventBus"] = None) -> "CostBudget":
         """Build from limits.budget.*; all ceilings default to unlimited (0)."""
         from fairlib.core.config import settings
 
@@ -341,7 +339,7 @@ class CostBudget:
         with self._state_lock:
             return self._reserved
 
-    def attach(self, events: "AbstractEventBus") -> None:
+    def attach(self, events: "AgentEventBus") -> None:
         """Register a bus so BudgetExceededEvent is published on crossings.
 
         Re-attach of a known bus is a no-op. A second distinct bus adds another

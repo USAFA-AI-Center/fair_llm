@@ -9,7 +9,6 @@ from fairlib.core.base_agent import BaseAgent
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import AgentStepEvent
-from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.modules.agent.simple_agent import SimpleAgent
@@ -66,7 +65,7 @@ class _ShadowedEventsAgent(_NoBusAgent):
 @pytest.mark.asyncio
 async def test_arun_with_trace_refuses_an_events_shadowed_by_a_non_bus():
     agent = _ShadowedEventsAgent()
-    with pytest.raises(ConfigurationError, match="not an AbstractEventBus"):
+    with pytest.raises(ConfigurationError, match="not an AgentEventBus"):
         await agent.arun_with_trace("go")
     assert agent.ran is False
     assert agent.last_trace is None
@@ -74,12 +73,12 @@ async def test_arun_with_trace_refuses_an_events_shadowed_by_a_non_bus():
 
 @pytest.mark.parametrize(
     "value",
-    [None, "bus", object(), MagicMock(spec=AbstractEventBus)],
+    [None, "bus", object(), MagicMock(spec=AgentEventBus)],
     ids=["none", "str", "object", "spec-mock"],
 )
 def test_setting_events_to_anything_but_a_bus_refuses(value):
     agent = _NoBusAgent()
-    with pytest.raises(ConfigurationError, match="AbstractEventBus"):
+    with pytest.raises(ConfigurationError, match="AgentEventBus"):
         agent.events = value
     with pytest.raises(ConfigurationError, match="no event bus"):
         agent.events
@@ -94,7 +93,7 @@ def test_events_is_set_once_and_the_same_bus_again_is_a_no_op():
     with pytest.raises(ConfigurationError, match="already"):
         agent.events = AgentEventBus()
     assert agent.events is bus
-    with pytest.raises(ConfigurationError, match="AbstractEventBus"):
+    with pytest.raises(ConfigurationError, match="AgentEventBus"):
         agent.events = None
     assert agent.events is bus
 
@@ -136,6 +135,6 @@ def test_simple_agent_refuses_a_second_bus_after_construction():
 def test_simple_agent_refuses_a_non_bus_before_anything_binds():
     llm = MagicMock(spec=AbstractChatModel)
     planner = _planner()
-    with pytest.raises(ConfigurationError, match="AbstractEventBus"):
+    with pytest.raises(ConfigurationError, match="AgentEventBus"):
         SimpleAgent(llm, planner, WorkingMemory(), events="bus")  # type: ignore[arg-type]
     planner.bind_event_bus.assert_not_called()

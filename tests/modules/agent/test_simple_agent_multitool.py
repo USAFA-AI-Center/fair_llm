@@ -160,7 +160,7 @@ def test_single_action_turn_routes_through_aexecute_batch(mock_components, build
 
 def test_agent_binds_its_bus_into_busless_executor(mock_components, build_agent):
     # The agent owns event-bus wiring: a spec'd executor mock reports no bus
-    # of its own (event_bus is a child MagicMock, not an AbstractEventBus), so
+    # of its own (event_bus is a child MagicMock, not an AgentEventBus), so
     # the agent must bind its bus into the executor at construction, making
     # batch dispatch observable.
     bus = AgentEventBus()

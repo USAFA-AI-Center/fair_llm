@@ -7,8 +7,8 @@ import math
 from typing import List, Optional, Tuple
 
 from fairlib.core.errors import ConfigurationError, FairlibError
+from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolCallRetryEvent, defensive_copy
-from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.limits import (
     clamp_retry_after_seconds,
@@ -48,7 +48,7 @@ def clamp_tool_retry_after(retry_after: Optional[float]) -> Optional[float]:
 async def retry_retryable_tool_failures(
     *,
     tool_executor: AbstractToolExecutor,
-    events: AbstractEventBus,
+    events: AgentEventBus,
     max_tool_retries: int,
     dispatch_actions: List[Action],
     dispatch_indices: List[int],

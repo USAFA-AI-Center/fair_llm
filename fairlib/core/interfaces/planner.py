@@ -11,7 +11,7 @@ from fairlib.core.message import (
 )
 
 if TYPE_CHECKING:
-    from fairlib.core.interfaces.event_bus import AbstractEventBus
+    from fairlib.core.event_bus import AgentEventBus
     from fairlib.core.interfaces.llm import AbstractChatModel
     from fairlib.core.interfaces.tools import AbstractToolRegistry
     from fairlib.core.prompts.models import PromptCapture, PromptContent
@@ -158,7 +158,7 @@ class AbstractPlanner(abc.ABC):
         """
         ...
 
-    def bind_event_bus(self, bus: "AbstractEventBus") -> None:
+    def bind_event_bus(self, bus: "AgentEventBus") -> None:
         """Optional hook to observe the planner on a shared event bus.
 
         Concrete planners that emit events (parse-error events, for example)

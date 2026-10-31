@@ -54,7 +54,7 @@ from fairlib.core.types import ToolOutput
 
 if TYPE_CHECKING:
     from fairlib.core.capability_bag import CapabilityBag
-    from fairlib.core.interfaces.event_bus import AbstractEventBus
+    from fairlib.core.event_bus import AgentEventBus
 
 
 _DECLARED_TEXT_CHARS = 200
@@ -125,7 +125,7 @@ class AbstractSecurityManager(abc.ABC):
         """
         return
 
-    def bind_event_bus(self, events: Optional["AbstractEventBus"]) -> None:
+    def bind_event_bus(self, events: Optional["AgentEventBus"]) -> None:
         """Attach the bus this manager publishes its events on; None detaches it.
 
         A manager publishes on the one bus bound last: a later bind

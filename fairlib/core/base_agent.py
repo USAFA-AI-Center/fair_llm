@@ -12,9 +12,9 @@ from fairlib.core.errors import (
     ConfigurationError,
     InvalidAgentInputError,
 )
+from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.generation_options import generation_options_scope
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
-from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.trace import AbstractAgentRunTrace
 from fairlib.core.limits import exact_isinstance, exact_str, exception_text, type_name
@@ -213,13 +213,13 @@ class BaseAgent(ABC):
 
     # The bus set on this agent, or None while unset; events reads it and
     # refuses while it is unset.
-    _events: Optional[AbstractEventBus] = None
+    _events: Optional[AgentEventBus] = None
 
     @property
-    def events(self) -> AbstractEventBus:
+    def events(self) -> AgentEventBus:
         """The event bus the agent's run publishes on, which arun_with_trace records.
 
-        It is set once, to an AbstractEventBus: setting anything else, or a
+        It is set once, to an AgentEventBus: setting anything else, or a
         different bus when one is set, raises ConfigurationError and keeps
         the bus the agent had; setting the same bus again changes nothing.
 
@@ -233,12 +233,12 @@ class BaseAgent(ABC):
         if self._events is None:
             raise ConfigurationError(
                 f"{type_name(self)} has no event bus: set agent.events to an "
-                "AbstractEventBus before reading it or tracing a run."
+                "AgentEventBus before reading it or tracing a run."
             )
         return self._events
 
     @events.setter
-    def events(self, bus: AbstractEventBus) -> None:
+    def events(self, bus: AgentEventBus) -> None:
         """Set the agent's bus once; setting the same bus again changes nothing.
 
         The bus is set once because an agent binds its collaborators to it,
@@ -246,13 +246,13 @@ class BaseAgent(ABC):
         no longer listen.
 
         Raises:
-            ConfigurationError: When bus is not an AbstractEventBus, or when
+            ConfigurationError: When bus is not an AgentEventBus, or when
                 the agent already has a different bus; the agent keeps the
                 bus it had.
         """
-        if not exact_isinstance(bus, AbstractEventBus):
+        if not exact_isinstance(bus, AgentEventBus):
             raise ConfigurationError(
-                f"agent.events must be an AbstractEventBus; got {type_name(bus)}."
+                f"agent.events must be an AgentEventBus; got {type_name(bus)}."
             )
         if self._events is bus:
             return
@@ -287,10 +287,10 @@ class BaseAgent(ABC):
         """
 
         events = self.events
-        if not exact_isinstance(events, AbstractEventBus):
+        if not exact_isinstance(events, AgentEventBus):
             raise ConfigurationError(
                 f"{type_name(self)}.events is {type_name(events)}, not an "
-                "AbstractEventBus, so the run cannot be traced."
+                "AgentEventBus, so the run cannot be traced."
             )
         current_request = self._trace_input_text(user_input)
         recorder = TraceRecorder(events, metadata=dict(trace_metadata or {}))

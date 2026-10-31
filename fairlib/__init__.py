@@ -138,7 +138,6 @@ from fairlib.core.events import (
 )
 from fairlib.core.budget import BudgetScope, CostBudget, CostRates
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.types import ReplyFormat
 # isort: on
 
@@ -508,7 +507,6 @@ __all__ = [
     "PreModelHookContext",
     "PreToolHookContext",
     "PostToolHookContext",
-    "AbstractEventBus",
     "AgentEventBus",
     "SubscriptionHandle",
     # Core Data Types

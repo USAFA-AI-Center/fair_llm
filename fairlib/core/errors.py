@@ -1294,7 +1294,12 @@ class LifecycleHookError(FairlibError):
 
 
 class EventBusError(FairlibError):
-    """Raised when subscribe receives a non-event type or emit receives a non-event value."""
+    """Raised on misuse of the event types or the bus.
+
+    Subscribe raises it for a non-event type or FairlibEvent itself, emit for a
+    non-event value, and a class subclassing an event other than FairlibEvent
+    raises it where it is defined.
+    """
 
 
 class ConfigurationError(FairlibError):

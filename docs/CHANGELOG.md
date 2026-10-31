@@ -11,6 +11,19 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- **Breaking:** the event bus is one concrete class, `AgentEventBus` in `fairlib.core.event_bus`; `AbstractEventBus` and
+  `fairlib.core.interfaces.event_bus` do not exist, and every signature that takes a bus names `AgentEventBus`. Migration:
+  replace `AbstractEventBus` with `AgentEventBus`; a bus of your own becomes a subscriber to `AgentEventBus`.
+- `AgentEventBus.subscribe_all(callback)` delivers every event to one callback, with the delivery and error behavior of
+  `subscribe`: registration order across both kinds of subscription, an isolated exception, and a handle `unsubscribe`
+  takes. A plain subscription and `subscribe_all` for one event deliver once each.
+- **Breaking:** an event subclasses `FairlibEvent` directly and no other event. A class that subclasses another event
+  raises `EventBusError` where it is defined, naming the rule and the class; a base that is not an event, such as a mixin,
+  is accepted. Migration: declare the event as a direct subclass of `FairlibEvent` with its own fields, and put shared
+  fields on a mixin that is not an event.
+- **Breaking:** `AgentEventBus.subscribe` refuses `FairlibEvent` itself with `EventBusError` naming `subscribe_all`, since
+  no event has that exact type. Migration: call `subscribe_all`, or subscribe to each event type.
+- `demos/events/demo_subscribe_all.py` replaces `demos/events/demo_custom_event_bus.py`.
 - **Breaking:** `Message.provenance` says which part of the framework wrote a turn, and `Message.metadata` is the
   caller's alone. `Provenance` is an enum and a root export, with the members `OBSERVATION`, `CORRECTION`, `SUMMARY` and
   `RE_GROUND`; the field is `None` on a turn the conversation supplied. `Message.user` and `Message.assistant` take
@@ -171,7 +184,7 @@ project follows Semantic Versioning 2.0.0 as
 - New demos: `demos/planner/demo_temporal_context.py` (the Current Time prompt section, `PromptBuilder.temporal_context`
   and the settings `prompts.temporal_context` / `prompts.temporal_context_time`),
   `demos/custom_tools/demo_per_run_tool_state.py` (a tool's per-run state through `on_run_start` and `ToolRunContext`)
-  and `demos/events/demo_custom_event_bus.py` (an `AbstractEventBus` of your own carrying an agent run and the
+  and `demos/events/demo_subscribe_all.py` (`AgentEventBus.subscribe_all` keeping a timeline of an agent run and the
   application's own `FairlibEvent`).
 - The file_tools demos read each tool call's typed result from `ToolCallPostEvent.output` (`DirListing`,
   `GlobMatches`, `GrepResult`, `FileContent`, `ShellResult`, `EditResult`, `WriteResult`, `ReplaceResult`) and set
@@ -401,7 +414,7 @@ project follows Semantic Versioning 2.0.0 as
 - **Breaking:** `BaseAgent.events` is declared on the agent contract: the bus a run publishes on, which
   `arun_with_trace` records. Reading it on an agent without a bus raises `ConfigurationError` (so
   `hasattr(agent, "events")` and `getattr(agent, "events", None)` raise on such an agent); setting it to anything but
-  an `AbstractEventBus` raises `ConfigurationError`; it is set once, so a different bus when one is set raises
+  an `AgentEventBus` raises `ConfigurationError`; it is set once, so a different bus when one is set raises
   `ConfigurationError` and the same bus again changes nothing. `SimpleAgent(events=...)` refuses a non-bus before
   anything is bound, and `arun_with_trace` on an agent with no bus refuses before the run starts. Migration: a
   `BaseAgent` subclass that traces sets `self.events = AgentEventBus()` once; code that probed an agent with

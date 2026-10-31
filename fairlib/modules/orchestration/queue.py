@@ -63,7 +63,7 @@ from fairlib.modules.orchestration.limits import (
 )
 
 if TYPE_CHECKING:
-    from fairlib.core.interfaces.event_bus import AbstractEventBus
+    from fairlib.core.event_bus import AgentEventBus
 
 __all__ = ["FileWorkQueue"]
 
@@ -112,7 +112,7 @@ class FileWorkQueue(AbstractWorkQueue):
         self,
         root: Path | str,
         *,
-        events: Optional["AbstractEventBus"] = None,
+        events: Optional["AgentEventBus"] = None,
     ) -> None:
         # The caps come from settings.limits.orchestration, read once here.
         resolved = orchestration_limits()

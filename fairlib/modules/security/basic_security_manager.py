@@ -36,8 +36,8 @@ from fairlib.core.errors import (
     SandboxUnavailableError,
     SandboxWorkerError,
 )
+from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import BoundedRunEvent, BudgetExceededEvent
-from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.security import AbstractSecurityManager, dispatch_bounds
 from fairlib.core.limits import bounded, exact_int, type_name
 from fairlib.core.log import get_logger
@@ -184,7 +184,7 @@ class BasicSecurityManager(AbstractSecurityManager):
         allowed_egress: Optional[Sequence[Tuple[str, int]]] = None,
         capability_bag: Optional[CapabilityBag] = None,
         external_call_ceiling: int = 0,
-        events: Optional[AbstractEventBus] = None,
+        events: Optional[AgentEventBus] = None,
         compute_bounds: Optional[ComputeBounds] = None,
         bounded_tools: Optional[Mapping[str, ComputeBounds]] = None,
     ) -> None:
@@ -305,7 +305,7 @@ class BasicSecurityManager(AbstractSecurityManager):
         """Return the per-run EXTERNAL tool-call ceiling; 0 means unlimited."""
         return self._external_run.ceiling
 
-    def bind_event_bus(self, events: Optional[AbstractEventBus]) -> None:
+    def bind_event_bus(self, events: Optional[AgentEventBus]) -> None:
         """Attach the bus this manager emits on, replacing any bus bound before.
 
         It carries BudgetExceededEvent when the EXTERNAL call ceiling is

@@ -58,7 +58,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from fairlib import (
-    AbstractEventBus,
     AbstractWorkQueue,
     AgentEventBus,
     CheckpointWorkRunner,
@@ -104,7 +103,7 @@ class InMemoryWorkQueue(AbstractWorkQueue):
     next claim looks for work.
     """
 
-    def __init__(self, *, events: AbstractEventBus) -> None:
+    def __init__(self, *, events: AgentEventBus) -> None:
         limits = settings.limits.orchestration
         self.lease_seconds = float(limits.claim_lease_seconds)
         self.max_attempts = int(limits.max_attempts)

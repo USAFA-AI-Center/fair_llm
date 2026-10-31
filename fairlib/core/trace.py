@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel
 
+from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     AddedNullsRemovedEvent,
     AgentStepEvent,
@@ -36,7 +37,6 @@ from fairlib.core.events import (
     ToolCallRetryEvent,
     TruncatedFinalAnswerEvent,
 )
-from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.trace import (
     AbstractAgentRunTrace,
     AbstractTraceEventRecord,
@@ -186,7 +186,7 @@ class TraceRecorder:
 
     def __init__(
         self,
-        bus: AbstractEventBus,
+        bus: AgentEventBus,
         *,
         run_id: Optional[str] = None,
         metadata: Optional[dict[str, Any]] = None,

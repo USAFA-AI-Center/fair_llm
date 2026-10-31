@@ -11,12 +11,23 @@ the bus is constructible on its own and exercised directly.
 """
 
 import dataclasses
+import importlib
 import logging
-from typing import List
+from typing import Generic, List, TypeVar
 
 import pytest
 
-from fairlib import AgentEventBus, EventBusError, FairlibError, FairlibEvent
+import fairlib
+from fairlib import (
+    AgentEventBus,
+    EventBusError,
+    FairlibError,
+    FairlibEvent,
+    ToolCallPostEvent,
+    ToolCallPreEvent,
+    TraceRecorder,
+)
+from fairlib.core import events as core_events
 
 _SUBSCRIBER_WARN_THRESHOLD = 100
 
@@ -32,7 +43,6 @@ def _warn_threshold(restore_settings_singleton):
 
 
 from fairlib.core.events import MemorySummarizedEvent, SummarizationReason
-from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.message import Message
 
 
@@ -44,27 +54,6 @@ class _SampleEvent(FairlibEvent):
 @dataclasses.dataclass(frozen=True)
 class _OtherEvent(FairlibEvent):
     n: int
-
-
-class TestAbstractEventBusContract:
-    """The ABC defines subscribe / unsubscribe / emit. AgentEventBus must
-    implement it. Concrete classes never appear in another module's
-    signature - the ABC is the type others depend on, per the CLAUDE.md
-    interface-driven design rule.
-    """
-
-    def test_agent_event_bus_implements_abstract(self):
-        bus = AgentEventBus()
-        assert isinstance(bus, AbstractEventBus)
-
-    def test_abstract_requires_subscribe_emit_unsubscribe(self):
-        # A subclass missing any of the three abstract methods cannot
-        # be instantiated.
-        class Incomplete(AbstractEventBus):
-            pass
-
-        with pytest.raises(TypeError):
-            Incomplete()  # type: ignore[abstract]
 
 
 class TestSubscribeAndEmit:
@@ -102,24 +91,18 @@ class TestSubscribeAndEmit:
         assert len(other_received) == 1
         assert other_received[0].n == 1
 
-    def test_exact_type_dispatch_not_subclass(self):
-        """A subscriber to _SampleEvent does NOT receive events of a
-        subclass. Dispatch is by exact type. Consumers wanting subclass
-        events subscribe to each leaf type explicitly. Keeps the contract
-        predictable - no surprise fires from inheritance.
-        """
-
-        @dataclasses.dataclass(frozen=True)
-        class _SampleSubclass(_SampleEvent):
-            extra: str = "x"
-
+    def test_a_subscriber_receives_exactly_its_type(self):
+        """Dispatch is by exact type: another event never arrives."""
         bus = AgentEventBus()
-        sample_received: List[_SampleEvent] = []
-        bus.subscribe(_SampleEvent, sample_received.append)
+        received: List[_OtherEvent] = []
+        bus.subscribe(_OtherEvent, received.append)
 
-        bus.emit(_SampleSubclass(payload="p", extra="x"))
+        bus.emit(_SampleEvent(payload="p"))
+        assert received == []
 
-        assert sample_received == []
+        event = _OtherEvent(n=1)
+        bus.emit(event)
+        assert received == [event]
 
 
 class TestMultipleSubscribers:
@@ -359,40 +342,31 @@ class TestPublicAPIExports:
 
         assert Exported is AgentEventBus
 
-    def test_abstract_event_bus_exported(self):
-        from fairlib import AbstractEventBus as Exported
-
-        assert Exported is AbstractEventBus
+    def test_the_bus_has_no_abstract_contract(self):
+        assert not hasattr(fairlib, "AbstractEventBus")
+        assert "AbstractEventBus" not in fairlib.__all__
+        with pytest.raises(ModuleNotFoundError):
+            importlib.import_module("fairlib.core.interfaces.event_bus")
 
 
 class TestSubscriberHygiene:
-    """Hardening behaviors from the 0.3.4 pre-release review: emptied
-    event-type keys are dropped on unsubscribe so a long session does not
-    retain empty lists, and the bus warns once when one event type
-    accumulates many subscribers (the signature of a caller that never
-    unsubscribes).
+    """Unsubscribing releases what a subscription stored, and the bus warns
+    once when one event type accumulates many subscribers (the signature of a
+    caller that never unsubscribes).
     """
 
-    def test_unsubscribe_drops_emptied_event_type_key(self):
+    def test_unsubscribing_every_handle_leaves_nothing_stored(self):
         bus = AgentEventBus()
-        handle = bus.subscribe(_SampleEvent, lambda e: None)
-        assert _SampleEvent in bus._subscribers
+        handles = [
+            bus.subscribe(_SampleEvent, lambda e: None),
+            bus.subscribe(_OtherEvent, lambda e: None),
+            bus.subscribe_all(lambda e: None),
+        ]
 
-        bus.unsubscribe(handle)
+        for handle in handles:
+            bus.unsubscribe(handle)
 
-        # The now-empty list is removed, not retained as an empty entry.
-        assert _SampleEvent not in bus._subscribers
-
-    def test_unsubscribe_keeps_event_type_with_remaining_subscribers(self):
-        bus = AgentEventBus()
-        h1 = bus.subscribe(_SampleEvent, lambda e: None)
-        bus.subscribe(_SampleEvent, lambda e: None)
-
-        bus.unsubscribe(h1)
-
-        # One subscriber remains, so the key stays with that subscriber.
-        assert _SampleEvent in bus._subscribers
-        assert len(bus._subscribers[_SampleEvent]) == 1
+        assert bus._subscriptions == []
 
     def test_warns_once_at_subscriber_threshold(self, caplog):
         bus = AgentEventBus()
@@ -413,3 +387,357 @@ class TestSubscriberHygiene:
 
         warnings = [r for r in caplog.records if "subscribers for" in r.getMessage()]
         assert warnings == []
+
+    def test_warns_once_at_subscribe_all_threshold(self, caplog):
+        bus = AgentEventBus()
+        with caplog.at_level(logging.WARNING):
+            for _ in range(_SUBSCRIBER_WARN_THRESHOLD):
+                bus.subscribe_all(lambda e: None)
+
+        warnings = [r for r in caplog.records if "subscribers for" in r.getMessage()]
+        assert len(warnings) == 1
+        assert "every event" in warnings[0].getMessage()
+
+    def test_the_two_kinds_of_subscription_count_apart(self, caplog):
+        bus = AgentEventBus()
+        with caplog.at_level(logging.WARNING):
+            for _ in range(_SUBSCRIBER_WARN_THRESHOLD - 1):
+                bus.subscribe(_SampleEvent, lambda e: None)
+                bus.subscribe_all(lambda e: None)
+
+        warnings = [r for r in caplog.records if "subscribers for" in r.getMessage()]
+        assert warnings == []
+
+
+class TestSubscribeAll:
+    """One callback for every event, delivered as subscribe delivers."""
+
+    def test_receives_every_event_type(self):
+        bus = AgentEventBus()
+        received: List[FairlibEvent] = []
+        bus.subscribe_all(received.append)
+
+        sample = _SampleEvent(payload="s")
+        other = _OtherEvent(n=1)
+        bus.emit(sample)
+        bus.emit(other)
+
+        assert received == [sample, other]
+
+    def test_a_plain_subscription_and_subscribe_all_deliver_once_each(self):
+        bus = AgentEventBus()
+        plain: List[_SampleEvent] = []
+        every: List[FairlibEvent] = []
+        bus.subscribe(_SampleEvent, plain.append)
+        bus.subscribe_all(every.append)
+
+        event = _SampleEvent(payload="s")
+        bus.emit(event)
+
+        assert plain == [event]
+        assert every == [event]
+
+    def test_one_callback_under_both_runs_once_per_subscription(self):
+        bus = AgentEventBus()
+        received: List[FairlibEvent] = []
+        bus.subscribe(_SampleEvent, received.append)
+        bus.subscribe_all(received.append)
+
+        event = _SampleEvent(payload="s")
+        bus.emit(event)
+
+        assert received == [event, event]
+
+    def test_dispatch_is_in_registration_order_across_both_kinds(self):
+        bus = AgentEventBus()
+        order: List[str] = []
+        bus.subscribe_all(lambda e: order.append("all-1"))
+        bus.subscribe(_SampleEvent, lambda e: order.append("plain-1"))
+        bus.subscribe_all(lambda e: order.append("all-2"))
+        bus.subscribe(_SampleEvent, lambda e: order.append("plain-2"))
+
+        bus.emit(_SampleEvent(payload="s"))
+
+        assert order == ["all-1", "plain-1", "all-2", "plain-2"]
+
+    def test_a_raising_callback_is_logged_and_the_others_still_run(self, caplog):
+        bus = AgentEventBus()
+        received: List[FairlibEvent] = []
+
+        def explode(event: FairlibEvent) -> None:
+            raise RuntimeError("subscriber crashed")
+
+        bus.subscribe_all(explode)
+        bus.subscribe(_SampleEvent, received.append)
+        bus.subscribe_all(received.append)
+
+        event = _SampleEvent(payload="s")
+        with caplog.at_level(logging.WARNING):
+            bus.emit(event)
+
+        assert received == [event, event]
+        assert any("subscriber raised" in r.getMessage() for r in caplog.records)
+
+    def test_its_handle_unsubscribes_the_same_way(self):
+        bus = AgentEventBus()
+        received: List[FairlibEvent] = []
+        handle = bus.subscribe_all(received.append)
+
+        bus.unsubscribe(handle)
+        bus.unsubscribe(handle)
+        bus.emit(_SampleEvent(payload="s"))
+
+        assert received == []
+
+    def test_unsubscribing_it_leaves_a_plain_subscription(self):
+        bus = AgentEventBus()
+        plain: List[_SampleEvent] = []
+        bus.subscribe(_SampleEvent, plain.append)
+        handle = bus.subscribe_all(lambda e: None)
+
+        bus.unsubscribe(handle)
+        event = _SampleEvent(payload="s")
+        bus.emit(event)
+
+        assert plain == [event]
+
+    def test_handles_are_distinct_across_both_kinds(self):
+        bus = AgentEventBus()
+        plain = bus.subscribe(_SampleEvent, lambda e: None)
+        every = bus.subscribe_all(lambda e: None)
+
+        assert plain != every
+
+    def test_a_subscription_made_during_dispatch_waits_for_the_next_event(self):
+        bus = AgentEventBus()
+        late: List[FairlibEvent] = []
+
+        def subscribe_late(event: FairlibEvent) -> None:
+            bus.subscribe_all(late.append)
+
+        handle = bus.subscribe_all(subscribe_late)
+        first = _SampleEvent(payload="first")
+        bus.emit(first)
+        assert late == []
+
+        bus.unsubscribe(handle)
+        second = _SampleEvent(payload="second")
+        bus.emit(second)
+        assert late == [second]
+
+    def test_a_removal_during_dispatch_still_delivers_that_event(self):
+        bus = AgentEventBus()
+        received: List[FairlibEvent] = []
+        handles = []
+
+        def remove_the_next(event: FairlibEvent) -> None:
+            bus.unsubscribe(handles[1])
+
+        handles.append(bus.subscribe_all(remove_the_next))
+        handles.append(bus.subscribe_all(received.append))
+
+        first = _SampleEvent(payload="first")
+        bus.emit(first)
+        bus.emit(_SampleEvent(payload="second"))
+
+        assert received == [first]
+
+
+class TestSubscribeRefusals:
+    """Misuse of subscribe is an EventBusError, whichever way it goes wrong."""
+
+    def test_the_base_event_is_refused_naming_subscribe_all(self):
+        bus = AgentEventBus()
+
+        with pytest.raises(EventBusError, match="subscribe_all"):
+            bus.subscribe(FairlibEvent, lambda e: None)
+
+    def test_a_refusal_stores_nothing(self):
+        bus = AgentEventBus()
+        received: List[FairlibEvent] = []
+
+        with pytest.raises(EventBusError):
+            bus.subscribe(FairlibEvent, received.append)
+
+        assert bus._subscriptions == []
+
+    def test_a_non_type_is_refused(self):
+        bus = AgentEventBus()
+
+        with pytest.raises(EventBusError):
+            bus.subscribe("FairlibEvent", lambda e: None)  # type: ignore[arg-type]
+
+
+_TOOL_CALL = ToolCallPreEvent(step=0, tool_name="t", tool_input="x", call_index=0)
+
+
+class TestAnEventSubclassesFairlibEventDirectly:
+    """Exact-type dispatch cannot miss anything when every event is a leaf."""
+
+    def test_a_subclass_of_a_shipped_event_is_refused_at_definition(self):
+        with pytest.raises(EventBusError) as refusal:
+
+            class _MyPost(ToolCallPostEvent):
+                pass
+
+        message = str(refusal.value)
+        assert "_MyPost" in message
+        assert "ToolCallPostEvent" in message
+        assert "directly" in message
+
+    def test_a_subclass_of_a_direct_event_is_refused_at_definition(self):
+        with pytest.raises(EventBusError, match="_Child.*_SampleEvent"):
+
+            @dataclasses.dataclass(frozen=True)
+            class _Child(_SampleEvent):
+                extra: str = "x"
+
+    def test_an_event_reached_beside_a_mixin_is_refused(self):
+        class _Tagged:
+            tag = "t"
+
+        with pytest.raises(EventBusError, match="_Mixed.*_SampleEvent"):
+
+            class _Mixed(_Tagged, _SampleEvent):
+                pass
+
+    def test_a_refused_definition_leaves_the_parent_subscribable(self):
+        """One adopter's refused class never reaches another component."""
+        with pytest.raises(EventBusError):
+
+            class _MyPost(ToolCallPostEvent):
+                pass
+
+        bus = AgentEventBus()
+        with TraceRecorder(bus) as recorder:
+            bus.emit(_TOOL_CALL)
+
+        trace = recorder.finish(input_text="go")
+        assert [event.event_type for event in trace.events] == ["ToolCallPreEvent"]
+
+    def test_a_direct_adopter_event_is_delivered(self):
+        @dataclasses.dataclass(frozen=True)
+        class _Adopted(FairlibEvent):
+            payload: str
+
+        bus = AgentEventBus()
+        received: List[_Adopted] = []
+        every: List[FairlibEvent] = []
+        bus.subscribe(_Adopted, received.append)
+        bus.subscribe_all(every.append)
+
+        event = _Adopted(payload="p")
+        bus.emit(event)
+
+        assert received == [event]
+        assert every == [event]
+
+    def test_a_direct_event_stays_a_frozen_dataclass(self):
+        @dataclasses.dataclass(frozen=True)
+        class _Adopted(FairlibEvent):
+            payload: str
+
+        event = _Adopted(payload="p")
+
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            event.payload = "q"  # type: ignore[misc]
+        assert [field.name for field in dataclasses.fields(event)] == ["payload"]
+
+    def test_a_slotted_dataclass_event_is_accepted(self):
+        """The slots option rebuilds the class, which runs the check a second time."""
+
+        @dataclasses.dataclass(frozen=True, slots=True)
+        class _Slotted(FairlibEvent):
+            payload: str
+
+        bus = AgentEventBus()
+        received: List[_Slotted] = []
+        bus.subscribe(_Slotted, received.append)
+        bus.emit(_Slotted(payload="p"))
+
+        assert received == [_Slotted(payload="p")]
+
+    @pytest.mark.parametrize("mixin_first", [True, False])
+    def test_a_mixin_that_is_not_an_event_is_accepted(self, mixin_first):
+        class _Tagged:
+            def tag(self) -> str:
+                return "tagged"
+
+        bases = (_Tagged, FairlibEvent) if mixin_first else (FairlibEvent, _Tagged)
+        adopted = dataclasses.dataclass(frozen=True)(type("_Adopted", bases, {}))
+
+        bus = AgentEventBus()
+        received: List[FairlibEvent] = []
+        bus.subscribe(adopted, received.append)
+        bus.emit(adopted())
+
+        assert [event.tag() for event in received] == ["tagged"]
+
+    def test_a_dataclass_mixin_contributes_its_fields(self):
+        @dataclasses.dataclass(frozen=True)
+        class _Located:
+            where: str
+
+        @dataclasses.dataclass(frozen=True)
+        class _Adopted(_Located, FairlibEvent):
+            payload: str
+
+        event = _Adopted(where="w", payload="p")
+
+        assert (event.where, event.payload) == ("w", "p")
+
+    def test_class_keywords_reach_a_mixin(self):
+        seen: List[str] = []
+
+        class _Registering:
+            def __init_subclass__(cls, label: str = "", **kwargs: object) -> None:
+                super().__init_subclass__(**kwargs)
+                seen.append(label)
+
+        class _Adopted(FairlibEvent, _Registering, label="mine"):
+            pass
+
+        assert seen == ["mine"]
+
+    def test_a_generic_event_is_accepted(self):
+        payload = TypeVar("payload")
+
+        @dataclasses.dataclass(frozen=True)
+        class _Adopted(FairlibEvent, Generic[payload]):
+            value: payload
+
+        bus = AgentEventBus()
+        received: List[FairlibEvent] = []
+        bus.subscribe(_Adopted, received.append)
+        bus.emit(_Adopted(value=1))
+
+        assert received == [_Adopted(value=1)]
+
+    def test_an_adopter_event_leaves_trace_recording_alone(self):
+        @dataclasses.dataclass(frozen=True)
+        class _Adopted(FairlibEvent):
+            payload: str
+
+        bus = AgentEventBus()
+        with TraceRecorder(bus) as recorder:
+            bus.emit(_Adopted(payload="p"))
+            bus.emit(_TOOL_CALL)
+
+        trace = recorder.finish(input_text="go")
+        assert [event.event_type for event in trace.events] == ["ToolCallPreEvent"]
+
+    def test_every_shipped_event_subclasses_fairlib_event_directly(self):
+        """Nothing fairlib ships is refused, so a subscriber can name any of them."""
+        shipped = [
+            value
+            for value in vars(core_events).values()
+            if isinstance(value, type)
+            and issubclass(value, FairlibEvent)
+            and value is not FairlibEvent
+        ]
+        assert shipped
+        assert [e.__name__ for e in shipped if e.__bases__ != (FairlibEvent,)] == []
+
+        bus = AgentEventBus()
+        for event_type in shipped:
+            bus.subscribe(event_type, lambda e: None)

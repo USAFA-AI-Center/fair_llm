@@ -9,9 +9,9 @@ from fairlib.core.errors import (
     ConfigurationError,
     FairlibError,
 )
+from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ActionVerificationEvent, defensive_copy
 from fairlib.core.interfaces.action_verifier import ActionVerifier
-from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.limits import (
     exact_isinstance,
     exception_text,
@@ -31,7 +31,7 @@ __all__ = ["verify_observation"]
 
 async def verify_observation(
     *,
-    events: AbstractEventBus,
+    events: AgentEventBus,
     action_verifier: ActionVerifier,
     step: int,
     outcome: ToolCallScreeningOutcome,

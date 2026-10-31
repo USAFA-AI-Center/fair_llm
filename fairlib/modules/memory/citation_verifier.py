@@ -12,6 +12,7 @@ from fairlib.core.errors import (
     FairlibError,
     NetworkEgressDeniedError,
 )
+from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import CitationVerificationEvent
 from fairlib.core.grounding import (
     CitationCheck,
@@ -25,7 +26,6 @@ from fairlib.core.grounding import (
     SourceLookupStatus,
     extract_citations,
 )
-from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.grounding import AbstractSourceLookup
 from fairlib.core.limits import exception_text
 from fairlib.core.log import get_logger
@@ -36,7 +36,7 @@ logger = get_logger(__name__)
 class CitationVerifier:
     """Check extracted citations against injected sources, then optional lookup."""
 
-    def __init__(self, event_bus: Optional[AbstractEventBus] = None) -> None:
+    def __init__(self, event_bus: Optional[AgentEventBus] = None) -> None:
         self._event_bus = event_bus
 
     def verify(

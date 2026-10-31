@@ -53,10 +53,6 @@ embedder.py::AbstractEmbedder.embed_query::sync-method
 evaluation.py::AbstractEvaluationComposition.build_agent::method-docstring
 evaluation.py::AbstractEvaluationComposition.build_agent::sync-method
 evaluation.py::AbstractEvaluationComposition::class-docstring
-event_bus.py::AbstractEventBus.emit::sync-method
-event_bus.py::AbstractEventBus.subscribe::method-docstring
-event_bus.py::AbstractEventBus.subscribe::sync-method
-event_bus.py::AbstractEventBus.unsubscribe::sync-method
 executor.py::<module>::file-length
 executor.py::AbstractToolExecutor.aexecute::method-docstring
 executor.py::AbstractToolExecutor.aexecute_batch::method-docstring

@@ -23,7 +23,6 @@ from fairlib.core.capability_bag import CapabilityBag, attenuate
 from fairlib.core.errors import CapabilityAttenuationError, ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.communicator import AbstractCommunicator
-from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.security import AbstractSecurityManager
@@ -311,7 +310,7 @@ def build_worker_manager(
     *,
     memory: Optional[AbstractMemory] = None,
     prompt_builder: Optional[PromptBuilder] = None,
-    events: Optional[AbstractEventBus] = None,
+    events: Optional[AgentEventBus] = None,
     security_manager: Optional[AbstractSecurityManager] = None,
     capability_bag: Optional[CapabilityBag] = None,
     communicator: Optional[AbstractCommunicator] = None,

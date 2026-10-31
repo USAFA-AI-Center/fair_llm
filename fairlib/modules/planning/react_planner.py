@@ -77,12 +77,12 @@ from typing import (
 )
 
 from fairlib.core.errors import ConfigurationError, FairlibError, PlannerParseError
+from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ConstrainedDecodingDeclinedEvent, StreamSource
 from fairlib.core.generation_options import (
     checked_generation_options,
     current_generation_options,
 )
-from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel, declares_response_schema
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractToolRegistry
@@ -387,7 +387,7 @@ class ReActPlanner(AbstractPlanner):
         self._stream = bool(
             resolve_setting(stream, "streaming", "enabled", required=True)
         )
-        self._event_bus: Optional[AbstractEventBus] = None
+        self._event_bus: Optional[AgentEventBus] = None
         # The default builder is empty: fairlib ships no prompt content.
         self._default_builder = PromptBuilder()
 
@@ -415,7 +415,7 @@ class ReActPlanner(AbstractPlanner):
     def llm(self, value: AbstractChatModel) -> None:
         self._llm = value
 
-    def bind_event_bus(self, bus: AbstractEventBus) -> None:
+    def bind_event_bus(self, bus: AgentEventBus) -> None:
         """Bind the bus that receives the planner's recovery and stream events."""
         self._event_bus = bus
 

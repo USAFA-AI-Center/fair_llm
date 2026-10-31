@@ -8,6 +8,8 @@ from collections.abc import AsyncIterator, Iterator
 
 import pytest
 
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractTool
 
@@ -24,6 +26,11 @@ _SHIPPED_ADAPTERS = [
 def test_acall_base_parameter_is_any() -> None:
     hints = typing.get_type_hints(AbstractTool.acall)
     assert hints["tool_input"] is typing.Any
+
+
+def test_the_executor_types_its_event_bus_at_runtime() -> None:
+    hints = typing.get_type_hints(AbstractToolExecutor.bind_event_bus)
+    assert hints["bus"] is AgentEventBus
 
 
 def test_abstract_astream_is_a_plain_method() -> None:

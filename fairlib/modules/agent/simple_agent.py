@@ -61,7 +61,6 @@ from fairlib.core.events import (
 )
 from fairlib.core.generation_options import checked_generation_options
 from fairlib.core.interfaces.action_verifier import ActionVerifier
-from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.lifecycle_hooks import (
     AbstractLifecycleHooks,
@@ -256,7 +255,7 @@ class SimpleAgent(BaseAgent):
         *,
         role_description: Optional[str] = None,
         tool_executor: Optional[AbstractToolExecutor] = None,
-        events: Optional[AbstractEventBus] = None,
+        events: Optional[AgentEventBus] = None,
         repeated_call_threshold: Optional[int] = None,
         max_parse_attempts: Optional[int] = None,
         max_tool_retries: Optional[int] = None,
@@ -297,7 +296,7 @@ class SimpleAgent(BaseAgent):
                 such an agent passes its own executor.
             events: The event bus every collaborator emits on, read back as
                 agent.events. None creates a fresh AgentEventBus; anything
-                that is not an AbstractEventBus is refused with
+                that is not an AgentEventBus is refused with
                 ConfigurationError before anything is bound. The bus is set
                 once: assigning agent.events a different bus later is
                 refused the same way. The agent binds this bus into the llm,
@@ -512,7 +511,7 @@ class SimpleAgent(BaseAgent):
         # An executor already bound to a different bus is a conflict, not a
         # fallback: its tool events would land where no subscriber sees them.
         exec_bus = getattr(executor, "event_bus", None)
-        if isinstance(exec_bus, AbstractEventBus) and exec_bus is not self.events:
+        if isinstance(exec_bus, AgentEventBus) and exec_bus is not self.events:
             raise ConfigurationError(
                 "SimpleAgent and its ToolExecutor were constructed with "
                 "different event buses; per-call tool events from batch "

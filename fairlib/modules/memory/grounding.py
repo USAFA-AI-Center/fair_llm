@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Optional, Sequence
 
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import GroundingAppliedEvent
 from fairlib.core.grounding import (
     GroundedContext,
@@ -17,7 +18,6 @@ from fairlib.core.grounding import (
     merge_locator_tuples,
     normalize_locator,
 )
-from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.grounding import AbstractGroundedContextBuilder
 from fairlib.core.log import get_logger
 from fairlib.core.types import Document
@@ -34,7 +34,7 @@ _CITE_ONLY_INSTRUCTION = (
 class GroundedContextBuilder(AbstractGroundedContextBuilder):
     """Number retrieved documents as [S1]..[Sn] and emit a cite-only block."""
 
-    def __init__(self, event_bus: Optional[AbstractEventBus] = None) -> None:
+    def __init__(self, event_bus: Optional[AgentEventBus] = None) -> None:
         self._event_bus = event_bus
 
     def build(

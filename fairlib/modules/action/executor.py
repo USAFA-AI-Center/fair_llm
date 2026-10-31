@@ -31,6 +31,7 @@ from fairlib.core.errors import (
     ToolInvocationError,
     ToolNotFoundError,
 )
+from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     CapabilityDeniedEvent,
     NetworkEgressDeniedEvent,
@@ -40,7 +41,6 @@ from fairlib.core.events import (
     ToolCallPreEvent,
     defensive_copy,
 )
-from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.security import AbstractSecurityManager, dispatch_bounds
 from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
@@ -314,7 +314,7 @@ class ToolExecutor(AbstractToolExecutor):
         tool_registry: AbstractToolRegistry,
         security_manager: Optional[AbstractSecurityManager] = None,
         *,
-        events: Optional[AbstractEventBus] = None,
+        events: Optional[AgentEventBus] = None,
         parallel_read_only: Optional[bool] = None,
         max_parallel_tools: Optional[int] = None,
         max_observation_chars: Optional[int] = None,
@@ -400,7 +400,7 @@ class ToolExecutor(AbstractToolExecutor):
         return self._tool_registry
 
     @property
-    def event_bus(self) -> Optional[AbstractEventBus]:
+    def event_bus(self) -> Optional[AgentEventBus]:
         """The event bus dispatch emits on, or None when unwired.
 
         Exposed so an agent holding its own bus can verify at construction
@@ -408,7 +408,7 @@ class ToolExecutor(AbstractToolExecutor):
         """
         return self._events
 
-    def bind_event_bus(self, bus: AbstractEventBus) -> None:
+    def bind_event_bus(self, bus: AgentEventBus) -> None:
         """Adopt the agent's event bus so dispatch emits on it.
 
         The agent calls this at construction when the executor was built

@@ -68,7 +68,7 @@ from fairlib.core.security_context import enforce_model_capability_for_llm
 from fairlib.core.types import ModelCapabilities, ModelDescription
 
 if TYPE_CHECKING:
-    from fairlib.core.interfaces.event_bus import AbstractEventBus
+    from fairlib.core.event_bus import AgentEventBus
 
 from ..message import (
     ROLE_VOCABULARY,
@@ -1628,7 +1628,7 @@ class AbstractChatModel(abc.ABC):
 
     # id(bus) -> (bus, bind count). The bus is held, so its id cannot be
     # reused while it is bound; built at the first bind.
-    _bound_buses: Optional[Dict[int, Tuple["AbstractEventBus", int]]] = None
+    _bound_buses: Optional[Dict[int, Tuple["AgentEventBus", int]]] = None
     _invocation_identity: Optional[ModelIdentity] = None
     _cost_budget: Optional["CostBudget"] = None
     # The last control-token declaration read, and the pattern built from it.
@@ -1678,7 +1678,7 @@ class AbstractChatModel(abc.ABC):
         """CostBudget bound via bind_cost_budget, or None when unbound."""
         return self._cost_budget
 
-    def bind_event_bus(self, bus: "AbstractEventBus") -> None:
+    def bind_event_bus(self, bus: "AgentEventBus") -> None:
         """Add a bus that receives this model's events.
 
         A model delivers each of its events (ModelRequestEvent,
@@ -1720,7 +1720,7 @@ class AbstractChatModel(abc.ABC):
             buses[id(bus)] = (bus, held[1] + 1 if held is not None else 1)
             self._bound_buses = buses
 
-    def unbind_event_bus(self, bus: "AbstractEventBus") -> None:
+    def unbind_event_bus(self, bus: "AgentEventBus") -> None:
         """Remove one binding of a bus; unbinding a bus never bound does nothing.
 
         A bus bound twice stays bound after one unbind. Unbinding the last

@@ -24,6 +24,7 @@ from typing import (
 
 from fairlib.core.budget import CostBudget, budget_step_off_loop, require_cost_budget
 from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
+from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     FairlibEvent,
     ModelStreamChunkEvent,
@@ -32,7 +33,6 @@ from fairlib.core.events import (
     StreamFinishReason,
     StreamSource,
 )
-from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message, Usage
 from fairlib.core.model_invocation import (
@@ -143,7 +143,7 @@ async def consume_model_stream(
     llm: AbstractChatModel,
     messages: List[Message],
     *,
-    events: Optional[AbstractEventBus],
+    events: Optional[AgentEventBus],
     source: StreamSource,
     step: Optional[int] = None,
     generation_options: Optional[Mapping[str, Any]] = None,

@@ -49,8 +49,8 @@ from fairlib.core.errors import (
     ToolInputValidationError,
     ToolInvocationError,
 )
+from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.communicator import AbstractCommunicator
-from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import bounded, exception_text, limit, type_name
@@ -424,7 +424,7 @@ class WorkerAgentTool(AbstractTool):
                 bus = getattr(executor, "event_bus", None)
                 child_manager = BasicSecurityManager(
                     capability_bag=child,
-                    events=bus if isinstance(bus, AbstractEventBus) else None,
+                    events=bus if isinstance(bus, AgentEventBus) else None,
                 )
             executor.security_manager = child_manager
             return previous, child_manager

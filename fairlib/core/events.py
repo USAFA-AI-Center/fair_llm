@@ -1,8 +1,9 @@
 # <NOT_REVIEWED>
 """Typed event payloads emitted on the agent event bus.
 
-Events are frozen dataclasses subclassing FairlibEvent, so a subscriber
-cannot mutate what other subscribers see. Verdict, the validator return
+Events are frozen dataclasses subclassing FairlibEvent directly, so a
+subscriber cannot mutate what other subscribers see and exact-type dispatch
+cannot miss an event. Verdict, the validator return
 type, lives here next to the validator-retry event.
 SubscriptionHandle, what a bus returns from subscribe, lives here too.
 """
@@ -12,7 +13,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Awaitable, Callable, Optional
 
-from fairlib.core.errors import FairlibError
+from fairlib.core.errors import EventBusError, FairlibError
 from fairlib.core.limits import exact_isinstance, type_name
 from fairlib.core.message import Message, Role, Usage
 from fairlib.core.prompts.models import PromptContent
@@ -125,7 +126,7 @@ class LifecycleHookAction(Enum):
 
 
 class SubscriptionHandle:
-    """Opaque token returned from AbstractEventBus.subscribe.
+    """Opaque token returned from AgentEventBus.subscribe.
 
     Handles are equality-comparable and hashable, so they can be stored in
     sets or dict keys. The internal representation and printable form belong
@@ -152,7 +153,23 @@ class SubscriptionHandle:
 
 @dataclass(frozen=True)
 class FairlibEvent:
-    """Marker base class for event payloads; dispatch is by exact type, so events are leaf types."""
+    """Marker base class for event payloads.
+
+    Dispatch is by exact type, so an event subclasses FairlibEvent directly and
+    no other event. A class that does otherwise raises EventBusError where it
+    is defined. A base that is not an event, such as a mixin, is fine.
+    """
+
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        super().__init_subclass__(**kwargs)
+        for base in cls.__bases__:
+            if base is not FairlibEvent and issubclass(base, FairlibEvent):
+                raise EventBusError(
+                    f"{cls.__name__} subclasses the event {base.__name__}. An "
+                    "event subclasses FairlibEvent directly and nothing else, "
+                    "since dispatch is by exact type; declare its fields on a "
+                    "class of its own."
+                )
 
 
 @dataclass(frozen=True)

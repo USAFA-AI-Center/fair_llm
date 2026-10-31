@@ -23,7 +23,7 @@ from fairlib.core.errors import (
     GrantKind,
     SandboxUnavailableError,
 )
-from fairlib.core.interfaces.event_bus import AbstractEventBus
+from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.security import AbstractSecurityManager
 from fairlib.core.sandbox import BoundedResult, ComputeBounds, IsolationLevel, JsonValue
 from fairlib.core.security_context import current_isolation
@@ -132,7 +132,7 @@ class _StartsANestedRun(_Bare):
 
 
 class _RefusesTheBus(_Bare):
-    def bind_event_bus(self, events: Optional[AbstractEventBus]) -> None:
+    def bind_event_bus(self, events: Optional[AgentEventBus]) -> None:
         raise ValueError("no bus")
 
 

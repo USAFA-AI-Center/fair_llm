@@ -10,7 +10,7 @@ from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, List, Optional, Sequence
 
 from fairlib.core.errors import FairlibError, ToolInvocationError
-from fairlib.core.interfaces.event_bus import AbstractEventBus
+from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.tools import AbstractToolRegistry
 from fairlib.core.message import Action
 from fairlib.core.types import ToolCallResult, ToolRunContext
@@ -99,7 +99,7 @@ class AbstractToolExecutor(ABC):
     security_manager: Optional["AbstractSecurityManager"] = None
 
     @property
-    def event_bus(self) -> Optional[AbstractEventBus]:
+    def event_bus(self) -> Optional[AgentEventBus]:
         """The event bus this executor emits tool events on, or None.
 
         Read-only. The agent reads this at construction to decide whether to
@@ -112,7 +112,7 @@ class AbstractToolExecutor(ABC):
         """
         return None
 
-    def bind_event_bus(self, bus: "AbstractEventBus") -> None:
+    def bind_event_bus(self, bus: AgentEventBus) -> None:
         """Adopt the agent's event bus so batch dispatch emits on it.
 
         The default is a no-op. The agent calls this only when event_bus is

@@ -8,8 +8,8 @@ from typing import Any, AsyncIterator, Dict, Iterator, List, Mapping, Optional
 
 from pydantic import BaseModel, Field
 
+from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import FinalAnswer, Message, ToolCallBatch
@@ -143,7 +143,7 @@ def plan_text(
     registry: Any,
     text: str,
     *,
-    bus: Optional[AbstractEventBus] = None,
+    bus: Optional[AgentEventBus] = None,
 ) -> FinalAnswer | ToolCallBatch:
     """Run one aplan of planner_class over registry with text as the model's completion.
 

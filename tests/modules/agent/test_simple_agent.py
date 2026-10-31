@@ -229,7 +229,7 @@ def test_the_agent_binds_its_bus_on_any_abstract_security_manager():
     """The agent hands its bus to the executor's manager through the interface."""
     from typing import Any, List, Optional
 
-    from fairlib.core.interfaces.event_bus import AbstractEventBus
+    from fairlib.core.event_bus import AgentEventBus
     from fairlib.core.interfaces.security import AbstractSecurityManager
     from fairlib.modules.action.executor import ToolExecutor
     from fairlib.modules.action.tools.registry import ToolRegistry
@@ -237,7 +237,7 @@ def test_the_agent_binds_its_bus_on_any_abstract_security_manager():
     from fairlib.modules.planning.react_planner import ReActPlanner
     from tests.modules.planning.scripted_model import ReplyModel
 
-    bound: List[Optional[AbstractEventBus]] = []
+    bound: List[Optional[AgentEventBus]] = []
 
     class _BusRecording(AbstractSecurityManager):
         def validate_input(
@@ -245,7 +245,7 @@ def test_the_agent_binds_its_bus_on_any_abstract_security_manager():
         ) -> bool:
             return True
 
-        def bind_event_bus(self, events: Optional[AbstractEventBus]) -> None:
+        def bind_event_bus(self, events: Optional[AgentEventBus]) -> None:
             bound.append(events)
 
     llm = ReplyModel("Thought: t\nAction:\ntool_name: final_answer\ntool_input: done")

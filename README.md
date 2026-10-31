@@ -541,7 +541,7 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 
 ### events
 
-  * `demos/events/demo_custom_event_bus.py`: Run an agent on an event bus of your own (`AbstractEventBus`) that keeps a timeline of every event it carries, and emit your own `FairlibEvent`.
+  * `demos/events/demo_subscribe_all.py`: Keep a timeline of every event an agent run carries with `AgentEventBus.subscribe_all`, emit your own `FairlibEvent`, and see the refusal of a subscription to the `FairlibEvent` base class.
   * `demos/events/demo_event_bus.py`: Build a live activity monitor for an agent from event-bus subscriptions alone.
   * `demos/events/demo_streaming_agent.py`: Stream an agent's model calls as typed events and pick out the final answer.
   * `demos/events/demo_structured_trace_export.py`: Record an agent run as a trace of typed events, grouped by agent step, then a session of several runs with `TraceRecorder`, and read a failed run's trace from `agent.last_trace`.

@@ -1399,7 +1399,7 @@ def test_a_refused_cell_leaves_the_earlier_evidence_untouched(
 
 
 class _BrokenUnsubscribeBus(AgentEventBus):
-    """A plugin bus whose unsubscribe raises for the runner's own subscriptions."""
+    """A bus whose unsubscribe raises for the runner's own subscriptions."""
 
     def __init__(self, broken: int) -> None:
         super().__init__()

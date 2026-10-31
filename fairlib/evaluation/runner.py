@@ -76,6 +76,7 @@ from fairlib.core.errors import (
     FairlibError,
     ToolInputValidationError,
 )
+from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     AgentStepEvent,
     ConstrainedDecodingDeclinedEvent,
@@ -91,7 +92,6 @@ from fairlib.core.events import (
     TruncatedFinalAnswerEvent,
 )
 from fairlib.core.interfaces.evaluation import AbstractEvaluationComposition
-from fairlib.core.interfaces.event_bus import AbstractEventBus
 from fairlib.core.interfaces.executor import AbstractToolExecutor
 from fairlib.core.interfaces.trace import AbstractAgentRunTrace
 from fairlib.core.json_utils import plain_data, read_json_strict
@@ -672,23 +672,23 @@ def _built_agent(
     return agent
 
 
-def _agent_bus(agent: BaseAgent) -> AbstractEventBus:
+def _agent_bus(agent: BaseAgent) -> AgentEventBus:
     """The bus agent's run publishes on (BaseAgent.events), checked.
 
     Raises:
         ConfigurationError: When the agent has no bus, or its events is not
-            an AbstractEventBus.
+            an AgentEventBus.
     """
     bus = agent.events
-    if not exact_isinstance(bus, AbstractEventBus):
+    if not exact_isinstance(bus, AgentEventBus):
         raise ConfigurationError(
             f"{type_name(agent)}.events is {type_name(bus)}, not an "
-            "AbstractEventBus; the evaluation counts the events on it."
+            "AgentEventBus; the evaluation counts the events on it."
         )
     return bus
 
 
-def _unsubscribe(bus: AbstractEventBus, handles: Sequence[SubscriptionHandle]) -> None:
+def _unsubscribe(bus: AgentEventBus, handles: Sequence[SubscriptionHandle]) -> None:
     """Remove every subscription in handles from bus, logging any that fails.
 
     The bus is the composition's, and a failure to unsubscribe is logged by
