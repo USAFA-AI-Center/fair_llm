@@ -10,17 +10,21 @@ from fairlib.conformance._runner import ConformanceCase, Suite, run_suite
 from fairlib.conformance.callables import ACTION_VERIFIER_SUITE as _ACTION_VERIFIERS
 from fairlib.conformance.callables import AGENT_BUILDER_SUITE as _AGENT_BUILDERS
 from fairlib.conformance.callables import CHECKER_SUITE as _CHECKERS
+from fairlib.conformance.callables import CHUNKER_SUITE as _CHUNKERS
 from fairlib.conformance.callables import (
     GROUNDED_CONTEXT_BUILDER_SUITE as _GROUNDED_CONTEXT_BUILDERS,
 )
 from fairlib.conformance.callables import SOURCE_LOOKUP_SUITE as _SOURCE_LOOKUPS
+from fairlib.conformance.callables import TEXT_EXTRACTOR_SUITE as _TEXT_EXTRACTORS
 from fairlib.conformance.callables import VALIDATOR_SUITE as _VALIDATORS
 from fairlib.conformance.callables import (
     ActionVerifierCase,
     AgentBuilderCase,
     CheckerCase,
+    ChunkerCase,
     GroundedContextBuilderCase,
     SourceLookupCase,
+    TextExtractorCase,
     ValidatorCase,
 )
 from fairlib.conformance.communicators import SUITE as _COMMUNICATORS
@@ -43,6 +47,7 @@ _SUITES: Dict[type, Suite] = {
     ActionVerifierCase: _ACTION_VERIFIERS,
     AgentBuilderCase: _AGENT_BUILDERS,
     CheckerCase: _CHECKERS,
+    ChunkerCase: _CHUNKERS,
     CommunicatorCase: _COMMUNICATORS,
     CrossEncoderScorerCase: _SCORERS,
     EmbedderCase: _EMBEDDERS,
@@ -50,6 +55,7 @@ _SUITES: Dict[type, Suite] = {
     RetrieverCase: _RETRIEVERS,
     SecurityManagerCase: _SECURITY_MANAGERS,
     SourceLookupCase: _SOURCE_LOOKUPS,
+    TextExtractorCase: _TEXT_EXTRACTORS,
     ToolSourceCase: _TOOL_SOURCES,
     ValidatorCase: _VALIDATORS,
     VectorStoreCase: _VECTOR_STORES,

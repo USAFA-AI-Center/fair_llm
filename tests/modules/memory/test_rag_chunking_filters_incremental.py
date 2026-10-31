@@ -14,7 +14,7 @@ from fairlib.core.errors import ConfigurationError
 from fairlib.core.types import Document
 from fairlib.modules.memory.retriever import SimpleRetriever
 from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
-from fairlib.utils.chunking import FixedSizeChunker, resolve_chunking_strategy
+from fairlib.utils.chunking import fixed_size_chunks, resolve_chunking_strategy
 from fairlib.utils.document_processor import DocumentProcessor
 
 
@@ -110,11 +110,13 @@ def test_document_processor_supports_pluggable_chunkers(tmp_path):
         }
     )
 
-    sentence_chunks = proc.split_text(text)
-    fixed_chunks = proc.split_text(
-        text, strategy=FixedSizeChunker(overlap=2), max_chars=10
+    sentence_chunks = asyncio.run(proc.split_text(text))
+    fixed_chunks = asyncio.run(
+        proc.split_text(text, strategy=fixed_size_chunks, max_chars=10)
     )
-    semantic_chunks = proc.split_text(text, strategy="semantic", max_chars=30)
+    semantic_chunks = asyncio.run(
+        proc.split_text(text, strategy="semantic", max_chars=30)
+    )
 
     assert all(len(chunk) <= 20 for chunk in sentence_chunks)
     assert all(len(chunk) <= 10 for chunk in fixed_chunks)
@@ -122,25 +124,15 @@ def test_document_processor_supports_pluggable_chunkers(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("name", "chunker_type"),
+    ("name", "chunker"),
     [
-        ("semantic", chunking_mod._SemanticChunker),
-        ("sentence", chunking_mod._SentenceChunker),
-        ("fixed", FixedSizeChunker),
+        ("semantic", chunking_mod._semantic_chunks),
+        ("sentence", chunking_mod._sentence_chunks),
+        ("fixed", fixed_size_chunks),
     ],
 )
-def test_each_strategy_name_resolves_to_its_chunker(name, chunker_type):
-    assert type(resolve_chunking_strategy(name)) is chunker_type
-
-
-def test_the_chunking_contract_asks_for_split_text_alone():
-    """A chunker is any object with split_text: neither the protocol nor a
-    built-in chunker carries a name label."""
-    from fairlib.core.interfaces.chunking import ChunkingStrategy
-
-    assert not hasattr(ChunkingStrategy, "name")
-    for name in ("semantic", "sentence", "fixed"):
-        assert not hasattr(resolve_chunking_strategy(name), "name")
+def test_each_strategy_name_resolves_to_its_chunker(name, chunker):
+    assert resolve_chunking_strategy(name) is chunker
 
 
 @pytest.mark.parametrize("name", ["paragraph", "Semantic", " fixed ", ""])

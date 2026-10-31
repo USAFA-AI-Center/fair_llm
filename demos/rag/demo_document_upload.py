@@ -9,9 +9,11 @@ Overview:
     documents, how large an upload may be, how long a chunk is, and OCR for
     scanned pages), then builds a DocumentProcessor under them. A markdown
     memo and a scanned PDF notice are saved and read; a CSV export is saved
-    but refused as a document, and a high-resolution scan is refused before
-    it is written. The text of the two good uploads is chunked into a FAISS
-    store, and an agent answers one question from each through RAGQueryTool.
+    but refused as a document, then read by a reader the demo writes for that
+    file type and checks against the contract, and a high-resolution scan is
+    refused before it is written. The text of the two good uploads is chunked
+    into a FAISS store, and an agent answers one question from each through
+    RAGQueryTool.
 
 Teaches:
     - settings_overlay: sets the upload settings for the block that builds
@@ -33,6 +35,13 @@ Teaches:
         segment per page or whole file
     - DocumentProcessor.split_text: splits a segment into chunks
     - DocumentProcessingError: the typed refusal of a bad upload
+    - TextExtractor: the async function a reader of your own is, given a file's
+        path and answering its Documents, here one per row of a CSV
+    - DocumentProcessor(extractors=...): a reader per file extension, which
+        makes that extension a document type
+    - TextExtractorCase and check_conformance: make gives the reader, sample
+        and corrupt are the bytes of a good file and a bad one, and the report
+        says whether it keeps the contract
     - FaissVectorStore, SentenceTransformerEmbedder and SimpleRetriever:
         the store the chunks are indexed in
     - RAGQueryTool: the search the agent answers through
@@ -41,9 +50,10 @@ You will see:
     The upload settings, then each upload: the path it was saved to and its
     text, or the DocumentProcessingError that refused it. The scanned notice
     is read three times: with OCR off (no text), at 72 dpi (garbled text) and
-    at the configured dpi. Then the folder's contents, the chunks indexed,
-    and for each question the search the agent made, the passages that
-    reached the model, and the answer.
+    at the configured dpi. The refused CSV is read again, a segment per row,
+    by the demo's own reader, with the suite's report on that reader. Then the
+    folder's contents, the chunks indexed, and for each question the search
+    the agent made, the passages that reached the model, and the answer.
 
 Prerequisites:
     - Packages: pip install "fair-llm[documents,local,rag]", which brings
@@ -57,10 +67,12 @@ Run:
 """
 
 import asyncio
+import csv
 import io
 import os
 import shutil
 from pathlib import Path
+from typing import Sequence
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -76,10 +88,12 @@ from fairlib import (
     SentenceTransformerEmbedder,
     SimpleAgent,
     SimpleRetriever,
+    TextExtractorCase,
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
     WorkingMemory,
+    check_conformance,
     settings_overlay,
 )
 
@@ -149,6 +163,27 @@ def scanned_pdf(lines: list[str], pixels_per_inch: int) -> bytes:
     return pdf.getvalue()
 
 
+async def read_csv_rows(path: str) -> Sequence[Document]:
+    """A TextExtractor of the demo's own: one Document per row of a CSV file.
+
+    The file is read on a thread, so the event loop keeps running. A file this
+    reader cannot read whole is refused with a FairlibError, never answered
+    with fewer rows.
+    """
+    raw = await asyncio.to_thread(Path(path).read_bytes)
+    try:
+        rows = list(csv.DictReader(io.StringIO(raw.decode("utf-8"))))
+    except (UnicodeDecodeError, csv.Error) as error:
+        raise DocumentProcessingError(f"{path} is not a UTF-8 CSV file.") from error
+    return [
+        Document(
+            ", ".join(f"{column}: {value}" for column, value in row.items()),
+            {"row": number},
+        )
+        for number, row in enumerate(rows, start=1)
+    ]
+
+
 def print_indented(text: str) -> None:
     """Print text behind a gutter, so it reads apart from the demo's own lines."""
     for line in text.strip().splitlines():
@@ -200,46 +235,66 @@ async def main() -> None:
         low_dpi = DocumentProcessor({"ocr_dpi": 72})
 
     print("\n=== A markdown memo ===")
-    memo_path = processor.save_uploaded_file(
+    memo_path = await processor.save_uploaded_file(
         {"name": "checkout_policy.md", "content": CHECKOUT_MEMO.encode("utf-8")}
     )
     print(f"  saved to {memo_path}")
-    memo_segments = processor.extract_segments(memo_path)
+    memo_segments = await processor.extract_segments(memo_path)
     for segment in memo_segments:
-        print(f"  segment {segment['metadata']}:")
-        print_indented(segment["text"])
+        print(f"  segment {segment.metadata}:")
+        print_indented(segment.page_content)
 
     print("\n=== A scanned notice (a PDF page with no text layer) ===")
-    notice_path = processor.save_uploaded_file(
+    notice_path = await processor.save_uploaded_file(
         {"name": "clean_room_notice.pdf", "content": scanned_pdf(NOTICE_LINES, 150)}
     )
     print(f"  saved to {notice_path}")
-    print(f"  read with OCR off: {no_ocr.extract_segments(notice_path)}")
+    print(f"  read with OCR off: {await no_ocr.extract_segments(notice_path)}")
     print("  read with OCR at 72 dpi:")
-    for segment in low_dpi.extract_segments(notice_path):
-        print_indented(segment["text"])
+    for segment in await low_dpi.extract_segments(notice_path):
+        print_indented(segment.page_content)
     print(f"  read with OCR at {processor.ocr_dpi} dpi:")
-    notice_segments = processor.extract_segments(notice_path)
+    notice_segments = await processor.extract_segments(notice_path)
     for segment in notice_segments:
-        print_indented(segment["text"])
+        print_indented(segment.page_content)
 
     print("\n=== A CSV export (not a document type here) ===")
-    log_path = processor.save_uploaded_file(
+    log_path = await processor.save_uploaded_file(
         {"name": "checkout_log.csv", "content": CHECKOUT_LOG.encode("utf-8")}
     )
     print(f"  saved to {log_path}")
     # The file is saved: the type rule applies when a file is read. With OCR
     # on, image files are documents too, so the refusal lists them.
     try:
-        processor.extract_segments(log_path)
+        await processor.extract_segments(log_path)
     except DocumentProcessingError as error:
         print(f"  DocumentProcessingError: {error}")
+
+    print("\n=== The same CSV, with a reader of your own ===")
+    # The same upload rules, plus a reader that makes .csv a document type.
+    with settings_overlay(UPLOAD_SETTINGS):
+        csv_processor = DocumentProcessor(extractors={".csv": read_csv_rows})
+    for segment in await csv_processor.extract_segments(log_path):
+        print(f"  segment {segment.metadata}:")
+        print_indented(segment.page_content)
+    # The suite writes sample and corrupt to files of its own and runs the
+    # reader on them. A byte that is not UTF-8 is this reader's corrupt file.
+    report = await check_conformance(
+        TextExtractorCase(
+            make=lambda: read_csv_rows,
+            sample=CHECKOUT_LOG.encode("utf-8"),
+            suffix=".csv",
+            corrupt=b"date,name,item\n2026-10-05,\xff\xfe,oscilloscope\n",
+            name="read_csv_rows",
+        )
+    )
+    print(report.render())
 
     print("\n=== The notice scanned at 600 pixels per inch ===")
     big_scan = scanned_pdf(NOTICE_LINES, 600)
     print(f"  {len(big_scan)} bytes; the cap is {processor.max_upload_bytes} bytes")
     try:
-        processor.save_uploaded_file(
+        await processor.save_uploaded_file(
             {"name": "clean_room_notice_600.pdf", "content": big_scan}
         )
     except DocumentProcessingError as error:
@@ -252,8 +307,8 @@ async def main() -> None:
     print(f"\n=== Chunks of at most {processor.max_chunk_chars} characters ===")
     chunks = []
     for segment in memo_segments + notice_segments:
-        filename = segment["metadata"]["filename"]
-        for text in processor.split_text(segment["text"]):
+        filename = segment.metadata["filename"]
+        for text in await processor.split_text(segment.page_content):
             chunks.append(Document(text, {"source": filename}))
             preview = " ".join(text.split())[:60]
             print(f"  [{filename}, {len(text)} chars] {preview}...")

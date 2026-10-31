@@ -218,7 +218,7 @@ def test_the_mcp_specs_and_the_chunking_protocol_load_without_their_extras() -> 
     probe = (
         "import sys, fairlib\n"
         "names = ('MCPPromptArgument', 'MCPPromptSpec', 'MCPResourceSpec', "
-        "'ChunkingStrategy')\n"
+        "'Chunker', 'TextExtractor')\n"
         "for name in names:\n"
         "    getattr(fairlib, name)\n"
         "heavy = ('mcp', 'fairlib.modules.mcp', 'numpy', 'torch')\n"

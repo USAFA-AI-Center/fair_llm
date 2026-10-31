@@ -13,10 +13,11 @@ does as a courtesy. They are public, so an adopter's own test can use them too.
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from fairlib.core.errors import ConfigurationError
+from fairlib.core.errors import ConfigurationError, DocumentProcessingError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import Verdict
 from fairlib.core.grounding import (
@@ -246,6 +247,24 @@ async def minimal_grounded_context_builder(
     return GroundedContext(sources=tuple(sources), prompt_block="\n".join(lines))
 
 
+async def minimal_chunker(text: str, max_chars: int) -> list[str]:
+    """Cuts text every max_chars characters, and refuses a max_chars below 1."""
+    if max_chars < 1:
+        raise ConfigurationError("minimal_chunker: max_chars is below 1.")
+    return [text[start : start + max_chars] for start in range(0, len(text), max_chars)]
+
+
+async def minimal_text_extractor(path: str) -> Sequence[Document]:
+    """Reads the file as UTF-8 text into one Document, and refuses one that is not."""
+    raw = await asyncio.to_thread(Path(path).read_bytes)
+    try:
+        return [Document(raw.decode("utf-8"))]
+    except UnicodeDecodeError as exc:
+        raise DocumentProcessingError(
+            f"minimal_text_extractor: {path!r} is not UTF-8 text."
+        ) from exc
+
+
 __all__ = [
     "MinimalCommunicator",
     "MinimalEmbedder",
@@ -255,7 +274,9 @@ __all__ = [
     "minimal_action_verifier",
     "minimal_agent_builder",
     "minimal_checker",
+    "minimal_chunker",
     "minimal_grounded_context_builder",
     "minimal_source_lookup",
+    "minimal_text_extractor",
     "minimal_validator",
 ]

@@ -564,8 +564,8 @@ Each folder below holds the demos for one topic; a demo runs as `python demos/<f
 ### rag
 
   * `demos/rag/demo_custom_grounding.py`: Write a `GroundedContextBuilder`, one async function, with a one-line-per-source presentation, pass it to `RAGQueryTool(grounder=)`, see its block in the rendered prompt, and verify the answer's citations with `CitationVerifier` (Qwen2.5-14B).
-  * `demos/rag/demo_document_upload.py`: Uploads become a knowledge base: `save_uploaded_file` and `extract_segments` under upload settings set with `settings_overlay` (`files_directory`, `supported_extensions`, `max_chunk_chars`, OCR with `ocr_dpi` on a scanned PDF, `limits.documents.max_upload_mb`), each bad upload refused with `DocumentProcessingError`, then an agent answers from the uploads through `RAGQueryTool`.
-  * `demos/rag/demo_rag_from_documents.py`: A deep dive into Retrieval-Augmented Generation using ChromaDB: chunking with the named strategies, an overlapping `FixedSizeChunker` and a `ChunkingStrategy` of its own, then nearest-first and filtered retrieval, and an agent answering from the README.
+  * `demos/rag/demo_document_upload.py`: Uploads become a knowledge base: `save_uploaded_file` and `extract_segments` under upload settings set with `settings_overlay` (`files_directory`, `supported_extensions`, `max_chunk_chars`, OCR with `ocr_dpi` on a scanned PDF, `limits.documents.max_upload_mb`), each bad upload refused with `DocumentProcessingError`, a refused CSV read by a `TextExtractor` of its own through `DocumentProcessor(extractors=...)` and checked with `TextExtractorCase`, then an agent answers from the uploads through `RAGQueryTool`.
+  * `demos/rag/demo_rag_from_documents.py`: A deep dive into Retrieval-Augmented Generation using ChromaDB: chunking with the named strategies, an overlapping `Chunker` and a whole-word `Chunker` of its own, then nearest-first and filtered retrieval, and an agent answering from the README.
   * `demos/rag/demo_two_sided_grounding.py`: Cite-only source injection through `RAGQueryTool`'s grounder, then citation extraction and verification against a source lookup of your own (a `SourceLookup`, one async function), with `GroundingAppliedEvent`, `CitationVerificationEvent` and `CitationVerificationError` when the lookup breaks (`FAIR_LLM_DEMO_MODEL`).
   * `demos/rag/demo_faiss_rag_from_readme.py`: RAG using the FAISS vector store backend with cross-encoder re-ranking through a `CrossEncoderScorer` (recommended for most use cases).
 
@@ -645,10 +645,11 @@ fair_llm/
 |   |-- core/
 |   |   |-- interfaces/
 |   |   |   |-- agent.py
-|   |   |   |-- chunking.py        (ChunkingStrategy)
+|   |   |   |-- chunking.py        (Chunker)
 |   |   |   |-- communicator.py
 |   |   |   |-- embedder.py
 |   |   |   |-- evaluation.py      (AgentBuilder, Checker)
+|   |   |   |-- extraction.py      (TextExtractor)
 |   |   |   |-- llm.py
 |   |   |   |-- memory.py
 |   |   |   |-- planner.py

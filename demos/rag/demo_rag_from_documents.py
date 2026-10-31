@@ -3,8 +3,8 @@
 Answer questions from a document with retrieval-augmented generation.
 
 Overview:
-    Part 1 chunks a sample text with the named strategies, a fixed-size
-    chunker with overlap and a chunker the demo writes itself, then
+    Part 1 chunks a sample text with the named strategies and two chunkers
+    the demo writes itself, one of them with overlap, then
     retrieves from a small in-memory store, nearest first and with a
     metadata filter. Part 2 indexes the README.md one folder above demos/
     (the fair_llm checkout's) in ChromaDB and gives an agent a search tool
@@ -13,10 +13,9 @@ Overview:
 Teaches:
     - DocumentProcessor: splits text into chunks and turns a file into
         Documents
-    - FixedSizeChunker: fixed-width chunks whose overlap repeats the end of
-        one chunk at the start of the next
-    - ChunkingStrategy: the protocol a chunker of your own implements, passed
-        to split_text as its strategy
+    - a chunker: an async function of (text, max_chars), passed to split_text
+        as its strategy: one here whose overlap repeats the end of one chunk at
+        the start of the next, and one that keeps words whole
     - SimpleRetriever: similarity search, with an optional metadata filter
     - ChromaDBVectorStore and SentenceTransformerEmbedder: embed and store the
         chunks
@@ -54,10 +53,9 @@ except ImportError:
 
 from fairlib import (
     ChromaDBVectorStore,
-    ChunkingStrategy,
+    ConfigurationError,
     Document,
     DocumentProcessor,
-    FixedSizeChunker,
     HuggingFaceAdapter,
     InMemoryVectorStore,
     RAGQueryTool,
@@ -104,28 +102,43 @@ def on_tool_call(event: ToolCallPostEvent) -> None:
     print(f"  [{event.tool_name}] {event.tool_input} -> {status}: {markers}")
 
 
-class WholeWordChunker:
+async def overlapping_chunks(text: str, max_chars: int) -> list[str]:
+    """A chunker of the demo's own: fixed width, overlapping by 6 characters.
+
+    Each chunk starts with the last 6 characters of the one before, so text
+    cut at the end of one chunk is repeated at the start of the next. What it
+    cannot chunk it refuses with a FairlibError, as any chunker does: at 6
+    characters or fewer, the overlap leaves no step forward.
+    """
+    if max_chars <= 6:
+        raise ConfigurationError(
+            "overlapping_chunks repeats 6 characters, so max_chars must be over "
+            f"6; it is {max_chars}."
+        )
+    step = max_chars - 6
+    cuts = [text[i : i + max_chars] for i in range(0, len(text), step)]
+    return [cut.strip() for cut in cuts if cut.strip()]
+
+
+async def whole_word_chunks(text: str, max_chars: int) -> list[str]:
     """A chunker of the demo's own: packs whole words up to max_chars.
 
-    It has the split_text method ChunkingStrategy describes and no base
-    class, which is all a strategy needs. A word longer than max_chars
-    becomes a chunk of its own.
+    An async function of the text and max_chars is all a chunker needs. A word
+    longer than max_chars becomes a chunk of its own.
     """
-
-    def split_text(self, text: str, *, max_chars: int) -> list[str]:
-        chunks = []
-        current = ""
-        for word in text.split():
-            if not current:
-                current = word
-            elif len(current) + 1 + len(word) <= max_chars:
-                current = current + " " + word
-            else:
-                chunks.append(current)
-                current = word
-        if current:
+    chunks = []
+    current = ""
+    for word in text.split():
+        if not current:
+            current = word
+        elif len(current) + 1 + len(word) <= max_chars:
+            current = current + " " + word
+        else:
             chunks.append(current)
-        return chunks
+            current = word
+    if current:
+        chunks.append(current)
+    return chunks
 
 
 async def demo_chunking_filters_incremental() -> None:
@@ -143,25 +156,23 @@ async def demo_chunking_filters_incremental() -> None:
     sample = (
         "Algebra studies symbols. Geometry studies shapes. Poetry studies language."
     )
-    print("Sentence chunks:", processor.split_text(sample))
-    print("Fixed chunks:", processor.split_text(sample, strategy="fixed", max_chars=20))
-    # The same width with a 6-character overlap: each chunk starts with the
-    # last 6 characters of the one before, so text cut at the end of one
-    # chunk is repeated at the start of the next.
-    overlapping = FixedSizeChunker(overlap=6)
+    print("Sentence chunks:", await processor.split_text(sample))
     print(
-        "Fixed chunks, overlap 6:",
-        processor.split_text(sample, strategy=overlapping, max_chars=20),
+        "Fixed chunks:",
+        await processor.split_text(sample, strategy="fixed", max_chars=20),
     )
     # A strategy of your own goes through the same strategy argument.
-    whole_words: ChunkingStrategy = WholeWordChunker()
+    print(
+        "Fixed chunks, overlap 6:",
+        await processor.split_text(sample, strategy=overlapping_chunks, max_chars=20),
+    )
     print(
         "Whole-word chunks:",
-        processor.split_text(sample, strategy=whole_words, max_chars=20),
+        await processor.split_text(sample, strategy=whole_word_chunks, max_chars=20),
     )
     print(
         "Semantic chunks:",
-        processor.split_text(sample, strategy="semantic", max_chars=45),
+        await processor.split_text(sample, strategy="semantic", max_chars=45),
     )
 
     store = InMemoryVectorStore(SentenceTransformerEmbedder())
@@ -216,7 +227,7 @@ async def demo_chroma_rag_agent() -> None:
     doc_proc = DocumentProcessor({"files_directory": str(readme_path.parent)})
     # process_file extracts and chunks the whole file: each returned Document
     # is one chunk carrying its source label, so every one of them is ingested.
-    documents = doc_proc.process_file(str(readme_path))
+    documents = await doc_proc.process_file(str(readme_path))
     if not documents:
         logger.error("DocumentProcessor returned no documents from README.md.")
         return

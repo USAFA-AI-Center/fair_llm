@@ -7,6 +7,7 @@ import asyncio
 import os
 import stat
 import time
+from itertools import count
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
@@ -17,9 +18,11 @@ from fairlib.conformance import (
     AgentBuilderCase,
     CheckerCase,
     CheckStatus,
+    ChunkerCase,
     ConformanceReport,
     GroundedContextBuilderCase,
     SourceLookupCase,
+    TextExtractorCase,
     ValidatorCase,
     check_conformance,
 )
@@ -28,11 +31,13 @@ from fairlib.conformance.partners import (
     minimal_action_verifier,
     minimal_agent_builder,
     minimal_checker,
+    minimal_chunker,
     minimal_grounded_context_builder,
     minimal_source_lookup,
+    minimal_text_extractor,
     minimal_validator,
 )
-from fairlib.core.errors import ConfigurationError
+from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import Verdict
 from fairlib.core.grounding import (
@@ -864,3 +869,333 @@ async def test_a_builder_that_writes_each_marker_twice_is_not_held_to_one_count(
 
     report = await _grounder_report(subject)
     assert report.ok, report.render()
+
+
+# Chunker
+
+
+async def _chunker_report(subject: Any, **kwargs: Any) -> ConformanceReport:
+    kwargs.setdefault("failing_arguments", ("A sample.", 0))
+    return await check_conformance(
+        ChunkerCase(make=lambda: subject, timeout_seconds=5.0, **kwargs)
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_minimal_chunker_conforms() -> None:
+    report = await _chunker_report(minimal_chunker)
+    assert report.ok, report.render()
+    assert report.interface == "Chunker"
+
+
+async def _a_blank_chunk_for_empty_text(text: str, max_chars: int) -> list[str]:
+    return await minimal_chunker(text, max_chars) or [""]
+
+
+async def _invents_a_chunk(text: str, max_chars: int) -> list[str]:
+    chunks = await minimal_chunker(text, max_chars)
+    return [*chunks, "invented"] if chunks else chunks
+
+
+async def _answers_no_chunks(text: str, max_chars: int) -> list[str]:
+    await minimal_chunker(text, max_chars)
+    return []
+
+
+async def _a_chunk_that_is_not_a_str(text: str, max_chars: int) -> Any:
+    chunks = await minimal_chunker(text, max_chars)
+    return [1, *chunks] if chunks else chunks
+
+
+async def _ignores_max_chars(text: str, max_chars: int) -> list[str]:
+    await minimal_chunker(text, max_chars)
+    return [text] if text else []
+
+
+_CHUNKER_CALLS = count()
+
+
+async def _differs_each_call(text: str, max_chars: int) -> list[str]:
+    width = max_chars - next(_CHUNKER_CALLS) % 2
+    return await minimal_chunker(text, max(width, 1) if max_chars > 0 else max_chars)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("subject", "check"),
+    [
+        (_a_blank_chunk_for_empty_text, "empty_text_gives_no_chunks"),
+        (_invents_a_chunk, "every_chunk_comes_from_the_text"),
+        (_answers_no_chunks, "every_chunk_comes_from_the_text"),
+        (_a_chunk_that_is_not_a_str, "every_chunk_comes_from_the_text"),
+        (_ignores_max_chars, "max_chars_is_honored_where_possible"),
+        (_differs_each_call, "same_arguments_same_chunks"),
+    ],
+    ids=lambda value: getattr(value, "__name__", value),
+)
+async def test_a_chunker_that_breaks_a_rule_fails_only_that_row(
+    subject: Any, check: str
+) -> None:
+    report = await _chunker_report(subject)
+    assert [f.check for f in report.failures] == [check], report.render()
+
+
+@pytest.mark.asyncio
+async def test_a_chunker_may_normalize_whitespace() -> None:
+    async def collapses(text: str, max_chars: int) -> list[str]:
+        return await minimal_chunker(" ".join(text.split()), max_chars)
+
+    report = await _chunker_report(collapses)
+    assert report.ok, report.render()
+
+
+@pytest.mark.asyncio
+async def test_a_word_longer_than_the_limit_is_where_the_text_does_not_allow() -> None:
+    """A chunker of whole words stays within the limit the suite sets for its sample."""
+
+    async def whole_words(text: str, max_chars: int) -> list[str]:
+        if max_chars < 1:
+            raise ConfigurationError("max_chars must be positive.")
+        return text.split()
+
+    report = await _chunker_report(whole_words, sample="short " + "x" * 200 + " words")
+    assert report.ok, report.render()
+
+
+@pytest.mark.asyncio
+async def test_a_chunker_with_no_failing_sample_leaves_the_failure_row_not_observed() -> (
+    None
+):
+    report = await _chunker_report(minimal_chunker, failing_arguments=None)
+    assert _status(report, "failure_is_typed") is CheckStatus.NOT_OBSERVED
+    assert not report.ok
+
+
+@pytest.mark.parametrize("sample", ["", "  \n", b"bytes", None, 3])
+def test_a_chunker_case_with_no_text_in_its_sample_is_refused(sample: Any) -> None:
+    with pytest.raises(ConfigurationError, match="ChunkerCase.sample"):
+        ChunkerCase(make=lambda: minimal_chunker, sample=sample)
+
+
+# TextExtractor
+
+
+_REFUSED_PATH = "/refused/by/name.txt"
+_CORRUPT = b"\xff\xfe not utf-8"
+
+
+async def _extractor_report(subject: Any, **kwargs: Any) -> ConformanceReport:
+    kwargs.setdefault("sample", b"Some text.")
+    kwargs.setdefault("suffix", ".txt")
+    kwargs.setdefault("corrupt", _CORRUPT)
+    return await check_conformance(
+        TextExtractorCase(make=lambda: subject, timeout_seconds=5.0, **kwargs)
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_minimal_text_extractor_conforms() -> None:
+    report = await _extractor_report(minimal_text_extractor)
+    assert report.ok, report.render()
+    assert report.interface == "TextExtractor"
+    assert _status(report, "failure_is_typed") is CheckStatus.PASSED
+    assert _status(report, "a_corrupt_file_refuses") is CheckStatus.PASSED
+
+
+async def _bytes_as_content(path: str) -> Sequence[Document]:
+    await minimal_text_extractor(path)
+    return [Document(b"Some text.")]  # type: ignore[arg-type]
+
+
+async def _answers_no_documents(path: str) -> Sequence[Document]:
+    await minimal_text_extractor(path)
+    return []
+
+
+async def _answers_a_str(path: str) -> Any:
+    await minimal_text_extractor(path)
+    return "Some text."
+
+
+async def _answers_dicts_of_text_and_metadata(path: str) -> Any:
+    await minimal_text_extractor(path)
+    return [{"text": "Some text.", "metadata": {}}]
+
+
+async def _a_list_in_metadata(path: str) -> Sequence[Document]:
+    await minimal_text_extractor(path)
+    return [Document("Some text.", {"tags": ["a"]})]
+
+
+_EXTRACTOR_CALLS = count()
+
+
+async def _differs_on_a_repeat(path: str) -> Sequence[Document]:
+    await minimal_text_extractor(path)
+    return [Document("Some text.", {"call": next(_EXTRACTOR_CALLS)})]
+
+
+async def _appends_to_the_file(path: str) -> Sequence[Document]:
+    await minimal_text_extractor(path)
+    with open(path, "ab") as written:
+        written.write(b" and more")
+    return [Document("Some text.")]
+
+
+async def _removes_the_file(path: str) -> Sequence[Document]:
+    await minimal_text_extractor(path)
+    os.unlink(path)
+    return [Document("Some text.")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("subject", "check"),
+    [
+        (_bytes_as_content, "answers_documents_with_str_content"),
+        (_answers_no_documents, "answers_documents_with_str_content"),
+        (_answers_a_str, "answers_documents_with_str_content"),
+        (_answers_dicts_of_text_and_metadata, "answers_documents_with_str_content"),
+        (_a_list_in_metadata, "metadata_is_scalars"),
+        (_differs_on_a_repeat, "a_repeated_call_is_equal"),
+        (_appends_to_the_file, "the_file_is_unchanged"),
+    ],
+    ids=lambda value: getattr(value, "__name__", value),
+)
+async def test_a_text_extractor_that_breaks_a_rule_fails_only_that_row(
+    subject: Any, check: str
+) -> None:
+    report = await _extractor_report(subject)
+    assert [f.check for f in report.failures] == [check], report.render()
+
+
+@pytest.mark.asyncio
+async def test_a_text_extractor_that_removes_the_file_fails_the_unchanged_row() -> None:
+    report = await _extractor_report(_removes_the_file)
+    assert _status(report, "the_file_is_unchanged") is CheckStatus.FAILED
+    assert "gone" in _detail(report, "the_file_is_unchanged")
+
+
+def _refuses_only_by_name(on_the_rest: Any) -> Any:
+    async def subject(path: str) -> Any:
+        if path == _REFUSED_PATH:
+            raise ConfigurationError("this one is refused")
+        return await on_the_rest(path)
+
+    return subject
+
+
+async def _reads_past_bad_bytes(path: str) -> Sequence[Document]:
+    return [Document(Path(path).read_bytes().decode("utf-8", errors="replace"))]
+
+
+async def _an_empty_list_for_a_bad_file(path: str) -> Sequence[Document]:
+    try:
+        return await minimal_text_extractor(path)
+    except FairlibError:
+        return []
+
+
+async def _raises_raw_on_a_bad_file(path: str) -> Sequence[Document]:
+    return [Document(Path(path).read_bytes().decode("utf-8"))]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "on_the_rest",
+    [_reads_past_bad_bytes, _an_empty_list_for_a_bad_file, _raises_raw_on_a_bad_file],
+    ids=lambda value: value.__name__,
+)
+async def test_an_extractor_that_does_not_refuse_a_corrupt_file_fails_only_that_row(
+    on_the_rest: Any,
+) -> None:
+    report = await _extractor_report(
+        _refuses_only_by_name(on_the_rest), failing_arguments=(_REFUSED_PATH,)
+    )
+    assert [f.check for f in report.failures] == ["a_corrupt_file_refuses"], (
+        report.render()
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_corrupt_sample_answers_the_failure_row_with_no_failing_arguments() -> (
+    None
+):
+    report = await _extractor_report(_reads_past_bad_bytes)
+    assert [f.check for f in report.failures] == [
+        "failure_is_typed",
+        "a_corrupt_file_refuses",
+    ], report.render()
+
+
+@pytest.mark.asyncio
+async def test_failing_arguments_alone_leave_the_corrupt_row_not_observed() -> None:
+    report = await _extractor_report(
+        _refuses_only_by_name(minimal_text_extractor),
+        corrupt=None,
+        failing_arguments=(_REFUSED_PATH,),
+    )
+    assert _status(report, "failure_is_typed") is CheckStatus.PASSED
+    assert _status(report, "a_corrupt_file_refuses") is CheckStatus.NOT_OBSERVED
+    assert not report.ok
+
+
+@pytest.mark.asyncio
+async def test_no_failing_sample_at_all_leaves_both_rows_not_observed() -> None:
+    report = await _extractor_report(minimal_text_extractor, corrupt=None)
+    assert _status(report, "failure_is_typed") is CheckStatus.NOT_OBSERVED
+    assert _status(report, "a_corrupt_file_refuses") is CheckStatus.NOT_OBSERVED
+
+
+@pytest.mark.asyncio
+async def test_never_fails_leaves_both_rows_not_applicable() -> None:
+    async def reads_anything(path: str) -> Sequence[Document]:
+        return [Document(Path(path).read_bytes().hex())]
+
+    report = await _extractor_report(reads_anything, corrupt=None, never_fails=True)
+    assert report.ok, report.render()
+    assert _status(report, "failure_is_typed") is CheckStatus.NOT_APPLICABLE
+    assert _status(report, "a_corrupt_file_refuses") is CheckStatus.NOT_APPLICABLE
+
+
+def test_a_case_that_never_fails_and_gives_a_corrupt_file_is_refused() -> None:
+    with pytest.raises(ConfigurationError, match="never_fails"):
+        TextExtractorCase(
+            make=lambda: minimal_text_extractor,
+            sample=b"text",
+            suffix=".txt",
+            corrupt=_CORRUPT,
+            never_fails=True,
+        )
+
+
+@pytest.mark.parametrize(
+    ("fields", "field"),
+    [
+        ({"sample": "text"}, "sample"),
+        ({"sample": b""}, "sample"),
+        ({"suffix": "txt"}, "suffix"),
+        ({"suffix": ""}, "suffix"),
+        ({"suffix": ".a/b"}, "suffix"),
+        ({"suffix": b".txt"}, "suffix"),
+        ({"corrupt": "text"}, "corrupt"),
+    ],
+)
+def test_a_text_extractor_case_with_a_bad_field_is_refused(
+    fields: Any, field: str
+) -> None:
+    arguments = {"sample": b"text", "suffix": ".txt", **fields}
+    with pytest.raises(ConfigurationError, match=f"TextExtractorCase.{field}"):
+        TextExtractorCase(make=lambda: minimal_text_extractor, **arguments)
+
+
+@pytest.mark.asyncio
+async def test_the_suite_writes_the_sample_under_the_suffix() -> None:
+    seen = []
+
+    async def records(path: str) -> Sequence[Document]:
+        seen.append((Path(path).suffix, Path(path).read_bytes()))
+        return [Document("Some text.")]
+
+    await _extractor_report(records, suffix=".html", corrupt=None, never_fails=True)
+    assert seen and set(seen) == {(".html", b"Some text.")}

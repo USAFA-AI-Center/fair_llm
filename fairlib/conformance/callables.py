@@ -16,9 +16,20 @@ import inspect
 import os
 import stat
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any, Awaitable, Callable, Iterator, Optional, Tuple, Union, cast
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Iterator,
+    List,
+    Optional,
+    Tuple,
+    Union,
+    cast,
+)
 
 from fairlib.conformance._bounded import close_stray
 from fairlib.conformance._report import (
@@ -36,6 +47,7 @@ from fairlib.conformance._runner import (
     answered,
     body_check,
     failure_text,
+    failure_words,
     members_cooperate,
     touch,
     typed_refusal,
@@ -52,6 +64,7 @@ from fairlib.core.grounding import (
 )
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.limits import exact_isinstance, type_name
+from fairlib.core.metadata_filter import checked_document_metadata
 from fairlib.core.trace import AgentRunTrace
 from fairlib.core.types import (
     CheckContext,
@@ -90,6 +103,10 @@ class CallableCase(ConformanceCase[_Subject]):
                 "failing_arguments; a callable that never fails has no failing "
                 "sample, so the case declares one or the other."
             )
+
+    def _failing_sample(self, scratch: Path) -> Optional[Tuple[object, ...]]:
+        """The arguments the failure row calls with, which may live in scratch."""
+        return self.failing_arguments
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -190,15 +207,16 @@ def _failure(contract: CallableContract) -> Check[CallableCase, _Subject]:
     check = "failure_is_typed"
 
     async def run(case: CallableCase, subject: _Subject) -> ConformanceFinding:
-        arguments = case.failing_arguments
-        if arguments is None:
-            if case.never_fails:
-                return not_applicable(check, "the case declares it never fails")
-            return not_observed(check, "the case gives no failing_arguments")
-        try:
-            answer = await answered(case, lambda: subject(*arguments))
-        except Exception as exc:
-            return await typed_refusal(case, check, "it", exc)
+        with _scratch() as scratch:
+            arguments = case._failing_sample(scratch)
+            if arguments is None:
+                if case.never_fails:
+                    return not_applicable(check, "the case declares it never fails")
+                return not_observed(check, "the case gives no failing_arguments")
+            try:
+                answer = await answered(case, lambda: subject(*arguments))
+            except Exception as exc:
+                return await typed_refusal(case, check, "it", exc)
         close_stray(answer)
         shown = await touch(case, lambda: type_name(answer))
         return failed(check, f"failing_arguments returned a {shown}")
@@ -889,20 +907,326 @@ GROUNDED_CONTEXT_BUILDER_SUITE = callable_suite(
 )
 
 
+# Chunker
+
+
+_SAMPLE_CHUNKER_TEXT = (
+    "Rivers flow to the sea. They carve valleys as they go.\n\n"
+    "Lakes rest among the hills. Their water is still and deep.\n\n"
+    "Glaciers move slowly over rock. They leave long scars behind.\n\n"
+    "Deserts hold little water. Their sand shifts with the wind."
+)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ChunkerCase(CallableCase):
+    """A Chunker to check.
+
+    sample is the text the rows cut; a third of its length, or its longest word
+    when that is longer, is the max_chars they ask for. failing_arguments are the
+    text and max_chars it refuses, and never_fails declares it refuses nothing. make
+    takes no arguments.
+
+    Raises:
+        ConfigurationError: When sample is not a str with text in it.
+    """
+
+    sample: str = _SAMPLE_CHUNKER_TEXT
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if type(self.sample) is not str or not self.sample.strip():
+            raise ConfigurationError(
+                f"ChunkerCase.sample is a {type_name(self.sample)} with no text in "
+                "it; it is a str for the rows to cut."
+            )
+
+
+_CHUNKER = "Chunker"
+
+
+def _collapsed(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _chunk_limit(sample: str) -> int:
+    """The max_chars the rows ask of a sample: every word fits, and the whole does not."""
+    return max(len(_collapsed(sample)) // 3, max(map(len, sample.split())))
+
+
+def _chunks_read(answer: Any) -> List[str]:
+    """The str chunks of an answer; another type is the job of the row that reads it."""
+    if not exact_isinstance(answer, list):
+        return []
+    return [chunk for chunk in answer if exact_isinstance(chunk, str)]
+
+
+async def _empty_text_gives_no_chunks(case: ChunkerCase, subject: _Subject) -> str:
+    answer = await answered(case, lambda: subject("", _chunk_limit(case.sample)))
+
+    def judge() -> str:
+        if not exact_isinstance(answer, list):
+            return f"it returned a {type_name(answer)}, not a list"
+        return f"empty text gave {len(answer)} chunks" if answer else ""
+
+    return await touch(case, judge)
+
+
+async def _every_chunk_comes_from_the_text(case: ChunkerCase, subject: _Subject) -> str:
+    limit = _chunk_limit(case.sample)
+    answer = await answered(case, lambda: subject(case.sample, limit))
+
+    def judge() -> str:
+        if not exact_isinstance(answer, list):
+            return f"it returned a {type_name(answer)}, not a list"
+        if not answer:
+            return "text with words in it gave no chunks"
+        whole = _collapsed(case.sample)
+        for chunk in answer:
+            if not exact_isinstance(chunk, str):
+                return f"a chunk is a {type_name(chunk)}, not a str"
+            if _collapsed(chunk) not in whole:
+                return "a chunk is not in the text, whitespace collapsed"
+        return ""
+
+    return await touch(case, judge)
+
+
+async def _max_chars_is_honored(case: ChunkerCase, subject: _Subject) -> str:
+    limit = _chunk_limit(case.sample)
+    answer = await answered(case, lambda: subject(case.sample, limit))
+
+    def judge() -> str:
+        for chunk in _chunks_read(answer):
+            if len(chunk) > limit:
+                return f"a chunk of {len(chunk)} characters stands over {limit}"
+        return ""
+
+    return await touch(case, judge)
+
+
+async def _same_arguments_same_chunks(case: ChunkerCase, subject: _Subject) -> str:
+    limit = _chunk_limit(case.sample)
+    first = await answered(case, lambda: subject(case.sample, limit))
+    second = await answered(case, lambda: subject(case.sample, limit))
+    same = await touch(case, lambda: _chunks_read(first) == _chunks_read(second))
+    return "" if same else "two calls with the same arguments gave different chunks"
+
+
+CHUNKER_SUITE = callable_suite(
+    CallableContract(
+        name=_CHUNKER,
+        arguments=lambda case, scratch: (case.sample, _chunk_limit(case.sample)),
+        returns=list,
+    ),
+    (
+        body_check("empty_text_gives_no_chunks", _CHUNKER, _empty_text_gives_no_chunks),
+        body_check(
+            "every_chunk_comes_from_the_text",
+            _CHUNKER,
+            _every_chunk_comes_from_the_text,
+        ),
+        body_check(
+            "max_chars_is_honored_where_possible", _CHUNKER, _max_chars_is_honored
+        ),
+        body_check("same_arguments_same_chunks", _CHUNKER, _same_arguments_same_chunks),
+    ),
+)
+
+
+# TextExtractor
+
+
+def _written(scratch: Path, content: bytes, suffix: str) -> Path:
+    path = scratch / f"sample{suffix}"
+    path.write_bytes(content)
+    return path
+
+
+@dataclass(frozen=True, kw_only=True)
+class TextExtractorCase(CallableCase):
+    """A TextExtractor to check.
+
+    sample is the bytes of a file of its format with text in it, and suffix the file
+    name's ending, such as .html. corrupt is the bytes of a file of that format it
+    cannot read whole, which answers the failure row too; without it, that it refuses
+    a corrupt file is not observed. never_fails declares it reads any bytes, and
+    failing_arguments are a path of the adopter's own it refuses. make takes no
+    arguments.
+
+    Raises:
+        ConfigurationError: When a field is not the type it states, or never_fails
+            is set and corrupt given.
+    """
+
+    sample: bytes
+    suffix: str
+    corrupt: Optional[bytes] = None
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if type(self.sample) is not bytes or not self.sample:
+            raise ConfigurationError(
+                f"TextExtractorCase.sample is a {type_name(self.sample)} and empty or "
+                "not bytes; it is the bytes of a file with text in it."
+            )
+        suffix = self.suffix
+        if type(suffix) is not str or not suffix.startswith(".") or "/" in suffix:
+            raise ConfigurationError(
+                f"TextExtractorCase.suffix, a {type_name(suffix)}, is not a file name "
+                "ending such as .html."
+            )
+        if self.corrupt is not None and type(self.corrupt) is not bytes:
+            raise ConfigurationError(
+                f"TextExtractorCase.corrupt is a {type_name(self.corrupt)}; it is "
+                "bytes or None."
+            )
+        if self.never_fails and self.corrupt is not None:
+            raise ConfigurationError(
+                "TextExtractorCase sets never_fails and gives corrupt; an extractor "
+                "that reads any bytes has no corrupt file, so the case declares one "
+                "or the other."
+            )
+
+    def _failing_sample(self, scratch: Path) -> Optional[Tuple[object, ...]]:
+        if self.failing_arguments is None and self.corrupt is not None:
+            return (str(_written(scratch, self.corrupt, self.suffix)),)
+        return self.failing_arguments
+
+
+_TEXT_EXTRACTOR = "TextExtractor"
+
+
+def _extractor_arguments(case: TextExtractorCase, scratch: Path) -> Tuple[object, ...]:
+    return (str(_written(scratch, case.sample, case.suffix)),)
+
+
+def _documents_read(answer: Any) -> List[Document]:
+    """The Documents of an answer; another type is the job of the row that reads it."""
+    if exact_isinstance(answer, str) or not exact_isinstance(answer, Sequence):
+        return []
+    return [item for item in answer if exact_isinstance(item, Document)]
+
+
+async def _answers_documents(case: TextExtractorCase, subject: _Subject) -> str:
+    with _scratch() as scratch:
+        arguments = _extractor_arguments(case, scratch)
+        answer = await answered(case, lambda: subject(*arguments))
+
+    def judge() -> str:
+        if exact_isinstance(answer, str) or not exact_isinstance(answer, Sequence):
+            return f"it returned a {type_name(answer)}, not a sequence of Document"
+        if not answer:
+            return "it answered no Document for a file with text in it"
+        for item in answer:
+            if not exact_isinstance(item, Document):
+                return f"it answered a {type_name(item)}, not a Document"
+            if not exact_isinstance(item.page_content, str):
+                return f"a page_content is a {type_name(item.page_content)}, not a str"
+        return ""
+
+    return await touch(case, judge)
+
+
+async def _metadata_is_scalars(case: TextExtractorCase, subject: _Subject) -> str:
+    with _scratch() as scratch:
+        arguments = _extractor_arguments(case, scratch)
+        answer = await answered(case, lambda: subject(*arguments))
+
+    def judge() -> str:
+        for document in _documents_read(answer):
+            try:
+                checked_document_metadata(document.metadata)
+            except ConfigurationError as exc:
+                return failure_words(exc)
+        return ""
+
+    return await touch(case, judge)
+
+
+async def _a_corrupt_file_refuses(
+    case: TextExtractorCase, subject: _Subject
+) -> ConformanceFinding:
+    check = "a_corrupt_file_refuses"
+    if case.never_fails:
+        return not_applicable(check, "the case declares it never fails")
+    corrupt = case.corrupt
+    if corrupt is None:
+        return not_observed(check, "the case gives no corrupt")
+    with _scratch() as scratch:
+        path = str(_written(scratch, corrupt, case.suffix))
+        try:
+            answer = await answered(case, lambda: subject(path))
+        except Exception as exc:
+            return await typed_refusal(case, check, "it", exc)
+    close_stray(answer)
+    shown = await touch(case, lambda: type_name(answer))
+    return failed(check, f"it answered a {shown} for a corrupt file")
+
+
+async def _a_repeated_call_is_equal(case: TextExtractorCase, subject: _Subject) -> str:
+    with _scratch() as scratch:
+        arguments = _extractor_arguments(case, scratch)
+        first = await answered(case, lambda: subject(*arguments))
+        second = await answered(case, lambda: subject(*arguments))
+
+    def read(answer: Any) -> List[Tuple[object, object]]:
+        return [(d.page_content, d.metadata) for d in _documents_read(answer)]
+
+    same = await touch(case, lambda: read(first) == read(second))
+    return "" if same else "two calls on one file gave different Documents"
+
+
+async def _the_file_is_unchanged(case: TextExtractorCase, subject: _Subject) -> str:
+    with _scratch() as scratch:
+        path = _written(scratch, case.sample, case.suffix)
+        await answered(case, lambda: subject(str(path)))
+        if not await touch(case, path.is_file):
+            return "the file is gone after the call"
+        after = await touch(case, path.read_bytes)
+    return "" if after == case.sample else "the file's bytes changed"
+
+
+TEXT_EXTRACTOR_SUITE = callable_suite(
+    CallableContract(
+        name=_TEXT_EXTRACTOR, arguments=_extractor_arguments, returns=Sequence
+    ),
+    (
+        body_check(
+            "answers_documents_with_str_content", _TEXT_EXTRACTOR, _answers_documents
+        ),
+        body_check("metadata_is_scalars", _TEXT_EXTRACTOR, _metadata_is_scalars),
+        Check(
+            name="a_corrupt_file_refuses",
+            duty=_TEXT_EXTRACTOR,
+            run=_a_corrupt_file_refuses,
+        ),
+        body_check(
+            "a_repeated_call_is_equal", _TEXT_EXTRACTOR, _a_repeated_call_is_equal
+        ),
+        body_check("the_file_is_unchanged", _TEXT_EXTRACTOR, _the_file_is_unchanged),
+    ),
+)
+
+
 __all__ = [
     "ACTION_VERIFIER_SUITE",
     "AGENT_BUILDER_SUITE",
     "CHECKER_SUITE",
+    "CHUNKER_SUITE",
     "GROUNDED_CONTEXT_BUILDER_SUITE",
     "SOURCE_LOOKUP_SUITE",
+    "TEXT_EXTRACTOR_SUITE",
     "VALIDATOR_SUITE",
     "ActionVerifierCase",
     "AgentBuilderCase",
     "CallableCase",
     "CallableContract",
     "CheckerCase",
+    "ChunkerCase",
     "GroundedContextBuilderCase",
     "SourceLookupCase",
+    "TextExtractorCase",
     "ValidatorCase",
     "callable_suite",
 ]

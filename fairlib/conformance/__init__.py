@@ -21,8 +21,10 @@ from fairlib.conformance.callables import (
     ActionVerifierCase,
     AgentBuilderCase,
     CheckerCase,
+    ChunkerCase,
     GroundedContextBuilderCase,
     SourceLookupCase,
+    TextExtractorCase,
     ValidatorCase,
 )
 from fairlib.conformance.chat_models import (
@@ -50,6 +52,7 @@ __all__ = [
     "ChatModelConformanceCase",
     "CheckerCase",
     "CheckStatus",
+    "ChunkerCase",
     "CommunicatorCase",
     "ConcurrencyGate",
     "ConformanceCase",
@@ -61,6 +64,7 @@ __all__ = [
     "RetrieverCase",
     "SecurityManagerCase",
     "SourceLookupCase",
+    "TextExtractorCase",
     "ToolConformanceCase",
     "ToolSourceCase",
     "ValidatorCase",

@@ -11,6 +11,23 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 
+- **Breaking:** a chunker is an async callable, `Chunker = Callable[[str, int], Awaitable[list[str]]]` in
+  `fairlib.core.interfaces.chunking`, taking `text` and `max_chars`. `ChunkingStrategy` and `FixedSizeChunker` are removed, and
+  `fixed_size_chunks(text, max_chars)` is the "fixed" strategy. Settings names stay "semantic", "sentence" and "fixed". An object
+  with only `split_text`, or an unknown name, is refused with `ConfigurationError`. Migration: an object's `split_text(self, text,
+  *, max_chars)` becomes `async def my_chunker(text, max_chars)`, passed as `strategy=my_chunker`. `FixedSizeChunker()` is
+  `fixed_size_chunks`, and an overlap is a chunker of your own, as `demos/rag/demo_rag_from_documents.py` writes one.
+- **Breaking:** `DocumentProcessor.save_uploaded_file`, `extract_segments`, `split_text`, `load_documents_from_folder`,
+  `process_file`, `read_file_text` and `load_whole_documents` are async under the same names, and a shipped format, the folder walk
+  and a file write run off the event loop. `load_documents_from_folder` awaits its `progress_callback`, typed
+  `Callable[[float, str], Awaitable[None]]`; a plain function, or a raw failure from one, stops the load with
+  `DocumentProcessingError`. Migration: `await` each one; a sync caller writes `asyncio.run(...)`; a progress callback becomes
+  `async def`.
+- **Breaking:** `DocumentProcessor.extract_segments` returns a list of `Document`, one per page, slide, sheet or whole file, with
+  the same metadata and labels. Migration: `segment["text"]` is `segment.page_content`, and `segment["metadata"]` is
+  `segment.metadata`.
+- `DocumentProcessor.split_text` wraps a chunker's failure that is not a `FairlibError` in `DocumentProcessingError`, chaining the
+  cause, and refuses the same way an answer that is not a list of str.
 - **Breaking:** `AbstractCommunicator` is async only, with four members: `aregister_agent(agent_id)`,
   `asend_message(recipient_agent_id, message)`, `areceive_message(agent_id)` and `abroadcast(message, *, sender_id)`. A recipient
   that is not registered is refused with a `FairlibError`. A receive answers the oldest undelivered message, FIFO per recipient
@@ -3256,6 +3273,16 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Added
 
+- `TextExtractor = Callable[[str], Awaitable[Sequence[Document]]]` in `fairlib.core.interfaces.extraction` reads one file: one
+  `Document` per page, slide or sheet, whole or it raises. `DocumentProcessor(config, extractors={".html": read_html})` adds a
+  format or replaces a shipped one: each key is a document extension, and its files go through the same labels, chunking, folder
+  walks and failure wrapping, with the file's name as `filename` when the metadata has none. A bad key or a value that cannot be
+  called is refused with `ConfigurationError` at construction, and an answer that is not a sequence of `Document`s with scalar
+  metadata is a `DocumentProcessingError` naming the file and the extension. `demos/rag/demo_document_upload.py` writes one for
+  CSV, passes it through `extractors=` and checks it with `TextExtractorCase`.
+- `ChunkerCase` and `TextExtractorCase` name the suites of the two contracts in `check_conformance`, with `minimal_chunker` and
+  `minimal_text_extractor` in `fairlib.conformance.partners`. A `TextExtractorCase` writes its `sample` and `corrupt` bytes into a
+  file of its own under `suffix`, and a `corrupt` file answers the failure row.
 - The session log: `SessionLog` and `TranscriptView` in `fairlib.core.session_log` and exported from `fairlib`, and the
   durable records `Commit`, `Range`, `Rewound`, `Reset`, `Status`, `Pending` and `Answered`, with their union `LogRecord`, in
   `fairlib.core.session_records`. `SessionLog()` holds its records in this process under a minted id. Its async `append` is

@@ -532,11 +532,13 @@ async def main(
     # is missing, unreadable or not UTF-8 text is a typed error, said here.
     doc_proc = DocumentProcessor()
     try:
-        rubric = doc_proc.read_file_text(rubric_path)
+        rubric = await doc_proc.read_file_text(rubric_path)
         tests = (
-            doc_proc.read_file_text(tests_path) if run_tests and tests_path else None
+            await doc_proc.read_file_text(tests_path)
+            if run_tests and tests_path
+            else None
         )
-        submissions = doc_proc.load_whole_documents(submissions_dir)
+        submissions = await doc_proc.load_whole_documents(submissions_dir)
     except (OSError, ImportError, FairlibError) as exc:
         print(f"Could not read the input files: {type(exc).__name__}: {exc}")
         return

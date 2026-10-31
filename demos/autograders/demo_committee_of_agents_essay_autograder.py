@@ -299,7 +299,7 @@ async def setup_knowledge_base(materials_path: str) -> Optional[ChromaDBVectorSt
     from chromadb.config import Settings as ChromaSettings
 
     print(f"Building the course knowledge base from {materials_path}")
-    documents = DocumentProcessor().load_documents_from_folder(materials_path)
+    documents = await DocumentProcessor().load_documents_from_folder(materials_path)
     if not documents:
         print(
             f"No course materials found in {materials_path}; "
@@ -580,8 +580,8 @@ async def main(
     """Grade every essay in essays_dir and write one report each."""
     doc_proc = DocumentProcessor()
     try:
-        rubric = doc_proc.read_file_text(rubric_path)
-        essays = doc_proc.load_whole_documents(essays_dir)
+        rubric = await doc_proc.read_file_text(rubric_path)
+        essays = await doc_proc.load_whole_documents(essays_dir)
     except (OSError, ImportError, FairlibError) as exc:
         print(f"Could not read the input files: {type(exc).__name__}: {exc}")
         return

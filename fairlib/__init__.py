@@ -265,8 +265,9 @@ _LAZY_LOAD_MAP = {
     "SentenceTransformerEmbedder": "fairlib.modules.memory.embedder",
     "SimpleRetriever": "fairlib.modules.memory.retriever",
     "CrossEncoderRerankingRetriever": "fairlib.modules.memory.retriever_rerank",
-    "FixedSizeChunker": "fairlib.utils.chunking",
-    "ChunkingStrategy": "fairlib.core.interfaces.chunking",
+    "fixed_size_chunks": "fairlib.utils.chunking",
+    "Chunker": "fairlib.core.interfaces.chunking",
+    "TextExtractor": "fairlib.core.interfaces.extraction",
     # Model Adapters (MAL)
     "OpenAIAdapter": "fairlib.modules.mal.openai_adapter",
     "AnthropicAdapter": "fairlib.modules.mal.anthropic_adapter",
@@ -365,6 +366,8 @@ _LAZY_LOAD_MAP = {
     "ActionVerifierCase": "fairlib.conformance",
     "ValidatorCase": "fairlib.conformance",
     "CheckerCase": "fairlib.conformance",
+    "ChunkerCase": "fairlib.conformance",
+    "TextExtractorCase": "fairlib.conformance",
     "AgentBuilderCase": "fairlib.conformance",
     "SourceLookupCase": "fairlib.conformance",
     "GroundedContextBuilderCase": "fairlib.conformance",
@@ -627,8 +630,9 @@ __all__ = [
     "SentenceTransformerEmbedder",
     "SimpleRetriever",
     "CrossEncoderRerankingRetriever",
-    "FixedSizeChunker",
-    "ChunkingStrategy",
+    "fixed_size_chunks",
+    "Chunker",
+    "TextExtractor",
     # Model Adapters (MAL)
     "OpenAIAdapter",
     "AnthropicAdapter",
@@ -722,6 +726,8 @@ __all__ = [
     "ActionVerifierCase",
     "ValidatorCase",
     "CheckerCase",
+    "ChunkerCase",
+    "TextExtractorCase",
     "AgentBuilderCase",
     "SourceLookupCase",
     "GroundedContextBuilderCase",
@@ -921,8 +927,9 @@ if TYPE_CHECKING:
     from fairlib.modules.memory.retriever_rerank import CrossEncoderRerankingRetriever
     from fairlib.modules.memory.grounding import numbered_sources
     from fairlib.modules.memory.citation_verifier import CitationVerifier
-    from fairlib.utils.chunking import FixedSizeChunker
-    from fairlib.core.interfaces.chunking import ChunkingStrategy
+    from fairlib.utils.chunking import fixed_size_chunks
+    from fairlib.core.interfaces.chunking import Chunker
+    from fairlib.core.interfaces.extraction import TextExtractor
     from fairlib.modules.memory.vector_chroma import ChromaDBVectorStore
     from fairlib.modules.memory.vector_faiss import FaissVectorStore
     from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
@@ -1044,6 +1051,8 @@ if TYPE_CHECKING:
         ActionVerifierCase,
         ValidatorCase,
         CheckerCase,
+        ChunkerCase,
+        TextExtractorCase,
         AgentBuilderCase,
         SourceLookupCase,
         GroundedContextBuilderCase,

@@ -47,6 +47,8 @@ PROMOTED_NAMES = [
     "ActionVerifierCase",
     "ValidatorCase",
     "CheckerCase",
+    "ChunkerCase",
+    "TextExtractorCase",
     "AgentBuilderCase",
     "SourceLookupCase",
     "GroundedContextBuilderCase",
@@ -58,7 +60,9 @@ PROMOTED_NAMES = [
     "MCPPromptArgument",
     "MCPPromptSpec",
     "MCPResourceSpec",
-    "ChunkingStrategy",
+    "Chunker",
+    "TextExtractor",
+    "fixed_size_chunks",
     "GrantKind",
     "AppSettings",
     "DEFAULT_SHELL_EXECUTABLES",
@@ -126,7 +130,7 @@ def test_the_evaluation_names_are_exported_from_the_root():
 def test_the_executor_settings_mcp_and_chunking_types_are_exported_from_the_root():
     """Each name at the root is the object its core module defines."""
     from fairlib.core import config_schemas, mcp_specs, tool_executor
-    from fairlib.core.interfaces import chunking
+    from fairlib.core.interfaces import chunking, extraction
 
     assert fairlib.ToolExecutor is tool_executor.ToolExecutor
     assert fairlib.AppSettings is config_schemas.AppSettings
@@ -134,11 +138,11 @@ def test_the_executor_settings_mcp_and_chunking_types_are_exported_from_the_root
     assert fairlib.MCPPromptArgument is mcp_specs.MCPPromptArgument
     assert fairlib.MCPPromptSpec is mcp_specs.MCPPromptSpec
     assert fairlib.MCPResourceSpec is mcp_specs.MCPResourceSpec
-    assert fairlib.ChunkingStrategy is chunking.ChunkingStrategy
+    assert fairlib.Chunker is chunking.Chunker
+    assert fairlib.TextExtractor is extraction.TextExtractor
 
 
 def test_the_public_types_an_adopter_passes_are_defined_in_core():
-    """The MCP server's specs and the chunking protocol are core types, not module internals."""
+    """The MCP server's specs are core types, not module internals."""
     for name in ("MCPPromptArgument", "MCPPromptSpec", "MCPResourceSpec"):
         assert getattr(fairlib, name).__module__ == "fairlib.core.mcp_specs", name
-    assert fairlib.ChunkingStrategy.__module__ == "fairlib.core.interfaces.chunking"

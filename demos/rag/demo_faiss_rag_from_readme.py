@@ -133,7 +133,7 @@ async def main():
 
     # process_file extracts and chunks the file; each returned Document is one
     # chunk carrying its source label.
-    documents = doc_proc.process_file(str(readme_path))
+    documents = await doc_proc.process_file(str(readme_path))
     if not documents:
         logger.error("DocumentProcessor returned no documents from README.md.")
         return
