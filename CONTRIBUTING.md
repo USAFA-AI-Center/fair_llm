@@ -133,11 +133,15 @@ it ships:
 | Suite | Entry point | Run over the shipped code by |
 |---|---|---|
 | Chat models | `check_chat_model_conformance` (and `acheck_chat_model_conformance`) with a `ChatModelConformanceCase` | `tests/modules/mal/conformance/` (every shipped adapter, on a recording fake transport) |
+| Model adapters | `check_conformance` with a `ModelAdapterCase`; `probe_live_adapter` tries one on its real transport, apart from the suite | `tests/conformance/test_model_adapter_conformance.py` |
 | Tools | `check_tool_conformance` (and `acheck_tool_conformance`) with a `ToolConformanceCase` | `tests/conformance/test_tool_conformance.py`, `tests/modules/action/tools/test_shipped_tools_conform.py` |
 | Vector stores | `check_conformance` with a `VectorStoreCase` | `tests/modules/memory/conformance/` |
 | Security managers | `check_conformance` with a `SecurityManagerCase` | `tests/conformance/test_security_manager_conformance.py` |
 
-- A new adapter implements `AbstractChatModel` from
+- A custom adapter implements `AbstractModelAdapter` from
+  `fairlib/core/interfaces/model_adapter.py`, runs under `ChatModel(adapter)`,
+  and is proven by `check_conformance(ModelAdapterCase(make=...))`.
+- A new shipped adapter implements `AbstractChatModel` from
   `fairlib/core/interfaces/llm.py`, gets its own suite
   `tests/modules/mal/test_<name>_adapter.py`, and joins
   `tests/modules/mal/conformance/`. The per-adapter suites and the conformance

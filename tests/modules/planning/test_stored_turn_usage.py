@@ -10,7 +10,6 @@ import pytest
 
 from fairlib.core import streaming
 from fairlib.core.budget import cost_budget_scope, current_cost_budget
-from fairlib.core.errors import BudgetExceededError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelStreamEndEvent, StreamSource
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
@@ -34,9 +33,8 @@ _USAGE = Usage(
 class _ReplyModel(AbstractChatModel):
     """Returns a fixed reply carrying usage; streams it in two chunks, usage on the last."""
 
-    def __init__(self, text: str, streams: bool = False) -> None:
+    def __init__(self, text: str) -> None:
         self.text = text
-        self.streams = streams
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
         return Message.assistant(self.text, usage=_USAGE)
@@ -50,8 +48,6 @@ class _ReplyModel(AbstractChatModel):
     async def astream(
         self, messages: List[Message], **kwargs: Any
     ) -> AsyncIterator[Message]:
-        if not self.streams:
-            raise NotImplementedError
         half = len(self.text) // 2
         yield Message.assistant(self.text[:half])
         yield Message.assistant(self.text[half:], usage=_USAGE)
@@ -120,9 +116,7 @@ def test_a_framework_built_step_stores_no_usage():
 
 
 def test_the_streaming_branch_carries_usage_from_the_final_chunk():
-    planner = ReActPlanner(
-        llm=_ReplyModel(_JSON_FINAL, streams=True), tool_registry=ToolRegistry()
-    )
+    planner = ReActPlanner(llm=_ReplyModel(_JSON_FINAL), tool_registry=ToolRegistry())
     planner._stream = True
     step = asyncio.run(planner.aplan([], "question"))
     assert step.usage == _USAGE
@@ -134,7 +128,7 @@ def test_consume_model_stream_returns_text_and_usage_and_ends_with_usage():
     bus.subscribe(ModelStreamEndEvent, ends.append)
     result = asyncio.run(
         consume_model_stream(
-            _ReplyModel("hello world", streams=True),
+            _ReplyModel("hello world"),
             [Message.user("hi")],
             events=bus,
             source=StreamSource.PLANNER,
@@ -154,7 +148,7 @@ def test_consume_model_stream_settles_bound_cost_budget():
         rates=CostRates(usd_per_prompt_token=0.01, usd_per_completion_token=0.01),
         estimated_completion_tokens=0,
     )
-    llm = _ReplyModel("hello world", streams=True)
+    llm = _ReplyModel("hello world")
     with cost_budget_scope(budget):
         result = asyncio.run(
             consume_model_stream(
@@ -169,23 +163,6 @@ def test_consume_model_stream_settles_bound_cost_budget():
         # 11 prompt + 3 completion at 0.01 each = 0.14; reserved hold must be cleared.
         assert budget.session_spent_usd == pytest.approx(0.14)
         assert budget.reserved_usd == pytest.approx(0.0)
-
-
-def test_a_simulated_stream_carries_the_replayed_reply_usage():
-    bus = AgentEventBus()
-    ends = []
-    bus.subscribe(ModelStreamEndEvent, ends.append)
-    result = asyncio.run(
-        consume_model_stream(
-            _ReplyModel("hello"),
-            [Message.user("hi")],
-            events=bus,
-            source=StreamSource.PLANNER,
-        )
-    )
-    assert result.usage == _USAGE
-    assert ends[0].simulated is True
-    assert ends[0].usage == _USAGE
 
 
 def test_tool_call_batch_carries_usage_too():
@@ -214,8 +191,8 @@ class _RaisingUsage(Message):
 class _HostileUsageModel(_ReplyModel):
     """Replies and streams with a usage attribute the framework cannot trust."""
 
-    def __init__(self, text: str, reply: Message, streams: bool = False) -> None:
-        super().__init__(text, streams=streams)
+    def __init__(self, text: str, reply: Message) -> None:
+        super().__init__(text)
         self.reply = reply
 
     def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
@@ -252,7 +229,7 @@ def test_a_stream_chunk_whose_usage_read_raises_keeps_the_text_and_drops_the_usa
     bus = AgentEventBus()
     ends = []
     bus.subscribe(ModelStreamEndEvent, ends.append)
-    model = _HostileUsageModel("hello", _RaisingUsage.assistant("hello"), streams=True)
+    model = _HostileUsageModel("hello", _RaisingUsage.assistant("hello"))
     result = asyncio.run(
         consume_model_stream(
             model,
@@ -263,19 +240,6 @@ def test_a_stream_chunk_whose_usage_read_raises_keeps_the_text_and_drops_the_usa
     )
     assert result == StreamResult("hello", None)
     assert ends[0].usage is None
-
-
-def test_a_simulated_stream_whose_reply_usage_read_raises_replays_the_text():
-    model = _HostileUsageModel("hello", _RaisingUsage.assistant("hello"))
-    result = asyncio.run(
-        consume_model_stream(
-            model,
-            [Message.user("hi")],
-            events=AgentEventBus(),
-            source=StreamSource.PLANNER,
-        )
-    )
-    assert result == StreamResult("hello", None)
 
 
 class _OneShotStreamModel(_ReplyModel):
@@ -433,16 +397,6 @@ class _SpendingOneShotStreamModel(_OneShotStreamModel):
         return await asyncio.to_thread(self.invoke, messages)
 
 
-class _NoStreamSpendingModel(_SpendingOneShotStreamModel):
-    """Has no streaming path, so consume_model_stream replays it through ainvoke."""
-
-    async def astream(
-        self, messages: List[Message], **kwargs: Any
-    ) -> AsyncIterator[Message]:
-        raise NotImplementedError
-        yield  # pragma: no cover - the raise is the streaming contract
-
-
 def _zero_priced_budget(ceiling: float):
     """Prices a short prompt at zero while the ceiling is real."""
     from fairlib.core.budget import CostBudget, CostRates
@@ -470,24 +424,6 @@ def test_a_zero_priced_stream_reservation_is_adopted_like_any_other():
             )
         )
         assert result.text == "hello"
-        assert budget.reserved_usd == pytest.approx(0.0)
-
-
-def test_a_replayed_stream_is_gated_even_when_the_stream_priced_at_zero():
-    budget = _zero_priced_budget(ceiling=2.0)
-    llm = _NoStreamSpendingModel("hello", spend=5.0)
-    with cost_budget_scope(budget):
-        messages = [Message.user("hi")]
-        assert budget.estimate_call_usd(llm, messages) == pytest.approx(0.0)
-        # The stream took its reservation back before replaying through ainvoke,
-        # so the replay reserves for itself and meets the ceiling the spend in
-        # the window crossed.
-        with pytest.raises(BudgetExceededError):
-            asyncio.run(
-                consume_model_stream(
-                    llm, messages, events=None, source=StreamSource.PLANNER
-                )
-            )
         assert budget.reserved_usd == pytest.approx(0.0)
 
 
@@ -519,7 +455,7 @@ def test_a_claim_landing_as_the_stream_takes_its_hold_charges_the_call_once(
     monkeypatch,
 ):
     budget = _stream_budget()
-    llm = _ReplyModel("hello world", streams=True)
+    llm = _ReplyModel("hello world")
     with cost_budget_scope(budget):
         monkeypatch.setattr(streaming, "StreamBudgetHold", _ClaimInTheWindowHold)
         _ClaimInTheWindowHold.built.clear()

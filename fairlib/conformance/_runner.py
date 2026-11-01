@@ -85,7 +85,8 @@ class ConformanceCase(Generic[_S]):
         name: The report's subject; the subject's type name when None.
         timeout_seconds: The bound on every touch of the subject: a positive
             finite number of seconds. A touch that overruns it is a failed
-            finding. A subject that hangs costs up to this much per check.
+            finding. A subject that hangs costs up to this much per check, and
+            twice this when its cleanup hangs too.
 
     Each case type adds only what its suite cannot make itself.
     """

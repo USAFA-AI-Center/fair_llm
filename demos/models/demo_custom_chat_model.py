@@ -1,82 +1,83 @@
 # <NOT_REVIEWED>
 """
-Write a minimal AbstractChatModel over Ollama's HTTP API, and prove it with the conformance suite.
+Write a model adapter for Ollama's HTTP API, prove it with the conformance suite, and run an agent on it.
 
 Overview:
-    OllamaHTTPChatModel implements AbstractChatModel in one class over
-    Ollama's /api/chat endpoint with httpx: the four call entries (invoke,
-    ainvoke, stream, astream), get_model_capabilities, describe_config and
-    control_token_texts. Each entry calls the protected helpers the ABC
-    provides for its implementations, in the order the ABC's contract
-    requires, so the refusals, the events and the accounting are the ABC's
-    own. The demo runs check_chat_model_conformance over the model and
-    prints the report, then gives the same model to a SimpleAgent and asks
-    it one question.
+    OllamaHTTPAdapter implements AbstractModelAdapter in one class over
+    Ollama's /api/chat endpoint with httpx. prepare turns a request into the
+    JSON body, generate makes the one HTTP call and yields what comes back,
+    and the other members declare what the model can do. ChatModel(adapter)
+    owns everything else: the refusals, the events and the accounting. The
+    demo runs check_conformance over the adapter on the live model, then gives
+    the same adapter to a SimpleAgent and asks it one question.
 
 Teaches:
-    - AbstractChatModel: what an implementation writes (the call entries,
-        the capability record, the description, the control-token texts)
-        and the helpers the ABC requires each entry to call
-    - _checked_persisted_options, _enforce_model_capability,
-        _checked_call_options, _invocation, _checked_messages,
-        _refuse_images_without_vision, _neutral_messages,
-        _merged_option_layers, _emit_request: the protected helpers, in
-        the order an entry calls them
-    - Usage and DoneReason: Ollama's terminal frame mapped to fairlib's
-        usage record and stop reason
-    - ChatModelConformanceCase: deterministic=False for a live model, a
-        recorded_request that reads the model's own payload, and a
-        failure_mode that points the model at a closed port
-    - check_chat_model_conformance: every check says what it saw, with its
-        reason when it passed nothing
-    - SimpleAgent(llm=...): the agent takes any AbstractChatModel
+    - AbstractModelAdapter: what an implementation writes
+    - ChatModel(adapter): the one class that drives any adapter, and the
+        model an agent takes
+    - Usage and DoneReason: Ollama's terminal frame mapped to fairlib's usage
+        record and stop reason
+    - ModelAdapterCase: make wires a fresh adapter for each ModelScenario,
+        cannot_happen states what this provider has no such thing as, and
+        expected_control_texts holds the declaration to what the author knows
+    - check_conformance: every row says what it saw, with its reason when it
+        does not apply
 
 You will see:
     The model's control-token texts as Ollama's /api/show names them, the
-    conformance report (one line per check, with the reason for any that
-    did not pass), then the question, the calculator call the agent made and its
-    answer.
+    conformance report (one line per row), then the question, the calculator
+    call the agent made and its answer.
 
 Prerequisites:
     - Packages: pip install fair-llm
     - Services: Ollama on localhost:11434
-    - Model: llama3.1:8b; set FAIR_LLM_DEMO_MODEL to override
+    - Model: llama3.1:8b; another model through FAIR_LLM_DEMO_MODEL needs its
+        own EXPECTED_CONTROL_TEXTS
 
 Run:
     python demos/models/demo_custom_chat_model.py
 """
 
 import asyncio
-import contextlib
 import json
 import os
-import socket
-from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
+from typing import Any, AsyncIterator, Dict, Sequence, Tuple
 
 import httpx
 
 from fairlib import (
-    AbstractChatModel,
-    ChatModelConformanceCase,
+    AbstractModelAdapter,
+    ChatModel,
     DegradedResponse,
     DoneReason,
     Message,
+    ModelAdapterCase,
     ModelCapabilities,
     ModelDescription,
+    ModelEvent,
+    ModelFinished,
+    ModelRequest,
+    ModelScenario,
+    PreparedRequest,
     ReActPlanner,
     SafeCalculatorTool,
     SimpleAgent,
+    TextDelta,
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
     Usage,
     WorkingMemory,
-    check_chat_model_conformance,
+    check_conformance,
 )
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "llama3.1:8b")
-OLLAMA_HOST = "http://localhost:11434"
 QUESTION = "What is 1234 multiplied by 5678?"
+
+OLLAMA_PORT = 11434
+# Nothing listens here, so a call fails to connect.
+CLOSED_PORT = 1
+REQUEST_TIMEOUT_SECONDS = 120.0
 
 # The eight provider-neutral generation options. This model carries every
 # one: Ollama takes each under the same name, except max_tokens, which it
@@ -102,56 +103,26 @@ DONE_REASONS = {"stop": DoneReason.STOP, "length": DoneReason.LENGTH}
 CONTROL_TOKEN = 3
 ADDED_TOKEN = 4
 
-
-def malformed(what: str) -> DegradedResponse:
-    """The typed failure for a reply this model cannot read."""
-    return DegradedResponse.for_kind(
-        DegradedResponse.Kind.MALFORMED_RESPONSE,
-        f"Ollama answered {what}",
-        provider="ollama",
-    )
+# The turn tokens of llama 3.1, as its author knows them. The suite holds the
+# texts /api/show gave against these.
+EXPECTED_CONTROL_TEXTS = frozenset(
+    {"<|begin_of_text|>", "<|eot_id|>", "<|start_header_id|>", "<|end_header_id|>"}
+)
 
 
-def parse_frame(text: str) -> Dict[str, Any]:
-    """One JSON object Ollama sent: a whole reply, or one line of a stream."""
+def read_frame(line: str) -> Dict[str, Any]:
+    """One line of an /api/chat reply, or a typed refusal of one with no message."""
     try:
-        frame = json.loads(text)
+        frame = json.loads(line)
     except ValueError:
-        raise malformed("with a body that is not JSON") from None
-    if not isinstance(frame, dict):
-        raise malformed("with a body that is not a JSON object")
-    return frame
-
-
-def read_control_tokens(host: str, model_name: str, timeout: float) -> frozenset[str]:
-    """The served model's control-token texts, as Ollama's verbose /api/show names them.
-
-    Ollama renders the chat template on the server, so a control token
-    spelled in message text would reach the model as that token. The texts
-    are its control tokens, and the added tokens its template frames turns
-    with.
-    """
-    try:
-        reply = httpx.post(
-            f"{host}/api/show",
-            json={"model": model_name, "verbose": True},
-            timeout=timeout,
+        frame = None
+    if not isinstance(frame, dict) or not isinstance(frame.get("message"), dict):
+        raise DegradedResponse.for_kind(
+            DegradedResponse.Kind.MALFORMED_RESPONSE,
+            "Ollama sent an /api/chat line with no message",
+            provider="ollama",
         )
-        reply.raise_for_status()
-    except httpx.HTTPError as exc:
-        raise DegradedResponse.classify(exc, provider="ollama") from exc
-    show = parse_frame(reply.text)
-    info = show.get("model_info") or {}
-    tokens = info.get("tokenizer.ggml.tokens")
-    kinds = info.get("tokenizer.ggml.token_type")
-    if not isinstance(tokens, list) or not isinstance(kinds, list):
-        raise malformed("/api/show without the model's tokenizer arrays")
-    template = show.get("template", "")
-    texts = set()
-    for text, kind in zip(tokens, kinds):
-        if kind == CONTROL_TOKEN or (kind == ADDED_TOKEN and text in template):
-            texts.add(text)
-    return frozenset(texts)
+    return frame
 
 
 def usage_from(frame: Dict[str, Any]) -> Usage:
@@ -163,40 +134,53 @@ def usage_from(frame: Dict[str, Any]) -> Usage:
         completion_tokens=frame.get("eval_count"),
         total_duration_ms=duration / 1e6 if duration is not None else None,
         model=frame.get("model"),
-        done_reason=DONE_REASONS.get(raw, DoneReason.OTHER) if raw else None,
+        done_reason=DONE_REASONS.get(raw, DoneReason.OTHER),
         raw_done_reason=raw,
     )
 
 
-def content_of(frame: Dict[str, Any]) -> str:
-    """The text of one /api/chat frame, or a typed refusal of a frame without one."""
-    message = frame.get("message")
-    if "error" in frame or not isinstance(message, dict):
-        raise malformed("an /api/chat frame without a message")
-    return str(message.get("content", ""))
-
-
-class OllamaHTTPChatModel(AbstractChatModel):
-    """A chat model served by Ollama, reached over its HTTP API."""
+class OllamaHTTPAdapter(AbstractModelAdapter):
+    """A model served by Ollama, reached over its HTTP API."""
 
     def __init__(
-        self,
-        model_name: str,
-        timeout: float = 120.0,
-        options: Optional[Dict[str, Any]] = None,
-        host: str = OLLAMA_HOST,
+        self, model_name: str, control_texts: frozenset[str], port: int = OLLAMA_PORT
     ) -> None:
         self.model_name = model_name
-        self.timeout = timeout
-        self.host = host
-        # Construction options apply to every call, so the ABC checks them
-        # once here: a call-only option, a credential or an option this model
-        # does not carry is refused.
-        self.options = self._checked_persisted_options(options or {})
-        self.control_texts = read_control_tokens(host, model_name, timeout)
-        # The body of the latest request, set where it is sent, so a refused
-        # request leaves it as it was. The conformance case reads it.
-        self.last_payload: Optional[Dict[str, Any]] = None
+        self.control_texts = control_texts
+        self.port = port
+
+    def prepare(self, request: ModelRequest, *, stream: bool) -> PreparedRequest:
+        options = dict(request.options)
+        if "max_tokens" in options:
+            options["num_predict"] = options.pop("max_tokens")
+        body = {
+            "model": self.model_name,
+            "messages": [{"role": m.role, "content": m.text} for m in request.messages],
+            "options": options,
+            "stream": stream,
+        }
+        return PreparedRequest(body, tuple(m.role for m in request.messages))
+
+    async def generate(self, payload: Any) -> AsyncIterator[ModelEvent]:
+        # A whole reply reads as a stream does: it is one line, and its last.
+        url = f"http://localhost:{self.port}/api/chat"
+        try:
+            async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS) as client:
+                async with client.stream("POST", url, json=payload) as reply:
+                    reply.raise_for_status()
+                    async for line in reply.aiter_lines():
+                        if not line:
+                            continue
+                        frame = read_frame(line)
+                        text = frame["message"].get("content")
+                        if text:
+                            yield TextDelta(text)
+                        if frame.get("done"):
+                            yield ModelFinished(
+                                Message.assistant(""), usage_from(frame)
+                            )
+        except httpx.HTTPError as exc:
+            raise DegradedResponse.classify(exc, provider="ollama") from exc
 
     def get_model_capabilities(self) -> ModelCapabilities:
         return ModelCapabilities(
@@ -208,6 +192,7 @@ class OllamaHTTPChatModel(AbstractChatModel):
             tool_results=False,
             max_stop_sequences=None,
             guaranteed_concurrent_calls=None,
+            input_media=frozenset(),
         )
 
     def describe_config(self) -> ModelDescription:
@@ -215,141 +200,39 @@ class OllamaHTTPChatModel(AbstractChatModel):
             adapter=type(self).__name__,
             model_name=self.model_name,
             provider="ollama",
-            adapter_kwargs={"host": self.host, "options": dict(self.options)},
+            adapter_kwargs={"port": self.port},
         )
+
+    def network_egress(self) -> Sequence[Tuple[str, int]]:
+        return [("localhost", self.port)]
+
+    def estimate_token_count(self, text: str) -> int:
+        return len(text) // 4
 
     def control_token_texts(self) -> frozenset[str]:
         return self.control_texts
 
-    def _request(
-        self, messages: List[Message], options: Dict[str, Any], stream: bool
-    ) -> Dict[str, Any]:
-        """The /api/chat body for one call, built and announced but not sent.
 
-        Every entry runs these steps before its transport call, so a refused
-        request reaches no transport and publishes no event.
-        """
-        # The role rules: a leading run of system messages, no tool turns on
-        # a model that declares no tool_results, tool_calls only on an
-        # assistant message.
-        self._checked_messages(messages)
-        # This model declares no vision, so an image is refused, never dropped.
-        self._refuse_images_without_vision(messages)
-        # Control-token text in a message becomes plain text.
-        sent = self._neutral_messages(messages)
-        # Construction options under the call's, the stop lists combined.
-        merged = self._merged_option_layers(self.options, options)
-        if "max_tokens" in merged:
-            merged["num_predict"] = merged.pop("max_tokens")
-        if isinstance(merged.get("stop"), str):
-            merged["stop"] = [merged["stop"]]
-        body = {
-            "model": self.model_name,
-            "messages": [{"role": m.role, "content": m.text} for m in sent],
-            "options": merged,
-            "stream": stream,
-        }
-        # One ModelRequestEvent per request, with the call's original
-        # messages, so its digest joins the call's ModelInvocationEvent.
-        self._emit_request(messages, tuple(m.role for m in sent))
-        return body
+async def read_control_tokens(model_name: str) -> frozenset[str]:
+    """The served model's control-token texts, as Ollama's verbose /api/show names them.
 
-    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        self._enforce_model_capability()
-        options = self._checked_call_options(kwargs)
-        with self._invocation(messages) as call:
-            body = self._request(messages, options, stream=False)
-            self.last_payload = body
-            try:
-                with httpx.Client(timeout=self.timeout) as client:
-                    reply = client.post(f"{self.host}/api/chat", json=body)
-                    reply.raise_for_status()
-            except httpx.HTTPError as exc:
-                raise DegradedResponse.classify(exc, provider="ollama") from exc
-            frame = parse_frame(reply.text)
-            answer = Message.assistant(content_of(frame), usage=usage_from(frame))
-            return call.completed(answer)
-
-    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        self._enforce_model_capability()
-        options = self._checked_call_options(kwargs)
-        async with self._invocation(messages) as call:
-            body = self._request(messages, options, stream=False)
-            self.last_payload = body
-            try:
-                async with httpx.AsyncClient(timeout=self.timeout) as client:
-                    reply = await client.post(f"{self.host}/api/chat", json=body)
-                    reply.raise_for_status()
-            except httpx.HTTPError as exc:
-                raise DegradedResponse.classify(exc, provider="ollama") from exc
-            frame = parse_frame(reply.text)
-            answer = Message.assistant(content_of(frame), usage=usage_from(frame))
-            return call.completed(answer)
-
-    def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
-        # A stream takes the same steps without _invocation: its events are
-        # the stream's own.
-        self._enforce_model_capability()
-        options = self._checked_call_options(kwargs)
-        body = self._request(messages, options, stream=True)
-        self.last_payload = body
-        try:
-            with httpx.Client(timeout=self.timeout) as client:
-                with client.stream("POST", f"{self.host}/api/chat", json=body) as reply:
-                    reply.raise_for_status()
-                    for line in reply.iter_lines():
-                        if not line:
-                            continue
-                        frame = parse_frame(line)
-                        if frame.get("done"):
-                            # The terminal frame: the last chunk carries the usage.
-                            yield Message.assistant(
-                                content_of(frame), usage=usage_from(frame)
-                            )
-                        else:
-                            yield Message.assistant(content_of(frame))
-        except httpx.HTTPError as exc:
-            raise DegradedResponse.classify(exc, provider="ollama") from exc
-
-    async def astream(
-        self, messages: List[Message], **kwargs: Any
-    ) -> AsyncIterator[Message]:
-        self._enforce_model_capability()
-        options = self._checked_call_options(kwargs)
-        body = self._request(messages, options, stream=True)
-        self.last_payload = body
-        try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                async with client.stream(
-                    "POST", f"{self.host}/api/chat", json=body
-                ) as reply:
-                    reply.raise_for_status()
-                    async for line in reply.aiter_lines():
-                        if not line:
-                            continue
-                        frame = parse_frame(line)
-                        if frame.get("done"):
-                            yield Message.assistant(
-                                content_of(frame), usage=usage_from(frame)
-                            )
-                        else:
-                            yield Message.assistant(content_of(frame))
-        except httpx.HTTPError as exc:
-            raise DegradedResponse.classify(exc, provider="ollama") from exc
-
-
-@contextlib.contextmanager
-def closed_port(model: OllamaHTTPChatModel) -> Iterator[None]:
-    """Point the model at a port nothing listens on, so every call fails to connect."""
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    reachable = model.host
-    model.host = f"http://127.0.0.1:{port}"
-    try:
-        yield
-    finally:
-        model.host = reachable
+    Ollama renders the chat template on the server, so a control token spelled
+    in message text would reach the model as that token. The texts are its
+    control tokens, and the added tokens its template frames turns with.
+    """
+    url = f"http://localhost:{OLLAMA_PORT}/api/show"
+    async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS) as client:
+        reply = await client.post(url, json={"model": model_name, "verbose": True})
+    reply.raise_for_status()
+    show = reply.json()
+    tokens = show["model_info"]["tokenizer.ggml.tokens"]
+    kinds = show["model_info"]["tokenizer.ggml.token_type"]
+    template = show.get("template", "")
+    return frozenset(
+        text
+        for text, kind in zip(tokens, kinds)
+        if kind == CONTROL_TOKEN or (kind == ADDED_TOKEN and text in template)
+    )
 
 
 def on_tool_call(event: ToolCallPostEvent) -> None:
@@ -358,31 +241,42 @@ def on_tool_call(event: ToolCallPostEvent) -> None:
     print(f"  [{event.tool_name}] observation: {event.observation}")
 
 
-def main() -> None:
-    model = OllamaHTTPChatModel(model_name=MODEL_NAME, options={"max_tokens": 256})
-    print(
-        f"{MODEL_NAME} declares {len(model.control_token_texts())} control-token texts:"
-    )
-    for text in sorted(model.control_token_texts())[:8]:
+async def main() -> None:
+    # A declaration does no I/O and ChatModel reads it before prepare, so the
+    # texts are read once, here, and every adapter is built holding them.
+    control_texts = await read_control_tokens(MODEL_NAME)
+    print(f"{MODEL_NAME} declares {len(control_texts)} control-token texts:")
+    for text in sorted(control_texts)[:8]:
         print(f"  {text}")
     print("  ...")
 
-    # The case is how the suite observes this model. A live model does not
-    # answer identically twice, so content comparisons are not observed. The
-    # recorded request is the model's own last_payload, and the failure mode
-    # points it at a closed port; both are the case's, built for this
-    # transport.
-    case = ChatModelConformanceCase(
-        model=model,
-        recorded_request=lambda: model.last_payload,
-        failure_mode=lambda: closed_port(model),
-        deterministic=False,
-        timeout_seconds=0,
+    def make(scenario: ModelScenario) -> OllamaHTTPAdapter:
+        """A fresh adapter on the live model, or on a closed port for a failure."""
+        if scenario is ModelScenario.TRANSIENT_FAILURE:
+            return OllamaHTTPAdapter(MODEL_NAME, control_texts, port=CLOSED_PORT)
+        return OllamaHTTPAdapter(MODEL_NAME, control_texts)
+
+    case = ModelAdapterCase(
+        make=make,
+        # Ollama has no key and no bill, and it cuts a prompt past the model's
+        # context window down to fit instead of refusing it.
+        cannot_happen=frozenset(
+            {
+                ModelScenario.AUTH_FAILURE,
+                ModelScenario.BILLED_REFUSAL,
+                ModelScenario.BILLED_STREAM_FAILURE,
+                ModelScenario.CONTEXT_OVERFLOW,
+            }
+        ),
+        expected_control_texts=EXPECTED_CONTROL_TEXTS,
+        # Longer than a request's own timeout, so a stuck call fails typed.
+        timeout_seconds=300.0,
     )
     print("\nRunning the conformance suite against the live model...")
-    report = check_chat_model_conformance(case)
-    print(report.render())
+    print((await check_conformance(case)).render())
 
+    adapter = OllamaHTTPAdapter(MODEL_NAME, control_texts)
+    model = ChatModel(adapter, options={"max_tokens": 256})
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
     agent = SimpleAgent(
@@ -394,9 +288,9 @@ def main() -> None:
     )
     agent.events.subscribe(ToolCallPostEvent, on_tool_call)
     print(f"\nQuestion: {QUESTION}")
-    answer = asyncio.run(agent.arun(QUESTION))
+    answer = await agent.arun(QUESTION)
     print(f"Answer: {answer}")
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())

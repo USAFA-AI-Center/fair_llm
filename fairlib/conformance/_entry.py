@@ -31,6 +31,8 @@ from fairlib.conformance.communicators import SUITE as _COMMUNICATORS
 from fairlib.conformance.communicators import CommunicatorCase
 from fairlib.conformance.embedders import SUITE as _EMBEDDERS
 from fairlib.conformance.embedders import EmbedderCase
+from fairlib.conformance.model_adapters import SUITE as _MODEL_ADAPTERS
+from fairlib.conformance.model_adapters import ModelAdapterCase
 from fairlib.conformance.retrievers import RETRIEVER_SUITE as _RETRIEVERS
 from fairlib.conformance.retrievers import SCORER_SUITE as _SCORERS
 from fairlib.conformance.retrievers import CrossEncoderScorerCase, RetrieverCase
@@ -52,6 +54,7 @@ _SUITES: Dict[type, Suite] = {
     CrossEncoderScorerCase: _SCORERS,
     EmbedderCase: _EMBEDDERS,
     GroundedContextBuilderCase: _GROUNDED_CONTEXT_BUILDERS,
+    ModelAdapterCase: _MODEL_ADAPTERS,
     RetrieverCase: _RETRIEVERS,
     SecurityManagerCase: _SECURITY_MANAGERS,
     SourceLookupCase: _SOURCE_LOOKUPS,

@@ -17,7 +17,7 @@ import contextlib
 import contextvars
 import threading
 import time
-from typing import Awaitable, Callable, Optional, TypeVar, cast
+from typing import Any, Awaitable, Callable, Optional, TypeVar, cast
 
 from fairlib.conformance._report import ConformanceFinding, failed, passed
 from fairlib.core.errors import FairlibError
@@ -38,26 +38,60 @@ _INTERRUPTS = (KeyboardInterrupt, SystemExit, GeneratorExit, StopIteration)
 
 
 class CallDeadlineError(FairlibError):
-    """A call of the subject ran past the case's timeout_seconds and answered late."""
+    """A call of the subject ran past timeout_seconds, and answered late or would not stop."""
 
 
 class SubjectInterruptError(FairlibError):
     """The subject raised an interrupt during a touch, on the touch's own thread."""
 
 
+def _read_outcome(body: "asyncio.Future[Any]") -> None:
+    """Mark what a body raised as read, so one left behind never warns at collection."""
+    if not body.cancelled():
+        body.exception()
+
+
+async def _stop(body: "asyncio.Future[Any]", timeout_seconds: float) -> None:
+    """Cancel body and give it timeout_seconds to stop; one still running is cancelled again."""
+    body.cancel()
+    try:
+        await asyncio.wait({body}, timeout=timeout_seconds)
+    finally:
+        body.cancel()
+
+
 async def bounded_await(awaitable: Awaitable[_T], timeout_seconds: float) -> _T:
     """Await a call of the subject under test within timeout_seconds (0 = unbounded).
 
-    A body that swallows its cancellation and answers late is still over
-    the deadline, and so is one that blocks past it, so the elapsed time is
-    checked on a return and on a raise. Every conformance suite bounds its
-    calls through here.
+    Past the bound the call is cancelled and gets as long again to stop. One that
+    stops is a timeout; one still running gets a second cancel, is left behind, and is
+    a CallDeadlineError. A body that swallows its cancellation and answers late is
+    still over the deadline, and so is one that blocks past it, so the elapsed time is
+    checked on a return and on a raise. Every conformance suite bounds its calls
+    through here. A body that swallows every cancel in a loop still blocks asyncio.run
+    at shutdown.
     """
     if timeout_seconds <= 0:
         return await awaitable
     started = time.perf_counter()
+    body = asyncio.ensure_future(awaitable)
+    body.add_done_callback(_read_outcome)
     try:
-        result = await asyncio.wait_for(awaitable, timeout=timeout_seconds)
+        async with asyncio.timeout(timeout_seconds):
+            await asyncio.wait({body})
+    except asyncio.TimeoutError:
+        await _stop(body, timeout_seconds)
+        if not body.done():
+            raise CallDeadlineError(
+                f"the call's cleanup outlasted timeout_seconds={timeout_seconds}"
+            ) from None
+        if body.cancelled():
+            raise
+    except asyncio.CancelledError:
+        await _stop(body, timeout_seconds)
+        raise
+    try:
+        result = body.result()
     except asyncio.TimeoutError:
         raise
     except Exception as exc:

@@ -53,7 +53,6 @@ import base64
 import contextlib
 import inspect
 import threading
-import time
 from dataclasses import dataclass, fields
 from enum import Enum
 from typing import (
@@ -63,7 +62,6 @@ from typing import (
     Callable,
     ContextManager,
     Dict,
-    Iterator,
     List,
     Optional,
     Set,
@@ -87,6 +85,7 @@ from fairlib.conformance._report import (
     passed,
 )
 from fairlib.conformance._runner import failure_words
+from fairlib.conformance.model_adapters import ConcurrencyGate
 from fairlib.core._model_gates import (
     concurrency_floor,
     provider_option_aliases,
@@ -140,163 +139,6 @@ def default_sample_messages() -> List[Message]:
         Message.system("You are a conformance fixture."),
         Message.user("Reply with one short word."),
     ]
-
-
-def _resolve(future: "asyncio.Future[None]") -> None:
-    """Wake one waiting holder, on its own loop; a future already done is left."""
-    if not future.done():
-        future.set_result(None)
-
-
-class ConcurrencyGate:
-    """Holds the calls a case's fake transport serves until enough are in flight together.
-
-    The concurrent_calls check builds one gate per batch of calls and hands
-    it to the case's concurrency_gate hook, which installs it in the fake
-    transport: a reply served on a thread is wrapped in hold(), a reply
-    served by a task in ahold(). The gate opens when the number of holders
-    inside it at once reaches target, never on arrivals alone, so a holder
-    that left and came back cannot open it. Until then each holder waits,
-    bounded by wait_seconds; the first wait that runs out expires the gate
-    and releases every holder, so a bound below target ends the batch
-    rather than hanging it. One lock guards the count, so holders on
-    several threads and several event loops share one gate, and a waiting
-    task is woken on its own loop. A release never raises.
-
-    The gate sees a bound in the code between the call and the fake (a
-    lock, a semaphore, an executor), not a pool inside the transport the
-    fake replaces.
-
-    Attributes:
-        target: The number of holders inside at once that opens the gate.
-        opened: Whether that many were inside at once.
-        expired: Whether a wait ran out before the gate opened.
-        peak: The most holders that were inside at once.
-    """
-
-    def __init__(self, target: int, wait_seconds: float = 10.0) -> None:
-        """
-        Args:
-            target: A positive int, the holders inside at once that open it.
-            wait_seconds: How long a holder waits for the gate to open; a
-                positive finite number.
-
-        Raises:
-            ConfigurationError: When target is not a positive int or
-                wait_seconds is not a positive finite number.
-        """
-        if type(target) is not int or target <= 0:
-            raise ConfigurationError("ConcurrencyGate target must be a positive int.")
-        if (
-            type(wait_seconds) not in (int, float)
-            or not wait_seconds > 0
-            or wait_seconds == float("inf")
-        ):
-            raise ConfigurationError(
-                "ConcurrencyGate wait_seconds must be a positive finite number."
-            )
-        self._target = target
-        self._wait_seconds = float(wait_seconds)
-        self._condition = threading.Condition()
-        self._inside = 0
-        self._peak = 0
-        self._opened = False
-        self._expired = False
-        self._waiters: List[Tuple[asyncio.AbstractEventLoop, asyncio.Future[None]]] = []
-
-    @property
-    def target(self) -> int:
-        return self._target
-
-    @property
-    def opened(self) -> bool:
-        with self._condition:
-            return self._opened
-
-    @property
-    def expired(self) -> bool:
-        with self._condition:
-            return self._expired
-
-    @property
-    def peak(self) -> int:
-        with self._condition:
-            return self._peak
-
-    def _released(self) -> bool:
-        return self._opened or self._expired
-
-    def _wake_locked(self) -> None:
-        """Wake every waiting thread and task; called with the lock held."""
-        self._condition.notify_all()
-        waiters, self._waiters = self._waiters, []
-        for loop, future in waiters:
-            try:
-                loop.call_soon_threadsafe(_resolve, future)
-            except RuntimeError:
-                # A closed loop has no task left waiting on it.
-                pass
-
-    def _enter_locked(self) -> None:
-        self._inside += 1
-        self._peak = max(self._peak, self._inside)
-        if not self._opened and self._inside >= self._target:
-            self._opened = True
-            self._wake_locked()
-
-    def _expire_locked(self) -> None:
-        if not self._released():
-            self._expired = True
-            self._wake_locked()
-
-    @contextlib.contextmanager
-    def hold(self) -> Iterator[None]:
-        """Wait, on the calling thread, until the gate opens or expires; then run the body."""
-        with self._condition:
-            self._enter_locked()
-            deadline = time.monotonic() + self._wait_seconds
-            try:
-                while not self._released():
-                    left = deadline - time.monotonic()
-                    if left <= 0:
-                        self._expire_locked()
-                        break
-                    self._condition.wait(left)
-            except BaseException:
-                self._inside -= 1
-                raise
-        try:
-            yield
-        finally:
-            with self._condition:
-                self._inside -= 1
-
-    @contextlib.asynccontextmanager
-    async def ahold(self) -> AsyncIterator[None]:
-        """Wait, on the running loop, until the gate opens or expires; then run the body."""
-        loop = asyncio.get_running_loop()
-        future: asyncio.Future[None] = loop.create_future()
-        entry = (loop, future)
-        with self._condition:
-            self._enter_locked()
-            if self._released():
-                future.set_result(None)
-            else:
-                self._waiters.append(entry)
-        try:
-            try:
-                await asyncio.wait_for(future, self._wait_seconds)
-            except asyncio.TimeoutError:
-                with self._condition:
-                    self._expire_locked()
-            yield
-        finally:
-            # On this loop, before it can close, so no release reaches a
-            # holder that has gone.
-            with self._condition:
-                if entry in self._waiters:
-                    self._waiters.remove(entry)
-                self._inside -= 1
 
 
 @dataclass(frozen=True)

@@ -28,9 +28,15 @@ from typing import (
     Sequence,
     Tuple,
     Union,
+    cast,
 )
 
-from fairlib.core.errors import ConfigurationError, DocumentProcessingError
+from fairlib.conformance.model_adapters import ModelScenario
+from fairlib.core.errors import (
+    ConfigurationError,
+    DegradedResponse,
+    DocumentProcessingError,
+)
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import Verdict
 from fairlib.core.grounding import (
@@ -57,7 +63,11 @@ from fairlib.core.model_events import (
     ModelFinished,
     ModelRequest,
     PreparedRequest,
+    RenderedPrompt,
     TextDelta,
+    ThinkingDelta,
+    ToolCallDelta,
+    UsageDelta,
 )
 from fairlib.core.types import (
     CheckContext,
@@ -71,6 +81,8 @@ from fairlib.core.types import (
     VerificationResult,
 )
 from fairlib.core.vector_checks import checked_embedding_batch, checked_vector_length
+
+_Step = Union[Message, Exception, Tuple[object, ...]]
 
 
 class MinimalCommunicator(AbstractCommunicator):
@@ -195,30 +207,55 @@ class MinimalRetriever(AbstractRetriever):
 
 
 class ScriptedAdapter(AbstractModelAdapter):
-    """Answers from a list of replies, each once, and refuses a call beyond them.
+    """Answers from a list of steps, each once, and refuses a call beyond them.
 
-    A reply is text or a whole assistant Message. prepare returns the request as
-    the payload, so it reads nothing and carries no rendered prompt. generate
-    splits a reply's text into word deltas whether or not a caller streams, and
-    puts a Usage on the finish unless the reply carries its own. It declares the
-    least by default; capabilities widens that.
+    A step is a reply, a failure or a whole stream. A reply is text or an assistant
+    Message: generate splits its text into word deltas whether or not a caller
+    streams, and puts a Usage on the finish unless the reply carries its own. A
+    failure is an exception, which generate raises. A stream is a tuple of events,
+    played in order, in which an exception is raised where it stands. In place of
+    the list, a ModelScenario is the step that behaves as it says, built afresh for
+    every call with no count, so ScriptedAdapter is the make of a ModelAdapterCase.
+    prepare returns the request as the payload, so it reads nothing and carries no
+    rendered prompt. It declares the least by default; capabilities widens that.
     """
 
     def __init__(
         self,
-        replies: Sequence[Union[str, Message]],
+        steps: Union[ModelScenario, Sequence[Union[str, _Step]]],
         *,
         capabilities: Optional[ModelCapabilities] = None,
     ) -> None:
-        self._replies: Deque[Message] = deque()
-        for reply in replies:
-            if exact_isinstance(reply, Message):
-                self._replies.append(reply)
-            elif exact_isinstance(reply, str):
-                self._replies.append(Message.assistant(reply))
+        self._steps: Deque[_Step] = deque()
+        self._scenario: Optional[ModelScenario] = None
+        if exact_isinstance(steps, ModelScenario):
+            self._scenario = cast(ModelScenario, steps)
+            steps = ()
+        for step in cast(Sequence[Union[str, _Step]], steps):
+            if exact_isinstance(step, str):
+                self._steps.append(Message.assistant(step))
+            elif exact_isinstance(step, (Message, Exception)):
+                self._steps.append(cast(Union[Message, Exception], step))
+            elif exact_isinstance(step, tuple) and all(
+                exact_isinstance(
+                    item,
+                    (
+                        TextDelta,
+                        ThinkingDelta,
+                        ToolCallDelta,
+                        UsageDelta,
+                        RenderedPrompt,
+                        ModelFinished,
+                        Exception,
+                    ),
+                )
+                for item in step
+            ):
+                self._steps.append(step)
             else:
                 raise ConfigurationError(
-                    "ScriptedAdapter: a reply is a str or a Message."
+                    "ScriptedAdapter: a step is a str, a Message, an Exception, or "
+                    "a tuple of events and exceptions."
                 )
         self._capabilities = capabilities or ModelCapabilities(
             streaming=True,
@@ -236,12 +273,24 @@ class ScriptedAdapter(AbstractModelAdapter):
         return PreparedRequest(request, tuple(m.role for m in request.messages))
 
     async def generate(self, payload: object) -> AsyncIterator[ModelEvent]:
-        try:
-            message = self._replies.popleft()
-        except IndexError:
-            raise ConfigurationError(
-                "ScriptedAdapter: a call beyond the script, which has run out."
-            ) from None
+        if self._scenario is not None:
+            step = _scenario_step(self._scenario)
+        else:
+            try:
+                step = self._steps.popleft()
+            except IndexError:
+                raise ConfigurationError(
+                    "ScriptedAdapter: a call beyond the script, which has run out."
+                ) from None
+        if exact_isinstance(step, Exception):
+            raise step
+        if exact_isinstance(step, tuple):
+            for item in step:
+                if exact_isinstance(item, Exception):
+                    raise item
+                yield item
+            return
+        message = cast(Message, step)
         pieces = re.findall(r"\S+\s*|\s+", message.text)
         for piece in pieces:
             yield TextDelta(piece)
@@ -269,6 +318,59 @@ class ScriptedAdapter(AbstractModelAdapter):
 
     def control_token_texts(self) -> frozenset[str]:
         return frozenset()
+
+
+def _scripted_failure(
+    kind: DegradedResponse.Kind, usage: Optional[Usage] = None
+) -> DegradedResponse:
+    return DegradedResponse.for_kind(
+        kind, f"a scripted {kind.value} failure", provider="scripted", usage=usage
+    )
+
+
+def _scenario_step(scenario: ModelScenario) -> _Step:
+    """A fresh step of a scripted transport that behaves as the scenario says.
+
+    A failure is new on each call: one instance raised by several concurrent calls
+    would gather their tracebacks.
+    """
+    tokens = Usage(prompt_tokens=3, completion_tokens=2)
+    if scenario is ModelScenario.STREAM:
+        return (
+            UsageDelta(Usage(prompt_tokens=3)),
+            TextDelta("a scripted "),
+            UsageDelta(Usage(prompt_tokens=3, completion_tokens=1)),
+            TextDelta("reply"),
+            UsageDelta(tokens),
+            ModelFinished(
+                Message.assistant("a scripted reply"),
+                Usage(
+                    prompt_tokens=3, completion_tokens=2, done_reason=DoneReason.STOP
+                ),
+            ),
+        )
+    if scenario is ModelScenario.TRANSIENT_FAILURE:
+        return _scripted_failure(DegradedResponse.Kind.CONNECTION)
+    if scenario is ModelScenario.AUTH_FAILURE:
+        return _scripted_failure(DegradedResponse.Kind.AUTH)
+    if scenario is ModelScenario.CONTEXT_OVERFLOW:
+        return _scripted_failure(DegradedResponse.Kind.CONTEXT_LENGTH)
+    if scenario is ModelScenario.BILLED_REFUSAL:
+        return _scripted_failure(DegradedResponse.Kind.MALFORMED_RESPONSE, tokens)
+    if scenario is ModelScenario.BILLED_STREAM_FAILURE:
+        return (
+            UsageDelta(tokens),
+            TextDelta("a scripted "),
+            _scripted_failure(DegradedResponse.Kind.CONNECTION),
+        )
+    if scenario is ModelScenario.CUT_OFF:
+        return Message.assistant(
+            "a",
+            usage=Usage(
+                prompt_tokens=3, completion_tokens=1, done_reason=DoneReason.LENGTH
+            ),
+        )
+    return Message.assistant("a scripted reply")
 
 
 class MinimalToolSource(ToolSource):

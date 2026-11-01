@@ -295,10 +295,10 @@ class StreamBudgetHold:
         """Return the amount the stream still holds and retire the hold.
 
         The caller releases or consumes what it is given. Retiring is part
-        of the same move: the stream has taken its reservation back, so a
-        ModelInvocation opened afterwards in the scope has nothing to adopt
-        and reserves and is gated for its own call. A hold already adopted
-        or retired yields zero and keeps its owner.
+        of the same move: the stream has taken its reservation back, so a late
+        claimant in the scope has nothing to adopt and reserves and is gated
+        for its own call. A hold already adopted or retired yields zero and
+        keeps its owner.
         """
         with self._lock:
             if self._owner is not HoldOwner.STREAM:

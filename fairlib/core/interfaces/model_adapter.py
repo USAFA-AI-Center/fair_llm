@@ -16,17 +16,24 @@ class AbstractModelAdapter(abc.ABC):
     adapter holds no state of one call, so one instance serves concurrent calls
     from several tasks and threads. It keeps its credential to itself, out of
     the payload and out of what it declares.
+
+    A transport failure raises a provider-tagged DegradedResponse, whose kind gives
+    the right retryable and should_compress, with retry_after when the provider gives
+    one. A billed refusal's failure carries its usage. A stream that fails after a
+    UsageDelta is charged the last.
     """
 
     @abc.abstractmethod
     def prepare(self, request: ModelRequest, *, stream: bool) -> PreparedRequest:
-        """Return the provider's payload for request, with its role order.
+        """Return the provider's payload for request, what will be sent, with its roles.
 
-        Pure: no I/O and no state, so the same request gives the same payload.
-        The payload holds no credential, since capture publishes it. stream
-        says whether a caller reads the reply as it arrives. When request.capture
-        is True and the adapter can render its prompt, the payload says so, for
-        generate to yield RenderedPrompt.
+        Pure: no I/O and no state, so the same request gives the same payload. It holds
+        no credential, since capture publishes it. It carries each turn once and in
+        order, the request's tools, and each option and schema the model declares. Its
+        repr shows its content and is the same for equal requests. stream says whether
+        a caller reads the reply as it arrives. With request.capture True, an adapter
+        that can render its prompt says so in the payload, for generate to yield
+        RenderedPrompt.
         """
         ...
 
@@ -34,13 +41,13 @@ class AbstractModelAdapter(abc.ABC):
     def generate(self, payload: object) -> AsyncIterator[ModelEvent]:
         """Make the one transport call for payload, and yield what it gives.
 
-        Written as an async generator. It yields an optional RenderedPrompt
-        first, only when the prepared request asked for capture, then any number
-        of deltas, then exactly one ModelFinished, last. A provider with no native
-        stream yields one TextDelta and the finish. A UsageDelta holds the running
-        total of usage reported before the end, and a stream that fails after one
-        is charged the last. It does not retry. A provider failure raises a
-        provider-tagged AdapterError, usually a DegradedResponse.
+        Written as an async generator. It yields an optional RenderedPrompt first, only
+        when the prepared request asked for capture, then any deltas, then one
+        ModelFinished, whose text, if any, equals the joined TextDelta pieces, and whose
+        Usage states its done reason, DoneReason.LENGTH when the reply was cut at the
+        output limit. With no native stream it yields one TextDelta and the finish. A
+        UsageDelta holds the running total, never decreases and comes only on a change.
+        It does not retry. A failure raises as the class states.
         """
         ...
 

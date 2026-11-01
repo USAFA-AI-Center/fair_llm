@@ -230,12 +230,10 @@ def test_a_non_int_budget_leaves_the_policy_inert(
 
 
 class _RecordingStreamLLM:
-    """A chat model that records the kwargs of its stream and one-shot calls."""
+    """A chat model that records the kwargs of its stream."""
 
-    def __init__(self, native_stream=True):
-        self.native_stream = native_stream
+    def __init__(self):
         self.astream_kwargs = None
-        self.ainvoke_kwargs = None
 
     def bind_event_bus(self, bus):
         return None
@@ -253,12 +251,9 @@ class _RecordingStreamLLM:
 
     async def astream(self, messages, **kwargs):
         self.astream_kwargs = kwargs
-        if not self.native_stream:
-            raise NotImplementedError("no native stream")
         yield Message.assistant("hello")
 
     async def ainvoke(self, messages, **kwargs):
-        self.ainvoke_kwargs = kwargs
         return Message.assistant("hello")
 
 
@@ -277,24 +272,6 @@ def test_generation_options_reach_the_stream():
         )
     )
     assert llm.astream_kwargs == {"max_tokens": 64, "seed": 7}
-
-
-def test_generation_options_reach_a_simulated_stream_replay():
-    """An adapter with no native stream replays through ainvoke with the options."""
-    from fairlib.core.events import StreamSource
-    from fairlib.core.streaming import consume_model_stream
-
-    llm = _RecordingStreamLLM(native_stream=False)
-    asyncio.run(
-        consume_model_stream(
-            llm,
-            [Message.user("hi")],
-            events=None,
-            source=StreamSource.PLANNER,
-            generation_options={"max_tokens": 64},
-        )
-    )
-    assert llm.ainvoke_kwargs == {"max_tokens": 64}
 
 
 def _rejects_once():

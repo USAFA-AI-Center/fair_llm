@@ -64,9 +64,8 @@ _STREAM_EXHAUSTED: Final = _StreamEnd.EXHAUSTED
 class StreamResult(NamedTuple):
     """What a consumed stream produced: the joined text and the usage record, if any.
 
-    usage is the provider usage record carried by the stream's final chunk
-    (or by the replayed reply of a simulated stream); None when the adapter
-    reports none on its streaming path.
+    usage is the provider usage record carried by the stream's final chunk;
+    None when the adapter reports none on its streaming path.
     """
 
     text: str
@@ -153,21 +152,17 @@ async def consume_model_stream(
 
     generation_options are the call's options (max_tokens, temperature,
     response_schema, ...), forwarded to the adapter as keyword arguments on
-    the stream, or on the one-shot call a simulated stream replays.
+    the stream.
     reply_format is the wire format the caller asked the model to write;
     the start event carries it, so a consumer picks the stream's filter
     from the event (None when the caller states none).
 
     When events is None the model is still consumed via astream but nothing
-    is emitted. The start event fires once the first chunk attempt resolves
-    whether the adapter streams natively; a call that fails before that emits
-    nothing. After a start, exactly one end event follows on every path.
-    Chunk events carry non-empty text deltas only.
+    is emitted. The start event fires once the first chunk has come; a call
+    that fails before that emits nothing. After a start, exactly one end event
+    follows on every path. Chunk events carry non-empty text deltas only.
 
-    An adapter that raises NotImplementedError before the first chunk is
-    replayed via ainvoke as a single chunk with simulated=True; raised after
-    the first chunk it propagates, since a replay would invoke the model
-    twice. A mid-stream DegradedResponse emits end(DEGRADED), discards the
+    A mid-stream DegradedResponse emits end(DEGRADED), discards the
     partial text, and propagates. A DegradedResponse carrying the usage of
     a reply the provider billed (a refusal) is charged to the budget as a
     completed stream is, before or after the start event, and an end event
@@ -184,12 +179,10 @@ async def consume_model_stream(
     Cancellation emits end(CANCELLED), charges nothing, and re-raises; any
     other exception emits end(ERROR) and propagates unwrapped.
 
-    The CostBudget in force (cost_budget_scope) reserves before provider I/O. Native
-    streams settle usage here; simulated streams release the stream reserve
-    and let ainvoke's ModelInvocation own reserve/settle. An adapter whose
-    astream opens a ModelInvocation of its own for the same request (a
-    stream built on its one-shot call) adopts the reservation through
-    StreamBudgetHold, so that call is charged once.
+    The CostBudget in force (cost_budget_scope) reserves before provider I/O, and
+    the stream settles usage here. An adapter whose astream opens a ModelInvocation
+    of its own for the same request (a stream built on its one-shot call) adopts the
+    reservation through StreamBudgetHold, so that call is charged once.
 
     When events is not None, the start and end events carry the model's
     model_name and provider, resolved from describe_config through
@@ -282,85 +275,6 @@ async def _consume_model_stream_body(
                 budget, lambda: _stream_budget_settle(budget, hold, billed)
             )
         raise
-    except NotImplementedError:
-        # The replay is a call of its own: taking the reservation back
-        # retires the hold, so ainvoke's ModelInvocation reserves and is
-        # gated for the replay instead of adopting a hold with nothing in it.
-        if budget is not None:
-            await budget_step_off_loop(
-                budget, lambda: _stream_budget_release(budget, hold.take())
-            )
-        # Simulated mode: the start precedes the replay call so a replay
-        # failure still closes the stream with an end event.
-        emit(start_event(stream_id=stream_id, source=source, step=step, simulated=True))
-        try:
-            response = await llm.ainvoke(messages, **options)
-        except asyncio.CancelledError:
-            emit(
-                end_event(
-                    stream_id=stream_id,
-                    source=source,
-                    finish_reason=StreamFinishReason.CANCELLED,
-                    chunk_count=0,
-                    total_chars=0,
-                    step=step,
-                    simulated=True,
-                )
-            )
-            raise
-        except DegradedResponse:
-            emit(
-                end_event(
-                    stream_id=stream_id,
-                    source=source,
-                    finish_reason=StreamFinishReason.DEGRADED,
-                    chunk_count=0,
-                    total_chars=0,
-                    step=step,
-                    simulated=True,
-                )
-            )
-            raise
-        except Exception:
-            emit(
-                end_event(
-                    stream_id=stream_id,
-                    source=source,
-                    finish_reason=StreamFinishReason.ERROR,
-                    chunk_count=0,
-                    total_chars=0,
-                    step=step,
-                    simulated=True,
-                )
-            )
-            raise
-        text = response.text if isinstance(response.text, str) else ""
-        usage = reply_usage(response)
-        chunk_count = 0
-        if text:
-            emit(
-                ModelStreamChunkEvent(
-                    stream_id=stream_id,
-                    source=source,
-                    text=text,
-                    chunk_index=0,
-                    step=step,
-                )
-            )
-            chunk_count = 1
-        emit(
-            end_event(
-                stream_id=stream_id,
-                source=source,
-                finish_reason=StreamFinishReason.COMPLETED,
-                chunk_count=chunk_count,
-                total_chars=len(text),
-                step=step,
-                simulated=True,
-                usage=usage,
-            )
-        )
-        return StreamResult(text, usage)
 
     emit(start_event(stream_id=stream_id, source=source, step=step))
 

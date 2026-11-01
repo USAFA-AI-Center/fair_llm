@@ -14,6 +14,8 @@ from typing import AsyncGenerator, Generator, List, Optional
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import AdapterError, DegradedResponse, PlannerParseError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
@@ -26,6 +28,7 @@ from fairlib.core.events import (
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import FinalAnswer, Message
+from fairlib.core.streaming import consume_model_stream
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ModelCapabilities, ModelDescription, ReplyFormat
 from fairlib.modules.planning.react_planner import ReActPlanner
@@ -52,17 +55,13 @@ class StreamStubModel(AbstractChatModel):
         *,
         scripts: Optional[List[List[object]]] = None,
         astream_error: Optional[BaseException] = None,
-        ainvoke_error: Optional[BaseException] = None,
         response_text: str = KV_COMPLETION,
         hang_after_first: bool = False,
-        non_text_response: bool = False,
     ):
         self.scripts = scripts if scripts is not None else [[KV_COMPLETION]]
         self.astream_error = astream_error
-        self.ainvoke_error = ainvoke_error
         self.response_text = response_text
         self.hang_after_first = hang_after_first
-        self.non_text_response = non_text_response
         self.astream_calls = 0
         self.ainvoke_calls = 0
 
@@ -71,12 +70,6 @@ class StreamStubModel(AbstractChatModel):
 
     async def ainvoke(self, messages, **kwargs):
         self.ainvoke_calls += 1
-        if self.ainvoke_error is not None:
-            raise self.ainvoke_error
-        if self.non_text_response:
-            # A non-conforming adapter shape: content is not text. The
-            # stream helper must accumulate "" rather than crash.
-            return SimpleNamespace(text=None)
         return Message.assistant(self.response_text)
 
     def stream(self, messages, **kwargs) -> Generator[Message, None, None]:
@@ -207,7 +200,6 @@ async def test_stream_event_shapes():
     assert len(starts) == 1 and len(ends) == 1
     assert starts[0].source is StreamSource.PLANNER
     assert starts[0].step == 7
-    assert starts[0].simulated is False
     assert [c.text for c in chunks] == deltas
     assert [c.chunk_index for c in chunks] == [0, 1, 2]
     assert {c.stream_id for c in chunks} == {starts[0].stream_id}
@@ -234,31 +226,43 @@ async def test_step_is_none_when_kwarg_omitted():
 
 
 @pytest.mark.asyncio
-async def test_notimplemented_before_first_chunk_falls_back_simulated():
+async def test_notimplemented_before_the_first_chunk_is_an_ordinary_failure():
+    # A model with no native stream yields one chunk, so nothing reads this as
+    # a request to call the model some other way.
     llm = StreamStubModel(astream_error=NotImplementedError("no streaming"))
     bus = AgentEventBus()
     events = collect_stream_events(bus)
     planner = make_planner(llm, bus=bus)
 
-    result = await planner.aplan([], "hi")
+    with pytest.raises(NotImplementedError):
+        await planner.aplan([], "hi")
 
-    assert isinstance(result, FinalAnswer)
-    assert llm.ainvoke_calls == 1
-    starts = split(events, ModelStreamStartEvent)
-    chunks = split(events, ModelStreamChunkEvent)
-    ends = split(events, ModelStreamEndEvent)
-    assert starts[0].simulated is True and ends[0].simulated is True
-    assert len(chunks) == 1
-    assert chunks[0].text == KV_COMPLETION
-    assert ends[0].finish_reason is StreamFinishReason.COMPLETED
-    assert ends[0].chunk_count == 1
+    assert events == []
+    assert llm.ainvoke_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_notimplemented_out_of_an_adapter_is_typed_by_chat_model():
+    # One step in the script, so a second call of the adapter would read as the
+    # script running out.
+    llm = ChatModel(ScriptedAdapter([NotImplementedError("no streaming")]))
+    bus = AgentEventBus()
+    events = collect_stream_events(bus)
+
+    with pytest.raises(DegradedResponse) as caught:
+        await consume_model_stream(
+            llm, [Message.user("hi")], events=bus, source=StreamSource.PLANNER
+        )
+
+    assert type(caught.value.__cause__) is NotImplementedError
+    assert events == []
 
 
 @pytest.mark.asyncio
 async def test_pre_first_chunk_failure_emits_nothing_and_propagates():
     # A DegradedResponse before any chunk (auth failure, connection
     # refused) means the stream never opened: zero events, typed error
-    # propagates - unlike NotImplementedError, which commits to replay.
+    # propagates.
     llm = StreamStubModel(astream_error=DegradedResponse("auth failed"))
     bus = AgentEventBus()
     events = collect_stream_events(bus)
@@ -272,71 +276,6 @@ async def test_pre_first_chunk_failure_emits_nothing_and_propagates():
 
 
 @pytest.mark.asyncio
-async def test_non_text_simulated_replay_accumulates_empty():
-    llm = StreamStubModel(
-        astream_error=NotImplementedError("no streaming"),
-        non_text_response=True,
-    )
-    bus = AgentEventBus()
-    events = collect_stream_events(bus)
-    planner = make_planner(llm, bus=bus)
-
-    with pytest.raises(PlannerParseError) as excinfo:
-        await planner.aplan([], "hi")
-
-    assert excinfo.value.raw_output == ""
-    ends = split(events, ModelStreamEndEvent)
-    assert len(ends) == 1
-    assert ends[0].finish_reason is StreamFinishReason.COMPLETED
-    assert ends[0].chunk_count == 0
-    assert ends[0].total_chars == 0
-    assert split(events, ModelStreamChunkEvent) == []
-
-
-@pytest.mark.asyncio
-async def test_simulated_replay_failure_still_closes_the_stream():
-    llm = StreamStubModel(
-        astream_error=NotImplementedError("no streaming"),
-        ainvoke_error=DegradedResponse("provider down"),
-    )
-    bus = AgentEventBus()
-    events = collect_stream_events(bus)
-    planner = make_planner(llm, bus=bus)
-
-    with pytest.raises(DegradedResponse):
-        await planner.aplan([], "hi")
-
-    # NotImplementedError committed the call to the simulated mode, so the
-    # replay failure still produces a matched start/end pair.
-    starts = split(events, ModelStreamStartEvent)
-    ends = split(events, ModelStreamEndEvent)
-    assert len(starts) == 1 and len(ends) == 1
-    assert starts[0].simulated is True and ends[0].simulated is True
-    assert ends[0].finish_reason is StreamFinishReason.DEGRADED
-    assert ends[0].chunk_count == 0
-    assert split(events, ModelStreamChunkEvent) == []
-
-
-@pytest.mark.asyncio
-async def test_simulated_replay_unexpected_error_closes_with_error_reason():
-    llm = StreamStubModel(
-        astream_error=NotImplementedError("no streaming"),
-        ainvoke_error=ValueError("adapter bug"),
-    )
-    bus = AgentEventBus()
-    events = collect_stream_events(bus)
-    planner = make_planner(llm, bus=bus)
-
-    with pytest.raises(ValueError):
-        await planner.aplan([], "hi")
-
-    ends = split(events, ModelStreamEndEvent)
-    assert len(ends) == 1
-    assert ends[0].finish_reason is StreamFinishReason.ERROR
-    assert ends[0].simulated is True
-
-
-@pytest.mark.asyncio
 async def test_notimplemented_after_first_chunk_propagates():
     llm = StreamStubModel(scripts=[["partial ", NotImplementedError("late")]])
     bus = AgentEventBus()
@@ -346,8 +285,6 @@ async def test_notimplemented_after_first_chunk_propagates():
     with pytest.raises(NotImplementedError):
         await planner.aplan([], "hi")
 
-    # No second model invocation: falling back after a chunk would run
-    # the model twice.
     assert llm.ainvoke_calls == 0
     ends = split(events, ModelStreamEndEvent)
     assert len(ends) == 1
@@ -538,33 +475,3 @@ async def test_concurrent_streams_get_unique_ids():
             if c.stream_id == start.stream_id
         ]
         assert indices == list(range(len(indices)))
-
-
-class _HangingReplayModel(StreamStubModel):
-    """No astream support; ainvoke hangs so cancellation can hit the replay."""
-
-    def __init__(self):
-        super().__init__(astream_error=NotImplementedError("no streaming"))
-
-    async def ainvoke(self, messages, **kwargs):
-        self.ainvoke_calls += 1
-        await asyncio.Event().wait()
-
-
-@pytest.mark.asyncio
-async def test_simulated_replay_cancellation_closes_with_cancelled():
-    llm = _HangingReplayModel()
-    bus = AgentEventBus()
-    events = collect_stream_events(bus)
-    planner = make_planner(llm, bus=bus)
-
-    task = asyncio.create_task(planner.aplan([], "hi"))
-    await asyncio.sleep(0.05)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-
-    ends = split(events, ModelStreamEndEvent)
-    assert len(ends) == 1
-    assert ends[0].finish_reason is StreamFinishReason.CANCELLED
-    assert ends[0].simulated is True

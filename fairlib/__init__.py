@@ -390,7 +390,10 @@ _LAZY_LOAD_MAP = {
     "SourceLookupCase": "fairlib.conformance",
     "GroundedContextBuilderCase": "fairlib.conformance",
     "CommunicatorCase": "fairlib.conformance",
+    "ModelAdapterCase": "fairlib.conformance",
+    "ModelScenario": "fairlib.conformance",
     "check_conformance": "fairlib.conformance",
+    "probe_live_adapter": "fairlib.conformance",
     # Evaluation
     "TaskSpec": "fairlib.core.types",
     "CheckContext": "fairlib.core.types",
@@ -764,7 +767,10 @@ __all__ = [
     "SourceLookupCase",
     "GroundedContextBuilderCase",
     "CommunicatorCase",
+    "ModelAdapterCase",
+    "ModelScenario",
     "check_conformance",
+    "probe_live_adapter",
     # Evaluation
     "TaskSpec",
     "CheckContext",
@@ -1109,7 +1115,10 @@ if TYPE_CHECKING:
         SourceLookupCase,
         GroundedContextBuilderCase,
         CommunicatorCase,
+        ModelAdapterCase,
+        ModelScenario,
         check_conformance,
+        probe_live_adapter,
     )
 
     # Evaluation

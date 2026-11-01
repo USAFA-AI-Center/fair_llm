@@ -719,8 +719,7 @@ class TestStreamBudgetHold:
         budget = _RecordingBudget(reserve=1.0)
         hold = _held(budget)
         with stream_budget_scope(hold):
-            # The simulated-stream replay path: the stream drops its hold and
-            # then makes the call.
+            # The stream has taken its hold back when a late claimant comes.
             hold.take()
             with ModelInvocation(
                 None, identity=None, messages=_messages(), budget=budget, llm=object()

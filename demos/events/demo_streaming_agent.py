@@ -94,11 +94,10 @@ async def run_once(llm, label: str, constrained: bool) -> None:
     # stream so overlapping streams (a retry, the validator rewrite)
     # stay distinguishable.
     def on_start(event: ModelStreamStartEvent) -> None:
-        mode = "simulated" if event.simulated else "live"
         stated = event.reply_format.value if event.reply_format else "none"
         print(
             f"\n--- stream {event.stream_id} started "
-            f"({event.source.value}, step={event.step}, {mode}) ---"
+            f"({event.source.value}, step={event.step}) ---"
         )
         print(f"reply_format: {stated}")
         print("raw feed: ", end="", flush=True)

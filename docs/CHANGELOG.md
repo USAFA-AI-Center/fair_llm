@@ -24,7 +24,25 @@ project follows Semantic Versioning 2.0.0 as
   hold no usage takes the last one.
 - `ModelCapabilities.input_media`, a frozenset of media types such as `image/png`, default None. The media gate reads it first and
   reads `vision` when it is None.
-- `ScriptedAdapter` in `fairlib.conformance.partners`: replies from a list, and a call beyond the list raises `ConfigurationError`.
+- `ScriptedAdapter` in `fairlib.conformance.partners` answers from a list of steps, each a reply, an exception it raises, or a tuple of
+  events it plays in order, in which an exception is raised where it stands. A call beyond the list raises `ConfigurationError`.
+  Given a `ModelScenario` in place of the list, it behaves as the scenario says on every call, with no count, so
+  `check_conformance(ModelAdapterCase(make=ScriptedAdapter))` is the least run of the suite.
+- `check_conformance(ModelAdapterCase(make=...))` proves an `AbstractModelAdapter`. `make` is the one hook: it takes a `ModelScenario`
+  (`REPLY`, `STREAM`, `TRANSIENT_FAILURE`, `AUTH_FAILURE`, `CONTEXT_OVERFLOW`, `BILLED_REFUSAL`, `BILLED_STREAM_FAILURE`, `CUT_OFF`, `GATED`)
+  and returns an adapter whose transport behaves that way, and `None` for a scenario the case cannot wire reads those rows as not observed.
+  `cannot_happen` states the scenarios a provider has no such thing as, which read as not applicable. The case also takes
+  `expected_control_texts`, `credential` (a non-empty str or None) and `media_samples`. The carriage rows read the repr of `prepare`'s
+  payload, with no I/O and no recording hook. `ModelAdapterCase` and `ModelScenario` export from `fairlib` and `fairlib.conformance`.
+- `AbstractModelAdapter.generate` states four more duties, which the suite holds: a finish's `Usage` states its done reason, `DoneReason.LENGTH`
+  when the reply was cut at the output limit, a stream's finish text equals its joined text deltas, a `UsageDelta` never decreases and comes only on a
+  change, and a transport failure raises a provider-tagged `DegradedResponse` of the kind that gives the right `retryable` and `should_compress`, with
+  `retry_after` when the provider gives one. A billed refusal's failure carries its usage.
+- `AbstractModelAdapter.prepare` states what its payload holds: it is what will be sent, carrying each turn once and in order, the request's tools,
+  and each option and schema the model declares, and its repr shows its content and is the same for equal requests, since the suite reads carriage from it.
+- `probe_live_adapter(adapter)`, async, exported from `fairlib` and `fairlib.conformance`, tries an `AbstractModelAdapter` on its real
+  transport in three calls: one reply with its usage, one stream, and one cut off at `max_tokens=1`, which a model with no `max_tokens`
+  declared skips. It returns a `ConformanceReport`, in which a failure is a finding. It is no part of the suite and CI does not run it.
 - `AbstractModelAdapter.network_egress()`, abstract, is the (host, port) pairs an adapter's transport call contacts, or an empty
   sequence for a model that runs in this process and opens no connection for a call. An adapter that cannot state a target refuses
   with a typed error. `ChatModel.network_egress()` forwards it and refuses a malformed answer or a raw failure of the declaration with
@@ -36,6 +54,13 @@ project follows Semantic Versioning 2.0.0 as
   model call outside a run.
 
 ### Changed
+- `ConcurrencyGate` moved to `fairlib.conformance.model_adapters`, and `fairlib` and `fairlib.conformance` still export it.
+- **Breaking:** `consume_model_stream` makes no second call when a model's `astream` raises `NotImplementedError`: that is an ordinary
+  failure, which propagates, and `ChatModel` types it as it types any raw failure. A model with no native stream yields one chunk.
+  Migration: an `astream` that raises `NotImplementedError` yields its whole reply once. `ModelCapabilities.streaming` still declares
+  what a model does, and `LoadReport.ttft_simulated` reads it.
+- `demos/models/demo_custom_chat_model.py` writes a custom `AbstractModelAdapter` over Ollama's HTTP API, proves it with
+  `check_conformance(ModelAdapterCase(make=...))`, and runs a `SimpleAgent` on `ChatModel(adapter)`.
 - **Breaking:** a `CostBudget` is in force for a run, not held by a model. `SimpleAgent(..., budget=...)` charges every model call the run causes to
   it, a planner's, a tool's and a compactor's alike, on any model, so agents sharing one model hold different budgets. A run with no
   budget delegated from another is charged to the parent's, and a worker with its own budget is charged to that alone, so the
@@ -513,6 +538,9 @@ project follows Semantic Versioning 2.0.0 as
   `StopIteration` raised by a subject during a synchronous touch is a failed finding naming it. A coroutine raising
   `KeyboardInterrupt` or `SystemExit` on the loop still escapes, and an async body that blocks and never returns hangs
   the suite.
+- A conformance suite's bound leaves a call behind when it will not stop: past `timeout_seconds` the call is cancelled and
+  gets as long again, and one still running gets a second cancel and is a failed finding, a `CallDeadlineError` the
+  report reads as a timeout. A body that swallows every cancel in a loop still blocks `asyncio.run` at shutdown.
 - New: `fairlib.conformance.callables` holds the shared rows of a callable contract's suite, and
   `fairlib.conformance.partners` holds the minimal partners a suite runs a subject against, starting with
   `MinimalEmbedder`; a sweep test holds every partner to the partner rules. Every callable contract is async:
@@ -4304,6 +4332,8 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Removed
 
+- **Breaking:** `simulated` on `ModelStreamStartEvent` and `ModelStreamEndEvent`, with the replay it marked. Migration: stop reading it;
+  every stream is what the model yielded.
 - **Breaking:** `AbstractChatModel.bind_cost_budget` and `AbstractChatModel.cost_budget`. A model holds no budget. Migration: `SimpleAgent(..., budget=...)`
   for a run, `cost_budget_scope(budget)` around a bare model call, and `current_cost_budget()` to read the budget in force.
 - **Breaking:** `CompositeToolRegistry.get_tools_from_registry`, `registry_count`, `tool_count` and `__len__` are

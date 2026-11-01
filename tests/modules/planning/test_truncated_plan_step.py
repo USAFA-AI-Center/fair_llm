@@ -11,6 +11,8 @@ from typing import Any, AsyncIterator, Iterator, List, Optional
 import pytest
 from pydantic import BaseModel
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import PlannerParseError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import PlannerParseErrorEvent
@@ -192,6 +194,41 @@ def test_a_tool_call_cut_off_on_length_is_refused_by_the_agent(kind, stream):
     assert tool.received == []
     assert [e.truncated for e in errors] == [True, True]
     assert all("write_file" in (e.raw_output or "") for e in errors)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("kind", sorted(_PLANNERS))
+def test_a_cut_reply_an_adapter_reports_never_reaches_the_tool(kind, stream):
+    """End to end: the adapter's DoneReason.LENGTH, through ChatModel, stops the agent's dispatch."""
+    registry, tool = _registry()
+    cut = Message.assistant(_call(kind, "write_file", _WRITE), usage=_CUT)
+    llm = ChatModel(
+        ScriptedAdapter(
+            [cut, cut],
+            capabilities=ModelCapabilities(
+                streaming=True,
+                tool_calling=False,
+                vision=False,
+                max_context_window=None,
+                generation_options=frozenset(GENERATION_OPTION_NAMES),
+                tool_results=False,
+                max_stop_sequences=None,
+                guaranteed_concurrent_calls=None,
+            ),
+        )
+    )
+    agent = SimpleAgent(
+        llm=llm,
+        planner=_PLANNERS[kind](llm, registry, stream=stream),
+        tool_executor=ToolExecutor(registry),
+        memory=WorkingMemory(),
+    )
+
+    with pytest.raises(PlannerParseError, match="cut off") as caught:
+        asyncio.run(agent.arun("Write a.py."))
+
+    assert caught.value.usage == _CUT
+    assert tool.received == []
 
 
 @pytest.mark.parametrize("stream", [False, True])

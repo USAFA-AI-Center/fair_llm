@@ -100,7 +100,9 @@ class _Fake(AbstractChatModel):
 
     async def astream(self, messages: List[Message], **kwargs: Any):
         if not self.streaming:
-            raise NotImplementedError
+            # A model with no native stream yields its whole reply as one chunk.
+            yield Message.assistant("42", usage=_FINAL)
+            return
         await asyncio.sleep(0)
         yield Message.assistant("", usage=Usage(prompt_tokens=10))
         await asyncio.sleep(self.ttft_delay)

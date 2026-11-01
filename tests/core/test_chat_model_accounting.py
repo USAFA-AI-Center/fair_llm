@@ -32,7 +32,7 @@ from fairlib import (
     Usage,
     UsageDelta,
 )
-from fairlib.conformance.chat_models import ConcurrencyGate
+from fairlib.conformance.model_adapters import ConcurrencyGate
 from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
 from fairlib.core.capability_bag import CapabilityBag

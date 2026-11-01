@@ -392,8 +392,6 @@ class ModelStreamStartEvent(FairlibEvent):
             A step can carry several streams, so group by stream_id.
         source: Which model call produced the stream.
         step: The agent loop step when known; None otherwise.
-        simulated: True when the adapter does not stream and the buffered
-            response is replayed as a single chunk.
         model_name: The model the adapter reports in describe_config, when
             a bus observes the stream; None otherwise.
         provider: The adapter's provider label, alike.
@@ -407,7 +405,6 @@ class ModelStreamStartEvent(FairlibEvent):
     stream_id: int
     source: StreamSource
     step: Optional[int] = None
-    simulated: bool = False
     model_name: Optional[str] = None
     provider: Optional[str] = None
     request_digest: Optional[str] = None
@@ -447,14 +444,12 @@ class ModelStreamEndEvent(FairlibEvent):
         chunk_count: Number of chunk events emitted.
         total_chars: Length of the accumulated text; 0 unless COMPLETED.
         step: The agent loop step when known; None otherwise.
-        simulated: Mirrors the start event's flag.
         usage: For a COMPLETED stream, the provider usage record its final
-            chunk (or the replayed reply, when simulated) carried, or None
-            when it reported none. For a DEGRADED stream, what the stream
-            was charged: the billed reply's usage its failure carries
-            (DegradedResponse.usage), else the last usage the stream
-            yielded, or a usage with no token count when the reserve floor
-            was charged; None only when the stream was released uncharged.
+            chunk carried, or None when it reported none. For a DEGRADED
+            stream, what the stream was charged: the billed reply's usage its
+            failure carries (DegradedResponse.usage), else the last usage the
+            stream yielded, or a usage with no token count when the reserve
+            floor was charged; None only when the stream was released uncharged.
             None for a CANCELLED or ERROR stream.
         model_name: The model the adapter reports in describe_config, when
             a bus observes the stream; None otherwise.
@@ -468,7 +463,6 @@ class ModelStreamEndEvent(FairlibEvent):
     chunk_count: int
     total_chars: int
     step: Optional[int] = None
-    simulated: bool = False
     usage: Optional[Usage] = None
     model_name: Optional[str] = None
     provider: Optional[str] = None
@@ -492,7 +486,7 @@ class ModelInvocationEvent(FairlibEvent):
 
     Every adapter emits exactly one of these per one-shot provider call,
     wherever the call started: a planner turn, a validator rewrite, a
-    summarizer, a direct call, or the replay behind a simulated stream.
+    summarizer or a direct call.
     The request is represented by a digest so a subscriber can correlate
     calls without seeing what was sent. The event names the model, not the
     agent or pipeline stage that called it: it reaches every bus bound to

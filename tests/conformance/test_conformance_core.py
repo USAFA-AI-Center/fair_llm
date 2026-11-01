@@ -597,6 +597,112 @@ async def test_a_call_past_the_bound_is_still_named_a_timeout() -> None:
         await bounded_await(asyncio.sleep(30), 0.01)
 
 
+async def _hangs_in_its_cleanup() -> None:
+    try:
+        await asyncio.Event().wait()
+    finally:
+        await asyncio.Event().wait()
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_finishes_in_time_is_returned_untouched() -> None:
+    value = object()
+
+    async def answers() -> object:
+        await asyncio.sleep(0)
+        return value
+
+    assert await bounded_await(answers(), 5.0) is value
+    assert asyncio.all_tasks() == {asyncio.current_task()}
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_stops_on_the_cancel_ends_at_the_bound() -> None:
+    started = time.perf_counter()
+    with pytest.raises(asyncio.TimeoutError):
+        await bounded_await(asyncio.sleep(30), 0.5)
+    assert 0.45 < time.perf_counter() - started < 0.95
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_hangs_in_its_cleanup_ends_at_twice_the_bound() -> None:
+    started = time.perf_counter()
+    with pytest.raises(CallDeadlineError, match="cleanup"):
+        await asyncio.wait_for(bounded_await(_hangs_in_its_cleanup(), 0.3), 5)
+    assert 0.55 < time.perf_counter() - started < 1.5
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_swallows_every_cancel_is_left_behind() -> None:
+    release = asyncio.Event()
+
+    async def will_not_stop() -> None:
+        while not release.is_set():
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                pass
+
+    guard = asyncio.get_running_loop().call_later(3, release.set)
+    started = time.perf_counter()
+    with pytest.raises(CallDeadlineError, match="cleanup"):
+        await bounded_await(will_not_stop(), 0.1)
+    assert time.perf_counter() - started < 1.5
+    guard.cancel()
+    release.set()
+
+
+@pytest.mark.asyncio
+async def test_what_is_left_behind_ends_on_a_second_cancel_and_warns_nothing() -> None:
+    reported: List[Any] = []
+    asyncio.get_running_loop().set_exception_handler(
+        lambda _, context: reported.append(context)
+    )
+
+    async def fails_after_the_second_cancel() -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                raise ConfigurationError("a failure nobody reads") from None
+
+    with pytest.raises(CallDeadlineError):
+        await asyncio.wait_for(bounded_await(fails_after_the_second_cancel(), 0.1), 5)
+    await asyncio.sleep(0)
+    assert asyncio.all_tasks() == {asyncio.current_task()}
+    gc.collect()
+    assert reported == []
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_of_the_caller_stops_the_call_and_reaches_the_caller() -> None:
+    cleaned: List[str] = []
+
+    async def cleans_up() -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cleaned.append("cleaned")
+
+    waiting = asyncio.ensure_future(bounded_await(cleans_up(), 5.0))
+    await asyncio.sleep(0.01)
+    waiting.cancel()
+    await asyncio.wait({waiting}, timeout=5)
+    assert waiting.cancelled()
+    assert cleaned == ["cleaned"]
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_of_the_caller_leaves_a_hanging_cleanup_behind() -> None:
+    waiting = asyncio.ensure_future(bounded_await(_hangs_in_its_cleanup(), 0.3))
+    await asyncio.sleep(0.01)
+    waiting.cancel()
+    await asyncio.wait({waiting}, timeout=5)
+    assert waiting.cancelled()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "error",

@@ -29,13 +29,18 @@ from fairlib.conformance.callables import (
 )
 from fairlib.conformance.chat_models import (
     ChatModelConformanceCase,
-    ConcurrencyGate,
     acheck_chat_model_conformance,
     check_chat_model_conformance,
     default_sample_messages,
 )
 from fairlib.conformance.communicators import CommunicatorCase
 from fairlib.conformance.embedders import EmbedderCase
+from fairlib.conformance.model_adapters import (
+    ConcurrencyGate,
+    ModelAdapterCase,
+    ModelScenario,
+    probe_live_adapter,
+)
 from fairlib.conformance.retrievers import CrossEncoderScorerCase, RetrieverCase
 from fairlib.conformance.security_managers import SecurityManagerCase
 from fairlib.conformance.tool_sources import ToolSourceCase
@@ -61,6 +66,8 @@ __all__ = [
     "CrossEncoderScorerCase",
     "EmbedderCase",
     "GroundedContextBuilderCase",
+    "ModelAdapterCase",
+    "ModelScenario",
     "RetrieverCase",
     "SecurityManagerCase",
     "SourceLookupCase",
@@ -75,4 +82,5 @@ __all__ = [
     "check_conformance",
     "check_tool_conformance",
     "default_sample_messages",
+    "probe_live_adapter",
 ]
