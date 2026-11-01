@@ -145,14 +145,14 @@ def test_gemini_tool_message_is_refused_not_sent_as_user_text(keyed):
 # --- Ollama ----------------------------------------------------------------------
 
 
-def test_ollama_tool_message_is_refused_before_the_read_says_true():
-    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+def test_ollama_tool_message_is_refused_when_the_read_says_false():
+    import asyncio
 
-    adapter = OllamaAdapter(model_name="test-model")
+    from tests.modules.mal.test_ollama_adapter import _PLAIN_SHOW, _show_adapter
+
+    model, _ = _show_adapter(_PLAIN_SHOW)
     with pytest.raises(ConfigurationError, match="OllamaAdapter refused message 3"):
-        adapter._payload_body(
-            _history_with_tool(keyed=True), False, adapter._payload_options({})
-        )
+        asyncio.run(asyncio.wait_for(model.ainvoke(_history_with_tool(keyed=True)), 5))
 
 
 # --- HuggingFace -------------------------------------------------------------------
@@ -231,13 +231,20 @@ def test_openai_does_not_emit_tool_call_id_on_non_tool_roles():
 
 @pytest.mark.parametrize("keyed", [True, False])
 def test_load_balancer_refuses_a_tool_message(keyed):
-    from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+    import asyncio
 
-    # Called unbound to avoid constructing a live balancer.
-    with pytest.raises(ConfigurationError, match="tool_results"):
-        LoadBalancerAdapter._messages_to_api_format(
-            _GuardOnlySelf(), _history_with_tool(keyed=keyed)
-        )
+    from fairlib.core.chat_model import ChatModel
+    from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+    from tests.modules.mal.lb_transport import json_response, patched_transport
+
+    with patched_transport() as transport:
+        transport.get.return_value = json_response({"supported_models": ["m"]})
+        model = ChatModel(LoadBalancerAdapter("10.0.0.1", "m"))
+        with pytest.raises(ConfigurationError, match="tool_results"):
+            asyncio.run(
+                asyncio.wait_for(model.ainvoke(_history_with_tool(keyed=keyed)), 5)
+            )
+        assert not transport.post.called
 
 
 # tool_calls on a non-assistant message.
@@ -336,30 +343,31 @@ def test_tool_calls_on_a_tool_message_are_refused():
 
 
 def test_ollama_emits_tool_calls_only_on_an_assistant_message():
+    from fairlib.core.model_events import ModelRequest
     from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 
     adapter = OllamaAdapter(model_name="test-model")
-    # The emitter is the second line: with the role check bypassed, a user
-    # message's tool_calls still never reach the payload.
-    adapter._checked_messages = lambda messages: messages  # type: ignore[method-assign]
-    payload = adapter._payload_body(
-        [
-            Message(
-                role="user",
-                content=(
-                    TextBlock("q"),
-                    ToolCallBlock(
-                        _WELL_FORMED_CALL["id"],
-                        _WELL_FORMED_CALL["function"]["name"],
-                        _WELL_FORMED_CALL["function"]["arguments"],
+    # The emitter is the second line: past the role check, a user message's
+    # tool_calls still never reach the payload.
+    prepared = adapter.prepare(
+        ModelRequest(
+            (
+                Message(
+                    role="user",
+                    content=(
+                        TextBlock("q"),
+                        ToolCallBlock(
+                            _WELL_FORMED_CALL["id"],
+                            _WELL_FORMED_CALL["function"]["name"],
+                            _WELL_FORMED_CALL["function"]["arguments"],
+                        ),
                     ),
                 ),
             )
-        ],
-        False,
-        adapter._payload_options({}),
+        ),
+        stream=False,
     )
-    assert "tool_calls" not in payload["messages"][0]
+    assert "tool_calls" not in prepared.payload["request"]["messages"][0]
 
 
 def test_huggingface_emits_tool_calls_only_on_an_assistant_message():
@@ -396,7 +404,7 @@ def _stored_record(version, *messages):
 def test_a_hostile_session_record_with_user_tool_calls_is_refused_typed():
     import asyncio
 
-    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+    from tests.modules.mal.test_ollama_adapter import _PLAIN_SHOW, _show_adapter
 
     record = _stored_record(
         4,
@@ -408,9 +416,9 @@ def test_a_hostile_session_record_with_user_tool_calls_is_refused_typed():
             ],
         },
     )
-    adapter = OllamaAdapter(model_name="test-model")
+    model, _ = _show_adapter(_PLAIN_SHOW)
     with pytest.raises(ConfigurationError, match="refused message 0"):
-        asyncio.run(adapter.ainvoke(list(record.messages)))
+        asyncio.run(asyncio.wait_for(model.ainvoke(list(record.messages)), 5))
 
 
 @pytest.mark.parametrize(

@@ -10,6 +10,7 @@ _BREAKS_MORE says what else it must break and why.
 
 import asyncio
 import base64
+import dataclasses
 import json
 import time
 from dataclasses import dataclass
@@ -128,7 +129,10 @@ def _turn(message: Message) -> Dict[str, Any]:
 
 
 class _Wide(AbstractModelAdapter):
-    """The wide partner: every declaration made, and a provider's body as its payload."""
+    """The wide partner: every declaration made, and a provider's body as its payload.
+
+    Its declarations rest on a read settle makes, as a templated local server's do.
+    """
 
     provider_option_names = frozenset({"wide_mode", "wide_budget"})
     provider_option_aliases = {"wide_budget": "max_tokens"}
@@ -145,6 +149,8 @@ class _Wide(AbstractModelAdapter):
         self.timeout = timeout
         self.transport = self.wired(scenario)
         self._credential = _CREDENTIAL
+        self.has_read = False
+        self.read_failures = 1 if scenario is ModelScenario.SETTLE_FAILURE else 0
 
     def wired(self, scenario: ModelScenario) -> ScriptedAdapter:
         return ScriptedAdapter(scenario)
@@ -188,8 +194,24 @@ class _Wide(AbstractModelAdapter):
         async for event in self.transport.generate(payload):
             yield event
 
+    def read_failure(self) -> Exception:
+        return DegradedResponse.for_kind(
+            DegradedResponse.Kind.CONNECTION, "the read failed", provider="wide"
+        )
+
+    async def settle(self) -> None:
+        await asyncio.sleep(0)
+        if self.has_read:
+            return
+        if self.read_failures:
+            self.read_failures -= 1
+            raise self.read_failure()
+        self.has_read = True
+
     def get_model_capabilities(self) -> ModelCapabilities:
-        return _WIDE_CAPABILITIES
+        if self.has_read:
+            return _WIDE_CAPABILITIES
+        return dataclasses.replace(_WIDE_CAPABILITIES, tool_results=None)
 
     def describe_config(self) -> ModelDescription:
         return ModelDescription("_Wide", self.model_name, "wide", {"timeout": 1.0})
@@ -201,6 +223,8 @@ class _Wide(AbstractModelAdapter):
         return len(text) // 4
 
     def control_token_texts(self) -> frozenset[str]:
+        if not self.has_read:
+            raise ConfigurationError("the wide partner has not made its read")
         return _CONTROL_TEXTS
 
     def response_schema_refusal(self, schema: Mapping[str, Any]) -> Optional[str]:
@@ -886,6 +910,77 @@ class _HoldsOneLockAcrossItsStream(_Wide):
                 yield event
 
 
+class _SettleGivesAValue(_Wide):
+    async def settle(self) -> Any:
+        await super().settle()
+        return True
+
+
+class _SettleIsNoCoroutine(_Wide):
+    def settle(self) -> Any:
+        self.has_read = True
+
+
+class _SettleHoldsTheLoop(_Wide):
+    async def settle(self) -> None:
+        time.sleep(0.4)
+        await super().settle()
+
+
+class _SecondSettleFails(_Wide):
+    async def settle(self) -> None:
+        if self.has_read:
+            raise self.read_failure()
+        await super().settle()
+
+
+class _RawBeforeTheRead(_Wide):
+    def control_token_texts(self) -> frozenset[str]:
+        if not self.has_read:
+            raise KeyError("vocabulary")
+        return _CONTROL_TEXTS
+
+
+class _RawSchemaVerdictBeforeTheRead(_Wide):
+    def response_schema_refusal(self, schema: Mapping[str, Any]) -> Optional[str]:
+        if not self.has_read:
+            raise AttributeError("dialect")
+        return super().response_schema_refusal(schema)
+
+
+class _RefusesAfterItsRead(_Wide):
+    def control_token_texts(self) -> frozenset[str]:
+        raise ConfigurationError("this adapter never reads its vocabulary")
+
+
+class _FailingReadIsRaw(_Wide):
+    def read_failure(self) -> Exception:
+        return ConnectionError("the read failed")
+
+
+class _FailingReadIsCached(_Wide):
+    def __init__(self, scenario: ModelScenario = ModelScenario.REPLY) -> None:
+        super().__init__(scenario)
+        self.read_failures = 1000 if scenario is ModelScenario.SETTLE_FAILURE else 0
+
+
+class _FailingReadIsSwallowed(_Wide):
+    async def settle(self) -> None:
+        self.read_failures = 0
+        await super().settle()
+
+
+class _FailingReadReadsAsDone(_Wide):
+    """After its failure it answers, and never read what its declarations rest on."""
+
+    async def settle(self) -> None:
+        if self.read_failures:
+            self.read_failures -= 1
+            raise self.read_failure()
+        if self.scenario is not ModelScenario.SETTLE_FAILURE:
+            self.has_read = True
+
+
 # The row each broken adapter fails, and the case that holds it to that.
 _BROKEN: Dict[str, Tuple[Callable[..., Any], Dict[str, Any]]] = {
     "declared_surface": (_PlainGenerate, {}),
@@ -901,6 +996,9 @@ _BROKEN: Dict[str, Tuple[Callable[..., Any], Dict[str, Any]]] = {
     "response_schema_verdict": (_RefusesThePlainSchema, {}),
     "provider_options_declared": (_OptionNamesNotAFrozenset, {}),
     "network_egress_declared": (_BlankEgress, {}),
+    "settle_answers_at_once_after_it_reads": (_SettleGivesAValue, {}),
+    "declarations_around_settle": (_RawBeforeTheRead, {}),
+    "settle_failure_reads_again": (_FailingReadIsRaw, {}),
     "prepare_is_pure": (_CountsItsCalls, {}),
     "roles_stated": (_RolesReversed, {}),
     "system_carried": (_DropsSystem, {}),
@@ -941,7 +1039,12 @@ _ROWS_THROUGH_CHAT_MODEL = {
 }
 _BREAKS_MORE: Dict[str, FrozenSet[str]] = {
     "control_token_texts_declared": frozenset(
-        _ROWS_THROUGH_CHAT_MODEL | {"control_token_texts_complete"}
+        _ROWS_THROUGH_CHAT_MODEL
+        | {
+            "control_token_texts_complete",
+            "declarations_around_settle",
+            "settle_failure_reads_again",
+        }
     ),
 }
 
@@ -976,6 +1079,14 @@ def test_a_broken_adapter_fails_the_row_it_names_and_no_other(row: str) -> None:
         ("billed_stream_failure_carries_usage", _BilledStreamEnds),
         ("serves_concurrent_calls", _OneCallAtATimeTyped),
         ("no_credential_in_payload", _CredentialInTheDescription),
+        ("settle_answers_at_once_after_it_reads", _SettleIsNoCoroutine),
+        ("settle_answers_at_once_after_it_reads", _SettleHoldsTheLoop),
+        ("settle_answers_at_once_after_it_reads", _SecondSettleFails),
+        ("declarations_around_settle", _RawSchemaVerdictBeforeTheRead),
+        ("declarations_around_settle", _RefusesAfterItsRead),
+        ("settle_failure_reads_again", _FailingReadIsCached),
+        ("settle_failure_reads_again", _FailingReadIsSwallowed),
+        ("settle_failure_reads_again", _FailingReadReadsAsDone),
     ],
     ids=lambda value: value if isinstance(value, str) else value.__name__,
 )
@@ -1151,6 +1262,7 @@ _SCENARIO_ROWS: Dict[ModelScenario, Tuple[str, ...]] = {
     ModelScenario.BILLED_STREAM_FAILURE: ("billed_stream_failure_carries_usage",),
     ModelScenario.CUT_OFF: ("cut_off_maps_to_length",),
     ModelScenario.GATED: ("concurrency_floor_honest",),
+    ModelScenario.SETTLE_FAILURE: ("settle_failure_reads_again",),
 }
 
 
@@ -1180,6 +1292,7 @@ def test_none_from_make_reads_as_not_observed_and_stops_ok(
         ModelScenario.BILLED_STREAM_FAILURE,
         ModelScenario.CUT_OFF,
         ModelScenario.GATED,
+        ModelScenario.SETTLE_FAILURE,
     ],
     ids=lambda s: s.name,
 )
@@ -1200,6 +1313,45 @@ def test_a_failure_the_provider_has_not_is_named_on_the_rows_that_still_run() ->
     for row in ("failure_is_an_adapter_error", "failure_classified"):
         assert _status(report, row) is CheckStatus.PASSED
         assert "AUTH_FAILURE" in _detail(report, row)
+
+
+def test_an_adapter_that_leaves_the_default_settle_has_nothing_to_read() -> None:
+    report = _check(ModelAdapterCase(make=ScriptedAdapter))
+    assert _status(report, "settle_failure_reads_again") is CheckStatus.NOT_APPLICABLE
+    assert "leaves the default" in _detail(report, "settle_failure_reads_again")
+    assert (
+        _status(report, "settle_answers_at_once_after_it_reads") is CheckStatus.PASSED
+    )
+    assert _status(report, "declarations_around_settle") is CheckStatus.PASSED
+
+
+def test_the_default_settle_needs_no_scenario_wired_for_its_failure() -> None:
+    def make(scenario: ModelScenario) -> Optional[ScriptedAdapter]:
+        if scenario is ModelScenario.SETTLE_FAILURE:
+            return None
+        return ScriptedAdapter(scenario)
+
+    report = _check(ModelAdapterCase(make=make))
+    assert report.ok, report.render()
+    assert _status(report, "settle_failure_reads_again") is CheckStatus.NOT_APPLICABLE
+
+
+def test_a_pass_of_the_settle_rows_names_what_it_saw() -> None:
+    report = _check(_wide_case())
+    assert " ms, during settle" in _detail(
+        report, "settle_answers_at_once_after_it_reads"
+    )
+    assert "control_token_texts refused" in _detail(
+        report, "declarations_around_settle"
+    )
+    failure = _detail(report, "settle_failure_reads_again")
+    assert "DegradedResponse" in failure
+    assert "the next read answered" in failure
+
+
+def test_a_case_whose_tool_results_wait_on_the_read_is_still_observed() -> None:
+    report = _check(_wide_case())
+    assert _status(report, "tool_turn_carried") is CheckStatus.PASSED
 
 
 def test_no_failure_scenario_at_all_is_not_applicable() -> None:

@@ -14,7 +14,7 @@ import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any, Dict
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -111,46 +111,30 @@ def _gemini():
 
 
 def _ollama():
-    adapter, sent = _ADAPTERS["ollama"]()
-    client = adapter.client
+    from tests.modules.mal.test_ollama_adapter import _ALL_SIGNALS, _show_adapter
 
-    def wire():
-        chat = [body for url, body in client.posts if url.endswith("/api/chat")]
-        return chat[-1]
+    adapter, client = _show_adapter(_ALL_SIGNALS)
 
-    return adapter, sent, wire
+    def chats():
+        return [body for url, body in client.posts if url.endswith("/api/chat")]
+
+    return adapter, lambda: bool(chats()), lambda: chats()[-1]
 
 
 def _load_balancer(declared=True):
-    from tests.modules.mal.lb_transport import Transport, standin_httpx
-
-    module = "fairlib.modules.mal.load_balancer_adapter"
-    transport = Transport()
-    validate = MagicMock()
-    validate.json.return_value = {"supported_models": ["m"]}
-    transport.get.return_value = validate
-    reply = MagicMock(status_code=200)
-    reply.json.return_value = {
-        "choices": [{"message": {"content": '{"answer": "a", "count": 1}'}}]
-    }
-    transport.post.return_value = reply
-    patcher = patch(f"{module}.httpx", standin_httpx(transport))
-    patcher.start()
     from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+    from tests.modules.mal.lb_transport import json_response, scripted_transport
 
     names = {"max_tokens", "stop", *(("response_schema",) if declared else ())}
-    adapter = LoadBalancerAdapter(
-        manager_ip="10.0.0.1",
-        model="m",
-        port=8123,
-        preload_model=False,
-        verbose=False,
-        generation_options=names,
+    adapter = LoadBalancerAdapter("10.0.0.1", "m", port=8123, generation_options=names)
+    transport = scripted_transport(adapter)
+    transport.post.return_value = json_response(
+        {"choices": [{"message": {"content": '{"answer": "a", "count": 1}'}}]}
     )
-    adapter._patcher = patcher
-    adapter._transport = transport
+    model = ChatModel(adapter)
+    model._transport = transport
     return (
-        adapter,
+        model,
         lambda: bool(transport.post.called),
         lambda: transport.post.call_args.kwargs["json"]["response_format"],
     )
@@ -286,35 +270,24 @@ def test_construction_options_refuse_the_schema(name):
 
 
 def _load_balancer_with_options(options):
-    from tests.modules.mal.lb_transport import patched_transport
+    from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
-    with patched_transport() as transport:
-        validate = MagicMock()
-        validate.json.return_value = {"supported_models": ["m"]}
-        transport.get.return_value = validate
-        from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-
-        return LoadBalancerAdapter(
-            manager_ip="10.0.0.1",
-            model="m",
-            preload_model=False,
-            verbose=False,
-            generation_options={"max_tokens", "response_schema"},
-            options=options,
-        )
+    return ChatModel(
+        LoadBalancerAdapter(
+            "10.0.0.1", "m", generation_options={"max_tokens", "response_schema"}
+        ),
+        options=options,
+    )
 
 
 def test_a_load_balancer_that_does_not_declare_it_refuses_the_call():
     adapter, sent, _ = _load_balancer(declared=False)
-    try:
-        assert adapter.response_schema_refusal(_SCHEMA) == (
-            "LoadBalancerAdapter does not declare response_schema"
-        )
-        with pytest.raises(ConfigurationError, match="does not carry"):
-            _bounded(adapter.ainvoke(_MESSAGES, response_schema=_SCHEMA))
-        assert not sent()
-    finally:
-        adapter._patcher.stop()
+    assert adapter.response_schema_refusal(_SCHEMA) == (
+        "this adapter names no response_schema dialect"
+    )
+    with pytest.raises(ConfigurationError, match="does not carry"):
+        _bounded(adapter.ainvoke(_MESSAGES, response_schema=_SCHEMA))
+    assert not sent()
 
 
 def test_openai_removes_the_null_it_added_from_the_reply():

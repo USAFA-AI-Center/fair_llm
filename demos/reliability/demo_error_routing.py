@@ -3,14 +3,14 @@
 Every failure out of arun is a typed FairlibError, and its kind chooses the action.
 
 Overview:
-    Four agent runs share one except clause. The first agent's OllamaAdapter
-    points at a local port where nothing listens. The second's points at a
-    local server, opened by this demo, that accepts the connection and never
-    answers; the adapter's 2 second timeout ends the wait. The third run hands
-    arun an assistant Message instead of a user request. The fourth asks a real
-    model a question and gets an answer. Each failure is caught as a
-    FairlibError and routed on its type and its kind to the action this
-    application takes.
+    Four agent runs share one except clause. The first agent's model is a
+    ChatModel over an OllamaAdapter that points at a local port where nothing
+    listens. The second's points at a local server, opened by this demo, that
+    accepts the connection and never answers; the adapter's 2 second timeout
+    ends the wait. The third run hands arun an assistant Message instead of a
+    user request. The fourth asks a real model a question and gets an answer.
+    Each failure is caught as a FairlibError and routed on its type and its
+    kind to the action this application takes.
 
 Teaches:
     - FairlibError: the base class every failure out of arun shares, so one
@@ -18,8 +18,8 @@ Teaches:
     - DegradedResponse.kind: CONNECTION when nothing answers, TIMEOUT when the
         adapter's deadline ends a call that hangs; retryable and
         should_compress follow from the kind
-    - OllamaAdapter(host=..., timeout=...): the server the adapter calls and
-        the wall-clock deadline of every call
+    - ChatModel(OllamaAdapter(host=..., timeout=...)): the server the adapter
+        calls and the wall-clock deadline of every call
     - DegradedResponseEvent: emitted on the agent's bus before the error
         leaves arun
     - InvalidAgentInputError: arun refuses a Message whose role is not user,
@@ -142,11 +142,15 @@ async def main() -> None:
     )
 
     async with silent_server() as silent_port:
-        nothing_listens = OllamaAdapter(
-            host=f"http://127.0.0.1:{free_port()}", timeout=TIMEOUT_SECONDS
+        nothing_listens = ChatModel(
+            OllamaAdapter(
+                host=f"http://127.0.0.1:{free_port()}", timeout=TIMEOUT_SECONDS
+            )
         )
-        never_answers = OllamaAdapter(
-            host=f"http://127.0.0.1:{silent_port}", timeout=TIMEOUT_SECONDS
+        never_answers = ChatModel(
+            OllamaAdapter(
+                host=f"http://127.0.0.1:{silent_port}", timeout=TIMEOUT_SECONDS
+            )
         )
         runs = [
             ("Nothing listens at the adapter's host", nothing_listens, "Say hello."),

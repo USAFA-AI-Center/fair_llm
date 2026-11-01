@@ -58,9 +58,23 @@ def _gemini_on_httpx(stub: Stub, monkeypatch: pytest.MonkeyPatch) -> Any:
     return adapter
 
 
+def _ollama(stub: Stub, monkeypatch: pytest.MonkeyPatch) -> Any:
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    return OllamaAdapter(model_name="stub", host=stub.url, timeout=CALL_SECONDS)
+
+
+def _load_balancer(stub: Stub, monkeypatch: pytest.MonkeyPatch) -> Any:
+    from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+
+    return LoadBalancerAdapter(
+        "127.0.0.1", "stub", port=stub.server_address[1], timeout=CALL_SECONDS
+    )
+
+
 @pytest.fixture(
-    params=[_openai, _anthropic, _gemini, _gemini_on_httpx],
-    ids=["openai", "anthropic", "gemini", "gemini-httpx"],
+    params=[_openai, _anthropic, _gemini, _gemini_on_httpx, _ollama, _load_balancer],
+    ids=["openai", "anthropic", "gemini", "gemini-httpx", "ollama", "load-balancer"],
 )
 def served(
     request: pytest.FixtureRequest,

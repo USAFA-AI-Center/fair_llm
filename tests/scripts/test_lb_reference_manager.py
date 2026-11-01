@@ -20,6 +20,7 @@ import httpx
 import pytest
 from aiohttp import web
 
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import DegradedResponse
 from fairlib.core.message import Message
 from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
@@ -160,26 +161,19 @@ def _post_together(url: str, count: int) -> List[httpx.Response]:
 
 
 def _adapter(rig: _Rig, timeout: Optional[float] = 10.0) -> LoadBalancerAdapter:
-    return LoadBalancerAdapter(
-        manager_ip="127.0.0.1",
-        port=rig.port,
-        model=MODEL,
-        timeout=timeout,
-        preload_model=False,
-        verbose=False,
-    )
+    return LoadBalancerAdapter("127.0.0.1", MODEL, port=rig.port, timeout=timeout)
 
 
 def test_the_manager_speaks_the_load_balancers_wire_and_reports_health(rigs):
     rig = rigs()
     adapter = _adapter(rig)
-    reply = adapter.invoke([Message.user("call 1")])
+    reply = ChatModel(adapter).invoke([Message.user("call 1")])
     assert reply.text.startswith("42 backend-")
     assert reply.usage is not None and reply.usage.prompt_tokens == 5
     (body,) = [b for backend in rig.backends for b in backend.bodies]
     assert body["model"] == MODEL
     assert body["messages"][-1] == {"role": "user", "content": "call 1"}
-    assert adapter.get_health_status() == {
+    assert asyncio.run(adapter.get_health_status()) == {
         f"backend-{i}": {
             "status": "online",
             "model": MODEL,
@@ -246,7 +240,7 @@ def test_a_down_backend_answers_500_with_the_lab_managers_error_body(rigs):
     assert rig.stats()["per_backend"]["backend-1"]["failed"] == 1
     adapter = _adapter(rig)
     with pytest.raises(DegradedResponse) as caught:
-        asyncio.run(adapter.ainvoke([Message.user("call 2")]))
+        asyncio.run(ChatModel(adapter).ainvoke([Message.user("call 2")]))
     rig.release()
     sender.join(10.0)
     assert [r.status_code for r in done[0]] == [200]
@@ -276,11 +270,11 @@ def test_admission_beyond_the_cap_is_a_503_with_retry_after_one(rigs):
 def test_chat_down_serves_the_reads_and_closes_every_chat(rigs):
     rig = rigs(chat_down=True)
     adapter = _adapter(rig)
-    assert set(adapter.get_health_status()) == {"backend-0", "backend-1"}
+    assert set(asyncio.run(adapter.get_health_status())) == {"backend-0", "backend-1"}
     with pytest.raises(httpx.RemoteProtocolError):
         httpx.post(f"{rig.url}/chat", json=_chat(0), timeout=5.0)
     with pytest.raises(DegradedResponse) as caught:
-        asyncio.run(adapter.ainvoke([Message.user("call 1")]))
+        asyncio.run(ChatModel(adapter).ainvoke([Message.user("call 1")]))
     assert caught.value.kind is DegradedResponse.Kind.CONNECTION
     assert rig.stats()["dropped"] == 2
     assert [b.bodies for b in rig.backends] == [[], []]

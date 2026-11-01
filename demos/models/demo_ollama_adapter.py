@@ -3,14 +3,15 @@
 Build OllamaAdapter and chat with it through ainvoke and astream.
 
 Overview:
-    The demo connects to a running Ollama server, asks its model one
-    question with ainvoke, then streams its answer to a follow-up with
-    astream. Both calls belong to AbstractChatModel, the interface every
-    fairlib adapter implements, so they read the same on every model.
+    The demo wraps an adapter for a running Ollama server in a ChatModel, asks
+    its model one question with ainvoke, then streams its answer to a follow-up
+    with astream. Both calls belong to AbstractChatModel, the interface ChatModel
+    implements over any adapter, so they read the same on every model.
 
 Teaches:
-    - OllamaAdapter(model_name=..., host=...): a model the Ollama server at
-        host serves; nothing loads in this process
+    - ChatModel(OllamaAdapter(model_name=..., host=...)): a model the Ollama
+        server at host serves; nothing loads in this process, and the first
+        call reads what the model declares from the server
     - ainvoke(messages): one call, one assistant Message; a conversation is
         the list of Messages you send
     - astream(messages): the reply as Message chunks, printed as they arrive
@@ -31,13 +32,15 @@ Run:
 import asyncio
 import os
 
-from fairlib import Message, OllamaAdapter
+from fairlib import ChatModel, Message, OllamaAdapter
 
 
 async def main() -> None:
-    llm = OllamaAdapter(
-        model_name=os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen3-vl-instruct-16k"),
-        host="http://localhost:11434",
+    llm = ChatModel(
+        OllamaAdapter(
+            model_name=os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen3-vl-instruct-16k"),
+            host="http://localhost:11434",
+        )
     )
 
     messages = [

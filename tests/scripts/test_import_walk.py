@@ -69,13 +69,6 @@ def test_a_module_refusing_an_installed_extra_fails(package: Path) -> None:
     assert "'rag'" in failures[0]
 
 
-def test_a_refusal_naming_no_extra_fails(package: Path) -> None:
-    _write(package, "needs.py", _REFUSES.format(extra=None))
-    failures, _ = walk(package.name, installed=frozenset())
-    assert len(failures) == 1
-    assert "base" in failures[0]
-
-
 def test_an_unguarded_import_fails(package: Path) -> None:
     _write(package, "raw.py", "import a_distribution_that_is_never_installed_x\n")
     failures, _ = walk(package.name, installed=frozenset())

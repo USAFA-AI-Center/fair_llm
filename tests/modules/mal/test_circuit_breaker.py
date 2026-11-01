@@ -500,37 +500,6 @@ async def test_shared_adapter_same_bus_dedupes_events(breaker_settings):
     assert len(open_events) == 1
 
 
-def test_no_adapter_overrides_bind_or_unbind():
-    from fairlib.core.interfaces.llm import AbstractChatModel
-    from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
-
-    classes = [OllamaAdapter, LoadBalancerAdapter]
-    for cls in classes:
-        assert cls.bind_event_bus is AbstractChatModel.bind_event_bus
-        assert cls.unbind_event_bus is AbstractChatModel.unbind_event_bus
-
-
-def test_an_adapter_breaker_change_reaches_every_bound_bus(breaker_settings):
-    from fairlib.core.event_bus import AgentEventBus
-    from fairlib.core.events import BreakerStateChangeEvent
-
-    pytest.importorskip("httpx")
-    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
-
-    adapter = OllamaAdapter(model_name="m")
-    breaker_settings(enabled=True, failure_threshold=1)
-    adapter._resilience = Resilience(provider="ollama", emit=adapter._emit_event)
-    first, second = AgentEventBus(), AgentEventBus()
-    heard_first, heard_second = [], []
-    first.subscribe(BreakerStateChangeEvent, heard_first.append)
-    second.subscribe(BreakerStateChangeEvent, heard_second.append)
-    adapter.bind_event_bus(first)
-    adapter.bind_event_bus(second)
-    adapter._resilience._breaker_registry.get("ollama").record_failure("ollama")
-    assert len(heard_first) == len(heard_second) == 1
-
-
 def test_simple_agent_wires_event_bus_to_llm():
     from unittest.mock import MagicMock
 
@@ -665,10 +634,13 @@ def test_resilience_requires_an_emit_target():
         Resilience(provider="p", emit=None)  # type: ignore[arg-type]
 
 
+# An adapter holds no bus, so its breaker's changes go to the log.
 _BUS_LESS_ADAPTERS = [
     pytest.param("openai", id="openai"),
     pytest.param("anthropic", id="anthropic"),
     pytest.param("gemini", id="gemini"),
+    pytest.param("ollama", id="ollama"),
+    pytest.param("load_balancer", id="load_balancer"),
 ]
 
 
@@ -678,8 +650,10 @@ def test_a_model_adapter_trips_its_breaker_and_states_it_in_the_log(
 ):
     """generate runs under the guard, so the failure counts and the change is logged."""
     import asyncio
+    import contextlib
     import importlib
     import logging
+    from unittest.mock import AsyncMock, patch
 
     from fairlib.conformance.model_adapters import ModelScenario
     from fairlib.core.chat_model import ChatModel
@@ -692,11 +666,20 @@ def test_a_model_adapter_trips_its_breaker_and_states_it_in_the_log(
     )
     breaker_settings(enabled=True, failure_threshold=1)
     caplog.set_level(logging.INFO, logger=log_breaker_change.__module__)
-    model = ChatModel(module._make(ModelScenario.TRANSIENT_FAILURE))
-    with pytest.raises(DegradedResponse) as first:
-        asyncio.run(asyncio.wait_for(model.ainvoke([Message.user("hi")]), 5))
-    assert first.value.kind is not DegradedResponse.Kind.CIRCUIT_OPEN
-    assert any("BreakerStateChangeEvent" in r.getMessage() for r in caplog.records)
-    with pytest.raises(DegradedResponse) as second:
-        asyncio.run(asyncio.wait_for(model.ainvoke([Message.user("hi")]), 5))
-    assert second.value.kind is DegradedResponse.Kind.CIRCUIT_OPEN
+    # The load balancer's fake is its client factory, and its back-off is not waited.
+    served = (
+        patch.multiple(
+            module.lb_module, new_http_client=module._fake_client, back_off=AsyncMock()
+        )
+        if provider == "load_balancer"
+        else contextlib.nullcontext()
+    )
+    with served:
+        model = ChatModel(module._make(ModelScenario.TRANSIENT_FAILURE))
+        with pytest.raises(DegradedResponse) as first:
+            asyncio.run(asyncio.wait_for(model.ainvoke([Message.user("hi")]), 5))
+        assert first.value.kind is not DegradedResponse.Kind.CIRCUIT_OPEN
+        assert any("BreakerStateChangeEvent" in r.getMessage() for r in caplog.records)
+        with pytest.raises(DegradedResponse) as second:
+            asyncio.run(asyncio.wait_for(model.ainvoke([Message.user("hi")]), 5))
+        assert second.value.kind is DegradedResponse.Kind.CIRCUIT_OPEN

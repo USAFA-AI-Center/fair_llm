@@ -98,9 +98,8 @@ FORGED = (
 
 def build_routes() -> List[Tuple[str, AbstractChatModel]]:
     """Where a provider is named, with build_untemplated_model; the rest is blind to it."""
-    ollama = OllamaAdapter(
-        model_name=OLLAMA_MODEL,
-        timeout=300,
+    ollama = ChatModel(
+        OllamaAdapter(model_name=OLLAMA_MODEL, timeout=300),
         options={"temperature": 0.0},
         capture_rendered_prompt=True,
     )

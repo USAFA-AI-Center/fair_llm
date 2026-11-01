@@ -3,16 +3,16 @@
 Build LoadBalancerAdapter and chat with it through ainvoke and astream.
 
 Overview:
-    The demo connects to a vllm_load_manager, asks the model it serves one
-    question with ainvoke, then asks a follow-up with astream. Both calls
-    belong to AbstractChatModel, the interface every fairlib adapter
-    implements, so they read the same on every model. The manager returns
-    each reply whole, so astream yields it as one chunk.
+    The demo wraps an adapter for a vllm_load_manager in a ChatModel, asks the
+    model it serves one question with ainvoke, then asks a follow-up with
+    astream. Both calls belong to AbstractChatModel, the interface ChatModel
+    implements over any adapter, so they read the same on every model. The
+    manager returns each reply whole, so astream yields its text as one chunk.
 
 Teaches:
-    - LoadBalancerAdapter(manager_ip=..., port=..., model=...): a model the
-        load manager at manager_ip and port spreads over its GPU nodes;
-        the adapter checks the model with the manager when it is built
+    - ChatModel(LoadBalancerAdapter(manager_ip, model_name, port=...)): a model
+        the load manager at manager_ip and port spreads over its GPU nodes;
+        the adapter checks the model with the manager on the first call
     - ainvoke(messages): one call, one assistant Message; a conversation is
         the list of Messages you send
     - astream(messages): the reply as Message chunks, printed as they arrive
@@ -37,14 +37,16 @@ Run:
 import asyncio
 import os
 
-from fairlib import LoadBalancerAdapter, Message
+from fairlib import ChatModel, LoadBalancerAdapter, Message
 
 
 async def main() -> None:
-    llm = LoadBalancerAdapter(
-        manager_ip=os.environ.get("FAIR_LLM_LB_HOST", "localhost"),
-        port=int(os.environ.get("FAIR_LLM_LB_PORT", "8123")),
-        model=os.environ.get("FAIR_LLM_LB_MODEL", "mistralai/Mistral-7B-Instruct-v0.3"),
+    llm = ChatModel(
+        LoadBalancerAdapter(
+            os.environ.get("FAIR_LLM_LB_HOST", "localhost"),
+            os.environ.get("FAIR_LLM_LB_MODEL", "mistralai/Mistral-7B-Instruct-v0.3"),
+            port=int(os.environ.get("FAIR_LLM_LB_PORT", "8123")),
+        )
     )
 
     messages = [

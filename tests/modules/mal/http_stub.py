@@ -1,13 +1,15 @@
 # <NOT_REVIEWED>
-"""A real HTTP server on 127.0.0.1 that answers the way three provider APIs answer.
+"""A real HTTP server on 127.0.0.1 that answers the way five provider APIs answer.
 
 running_stub() starts it on a free port, with keep-alive on, so a real SDK client
 pointed at it pools a real connection as it would against the provider. It goes no
-further than the loopback address. Stub records every request's path and JSON body
-and counts the connections it accepted and those still open, and answers by path:
-a chat completion, a Messages API message, or a generateContent response, whole or
-as a stream of server sent events. It reads each body to its end; a body that is
-not JSON is a 400, which is how a shape the SDK cannot send shows up here.
+further than the loopback address. Stub records every POST's path and JSON body and
+counts the connections it accepted and those still open, and answers by path: a chat
+completion, a Messages API message, a generateContent response, an Ollama chat reply,
+whole or as a stream, or a load manager's whole chat reply, and the Ollama /api/show
+and load manager /supported_models reads an adapter makes before a call. It reads each
+body to its end; a body that is not JSON is a 400, which is how a shape the SDK cannot
+send shows up here.
 """
 
 import contextlib
@@ -147,6 +149,35 @@ def _gemini_stream() -> List[bytes]:
     return [f"data: {json.dumps(_gemini_whole())}\n\n".encode()]
 
 
+def _ollama_whole() -> Dict[str, Any]:
+    return {
+        "model": "stub",
+        "message": {"role": "assistant", "content": REPLY_TEXT},
+        "done": True,
+        "done_reason": "stop",
+        "prompt_eval_count": 3,
+        "eval_count": 2,
+    }
+
+
+def _ollama_stream() -> List[bytes]:
+    return [
+        json.dumps({"message": {"content": REPLY_TEXT}}).encode() + b"\n",
+        json.dumps({**_ollama_whole(), "message": {"content": ""}}).encode() + b"\n",
+    ]
+
+
+def _ollama_show() -> Dict[str, Any]:
+    return {
+        "capabilities": ["completion"],
+        "template": "<|turn|>{{ .Prompt }}",
+        "model_info": {
+            "tokenizer.ggml.tokens": ["hi", "<|turn|>"],
+            "tokenizer.ggml.token_type": [1, 3],
+        },
+    }
+
+
 class Stub(ThreadingHTTPServer):
     """The server, and what it has seen."""
 
@@ -169,9 +200,13 @@ class Stub(ThreadingHTTPServer):
         return f"http://127.0.0.1:{self.server_address[1]}"
 
     def bodies(self) -> List[Dict[str, Any]]:
-        """Every JSON body received, in arrival order."""
+        """Every call's JSON body, in arrival order; a read of /api/show is no call."""
         with self.lock:
-            return [request["body"] for request in self.requests]
+            return [
+                request["body"]
+                for request in self.requests
+                if request["path"] != "/api/show"
+            ]
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -192,6 +227,12 @@ class _Handler(BaseHTTPRequestHandler):
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         """Stay silent; a test reads the record instead."""
+
+    def do_GET(self) -> None:  # noqa: N802 - the name http.server looks up
+        if self.path == "/supported_models":
+            self._whole({"supported_models": ["stub"]})
+        else:
+            self._whole({"error": {"message": "no such path"}}, status=404)
 
     def do_POST(self) -> None:  # noqa: N802 - the name http.server looks up
         length = int(self.headers.get("Content-Length", "0"))
@@ -219,6 +260,15 @@ class _Handler(BaseHTTPRequestHandler):
             self._events(_gemini_stream())
         elif ":generateContent" in self.path:
             self._whole(_gemini_whole())
+        elif self.path == "/api/show":
+            self._whole(_ollama_show())
+        elif self.path == "/api/chat":
+            if body.get("stream"):
+                self._events(_ollama_stream())
+            else:
+                self._whole(_ollama_whole())
+        elif self.path == "/chat":
+            self._whole(_openai_whole())
         else:
             self._whole({"error": {"message": "no such path"}}, status=404)
 

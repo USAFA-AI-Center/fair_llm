@@ -28,6 +28,8 @@ import base64
 import os
 
 from fairlib import (
+    AbstractChatModel,
+    ChatModel,
     ConfigurationError,
     MediaBlock,
     Message,
@@ -67,9 +69,9 @@ SAMPLE_JPEG = base64.b64decode(
 )
 
 
-def ask(adapter: OllamaAdapter, question: str) -> str:
+def ask(model: AbstractChatModel, question: str) -> str:
     """Send the sample image with a question and return the reply text."""
-    reply = adapter.invoke(
+    reply = model.invoke(
         [
             Message(
                 role="user",
@@ -83,7 +85,7 @@ def ask(adapter: OllamaAdapter, question: str) -> str:
 def main() -> None:
     print(f"Model: {MODEL_NAME} via Ollama\n")
 
-    vision = OllamaAdapter(model_name=MODEL_NAME, vision=True)
+    vision = ChatModel(OllamaAdapter(model_name=MODEL_NAME, vision=True))
     print("We hand the model a small image as raw bytes on the Message and")
     print("just ask about it. The calling code never builds a provider")
     print("payload, and get_model_capabilities() reports vision =", end=" ")
@@ -104,7 +106,7 @@ def main() -> None:
 
     print("Route the same image to a text-only model and fairlib stops you.")
     print("The vision flag, not the adapter class, is what code branches on:\n")
-    text_only = OllamaAdapter(model_name=MODEL_NAME, vision=False)
+    text_only = ChatModel(OllamaAdapter(model_name=MODEL_NAME, vision=False))
     try:
         ask(text_only, "Describe this image.")
         print("  no refusal (this line should never print)")

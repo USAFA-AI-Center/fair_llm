@@ -4,7 +4,8 @@
 Each check gets a fresh adapter from the case's one hook, make, and holds it to
 what AbstractModelAdapter states. Which adapter a check needs is a ModelScenario:
 make wires its transport to behave as the scenario says. Static rows read the
-declarations, with no I/O. The carriage rows call only prepare and search its
+declarations, with no I/O but the adapter's settle, awaited before reading what may
+rest on it. The carriage rows call only prepare and search its
 payload's repr, whose content and sameness prepare states. The rows that read a reply
 as a caller does go through ChatModel, the concrete owner that drives an adapter. A
 failure row iterates generate directly, because ChatModel types a raw exception
@@ -283,7 +284,8 @@ class ModelScenario(Enum):
     provider billed and the adapter refuses, such as one with no text.
     BILLED_STREAM_FAILURE reports usage in a stream and then fails. CUT_OFF stops
     the reply at the output limit, as a call with max_tokens=1 does on a live model.
-    GATED has as many calls in flight together as the model declares.
+    GATED has as many calls in flight together as the model declares. Under
+    SETTLE_FAILURE the read settle makes fails once and then succeeds.
     """
 
     REPLY = "reply"
@@ -295,6 +297,7 @@ class ModelScenario(Enum):
     BILLED_STREAM_FAILURE = "billed_stream_failure"
     CUT_OFF = "cut_off"
     GATED = "gated"
+    SETTLE_FAILURE = "settle_failure"
 
 
 _DUTY_PREPARE = "AbstractModelAdapter.prepare"
@@ -306,6 +309,7 @@ _DUTY_ESTIMATE = "AbstractModelAdapter.estimate_token_count"
 _DUTY_CONTROL = "AbstractModelAdapter.control_token_texts"
 _DUTY_SCHEMA = "AbstractModelAdapter.response_schema_refusal"
 _DUTY_OPTIONS = "AbstractModelAdapter.provider_option_names"
+_DUTY_SETTLE = "AbstractModelAdapter.settle"
 _DUTY_CLASS = "AbstractModelAdapter"
 
 # A one-pixel PNG, so a model declaring image/png has a sample with no case asking.
@@ -539,9 +543,15 @@ def _scenario_row(
     return Check(name=name, duty=duty, run=run)
 
 
+async def _settled(case: ModelAdapterCase, adapter: AbstractModelAdapter) -> None:
+    """Have the adapter make its read, before a row reads what rests on it."""
+    await answered(case, lambda: adapter.settle())
+
+
 async def _capabilities(
     case: ModelAdapterCase, adapter: AbstractModelAdapter
 ) -> ModelCapabilities:
+    await _settled(case, adapter)
     record = await touch(case, lambda: adapter.get_model_capabilities())
     if not exact_isinstance(record, ModelCapabilities):
         shown = await touch(case, lambda: type_name(record))
@@ -790,6 +800,7 @@ async def _declared_control_texts(
             raise _NotTheContract(f"control_token_texts gave {type_name(declared)}")
         return declared
 
+    await _settled(case, adapter)
     return await touch(case, read)
 
 
@@ -928,6 +939,111 @@ async def _network_egress_declared(
     if not pairs:
         return passed(check, "it states the model opens no connection for a call")
     return passed(check, f"it states {len(pairs)} target(s)")
+
+
+# Rows of settle: the one member that may do I/O before a declaration is read.
+
+
+async def _settle_answers_at_once_after_it_reads(
+    case: ModelAdapterCase, adapter: AbstractModelAdapter
+) -> ConformanceFinding:
+    """A coroutine that cooperates with the loop, gives None, and answers a second await."""
+    check = "settle_answers_at_once_after_it_reads"
+    is_coroutine = await touch(
+        case, lambda: inspect.iscoroutinefunction(type(adapter).settle)
+    )
+    if not is_coroutine:
+        return failed(check, "settle is not a coroutine function")
+    answers: List[object] = []
+
+    async def settled() -> None:
+        answers.append(await adapter.settle())
+
+    verdict = await members_cooperate(
+        case, check, (("settle", settled), ("settle, again", settled))
+    )
+    if verdict.status is not CheckStatus.PASSED:
+        return verdict
+    if any(answer is not None for answer in answers):
+        return failed(check, "settle gave a value; it returns None")
+    return verdict
+
+
+async def _declarations_around_settle(
+    case: ModelAdapterCase, adapter: AbstractModelAdapter
+) -> ConformanceFinding:
+    """Before settle a declaration answers or refuses typed; after it, it answers.
+
+    network_egress is left to its own row, which runs before settle and may refuse
+    for good.
+    """
+    check = "declarations_around_settle"
+    members: Tuple[Tuple[str, Callable[[], object]], ...] = (
+        ("get_model_capabilities", lambda: adapter.get_model_capabilities()),
+        ("describe_config", lambda: adapter.describe_config()),
+        ("estimate_token_count", lambda: adapter.estimate_token_count("word")),
+        ("control_token_texts", lambda: adapter.control_token_texts()),
+        (
+            "response_schema_refusal",
+            lambda: adapter.response_schema_refusal(copy.deepcopy(dict(_PLAIN_SCHEMA))),
+        ),
+    )
+    refused = []
+    for name, read in members:
+        try:
+            await touch(case, read)
+        except Exception as exc:
+            verdict = await typed_refusal(case, check, f"{name} before settle", exc)
+            if verdict.status is not CheckStatus.PASSED:
+                return verdict
+            refused.append(name)
+    await _settled(case, adapter)
+    for name, read in members:
+        try:
+            await touch(case, read)
+        except Exception as exc:
+            shown = await failure_text(case, exc)
+            return failed(check, f"{name} raised {shown} after settle")
+    if refused:
+        return passed(
+            check, f"{', '.join(refused)} refused typed until settle, then answered"
+        )
+    return passed(check, "every declaration answers before settle and after it")
+
+
+async def _settle_failure_reads_again(
+    case: ModelAdapterCase, subject: AbstractModelAdapter
+) -> ConformanceFinding:
+    """A failing read is typed and is not kept, so the next call reads again."""
+    check = "settle_failure_reads_again"
+    leaves_it = await touch(
+        case, lambda: type(subject).settle is AbstractModelAdapter.settle
+    )
+    if leaves_it:
+        return not_applicable(
+            check, "the adapter leaves the default settle, so it has nothing to read"
+        )
+    scenario = ModelScenario.SETTLE_FAILURE
+    if scenario in case.cannot_happen:
+        return _stated(check, (scenario.name,))
+    adapter = await _wired(case, scenario)
+    if adapter is None:
+        return _not_wired(check, scenario)
+    try:
+        await _settled(case, adapter)
+    except Exception as exc:
+        verdict = await typed_refusal(case, check, "the failing read", exc)
+    else:
+        return failed(check, "the read wired to fail raised nothing")
+    if verdict.status is not CheckStatus.PASSED:
+        return verdict
+    try:
+        await _settled(case, adapter)
+        await _declared_control_texts(case, adapter)
+    except Exception as exc:
+        shown = await failure_text(case, exc)
+        return failed(check, f"after the failure the next read gave {shown}")
+    return passed(check, f"{verdict.detail}; the next read answered")
 
 
 # Rows through prepare: no I/O, on the payload's text.
@@ -1705,6 +1821,13 @@ SUITE: Suite[ModelAdapterCase, AbstractModelAdapter] = Suite(
         Check("response_schema_verdict", _DUTY_SCHEMA, _response_schema_verdict),
         Check("provider_options_declared", _DUTY_OPTIONS, _provider_options_declared),
         Check("network_egress_declared", _DUTY_EGRESS, _network_egress_declared),
+        Check(
+            "settle_answers_at_once_after_it_reads",
+            _DUTY_SETTLE,
+            _settle_answers_at_once_after_it_reads,
+        ),
+        Check("declarations_around_settle", _DUTY_SETTLE, _declarations_around_settle),
+        Check("settle_failure_reads_again", _DUTY_SETTLE, _settle_failure_reads_again),
         Check("prepare_is_pure", _DUTY_PREPARE, _prepare_is_pure),
         Check("roles_stated", _DUTY_PREPARE, _roles_stated),
         Check("system_carried", _DUTY_PREPARE, _system_carried),

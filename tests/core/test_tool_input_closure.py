@@ -1975,13 +1975,16 @@ def live_ollama() -> None:
 
 
 def test_a_live_ollama_reply_under_the_action_schema_is_accepted(live_ollama):
+    from fairlib.core.chat_model import ChatModel
     from fairlib.core.message import Message
     from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 
-    adapter = OllamaAdapter(model_name=_OLLAMA_TAG, host=_OLLAMA_HOST, timeout=300)
+    model = ChatModel(
+        OllamaAdapter(model_name=_OLLAMA_TAG, host=_OLLAMA_HOST, timeout=300)
+    )
     schema = action_json_schema({"calculator": _Calculation}, max_actions=None)
     reply = asyncio.run(
-        adapter.ainvoke(
+        model.ainvoke(
             [
                 Message.system(
                     "You choose one action. The calculator evaluates "

@@ -818,6 +818,26 @@ class TestCapture:
         assert adapter.requests[0].capture is True
         assert [event.rendered for event in bound.requests] == ["<|turn|>Hello"]
 
+    def test_on_with_no_bus_bound_the_request_says_no_one_wants_the_text(self) -> None:
+        adapter = _hello()
+        model = ChatModel(adapter, capture_rendered_prompt=True)
+        asyncio.run(model.ainvoke(CONVERSATION))
+        assert adapter.requests[0].capture is False  # type: ignore[attr-defined]
+
+    def test_on_a_bus_bound_after_a_call_asks_for_the_text_on_the_next(self) -> None:
+        adapter = _hello()
+        model = ChatModel(adapter, capture_rendered_prompt=True)
+        asyncio.run(model.ainvoke(CONVERSATION))
+        bus = AgentEventBus()
+        model.bind_event_bus(bus)
+        asyncio.run(model.ainvoke(CONVERSATION))
+        model.unbind_event_bus(bus)
+        asyncio.run(model.ainvoke(CONVERSATION))
+        assert [
+            request.capture
+            for request in adapter.requests  # type: ignore[attr-defined]
+        ] == [False, True, False]
+
     def test_a_rendered_prompt_never_reaches_a_stream_chunk(self) -> None:
         adapter = _Yields(
             RenderedPrompt("secret"),

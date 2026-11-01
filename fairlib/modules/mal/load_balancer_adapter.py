@@ -1,43 +1,42 @@
 # <NOT_REVIEWED>
-"""Adapter for a vLLM Load Manager that routes chat requests across GPU nodes.
+"""The model adapter for a vLLM Load Manager that routes chat requests across GPU nodes.
 
-Each request carries the full chat history in OpenAI-compatible format.
-The adapter validates the model against the manager's supported list,
-optionally sends a warm-up request, and sends a request once more only when
-the manager did not process it. Every call entry runs one async path over
-httpx under the MAL resilience guard, bounded as a whole by the adapter's
-timeout.
+Each request carries the full chat history in OpenAI-compatible format. The adapter
+confirms the model against the manager's supported list on the first call, turns a
+ModelRequest into the JSON body of one chat call, and makes that call, sending it once
+more only when the manager did not process it. ChatModel, which drives it, does the
+rest.
 """
 
 import asyncio
 import ipaddress
 import math
 import re
+from functools import partial
 from typing import (
     Any,
-    AsyncContextManager,
     AsyncIterator,
     Dict,
     Iterable,
-    Iterator,
     List,
     Mapping,
-    NamedTuple,
     Optional,
+    Sequence,
+    Tuple,
     cast,
 )
 from urllib.parse import urlsplit
 
 import httpx
 
-from fairlib.core._sync_worker import run_sync
 from fairlib.core.errors import (
     AdapterError,
     ConfigurationError,
     DegradedResponse,
     FairlibError,
 )
-from fairlib.core.interfaces.llm import AbstractChatModel, declares_response_schema
+from fairlib.core.events import FairlibEvent
+from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
 from fairlib.core.limits import (
     bounded,
     clamp_retry_after_seconds,
@@ -48,26 +47,32 @@ from fairlib.core.limits import (
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Role, Usage
-from fairlib.core.types import ModelCapabilities, ModelDescription
-from fairlib.modules.mal._sync_bridge import (
-    LoopBoundClient,
-    back_off,
-    call_client,
-    tls_context,
-    uncapped_limits,
+from fairlib.core.model_events import (
+    ModelEvent,
+    ModelFinished,
+    ModelRequest,
+    PreparedRequest,
+    TextDelta,
 )
-from fairlib.modules.mal.client_per_loop import built_client
-from fairlib.modules.mal.resilience import Resilience
+from fairlib.core.types import ModelCapabilities, ModelDescription
+from fairlib.modules.mal._sync_bridge import back_off
+from fairlib.modules.mal.client_per_loop import (
+    ClientPerLoop,
+    built_client,
+    new_http_client,
+)
+from fairlib.modules.mal.resilience import Resilience, log_breaker_change
 from fairlib.modules.mal.schema_dialects import (
     OPENAI_STRICT,
     RAW_OUTPUT_CHARS,
+    PreparedSchema,
     prepared_schema,
     refused_reply,
     reply_without_added_nulls,
     schema_refusal,
     strict_response_format,
 )
-from fairlib.modules.mal.usage_mapping import usage_from_openai_json
+from fairlib.modules.mal.usage_mapping import finished_usage, usage_from_openai_json
 
 logger = get_logger(__name__)
 
@@ -198,8 +203,11 @@ def _retry_delay(response: Any, default: float, timeout: Optional[float]) -> flo
     return default if value is None else value
 
 
-def _validate_manager_host(manager_ip: str) -> None:
-    """Accept only an IP address or an RFC 1123 hostname (no userinfo/path/port)."""
+def _validated_manager_host(manager_ip: str) -> str:
+    """The host an IP address or an RFC 1123 hostname names, without IPv6 brackets.
+
+    Nothing else is accepted (no userinfo, path or port).
+    """
     if type(manager_ip) is not str or any(char.isspace() for char in manager_ip):
         raise ConfigurationError(
             "LoadBalancerAdapter manager_ip must be a hostname or IP address."
@@ -245,7 +253,7 @@ def _validate_manager_host(manager_ip: str) -> None:
     )
     try:
         ipaddress.ip_address(host)
-        return
+        return host
     except ValueError:
         pass
     name = manager_ip[:-1] if manager_ip.endswith(".") else manager_ip
@@ -254,6 +262,7 @@ def _validate_manager_host(manager_ip: str) -> None:
             "LoadBalancerAdapter manager_ip must be a hostname or IP address "
             "without a scheme, port, path, or credentials."
         )
+    return host
 
 
 def _validate_port(port: object) -> None:
@@ -342,106 +351,76 @@ def _fits(
     return deadline is None or loop.time() + delay < deadline
 
 
-class _PreparedCall(NamedTuple):
-    """One call's request, built and checked before anything is sent."""
-
-    api_messages: List[Dict[str, Any]]
-    gen_kwargs: Dict[str, Any]
-    schema: Optional[Mapping[str, Any]]
-    prepared: Any
-
-
 # The per-request bound of the manager reads made outside a call.
 _MANAGER_READ_SECONDS = 30.0
 
+# What a call that names none of these sends, each only when declared.
+_CALL_DEFAULTS = (("temperature", 0.7), ("max_tokens", 512))
 
-class LoadBalancerAdapter(AbstractChatModel):
-    """Adapter for a vLLM load manager service.
 
-    Forwards chat requests in OpenAI-compatible format, with model
-    validation, optional pre-loading, and one retry of a request the
-    manager did not process (never sent, or answered 503 or 429). invoke,
-    ainvoke, stream and astream all run one async call path over httpx
-    under the MAL resilience guard, so the timeout bounds
-    the whole call on every entry, a cancelled async call closes its
-    request, the circuit breaker sees every call, and concurrent calls are
-    not limited by a thread pool or a connection pool. When the deployer
-    declares response_schema among the generation_options, a call's schema
-    is sent as a strict json_schema response_format in the openai_strict
-    dialect (fairlib.modules.mal.schema_dialects), and the nulls strict
-    mode makes the model write for unset optional fields are removed from
-    the reply.
+class LoadBalancerAdapter(AbstractModelAdapter):
+    """The model adapter for a vLLM load manager service.
+
+    Pass it to ChatModel: ChatModel(LoadBalancerAdapter("10.0.0.5", "my-model"),
+    options={"max_tokens": 512}). Constructing it touches no network: the first call
+    confirms the manager serves the model. A call goes out in OpenAI-compatible format,
+    and a request the manager did not process (never sent, or answered 503 or 429) is
+    sent once more. Replies come back whole, so streaming is not declared. When the
+    deployer declares response_schema among the generation_options, a call's schema is
+    sent as a strict json_schema response_format in the openai_strict dialect
+    (fairlib.modules.mal.schema_dialects), and the nulls strict mode makes the model
+    write for unset optional fields are removed from the reply.
+
+    get_health_status and get_supported_models read the manager directly, with no
+    breaker in the way, so health can be read while the breaker is open.
     """
 
     def __init__(
         self,
         manager_ip: str,
-        model: Optional[str] = None,
+        model_name: str,
         port: int = 8123,
         timeout: Optional[float] = None,
-        verbose: bool = True,
-        preload_model: bool = True,
         generation_options: Optional[Iterable[str]] = None,
-        options: Optional[Dict[str, Any]] = None,
-        model_name: Optional[str] = None,
-        **kwargs,
     ):
         """
         Args:
-            manager_ip: IP address of the vLLM load manager.
-            model: Model identifier, such as mistralai/Mistral-7B-Instruct-v0.3.
-                Exactly one of model or model_name must be set.
+            manager_ip: IP address or hostname of the vLLM load manager.
+            model_name: Model identifier, such as mistralai/Mistral-7B-Instruct-v0.3.
             port: Port of the load manager, an int from 1 to 65535.
-            timeout: The whole call's budget in seconds - every attempt,
-                back-off and wait, on invoke, ainvoke, stream and astream;
-                None means no client deadline. Construction and
-                get_health_status keep a 30 s per-request bound.
-            verbose: Whether to log status messages.
-            preload_model: Whether to send a warm-up request at construction.
-            generation_options: The provider-neutral generation options the
-                fronted server carries. The adapter fronts an arbitrary
-                OpenAI-compatible server, so the wirer declares what their
-                backend takes; the default is the portable set every such
-                server accepts. response_schema is declared only for a
-                backend that takes a strict json_schema response_format.
-            options: Generation defaults under the neutral names; merged into
-                the keyword defaults before the unsupported-option check.
-            model_name: Shared spelling of model; exactly one of the two.
-            **kwargs: Default generation parameters such as temperature and
-                max_tokens.
+            timeout: The whole call's budget in seconds - every attempt, back-off and
+                wait; None means no client deadline. The manager reads keep a 30 s
+                per-request bound.
+            generation_options: The provider-neutral generation options the fronted
+                server carries. The adapter fronts an arbitrary OpenAI-compatible
+                server, so the wirer declares what their backend takes; the default is
+                the portable set every such server accepts. response_schema is declared
+                only for a backend that takes a strict json_schema response_format.
 
         Raises:
-            ConfigurationError: If timeout is zero, negative, NaN, or
-                non-numeric, if port is not an int from 1 to 65535, if both
-                or neither of model/model_name are set, or if
-                generation_options names an option outside the
-                provider-neutral vocabulary, or if the adapter cannot build
-                its HTTP client (the shared TLS context failing to build from
-                a bad SSL_CERT_FILE, say), the cause chained.
+            ConfigurationError: If timeout is zero, negative, NaN, or non-numeric, if
+                manager_ip is not a bare hostname or IP address, if port is not an int
+                from 1 to 65535, if generation_options names an option outside the
+                provider-neutral vocabulary, or if the adapter cannot build its HTTP
+                client (the shared TLS context failing to build from a bad
+                SSL_CERT_FILE, say), the cause chained.
         """
-        if model is not None and model_name is None:
-            resolved_model = model
-        elif model_name is not None and model is None:
-            resolved_model = model_name
-        else:
-            raise ConfigurationError(
-                "LoadBalancerAdapter requires exactly one of 'model' or 'model_name'."
-            )
-
-        _validate_manager_host(manager_ip)
+        self._egress_host = _validated_manager_host(manager_ip)
         _validate_port(port)
         self.manager_ip = manager_ip
         self.port = port
-        self.model = resolved_model
+        self.model_name = model_name
         self._resilience = Resilience(
-            provider="load_balancer", timeout=timeout, emit=self._emit_event
+            provider="load_balancer", timeout=timeout, emit=log_breaker_change
         )
-        self.verbose = verbose
+        # Set once the manager has named this model; nothing else is kept of the read.
+        self._model_confirmed = False
 
-        # base_url is the manager endpoint the egress declaration reads.
+        # base_url is the manager endpoint every request goes to.
         self.base_url = f"http://{manager_ip}:{port}"
+        self._options_declared = generation_options is not None
         try:
-            self.generation_options = frozenset(
+            declared = frozenset(
                 _DEFAULT_GENERATION_OPTIONS
                 if generation_options is None
                 else generation_options
@@ -458,55 +437,18 @@ class LoadBalancerAdapter(AbstractChatModel):
             streaming=False,
             tool_calling=False,
             vision=False,
+            input_media=frozenset(),
             max_context_window=None,
-            generation_options=self.generation_options,
+            generation_options=declared,
             tool_results=False,
             # The pooled vLLM servers state no stop-sequence limit.
             max_stop_sequences=None,
             # The manager admits and queues; no client-side bound is declared.
             guaranteed_concurrent_calls=None,
         )
-
-        if options is not None:
-            options = self._checked_persisted_options(options)
-            overlap = sorted(set(options) & set(kwargs))
-            if overlap:
-                raise ConfigurationError(
-                    "LoadBalancerAdapter options cannot also be set as "
-                    f"keywords: {', '.join(map(repr, overlap))}."
-                )
-            kwargs = {**options, **kwargs}
-
-        unsupported = sorted(set(kwargs) - self.generation_options)
-        if unsupported:
-            raise ConfigurationError(
-                f"Unsupported LoadBalancerAdapter option(s): "
-                f"{', '.join(map(repr, unsupported))}."
-            )
-        # A keyword default is a generation default like an options entry, so
-        # it is held to the same option rule (stop shape and count).
-        self._checked_persisted_options(kwargs)
-        self.default_gen_kwargs = {}
-        for name, default in (("temperature", 0.7), ("max_tokens", 512)):
-            if name in self.generation_options:
-                self.default_gen_kwargs[name] = kwargs.pop(name, default)
-        self.default_gen_kwargs.update(kwargs)
-
-        # The shared client of the async entries; a synchronous call uses a
-        # client of its own (call_client).
-        self.client = built_client(self._new_client)
-        self._client_binding = LoopBoundClient(
-            lambda: self.client, self._store_client, self._new_client
-        )
-
-        if self.verbose:
-            logger.info("Initializing load balancer adapter for model: %s", self.model)
-            logger.info("Manager: %s", self.base_url)
-
-        self._validate_model()
-
-        if preload_model:
-            self._preload_model()
+        self._clients = ClientPerLoop(partial(new_http_client, timeout=self.timeout))
+        logger.info("Initializing load balancer adapter for model: %s", model_name)
+        logger.info("Manager: %s", self.base_url)
 
     @property
     def timeout(self) -> Optional[float]:
@@ -521,52 +463,29 @@ class LoadBalancerAdapter(AbstractChatModel):
     def timeout(self, value: Optional[float]) -> None:
         self._resilience.timeout = Resilience.normalize_timeout(value)
 
-    def _new_client(self) -> Any:
-        """A new async httpx client for chat calls: no connection cap, the shared TLS context."""
-        return httpx.AsyncClient(
-            timeout=self.timeout, limits=uncapped_limits(), verify=tls_context()
-        )
-
-    def _store_client(self, client: Any) -> None:
-        """Install client as the shared client of the async entries."""
-        self.client = client
-
-    def _live_client(self) -> AsyncContextManager[Any]:
-        """self.client for one call on the running loop, held for the call's length.
-
-        A real client bound to another event loop is replaced first, and
-        the one it replaces is closed on its own loop (LoopBoundClient).
-        """
-        return self._client_binding.lease()
-
     def describe_config(self) -> ModelDescription:
-        """Export the active backend model and connection endpoint for audit.
-
-        describe_config reports the load-balancer pool endpoint (manager_ip and
-        port) plus whitelisted generation kwargs, not arbitrary constructor leftovers.
-        """
-        gen_kwargs = {
-            key: value
-            for key, value in self.default_gen_kwargs.items()
-            if key in self.generation_options
-        }
+        """The model, the manager's endpoint and any declared options, for audit."""
+        kwargs: Dict[str, Any] = {"manager_ip": self.manager_ip, "port": self.port}
+        if self._options_declared:
+            kwargs["generation_options"] = sorted(self._capabilities.generation_options)
         return ModelDescription(
             adapter=type(self).__name__,
-            model_name=self.model,
+            model_name=self.model_name,
             provider="load_balancer",
-            adapter_kwargs={
-                "manager_ip": self.manager_ip,
-                "port": self.port,
-                **gen_kwargs,
-            },
+            adapter_kwargs=kwargs,
         )
 
-    def _manager_get(self, path: str, what: str) -> Dict[str, Any]:
+    def network_egress(self) -> Sequence[Tuple[str, int]]:
+        """The load manager; the fronted servers are its to reach."""
+        return ((self._egress_host, self.port),)
+
+    def estimate_token_count(self, text: str) -> int:
+        return len(text) // 4
+
+    async def _manager_get(self, path: str, what: str) -> Dict[str, Any]:
         """GET one of the manager's read endpoints and return its JSON object.
 
-        These reads run outside any call (at construction and for health),
-        often from inside async code, so they use a synchronous client
-        bounded per request rather than the event loop.
+        Each read opens a client of its own, bounded per request.
 
         Raises:
             DegradedResponse: If the manager cannot be reached, answers an
@@ -576,81 +495,47 @@ class LoadBalancerAdapter(AbstractChatModel):
                 any request.
         """
         try:
-            with built_client(
-                lambda: httpx.Client(
-                    timeout=_MANAGER_READ_SECONDS,
-                    limits=uncapped_limits(),
-                    verify=tls_context(),
-                )
+            async with built_client(
+                lambda: new_http_client(timeout=_MANAGER_READ_SECONDS)
             ) as client:
-                response = client.get(f"{self.base_url}{path}")
+                response = await client.get(f"{self.base_url}{path}")
                 response.raise_for_status()
         except (httpx.HTTPError, httpx.InvalidURL) as e:
             raise _transport_failure(e) from e
         return _json_dict(response, what)
 
-    def _validate_model(self) -> None:
-        """
-        Check that the requested model is in the manager's supported list.
+    async def settle(self) -> None:
+        """Confirm the manager serves this model, once.
+
+        The read runs under the adapter's deadline and circuit breaker. A failed read
+        and an unsupported model are not kept, so the next call reads again; two first
+        calls at once may both read, which costs only time.
 
         Raises:
-            AdapterError: If the model is not supported.
+            AdapterError: If the manager does not name the model.
             DegradedResponse: If the load manager cannot be reached.
+            ConfigurationError: If the read's client cannot be built.
         """
-        supported_models = _model_list(
-            self._manager_get("/supported_models", "supported models")
+        if self._model_confirmed:
+            return
+        supported_models = await self._resilience.invoke_async(
+            self.get_supported_models, operation="supported_models"
         )
-        if self.model not in supported_models:
+        if self.model_name not in supported_models:
             raise AdapterError(
-                f"Model '{self.model}' is not in the supported models list. "
+                f"Model '{self.model_name}' is not in the supported models list. "
                 f"Available models: {supported_models}",
                 provider="load_balancer",
             )
-
-        if self.verbose:
-            logger.info("Model '%s' is supported", self.model)
-
-    def _preload_model(self) -> None:
-        """Send a one-token request so a node loads the model ahead of real traffic."""
-        if self.verbose:
-            logger.info("Pre-loading model '%s' on a node...", self.model)
-
-        dummy_messages = [{"role": "user", "content": "Hello"}]
-        probe_kwargs: Dict[str, Any] = (
-            {"max_tokens": 1} if "max_tokens" in self.generation_options else {}
-        )
-        gen_kwargs = self._merged_option_layers(self.default_gen_kwargs, probe_kwargs)
-
-        async def _warm_up() -> None:
-            async with call_client(self.client, self._new_client) as client:
-                send = self._post_chat(client, dummy_messages, **gen_kwargs)
-                if self.timeout is None:
-                    await send
-                else:
-                    await asyncio.wait_for(send, self.timeout)
-
-        try:
-            run_sync(_warm_up)
-            if self.verbose:
-                logger.info("Model '%s' is loaded and ready", self.model)
-        except Exception as e:
-            if self.verbose:
-                logger.warning("Pre-load request failed: %s", exception_text(e))
-                logger.warning("The model will be loaded on the first actual request.")
+        self._model_confirmed = True
+        logger.info("Model '%s' is supported", self.model_name)
 
     def _log_retry(self, error_msg: Optional[str], delay: float) -> None:
-        """Log one retry: a warning when verbose, debug otherwise."""
-        log = logger.warning if self.verbose else logger.debug
-        log("Request failed: %s", error_msg)
-        log("Retrying in %s seconds...", delay)
+        """Log one retry."""
+        logger.info("Request failed: %s", error_msg)
+        logger.info("Retrying in %s seconds...", delay)
 
-    async def _post_chat(
-        self,
-        client: Any,
-        messages: List[Dict[str, Any]],
-        retry: bool = True,
-        **kwargs,
-    ) -> Dict[str, Any]:
+    async def _post_chat(self, client: Any, body: Dict[str, Any]) -> Dict[str, Any]:
         """
         Post a chat request to the load manager, retrying it once when it was not processed.
 
@@ -668,11 +553,8 @@ class LoadBalancerAdapter(AbstractChatModel):
         Retry-After as retry_after, on either attempt.
 
         Args:
-            client: The async httpx client (or an installed test double).
-            messages: Message dicts in OpenAI format.
-            retry: Whether to retry a request the manager did not process.
-            **kwargs: The request's generation parameters, the construction
-                defaults already merged in (_merged_option_layers).
+            client: The async httpx client.
+            body: The request's JSON body.
 
         Returns:
             The parsed JSON response.
@@ -680,19 +562,11 @@ class LoadBalancerAdapter(AbstractChatModel):
         Raises:
             DegradedResponse: If the request fails after any retry.
         """
-        gen_kwargs = dict(kwargs)
-        # The model and the messages are the adapter's, never a call's: a
-        # per-call "model" would bypass the manager's supported-models check
-        # and desync the trace from the model that served the run.
-        gen_kwargs.pop("model", None)
-        gen_kwargs.pop("messages", None)
-
-        payload = {"model": self.model, "messages": messages, **gen_kwargs}
         url = f"{self.base_url}/chat"
         loop = asyncio.get_running_loop()
         timeout = self.timeout
         deadline = None if timeout is None else loop.time() + timeout
-        attempts = 2 if retry else 1
+        attempts = 2
 
         for attempt in range(attempts):
             final = attempt == attempts - 1
@@ -704,7 +578,7 @@ class LoadBalancerAdapter(AbstractChatModel):
                     provider="load_balancer",
                 )
             try:
-                response = await client.post(url, json=payload, timeout=remaining)
+                response = await client.post(url, json=body, timeout=remaining)
             except (httpx.ConnectError, httpx.ConnectTimeout) as e:
                 # The request never reached the manager, so sending it again
                 # cannot run the work twice. A refused connection carries no
@@ -781,141 +655,82 @@ class LoadBalancerAdapter(AbstractChatModel):
         """Why the fronted server cannot constrain a reply to schema.
 
         A balancer whose deployer declared response_schema answers in the
-        openai_strict dialect; one that did not answers that it does not
-        declare it.
+        openai_strict dialect; one that did not answers that it names no dialect.
         """
-        if not declares_response_schema(self):
+        if "response_schema" not in self._capabilities.generation_options:
             return super().response_schema_refusal(schema)
         return schema_refusal(schema, OPENAI_STRICT)
 
-    def _messages_to_api_format(self, messages: List[Message]) -> List[Dict[str, Any]]:
-        """Convert Message objects to OpenAI-compatible message dicts, in order.
+    def prepare(self, request: ModelRequest, *, stream: bool) -> PreparedRequest:
+        """The chat request's JSON body, and the schema its reply is read by.
 
-        The role contract is checked first: the balancer declares no
-        tool_results, so a tool turn is refused, never remapped.
+        request holds the body, in OpenAI-compatible format: the neutral option names
+        are this wire's names. strict_schema is the prepared schema reply reading
+        removes the added nulls by. stream changes nothing, since a reply comes back
+        whole either way.
         """
-        self._checked_messages(messages)
-        self._refuse_images_without_vision(messages)
-        api_messages = []
-        for msg in messages:
-            api_msg = {"role": msg.role, "content": msg.text}
-            if msg.name:
-                api_msg["name"] = msg.name
-            api_messages.append(api_msg)
-        return api_messages
+        messages: List[Dict[str, Any]] = [
+            {"role": message.role, "content": message.text}
+            for message in request.messages
+        ]
+        declared = self._capabilities.generation_options
+        body: Dict[str, Any] = {"model": self.model_name, "messages": messages}
+        body.update(
+            (name, default) for name, default in _CALL_DEFAULTS if name in declared
+        )
+        body.update(request.options)
+        strict_schema: Optional[PreparedSchema] = None
+        if request.response_schema is not None:
+            strict_schema = prepared_schema(request.response_schema, OPENAI_STRICT)
+            body["response_format"] = strict_response_format(strict_schema)
+        return PreparedRequest(
+            {"request": body, "strict_schema": strict_schema},
+            tuple(cast(Role, entry["role"]) for entry in messages),
+        )
 
-    def _prepared_call(
-        self, messages: List[Message], kwargs: Dict[str, Any]
-    ) -> _PreparedCall:
-        """Check a call and build its request; refused before any event or request."""
-        self._enforce_model_capability()
-        kwargs = self._checked_call_options(kwargs)
-        schema = self._call_response_schema(kwargs)
-        # The construction defaults under the call's options, a call's stop
-        # sequences added to the construction ones.
-        gen_kwargs = self._merged_option_layers(self.default_gen_kwargs, kwargs)
-        prepared = None
-        if schema is not None:
-            prepared = prepared_schema(schema, OPENAI_STRICT)
-            gen_kwargs["response_format"] = strict_response_format(prepared)
-        api_messages = self._messages_to_api_format(messages)
-        return _PreparedCall(api_messages, gen_kwargs, schema, prepared)
-
-    async def _ainvoke_impl(
-        self,
-        messages: List[Message],
-        call: _PreparedCall,
-        client: Any,
-        operation: str,
-    ) -> Message:
-        """Run one chat call on the given client under the resilience guard."""
-        async with self._invocation(messages) as invocation:
-            # Each name is passed as read; _emit_request refuses one outside
-            # the Role vocabulary at run time.
-            self._emit_request(
-                messages,
-                [cast(Role, str(entry["role"])) for entry in call.api_messages],
-                response_schema=call.schema,
-            )
-
-            async def _send() -> Dict[str, Any]:
-                return await self._post_chat(
-                    client, call.api_messages, **call.gen_kwargs
-                )
-
-            response = await self._resilience.invoke_async(_send, operation=operation)
-
-            # The usage is read once: a reply the server counted is charged
-            # whether it is answered, refused, or carries no choice.
-            usage = usage_from_openai_json(response)
-            assistant_message = _reply_message(response, usage)
-            refused = refused_reply(
-                assistant_message.get("refusal"), "load_balancer", usage=usage
-            )
-            if refused is not None:
-                raise refused
-            raw_content = assistant_message.get("content", "")
-            # Content that is not text is read as the empty text.
-            content = reply_without_added_nulls(
-                exact_str(raw_content) if exact_isinstance(raw_content, str) else "",
-                call.prepared,
-                "load_balancer",
-                self._emit_event,
-            )
-            return invocation.completed(Message.assistant(content, usage=usage))
-
-    def invoke(self, messages: List[Message], **kwargs) -> Message:
-        """
-        Send a chat request and return the assistant reply.
-
-        The call runs the async path through run_sync, so it also works
-        from a thread with a running event loop (a notebook cell), on a
-        client of its own for the length of the call.
-
-        Args:
-            messages: Conversation history.
-            **kwargs: Generation parameters overriding the defaults.
-
-        Returns:
-            The assistant's response as a Message.
+    async def generate(self, payload: object) -> AsyncIterator[ModelEvent]:
+        """Make the one chat call the payload states: its text whole, then the finish.
 
         Raises:
-            DegradedResponse: on transport failure, retry exhaustion, or
-                the timeout; any transport exception is chained.
-                MALFORMED_RESPONSE, carrying the reply's usage, when the
-                reply is the model's refusal, has no choices, or carries a
-                choice or message that is not an object.
-            ConfigurationError: before any request, when the adapter cannot
-                build its HTTP client (the shared TLS context failing on a
-                bad SSL_CERT_FILE, say), the raw error chained.
+            DegradedResponse: On a transport failure, retry exhaustion, or the timeout,
+                any transport exception chained. MALFORMED_RESPONSE, carrying the
+                reply's usage, when the reply is the model's refusal, has no choices,
+                or carries a choice or message that is not an object.
         """
-        call = self._prepared_call(messages, kwargs)
+        prepared = cast(Dict[str, Any], payload)
+        reply, published = await self._resilience.invoke_async(
+            lambda: self._reply(prepared)
+        )
+        if reply.text:
+            yield TextDelta(reply.text)
+        for event in published:
+            yield event
+        yield ModelFinished(reply)
 
-        async def _bridged() -> Message:
-            async with call_client(self.client, self._new_client) as client:
-                return await self._ainvoke_impl(messages, call, client, "invoke")
-
-        return run_sync(_bridged)
-
-    async def ainvoke(self, messages: List[Message], **kwargs) -> Message:
-        """Send a chat request on the running loop; see invoke.
-
-        A cancelled call closes its request and is not charged.
-        """
-        call = self._prepared_call(messages, kwargs)
-        async with self._live_client() as client:
-            return await self._ainvoke_impl(messages, call, client, "ainvoke")
-
-    def stream(self, messages: List[Message], **kwargs) -> Iterator[Message]:
-        """Yield the complete response as one Message carrying its usage; the manager does not stream."""
-        yield self.invoke(messages, **kwargs)
-
-    async def astream(
-        self, messages: List[Message], **kwargs
-    ) -> AsyncIterator[Message]:
-        """Yield the complete response as one Message carrying its usage; the manager does not stream."""
-        result = await self.ainvoke(messages, **kwargs)
-        yield result
+    async def _reply(
+        self, prepared: Dict[str, Any]
+    ) -> Tuple[Message, List[FairlibEvent]]:
+        """One whole reply, and the events its reading gave to publish."""
+        response = await self._post_chat(self._clients.current(), prepared["request"])
+        # The usage is read once: a reply the server counted is charged
+        # whether it is answered, refused, or carries no choice.
+        usage = usage_from_openai_json(response)
+        assistant_message = _reply_message(response, usage)
+        refused = refused_reply(
+            assistant_message.get("refusal"), "load_balancer", usage=usage
+        )
+        if refused is not None:
+            raise refused
+        raw_content = assistant_message.get("content", "")
+        published: List[FairlibEvent] = []
+        # Content that is not text is read as the empty text.
+        content = reply_without_added_nulls(
+            exact_str(raw_content) if exact_isinstance(raw_content, str) else "",
+            prepared["strict_schema"],
+            "load_balancer",
+            published.append,
+        )
+        return Message.assistant(content, usage=finished_usage(usage)), published
 
     def control_token_texts(self) -> frozenset[str]:
         """An empty set: the balancer cannot know its nodes' vocabulary.
@@ -935,7 +750,7 @@ class LoadBalancerAdapter(AbstractChatModel):
         """
         return self._capabilities
 
-    def get_health_status(self) -> Dict[str, Any]:
+    async def get_health_status(self) -> Dict[str, Any]:
         """
         Return the manager's health report for every node.
 
@@ -943,9 +758,9 @@ class LoadBalancerAdapter(AbstractChatModel):
             DegradedResponse: If the load manager cannot be reached.
             ConfigurationError: If the read's client cannot be built.
         """
-        return self._manager_get("/health", "health")
+        return await self._manager_get("/health", "health")
 
-    def get_supported_models(self) -> List[str]:
+    async def get_supported_models(self) -> List[str]:
         """
         Return the model identifiers the load manager supports.
 
@@ -953,4 +768,6 @@ class LoadBalancerAdapter(AbstractChatModel):
             DegradedResponse: If the load manager cannot be reached.
             ConfigurationError: If the read's client cannot be built.
         """
-        return _model_list(self._manager_get("/supported_models", "supported models"))
+        return _model_list(
+            await self._manager_get("/supported_models", "supported models")
+        )

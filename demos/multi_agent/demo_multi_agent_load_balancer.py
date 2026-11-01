@@ -3,13 +3,15 @@
 Run several agents at once against one load-balanced model backend.
 
 Overview:
-    Four calculator agents share one LoadBalancerAdapter and run in parallel,
-    each on its own arithmetic task. The adapter sends their requests to a
-    vllm_load_manager, which spreads them over its GPU nodes.
+    Four calculator agents share one ChatModel over a LoadBalancerAdapter and
+    run in parallel, each on its own arithmetic task. The adapter sends their
+    requests to a vllm_load_manager, which spreads them over its GPU nodes.
 
 Teaches:
-    - LoadBalancerAdapter: a chat model backed by a vllm_load_manager, shared
-        by every agent
+    - ChatModel(LoadBalancerAdapter(...)): a chat model backed by a
+        vllm_load_manager, shared by every agent
+    - LoadBalancerAdapter.get_health_status: awaited, the manager's report of
+        its nodes
 
 You will see:
     The cluster status, each agent's start and finish, then each answer with
@@ -32,6 +34,7 @@ import os
 import time
 
 from fairlib import (
+    ChatModel,
     LoadBalancerAdapter,
     ReActPlanner,
     ReplyFormat,
@@ -114,18 +117,13 @@ async def main():
 
     # Initialize the load balancer adapter
     print("\nConnecting to vllm_load_manager...")
-    llm = LoadBalancerAdapter(
-        manager_ip=MANAGER_IP,
-        port=MANAGER_PORT,
-        model=MODEL,
-        timeout=900,
-        verbose=True,
-        preload_model=True,
-    )
+    adapter = LoadBalancerAdapter(MANAGER_IP, MODEL, port=MANAGER_PORT, timeout=900)
+    llm = ChatModel(adapter)
 
     # Show cluster status
     print("\nCluster Status:")
-    for node, info in llm.get_health_status().items():
+    health = await adapter.get_health_status()
+    for node, info in health.items():
         print(f"  {node}: {info.get('status')} | Model: {info.get('model')}")
 
     # Preset tasks - each agent gets a different math problem

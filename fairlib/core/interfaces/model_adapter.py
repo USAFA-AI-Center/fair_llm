@@ -53,7 +53,10 @@ class AbstractModelAdapter(abc.ABC):
 
     @abc.abstractmethod
     def get_model_capabilities(self) -> ModelCapabilities:
-        """Return what the model can do; a caller reads it for each decision. No I/O."""
+        """Return what the model can do; a caller reads it for each decision. No I/O.
+
+        It answers before settle too, with tool_results None while that is unknown.
+        """
         ...
 
     @abc.abstractmethod
@@ -89,12 +92,23 @@ class AbstractModelAdapter(abc.ABC):
     name a call may carry. The value is a dict or a read-only mapping proxy of str.
     """
 
+    async def settle(self) -> None:
+        """Read what this adapter's declarations rest on, when that takes I/O.
+
+        Read once and answer at once after that. A declaration may refuse with a typed
+        error until this has returned. A failed read raises as the class states and is
+        not kept, so the next call reads again. An adapter with nothing to read leaves
+        this default.
+        """
+        return None
+
     def control_token_texts(self) -> frozenset[str]:
         """Return the model's control-token texts, or frozenset() for a structured wire.
 
         A templated model returns its turn, tool and special token texts, each of
         at least two characters and no whitespace. A provider whose wire carries
-        roles as structure returns frozenset(). No I/O. The default refuses, so an
+        roles as structure returns frozenset(). An adapter that reads them in settle
+        may refuse with a typed error until then. No I/O. The default refuses, so an
         adapter that has not declared is never read as having none.
         """
         raise ConfigurationError(

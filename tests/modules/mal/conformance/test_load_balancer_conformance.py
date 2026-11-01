@@ -1,146 +1,136 @@
 # <NOT_REVIEWED>
 # test_load_balancer_conformance.py
 
-"""The LoadBalancerAdapter through the shared chat-model conformance suite.
+"""The LoadBalancerAdapter through the model adapter suite, on a fake HTTP transport.
 
-The load manager does not stream, so the adapter yields one full-reply
-chunk; that shape satisfies the streaming check because the single chunk
-concatenates to the complete ainvoke content.
+Every httpx client the adapter builds is the real one, answering through one fake
+transport, so a body, a status and a manager read reach the adapter as they do from a
+manager. Each adapter the suite asks for names a manager host of its own, which is how
+the transport tells their scenarios apart.
 """
 
 import asyncio
-import contextlib
-from unittest.mock import AsyncMock, MagicMock, patch
+import itertools
+import json
+from typing import Any, Callable, Dict, List, Optional
+from unittest.mock import AsyncMock, patch
 
 import httpx
+import pytest
 
-from fairlib.conformance import (
-    ChatModelConformanceCase,
-    CheckStatus,
-    acheck_chat_model_conformance,
-)
-from fairlib.core.message import (
-    MediaBlock,
-    Message,
-    TextBlock,
-    Usage,
-)
-from tests.modules.mal.lb_transport import patched_transport
+from fairlib.conformance import CheckStatus, check_conformance
+from fairlib.conformance.model_adapters import ModelAdapterCase, ModelScenario
+from fairlib.modules.mal import load_balancer_adapter as lb_module
+from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
-_MODULE = "fairlib.modules.mal.load_balancer_adapter"
-_REPLY = "ready."
+_MODEL = "conformance-model"
+_DECLARED = frozenset({"max_tokens", "temperature", "top_p", "stop", "response_schema"})
+
+_Serve = Callable[[httpx.Request], httpx.Response]
+_SERVED: Dict[str, _Serve] = {}
+_HOSTS = itertools.count(1)
 
 
-def _json_response(payload) -> MagicMock:
-    response = MagicMock()
-    response.json.return_value = payload
-    response.raise_for_status = MagicMock()
-    response.status_code = 200
-    return response
+def _body(
+    content: Optional[str], reason: str = "stop", **message: Any
+) -> Dict[str, Any]:
+    completion = 1 if reason == "length" else 2
+    return {
+        "model": _MODEL,
+        "choices": [
+            {"message": {"content": content, **message}, "finish_reason": reason}
+        ],
+        "usage": {"prompt_tokens": 9, "completion_tokens": completion},
+    }
 
 
-def test_load_balancer_adapter_conforms():
-    with patched_transport() as transport:
-        transport.get.return_value = _json_response(
-            {"supported_models": ["conformance-model"]}
+def _chat(scenario: ModelScenario, body: Dict[str, Any]) -> httpx.Response:
+    """What the chat endpoint answers; a reply names the last turn, so a crossing shows."""
+    if scenario is ModelScenario.TRANSIENT_FAILURE:
+        raise httpx.ConnectError("transport down")
+    if scenario is ModelScenario.CONTEXT_OVERFLOW:
+        # The fronted server's own refusal, which the manager passes on.
+        return httpx.Response(
+            400, json={"error": "This model's maximum context length is 4096 tokens."}
         )
-        reply = _json_response(
+    if scenario is ModelScenario.BILLED_REFUSAL:
+        return httpx.Response(200, json=_body(None, refusal="No."))
+    if scenario is ModelScenario.CUT_OFF:
+        return httpx.Response(200, json=_body("cut", "length"))
+    return httpx.Response(200, json=_body(f"ready: {body['messages'][-1]['content']}"))
+
+
+def _make(scenario: ModelScenario) -> LoadBalancerAdapter:
+    failures: List[Exception] = []
+    if scenario is ModelScenario.SETTLE_FAILURE:
+        failures.append(httpx.ConnectError("the manager is still starting"))
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/supported_models":
+            if failures:
+                raise failures.pop()
+            return httpx.Response(200, json={"supported_models": [_MODEL]})
+        return _chat(scenario, json.loads(request.content))
+
+    host = f"manager-{next(_HOSTS)}"
+    _SERVED[host] = serve
+    return LoadBalancerAdapter(host, _MODEL, generation_options=_DECLARED)
+
+
+async def _route(request: httpx.Request) -> httpx.Response:
+    await asyncio.sleep(0)
+    return _SERVED[request.url.host](request)
+
+
+def _fake_client(*, timeout: Optional[float]) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.MockTransport(_route), timeout=timeout)
+
+
+def _report() -> Any:
+    case = ModelAdapterCase(
+        make=_make,
+        cannot_happen=frozenset(
             {
-                "model": "conformance-model",
-                "choices": [{"message": {"content": _REPLY}, "finish_reason": "stop"}],
-                "usage": {"prompt_tokens": 9, "completion_tokens": 1},
+                # The adapter holds no credential and sends none, and the manager
+                # asks for none.
+                ModelScenario.AUTH_FAILURE,
+                # The manager answers a chat whole, so no usage comes ahead of a
+                # failure; a reply it counted and the adapter refuses is the billed
+                # refusal row.
+                ModelScenario.BILLED_STREAM_FAILURE,
             }
-        )
-        held: dict = {"gate": None}
+        ),
+    )
+    # A connection failure waits a back-off before its second attempt, and the run
+    # spends no real time waiting.
+    with (
+        patch.object(lb_module, "new_http_client", _fake_client),
+        patch.object(lb_module, "back_off", AsyncMock()),
+    ):
+        return asyncio.run(asyncio.wait_for(check_conformance(case), 120))
 
-        @contextlib.contextmanager
-        def install_gate(gate):
-            # Every reply the transport serves waits in the gate while it is
-            # installed.
-            held["gate"] = gate
-            try:
-                yield
-            finally:
-                held["gate"] = None
 
-        async def post(url: str, **kwargs: object) -> MagicMock:
-            gate = held["gate"]
-            if gate is None:
-                return reply
-            # Every call entry posts here; a synchronous call runs this on a
-            # loop of its own.
-            async with gate.ahold():
-                return reply
+def test_load_balancer_adapter_conforms() -> None:
+    report = _report()
+    assert report.ok, report.render()
+    assert report.subject == "LoadBalancerAdapter", report.render()
 
-        transport.post = AsyncMock(side_effect=post)
 
-        from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-
-        adapter = LoadBalancerAdapter(
-            manager_ip="10.0.0.1",
-            model="conformance-model",
-            port=8123,
-            preload_model=False,
-            verbose=False,
-        )
-
-        def recorded_request() -> object:
-            call = transport.post.call_args
-            return call.kwargs.get("json") if call else None
-
-        @contextlib.contextmanager
-        def failure_mode():
-            healthy = transport.post
-            transport.post = MagicMock(side_effect=httpx.ConnectError("transport down"))
-            try:
-                yield
-            finally:
-                transport.post = healthy
-
-        @contextlib.contextmanager
-        def billed_failure_mode():
-            # A strict-mode refusal: the server counted the call.
-            healthy = transport.post
-            transport.post = MagicMock(
-                return_value=_json_response(
-                    {
-                        "model": "conformance-model",
-                        "choices": [{"message": {"content": None, "refusal": "No."}}],
-                        "usage": {"prompt_tokens": 1000, "completion_tokens": 50},
-                    }
-                )
-            )
-            try:
-                yield Usage(prompt_tokens=1000, completion_tokens=50)
-            finally:
-                transport.post = healthy
-
-        case = ChatModelConformanceCase(
-            model=adapter,
-            recorded_request=recorded_request,
-            failure_mode=failure_mode,
-            billed_failure_mode=billed_failure_mode,
-            vision_sample=Message(
-                role="user",
-                content=(
-                    TextBlock("what is in this image?"),
-                    MediaBlock("image/png", b"\xff\xd8\xffconformance-frame"),
-                ),
-            ),
-            timeout_seconds=10,
-            concurrency_gate=install_gate,
-        )
-        # The failure mode's connection error is retried once; the back-off
-        # is patched so the run spends no real time waiting.
-        with patch(f"{_MODULE}.back_off", new_callable=AsyncMock):
-            report = asyncio.run(
-                asyncio.wait_for(acheck_chat_model_conformance(case), 60)
-            )
-        assert report.ok, report.render()
-        billed = next(
-            f for f in report.findings if f.check == "billed_refusal_carries_usage"
-        )
-        assert billed.status is CheckStatus.PASSED, report.render()
-        concurrent = next(f for f in report.findings if f.check == "concurrent_calls")
-        assert concurrent.status is CheckStatus.PASSED, report.render()
-        assert "64 in flight together" in concurrent.detail, report.render()
+@pytest.mark.parametrize(
+    "row",
+    [
+        "billed_refusal_carries_usage",
+        "cut_off_maps_to_length",
+        "failure_classified",
+        "schema_carried",
+        "stop_carried",
+        "output_budget_carried",
+        "settle_answers_at_once_after_it_reads",
+        "declarations_around_settle",
+        "settle_failure_reads_again",
+        "serves_concurrent_calls",
+    ],
+)
+def test_the_rows_that_prove_this_adapter_pass_rather_than_step_aside(row: str) -> None:
+    (finding,) = [f for f in _report().findings if f.check == row]
+    assert finding.status is CheckStatus.PASSED, finding.detail

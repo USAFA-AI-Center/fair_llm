@@ -15,8 +15,11 @@ from fairlib.core.config_schemas import APIKeys, ModelSettings
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
+from fairlib.core.message import Message
+from fairlib.core.model_events import ModelRequest
 from fairlib.modules.mal import model_manager as manager_module
 from fairlib.modules.mal.model_manager import ModelManager
+from tests.modules.mal.adapter_access import adapter_of
 
 
 def _settings(models, llm_timeout=120, default_model=None, **api_keys):
@@ -629,24 +632,17 @@ def test_load_balancer_narrowed_options_exclude_derived_defaults():
     config = ModelSettings(
         provider="load_balancer",
         model_name="mistralai/Mistral-7B-Instruct-v0.3",
-        kwargs={
-            "manager_ip": "10.0.0.1",
-            "preload_model": False,
-            "generation_options": ["top_p"],
-        },
+        kwargs={"manager_ip": "10.0.0.1", "generation_options": ["top_p"]},
     )
     manager = ModelManager(_settings({"lb_narrow": config}))
 
-    from tests.modules.mal.lb_transport import patched_transport
+    model = manager.get_model("lb_narrow")
 
-    with patched_transport() as transport:
-        transport.get.return_value.json.return_value = {
-            "supported_models": ["mistralai/Mistral-7B-Instruct-v0.3"]
-        }
-        adapter = manager.get_model("lb_narrow")
-
-    assert adapter.generation_options == frozenset({"top_p"})
-    assert adapter.default_gen_kwargs == {}
+    assert model.get_model_capabilities().generation_options == frozenset({"top_p"})
+    prepared = adapter_of(model).prepare(
+        ModelRequest((Message.user("hi"),)), stream=False
+    )
+    assert set(prepared.payload["request"]) == {"model", "messages"}
 
 
 def test_load_balancer_narrowed_options_refuse_explicit_temperature():
@@ -654,11 +650,7 @@ def test_load_balancer_narrowed_options_refuse_explicit_temperature():
         provider="load_balancer",
         model_name="mistralai/Mistral-7B-Instruct-v0.3",
         temperature=0.2,
-        kwargs={
-            "manager_ip": "10.0.0.1",
-            "preload_model": False,
-            "generation_options": ["top_p"],
-        },
+        kwargs={"manager_ip": "10.0.0.1", "generation_options": ["top_p"]},
     )
     manager = ModelManager(_settings({"lb_narrow_contradiction": config}))
 
@@ -694,7 +686,7 @@ def test_rejects_credentials_in_hf_and_lb_nested_options(provider):
     if provider == "huggingface":
         kwargs["verbose"] = False
     else:
-        kwargs.update({"manager_ip": "10.0.0.1", "preload_model": False})
+        kwargs["manager_ip"] = "10.0.0.1"
     manager = ModelManager(
         _settings(
             {
@@ -829,8 +821,8 @@ def test_every_evaluation_route_builds_with_its_options(monkeypatch):
         "hf-qwen25-14b": "ChatModel",
         "hf-qwen25-7b": "ChatModel",
         "hf-gemma3-12b": "ChatModel",
-        "ollama-qwen25-14b": "OllamaAdapter",
-        "ollama-llama31-8b": "OllamaAdapter",
+        "ollama-qwen25-14b": "ChatModel",
+        "ollama-llama31-8b": "ChatModel",
         "gemini-flash": "ChatModel",
     }
 

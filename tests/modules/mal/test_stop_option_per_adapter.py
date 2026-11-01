@@ -15,6 +15,7 @@ import pytest
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.message import Message
+from tests.modules.mal.adapter_access import adapter_of, use_client
 
 _Factory = Callable[[], Tuple[Any, Callable[[], bool]]]
 
@@ -51,27 +52,18 @@ def _ollama():
     from tests.modules.mal.test_ollama_adapter import _ALL_SIGNALS, _show_adapter
 
     adapter, client = _show_adapter(_ALL_SIGNALS)
-    return adapter, lambda: bool(client.posts)
+    return adapter, lambda: any(url.endswith("/api/chat") for url, _ in client.posts)
 
 
 def _load_balancer():
-    from tests.modules.mal.lb_transport import patched_transport
+    from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+    from tests.modules.mal.lb_transport import scripted_transport
 
-    with patched_transport() as transport:
-        validate = MagicMock()
-        validate.json.return_value = {"supported_models": ["m"]}
-        transport.get.return_value = validate
-        from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-
-        adapter = LoadBalancerAdapter(
-            manager_ip="10.0.0.1",
-            model="m",
-            port=8123,
-            preload_model=False,
-            verbose=False,
-            generation_options={"max_tokens", "stop"},
-        )
-    return adapter, lambda: bool(transport.post.called)
+    adapter = LoadBalancerAdapter(
+        "10.0.0.1", "m", port=8123, generation_options={"max_tokens", "stop"}
+    )
+    transport = scripted_transport(adapter)
+    return ChatModel(adapter), lambda: bool(transport.post.called)
 
 
 _ADAPTERS = {
@@ -268,16 +260,13 @@ def _sent_load_balancer(construction, call):
         transport.post.return_value = reply
         from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
-        adapter = LoadBalancerAdapter(
-            manager_ip="10.0.0.1",
-            model="m",
-            port=8123,
-            preload_model=False,
-            verbose=False,
-            generation_options={"max_tokens", "stop"},
+        model = ChatModel(
+            LoadBalancerAdapter(
+                "10.0.0.1", "m", port=8123, generation_options={"max_tokens", "stop"}
+            ),
             options={"stop": construction},
         )
-        adapter.invoke([Message.user("hi")], **call)
+        model.invoke([Message.user("hi")], **call)
         return transport.post.call_args.kwargs["json"].get("stop")
 
 
@@ -392,7 +381,7 @@ def test_a_planner_run_on_a_model_with_a_construction_stop_keeps_it():
 
     adapter, _ = _show_adapter(_ALL_SIGNALS, options={"stop": ["END"]})
     client = _FinalAnswer(_ALL_SIGNALS)
-    adapter.client = client
+    use_client(adapter_of(adapter), client)
     planner = ReActPlanner(
         adapter,
         _registry(1),
@@ -404,30 +393,20 @@ def test_a_planner_run_on_a_model_with_a_construction_stop_keeps_it():
     assert chat["options"]["stop"] == ["END", _BOUNDARY]
 
 
-# A constructor keyword that becomes a generation default passes the same
-# option rule as an options entry, at construction.
+# A construction option passes the option rule at construction.
 
 
 @pytest.mark.parametrize("stop", ["", 5, ["a", 3]])
-def test_a_malformed_load_balancer_stop_keyword_is_refused_at_construction(stop):
-    from tests.modules.mal.lb_transport import patched_transport
+def test_a_malformed_load_balancer_stop_option_is_refused_at_construction(stop):
+    from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
-    with patched_transport() as transport:
-        validate = MagicMock()
-        validate.json.return_value = {"supported_models": ["m"]}
-        transport.get.return_value = validate
-        from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-
-        with pytest.raises(ConfigurationError, match="refuses the stop option"):
+    with pytest.raises(ConfigurationError, match="refuses the stop option"):
+        ChatModel(
             LoadBalancerAdapter(
-                manager_ip="10.0.0.1",
-                model="m",
-                port=8123,
-                preload_model=False,
-                verbose=False,
-                generation_options={"max_tokens", "stop"},
-                stop=stop,
-            )
+                "10.0.0.1", "m", port=8123, generation_options={"max_tokens", "stop"}
+            ),
+            options={"stop": stop},
+        )
 
 
 # A long stop list is refused in time linear in its length: the merge keeps
@@ -531,7 +510,7 @@ def test_a_constrained_planner_call_on_ollama_sends_format_and_no_boundary():
 
     adapter, _ = _show_adapter(_ALL_SIGNALS, options={"stop": ["END"]})
     client = _FinalAnswer(_ALL_SIGNALS)
-    adapter.client = client
+    use_client(adapter_of(adapter), client)
     step = asyncio.run(ReActPlanner(adapter, _registry(1)).aplan(HISTORY, "q"))
     assert step.text == "d"
     (chat,) = [body for url, body in client.posts if url.endswith("/api/chat")]

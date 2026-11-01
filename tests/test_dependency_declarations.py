@@ -263,7 +263,7 @@ def test_every_guard_names_an_extra_that_installs_its_package() -> None:
     for path, extra, package in _guards():
         assert isinstance(package, str), path
         names = {_normalize(name.strip()) for name in package.split(",")}
-        provided = BASE if extra is None else _extra_closure(str(extra))
+        provided = _extra_closure(str(extra))
         if not names <= provided:
             wrong.append(
                 f"{path.relative_to(ROOT)}: {extra} does not install {package}"

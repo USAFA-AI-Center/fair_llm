@@ -262,12 +262,14 @@ The current adapters are:
   takes the decoding mode (\texttt{do\_sample}); generation defaults are \texttt{ChatModel}'s
   \texttt{options}.
 \item \textbf{\texttt{OllamaAdapter}} --- connects to a locally running Ollama server for
-  locally hosted open models.
+  locally hosted open models. On its first call it reads what the served model declares from
+  the server. Generation defaults are \texttt{ChatModel}'s \texttt{options}.
 \item \textbf{\texttt{LoadBalancerAdapter}} --- connects to a \texttt{vllm\_load\_manager} service
   that distributes inference requests across one or more GPU nodes. This adapter is designed
   for shared lab or classroom infrastructure where multiple agents or users need to share a
   centralized inference backend. It validates the model against the manager's supported-models
-  endpoint at initialization and retries once on transient failures.
+  endpoint on the first call and retries once on transient failures. Generation defaults are
+  \texttt{ChatModel}'s \texttt{options}.
 \end{itemize}
 
 Every model exposes the same \texttt{invoke} / \texttt{ainvoke} / \texttt{stream} /

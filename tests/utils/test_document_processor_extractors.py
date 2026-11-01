@@ -241,7 +241,7 @@ def test_a_hostile_message_stays_typed(tmp_path):
     "raised",
     [
         DocumentProcessingError("page 3 of a.pages is torn"),
-        MissingExtraError("needs the html extra", extra="html"),
+        MissingExtraError("needs the html extra", extra="html", package="trafilatura"),
     ],
 )
 def test_the_two_typed_failures_pass_through_as_they_are(tmp_path, raised):

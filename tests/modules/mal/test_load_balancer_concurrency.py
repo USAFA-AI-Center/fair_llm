@@ -21,6 +21,7 @@ from typing import Callable, Dict, List, Optional
 import pytest
 
 from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import BudgetExceededError, DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelInvocationEvent, ModelStreamEndEvent, StreamSource
@@ -199,14 +200,9 @@ def stubs():
         stub.stop()
 
 
-def _adapter(stub: _Stub, timeout: float = 10.0) -> LoadBalancerAdapter:
-    return LoadBalancerAdapter(
-        manager_ip="127.0.0.1",
-        port=stub.port,
-        model=MODEL,
-        timeout=timeout,
-        preload_model=False,
-        verbose=False,
+def _adapter(stub: _Stub, timeout: float = 10.0) -> ChatModel:
+    return ChatModel(
+        LoadBalancerAdapter("127.0.0.1", MODEL, port=stub.port, timeout=timeout)
     )
 
 
@@ -215,7 +211,7 @@ def _request(call_id: int) -> List[Message]:
 
 
 def _call_all(
-    adapter: LoadBalancerAdapter,
+    adapter: ChatModel,
     mode: str,
     call_ids: List[int],
     bus: Optional[AgentEventBus] = None,
@@ -402,10 +398,13 @@ def test_one_invocation_event_per_concurrent_call(mode, stubs):
     adapter.bind_event_bus(bus)
     call_ids = list(range(24))
     within(10, lambda: _call_all(adapter, mode, call_ids, bus=bus))
-    assert sorted(e.request_digest for e in invocations) == sorted(
+    # A stream is accounted by its end event, and a whole call by its invocation.
+    heard_events = stream_ends if mode == "stream" else invocations
+    assert sorted(e.request_digest for e in heard_events) == sorted(
         request_digest(_request(i)) for i in call_ids
     )
     assert len(stream_ends) == (24 if mode == "stream" else 0)
+    assert len(invocations) == (0 if mode == "stream" else 24)
 
 
 @pytest.mark.parametrize("mode", MODES)

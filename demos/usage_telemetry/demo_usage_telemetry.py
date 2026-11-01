@@ -3,10 +3,10 @@
 Read the token counts, duration and stop reason an adapter attaches to a reply.
 
 Overview:
-    The demo makes one ordinary call through OllamaAdapter, which the model
-    ends on its own, then repeats it with a two-token output budget so the
-    model is cut off mid-answer. It then routes each reply on its DoneReason
-    member.
+    The demo makes one ordinary call through a ChatModel over OllamaAdapter,
+    which the model ends on its own, then repeats it with a two-token output
+    budget so the model is cut off mid-answer. It then routes each reply on its
+    DoneReason member.
 
 Teaches:
     - Message.usage: the Usage record on every reply (tokens, duration, model,
@@ -31,7 +31,7 @@ Run:
 import os
 from typing import Optional
 
-from fairlib import DoneReason, Message, OllamaAdapter, Usage
+from fairlib import ChatModel, DoneReason, Message, OllamaAdapter, Usage
 
 MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen3-vl-instruct-16k")
 
@@ -50,10 +50,10 @@ def show(usage: Optional[Usage]) -> None:
 def main() -> None:
     print(f"Model: {MODEL_NAME} via Ollama\n")
 
-    adapter = OllamaAdapter(model_name=MODEL_NAME)
+    model = ChatModel(OllamaAdapter(model_name=MODEL_NAME))
 
     print("A normal call - the reply carries what it cost and why it stopped:")
-    reply = adapter.invoke([Message.user("Name three primary colors.")])
+    reply = model.invoke([Message.user("Name three primary colors.")])
     print(f'  reply: "{reply.text}"')
     show(reply.usage)
 
@@ -61,7 +61,7 @@ def main() -> None:
         "\nThe same question with a two-token output budget - the model is cut"
         "\noff mid-answer, and the truncation is not silent:"
     )
-    truncated = adapter.invoke(
+    truncated = model.invoke(
         [Message.user("Name three primary colors.")],
         num_predict=2,
     )

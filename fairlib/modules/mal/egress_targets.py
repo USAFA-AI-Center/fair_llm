@@ -4,29 +4,10 @@
 from __future__ import annotations
 
 from typing import Optional, Sequence, Tuple
-from urllib.parse import urlparse
 
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.limits import exact_isinstance
-
-
-def _host_port_from_url(
-    url: str, default_port: Optional[int] = None
-) -> Optional[Tuple[str, int]]:
-    parsed = urlparse(url if "://" in url else f"http://{url}")
-    host = parsed.hostname
-    if not host:
-        return None
-    if parsed.port is not None:
-        port = parsed.port
-    elif parsed.scheme == "https":
-        port = 443
-    elif default_port is not None:
-        port = default_port
-    else:
-        port = 80
-    return (host.lower(), port)
 
 
 def declared_egress_for_llm(
@@ -40,20 +21,6 @@ def declared_egress_for_llm(
     """
     if exact_isinstance(llm, ChatModel):
         return llm.network_egress() or None
-    # Local imports avoid import cycles and keep adapter types in MAL.
-    from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
-
-    if isinstance(llm, OllamaAdapter):
-        api_url = getattr(llm, "api_url", None)
-        if isinstance(api_url, str):
-            target = _host_port_from_url(api_url, 11434)
-            return (target,) if target is not None else None
-    if isinstance(llm, LoadBalancerAdapter):
-        base_url = getattr(llm, "base_url", None)
-        if isinstance(base_url, str):
-            target = _host_port_from_url(base_url)
-            return (target,) if target is not None else None
     return None
 
 

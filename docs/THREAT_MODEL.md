@@ -122,8 +122,8 @@ tool results and narrow capability grants, not the role.
 The contract holds at the token level too, for the tokens a model declares.
 Every chat model declares its control-token texts (`control_token_texts`; the
 default refuses, so an undeclared adapter is never read as having none), and
-`ChatModel`, for the adapters it drives such as `HuggingFaceAdapter`, and
-`OllamaAdapter` pass every message through the same neutralizing step, which
+`ChatModel` passes every message of the adapter it drives through one
+neutralizing step, which
 writes an ASCII space after the first character of each declared text in a message's content, name and tool_call_id and in a tool
 call's id, function name and arguments (`<|im_end|>` becomes `< |im_end|>`).
 A tool output, a user input, a resumed session record or a worker reply that
@@ -134,6 +134,11 @@ with names (Qwen's `<tool_call>` and `</tool_call>`), and every added token
 when the formatter is not a template whose text the adapter can read (an
 Ollama model the server formats with a built-in `RENDERER`, or whose template
 names no control token, such as qwen3-vl's tool-response and think tags).
+Ollama reads the vocabulary from its verbose `/api/show` reply in `settle`,
+which `ChatModel` awaits on every call before the gates, so no message goes out
+before the read. A server whose reply carries no tokenizer arrays fails every
+call with `DegradedResponse` (refuse, not degrade), so it cannot serve that
+model at all.
 The hosted adapters (OpenAI, Anthropic, Gemini) declare none: their wire
 carries roles as structure. `LoadBalancerAdapter` declares none either: it
 posts OpenAI-format messages to a remote manager whose nodes apply their chat
@@ -155,16 +160,6 @@ What stays open:
   residual there is semantic. A Go template that builds a token's text
   indirectly, so the literal never occurs in it, would leave that added
   token out of the vocabulary.
-- Ollama reads the vocabulary from its verbose `/api/show` reply on the first
-  request that carries a tool turn or whose message content, read as its exact
-  text, holds `<` or `[`. A request sent before that first read whose content
-  holds neither character
-  goes out un-neutralized; every measured vocabulary text holds one of them,
-  and a vocabulary that does not makes every adapter's first request in the
-  process read. A server whose `/api/show` reply carries no tokenizer arrays
-  fails every request that needs the read with `DegradedResponse`
-  (refuse, not degrade), so it cannot run tool turns or agent runs on that
-  model.
 - `ChatModel` neutralizes every text its adapter declares, which fairlib's own
   tests prove. A declaration is compared with the model's real vocabulary by the
   conformance check `control_token_texts_complete` only when the case states

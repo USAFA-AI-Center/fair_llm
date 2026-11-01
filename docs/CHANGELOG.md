@@ -10,6 +10,20 @@ project follows Semantic Versioning 2.0.0 as
 ## [Unreleased]
 
 ### Added
+- `AbstractModelAdapter` has an optional `async def settle`, which makes the one read a model's declarations rest on and is idempotent; the default does nothing. `ChatModel` awaits it before the gates on every entry, types a raw failure of it, and a failed settle on `ainvoke` or `invoke` publishes one failed `ModelInvocationEvent` (digest `DIGEST_UNAVAILABLE`, message count 0), runs no budget accounting, so a budget out of room does not hide the failure, and publishes no `ModelRequestEvent`.
+- `ModelScenario.SETTLE_FAILURE` is the conformance scenario in which the read `settle` makes fails once and then succeeds. The row `settle_failure_reads_again` reads it, and is not applicable to an adapter that leaves the default `settle`.
+- **Breaking:** `OllamaAdapter` is an `AbstractModelAdapter` that `ChatModel` drives. Migration: `OllamaAdapter(..., options=X, capture_rendered_prompt=Y)` is `ChatModel(OllamaAdapter(...), options=X, capture_rendered_prompt=Y)`; `ModelManager().get_model(alias)` returns the `ChatModel`.
+- **Breaking:** `LoadBalancerAdapter` is an `AbstractModelAdapter` that `ChatModel` drives. Migration: `LoadBalancerAdapter(manager_ip, model=M, ...)` is `ChatModel(LoadBalancerAdapter(manager_ip, M, ...))`, with the model name as `model_name`, the second positional; `options=` and generation keywords such as `stop=` go to `ChatModel`. `preload_model=` and `verbose=` are gone.
+- `OllamaAdapter` reads `/api/show` on each adapter's first call, whatever the call carries. A server whose reply has no tokenizer arrays refuses every call with `DegradedResponse`.
+- `ModelCapabilities.tool_results` on `OllamaAdapter` is None until that read, and True or False after it.
+- A call on `OllamaAdapter` or `LoadBalancerAdapter` that an option gate would refuse reports the connection failure first when the server is down, since `settle` runs before the gates.
+- `input_media` on `OllamaAdapter` built with `vision=True` is `image/png`, `image/jpeg` and `image/webp`; a message carrying other media is refused by the media gate.
+- Constructing `LoadBalancerAdapter` does no I/O, and a model the manager does not serve is refused with `AdapterError` at the first call.
+- **Breaking:** `LoadBalancerAdapter.get_health_status` and `get_supported_models` are async. Migration: `await adapter.get_health_status()`, or `asyncio.run` from synchronous code.
+- `OllamaAdapter.network_egress` states the host URL's port, else 443 for https and 80 for http, and `LoadBalancerAdapter.network_egress` states the manager's host and port. `declared_egress_for_llm` answers through `ChatModel.network_egress()` and gives None for any other model.
+- `ChatModel` sets `ModelRequest.capture` only while a bus is bound, so with `capture_rendered_prompt=True` and nobody subscribed `OllamaAdapter` sends no render request.
+- `LoadBalancerAdapter.describe_config` carries `generation_options` as a sorted list when the constructor was given one.
+- **Breaking:** `missing_extra_error` and `MissingExtraError` require `extra` and `package`, and `MissingExtraError.extra` and `.package` are always a str. Migration: name both, and drop any check of either field for None.
 
 - `AbstractModelAdapter`, in `fairlib.core.interfaces.model_adapter`: `prepare(request, *, stream)` is pure and returns
   `PreparedRequest(payload, roles)`, and `generate(payload)` is the one transport call, yielding an optional `RenderedPrompt`, any
@@ -3543,7 +3557,7 @@ project follows Semantic Versioning 2.0.0 as
   uploads them as one artifact. `make package-smoke` checks the files in `DIST=<dir>`, or builds them the same way
   when `DIST` is empty, and installs the sdist as well as the wheel. `twine` replaces `build` in the `test` extra.
 - `MissingExtraError` is exported from `fairlib` and carries read-only `extra` (the fair-llm extra that installs the
-  missing package, None for the base install) and `package` (the missing distribution), so a caller routes on the
+  missing package) and `package` (the missing distribution), so a caller routes on the
   fields.
 - `fairlib.evaluation.load` (`run_load`, `LoadProfile`, `LoadReport` with `LoadReport.compare`, `to_dict` and
   `from_dict`; the module's `__all__` names those three) and `python -m fairlib.evaluation load run | merge |

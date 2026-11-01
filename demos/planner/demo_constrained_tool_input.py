@@ -122,8 +122,9 @@ class LabeledTemperatureTool(ConvertTemperatureTool):
 
 def build_routes() -> List[Tuple[str, AbstractChatModel]]:
     """The only place a provider is named; everything below is blind to it."""
-    ollama = OllamaAdapter(
-        model_name=OLLAMA_MODEL, timeout=300, options={"temperature": 0.0}
+    ollama = ChatModel(
+        OllamaAdapter(model_name=OLLAMA_MODEL, timeout=300),
+        options={"temperature": 0.0},
     )
     print(f"Loading {HF_MODEL} via HuggingFaceAdapter...")
     hf = ChatModel(

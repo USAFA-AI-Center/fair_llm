@@ -191,7 +191,9 @@ def test_ollama_construction_options_naming_both_are_refused():
     from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 
     with pytest.raises(ConfigurationError, match="num_predict"):
-        OllamaAdapter(model_name="m", options={"max_tokens": 4, "num_predict": 8})
+        ChatModel(
+            OllamaAdapter(model_name="m"), options={"max_tokens": 4, "num_predict": 8}
+        )
 
 
 def _declaring(names, aliases):

@@ -25,9 +25,9 @@ You will see:
     Each model's record, then its replies or typed refusals: the options each
     model was sent and the ones left out, a count cut at the stop sequence,
     and each schema's reply or the model's reason for refusing it before
-    anything is sent. tool_results can
-    change after the tool-turn request, because the Ollama model reads it from
-    its server when first needed: read the record for each decision.
+    anything is sent. tool_results reads None on the Ollama model before its
+    first call, which reads it from the server, and True or False after that:
+    read the record for each decision.
 
 Prerequisites:
     - Packages: pip install "fair-llm[gemini,local]" (add grammar so the
@@ -134,7 +134,7 @@ def build_models() -> List[Tuple[str, AbstractChatModel]]:
     return [
         (
             "vision model via Ollama",
-            OllamaAdapter(model_name=VISION_MODEL, vision=True),
+            ChatModel(OllamaAdapter(model_name=VISION_MODEL, vision=True)),
         ),
         (
             "text model via transformers",

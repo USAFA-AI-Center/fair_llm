@@ -2,62 +2,55 @@
 # test_load_balancer_adapter.py
 
 """
-Unit tests for the LoadBalancer adapter.
+Unit tests for the LoadBalancer adapter, driven through ChatModel.
 All tests script the adapter's httpx transport - no real vLLM server needed.
 """
 
 import asyncio
+import inspect
+import json
 import logging
+import socket
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
 
 from fairlib.core.budget import cost_budget_scope
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import AddedNullsRemovedEvent
 from fairlib.core.message import (
+    DoneReason,
     MediaBlock,
     Message,
     TextBlock,
 )
-from tests.modules.mal.lb_transport import patched_transport
+from fairlib.core.model_events import ModelRequest
+from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+from fairlib.modules.mal.resilience import Resilience, log_breaker_change
+from tests.modules.mal.adapter_access import adapter_of
+from tests.modules.mal.lb_transport import json_response, patched_transport
 
-# The transport stays scripted for the adapter's lifetime: construction
-# reads the supported models through it, and every call posts through it.
+# The transport stays scripted for the length of a test: a call reads the supported
+# models through it first, and posts through it.
 
 MODULE = "fairlib.modules.mal.load_balancer_adapter"
+_MODEL = "mistralai/Mistral-7B-Instruct-v0.3"
 
 
 @pytest.fixture
 def adapter_and_mocks():
-    """Create a LoadBalancerAdapter with its transport scripted for the duration of the test."""
+    """A ChatModel over a LoadBalancerAdapter, its transport scripted for the test."""
     with patched_transport() as transport:
-        # Mock validate response
-        mock_validate = MagicMock()
-        mock_validate.json.return_value = {
-            "supported_models": ["mistralai/Mistral-7B-Instruct-v0.3", "other-model"]
-        }
-        mock_validate.raise_for_status = MagicMock()
-        transport.get.return_value = mock_validate
-
-        # Mock preload response
-        mock_preload = MagicMock()
-        mock_preload.json.return_value = {"choices": [{"message": {"content": "ok"}}]}
-        mock_preload.raise_for_status = MagicMock()
-        mock_preload.status_code = 200
-        transport.post.return_value = mock_preload
-
-        from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-
-        adapter = LoadBalancerAdapter(
-            manager_ip="10.0.0.1",
-            model="mistralai/Mistral-7B-Instruct-v0.3",
-            port=8123,
-            preload_model=False,
-            verbose=False,
+        transport.get.return_value = json_response(
+            {"supported_models": [_MODEL, "other-model"]}
         )
-
-        yield adapter, transport
+        transport.post.return_value = json_response(
+            {"choices": [{"message": {"content": "ok"}}]}
+        )
+        yield ChatModel(LoadBalancerAdapter("10.0.0.1", _MODEL, port=8123)), transport
 
 
 def _success_response(content="reply"):
@@ -69,51 +62,59 @@ def _success_response(content="reply"):
     return resp
 
 
+def _posted_body(transport):
+    return transport.post.call_args.kwargs["json"]
+
+
+def _prepared_messages(adapter, messages):
+    """The wire messages prepare writes for messages."""
+    prepared = adapter_of(adapter).prepare(ModelRequest(tuple(messages)), stream=False)
+    return prepared.payload["request"]["messages"]
+
+
 # TestConstructor
 
 
 class TestConstructor:
     def test_basic_init(self, adapter_and_mocks):
         adapter, _ = adapter_and_mocks
-        assert adapter.model == "mistralai/Mistral-7B-Instruct-v0.3"
-        assert adapter.base_url == "http://10.0.0.1:8123"
+        assert adapter_of(adapter).model_name == _MODEL
+        assert adapter_of(adapter).base_url == "http://10.0.0.1:8123"
+
+    def test_the_signature_is_the_one_spelling(self):
+        assert list(inspect.signature(LoadBalancerAdapter).parameters) == [
+            "manager_ip",
+            "model_name",
+            "port",
+            "timeout",
+            "generation_options",
+        ]
+
+    def test_constructing_it_opens_no_connection(self):
+        # A connection made sits in the accept queue, even if its opener has closed it.
+        with socket.create_server(("127.0.0.1", 0)) as listener:
+            listener.settimeout(0.1)
+            ChatModel(
+                LoadBalancerAdapter("127.0.0.1", "m", port=listener.getsockname()[1])
+            )
+            with pytest.raises(TimeoutError):
+                listener.accept()
 
     def test_rejects_manager_url_credentials(self):
-        from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-
         with pytest.raises(ConfigurationError, match="without.*credentials"):
-            LoadBalancerAdapter(
-                manager_ip="user:password@manager.example",
-                model="m",
-                preload_model=False,
-                verbose=False,
-            )
+            LoadBalancerAdapter("user:password@manager.example", "m")
 
     @pytest.mark.parametrize(
         "manager_ip",
         ["%2e%2e", r"host\x", "host;rm", "host with space"],
     )
     def test_rejects_confusable_manager_hosts(self, manager_ip):
-        from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-
         with pytest.raises(ConfigurationError, match="hostname or IP"):
-            LoadBalancerAdapter(
-                manager_ip=manager_ip,
-                model="m",
-                preload_model=False,
-                verbose=False,
-            )
+            LoadBalancerAdapter(manager_ip, "m")
 
     def test_rejects_bare_ipv6_with_bracket_hint(self):
-        from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-
         with pytest.raises(ConfigurationError, match=r"\[::1\]"):
-            LoadBalancerAdapter(
-                manager_ip="::1",
-                model="m",
-                preload_model=False,
-                verbose=False,
-            )
+            LoadBalancerAdapter("::1", "m")
 
     @pytest.mark.parametrize(
         "manager_ip",
@@ -126,149 +127,51 @@ class TestConstructor:
         ],
     )
     def test_accepts_underscore_trailing_dot_and_bracketed_ipv6(self, manager_ip):
+        assert LoadBalancerAdapter(manager_ip, "m").manager_ip == manager_ip
+
+    def test_options_merge_over_the_private_defaults(self):
         with patched_transport() as transport:
-            mock_validate = MagicMock()
-            mock_validate.json.return_value = {"supported_models": ["m"]}
-            mock_validate.raise_for_status = MagicMock()
-            transport.get.return_value = mock_validate
-
-            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-
-            adapter = LoadBalancerAdapter(
-                manager_ip=manager_ip,
-                model="m",
-                preload_model=False,
-                verbose=False,
-            )
-            assert adapter.manager_ip == manager_ip
-
-    def test_rejects_unknown_constructor_option(self):
-        with pytest.raises(ConfigurationError, match="temperture"):
-            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-
-            LoadBalancerAdapter(
-                manager_ip="10.0.0.1",
-                model="m",
-                preload_model=False,
-                verbose=False,
-                temperture=0.2,
-            )
-
-    def test_model_name_alias_builds(self):
-        with patched_transport() as transport:
-            mock_validate = MagicMock()
-            mock_validate.json.return_value = {"supported_models": ["m"]}
-            mock_validate.raise_for_status = MagicMock()
-            transport.get.return_value = mock_validate
-
-            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-
-            adapter = LoadBalancerAdapter(
-                manager_ip="10.0.0.1",
-                model_name="m",
-                preload_model=False,
-                verbose=False,
-            )
-            assert adapter.model == "m"
-
-    def test_model_and_model_name_together_are_refused(self):
-        with pytest.raises(ConfigurationError, match="exactly one of 'model'"):
-            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-
-            LoadBalancerAdapter(
-                manager_ip="10.0.0.1",
-                model="m",
-                model_name="m",
-                preload_model=False,
-                verbose=False,
-            )
-
-    def test_neither_model_nor_model_name_is_refused(self):
-        with pytest.raises(ConfigurationError, match="exactly one of 'model'"):
-            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-
-            LoadBalancerAdapter(
-                manager_ip="10.0.0.1",
-                preload_model=False,
-                verbose=False,
-            )
-
-    def test_options_merge_into_generation_defaults(self):
-        with patched_transport() as transport:
-            mock_validate = MagicMock()
-            mock_validate.json.return_value = {"supported_models": ["m"]}
-            mock_validate.raise_for_status = MagicMock()
-            transport.get.return_value = mock_validate
-
-            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-
-            adapter = LoadBalancerAdapter(
-                manager_ip="10.0.0.1",
-                model="m",
-                preload_model=False,
-                verbose=False,
+            transport.get.return_value = json_response({"supported_models": ["m"]})
+            transport.post.return_value = _success_response()
+            model = ChatModel(
+                LoadBalancerAdapter("10.0.0.1", "m"),
                 options={"temperature": 0.3, "max_tokens": 128},
             )
-            assert adapter.default_gen_kwargs["temperature"] == 0.3
-            assert adapter.default_gen_kwargs["max_tokens"] == 128
+            model.invoke([Message.user("hi")])
+            model.invoke([Message.user("hi")], max_tokens=9)
+            first, second = (
+                call.kwargs["json"] for call in transport.post.call_args_list
+            )
+        assert (first["temperature"], first["max_tokens"]) == (0.3, 128)
+        assert (second["temperature"], second["max_tokens"]) == (0.3, 9)
 
     def test_options_outside_generation_options_are_refused(self):
         with pytest.raises(
             ConfigurationError,
             match="does not carry the generation option",
         ):
-            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-
-            LoadBalancerAdapter(
-                manager_ip="10.0.0.1",
-                model="m",
-                preload_model=False,
-                verbose=False,
-                generation_options=["top_p"],
+            ChatModel(
+                LoadBalancerAdapter("10.0.0.1", "m", generation_options=["top_p"]),
                 options={"temperature": 0.2},
             )
 
     def test_credential_option_is_rejected_before_config_export(self):
         with pytest.raises(ConfigurationError, match="credential.*authorization"):
-            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-
-            LoadBalancerAdapter(
-                manager_ip="10.0.0.1",
-                model="m",
-                preload_model=False,
-                verbose=False,
+            ChatModel(
+                LoadBalancerAdapter("10.0.0.1", "m"),
                 options={"temperature": {"authorization": "Bearer secret"}},
             )
 
     def test_non_str_option_key_is_rejected_as_configuration_error(self):
         with pytest.raises(ConfigurationError, match="keys must be str"):
-            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-
-            LoadBalancerAdapter(
-                manager_ip="10.0.0.1",
-                model="m",
-                preload_model=False,
-                verbose=False,
+            ChatModel(
+                LoadBalancerAdapter("10.0.0.1", "m"),
                 options={5: 1, "bogus": 1},  # type: ignore[dict-item]
             )
 
     def test_custom_port(self):
-        with patched_transport() as transport:
-            mock_validate = MagicMock()
-            mock_validate.json.return_value = {"supported_models": ["m"]}
-            mock_validate.raise_for_status = MagicMock()
-            transport.get.return_value = mock_validate
-
-            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-
-            adapter = LoadBalancerAdapter(
-                manager_ip="10.0.0.1",
-                model="m",
-                port=9999,
-                preload_model=False,
-                verbose=False,
-            )
-            assert adapter.base_url == "http://10.0.0.1:9999"
+        adapter = LoadBalancerAdapter("10.0.0.1", "m", port=9999)
+        assert adapter.base_url == "http://10.0.0.1:9999"
 
     @pytest.mark.parametrize(
         "port",
@@ -286,114 +189,124 @@ class TestConstructor:
         ],
     )
     def test_a_port_that_is_not_an_int_from_1_to_65535_is_refused(self, port):
-        from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-
-        with patched_transport() as transport:
-            transport.get.side_effect = AssertionError("no request may be sent")
-            with pytest.raises(ConfigurationError, match="port"):
-                LoadBalancerAdapter(
-                    manager_ip="10.0.0.1",
-                    model="m",
-                    port=port,
-                    preload_model=False,
-                    verbose=False,
-                )
-            transport.get.assert_not_called()
+        with pytest.raises(ConfigurationError, match="port"):
+            LoadBalancerAdapter("10.0.0.1", "m", port=port)
 
     @pytest.mark.parametrize("port", [1, 65535])
     def test_the_port_range_ends_are_accepted(self, port):
-        with patched_transport() as transport:
-            transport.get.return_value = MagicMock(
-                json=MagicMock(return_value={"supported_models": ["m"]})
-            )
-
-            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-
-            adapter = LoadBalancerAdapter(
-                manager_ip="10.0.0.1",
-                model="m",
-                port=port,
-                preload_model=False,
-                verbose=False,
-            )
+        adapter = LoadBalancerAdapter("10.0.0.1", "m", port=port)
         assert adapter.base_url == f"http://10.0.0.1:{port}"
 
-    def test_default_gen_kwargs(self, adapter_and_mocks):
-        adapter, _ = adapter_and_mocks
-        assert "temperature" in adapter.default_gen_kwargs
-        assert "max_tokens" in adapter.default_gen_kwargs
+    def test_a_call_naming_no_option_sends_the_private_defaults(
+        self, adapter_and_mocks
+    ):
+        adapter, transport = adapter_and_mocks
+        adapter.invoke([Message.user("hi")])
+        body = _posted_body(transport)
+        assert (body["temperature"], body["max_tokens"]) == (0.7, 512)
 
-    def test_custom_gen_kwargs(self):
+
+class TestNetworkEgress:
+    def test_it_states_the_manager_it_was_built_with(self):
+        adapter = LoadBalancerAdapter("10.0.0.5", "m", port=9000)
+        assert adapter.network_egress() == (("10.0.0.5", 9000),)
+
+    def test_an_ipv6_manager_is_stated_without_its_brackets(self):
+        assert LoadBalancerAdapter("[::1]", "m").network_egress() == (("::1", 8123),)
+
+
+class TestSettle:
+    def test_the_first_call_reads_the_supported_models_and_later_calls_do_not(
+        self, adapter_and_mocks
+    ):
+        adapter, transport = adapter_and_mocks
+        assert transport.get.call_count == 0
+        adapter.invoke([Message.user("hi")])
+        adapter.invoke([Message.user("hi")])
+        assert transport.get.call_count == 1
+        assert transport.get.call_args.args[0].endswith("/supported_models")
+        assert transport.post.call_count == 2
+
+    def test_an_unsupported_model_is_refused_at_the_first_call_and_not_kept(self):
         with patched_transport() as transport:
-            mock_validate = MagicMock()
-            mock_validate.json.return_value = {"supported_models": ["m"]}
-            mock_validate.raise_for_status = MagicMock()
-            transport.get.return_value = mock_validate
-
-            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-
-            adapter = LoadBalancerAdapter(
-                manager_ip="10.0.0.1",
-                model="m",
-                preload_model=False,
-                verbose=False,
-                temperature=0.3,
-                max_tokens=1024,
+            transport.get.return_value = json_response(
+                {"supported_models": ["other-model"]}
             )
-            assert adapter.default_gen_kwargs["temperature"] == 0.3
-            assert adapter.default_gen_kwargs["max_tokens"] == 1024
+            transport.post.return_value = _success_response()
+            model = ChatModel(LoadBalancerAdapter("10.0.0.1", "unsupported-model"))
+            with pytest.raises(AdapterError, match="not in the supported") as caught:
+                model.invoke([Message.user("hi")])
+            assert caught.value.provider == "load_balancer"
+            assert not transport.post.called
+            # The manager comes to serve it, and the next call reads again.
+            transport.get.return_value = json_response(
+                {"supported_models": ["unsupported-model"]}
+            )
+            assert model.invoke([Message.user("hi")]).text == "reply"
+            assert transport.get.call_count == 2
 
-    def test_validation_fails_unsupported_model(self):
-        with patched_transport() as transport:
-            mock_response = MagicMock()
-            mock_response.json.return_value = {"supported_models": ["other-model"]}
-            mock_response.raise_for_status = MagicMock()
-            transport.get.return_value = mock_response
-
-            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-
-            with pytest.raises(AdapterError, match="not in the supported models"):
-                LoadBalancerAdapter(
-                    manager_ip="10.0.0.1",
-                    model="unsupported-model",
-                    verbose=False,
-                    preload_model=False,
-                )
-
-    def test_validation_connection_error(self):
+    def test_a_manager_that_cannot_be_reached_is_typed_and_not_kept(self):
         with patched_transport() as transport:
             transport.get.side_effect = httpx.ConnectError("refused")
+            transport.post.return_value = _success_response()
+            model = ChatModel(LoadBalancerAdapter("10.0.0.1", "m"))
+            with pytest.raises(DegradedResponse) as caught:
+                model.invoke([Message.user("hi")])
+            assert caught.value.kind is DegradedResponse.Kind.CONNECTION
+            assert caught.value.provider == "load_balancer"
+            assert not transport.post.called
+            transport.get.side_effect = None
+            transport.get.return_value = json_response({"supported_models": ["m"]})
+            assert model.invoke([Message.user("hi")]).text == "reply"
+            assert transport.get.call_count == 2
 
-            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+    def test_the_read_runs_under_the_adapters_deadline(self):
+        async def never_answers(url, **kwargs):
+            await asyncio.sleep(5)
 
+        with patched_transport() as transport:
+            transport.get.side_effect = never_answers
+            model = ChatModel(LoadBalancerAdapter("10.0.0.1", "m", timeout=0.05))
+            with pytest.raises(DegradedResponse) as caught:
+                asyncio.run(asyncio.wait_for(model.ainvoke([Message.user("hi")]), 2))
+        assert caught.value.kind is DegradedResponse.Kind.TIMEOUT
+
+    def test_a_health_read_works_while_the_breaker_is_open(self, breaker_settings):
+        breaker_settings(enabled=True, failure_threshold=1)
+        with patched_transport() as transport:
+            transport.get.return_value = json_response({"supported_models": ["m"]})
+            transport.post.side_effect = httpx.ReadError("connection reset")
+            raw = LoadBalancerAdapter("10.0.0.1", "m", timeout=10.0)
+            raw._resilience = Resilience(
+                provider="load_balancer", timeout=10.0, emit=log_breaker_change
+            )
+            model = ChatModel(raw)
             with pytest.raises(DegradedResponse):
-                LoadBalancerAdapter(
-                    manager_ip="10.0.0.1",
-                    model="any",
-                    verbose=False,
-                    preload_model=False,
-                )
+                model.invoke([Message.user("hi")])
+            with pytest.raises(DegradedResponse) as caught:
+                model.invoke([Message.user("hi")])
+            assert caught.value.kind is DegradedResponse.Kind.CIRCUIT_OPEN
+            transport.get.return_value = json_response({"nodes": 3})
+            health = asyncio.run(asyncio.wait_for(raw.get_health_status(), 5))
+        assert health == {"nodes": 3}
 
 
-# TestMessagesToApiFormat
+# TestPreparedMessages
 
 
-class TestMessagesToApiFormat:
+class TestPreparedMessages:
     def test_basic_messages(self, adapter_and_mocks):
         adapter, _ = adapter_and_mocks
         msgs = [
             Message.system("Be helpful"),
             Message.user("Hello"),
         ]
-        result = adapter._messages_to_api_format(msgs)
-        assert result == [
+        assert _prepared_messages(adapter, msgs) == [
             {"role": "system", "content": "Be helpful"},
             {"role": "user", "content": "Hello"},
         ]
 
     def test_a_tool_message_is_refused_not_remapped(self, adapter_and_mocks):
-        from fairlib.core.errors import ConfigurationError
-
         adapter, _ = adapter_and_mocks
         for tool_call_id in ("c1", None):
             msgs = [
@@ -401,13 +314,11 @@ class TestMessagesToApiFormat:
                 Message.tool_result(tool_call_id, "result"),
             ]
             with pytest.raises(ConfigurationError, match="tool_results"):
-                adapter._messages_to_api_format(msgs)
+                adapter.invoke(msgs)
 
     def test_a_late_system_message_is_refused_naming_the_adapter(
         self, adapter_and_mocks
     ):
-        from fairlib.core.errors import ConfigurationError
-
         adapter, mocks = adapter_and_mocks
         msgs = [
             Message.user("U"),
@@ -420,22 +331,22 @@ class TestMessagesToApiFormat:
             adapter.invoke(msgs)
 
     def test_load_balancer_carries_a_leading_system_run(self, adapter_and_mocks):
-        adapter, _ = adapter_and_mocks
-        result = adapter._messages_to_api_format(
+        adapter, transport = adapter_and_mocks
+        adapter.invoke(
             [
                 Message.system("Sys-A"),
                 Message.system("Sys-B"),
                 Message.user("U"),
             ]
         )
-        assert [m["role"] for m in result] == ["system", "system", "user"]
+        roles = [m["role"] for m in _posted_body(transport)["messages"]]
+        assert roles == ["system", "system", "user"]
 
     def test_optional_fields_excluded_when_none(self, adapter_and_mocks):
         adapter, _ = adapter_and_mocks
-        msgs = [Message.user("hi")]
-        result = adapter._messages_to_api_format(msgs)
-        assert "tool_call_id" not in result[0]
-        assert "name" not in result[0]
+        (entry,) = _prepared_messages(adapter, [Message.user("hi")])
+        assert "tool_call_id" not in entry
+        assert "name" not in entry
 
 
 # TestInvoke
@@ -539,9 +450,10 @@ class TestStream:
         adapter, transport = adapter_and_mocks
         transport.post.return_value = _success_response("full response")
 
-        results = list(adapter.stream([Message.user("hi")]))
-        assert len(results) == 1
-        assert results[0].text == "full response"
+        text, closing = list(adapter.stream([Message.user("hi")]))
+        assert text.text == "full response"
+        assert closing.text == ""
+        assert closing.usage.done_reason is DoneReason.OTHER
 
 
 # TestAStream
@@ -558,9 +470,9 @@ class TestAStream:
                 results.append(msg)
             return results
 
-        results = asyncio.run(_run())
-        assert len(results) == 1
-        assert results[0].text == "async stream"
+        text, closing = asyncio.run(_run())
+        assert text.text == "async stream"
+        assert closing.usage.done_reason is DoneReason.OTHER
 
 
 # TestGetModelCapabilities
@@ -615,7 +527,7 @@ class TestRetryLogic:
 
     def test_503_retry_honors_bounded_retry_after(self, adapter_and_mocks):
         adapter, transport = adapter_and_mocks
-        adapter.timeout = 120.0
+        adapter_of(adapter).timeout = 120.0
         mock_503 = MagicMock()
         mock_503.status_code = 503
         mock_503.json.return_value = {"error": "queue full"}
@@ -686,19 +598,18 @@ class TestRetryLogic:
         assert ei.value.raw_output is not None
         assert len(ei.value.raw_output) <= RAW_OUTPUT_CHARS
 
-    def test_the_retry_warning_bounds_the_transport_error_body(
+    def test_the_retry_line_bounds_the_transport_error_body(
         self, adapter_and_mocks, caplog
     ):
         from fairlib.modules.mal.schema_dialects import RAW_OUTPUT_CHARS
 
         adapter, transport = adapter_and_mocks
-        adapter.verbose = True
         failing = MagicMock()
         failing.status_code = 503
         failing.json.return_value = {"error": "E" * 1_000_000}
         failing.headers = {}
         transport.post.side_effect = [failing, failing]
-        caplog.set_level(logging.WARNING)
+        caplog.set_level(logging.INFO)
         with patch(f"{MODULE}.back_off", new_callable=AsyncMock):
             with pytest.raises(DegradedResponse):
                 adapter.invoke([Message.user("hi")])
@@ -732,7 +643,7 @@ class TestRetryLogic:
         self, adapter_and_mocks
     ):
         adapter, transport = adapter_and_mocks
-        adapter.timeout = 30.0
+        adapter_of(adapter).timeout = 30.0
         mock_503 = MagicMock()
         mock_503.status_code = 503
         mock_503.json.return_value = {"error": "queue full"}
@@ -859,7 +770,7 @@ class TestHealthAndModels:
         mock_response.raise_for_status = MagicMock()
         transport.get.return_value = mock_response
 
-        result = adapter.get_health_status()
+        result = asyncio.run(adapter_of(adapter).get_health_status())
         assert result["status"] == "healthy"
 
     def test_get_supported_models(self, adapter_and_mocks):
@@ -869,22 +780,33 @@ class TestHealthAndModels:
         mock_response.raise_for_status = MagicMock()
         transport.get.return_value = mock_response
 
-        result = adapter.get_supported_models()
+        result = asyncio.run(adapter_of(adapter).get_supported_models())
         assert result == ["model-a", "model-b"]
 
 
-def test_describe_config_exports_endpoint_and_generation_kwargs(adapter_and_mocks):
+def test_describe_config_states_declared_generation_options_as_a_sorted_list():
+    adapter = LoadBalancerAdapter(
+        "10.0.0.1", "m", generation_options={"temperature", "max_tokens", "stop"}
+    )
+    assert adapter.describe_config().adapter_kwargs == {
+        "manager_ip": "10.0.0.1",
+        "port": 8123,
+        "generation_options": ["max_tokens", "stop", "temperature"],
+    }
+
+
+def test_describe_config_states_no_generation_options_when_none_was_declared():
+    adapter = LoadBalancerAdapter("10.0.0.1", "m")
+    assert "generation_options" not in adapter.describe_config().adapter_kwargs
+
+
+def test_describe_config_exports_the_endpoint(adapter_and_mocks):
     adapter, _ = adapter_and_mocks
     described = adapter.describe_config()
     assert described.model_name == "mistralai/Mistral-7B-Instruct-v0.3"
     assert described.adapter == "LoadBalancerAdapter"
     assert described.provider == "load_balancer"
-    kwargs = described.adapter_kwargs
-    assert kwargs["manager_ip"] == "10.0.0.1"
-    assert kwargs["port"] == 8123
-    assert "temperature" in kwargs
-    assert "max_tokens" in kwargs
-    assert "verbose" not in kwargs
+    assert described.adapter_kwargs == {"manager_ip": "10.0.0.1", "port": 8123}
 
 
 class TestMalformedManagerBodies:
@@ -894,14 +816,14 @@ class TestMalformedManagerBodies:
         adapter, transport = adapter_and_mocks
         transport.get.return_value.json.return_value = ["not", "an", "object"]
         with pytest.raises(DegradedResponse) as info:
-            adapter.get_supported_models()
+            asyncio.run(adapter_of(adapter).get_supported_models())
         assert info.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
 
     def test_health_body_that_is_not_json(self, adapter_and_mocks):
         adapter, transport = adapter_and_mocks
         transport.get.return_value.json.side_effect = TypeError("boom")
         with pytest.raises(DegradedResponse) as info:
-            adapter.get_health_status()
+            asyncio.run(adapter_of(adapter).get_health_status())
         assert info.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
 
     def test_chat_body_that_is_a_scalar(self, adapter_and_mocks):
@@ -919,18 +841,16 @@ class TestMalformedManagerBodies:
         adapter, transport = adapter_and_mocks
         transport.get.return_value.json.return_value = {"supported_models": 12345}
         with pytest.raises(DegradedResponse) as info:
-            adapter.get_supported_models()
+            asyncio.run(adapter_of(adapter).get_supported_models())
         assert info.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
 
 
 def test_images_are_refused_on_the_typed_channel(adapter_and_mocks):
     # The balancer's vLLM payload has no image path, so a message
     # carrying images is refused rather than silently flattened to text.
-    from fairlib.core.errors import ConfigurationError
-
     adapter, _ = adapter_and_mocks
-    with pytest.raises(ConfigurationError, match="vision"):
-        adapter._messages_to_api_format(
+    with pytest.raises(ConfigurationError, match="input_media does not declare"):
+        adapter.invoke(
             [
                 Message(
                     role="user",
@@ -942,22 +862,7 @@ def test_images_are_refused_on_the_typed_channel(adapter_and_mocks):
 
 class TestGenerationOptionDeclaration:
     def _build(self, **kwargs):
-        with patched_transport() as transport:
-            validate = MagicMock()
-            validate.json.return_value = {
-                "supported_models": ["mistralai/Mistral-7B-Instruct-v0.3"]
-            }
-            validate.raise_for_status = MagicMock()
-            transport.get.return_value = validate
-            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-
-            return LoadBalancerAdapter(
-                manager_ip="10.0.0.1",
-                model="mistralai/Mistral-7B-Instruct-v0.3",
-                preload_model=False,
-                verbose=False,
-                **kwargs,
-            )
+        return LoadBalancerAdapter("10.0.0.1", _MODEL, **kwargs)
 
     def test_a_name_outside_the_vocabulary_is_refused_at_construction(self):
         with pytest.raises(ConfigurationError, match="'repetition_penalty'"):
@@ -981,36 +886,10 @@ class TestGenerationOptionDeclaration:
         assert record.generation_options == frozenset({"temperature", "max_tokens"})
         assert adapter.get_model_capabilities() is record
 
-    def test_narrowed_options_exclude_unrequested_generation_defaults(self):
+    def test_narrowed_options_exclude_the_private_defaults(self):
         adapter = self._build(generation_options=["top_p"])
-
-        assert adapter.default_gen_kwargs == {}
-
-    def test_preload_omits_max_tokens_when_not_declared(self):
-        with patched_transport() as transport:
-            validate = MagicMock()
-            validate.json.return_value = {
-                "supported_models": ["mistralai/Mistral-7B-Instruct-v0.3"]
-            }
-            validate.raise_for_status = MagicMock()
-            transport.get.return_value = validate
-            preload = MagicMock()
-            preload.json.return_value = {"choices": [{"message": {"content": "ok"}}]}
-            preload.raise_for_status = MagicMock()
-            preload.status_code = 200
-            transport.post.return_value = preload
-            from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-
-            LoadBalancerAdapter(
-                manager_ip="10.0.0.1",
-                model="mistralai/Mistral-7B-Instruct-v0.3",
-                generation_options=["top_p"],
-                preload_model=True,
-                verbose=False,
-            )
-            payload = transport.post.call_args.kwargs["json"]
-            assert "max_tokens" not in payload
-            assert set(payload) == {"model", "messages"}
+        prepared = adapter.prepare(ModelRequest((Message.user("hi"),)), stream=False)
+        assert set(prepared.payload["request"]) == {"model", "messages"}
 
 
 # TestStreamBudget
@@ -1046,8 +925,52 @@ class TestStreamBudget:
 
 def test_the_load_balancer_declares_no_provider_names(adapter_and_mocks):
     adapter, transport = adapter_and_mocks
-    assert type(adapter).provider_option_names == frozenset()
+    assert type(adapter_of(adapter)).provider_option_names == frozenset()
     with pytest.raises(ConfigurationError, match="does not accept") as caught:
         adapter.invoke([Message.user("hi")], best_of="value-q7")
     assert "value-q7" not in str(caught.value)
     assert not transport.post.called
+
+
+class TestReplyReading:
+    def test_a_reply_with_no_finish_reason_still_states_its_done_reason(
+        self, adapter_and_mocks
+    ):
+        adapter, transport = adapter_and_mocks
+        transport.post.return_value = _success_response("hello")
+        reply = adapter.invoke([Message.user("hi")])
+        assert reply.usage.done_reason is DoneReason.OTHER
+
+    def test_a_reply_cut_at_the_output_limit_states_length(self, adapter_and_mocks):
+        adapter, transport = adapter_and_mocks
+        transport.post.return_value = json_response(
+            {"choices": [{"message": {"content": "cu"}, "finish_reason": "length"}]}
+        )
+        reply = adapter.invoke([Message.user("hi")])
+        assert reply.text == "cu"
+        assert reply.usage.done_reason is DoneReason.LENGTH
+
+    def test_removed_nulls_are_published_on_the_bound_bus(self):
+        schema = {
+            "type": "object",
+            "properties": {"a": {"type": "string"}, "b": {"type": "string"}},
+            "required": ["a"],
+            "additionalProperties": False,
+        }
+        heard = []
+        bus = AgentEventBus()
+        bus.subscribe(AddedNullsRemovedEvent, heard.append)
+        with patched_transport() as transport:
+            transport.get.return_value = json_response({"supported_models": ["m"]})
+            transport.post.return_value = _success_response('{"a": "x", "b": null}')
+            model = ChatModel(
+                LoadBalancerAdapter(
+                    "10.0.0.1", "m", generation_options=["response_schema"]
+                )
+            )
+            model.bind_event_bus(bus)
+            reply = model.invoke([Message.user("hi")], response_schema=schema)
+            body = _posted_body(transport)
+        assert json.loads(reply.text) == {"a": "x"}
+        assert body["response_format"]["type"] == "json_schema"
+        assert [event.paths for event in heard] == [("#/b",)]

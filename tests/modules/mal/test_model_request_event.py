@@ -25,10 +25,8 @@ from fairlib.core.chat_model import ChatModel
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelInvocationEvent, ModelRequestEvent
 from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.message import (
-    Message,
-    ToolCallBlock,
-)
+from fairlib.core.message import Message
+from tests.modules.mal.adapter_access import adapter_of, use_client
 
 CONVERSATION = [
     Message.system("You are a test agent."),
@@ -38,6 +36,9 @@ CONVERSATION = [
 ]
 
 ROLES = ("system", "user", "assistant", "user")
+
+# What a captured payload holds of CONVERSATION when the server renders nothing.
+_WHAT_IS_ASKED = '"content": "What is 2 + 3?"'
 
 
 def _bounded(coroutine: Any) -> Any:
@@ -87,9 +88,10 @@ def _gemini():
     return ChatModel(_make(ModelScenario.REPLY))
 
 
-def _ollama(**kwargs):
+def _ollama(capture_rendered_prompt=False, options=None, **kwargs):
     pytest.importorskip("httpx")
     from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+    from tests.modules.mal.test_ollama_adapter import _PLAIN_SHOW
 
     adapter = OllamaAdapter(model_name="request-llama", **kwargs)
     reply = MagicMock()
@@ -108,7 +110,7 @@ def _ollama(**kwargs):
 
     show = MagicMock()
     show.raise_for_status = MagicMock()
-    show.json.return_value = {"capabilities": ["completion"], "template": ""}
+    show.json.return_value = _PLAIN_SHOW
 
     async def post(url, json):
         if url.endswith("/api/show"):
@@ -117,8 +119,11 @@ def _ollama(**kwargs):
 
     client = MagicMock()
     client.post = AsyncMock(side_effect=post)
-    adapter.client = client
-    return adapter, client
+    use_client(adapter, client)
+    model = ChatModel(
+        adapter, options=options, capture_rendered_prompt=capture_rendered_prompt
+    )
+    return model, client
 
 
 def _chat_posts(client) -> list:
@@ -165,31 +170,21 @@ def _huggingface(
 
 
 def _load_balancer():
-    from tests.modules.mal.lb_transport import patched_transport
+    from tests.modules.mal.lb_transport import json_response, patched_transport
 
     stack = contextlib.ExitStack()
     transport = stack.enter_context(patched_transport())
-    listing = MagicMock()
-    listing.json.return_value = {"supported_models": ["lb-model"]}
-    transport.get.return_value = listing
-    reply = MagicMock()
-    reply.status_code = 200
-    reply.json.return_value = {
-        "choices": [{"message": {"content": "5"}, "finish_reason": "stop"}],
-        "usage": {"prompt_tokens": 9, "completion_tokens": 1},
-    }
-    transport.post.return_value = reply
+    transport.get.return_value = json_response({"supported_models": ["lb-model"]})
+    transport.post.return_value = json_response(
+        {
+            "choices": [{"message": {"content": "5"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 9, "completion_tokens": 1},
+        }
+    )
 
     from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
-    adapter = LoadBalancerAdapter(
-        manager_ip="10.0.0.1",
-        model="lb-model",
-        port=8123,
-        preload_model=False,
-        verbose=False,
-    )
-    return adapter, stack
+    return ChatModel(LoadBalancerAdapter("10.0.0.1", "lb-model", port=8123)), stack
 
 
 def _call_openai():
@@ -347,7 +342,7 @@ class TestRenderedPrompt:
         assert second.kwargs["json"]["options"] == {"seed": 7}
 
     def test_ollama_render_request_is_under_the_call_deadline(self, caplog):
-        adapter, client = _ollama(capture_rendered_prompt=True, timeout=0.05)
+        adapter, client = _ollama(capture_rendered_prompt=True, timeout=0.5)
         requests, _ = _bound(adapter)
         answer = client.post.side_effect
 
@@ -359,7 +354,7 @@ class TestRenderedPrompt:
         client.post.side_effect = slow_render
         reply = asyncio.run(adapter.ainvoke(CONVERSATION))
         assert reply.text == "5"
-        assert requests[0].rendered is None
+        assert _WHAT_IS_ASKED in requests[0].rendered
         assert "did not render the prompt" in caplog.text
 
     def test_ollama_without_render_support_is_asked_once(self, caplog):
@@ -376,7 +371,7 @@ class TestRenderedPrompt:
         asyncio.run(adapter.ainvoke(CONVERSATION))
         asyncio.run(adapter.ainvoke(CONVERSATION))
         assert len(_chat_posts(client)) == 3
-        assert [event.rendered for event in requests] == [None, None]
+        assert all(_WHAT_IS_ASKED in event.rendered for event in requests)
         assert caplog.text.count("without the rendered prompt text") == 1
 
     def test_ollama_capture_without_a_bus_sends_no_render_request(self):
@@ -402,7 +397,7 @@ class TestRenderedPrompt:
         from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 
         with pytest.raises(ConfigurationError, match="capture_rendered_prompt"):
-            OllamaAdapter(model_name="m", capture_rendered_prompt="yes")
+            ChatModel(OllamaAdapter(model_name="m"), capture_rendered_prompt="yes")
 
 
 class TestEmitRequestSafety:
@@ -466,7 +461,7 @@ def test_every_call_path_publishes_exactly_one_request_event(factory, roles, pat
 
 @pytest.mark.parametrize("path", sorted(_PATHS))
 def test_every_ollama_call_path_publishes_exactly_one_request_event(path):
-    adapter, _ = _ollama()
+    adapter, client = _ollama()
     requests, _ = _bound(adapter)
     stream_reply = MagicMock()
     stream_reply.raise_for_status = MagicMock()
@@ -481,7 +476,7 @@ def test_every_ollama_call_path_publishes_exactly_one_request_event(path):
     async def stream(method, url, json):
         yield stream_reply
 
-    adapter.client.stream = stream
+    client.stream = stream
     _PATHS[path](adapter)
     assert len(requests) == 1
     assert requests[0].roles == ROLES
@@ -577,76 +572,58 @@ def test_every_huggingface_call_path_publishes_exactly_one_request_event(path):
     assert requests[0].roles == ROLES
 
 
-def _ollama_with_open_breaker(breaker_settings):
-    from fairlib.modules.mal.resilience import Resilience
+def _ollama_with_open_breaker(breaker_settings, settled=True):
+    from fairlib.modules.mal.resilience import Resilience, log_breaker_change
 
-    adapter, client = _ollama(capture_rendered_prompt=True)
+    model, client = _ollama(capture_rendered_prompt=True)
+    adapter = adapter_of(model)
     breaker_settings(enabled=True, failure_threshold=1, cooldown_seconds=30.0)
-    adapter._resilience = Resilience(provider="ollama", emit=adapter._emit_event)
-    registry = adapter._resilience._breaker_registry
-    registry.get("ollama").record_failure("ollama")
-    # The /api/show read settled on an earlier tool-turn request, so the
-    # render is the only request the open breaker could have skipped.
-    adapter._tool_results = False
-    return adapter, client, registry
+    adapter._resilience = Resilience(provider="ollama", emit=log_breaker_change)
+    if settled:
+        # The /api/show read has run, so the render is the only request the open
+        # breaker could have skipped.
+        _bounded(adapter.settle())
+        client.post.reset_mock()
+    adapter._resilience._breaker_registry.get("ollama").record_failure("ollama")
+    return model, client
 
 
 class TestOllamaRenderUnderTheBreaker:
     def test_an_open_breaker_skips_the_render_request(self, breaker_settings):
         from fairlib.core.errors import DegradedResponse
 
-        adapter, client, _ = _ollama_with_open_breaker(breaker_settings)
-        requests, _ = _bound(adapter)
+        model, client = _ollama_with_open_breaker(breaker_settings)
+        requests, _ = _bound(model)
         with pytest.raises(DegradedResponse):
-            asyncio.run(adapter.ainvoke(CONVERSATION))
+            asyncio.run(model.ainvoke(CONVERSATION))
         assert client.post.await_count == 0
         assert len(requests) == 1
-        assert requests[0].rendered is None
+        assert _WHAT_IS_ASKED in requests[0].rendered
 
     def test_an_open_breaker_before_the_first_read_sends_nothing(
         self, breaker_settings
     ):
-        """A tool-turn request on a cold adapter needs the read, and the breaker refuses it."""
+        """A first call needs the read, and the breaker refuses it before any event."""
         from fairlib.core.errors import DegradedResponse
 
-        adapter, client, _ = _ollama_with_open_breaker(breaker_settings)
-        adapter._tool_results = None
-        requests, _ = _bound(adapter)
-        call = {
-            "id": "c1",
-            "type": "function",
-            "function": {"name": "calc", "arguments": {"expression": "2+3"}},
-        }
-        tool_turn = [
-            Message.system("S"),
-            Message.user("What is 2 + 3?"),
-            Message(
-                role="assistant",
-                content=(
-                    ToolCallBlock(
-                        call["id"],
-                        call["function"]["name"],
-                        call["function"]["arguments"],
-                    ),
-                ),
-            ),
-            Message.tool_result("c1", "5"),
-            Message.user("Continue."),
-        ]
+        model, client = _ollama_with_open_breaker(breaker_settings, settled=False)
+        requests, _ = _bound(model)
         with pytest.raises(DegradedResponse) as caught:
-            asyncio.run(adapter.ainvoke(tool_turn))
+            asyncio.run(model.ainvoke(CONVERSATION))
         assert caught.value.kind is DegradedResponse.Kind.CIRCUIT_OPEN
         assert client.post.await_count == 0
         assert requests == []
-        assert adapter._tool_results is None
+        assert model.get_model_capabilities().tool_results is None
 
     def test_a_closed_breaker_still_renders(self, breaker_settings):
-        from fairlib.modules.mal.resilience import Resilience
+        from fairlib.modules.mal.resilience import Resilience, log_breaker_change
 
-        adapter, client = _ollama(capture_rendered_prompt=True)
+        model, client = _ollama(capture_rendered_prompt=True)
         breaker_settings(enabled=True)
-        adapter._resilience = Resilience(provider="ollama", emit=adapter._emit_event)
-        requests, _ = _bound(adapter)
-        asyncio.run(adapter.ainvoke(CONVERSATION))
+        adapter_of(model)._resilience = Resilience(
+            provider="ollama", emit=log_breaker_change
+        )
+        requests, _ = _bound(model)
+        asyncio.run(model.ainvoke(CONVERSATION))
         assert len(_chat_posts(client)) == 2
         assert requests[0].rendered == "<|system|>S<|user|>U<|assistant|>"

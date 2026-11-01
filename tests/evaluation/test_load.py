@@ -620,8 +620,7 @@ def test_the_load_balancer_on_a_loopback_manager_holds_every_invariant(level, tm
             "    provider: load_balancer\n"
             f"    model_name: {MODEL}\n"
             "    kwargs:\n"
-            f"      {{manager_ip: 127.0.0.1, port: {stub.port}, timeout: 10, "
-            "preload_model: false, verbose: false}\n",
+            f"      {{manager_ip: 127.0.0.1, port: {stub.port}, timeout: 10}}\n",
             encoding="utf-8",
         )
         out = tmp_path / "out"

@@ -73,7 +73,7 @@ logger = get_logger(__name__)
 _DIGEST_BYTES = 16
 
 DIGEST_UNAVAILABLE = "unavailable"
-"""The request_digest of a request that cannot be serialized."""
+"""The request_digest of a request that cannot be serialized or was never built."""
 
 
 def request_digest(messages: Sequence[Message]) -> str:

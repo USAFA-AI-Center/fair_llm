@@ -81,7 +81,12 @@ from fairlib.core.model_events import (
     ToolCallDelta,
     UsageDelta,
 )
-from fairlib.core.model_invocation import request_digest, resolve_model_identity
+from fairlib.core.model_invocation import (
+    DIGEST_UNAVAILABLE,
+    ModelInvocation,
+    request_digest,
+    resolve_model_identity,
+)
 from fairlib.core.tool_declarations import checked_egress_pairs
 from fairlib.core.types import ModelCapabilities, ModelDescription
 
@@ -221,6 +226,13 @@ class ChatModel(AbstractChatModel):
     Message per text or thinking delta, one with no content per UsageDelta, and a
     last chunk with the usage and any tool calls.
 
+    Every call first awaits the adapter's settle, so the gates read what it settled.
+    A raw failure of it becomes a provider-tagged DegradedResponse of its kind. A
+    failed settle on ainvoke or invoke publishes one failed ModelInvocationEvent with
+    the digest DIGEST_UNAVAILABLE and a message count of 0, publishes no
+    ModelRequestEvent, and runs no budget accounting, so a budget out of room does
+    not hide the failure.
+
     The gates run on every entry before prepare, in this order: the context-window
     warning, the capability gate, the option rule over the run's and the call's
     options and the adapter's declared provider names and synonyms, the response
@@ -240,7 +252,9 @@ class ChatModel(AbstractChatModel):
 
     capture_rendered_prompt, off by default, makes ModelRequestEvent.rendered carry
     the text the adapter renders, or else its prepared payload as JSON text, so
-    capture works on every adapter, remote included.
+    capture works on every adapter, remote included. ModelRequest.capture is True only
+    while a bus is bound, since with no bus nobody reads the text and an adapter that
+    renders would send a request for nothing.
 
     An adapter has no bus: a FairlibEvent its generate yields is published on every
     bound bus and reaches no caller.
@@ -332,6 +346,20 @@ class ChatModel(AbstractChatModel):
         A tools keyword holds the ToolSpec entries of ModelRequest.tools, and is
         refused on a model that does not declare tool_calling.
         """
+        try:
+            await self._adapter_settled()
+        except FairlibError as failure:
+            # No request was built and messages has passed no gate, so the block
+            # is given none of them to read. Nothing was sent, so no budget is held
+            # and the failure comes out whatever the budget says.
+            async with ModelInvocation(
+                self._emit_event if self._observed() else None,
+                identity=self._invocation_identity,
+                messages=[],
+                llm=self,
+                measured=(DIGEST_UNAVAILABLE, 0),
+            ):
+                raise failure
         request = self._request(messages, kwargs)
         measured = (request.request_digest, len(request.messages))
         async with self._invocation(messages, measured) as invocation:
@@ -345,6 +373,7 @@ class ChatModel(AbstractChatModel):
         self, messages: List[Message], **kwargs: Any
     ) -> AsyncIterator[Message]:
         """Yield the reply as Message chunks; see AbstractChatModel.astream."""
+        await self._adapter_settled()
         request = self._request(messages, kwargs)
         joined = _Joined()
         async with aclosing(self._deltas(request, joined, stream=True)) as deltas:
@@ -388,6 +417,15 @@ class ChatModel(AbstractChatModel):
             abandon(worker)
             raise
         wait_for(worker)
+
+    async def _adapter_settled(self) -> None:
+        """Await the adapter's settle; a raw failure is I/O, so it is classified."""
+        try:
+            await self._adapter.settle()
+        except Exception as exc:  # noqa: BLE001 - adapter code is not trusted to be typed
+            if exact_isinstance(exc, FairlibError):
+                raise
+            raise DegradedResponse.classify(exc, provider=self._provider()) from exc
 
     def _gated(self, read: Callable[[], _Read], doing: str = "be gated") -> _Read:
         """Run read; a raw failure of the adapter's declarations is refused typed."""
@@ -437,7 +475,7 @@ class ChatModel(AbstractChatModel):
             tuple(neutral_messages(adapter, texts[1], messages)),
             tools=tools,
             options=merged,
-            capture=self.capture_rendered_prompt is True,
+            capture=self.capture_rendered_prompt is True and self._observed(),
             response_schema=schema,
             request_digest=request_digest(messages),
         )

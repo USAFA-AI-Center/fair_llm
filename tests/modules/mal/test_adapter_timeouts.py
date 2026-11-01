@@ -21,7 +21,9 @@ import pytest
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.message import Message
-from tests.modules.mal.lb_transport import patched_transport
+from tests.modules.mal.adapter_access import adapter_of, use_client
+from tests.modules.mal.lb_transport import json_response, patched_transport
+from tests.modules.mal.test_ollama_adapter import _ShowAnswered
 
 # ---------------------------------------------------------------------------
 # OpenAI
@@ -174,22 +176,14 @@ class TestGeminiTimeout:
 
 
 def _ollama_adapter(**init_kwargs):
-    with (
-        patch("fairlib.modules.mal.local_llama_adapter.HTTPX_INSTALLED", True),
-        patch("fairlib.modules.mal.local_llama_adapter.httpx") as mock_httpx,
-    ):
-        mock_client = MagicMock()
-        # A request carrying a tool turn reads /api/show; the double answers
-        # it with a reply that states no native tool-result support.
-        show = MagicMock()
-        show.raise_for_status = MagicMock()
-        show.json.return_value = {"capabilities": ["completion"], "template": ""}
-        mock_client.post = AsyncMock(return_value=show)
-        mock_httpx.AsyncClient.return_value = mock_client
+    """A ChatModel over Ollama whose chat calls reach a double, after a /api/show."""
+    with patch("fairlib.modules.mal.client_per_loop.httpx") as mock_httpx:
         from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 
         adapter = OllamaAdapter(**init_kwargs)
-        return adapter, mock_httpx, mock_client
+    mock_client = MagicMock()
+    use_client(adapter, _ShowAnswered(mock_client))
+    return ChatModel(adapter), mock_httpx, mock_client
 
 
 class _HungTransport:
@@ -229,11 +223,11 @@ class TestOllamaTimeout:
     def test_timeout_forwarded_to_httpx_client(self):
         adapter, mock_httpx, _ = _ollama_adapter(timeout=9)
         assert mock_httpx.AsyncClient.call_args.kwargs["timeout"] == 9.0
-        assert adapter.timeout == 9.0
+        assert adapter_of(adapter).timeout == 9.0
 
     def test_timeout_off_by_default(self):
         adapter, mock_httpx, _ = _ollama_adapter()
-        assert adapter.timeout is None
+        assert adapter_of(adapter).timeout is None
         assert mock_httpx.AsyncClient.call_args.kwargs["timeout"] is None
 
     @pytest.mark.parametrize("bad", [0, -1])
@@ -274,7 +268,7 @@ class TestOllamaTimeout:
 
     def test_hung_ainvoke_unblocks_at_deadline(self):
         adapter, _, _ = _ollama_adapter(timeout=0.2)
-        adapter.client = _HungTransport()
+        use_client(adapter_of(adapter), _ShowAnswered(_HungTransport()))
 
         start = time.monotonic()
         with pytest.raises(DegradedResponse) as ei:
@@ -314,20 +308,11 @@ LB_MODULE = "fairlib.modules.mal.load_balancer_adapter"
 @contextlib.contextmanager
 def _lb_adapter(**init_kwargs):
     with patched_transport() as transport:
-        mock_validate = MagicMock()
-        mock_validate.json.return_value = {"supported_models": ["m"]}
-        transport.get.return_value = mock_validate
+        transport.get.return_value = json_response({"supported_models": ["m"]})
 
         from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
-        adapter = LoadBalancerAdapter(
-            manager_ip="10.0.0.1",
-            model="m",
-            preload_model=False,
-            verbose=False,
-            **init_kwargs,
-        )
-        yield adapter, transport
+        yield ChatModel(LoadBalancerAdapter("10.0.0.1", "m", **init_kwargs)), transport
 
 
 class TestLoadBalancerTimeout:
@@ -342,11 +327,11 @@ class TestLoadBalancerTimeout:
             # The attempt gets what remains of the whole call's budget, and
             # the call itself runs under the same 11 s deadline.
             assert 0 < transport.post.call_args.kwargs["timeout"] <= 11.0
-            assert adapter.timeout == 11.0
+            assert adapter_of(adapter).timeout == 11.0
 
     def test_timeout_off_by_default(self):
         with _lb_adapter() as (adapter, _):
-            assert adapter.timeout is None
+            assert adapter_of(adapter).timeout is None
 
     def test_invalid_timeout_rejected_at_construction(self):
         with pytest.raises(ConfigurationError):

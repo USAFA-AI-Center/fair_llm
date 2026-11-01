@@ -1,26 +1,36 @@
 # <NOT_REVIEWED>
 """The clients an adapter calls its provider through.
 
-ClientPerLoop holds an SDK client for each running event loop, and built_client
-is the one place a failure to build a client is typed. Everything here is private
-to the MAL; an adapter supplies its own client factory.
+ClientPerLoop holds a client for each running event loop, built_client is the one
+place a failure to build a client is typed, and new_http_client is the factory of an
+adapter that calls its provider over plain httpx. Everything here is private to the
+MAL; an adapter on an SDK supplies its own client factory.
 """
 
 import asyncio
 import threading
 import weakref
-from typing import Any, Callable
+from typing import Any, Callable, Optional
+
+import httpx
 
 from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.limits import exception_text, exception_type_name
+from fairlib.modules.mal._sync_bridge import tls_context, uncapped_limits
+
+
+def new_http_client(*, timeout: Optional[float]) -> Any:
+    """A new httpx client: the timeout, no connection cap, the shared TLS context."""
+    return httpx.AsyncClient(
+        timeout=timeout, limits=uncapped_limits(), verify=tls_context()
+    )
 
 
 def built_client(factory: Callable[[], Any]) -> Any:
     """A new client from factory, a failure to build it typed.
 
-    Every client the HTTP adapters build is built through here, directly
-    (a constructor's client, a manager read's client, a synchronous
-    stream's client) or through ClientPerLoop, call_client and LoopBoundClient.
+    Every client the HTTP adapters build is built through here, directly (a manager
+    read's client) or through ClientPerLoop.
 
     A factory that raises a raw Exception (the shared TLS context failing
     to build from a bad SSL_CERT_FILE, an ssl.SSLError or OSError, say)

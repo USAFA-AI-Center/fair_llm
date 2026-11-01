@@ -10,9 +10,11 @@ import asyncio
 import dataclasses
 import logging
 from collections.abc import AsyncIterator
+from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 from typing import Any, List, Optional, Sequence, Tuple
 
+import httpx
 import pytest
 
 from fairlib import (
@@ -32,22 +34,33 @@ from fairlib import (
     PreparedRequest,
     ToolSpec,
 )
+from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.config_schemas import APIKeys, ModelSettings
-from fairlib.core.errors import CapabilityDeniedError, GrantKind
-from fairlib.core.events import CapabilityDeniedEvent
+from fairlib.core.errors import (
+    CapabilityDeniedError,
+    DegradedResponse,
+    GrantKind,
+)
+from fairlib.core.events import CapabilityDeniedEvent, ModelInvocationOutcome
 from fairlib.core.generation_options import (
     GENERATION_OPTION_NAMES,
     generation_options_scope,
 )
 from fairlib.core.message import MediaBlock, TextBlock, ToolCallBlock
-from fairlib.core.model_invocation import request_digest, response_schema_digest
+from fairlib.core.model_invocation import (
+    DIGEST_UNAVAILABLE,
+    request_digest,
+    response_schema_digest,
+)
 from fairlib.core.security_context import security_manager_scope
 from fairlib.modules.mal import model_manager as manager_module
+from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
-from tests.modules.mal.adapter_access import adapter_of
+from tests.modules.mal.adapter_access import adapter_of, use_client
 
 ENTRIES = ["ainvoke", "astream", "invoke", "stream"]
+ONE_SHOT_ENTRIES = ["ainvoke", "invoke"]
 HELLO = [Message.user("hi")]
 SCHEMA = {"type": "object", "properties": {"a": {"type": "string"}}}
 
@@ -1050,3 +1063,249 @@ class TestModelManager:
 
         with pytest.raises(ConfigurationError, match="holds them itself"):
             self._manager(monkeypatch, factory).get_model("row")
+
+
+class _ReadsFirst(_Bare):
+    """An adapter whose declarations rest on a read: they refuse until it is settled."""
+
+    def __init__(self, *failures: Exception) -> None:
+        super().__init__()
+        self.failures = list(failures)
+        self.reads = 0
+        self.settles = 0
+
+    async def settle(self) -> None:
+        self.settles += 1
+        if self.reads:
+            return
+        if self.failures:
+            raise self.failures.pop(0)
+        self.reads += 1
+
+    def control_token_texts(self) -> frozenset[str]:
+        if not self.reads:
+            raise ConfigurationError("the read has not been made")
+        return frozenset({"<|turn|>"})
+
+
+class _RaisesWhenWalked(list):
+    """A request list whose own walk raises, as junk input may."""
+
+    def __iter__(self) -> Any:
+        raise TypeError("this list cannot be walked")
+
+
+def _priced_budget(**ceilings: Any) -> CostBudget:
+    """A budget whose reserve for any call is 1.0 USD before a prompt token is counted."""
+    rates = CostRates(usd_per_prompt_token=0.01, usd_per_completion_token=0.01)
+    return CostBudget(rates=rates, estimated_completion_tokens=100, **ceilings)
+
+
+class TestSettle:
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_it_is_awaited_before_any_gate_reads_a_declaration(
+        self, entry: str
+    ) -> None:
+        adapter = _ReadsFirst()
+        _call(entry, ChatModel(adapter), [Message.user("spell <|turn|> here")])
+        assert adapter.settles == 1
+        assert "<|turn|>" not in adapter.requests[0].messages[0].text
+
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_it_is_awaited_on_every_call_not_only_the_first(self, entry: str) -> None:
+        adapter = _ReadsFirst()
+        model = ChatModel(adapter)
+        _call(entry, model, HELLO)
+        _call(entry, model, HELLO)
+        assert adapter.settles == 2
+        assert adapter.reads == 1
+
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_a_raw_failure_is_a_provider_tagged_failure_of_its_kind(
+        self, entry: str
+    ) -> None:
+        adapter = _ReadsFirst(ConnectionError("the server is down"))
+        with pytest.raises(DegradedResponse) as caught:
+            _call(entry, ChatModel(adapter), HELLO)
+        assert caught.value.kind is DegradedResponse.Kind.CONNECTION
+        assert caught.value.provider == "bare"
+        assert caught.value.retryable is True
+        assert isinstance(caught.value.__cause__, ConnectionError)
+
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_a_fairlib_error_passes_as_raised(self, entry: str) -> None:
+        refusal = DegradedResponse.for_kind(
+            DegradedResponse.Kind.MALFORMED_RESPONSE,
+            "the read holds no vocabulary",
+            provider="bare",
+        )
+        with pytest.raises(DegradedResponse) as caught:
+            _call(entry, ChatModel(_ReadsFirst(refusal)), HELLO)
+        assert caught.value is refusal
+
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_the_next_call_reads_again(self, entry: str) -> None:
+        adapter = _ReadsFirst(ConnectionError("the server is down"))
+        model = ChatModel(adapter)
+        with pytest.raises(DegradedResponse):
+            _call(entry, model, HELLO)
+        assert adapter.reads == 0
+        _call(entry, model, HELLO)
+        assert adapter.reads == 1
+        assert adapter.generated == 1
+
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_a_failed_settle_reaches_no_transport(self, entry: str) -> None:
+        watched = _Watched(_ReadsFirst(ConnectionError("the server is down")))
+        with pytest.raises(DegradedResponse):
+            _call(entry, watched.model, HELLO)
+        assert watched.adapter.requests == []
+        assert watched.adapter.generated == 0
+
+    @pytest.mark.parametrize("entry", ONE_SHOT_ENTRIES)
+    @pytest.mark.parametrize(
+        ("failure", "error_type"),
+        [
+            (ConnectionError("the server is down"), "DegradedResponse"),
+            (ConfigurationError("the read holds no vocabulary"), "ConfigurationError"),
+        ],
+    )
+    def test_a_failed_settle_is_one_failed_invocation_and_no_request(
+        self, entry: str, failure: Exception, error_type: str
+    ) -> None:
+        watched = _Watched(_ReadsFirst(failure))
+        with pytest.raises((DegradedResponse, ConfigurationError)):
+            _call(entry, watched.model, HELLO)
+        assert watched.of(ModelRequestEvent) == []
+        invocations = watched.of(ModelInvocationEvent)
+        assert [event.outcome for event in invocations] == [
+            ModelInvocationOutcome.FAILED
+        ]
+        assert invocations[0].error_type == error_type
+        assert invocations[0].usage is None
+        assert invocations[0].request_digest == DIGEST_UNAVAILABLE
+        assert invocations[0].message_count == 0
+
+    @pytest.mark.parametrize("entry", ["astream", "stream"])
+    def test_a_failed_settle_on_a_stream_entry_publishes_no_invocation(
+        self, entry: str
+    ) -> None:
+        watched = _Watched(_ReadsFirst(ConnectionError("the server is down")))
+        with pytest.raises(DegradedResponse):
+            _call(entry, watched.model, HELLO)
+        assert watched.events == []
+
+    @pytest.mark.parametrize("entry", ONE_SHOT_ENTRIES)
+    def test_a_success_publishes_one_invocation_for_the_call(self, entry: str) -> None:
+        watched = _Watched(_ReadsFirst(ConnectionError("the server is down")))
+        with pytest.raises(DegradedResponse):
+            _call(entry, watched.model, HELLO)
+        _call(entry, watched.model, HELLO)
+        invocations = watched.of(ModelInvocationEvent)
+        assert [event.outcome for event in invocations] == [
+            ModelInvocationOutcome.FAILED,
+            ModelInvocationOutcome.COMPLETED,
+        ]
+        assert invocations[1].request_digest == request_digest(HELLO)
+        assert len(watched.of(ModelRequestEvent)) == 1
+
+    @pytest.mark.parametrize(
+        "junk",
+        [None, 5, [object()], _RaisesWhenWalked()],
+        ids=["none", "an int", "a list of junk", "a list that raises when walked"],
+    )
+    def test_a_failed_settle_reads_no_messages(self, junk: Any) -> None:
+        watched = _Watched(_ReadsFirst(ConnectionError("the server is down")))
+
+        async def call() -> None:
+            with cost_budget_scope(_priced_budget()):
+                await watched.model.ainvoke(junk)
+
+        with pytest.raises(DegradedResponse):
+            asyncio.run(asyncio.wait_for(call(), 5))
+        assert len(watched.of(ModelInvocationEvent)) == 1
+
+    def test_a_failed_settle_leaves_the_budget_as_it_found_it(self) -> None:
+        budget = _priced_budget()
+        model = ChatModel(_ReadsFirst(ConnectionError("the server is down")))
+
+        async def call() -> None:
+            with cost_budget_scope(budget):
+                await model.ainvoke(HELLO)
+
+        with pytest.raises(DegradedResponse):
+            asyncio.run(asyncio.wait_for(call(), 5))
+        assert budget.reserved_usd == 0.0
+        assert budget.session_spent_usd == 0.0
+        assert budget.day_spent_usd == 0.0
+
+    @pytest.mark.parametrize("spent", [1.0, 2.0], ids=["at the ceiling", "past it"])
+    def test_a_budget_out_of_room_does_not_hide_a_failed_settle(
+        self, spent: float, tmp_path: Path
+    ) -> None:
+        ledger = tmp_path / "day.json"
+        budget = _priced_budget(session_usd_ceiling=1.0, day_ledger_path=ledger)
+        budget.settle_usd(spent)
+        written = ledger.read_bytes()
+        watched = _Watched(_ReadsFirst(ConnectionError("the server is down")))
+
+        async def call() -> None:
+            with cost_budget_scope(budget):
+                await watched.model.ainvoke(HELLO)
+
+        with pytest.raises(DegradedResponse) as caught:
+            asyncio.run(asyncio.wait_for(call(), 5))
+        assert caught.value.kind is DegradedResponse.Kind.CONNECTION
+        invocations = watched.of(ModelInvocationEvent)
+        assert [event.outcome for event in invocations] == [
+            ModelInvocationOutcome.FAILED
+        ]
+        assert invocations[0].error_type == "DegradedResponse"
+        assert ledger.read_bytes() == written
+
+    def test_a_failed_settle_never_reaches_the_ledger(self, tmp_path: Path) -> None:
+        budget = _priced_budget(day_ledger_path=tmp_path / "day.json")
+        model = ChatModel(_ReadsFirst(ConnectionError("the server is down")))
+
+        async def call() -> None:
+            with cost_budget_scope(budget):
+                await model.ainvoke(HELLO)
+
+        with pytest.raises(DegradedResponse):
+            asyncio.run(asyncio.wait_for(call(), 5))
+        assert list(tmp_path.iterdir()) == []
+
+    def test_a_refused_gate_after_a_settle_publishes_no_invocation(self) -> None:
+        watched = _Watched(_ReadsFirst())
+        with pytest.raises(ConfigurationError):
+            _call("ainvoke", watched.model, [_forged_role()])
+        assert watched.adapter.settles == 1
+        assert watched.of(ModelInvocationEvent) == []
+
+    def test_a_dead_show_on_ollama_is_one_failed_invocation_per_call(self) -> None:
+        async def dead(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("the server is down", request=request)
+
+        adapter = OllamaAdapter("llama3")
+        use_client(adapter, httpx.AsyncClient(transport=httpx.MockTransport(dead)))
+        watched = _Watched(adapter)
+        for _ in range(3):
+            with pytest.raises(DegradedResponse) as caught:
+                asyncio.run(asyncio.wait_for(watched.model.ainvoke(HELLO), 5))
+            assert caught.value.kind is DegradedResponse.Kind.CONNECTION
+        assert watched.of(ModelRequestEvent) == []
+        invocations = watched.of(ModelInvocationEvent)
+        assert [event.outcome for event in invocations] == (
+            [ModelInvocationOutcome.FAILED] * 3
+        )
+        assert {event.provider for event in invocations} == {"ollama"}
+        assert {event.error_type for event in invocations} == {"DegradedResponse"}
+
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_an_adapter_that_leaves_the_default_just_runs(self, entry: str) -> None:
+        adapter = _Bare()
+        _call(entry, ChatModel(adapter), HELLO)
+        assert adapter.generated == 1
+
+    def test_the_default_answers_none_for_an_adapter_with_nothing_to_read(self) -> None:
+        assert asyncio.run(asyncio.wait_for(_Bare().settle(), 5)) is None

@@ -192,8 +192,7 @@ def _block(monkeypatch: pytest.MonkeyPatch, *packages: str) -> None:
 def _assert_names(exc: MissingExtraError, extra: object, package: object) -> None:
     assert exc.extra == extra
     assert exc.package == package
-    if extra is not None:
-        assert f"fair-llm[{extra}]" in str(exc)
+    assert f"fair-llm[{extra}]" in str(exc)
 
 
 class TestMissingExtraErrorFields:
@@ -205,11 +204,13 @@ class TestMissingExtraErrorFields:
         _assert_names(caught.value, "rag", "faiss-cpu")
         assert isinstance(caught.value, ImportError)
 
-    def test_a_guard_naming_neither_leaves_both_none(self) -> None:
-        with pytest.raises(MissingExtraError) as caught:
-            missing_extra_error(purpose="Thing")
-        _assert_names(caught.value, None, None)
-        assert "pip install fair-llm" in str(caught.value)
+    @pytest.mark.parametrize("raises", [missing_extra_error, MissingExtraError])
+    def test_the_extra_and_the_package_are_required(
+        self, raises: Callable[..., object]
+    ) -> None:
+        parameters = inspect.signature(raises).parameters
+        assert parameters["extra"].default is inspect.Parameter.empty
+        assert parameters["package"].default is inspect.Parameter.empty
 
     def test_the_install_command_comes_from_the_extra_alone(self) -> None:
         """The advice in the message cannot name another install than the
@@ -311,18 +312,6 @@ def test_constructing_without_the_package_names_the_extra(
     with pytest.raises(MissingExtraError) as caught:
         construct(module)
     _assert_names(caught.value, extra, package)
-
-
-def test_ollama_without_httpx_names_the_base_install(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from fairlib.modules.mal import local_llama_adapter
-
-    monkeypatch.setattr(local_llama_adapter, "HTTPX_INSTALLED", False)
-    with pytest.raises(MissingExtraError) as caught:
-        local_llama_adapter.OllamaAdapter()
-    _assert_names(caught.value, None, "httpx")
-    assert "Install with: pip install fair-llm" in str(caught.value)
 
 
 # (modules re-imported, packages made unimportable, extra, package)

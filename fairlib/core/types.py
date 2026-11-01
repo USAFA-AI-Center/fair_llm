@@ -385,13 +385,10 @@ class ModelCapabilities:
     The field has no default, so an adapter decides it.
 
     A value may settle while the model is in use, so a caller reads the record
-    for each decision and never caches it. A local server's template is read on
-    the first request that needs the read: one that carries a tool turn, which
-    is then checked against the value it settled, one with no tool turn whose
-    text could spell a control token, or any request once a read in the process
-    has found a control token that text check misses. Until that read, a check
-    made outside a request, such as the agent's check of a planner's observation,
-    reads the value as it stands and refuses a tool turn.
+    for each decision and never caches it. A local server's template is read by
+    the adapter's settle, which ChatModel awaits on every call. Until that read,
+    a check made outside a request, such as the agent's check of a planner's
+    observation, reads the value as it stands and refuses a tool turn.
 
     max_stop_sequences is the most stop sequences the provider takes in one
     request, or None when it states no limit. The field has no default, so

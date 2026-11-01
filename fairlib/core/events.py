@@ -501,8 +501,10 @@ class ModelInvocationEvent(FairlibEvent):
             adapter's transport call, retries included. Distinct from
             usage.total_duration_ms, which is the provider's own figure.
         outcome: COMPLETED or FAILED.
-        request_digest: Hex digest of the request messages.
-        message_count: Number of messages in the request.
+        request_digest: Hex digest of the request messages, or DIGEST_UNAVAILABLE
+            when they cannot be serialized or the call failed before its request
+            was built.
+        message_count: Number of messages in the request; 0 when none was built.
         usage: The reply's provider usage record; None when the provider
             reports none, and on a failure unless it carries the usage of a
             reply the provider billed (DegradedResponse.usage).
@@ -548,10 +550,8 @@ class ModelRequestEvent(FairlibEvent):
     the adapter yields, or else the prepared payload written as JSON text with
     a value JSON cannot hold shown as its type name, and None when the payload
     cannot be written (ChatModel logs why). On a model that implements
-    AbstractChatModel itself, it is the exact text a local model reads, a
-    remote API model never fills it, and it is None when the render was
-    unavailable (an Ollama server that refused or could not answer the render
-    request), and the adapter logs why; OllamaAdapter's render round trip is
+    AbstractChatModel itself, it is the exact text a local model reads, and a
+    remote API model never fills it. A render an adapter asks its server for is
     part of the call's ModelInvocationEvent duration.
 
     response_schema_digest states that the call carried a response_schema

@@ -46,7 +46,9 @@ import os
 import time
 
 from fairlib import (
+    AbstractChatModel,
     BreakerStateChangeEvent,
+    ChatModel,
     DegradedResponse,
     OllamaAdapter,
     ReActPlanner,
@@ -163,7 +165,7 @@ def show_state_change(event: BreakerStateChangeEvent) -> None:
     )
 
 
-def build_agent(llm: OllamaAdapter) -> SimpleAgent:
+def build_agent(llm: AbstractChatModel) -> SimpleAgent:
     """An agent with no tools over llm, printing the breaker's state changes."""
     agent = SimpleAgent(
         llm=llm, planner=ReActPlanner(llm), memory=WorkingMemory(), max_steps=3
@@ -183,7 +185,9 @@ async def main() -> None:
                 "breaker.cooldown_seconds": COOLDOWN_SECONDS,
             }
         ):
-            llm = OllamaAdapter(model_name=MODEL_NAME, host=proxy.url, timeout=300)
+            llm = ChatModel(
+                OllamaAdapter(model_name=MODEL_NAME, host=proxy.url, timeout=300)
+            )
         agent = build_agent(llm)
 
         print(f"Step 1: the provider is in an outage ({MODEL_NAME} behind a proxy)")

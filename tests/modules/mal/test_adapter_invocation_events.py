@@ -19,6 +19,7 @@ from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
 from fairlib.core.message import DoneReason, Message
 from tests.modules.mal.adapter_access import use_client
+from tests.modules.mal.test_ollama_adapter import _ShowAnswered
 
 _MESSAGES = [Message.user("hello")]
 
@@ -299,13 +300,7 @@ def _lb_adapter():
         )
         from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
-        yield LoadBalancerAdapter(
-            manager_ip="10.0.0.1",
-            model="lb-model",
-            preload_model=False,
-            verbose=False,
-            timeout=5,
-        )
+        yield ChatModel(LoadBalancerAdapter("10.0.0.1", "lb-model", timeout=5))
 
 
 class TestLoadBalancer:
@@ -319,14 +314,14 @@ class TestLoadBalancer:
         assert len(seen) == 1
         assert seen[0].provider == "load_balancer"
 
-    def test_the_async_wrapper_and_the_streams_emit_one_event_each(self):
+    def test_ainvoke_emits_one_event_and_a_stream_none(self):
         with _lb_adapter() as adapter:
             bus, seen = _bus()
             adapter.bind_event_bus(bus)
             asyncio.run(adapter.ainvoke(_MESSAGES))
             assert len(seen) == 1
             chunks = list(adapter.stream(_MESSAGES))
-            assert len(seen) == 2
+            assert len(seen) == 1
             assert chunks[-1].usage.completion_tokens == 1
 
 
@@ -336,13 +331,11 @@ class TestLoadBalancer:
 def _ollama_adapter(lines=None, body=None):
     from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 
-    with (
-        patch("fairlib.modules.mal.local_llama_adapter.HTTPX_INSTALLED", True),
-        patch("fairlib.modules.mal.local_llama_adapter.httpx") as mock_httpx,
-    ):
+    with patch("fairlib.modules.mal.client_per_loop.httpx") as mock_httpx:
         client = MagicMock()
         mock_httpx.AsyncClient.return_value = client
         adapter = OllamaAdapter(model_name="llama-test")
+    use_client(adapter, _ShowAnswered(client))
     response = MagicMock()
     response.raise_for_status = MagicMock()
     response.json.return_value = body or {
@@ -370,7 +363,7 @@ def _ollama_adapter(lines=None, body=None):
                 yield json.dumps(line)
 
     client.stream = MagicMock(side_effect=lambda *a, **k: _Stream())
-    return adapter
+    return ChatModel(adapter)
 
 
 class TestOllama:
@@ -409,15 +402,17 @@ class TestOllama:
         assert chunks[-1].usage.done_reason is DoneReason.LENGTH
         assert chunks[-1].usage.total_duration_ms == 5.0
 
-    def test_a_stream_without_a_terminal_frame_carries_no_usage(self):
+    def test_a_stream_without_a_terminal_frame_reports_no_counts(self):
         adapter = _ollama_adapter(lines=[{"message": {"content": "ready."}}])
 
         async def _collect():
             return [chunk async for chunk in adapter.astream(_MESSAGES)]
 
         chunks = asyncio.run(_collect())
-        assert len(chunks) == 1
+        assert [c.text for c in chunks] == ["ready.", ""]
         assert chunks[0].usage is None
+        assert chunks[-1].usage.prompt_tokens is None
+        assert chunks[-1].usage.completion_tokens is None
 
     def test_streams_emit_no_invocation_event(self):
         adapter = _ollama_adapter(lines=[{"message": {"content": "ready."}}])
