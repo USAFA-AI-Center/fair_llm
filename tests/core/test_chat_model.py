@@ -109,6 +109,9 @@ class _Declared(AbstractModelAdapter):
     def estimate_token_count(self, text: str) -> int:
         return len(text)
 
+    def control_token_texts(self) -> frozenset[str]:
+        return frozenset()
+
 
 class _Yields(_Declared):
     """Yields what it was given, raising any exception in the list, and records closing."""
@@ -231,6 +234,9 @@ class _AdoptersAdapter(AbstractModelAdapter):
     def estimate_token_count(self, text: str) -> int:
         return len(text) // 4
 
+    def control_token_texts(self) -> frozenset[str]:
+        return frozenset()
+
 
 class TestTheAdoptersPath:
     def test_the_adapter_fits_in_about_sixty_lines_with_no_helper_call(self) -> None:
@@ -287,8 +293,11 @@ class TestConstruction:
         assert model.estimate_token_count("four") == 4
 
     def test_control_tokens_refuse_until_declared(self) -> None:
+        class _Undeclared(_Yields):
+            control_token_texts = AbstractModelAdapter.control_token_texts
+
         with pytest.raises(ConfigurationError, match="control-token"):
-            ChatModel(_hello()).control_token_texts()
+            ChatModel(_Undeclared()).control_token_texts()
         assert ChatModel(ScriptedAdapter(["x"])).control_token_texts() == frozenset()
 
     def test_the_schema_refusal_is_the_adapters_and_refuses_by_default(self) -> None:
@@ -332,6 +341,9 @@ class TestReplies:
 
     def test_the_options_and_messages_reach_prepare(self) -> None:
         adapter = _hello()
+        adapter.capabilities = _capabilities(
+            generation_options=frozenset({"temperature"})
+        )
         asyncio.run(ChatModel(adapter).ainvoke(CONVERSATION, temperature=0.5))
         request = adapter.requests[0]
         assert request.options == {"temperature": 0.5}
@@ -347,6 +359,8 @@ class TestReplies:
         )
 
         class _Keeps(_Declared):
+            capabilities = _capabilities(vision=True)
+
             def __init__(self) -> None:
                 self.seen: List[object] = []
 
@@ -637,7 +651,16 @@ class TestOneRequestEvent:
         assert len(bound.requests) == 1
 
     def test_the_event_states_the_response_schema_digest(self) -> None:
-        bound = _Bound(_hello())
+        class _Dialect(_Yields):
+            capabilities = _capabilities(
+                generation_options=frozenset({"response_schema"})
+            )
+
+            def response_schema_refusal(self, schema: Any) -> Optional[str]:
+                return None
+
+        adapter = _Dialect(ModelFinished(Message.assistant("x")))
+        bound = _Bound(adapter)
         schema = {"type": "object"}
         asyncio.run(bound.model.ainvoke(CONVERSATION, response_schema=schema))
         assert bound.requests[0].response_schema_digest is not None
@@ -870,12 +893,14 @@ class _Hangs(_Declared):
 
     def __init__(self) -> None:
         self.reached = threading.Event()
+        self.reached_on_the_loop = asyncio.Event()
         self.closed = threading.Event()
 
     async def generate(self, payload: object) -> AsyncIterator[ModelEvent]:
         try:
             yield TextDelta("a")
             self.reached.set()
+            self.reached_on_the_loop.set()
             await asyncio.sleep(3600)
             yield ModelFinished(Message.assistant("a"))
         finally:
@@ -888,8 +913,7 @@ class TestClosing:
 
         async def run() -> None:
             task = asyncio.create_task(ChatModel(adapter).ainvoke(CONVERSATION))
-            while not adapter.reached.is_set():
-                await asyncio.sleep(0)
+            await asyncio.wait_for(adapter.reached_on_the_loop.wait(), 5)
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
@@ -914,7 +938,7 @@ class TestClosing:
         async def run() -> None:
             adapter.waiting = asyncio.Event()
             task = asyncio.create_task(bound.model.ainvoke(CONVERSATION))
-            await adapter.waiting.wait()
+            await asyncio.wait_for(adapter.waiting.wait(), 5)
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
@@ -1316,7 +1340,7 @@ class TestModelManager:
         )
 
     class _Built(_Declared):
-        def __init__(self, model_name: str, timeout: Any, options: Any) -> None:
+        def __init__(self, model_name: str, timeout: Any) -> None:
             self.model_name = model_name
 
         async def generate(self, payload: object) -> AsyncIterator[ModelEvent]:
@@ -1397,7 +1421,6 @@ class TestModelManager:
         def factory(
             model_name: str,
             timeout: Any,
-            options: Any,
             capture_rendered_prompt: bool = False,
         ) -> AbstractModelAdapter:
             taken.append(capture_rendered_prompt)
@@ -1409,23 +1432,12 @@ class TestModelManager:
         assert model.capture_rendered_prompt is True
         assert taken == [True]
 
-    def test_a_function_factory_taking_kwargs_reaches_the_chat_model(
-        self, monkeypatch: Any
-    ) -> None:
-        def factory(**kwargs: Any) -> AbstractModelAdapter:
-            return ScriptedAdapter(["x"])
-
-        manager = self._manager(monkeypatch, factory, capture_rendered_prompt=True)
-        assert manager.get_model("row").capture_rendered_prompt is True
-
     def test_a_function_factory_that_does_not_take_capture_is_refused_unbuilt(
         self, monkeypatch: Any
     ) -> None:
         built: List[str] = []
 
-        def factory(
-            model_name: str, timeout: Any, options: Any
-        ) -> AbstractModelAdapter:
+        def factory(model_name: str, timeout: Any) -> AbstractModelAdapter:
             built.append(model_name)
             return ScriptedAdapter(["x"])
 
@@ -1457,7 +1469,6 @@ class TestModelManager:
                 self,
                 model_name: str,
                 timeout: Any,
-                options: Any,
                 capture_rendered_prompt: bool = False,
             ) -> None:
                 taken.append(capture_rendered_prompt)
@@ -1473,7 +1484,7 @@ class TestModelManager:
         built: List[str] = []
 
         class _Counted(self._Built):
-            def __init__(self, model_name: str, timeout: Any, options: Any) -> None:
+            def __init__(self, model_name: str, timeout: Any) -> None:
                 built.append(model_name)
                 self.model_name = model_name
 

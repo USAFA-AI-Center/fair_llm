@@ -517,7 +517,7 @@ def test_rejects_non_mapping_adapter_options(options):
     ],
 )
 def test_credential_option_path_spellings(options, expected):
-    from fairlib.core.interfaces.llm import _credential_option_path
+    from fairlib.core._model_gates import _credential_option_path
 
     assert _credential_option_path(options) == expected
 
@@ -835,6 +835,9 @@ def test_an_unbindable_configuration_message_holds_no_raw_exception_text(monkeyp
             raise RuntimeError("a message that cannot be rendered")
 
     class _Signature:
+        def bind_partial(self, **kwargs):
+            return None
+
         def bind(self, **kwargs):
             raise _Unrenderable()
 

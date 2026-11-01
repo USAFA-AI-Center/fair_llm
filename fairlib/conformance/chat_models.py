@@ -88,6 +88,11 @@ from fairlib.conformance._report import (
     passed,
 )
 from fairlib.conformance._runner import failure_words
+from fairlib.core._model_gates import (
+    concurrency_floor,
+    provider_option_aliases,
+    provider_option_names,
+)
 from fairlib.core.budget import CostBudget, CostRates
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
@@ -111,13 +116,7 @@ from fairlib.core.generation_options import (
     GENERATION_OPTION_NAMES,
     generation_options_scope,
 )
-from fairlib.core.interfaces.llm import (
-    AbstractChatModel,
-    _concurrency_floor,
-    _provider_option_aliases,
-    _provider_option_names,
-    declares_response_schema,
-)
+from fairlib.core.interfaces.llm import AbstractChatModel, declares_response_schema
 from fairlib.core.limits import (
     bounded,
     exact_isinstance,
@@ -1273,7 +1272,7 @@ async def _check_option_synonym_handling(
     def _declared() -> Tuple[str, Dict[str, str], Set[str]]:
         model = case.model
         try:
-            aliases = _provider_option_aliases(model, _provider_option_names(model))
+            aliases = provider_option_aliases(model, provider_option_names(model))
         except ConfigurationError as exc:
             return (
                 f"provider_option_aliases is refused: {exception_text(exc)}",
@@ -2507,7 +2506,7 @@ async def _check_response_schema_handling(
     def _declared() -> Tuple[str, bool, List[str]]:
         model = case.model
         try:
-            aliases = _provider_option_aliases(model, _provider_option_names(model))
+            aliases = provider_option_aliases(model, provider_option_names(model))
         except ConfigurationError as exc:
             return (
                 f"provider_option_aliases is refused: {exception_text(exc)}",
@@ -3301,7 +3300,7 @@ async def _check_concurrent_calls(case: ChatModelConformanceCase) -> Conformance
     except Exception as exc:
         return failed(check, f"reading the model raised {failure_words(exc)}")
     try:
-        floor = await _off_loop(case, lambda: _concurrency_floor(capabilities))
+        floor = await _off_loop(case, lambda: concurrency_floor(capabilities))
     except ConfigurationError as exc:
         return failed(check, exception_text(exc))
     except Exception as exc:

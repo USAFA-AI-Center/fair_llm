@@ -44,6 +44,7 @@ from typing import (
     cast,
 )
 
+from fairlib.core._model_gates import concurrency_floor
 from fairlib.core.budget import CostBudget, CostRates
 from fairlib.core.errors import (
     AdapterError,
@@ -59,7 +60,7 @@ from fairlib.core.events import (
     StreamFinishReason,
     StreamSource,
 )
-from fairlib.core.interfaces.llm import AbstractChatModel, _concurrency_floor
+from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.limits import exact_isinstance, exception_type_name
 from fairlib.core.message import Message, Usage
 from fairlib.core.model_invocation import request_digest
@@ -853,7 +854,7 @@ async def run_load(
             the instrument sets.
     """
     capabilities = model.get_model_capabilities()
-    floor = _concurrency_floor(capabilities)
+    floor = concurrency_floor(capabilities)
     streams = getattr(capabilities, "streaming", False) is True
     declared = getattr(capabilities, "generation_options", frozenset())
     options = {

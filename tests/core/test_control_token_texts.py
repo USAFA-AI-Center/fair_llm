@@ -442,14 +442,16 @@ def test_a_container_that_holds_itself_is_refused() -> None:
 def test_a_declared_text_left_after_the_pass_is_refused_not_sent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from fairlib.core.interfaces import llm
+    from fairlib.core import _model_gates
 
     model = _Declared()
     model.declared = frozenset({"<|im_end|>"})
     assert _neutral_text(model, "a<|im_end|>") == "a< |im_end|>"
     # A pass that writes nothing stands for a regression of the pass: the
     # scan after it refuses rather than sends the declared text.
-    monkeypatch.setattr(llm, "_space_after_first_characters", lambda value, _: value)
+    monkeypatch.setattr(
+        _model_gates, "_space_after_first_characters", lambda value, _: value
+    )
     with pytest.raises(ConfigurationError, match="still holds a declared"):
         _neutral_text(model, "a<|im_end|>")
     assert _neutral_text(model, "plain text") == "plain text"
@@ -638,9 +640,9 @@ def test_a_declaration_branching_deeper_than_the_tree_bound_finds_the_same_start
     None
 ):
     """A tree too deep to nest is matched by one alternation, which finds the same starts."""
-    from fairlib.core.interfaces import llm
+    from fairlib.core import _model_gates
 
-    deep = llm._PREFIX_TREE_DEPTH + 6
+    deep = _model_gates._PREFIX_TREE_DEPTH + 6
     declared = frozenset(
         {"<" + "a" * depth + "b" for depth in range(deep)}
         | {"<" + "a" * depth + "c" for depth in range(deep)}
@@ -662,9 +664,9 @@ def test_the_flat_alternation_of_a_deep_declaration_matches_metacharacters_liter
     """A declared text holding regex metacharacters is a literal in the flat fallback too."""
     import re
 
-    from fairlib.core.interfaces import llm
+    from fairlib.core import _model_gates
 
-    deep = llm._PREFIX_TREE_DEPTH + 6
+    deep = _model_gates._PREFIX_TREE_DEPTH + 6
     special = "<[a|b]>"
     declared = frozenset(
         {"<" + "a" * depth + "b" for depth in range(deep)}

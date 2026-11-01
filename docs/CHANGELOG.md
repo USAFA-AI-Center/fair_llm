@@ -13,9 +13,9 @@ project follows Semantic Versioning 2.0.0 as
 
 - `AbstractModelAdapter`, in `fairlib.core.interfaces.model_adapter`: `prepare(request, *, stream)` is pure and returns
   `PreparedRequest(payload, roles)`, and `generate(payload)` is the one transport call, yielding an optional `RenderedPrompt`, any
-  deltas (`TextDelta`, `ThinkingDelta`, `ToolCallDelta`, `UsageDelta`) and one `ModelFinished`. `ChatModel(adapter, *, capture_rendered_prompt=False)`
+  deltas (`TextDelta`, `ThinkingDelta`, `ToolCallDelta`, `UsageDelta`) and one `ModelFinished`. `ChatModel(adapter, *, options=None, capture_rendered_prompt=False)`
   in `fairlib.core.chat_model` drives one and is an `AbstractChatModel`, so an adapter needs no helper call and no ordering rule. The
-  values live in `fairlib.core.model_events` with `ModelRequest(messages, tools, options, capture)`, and all export from `fairlib`.
+  values live in `fairlib.core.model_events` with `ModelRequest(messages, tools, options, capture, response_schema)`, and all export from `fairlib`.
 - `ToolSpec(name, description, input_schema)` in `fairlib.core.model_events` is one tool a native tool call may name, its schema held
   read-only, and it is the one way to state a tool. `ModelRequest.tools` is a tuple of `ToolSpec`, and a call's `tools` keyword is a
   list or tuple of `ToolSpec`; any other entry is refused with `ConfigurationError`.
@@ -35,6 +35,19 @@ project follows Semantic Versioning 2.0.0 as
   `RenderedPrompt`, at the first event of `generate` or when `generate` fails before one; a `prepare` that fails publishes none.
   Under capture `rendered` is filled on every `ChatModel` adapter, remote included, from the prepared payload as JSON text when the
   adapter renders nothing.
+- `ChatModel` runs every gate on `ainvoke`, `astream`, `invoke` and `stream` before the adapter's `prepare`: the context-window warning,
+  the capability gate, the option rule, the response schema's value and dialect, the role and tool-turn checks, the media check and the
+  control-token neutralizing. A refused request reaches no transport and publishes no `ModelRequestEvent` or `ModelInvocationEvent`. An
+  adapter holds no gate of its own; one that leaves `control_token_texts` at its refusing default is refused on every call, so it returns
+  its texts, or `frozenset()` when its provider's wire carries roles as structure.
+- `ChatModel(adapter, *, options=None, capture_rendered_prompt=False)`: `options` holds what the model was built with, checked once at
+  construction by the option rule, merged with each call's options, and reported by `describe_config`. An adapter writes no line for them.
+- `ModelRequest` is settled when `prepare` reads it: `messages` have declared control-token texts made inert, `options` are the merged
+  construction, run and call options with stop sequences added up and each declared synonym under the neutral name it spells, and the new
+  `response_schema` field holds the call's schema under any spelling, never in `options`. `prepare` maps a neutral name onto its provider's field.
+- A settings row's `options` reach one owner. The `ChatModel` around a built `AbstractModelAdapter` holds them, so an `AbstractModelAdapter`
+  class is built without them, whatever its signature takes. A function factory takes `options`, by name or through `**kwargs`, exactly when
+  it builds something other than an `AbstractModelAdapter`, and `ConfigurationError` refuses one that breaks this once it has built.
 - `ModelManager` wraps a built `AbstractModelAdapter` in `ChatModel`, from a class factory or a function, and a settings row's
   `capture_rendered_prompt` reaches that `ChatModel`, and the factory too when its signature takes the key. A row holding the key is
   refused before anything is built unless the factory takes it or is an `AbstractModelAdapter` class, so a function returning an

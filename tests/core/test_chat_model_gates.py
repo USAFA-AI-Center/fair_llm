@@ -1,0 +1,826 @@
+# <NOT_REVIEWED>
+"""The gates ChatModel runs before an adapter's prepare, over a bare adapter.
+
+The adapter here holds no helper call and no gate of its own, so every refusal
+and every settled value below comes from ChatModel. Each gate runs on all four
+entries by parametrizing them.
+"""
+
+import asyncio
+import dataclasses
+import logging
+from collections.abc import AsyncIterator
+from types import MappingProxyType, SimpleNamespace
+from typing import Any, List, Optional
+
+import pytest
+
+from fairlib import (
+    AbstractModelAdapter,
+    AgentEventBus,
+    ChatModel,
+    ConfigurationError,
+    Message,
+    ModelCapabilities,
+    ModelDescription,
+    ModelEvent,
+    ModelFinished,
+    ModelInvocationEvent,
+    ModelManager,
+    ModelRequest,
+    ModelRequestEvent,
+    PreparedRequest,
+    ToolSpec,
+)
+from fairlib.core.capability_bag import CapabilityBag
+from fairlib.core.config_schemas import APIKeys, ModelSettings
+from fairlib.core.errors import CapabilityDeniedError
+from fairlib.core.events import CapabilityDeniedEvent
+from fairlib.core.generation_options import generation_options_scope
+from fairlib.core.message import MediaBlock, ToolCallBlock
+from fairlib.core.model_invocation import request_digest, response_schema_digest
+from fairlib.core.security_context import security_manager_scope
+from fairlib.modules.mal import model_manager as manager_module
+from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+
+ENTRIES = ["ainvoke", "astream", "invoke", "stream"]
+HELLO = [Message.user("hi")]
+SCHEMA = {"type": "object", "properties": {"a": {"type": "string"}}}
+
+
+def _capabilities(**overrides: Any) -> ModelCapabilities:
+    values: dict[str, Any] = {
+        "streaming": True,
+        "tool_calling": False,
+        "vision": False,
+        "max_context_window": None,
+        "generation_options": frozenset(),
+        "tool_results": False,
+        "max_stop_sequences": None,
+        "guaranteed_concurrent_calls": None,
+    }
+    values.update(overrides)
+    return ModelCapabilities(**values)
+
+
+class _Bare(AbstractModelAdapter):
+    """An adopter's adapter: it declares and records, and gates nothing."""
+
+    capabilities = _capabilities()
+    control_texts: Any = frozenset()
+
+    def __init__(self) -> None:
+        self.requests: List[ModelRequest] = []
+        self.generated = 0
+
+    def prepare(self, request: ModelRequest, *, stream: bool) -> PreparedRequest:
+        self.requests.append(request)
+        return PreparedRequest({}, tuple(m.role for m in request.messages))
+
+    async def generate(self, payload: object) -> AsyncIterator[ModelEvent]:
+        self.generated += 1
+        yield ModelFinished(Message.assistant("done"))
+
+    def get_model_capabilities(self) -> ModelCapabilities:
+        return self.capabilities
+
+    def describe_config(self) -> ModelDescription:
+        return ModelDescription("Bare", "bare-model", "bare", {})
+
+    def estimate_token_count(self, text: str) -> int:
+        return len(text)
+
+    def control_token_texts(self) -> frozenset[str]:
+        return self.control_texts
+
+
+def _adapter(**capabilities: Any) -> _Bare:
+    adapter = _Bare()
+    adapter.capabilities = _capabilities(**capabilities)
+    return adapter
+
+
+def _call(entry: str, model: ChatModel, messages: Any, **options: Any) -> None:
+    """Run one call to its end through one entry."""
+
+    async def streamed() -> None:
+        async for _ in model.astream(messages, **options):
+            pass
+
+    if entry == "ainvoke":
+        asyncio.run(model.ainvoke(messages, **options))
+    elif entry == "astream":
+        asyncio.run(streamed())
+    elif entry == "invoke":
+        model.invoke(messages, **options)
+    else:
+        list(model.stream(messages, **options))
+
+
+class _Watched:
+    """A model bound to a bus, with what reached the adapter and the bus."""
+
+    def __init__(self, adapter: _Bare, **construction: Any) -> None:
+        self.adapter = adapter
+        self.model = ChatModel(adapter, **construction)
+        self.events: List[Any] = []
+        bus = AgentEventBus()
+        bus.subscribe(ModelRequestEvent, self.events.append)
+        bus.subscribe(ModelInvocationEvent, self.events.append)
+        bus.subscribe(CapabilityDeniedEvent, self.events.append)
+        self.model.bind_event_bus(bus)
+
+    def of(self, kind: type) -> List[Any]:
+        return [event for event in self.events if type(event) is kind]
+
+
+def _forged_role() -> Message:
+    message = Message.user("hi")
+    object.__setattr__(message, "role", "narrator")
+    return message
+
+
+def _call_on_user() -> Message:
+    return Message(role="user", content=(ToolCallBlock("c1", "t", {}),))
+
+
+def _image() -> Message:
+    return Message(role="user", content=(MediaBlock("image/png", b"bytes"),))
+
+
+# Each row is one refusal: the capabilities, the messages, the call's options
+# and the words the ConfigurationError holds.
+REFUSALS = {
+    "a role outside the vocabulary": ({}, [_forged_role()], {}, "its role is not one"),
+    "tool calls on a user turn": ({}, [_call_on_user()], {}, "only an assistant"),
+    "a late system message": (
+        {},
+        [Message.user("a"), Message.system("b")],
+        {},
+        "after a non-system message",
+    ),
+    "a tool turn with no tool results": (
+        {},
+        [Message.user("a"), Message.tool_result("c1", "out")],
+        {},
+        "does not declare the tool_results",
+    ),
+    "a tool turn not yet stated": (
+        {"tool_results": None},
+        [Message.user("a"), Message.tool_result("c1", "out")],
+        {},
+        "has not yet stated",
+    ),
+    "an unpaired tool turn": (
+        {"tool_results": True},
+        [Message.user("a"), Message.tool_result("c1", "out")],
+        {},
+        "refused",
+    ),
+    "images with no vision": ({}, [_image()], {}, "vision"),
+    "media input_media does not name": (
+        {"input_media": frozenset({"image/jpeg"}), "vision": True},
+        [_image()],
+        {},
+        "input_media does not declare",
+    ),
+    "a transport setting": ({}, HELLO, {"timeout": 1}, "transport setting"),
+    "a neutral option not declared": (
+        {},
+        HELLO,
+        {"temperature": 0.1},
+        "does not carry the generation",
+    ),
+    "an unknown option": ({}, HELLO, {"bogus": 1}, "does not accept the option"),
+    "a stop of the wrong shape": (
+        {"generation_options": frozenset({"stop"})},
+        HELLO,
+        {"stop": 3},
+        "a stop value is a",
+    ),
+    "more stops than declared": (
+        {"generation_options": frozenset({"stop"}), "max_stop_sequences": 1},
+        HELLO,
+        {"stop": ["a", "b"]},
+        "at most 1 stop sequence",
+    ),
+    "a schema on a model not declaring it": (
+        {},
+        HELLO,
+        {"response_schema": SCHEMA},
+        "does not carry the generation",
+    ),
+    "a schema that is no JSON Schema object": (
+        {"generation_options": frozenset({"response_schema"})},
+        HELLO,
+        {"response_schema": {"type": "string"}},
+        "its root type is not object",
+    ),
+    "a schema the adapter's dialect refuses": (
+        {"generation_options": frozenset({"response_schema"})},
+        HELLO,
+        {"response_schema": SCHEMA},
+        "names no response_schema dialect",
+    ),
+    "tools on a model not declaring them": (
+        {},
+        HELLO,
+        {"tools": [ToolSpec("t", "d", {"type": "object"})]},
+        "does not declare tool_calling",
+    ),
+}
+
+
+class TestRefusals:
+    @pytest.mark.parametrize("entry", ENTRIES)
+    @pytest.mark.parametrize("name", list(REFUSALS))
+    def test_a_refused_request_reaches_nothing(self, entry: str, name: str) -> None:
+        capabilities, messages, options, words = REFUSALS[name]
+        watched = _Watched(_adapter(**capabilities))
+        with pytest.raises(ConfigurationError, match=words):
+            _call(entry, watched.model, messages, **options)
+        assert watched.adapter.requests == []
+        assert watched.adapter.generated == 0
+        assert watched.events == []
+
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_a_refusal_names_the_adapter_never_the_owner(self, entry: str) -> None:
+        with pytest.raises(ConfigurationError, match="_Bare") as caught:
+            _call(entry, ChatModel(_adapter()), HELLO, bogus=1)
+        assert "ChatModel" not in str(caught.value)
+
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_a_raw_failure_of_a_declaration_is_refused_typed(self, entry: str) -> None:
+        class _Raises(_Bare):
+            broken = False
+
+            def get_model_capabilities(self) -> ModelCapabilities:
+                if self.broken:
+                    raise RuntimeError("no capabilities today")
+                return self.capabilities
+
+        adapter = _Raises()
+        model = ChatModel(adapter)
+        adapter.broken = True
+        with pytest.raises(ConfigurationError, match="no capabilities today"):
+            _call(entry, model, HELLO)
+        assert adapter.requests == []
+
+    def test_a_raw_failure_of_a_declaration_at_construction_is_refused_typed(
+        self,
+    ) -> None:
+        class _Raises(_Bare):
+            def get_model_capabilities(self) -> ModelCapabilities:
+                raise RuntimeError("no capabilities today")
+
+        with pytest.raises(ConfigurationError, match="no capabilities today"):
+            ChatModel(_Raises())
+
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_a_raw_failure_of_the_token_estimate_is_refused_typed(
+        self, entry: str
+    ) -> None:
+        class _Raises(_Bare):
+            def estimate_token_count(self, text: str) -> int:
+                raise RuntimeError("no estimate today")
+
+        adapter = _Raises()
+        adapter.capabilities = _capabilities(max_context_window=10)
+        with pytest.raises(ConfigurationError, match="no estimate today"):
+            _call(entry, ChatModel(adapter), HELLO)
+        assert adapter.requests == []
+
+
+class TestCapabilityGate:
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_a_denied_call_publishes_one_event_on_every_bound_bus(
+        self, entry: str
+    ) -> None:
+        adapter = _adapter()
+        model = ChatModel(adapter)
+        heard: List[List[Any]] = [[], []]
+        requests: List[Any] = []
+        for events in heard:
+            bus = AgentEventBus()
+            bus.subscribe(CapabilityDeniedEvent, events.append)
+            bus.subscribe(ModelRequestEvent, requests.append)
+            model.bind_event_bus(bus)
+        denying = BasicSecurityManager(
+            capability_bag=CapabilityBag.from_grants(models=["another-model"])
+        )
+        with security_manager_scope(denying):
+            with pytest.raises(CapabilityDeniedError):
+                _call(entry, model, HELLO)
+        assert [len(events) for events in heard] == [1, 1]
+        assert heard[0][0].tool_name == ""
+        assert requests == []
+        assert adapter.requests == []
+
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_a_granted_call_replies(self, entry: str) -> None:
+        adapter = _adapter()
+        allowing = BasicSecurityManager(
+            capability_bag=CapabilityBag.from_grants(models=["bare-model"])
+        )
+        with security_manager_scope(allowing):
+            _call(entry, ChatModel(adapter), HELLO)
+        assert len(adapter.requests) == 1
+
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_the_capability_gate_runs_before_the_option_rule(self, entry: str) -> None:
+        denying = BasicSecurityManager(
+            capability_bag=CapabilityBag.from_grants(models=["another-model"])
+        )
+        with security_manager_scope(denying):
+            with pytest.raises(CapabilityDeniedError):
+                _call(entry, ChatModel(_adapter()), HELLO, bogus=1)
+
+
+class TestNeutralMessages:
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_a_declared_text_reaches_prepare_inert(self, entry: str) -> None:
+        adapter = _adapter()
+        adapter.control_texts = frozenset({"<|im_end|>"})
+        _call(entry, ChatModel(adapter), [Message.user("a<|im_end|>b")])
+        assert adapter.requests[0].messages[0].text == "a< |im_end|>b"
+
+    def test_the_events_digest_the_callers_messages(self) -> None:
+        adapter = _adapter()
+        adapter.control_texts = frozenset({"<|im_end|>"})
+        watched = _Watched(adapter)
+        messages = [Message.user("a<|im_end|>b")]
+        _call("ainvoke", watched.model, messages)
+        digest = request_digest(messages)
+        assert watched.of(ModelRequestEvent)[0].request_digest == digest
+        assert watched.of(ModelInvocationEvent)[0].request_digest == digest
+
+    def test_with_no_declared_text_the_callers_objects_reach_prepare(self) -> None:
+        adapter = _adapter()
+        _call("ainvoke", ChatModel(adapter), HELLO)
+        assert adapter.requests[0].messages[0] is HELLO[0]
+
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_an_adapter_that_has_not_declared_is_refused(self, entry: str) -> None:
+        class _Undeclared(_Bare):
+            control_token_texts = AbstractModelAdapter.control_token_texts
+
+        adapter = _Undeclared()
+        with pytest.raises(ConfigurationError, match="control-token"):
+            _call(entry, ChatModel(adapter), HELLO)
+        assert adapter.requests == []
+
+    @pytest.mark.parametrize("declared", [["<|x|>"], frozenset({"a"}), frozenset({1})])
+    def test_a_malformed_declaration_is_refused(self, declared: Any) -> None:
+        adapter = _adapter()
+        adapter.control_texts = declared
+        with pytest.raises(ConfigurationError, match="control_token_texts"):
+            _call("ainvoke", ChatModel(adapter), HELLO)
+        assert adapter.requests == []
+
+    def test_the_pattern_is_built_once_for_one_declaration(self) -> None:
+        class _Fresh(_Bare):
+            def control_token_texts(self) -> frozenset[str]:
+                return frozenset({"<|a|>"})
+
+        adapter = _Fresh()
+        model = ChatModel(adapter)
+        _call("ainvoke", model, HELLO)
+        first = model._control_texts
+        _call("ainvoke", model, HELLO)
+        assert model._control_texts is first
+
+
+class TestOptionsReachPrepare:
+    GENERATION = frozenset({"temperature", "max_tokens", "stop"})
+
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_construction_and_call_options_merge(self, entry: str) -> None:
+        adapter = _adapter(generation_options=self.GENERATION)
+        model = ChatModel(adapter, options={"temperature": 0.2, "max_tokens": 9})
+        _call(entry, model, HELLO, max_tokens=5)
+        assert dict(adapter.requests[0].options) == {
+            "temperature": 0.2,
+            "max_tokens": 5,
+        }
+
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_a_runs_options_reach_prepare_under_the_call(self, entry: str) -> None:
+        adapter = _adapter(generation_options=self.GENERATION)
+        with generation_options_scope({"temperature": 0.7, "max_tokens": 3}):
+            _call(entry, ChatModel(adapter), HELLO, max_tokens=5)
+        assert dict(adapter.requests[0].options) == {
+            "temperature": 0.7,
+            "max_tokens": 5,
+        }
+
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_a_run_option_the_model_does_not_carry_is_refused(self, entry: str) -> None:
+        adapter = _adapter()
+        with generation_options_scope({"temperature": 0.7}):
+            with pytest.raises(ConfigurationError, match="temperature"):
+                _call(entry, ChatModel(adapter), HELLO)
+        assert adapter.requests == []
+
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_stops_add_up_across_construction_run_and_call(self, entry: str) -> None:
+        adapter = _adapter(generation_options=self.GENERATION)
+        model = ChatModel(adapter, options={"stop": ["a", "b"]})
+        with generation_options_scope({"stop": ["b", "c"]}):
+            _call(entry, model, HELLO, stop="d")
+        assert adapter.requests[0].options["stop"] == ["a", "b", "c", "d"]
+
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_stops_count_against_the_limit_together(self, entry: str) -> None:
+        adapter = _adapter(generation_options=self.GENERATION, max_stop_sequences=2)
+        model = ChatModel(adapter, options={"stop": ["a", "b"]})
+        with pytest.raises(ConfigurationError, match="at most 2 stop sequences"):
+            _call(entry, model, HELLO, stop="c")
+        assert adapter.requests == []
+
+    def test_each_call_merges_afresh(self) -> None:
+        adapter = _adapter(generation_options=self.GENERATION)
+        model = ChatModel(adapter, options={"stop": ["a"]})
+        _call("ainvoke", model, HELLO, stop="b")
+        _call("ainvoke", model, HELLO)
+        assert adapter.requests[1].options["stop"] == ["a"]
+
+    def test_the_request_options_are_read_only(self) -> None:
+        adapter = _adapter(generation_options=self.GENERATION)
+        _call("ainvoke", ChatModel(adapter), HELLO, temperature=0.1)
+        assert isinstance(adapter.requests[0].options, MappingProxyType)
+
+
+class _Declaring(_Bare):
+    """Declares a provider option and two synonyms of neutral options."""
+
+    provider_option_names = frozenset({"num_ctx", "stop_sequences", "max_new_tokens"})
+    provider_option_aliases = MappingProxyType(
+        {"stop_sequences": "stop", "max_new_tokens": "max_tokens"}
+    )
+    capabilities = _capabilities(
+        generation_options=frozenset({"stop", "max_tokens"}), max_stop_sequences=2
+    )
+
+
+class TestDeclaredProviderOptions:
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_a_declared_option_is_carried(self, entry: str) -> None:
+        adapter = _Declaring()
+        _call(entry, ChatModel(adapter), HELLO, num_ctx=5)
+        assert adapter.requests[0].options["num_ctx"] == 5
+
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_an_undeclared_one_is_refused(self, entry: str) -> None:
+        adapter = _Declaring()
+        with pytest.raises(ConfigurationError, match="num_gpu"):
+            _call(entry, ChatModel(adapter), HELLO, num_gpu=5)
+        assert adapter.requests == []
+
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_a_synonym_gets_the_neutral_options_checks(self, entry: str) -> None:
+        adapter = _Declaring()
+        with pytest.raises(ConfigurationError, match="stop_sequences"):
+            _call(entry, ChatModel(adapter), HELLO, stop_sequences=3)
+        with pytest.raises(ConfigurationError, match="at most 2 stop sequences"):
+            _call(entry, ChatModel(adapter), HELLO, stop_sequences=["a", "b", "c"])
+        assert adapter.requests == []
+
+    def test_naming_both_spellings_is_refused(self) -> None:
+        with pytest.raises(ConfigurationError, match="name one of them"):
+            _call(
+                "ainvoke", ChatModel(_Declaring()), HELLO, stop="a", stop_sequences="b"
+            )
+
+    def test_a_synonym_reaches_prepare_under_its_neutral_name(self) -> None:
+        adapter = _Declaring()
+        _call("ainvoke", ChatModel(adapter), HELLO, max_new_tokens=5)
+        assert dict(adapter.requests[0].options) == {"max_tokens": 5}
+
+    def test_a_calls_synonym_outranks_a_construction_neutral_name(self) -> None:
+        adapter = _Declaring()
+        model = ChatModel(adapter, options={"max_tokens": 9})
+        _call("ainvoke", model, HELLO, max_new_tokens=5)
+        assert dict(adapter.requests[0].options) == {"max_tokens": 5}
+
+    def test_a_calls_neutral_name_outranks_a_construction_synonym(self) -> None:
+        adapter = _Declaring()
+        model = ChatModel(adapter, options={"max_new_tokens": 9})
+        _call("ainvoke", model, HELLO, max_tokens=5)
+        assert dict(adapter.requests[0].options) == {"max_tokens": 5}
+
+    def test_stops_add_up_across_spellings(self) -> None:
+        adapter = _Declaring()
+        model = ChatModel(adapter, options={"stop_sequences": ["a"]})
+        _call("ainvoke", model, HELLO, stop="b")
+        assert dict(adapter.requests[0].options) == {"stop": ["a", "b"]}
+
+    def test_a_malformed_alias_declaration_is_refused(self) -> None:
+        class _Malformed(_Bare):
+            provider_option_aliases = {"nope": "stop"}
+
+        with pytest.raises(ConfigurationError, match="provider_option_aliases"):
+            _call("ainvoke", ChatModel(_Malformed()), HELLO)
+
+
+class TestResponseSchema:
+    class _Dialect(_Bare):
+        provider_option_names = frozenset({"format"})
+        provider_option_aliases = {"format": "response_schema"}
+        capabilities = _capabilities(generation_options=frozenset({"response_schema"}))
+
+        def response_schema_refusal(self, schema: Any) -> Optional[str]:
+            return "it holds a forbidden" if "forbidden" in schema else None
+
+    @pytest.mark.parametrize("entry", ENTRIES)
+    @pytest.mark.parametrize("spelling", ["response_schema", "format"])
+    def test_it_reaches_prepare_as_its_own_field(
+        self, entry: str, spelling: str
+    ) -> None:
+        adapter = self._Dialect()
+        _call(entry, ChatModel(adapter), HELLO, **{spelling: SCHEMA})
+        request = adapter.requests[0]
+        assert request.response_schema == SCHEMA
+        assert dict(request.options) == {}
+
+    def test_a_call_with_none_holds_none(self) -> None:
+        adapter = self._Dialect()
+        _call("ainvoke", ChatModel(adapter), HELLO)
+        assert adapter.requests[0].response_schema is None
+
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_the_dialect_refuses_before_prepare(self, entry: str) -> None:
+        adapter = self._Dialect()
+        schema = {"type": "object", "forbidden": True}
+        with pytest.raises(ConfigurationError, match="it holds a forbidden"):
+            _call(entry, ChatModel(adapter), HELLO, response_schema=schema)
+        assert adapter.requests == []
+
+    def test_a_raw_failure_of_the_dialect_is_refused_typed(self) -> None:
+        class _Raises(self._Dialect):
+            def response_schema_refusal(self, schema: Any) -> Optional[str]:
+                raise RuntimeError("no dialect today")
+
+        with pytest.raises(ConfigurationError, match="could not judge"):
+            _call("ainvoke", ChatModel(_Raises()), HELLO, response_schema=SCHEMA)
+
+    def test_the_request_event_states_its_digest(self) -> None:
+        watched = _Watched(self._Dialect())
+        _call("ainvoke", watched.model, HELLO, format=SCHEMA)
+        event = watched.of(ModelRequestEvent)[0]
+        assert event.response_schema_digest == response_schema_digest(SCHEMA)
+
+    def test_construction_options_refuse_it_under_any_spelling(self) -> None:
+        for spelling in ("response_schema", "format"):
+            with pytest.raises(ConfigurationError, match="per-call option"):
+                ChatModel(self._Dialect(), options={spelling: SCHEMA})
+
+    def test_a_run_never_carries_it_to_prepare(self) -> None:
+        with pytest.raises(ConfigurationError):
+            with generation_options_scope({"response_schema": SCHEMA}):
+                pass
+
+    def test_model_request_refuses_a_schema_that_is_no_mapping(self) -> None:
+        with pytest.raises(ConfigurationError, match="response_schema"):
+            ModelRequest((), response_schema="object")  # type: ignore[arg-type]
+
+
+class TestImages:
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_input_media_is_read_first(self, entry: str) -> None:
+        adapter = _adapter(input_media=frozenset({"image/png"}), vision=False)
+        _call(entry, ChatModel(adapter), [_image()])
+        assert len(adapter.requests) == 1
+
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_it_falls_to_vision_when_input_media_is_none(self, entry: str) -> None:
+        adapter = _adapter(vision=True)
+        _call(entry, ChatModel(adapter), [_image()])
+        assert len(adapter.requests) == 1
+
+
+class TestContextWindow:
+    @pytest.mark.parametrize("entry", ENTRIES)
+    def test_a_full_window_warns_and_still_sends(
+        self, entry: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        adapter = _adapter(max_context_window=4)
+        with caplog.at_level(logging.WARNING):
+            _call(entry, ChatModel(adapter), [Message.user("abcd")])
+        warned = [
+            record.getMessage()
+            for record in caplog.records
+            if "Context window usage" in record.getMessage()
+        ]
+        assert len(warned) == 1
+        assert len(adapter.requests) == 1
+
+
+class TestConstructionOptions:
+    def test_they_are_checked_once_and_held_under_neutral_names(self) -> None:
+        reads: List[int] = []
+
+        class _Counted(_Declaring):
+            def get_model_capabilities(self) -> ModelCapabilities:
+                reads.append(1)
+                return self.capabilities
+
+        model = ChatModel(_Counted(), options={"max_new_tokens": 9})
+        assert reads
+        assert model._options == {"max_tokens": 9}
+
+    @pytest.mark.parametrize(
+        "options, words",
+        [
+            ({"api_key": "s"}, "credential"),
+            ({"temperature": 0.1}, "does not carry the generation"),
+            ({"bogus": 1}, "does not accept the option"),
+            ({"timeout": 1}, "transport setting"),
+            ({"response_schema": SCHEMA}, "per-call option"),
+        ],
+    )
+    def test_a_bad_option_is_refused_at_construction(
+        self, options: Any, words: str
+    ) -> None:
+        with pytest.raises(ConfigurationError, match=words):
+            ChatModel(_adapter(), options=options)
+
+    def test_more_stops_than_declared_are_refused_at_construction(self) -> None:
+        adapter = _adapter(generation_options=frozenset({"stop"}), max_stop_sequences=1)
+        with pytest.raises(ConfigurationError, match="at most 1 stop sequence"):
+            ChatModel(adapter, options={"stop": ["a", "b"]})
+
+    @pytest.mark.parametrize("options", [["temperature"], 3, "temperature"])
+    def test_options_that_are_no_mapping_are_refused(self, options: Any) -> None:
+        with pytest.raises(ConfigurationError):
+            ChatModel(_adapter(), options=options)
+
+    def test_a_later_edit_of_the_callers_mapping_changes_nothing(self) -> None:
+        adapter = _adapter(generation_options=frozenset({"stop"}))
+        stops = ["a"]
+        options = {"stop": stops}
+        model = ChatModel(adapter, options=options)
+        stops.append("b")
+        options["bogus"] = 1
+        _call("ainvoke", model, HELLO)
+        assert dict(adapter.requests[0].options) == {"stop": ["a"]}
+
+    def test_a_prepare_that_edits_a_list_it_read_changes_no_later_call(self) -> None:
+        class _Edits(_Bare):
+            capabilities = _capabilities(generation_options=frozenset({"stop"}))
+
+            def prepare(
+                self, request: ModelRequest, *, stream: bool
+            ) -> PreparedRequest:
+                prepared = super().prepare(request, stream=stream)
+                request.options["stop"].append("edited")
+                return prepared
+
+        adapter = _Edits()
+        model = ChatModel(adapter, options={"stop": ["a"]})
+        _call("ainvoke", model, HELLO)
+        _call("ainvoke", model, HELLO)
+        assert adapter.requests[1].options["stop"] == ["a", "edited"]
+        assert model._options == {"stop": ["a"]}
+
+    def test_describe_config_reports_them(self) -> None:
+        adapter = _adapter(generation_options=frozenset({"temperature"}))
+        model = ChatModel(adapter, options={"temperature": 0.2})
+        described = model.describe_config()
+        assert described.adapter_kwargs == {"options": {"temperature": 0.2}}
+        assert dataclasses.replace(described, adapter_kwargs={}).adapter == "Bare"
+
+    def test_describe_config_names_none_when_it_holds_none(self) -> None:
+        assert ChatModel(_adapter()).describe_config().adapter_kwargs == {}
+
+    def test_describe_config_gives_a_copy(self) -> None:
+        adapter = _adapter(generation_options=frozenset({"stop"}))
+        model = ChatModel(adapter, options={"stop": ["a"]})
+        model.describe_config().adapter_kwargs["options"]["stop"].append("b")
+        assert model.describe_config().adapter_kwargs["options"] == {"stop": ["a"]}
+
+
+class TestModelManager:
+    def _manager(self, monkeypatch: Any, factory: Any, **row: Any) -> ModelManager:
+        monkeypatch.setitem(manager_module._PROVIDERS, "scripted", factory)
+        return ModelManager(
+            SimpleNamespace(
+                models={
+                    "row": ModelSettings(provider="scripted", model_name="m", **row)
+                },
+                default_model="row",
+                api_keys=APIKeys(),
+                llm=SimpleNamespace(timeout=None),
+            )
+        )
+
+    class _TakesNoOptions(_Bare):
+        capabilities = _capabilities(generation_options=frozenset({"temperature"}))
+
+        def __init__(self, model_name: str, timeout: Any) -> None:
+            super().__init__()
+            self.model_name = model_name
+
+    def test_a_rows_options_reach_the_chat_model(self, monkeypatch: Any) -> None:
+        manager = self._manager(
+            monkeypatch, self._TakesNoOptions, kwargs={"options": {"temperature": 0.2}}
+        )
+        model = manager.get_model("row")
+        assert isinstance(model, ChatModel)
+        _call("ainvoke", model, HELLO)
+        assert dict(model._adapter.requests[0].options) == {"temperature": 0.2}
+
+    def test_a_rows_temperature_slot_reaches_the_chat_model(
+        self, monkeypatch: Any
+    ) -> None:
+        manager = self._manager(monkeypatch, self._TakesNoOptions, temperature=0.4)
+        assert manager.get_model("row")._options == {"temperature": 0.4}
+
+    def test_a_row_option_the_adapter_does_not_carry_is_refused_at_the_build(
+        self, monkeypatch: Any
+    ) -> None:
+        manager = self._manager(
+            monkeypatch, self._TakesNoOptions, kwargs={"options": {"bogus": 1}}
+        )
+        with pytest.raises(ConfigurationError, match="Invalid configuration"):
+            manager.get_model("row")
+
+    def test_stops_do_not_double_for_an_adapter_class_whose_signature_takes_options(
+        self, monkeypatch: Any
+    ) -> None:
+        """A class that adds its own options to the request's sends each stop once."""
+
+        class _AddsItsOwn(self._TakesNoOptions):
+            capabilities = _capabilities(generation_options=frozenset({"stop"}))
+
+            def __init__(
+                self, model_name: str, timeout: Any, options: Any = None
+            ) -> None:
+                super().__init__(model_name, timeout)
+                self.held = options or {}
+
+            def prepare(
+                self, request: ModelRequest, *, stream: bool
+            ) -> PreparedRequest:
+                sent = [*self.held.get("stop", ()), *request.options.get("stop", ())]
+                return PreparedRequest(
+                    {"stop": sent}, tuple(m.role for m in request.messages)
+                )
+
+            async def generate(self, payload: Any) -> AsyncIterator[ModelEvent]:
+                self.sent = payload["stop"]
+                yield ModelFinished(Message.assistant("done"))
+
+        manager = self._manager(
+            monkeypatch, _AddsItsOwn, kwargs={"options": {"stop": ["END"]}}
+        )
+        model = manager.get_model("row")
+        _call("ainvoke", model, HELLO)
+        assert model._adapter.held == {}
+        assert model._adapter.sent == ["END"]
+
+    def test_an_adapter_class_that_requires_options_is_refused_unbuilt(
+        self, monkeypatch: Any
+    ) -> None:
+        built: List[str] = []
+
+        class _Requires(self._TakesNoOptions):
+            def __init__(self, model_name: str, timeout: Any, options: Any) -> None:
+                built.append(model_name)
+                super().__init__(model_name, timeout)
+
+        with pytest.raises(ConfigurationError, match="options"):
+            self._manager(monkeypatch, _Requires).get_model("row")
+        assert built == []
+
+    def test_a_function_factory_that_takes_no_options_reaches_the_chat_model(
+        self, monkeypatch: Any
+    ) -> None:
+        def factory(model_name: str, timeout: Any) -> AbstractModelAdapter:
+            return self._TakesNoOptions(model_name, timeout)
+
+        manager = self._manager(
+            monkeypatch, factory, kwargs={"options": {"temperature": 0.2}}
+        )
+        assert manager.get_model("row")._options == {"temperature": 0.2}
+
+    def test_a_function_factory_that_takes_options_and_builds_an_adapter_is_refused(
+        self, monkeypatch: Any
+    ) -> None:
+        def named(model_name: str, timeout: Any, options: Any) -> AbstractModelAdapter:
+            return self._TakesNoOptions(model_name, timeout)
+
+        def by_kwargs(**kwargs: Any) -> AbstractModelAdapter:
+            return self._TakesNoOptions(kwargs["model_name"], kwargs["timeout"])
+
+        for factory in (named, by_kwargs):
+            with pytest.raises(ConfigurationError, match="ChatModel holds"):
+                self._manager(monkeypatch, factory).get_model("row")
+
+    def test_a_function_factory_without_options_that_builds_a_chat_model_is_refused(
+        self, monkeypatch: Any
+    ) -> None:
+        def factory(model_name: str, timeout: Any) -> ChatModel:
+            return ChatModel(self._TakesNoOptions(model_name, timeout))
+
+        with pytest.raises(ConfigurationError, match="holds them itself"):
+            self._manager(monkeypatch, factory).get_model("row")

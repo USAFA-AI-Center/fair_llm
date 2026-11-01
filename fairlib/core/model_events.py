@@ -64,16 +64,25 @@ class ToolSpec:
 class ModelRequest:
     """One call to a model, as ChatModel hands it to an adapter's prepare.
 
-    messages are the call's messages, each the object the caller passed. tools
-    are what a native tool call may name. options are the call's options, read-only.
-    capture is whether the rendered request is wanted: an adapter that renders
-    its prompt keeps it in the payload, so generate can yield RenderedPrompt.
+    Every field is already settled, so prepare reads it and checks nothing.
+    messages are the call's messages with every declared control-token text made
+    inert, and a message with nothing to make inert is the object the caller
+    passed. tools are what a native tool call may name. options are the options
+    the model was built with merged with the run's and the call's, read-only:
+    later wins per name, stop sequences add up in one list, and a declared synonym
+    arrives under the neutral name it spells, which prepare maps onto its
+    provider's field. capture is whether the rendered request is wanted: an
+    adapter that renders its prompt keeps it in the payload, so generate can yield
+    RenderedPrompt. response_schema is the JSON Schema the call constrains its
+    reply to, under any spelling, as the caller passed it, or None; it is never in
+    options.
     """
 
     messages: Tuple[Message, ...]
     tools: Tuple[ToolSpec, ...] = ()
     options: Mapping[str, Any] = field(default_factory=dict)
     capture: bool = False
+    response_schema: Optional[Mapping[str, Any]] = None
 
     def __post_init__(self) -> None:
         if not exact_isinstance(self.messages, (list, tuple)):
@@ -98,6 +107,13 @@ class ModelRequest:
         if type(self.capture) is not bool:
             raise ConfigurationError(
                 f"ModelRequest.capture is {type_name(self.capture)}; expected a bool."
+            )
+        if self.response_schema is not None and not exact_isinstance(
+            self.response_schema, Mapping
+        ):
+            raise ConfigurationError(
+                f"ModelRequest.response_schema is {type_name(self.response_schema)}; "
+                "expected a mapping or None."
             )
         object.__setattr__(self, "messages", tuple(self.messages))
         object.__setattr__(self, "tools", tuple(self.tools))

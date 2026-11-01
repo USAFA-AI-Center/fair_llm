@@ -81,7 +81,7 @@ class _ReaderModel:
 
 
 def _window_warnings(record, monkeypatch, tokens):
-    import fairlib.core.interfaces.llm as llm_module
+    from fairlib.core import _model_gates as gates_module
     from fairlib.core.interfaces.llm import AbstractChatModel
     from fairlib.core.message import (
         Message,
@@ -89,7 +89,9 @@ def _window_warnings(record, monkeypatch, tokens):
 
     warnings = []
     monkeypatch.setattr(
-        llm_module.logger, "warning", lambda msg, *args, **kwargs: warnings.append(msg)
+        gates_module.logger,
+        "warning",
+        lambda msg, *args, **kwargs: warnings.append(msg),
     )
     AbstractChatModel._check_context_window_usage(
         _ReaderModel(record, tokens), [Message.user("hi")]
@@ -940,14 +942,14 @@ def test_a_concurrency_floor_that_is_not_a_positive_int_is_refused(floor, fragme
     ids=["zero", "negative", "bool", "str", "wider-than-64-bits", "float"],
 )
 def test_the_floor_reader_refuses_a_forged_value_the_constructor_would(floor):
-    from fairlib.core.interfaces.llm import _concurrency_floor
+    from fairlib.core._model_gates import concurrency_floor
 
     with pytest.raises(ConfigurationError, match="not a positive int or None"):
-        _concurrency_floor(_forged(guaranteed_concurrent_calls=floor))
+        concurrency_floor(_forged(guaranteed_concurrent_calls=floor))
 
 
 @pytest.mark.parametrize("floor", [None, 1, 2**64 - 1])
 def test_the_floor_reader_reads_none_and_a_positive_int(floor):
-    from fairlib.core.interfaces.llm import _concurrency_floor
+    from fairlib.core._model_gates import concurrency_floor
 
-    assert _concurrency_floor(_forged(guaranteed_concurrent_calls=floor)) == floor
+    assert concurrency_floor(_forged(guaranteed_concurrent_calls=floor)) == floor

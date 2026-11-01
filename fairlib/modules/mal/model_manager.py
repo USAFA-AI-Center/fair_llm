@@ -35,7 +35,7 @@ from fairlib.core.config_schemas import AppSettings, ModelSettings
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
-from fairlib.core.limits import exact_isinstance, exception_text
+from fairlib.core.limits import exact_isinstance, exception_text, type_name
 
 AdapterFactory = Callable[..., object]
 LazyFactory = Tuple[str, str]
@@ -59,12 +59,13 @@ _PROVIDERS: Dict[str, Union[AdapterFactory, LazyFactory]] = {
 }
 
 _CAPTURE_KEY = "capture_rendered_prompt"
+_OPTIONS_KEY = "options"
 
 
-def _takes_capture(factory: AdapterFactory) -> bool:
-    """Whether a factory's own signature takes a row's capture key."""
+def _takes(factory: AdapterFactory, key: str) -> bool:
+    """Whether a factory's own signature takes a row's key."""
     try:
-        signature(factory).bind_partial(**{_CAPTURE_KEY: True})
+        signature(factory).bind_partial(**{key: True})
     except TypeError:
         return False
     return True
@@ -84,8 +85,9 @@ class ModelManager:
     The manager does not talk to providers itself. Every adapter constructor
     takes the same shape: model_name, optional timeout, optional options
     under the neutral generation names in fairlib.core.generation_options,
-    plus api_key when the settings row's provider has one set. Adapters own
-    their own spellings and refusals. The manager binds those kwargs against
+    plus api_key when the settings row's provider has one set. An
+    AbstractModelAdapter takes no options, which its ChatModel holds. Adapters
+    own their own spellings and refusals. The manager binds those kwargs against
     the constructor so typos fail before construction, then calls the
     factory. Successful instances stay in _models for the life of the
     manager; later get_model calls return the same object.
@@ -199,10 +201,16 @@ class ModelManager:
     def _build_model(self, model_id: str, config: ModelSettings) -> object:
         """Construct one adapter, wrapped when it needs a ChatModel; the caller caches it.
 
-        A row's capture_rendered_prompt reaches the factory when its signature
-        takes it, and the ChatModel around any AbstractModelAdapter it builds. A
-        factory that does not take it is refused like any other unknown key,
-        unless it is an AbstractModelAdapter class, whose ChatModel reads the key.
+        A row's capture_rendered_prompt reaches the factory when its signature takes
+        it, and the ChatModel around any AbstractModelAdapter it builds. A factory
+        that does not take it is refused like any other unknown key, unless it is an
+        AbstractModelAdapter class, whose ChatModel reads the key.
+
+        A row's options reach one owner. The ChatModel around a built
+        AbstractModelAdapter holds them, so an AbstractModelAdapter class is built
+        without them. A function shows what it builds only by building it, so one
+        takes options exactly when it builds something else, which holds them
+        itself; a function that breaks this is refused once it has built.
         """
         provider = config.provider.lower()
         factory = self._resolve_factory(provider)
@@ -213,12 +221,15 @@ class ModelManager:
                 f"Invalid configuration for model {model_id!r}: {exc}"
             ) from exc
         capture = kwargs.get(_CAPTURE_KEY, False)
-        if (
-            isinstance(factory, type)
-            and issubclass(factory, AbstractModelAdapter)
-            and not _takes_capture(factory)
-        ):
-            kwargs.pop(_CAPTURE_KEY, None)
+        options = kwargs[_OPTIONS_KEY]
+        if isinstance(factory, type):
+            if issubclass(factory, AbstractModelAdapter):
+                del kwargs[_OPTIONS_KEY]
+                if not _takes(factory, _CAPTURE_KEY):
+                    kwargs.pop(_CAPTURE_KEY, None)
+        elif not _takes(factory, _OPTIONS_KEY):
+            del kwargs[_OPTIONS_KEY]
+        handed_options = _OPTIONS_KEY in kwargs
         try:
             # Refuse a typo in the settings row before any client, socket, or
             # model weight is created.
@@ -230,7 +241,21 @@ class ModelManager:
         try:
             built = factory(**kwargs)
             if exact_isinstance(built, AbstractModelAdapter):
-                return ChatModel(built, capture_rendered_prompt=capture)
+                if handed_options:
+                    raise ConfigurationError(
+                        "the factory takes options and built an "
+                        "AbstractModelAdapter, whose ChatModel holds them; a "
+                        "factory that builds an adapter takes no options."
+                    )
+                return ChatModel(
+                    built, options=options, capture_rendered_prompt=capture
+                )
+            if not handed_options:
+                raise ConfigurationError(
+                    f"the factory takes no options and built a {type_name(built)}, "
+                    "which holds them itself; a factory that builds anything but "
+                    "an AbstractModelAdapter takes options."
+                )
             return built
         except ConfigurationError as exc:
             raise ConfigurationError(

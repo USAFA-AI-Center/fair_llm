@@ -2,10 +2,10 @@
 """ChatModel, the concrete owner that drives one AbstractModelAdapter.
 
 An adapter states a provider's payload and makes its one transport call.
-ChatModel does the rest: it builds the request, publishes the request event,
-joins the deltas, refuses a stream that breaks the contract, types a raw failure
-and closes the adapter's iterator, so an adapter needs no helper and no ordering
-rule. Callers typed against AbstractChatModel use it unchanged.
+ChatModel does the rest: it gates and settles the request, publishes the request
+event, joins the deltas, refuses a stream that breaks the contract, types a raw
+failure and closes the adapter's iterator, so an adapter needs no helper and no
+ordering rule. Callers typed against AbstractChatModel use it unchanged.
 """
 
 import contextvars
@@ -24,11 +24,26 @@ from typing import (
     List,
     Mapping,
     Optional,
+    Pattern,
     Tuple,
+    TypeVar,
     Union,
     cast,
 )
 
+from fairlib.core._model_gates import (
+    call_response_schema,
+    check_context_window_usage,
+    checked_call_options,
+    checked_messages,
+    checked_persisted_options,
+    control_text_pattern,
+    enforce_model_capability,
+    merged_option_layers,
+    neutral_messages,
+    options_under_neutral_names,
+    refuse_images_without_vision,
+)
 from fairlib.core._sync_worker import Worker, abandon, run_sync, wait_for
 from fairlib.core.errors import (
     AdapterError,
@@ -36,8 +51,10 @@ from fairlib.core.errors import (
     DegradedResponse,
     FairlibError,
 )
+from fairlib.core.generation_options import canonical_option_names
 from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
+from fairlib.core.json_utils import plain_data
 from fairlib.core.limits import (
     exact_isinstance,
     exception_text,
@@ -68,6 +85,7 @@ from fairlib.core.types import ModelCapabilities, ModelDescription
 
 logger = get_logger(__name__)
 
+_Read = TypeVar("_Read")
 _Delta = Union[TextDelta, ThinkingDelta, ToolCallDelta, UsageDelta]
 _EVENT_TYPES = (TextDelta, ThinkingDelta, ToolCallDelta, UsageDelta, ModelFinished)
 
@@ -195,11 +213,26 @@ class ChatModel(AbstractChatModel):
     """Drives one AbstractModelAdapter, so implementing only its members gives a full model.
 
     Pass an adapter: ChatModel(MyAdapter()). One instance serves concurrent calls.
-    Each call builds a ModelRequest, asks the adapter's prepare for the payload,
-    iterates its generate, and returns the Message of its ModelFinished, filled
-    from the deltas it does not hold. A stream yields a Message per text or
-    thinking delta, one with no content per UsageDelta, and a last chunk with the
-    usage and any tool calls.
+    Each call runs the gates, builds a ModelRequest, asks the adapter's prepare for
+    the payload, iterates its generate, and returns the Message of its
+    ModelFinished, filled from the deltas it does not hold. A stream yields a
+    Message per text or thinking delta, one with no content per UsageDelta, and a
+    last chunk with the usage and any tool calls.
+
+    The gates run on every entry before prepare, in this order: the context-window
+    warning, the capability gate, the option rule over the run's and the call's
+    options and the adapter's declared provider names and synonyms, the response
+    schema's value and dialect, the merge with the construction options, the
+    message roles and tool turns, the media the capabilities declare, and the
+    control-token neutralizing. A refused request reaches no transport, reserves no
+    budget and publishes no ModelRequestEvent or ModelInvocationEvent, and one the
+    capability gate refuses publishes one CapabilityDeniedEvent on every bound bus.
+    A refusal is a ConfigurationError or CapabilityDeniedError, and a raw failure
+    of an adapter's declaration while the gates read it is a ConfigurationError.
+
+    options holds what the model was built with. It is checked once, here, by the
+    same option rule, which also refuses a credential and a per-call option, and
+    each call merges it with its own. Its names go to describe_config.
 
     capture_rendered_prompt, off by default, makes ModelRequestEvent.rendered carry
     the text the adapter renders, or else its prepared payload as JSON text, so
@@ -213,12 +246,16 @@ class ChatModel(AbstractChatModel):
     path. The event and accounting duties are those of AbstractChatModel.
 
     Raises:
-        ConfigurationError: When adapter is not an AbstractModelAdapter, or
-            capture_rendered_prompt is not a bool.
+        ConfigurationError: When adapter is not an AbstractModelAdapter,
+            capture_rendered_prompt is not a bool, or options breaks the option rule.
     """
 
     def __init__(
-        self, adapter: AbstractModelAdapter, *, capture_rendered_prompt: bool = False
+        self,
+        adapter: AbstractModelAdapter,
+        *,
+        options: Optional[Mapping[str, Any]] = None,
+        capture_rendered_prompt: bool = False,
     ) -> None:
         if not exact_isinstance(adapter, AbstractModelAdapter):
             raise ConfigurationError(
@@ -226,17 +263,30 @@ class ChatModel(AbstractChatModel):
             )
         self._adapter = adapter
         self._init_capture_rendered_prompt(capture_rendered_prompt)
+        self._control_texts: Optional[Tuple[frozenset, Optional[Pattern[str]]]] = None
+        self._options = self._gated(
+            lambda: plain_data(
+                options_under_neutral_names(
+                    adapter,
+                    checked_persisted_options(
+                        adapter, {} if options is None else options
+                    ),
+                )
+            )
+        )
 
     def get_model_capabilities(self) -> ModelCapabilities:
         return self._adapter.get_model_capabilities()
 
     def describe_config(self) -> ModelDescription:
         described = self._adapter.describe_config()
-        capture = self._capture_rendered_prompt_kwargs()
-        if not capture:
+        held = self._capture_rendered_prompt_kwargs()
+        if self._options:
+            held["options"] = plain_data(self._options)
+        if not held:
             return described
         return dataclasses.replace(
-            described, adapter_kwargs={**described.adapter_kwargs, **capture}
+            described, adapter_kwargs={**described.adapter_kwargs, **held}
         )
 
     def estimate_token_count(self, text: str) -> int:
@@ -257,7 +307,9 @@ class ChatModel(AbstractChatModel):
         request = self._request(messages, kwargs)
         async with self._invocation(messages) as invocation:
             joined = _Joined()
-            async with aclosing(self._deltas(request, joined, stream=False)) as deltas:
+            async with aclosing(
+                self._deltas(messages, request, joined, stream=False)
+            ) as deltas:
                 async for _ in deltas:
                     pass
             return invocation.completed(joined.reply)
@@ -268,7 +320,9 @@ class ChatModel(AbstractChatModel):
         """Yield the reply as Message chunks; see AbstractChatModel.astream."""
         request = self._request(messages, kwargs)
         joined = _Joined()
-        async with aclosing(self._deltas(request, joined, stream=True)) as deltas:
+        async with aclosing(
+            self._deltas(messages, request, joined, stream=True)
+        ) as deltas:
             async for delta in deltas:
                 if exact_isinstance(delta, TextDelta) and delta.text:
                     yield Message.assistant(delta.text)
@@ -310,26 +364,56 @@ class ChatModel(AbstractChatModel):
             raise
         wait_for(worker)
 
+    def _gated(self, read: Callable[[], _Read]) -> _Read:
+        """Run read; a raw failure of the adapter's declarations is refused typed."""
+        try:
+            return read()
+        except Exception as exc:  # noqa: BLE001 - declarations are adapter code
+            if exact_isinstance(exc, FairlibError):
+                raise
+            raise ConfigurationError(
+                f"{type_name(self._adapter)} could not be gated: "
+                f"{exception_type_name(exc)}: {exception_text(exc)}"
+            ) from exc
+
     def _request(
         self, messages: List[Message], options: Dict[str, Any]
     ) -> ModelRequest:
-        """The ModelRequest of one call, checked before it reaches the adapter."""
-        call_options = dict(options)
-        tools = call_options.pop("tools", ())
+        """Run the gates, in order, and return the request they settled."""
+        return self._gated(lambda: self._settled(messages, options))
+
+    def _settled(
+        self, messages: List[Message], options: Dict[str, Any]
+    ) -> ModelRequest:
+        adapter = self._adapter
+        check_context_window_usage(adapter, messages)
+        enforce_model_capability(self, self._bound_buses, self._emit_event)
+        call = canonical_option_names(options, f"{type_name(adapter)} call options")
+        tools = call.pop("tools", ())
         if not exact_isinstance(tools, (list, tuple)):
             raise ConfigurationError(
                 f"The tools keyword is {type_name(tools)}; expected a list or tuple."
             )
-        if tools and self.get_model_capabilities().tool_calling is not True:
+        if tools and adapter.get_model_capabilities().tool_calling is not True:
             raise ConfigurationError(
-                f"{type_name(self._adapter)} does not declare tool_calling, so a call "
+                f"{type_name(adapter)} does not declare tool_calling, so a call "
                 "carries no tools."
             )
+        checked = checked_call_options(adapter, call)
+        schema = call_response_schema(adapter, checked)
+        merged = merged_option_layers(
+            adapter, self._options, options_under_neutral_names(adapter, checked)
+        )
+        checked_messages(adapter, messages)
+        refuse_images_without_vision(adapter, messages)
+        texts = control_text_pattern(adapter, self._control_texts)
+        self._control_texts = texts
         return ModelRequest(
-            tuple(messages),
+            tuple(neutral_messages(adapter, texts[1], messages)),
             tools=tools,
-            options=call_options,
+            options=merged,
             capture=self.capture_rendered_prompt is True,
+            response_schema=schema,
         )
 
     def _provider(self) -> Optional[str]:
@@ -381,15 +465,20 @@ class ChatModel(AbstractChatModel):
         )
 
     async def _deltas(
-        self, request: ModelRequest, joined: _Joined, *, stream: bool
+        self,
+        messages: List[Message],
+        request: ModelRequest,
+        joined: _Joined,
+        *,
+        stream: bool,
     ) -> AsyncGenerator[_Delta, None]:
         """Drive one call: yield its deltas and leave the reply on joined.
 
         It publishes the request event once, at the first event or when generate
-        ends without one, and closes the adapter's iterator on every path.
+        ends without one, and closes the adapter's iterator on every path. The
+        event's digest is of messages, the caller's, so it equals the invocation's.
         """
         prepared = self._prepared(request, stream=stream)
-        schema = request.options.get("response_schema")
         published = False
 
         def publish(rendered: Optional[str]) -> None:
@@ -397,7 +486,10 @@ class ChatModel(AbstractChatModel):
             if not published:
                 published = True
                 self._emit_request(
-                    request.messages, prepared.roles, rendered, response_schema=schema
+                    messages,
+                    prepared.roles,
+                    rendered,
+                    response_schema=request.response_schema,
                 )
 
         finished: Optional[ModelFinished] = None
