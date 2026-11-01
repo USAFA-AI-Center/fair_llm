@@ -6,7 +6,7 @@ import asyncio
 import inspect
 import typing
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional, Tuple
 from unittest.mock import MagicMock
 
 import pytest
@@ -17,6 +17,8 @@ import fairlib.core.session as session_module
 import fairlib.core.trace
 import fairlib.evaluation.runner as evaluation_runner
 import fairlib.modules.agent.worker_tool as worker_tool_module
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.checkpoint import AgentCheckpoint
 from fairlib.core.errors import (
     ConfigurationError,
@@ -48,7 +50,7 @@ from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.orchestration.queue import FileWorkQueue
 from fairlib.modules.orchestration.runner import CheckpointWorkRunner
-from tests.evaluation.conftest import ScriptedChatModel
+from tests.evaluation.conftest import scripted_chat_model
 
 
 def _needs_input() -> NeedsInput:
@@ -88,38 +90,31 @@ class _CallsModel(AbstractAgent):
         return reply.text
 
 
-class _CountsBinds(ScriptedChatModel):
-    """A model that counts the bindings it holds."""
+def _counts_binds(replies: List[object]) -> Tuple[ChatModel, List[int]]:
+    """A model and a one-item count of the bindings it holds."""
+    llm = scripted_chat_model(replies)
+    held = [0]
+    bind, unbind = llm.bind_event_bus, llm.unbind_event_bus
 
-    bound = 0
+    def counting_bind(bus: AgentEventBus) -> None:
+        held[0] += 1
+        bind(bus)
 
-    def bind_event_bus(self, bus: AgentEventBus) -> None:
-        self.bound += 1
-        super().bind_event_bus(bus)
+    def counting_unbind(bus: AgentEventBus) -> None:
+        held[0] -= 1
+        unbind(bus)
 
-    def unbind_event_bus(self, bus: AgentEventBus) -> None:
-        self.bound -= 1
-        super().unbind_event_bus(bus)
-
-
-class _BindFails(ScriptedChatModel):
-    """A model that cannot be bound, and counts any unbind it is asked for."""
-
-    unbinds = 0
-
-    def bind_event_bus(self, bus: AgentEventBus) -> None:
-        raise ConfigurationError("no identity")
-
-    def unbind_event_bus(self, bus: AgentEventBus) -> None:
-        self.unbinds += 1
+    llm.bind_event_bus = counting_bind  # type: ignore[method-assign]
+    llm.unbind_event_bus = counting_unbind  # type: ignore[method-assign]
+    return llm, held
 
 
-def _simple_agent(llm: Optional[AbstractChatModel] = None) -> SimpleAgent:
+def _simple_agent(llm: Optional[ChatModel] = None) -> SimpleAgent:
     planner = MagicMock(
         spec=AbstractPlanner, tool_registry=None, llm=None, max_actions_per_turn=None
     )
     return SimpleAgent(
-        llm if llm is not None else MagicMock(spec=AbstractChatModel),
+        llm if llm is not None else ChatModel(ScriptedAdapter([])),
         planner,
         WorkingMemory(),
     )
@@ -366,7 +361,7 @@ class TestTheRecorderRunsAnAgent:
 
     @pytest.mark.parametrize(
         "model",
-        [object(), MagicMock(spec=AbstractChatModel)],
+        [object(), MagicMock(spec=ChatModel)],
         ids=["object", "a mock claiming the class"],
     )
     @pytest.mark.asyncio
@@ -619,7 +614,7 @@ class TestTheRecorderRunsAnAgent:
     async def test_the_agents_refusal_of_a_turn_is_the_traced_runs_failure(
         self,
     ) -> None:
-        agent = _simple_agent(ScriptedChatModel(["never asked"]))
+        agent = _simple_agent(scripted_chat_model(["never asked"]))
         recorder = TraceRecorder(agent.events)
         with pytest.raises(InvalidAgentInputError, match="role"):
             await recorder.arun(agent, Message.assistant("no"))
@@ -659,7 +654,7 @@ class TestTheRecorderRunsAnAgent:
         bus = AgentEventBus()
         heard = []
         bus.subscribe(ModelInvocationEvent, heard.append)
-        llm = ScriptedChatModel(["one", "two"])
+        llm = scripted_chat_model(["one", "two"])
         agent = _CallsModel(llm, bus)
 
         recorder = TraceRecorder(bus)
@@ -678,7 +673,7 @@ class TestTheRecorderRunsAnAgent:
         bus = AgentEventBus()
         heard = []
         bus.subscribe(ModelInvocationEvent, heard.append)
-        llm = ScriptedChatModel([ToolInvocationError("no", tool_name="t"), "two"])
+        llm = scripted_chat_model([ToolInvocationError("no", tool_name="t"), "two"])
         agent = _CallsModel(llm, bus)
 
         with pytest.raises(ToolInvocationError):
@@ -693,7 +688,7 @@ class TestTheRecorderRunsAnAgent:
         bus = AgentEventBus()
         heard = []
         bus.subscribe(ModelInvocationEvent, heard.append)
-        llm = ScriptedChatModel(["after the inner unbind"])
+        llm = scripted_chat_model(["after the inner unbind"])
 
         class _BindsAndUnbinds(AbstractAgent):
             """What SimpleAgent does around its own run, inside the traced run."""
@@ -716,7 +711,7 @@ class TestTheRecorderRunsAnAgent:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         bus = AgentEventBus()
-        llm = _CountsBinds(["never"])
+        llm, held = _counts_binds(["never"])
         agent = _CallsModel(llm, bus)
         recorder = TraceRecorder(bus)
         monkeypatch.setattr(
@@ -726,21 +721,25 @@ class TestTheRecorderRunsAnAgent:
         with pytest.raises(EventBusError, match="full"):
             await recorder.arun(agent, "go")
 
-        assert llm.bound == 0
+        assert held == [0]
         assert recorder.trace is not None
         assert recorder.trace.error_type == "EventBusError"
 
     @pytest.mark.asyncio
     async def test_a_failed_bind_records_the_failure_and_unbinds_nothing(self) -> None:
         bus = AgentEventBus()
-        llm = _BindFails(["never"])
+        llm = scripted_chat_model(["never"])
+        llm.bind_event_bus = MagicMock(  # type: ignore[method-assign]
+            side_effect=ConfigurationError("no identity")
+        )
+        llm.unbind_event_bus = MagicMock()  # type: ignore[method-assign]
         agent = _CallsModel(llm, bus)
         recorder = TraceRecorder(bus)
 
         with pytest.raises(ConfigurationError, match="no identity"):
             await recorder.arun(agent, "go")
 
-        assert llm.unbinds == 0
+        llm.unbind_event_bus.assert_not_called()
         assert recorder.trace is not None
         assert recorder.trace.error_type == "ConfigurationError"
         # The recorder let go of the bus along with the failure.

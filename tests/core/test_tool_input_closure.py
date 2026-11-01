@@ -105,6 +105,8 @@ from pydantic.dataclasses import dataclass as pydantic_dataclass
 from pydantic_core import to_jsonable_python
 from typing_extensions import NotRequired, TypedDict
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, ToolInputValidationError
 from fairlib.core.interfaces.security import _tool_input_wire
 from fairlib.core.interfaces.tools import AbstractTool
@@ -2111,13 +2113,14 @@ def test_each_planners_strict_path_agrees_with_the_action_schema(seed):
     for grammar, spec, schema in _cases(seed):
         registry = ToolRegistry()
         registry.register_tool(_Probe(schema))
+        llm = ChatModel(ScriptedAdapter([]))
         planners = {
             "key_value": ReActPlanner(
-                llm=None, tool_registry=registry, reply_format=ReplyFormat.KEY_VALUE
+                llm=llm, tool_registry=registry, reply_format=ReplyFormat.KEY_VALUE
             ),
-            "json_action": ReActPlanner(llm=None, tool_registry=registry),
+            "json_action": ReActPlanner(llm=llm, tool_registry=registry),
             "json_action_batch": ReActPlanner(
-                llm=None, tool_registry=registry, max_actions_per_turn=4
+                llm=llm, tool_registry=registry, max_actions_per_turn=4
             ),
         }
         validators = {

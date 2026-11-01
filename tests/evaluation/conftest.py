@@ -3,19 +3,26 @@
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
-import dataclasses
 import json
 import signal
-from typing import Any, AsyncIterator, Iterator, List, Type
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Iterator,
+    List,
+    Optional,
+)
 
 import pytest
 
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import DoneReason, Message, Usage
-from fairlib.core.types import ModelCapabilities, ModelDescription
+from fairlib.core.model_events import ModelFinished, ModelRequest, RenderedPrompt
+from fairlib.core.types import ModelDescription
+from tests.fake_adapter import FakeAdapter, fake_capabilities
 
 
 def _final(text: str) -> str:
@@ -48,90 +55,60 @@ def _deadline(seconds: int) -> Iterator[None]:
         signal.signal(signal.SIGALRM, previous)
 
 
-class ScriptedChatModel(AbstractChatModel):
-    """Replies from a script, publishing the request and accounting events."""
+def scripted_adapter(
+    replies: List[object],
+    *,
+    before: Optional[Callable[[int], Awaitable[None]]] = None,
+    done_reason: DoneReason = DoneReason.STOP,
+) -> FakeAdapter:
+    """An adapter that replies from a script, its last reply repeating.
 
-    capture_rendered_prompt = True
+    Under capture it renders the prompt as PROMPT and the call's index. An exception
+    in the script is raised. before, given the call's index, runs ahead of the reply.
+    """
 
-    def __init__(self, replies: List[object]) -> None:
-        self.replies = list(replies)
-        self.calls = 0
+    async def reply(request: ModelRequest) -> Any:
+        index = len(adapter.requests) - 1
+        if before is not None:
+            await before(index)
+        step = replies[min(index, len(replies) - 1)]
+        if isinstance(step, BaseException):
+            raise step
+        usage = Usage(prompt_tokens=10, completion_tokens=3, done_reason=done_reason)
+        finish = ModelFinished(Message.assistant(str(step), usage=usage))
+        if request.capture:
+            return (RenderedPrompt(f"PROMPT {index}"), finish)
+        return (finish,)
 
-    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        with self._invocation(messages) as call:
-            self._emit_request(
-                messages,
-                tuple(m.role for m in messages),
-                rendered=f"PROMPT {self.calls}",
-            )
-            reply = self.replies[min(self.calls, len(self.replies) - 1)]
-            self.calls += 1
-            if isinstance(reply, BaseException):
-                raise reply
-            return call.completed(
-                Message.assistant(
-                    str(reply),
-                    usage=Usage(
-                        prompt_tokens=10,
-                        completion_tokens=3,
-                        done_reason=DoneReason.STOP,
-                    ),
-                )
-            )
-
-    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        return asyncio.run(self.ainvoke(messages, **kwargs))
-
-    def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
-        yield self.invoke(messages, **kwargs)
-
-    async def astream(
-        self, messages: List[Message], **kwargs: Any
-    ) -> AsyncIterator[Message]:
-        yield await self.ainvoke(messages, **kwargs)
-
-    def get_model_capabilities(self) -> ModelCapabilities:
-        return ModelCapabilities(
-            streaming=False,
-            tool_calling=False,
-            vision=False,
-            max_context_window=None,
-            generation_options=frozenset(GENERATION_OPTION_NAMES),
-            tool_results=False,
-            max_stop_sequences=None,
-            guaranteed_concurrent_calls=None,
-        )
-
-    def describe_config(self) -> ModelDescription:
-        return ModelDescription(
-            adapter="scripted",
-            model_name="scripted",
-            provider="fake",
-            adapter_kwargs={},
-        )
+    adapter = FakeAdapter(
+        reply,
+        capabilities=fake_capabilities(streaming=False),
+        description=ModelDescription("scripted", "scripted", "fake", {}),
+    )
+    return adapter
 
 
-class _DeclaringScriptedModel(ScriptedChatModel):
+def scripted_chat_model(replies: List[object], **script: Any) -> ChatModel:
+    """A ChatModel over scripted_adapter, publishing what it was asked to render."""
+    return ChatModel(scripted_adapter(replies, **script), capture_rendered_prompt=True)
+
+
+def _declaring_scripted_model(
+    replies: List[object], *, refusal: Optional[str] = None
+) -> ChatModel:
     """A scripted route that declares response_schema and carries any schema."""
-
-    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        schema = kwargs.get("response_schema")
-        with self._invocation(messages) as call:
-            self._emit_request(
-                messages, tuple(m.role for m in messages), response_schema=schema
-            )
-            reply = self.replies[min(self.calls, len(self.replies) - 1)]
-            self.calls += 1
-            return call.completed(Message.assistant(str(reply)))
-
-    def get_model_capabilities(self) -> ModelCapabilities:
-        return dataclasses.replace(
-            super().get_model_capabilities(),
-            generation_options=frozenset(GENERATION_OPTION_NAMES) | {"response_schema"},
+    return ChatModel(
+        FakeAdapter(
+            [str(reply) for reply in replies],
+            capabilities=fake_capabilities(
+                streaming=False,
+                generation_options=frozenset(GENERATION_OPTION_NAMES)
+                | {"response_schema"},
+            ),
+            description=ModelDescription("scripted", "scripted", "fake", {}),
+            refusal=refusal,
         )
-
-    def response_schema_refusal(self, schema: Any) -> Any:
-        return None
+    )
 
 
 class ScriptedProvider:
@@ -139,12 +116,12 @@ class ScriptedProvider:
 
     def __init__(self) -> None:
         self.script: List[object] = [_final("49")]
-        self.model_class: Type[ScriptedChatModel] = ScriptedChatModel
-        self.built: List[ScriptedChatModel] = []
+        self.model_class: Callable[[List[object]], ChatModel] = scripted_chat_model
+        self.built: List[ChatModel] = []
 
     def __call__(
         self, model_name: str, options: Any = None, timeout: Any = None
-    ) -> ScriptedChatModel:
+    ) -> ChatModel:
         model = self.model_class(list(self.script))
         self.built.append(model)
         return model

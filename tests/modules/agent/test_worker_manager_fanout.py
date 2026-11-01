@@ -18,10 +18,12 @@ executor/agent event bus, and the helper-owned kwargs guard.
 
 import asyncio
 import json
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
@@ -30,42 +32,28 @@ from fairlib.core.events import (
     ToolCallPreEvent,
 )
 from fairlib.core.interfaces.agent import AbstractAgent
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import (
-    Message,
     Provenance,
     observation_text,
 )
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import ModelDescription, SideEffect
+from fairlib.core.types import SideEffect
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.memory.base import WorkingMemory
-
-
-def _mock_llm() -> MagicMock:
-    """LLM double with a valid describe_config for planner construction."""
-    llm = MagicMock(spec=AbstractChatModel)
-    llm.describe_config.return_value = ModelDescription(
-        adapter="Mock",
-        model_name="mock",
-        provider="mal",
-        adapter_kwargs={},
-    )
-    return llm
+from tests.fake_adapter import fake_capabilities
 
 
 def _scripted_llm(*json_payloads):
     """An LLM whose successive completions are the given JSON turn payloads."""
-    llm = _mock_llm()
-    llm.ainvoke = AsyncMock(
-        side_effect=[
-            Message.assistant(json.dumps(payload)) for payload in json_payloads
-        ]
+    return ChatModel(
+        ScriptedAdapter(
+            [json.dumps(payload) for payload in json_payloads],
+            capabilities=fake_capabilities(streaming=False),
+        )
     )
-    return llm
 
 
 def _turn(thought, *actions):
@@ -299,13 +287,13 @@ def test_manager_wraps_as_worker_of_an_outer_manager():
 
 
 def test_empty_worker_roster_rejected():
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     with pytest.raises(ConfigurationError):
         build_worker_manager(llm, [])
 
 
 def test_duplicate_worker_names_rejected():
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     tools = [_ro_tool("twin"), _ro_tool("twin")]
     with pytest.raises(ConfigurationError):
         build_worker_manager(llm, tools)
@@ -314,7 +302,7 @@ def test_duplicate_worker_names_rejected():
 def test_security_manager_forwarded_to_executor():
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     # A manager with no bag; a bagged one is refused without capability_bag=.
     security = BasicSecurityManager()
     manager = build_worker_manager(llm, [_ro_tool("alpha")], security_manager=security)
@@ -324,7 +312,7 @@ def test_security_manager_forwarded_to_executor():
 def test_security_manager_forwarded_to_worker_executors():
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     security = BasicSecurityManager(allowed_egress=[("mgr.local", 443)])
     planner = MagicMock(tool_registry=None, llm=None, max_actions_per_turn=None)
     worker = SimpleAgent(
@@ -354,7 +342,7 @@ def test_helper_owned_kwargs_rejected_with_typed_error():
     # planner= and tool_executor= are constructed by the helper; forwarding
     # them must fail with the framework's typed error, not a raw TypeError
     # from an internal frame.
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     with pytest.raises(ConfigurationError, match="planner"):
         build_worker_manager(llm, [_ro_tool("alpha")], planner=object())
     with pytest.raises(ConfigurationError, match="tool_executor"):
@@ -370,7 +358,7 @@ def test_propagate_security_manager_skips_existing_manager() -> None:
     leaf_registry = ToolRegistry()
     leaf_executor = ToolExecutor(leaf_registry, security_manager=restrictive)
     leaf = SimpleAgent(
-        llm=_mock_llm(),
+        llm=ChatModel(ScriptedAdapter([])),
         planner=MagicMock(tool_registry=None, llm=None, max_actions_per_turn=None),
         tool_executor=leaf_executor,
         memory=WorkingMemory(),
@@ -387,7 +375,7 @@ def _leaf_tool_with_own_manager(parent_bag=None):
     own = BasicSecurityManager(allowed_egress=[("leaf.local", 80)])
     leaf_executor = ToolExecutor(ToolRegistry(), security_manager=own)
     leaf = SimpleAgent(
-        llm=_mock_llm(),
+        llm=ChatModel(ScriptedAdapter([])),
         planner=MagicMock(tool_registry=None, llm=None, max_actions_per_turn=None),
         tool_executor=leaf_executor,
         memory=WorkingMemory(),
@@ -450,14 +438,14 @@ def test_propagate_security_manager_cycle_guard() -> None:
     reg_a = ToolRegistry()
     reg_b = ToolRegistry()
     worker_a = SimpleAgent(
-        llm=_mock_llm(),
+        llm=ChatModel(ScriptedAdapter([])),
         planner=MagicMock(tool_registry=reg_a, llm=None, max_actions_per_turn=None),
         tool_executor=ToolExecutor(reg_a),
         memory=WorkingMemory(),
         stateless=True,
     )
     worker_b = SimpleAgent(
-        llm=_mock_llm(),
+        llm=ChatModel(ScriptedAdapter([])),
         planner=MagicMock(tool_registry=reg_b, llm=None, max_actions_per_turn=None),
         tool_executor=ToolExecutor(reg_b),
         memory=WorkingMemory(),

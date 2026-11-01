@@ -33,18 +33,12 @@ class _Described(ScriptedAdapter):
         return ModelDescription("Described", self._name, "local", {})
 
 
-class _Plain:
-    """A stand-in model: its description, and a model_name attribute when given one."""
-
-    def __init__(self, description: Any, attribute: Optional[str] = None) -> None:
-        self._description = description
-        if attribute is not None:
-            self.model_name = attribute
-
-    def describe_config(self) -> ModelDescription:
-        if isinstance(self._description, Exception):
-            raise self._description
-        return ModelDescription("Plain", self._description, "local", {})
+def _plain(description: Any, attribute: Optional[str] = None) -> ChatModel:
+    """A model: its description, and a model_name attribute when given one."""
+    model = ChatModel(_Described(description))
+    if attribute is not None:
+        model.model_name = attribute  # type: ignore[attr-defined]
+    return model
 
 
 class _Worker:
@@ -64,22 +58,22 @@ def test_the_model_gate_reads_a_chat_models_description() -> None:
 
 
 def test_the_model_gate_reads_no_model_name_attribute() -> None:
-    model = _Plain("denied-by-description", attribute="granted")
+    model = _plain("denied-by-description", attribute="granted")
     with security_manager_scope(_bag_for("granted")):
         with pytest.raises(CapabilityDeniedError):
-            enforce_model_capability_for_llm(model)  # type: ignore[arg-type]
+            enforce_model_capability_for_llm(model)
 
 
 def test_a_description_that_raises_is_refused_typed() -> None:
     with security_manager_scope(_bag_for("granted")):
         with pytest.raises(CapabilityDeniedError, match="could not"):
-            enforce_model_capability_for_llm(_Plain(LookupError("gone")))  # type: ignore[arg-type]
+            enforce_model_capability_for_llm(_plain(LookupError("gone")))
 
 
 def test_an_empty_name_is_refused_typed() -> None:
     with security_manager_scope(_bag_for("granted")):
         with pytest.raises(CapabilityDeniedError, match="could not"):
-            enforce_model_capability_for_llm(_Plain(""))  # type: ignore[arg-type]
+            enforce_model_capability_for_llm(_plain(""))
 
 
 def _worker_tool(llm: Any) -> WorkerAgentTool:
@@ -97,12 +91,12 @@ def test_a_worker_tool_reads_a_chat_models_description() -> None:
 
 
 def test_a_worker_tool_reads_no_model_name_attribute() -> None:
-    model = _Plain("from-description", attribute="attribute-name")
+    model = _plain("from-description", attribute="attribute-name")
     assert _worker_tool(model)._worker_model_id() == "from-description"
 
 
 def test_a_worker_tool_with_a_description_that_fails_resolves_no_id() -> None:
-    assert _worker_tool(_Plain(LookupError("gone")))._worker_model_id() is None
+    assert _worker_tool(_plain(LookupError("gone")))._worker_model_id() is None
 
 
 def test_a_worker_with_no_model_resolves_no_id() -> None:

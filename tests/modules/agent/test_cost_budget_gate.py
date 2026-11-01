@@ -3,87 +3,44 @@
 
 from __future__ import annotations
 
-from typing import Any, AsyncIterator, List, Optional
+from typing import Optional
 
 import pytest
 
 from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import BudgetExceededError
-from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message, Usage
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import ModelCapabilities, ModelDescription
+from fairlib.core.types import ModelDescription
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from tests.fake_adapter import FakeAdapter
 
 
-class _GatingLLM(AbstractChatModel):
-    """Stub adapter that reserves via ModelInvocation like production MAL adapters."""
+class _GatingAdapter(FakeAdapter):
+    """Reaches its transport only past ChatModel's budget gate, like a shipped adapter."""
 
     def __init__(self) -> None:
-        self.transport_entered = False
+        super().__init__(
+            Message.assistant("ok", usage=Usage(prompt_tokens=1, completion_tokens=1)),
+            description=ModelDescription("test", "gate-stub", "test", {}),
+        )
 
     def estimate_token_count(self, text: str) -> int:
         return max(1, len(text) // 4)
 
-    def describe_config(self) -> ModelDescription:
-        return ModelDescription(
-            adapter="test",
-            model_name="gate-stub",
-            provider="test",
-            adapter_kwargs={},
-        )
-
-    def get_model_capabilities(self) -> ModelCapabilities:
-        return ModelCapabilities(
-            streaming=True,
-            tool_calling=False,
-            vision=False,
-            max_context_window=None,
-            generation_options=frozenset(GENERATION_OPTION_NAMES),
-            tool_results=False,
-            max_stop_sequences=None,
-            guaranteed_concurrent_calls=None,
-        )
-
-    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        with self._invocation(messages) as call:
-            self.transport_entered = True
-            return call.completed(
-                Message.assistant(
-                    "ok", usage=Usage(prompt_tokens=1, completion_tokens=1)
-                )
-            )
-
-    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        with self._invocation(messages) as call:
-            self.transport_entered = True
-            return call.completed(
-                Message.assistant(
-                    "ok", usage=Usage(prompt_tokens=1, completion_tokens=1)
-                )
-            )
-
-    def stream(self, messages: List[Message], **kwargs: Any):
-        yield Message.assistant("ok")
-
-    async def astream(
-        self, messages: List[Message], **kwargs: Any
-    ) -> AsyncIterator[Message]:
-        yield Message.assistant("ok")
-
 
 def _build_agent(
     *,
-    llm: Optional[AbstractChatModel] = None,
     budget: Optional[CostBudget] = None,
     security: Optional[BasicSecurityManager] = None,
-) -> tuple[SimpleAgent, AbstractChatModel, BasicSecurityManager]:
-    model = llm or _GatingLLM()
+) -> tuple[SimpleAgent, _GatingAdapter, BasicSecurityManager]:
+    adapter = _GatingAdapter()
+    model = ChatModel(adapter)
     mgr = security or BasicSecurityManager()
     registry = ToolRegistry()
     agent = SimpleAgent(
@@ -93,7 +50,7 @@ def _build_agent(
         memory=WorkingMemory(),
         budget=budget,
     )
-    return agent, model, mgr
+    return agent, adapter, mgr
 
 
 def test_cost_budget_does_not_invent_external_ceiling():
@@ -116,7 +73,8 @@ async def test_simple_agent_bound_ainvoke_refuses_before_transport():
         rates=CostRates(usd_per_prompt_token=0.001),
         estimated_completion_tokens=0,
     )
-    llm = _GatingLLM()
+    adapter = _GatingAdapter()
+    llm = ChatModel(adapter)
 
     history_only = [Message.user("hi")]
     prepared = [
@@ -128,12 +86,12 @@ async def test_simple_agent_bound_ainvoke_refuses_before_transport():
 
     with cost_budget_scope(budget):
         await llm.ainvoke(history_only)
-        assert llm.transport_entered is True
-        llm.transport_entered = False
+        assert len(adapter.requests) == 1
+        adapter.requests.clear()
 
         with pytest.raises(BudgetExceededError):
             await llm.ainvoke(prepared)
-    assert llm.transport_entered is False
+    assert adapter.requests == []
 
 
 @pytest.mark.asyncio
@@ -144,11 +102,11 @@ async def test_simple_agent_arun_refuses_before_transport():
         rates=CostRates(usd_per_prompt_token=1.0),
         estimated_completion_tokens=0,
     )
-    agent, llm, _mgr = _build_agent(budget=budget)
+    agent, adapter, _mgr = _build_agent(budget=budget)
 
     with pytest.raises(BudgetExceededError):
         await agent.arun("hi")
-    assert llm.transport_entered is False
+    assert adapter.requests == []
 
 
 @pytest.mark.asyncio
@@ -170,10 +128,10 @@ async def test_simple_agent_caller_budget_bus_receives_exceeded_event():
         estimated_completion_tokens=0,
         events=caller_bus,
     )
-    agent, llm, _mgr = _build_agent(budget=budget)
+    agent, adapter, _mgr = _build_agent(budget=budget)
     with pytest.raises(BudgetExceededError):
         await agent.arun("hi")
-    assert llm.transport_entered is False
+    assert adapter.requests == []
     assert len(seen) >= 1
 
 
@@ -192,7 +150,8 @@ async def test_simple_agent_caller_budget_on_agent_bus_emits_event():
         estimated_completion_tokens=0,
         events=bus,
     )
-    model = _GatingLLM()
+    adapter = _GatingAdapter()
+    model = ChatModel(adapter)
     mgr = BasicSecurityManager()
     registry = ToolRegistry()
     agent = SimpleAgent(
@@ -205,7 +164,7 @@ async def test_simple_agent_caller_budget_on_agent_bus_emits_event():
     )
     with pytest.raises(BudgetExceededError):
         await agent.arun("hi")
-    assert model.transport_entered is False
+    assert adapter.requests == []
     assert len(seen) >= 1
 
 
@@ -214,7 +173,7 @@ def test_factory_builds_under_unlimited_settings_hold_no_budget():
     from fairlib.core.agent_config import parse_agent_document
     from fairlib.modules.agent.factory import AgentFactory
 
-    llm = _GatingLLM()
+    llm = ChatModel(_GatingAdapter())
     factory = AgentFactory(llm)
     doc = parse_agent_document({"prompts": {}, "agent": {"tools": [], "max_steps": 2}})
     agent1 = factory.from_document(doc)
@@ -232,13 +191,16 @@ def test_two_builds_of_one_factory_share_one_settings_budget(monkeypatch):
 
     monkeypatch.setattr(settings.limits.budget, "session_usd_ceiling", 1.0)
     monkeypatch.setattr(settings.limits.budget, "usd_per_prompt_token", 0.001)
-    factory = AgentFactory(_GatingLLM())
+    factory = AgentFactory(ChatModel(_GatingAdapter()))
     doc = parse_agent_document({"prompts": {}, "agent": {"tools": [], "max_steps": 2}})
     first = factory.from_document(doc)
     second = factory.from_document(doc)
     assert first.budget is not None
     assert second.budget is first.budget
-    assert AgentFactory(_GatingLLM()).from_document(doc).budget is not first.budget
+    assert (
+        AgentFactory(ChatModel(_GatingAdapter())).from_document(doc).budget
+        is not first.budget
+    )
 
 
 def test_factory_multi_agent_with_session_ceiling_shares_one_budget(monkeypatch):
@@ -249,7 +211,7 @@ def test_factory_multi_agent_with_session_ceiling_shares_one_budget(monkeypatch)
 
     monkeypatch.setattr(settings.limits.budget, "session_usd_ceiling", 1.0)
     monkeypatch.setattr(settings.limits.budget, "usd_per_prompt_token", 0.001)
-    llm = _GatingLLM()
+    llm = ChatModel(_GatingAdapter())
     factory = AgentFactory(llm)
     doc = parse_agent_document(
         {
@@ -279,7 +241,7 @@ def test_a_budget_that_is_not_a_cost_budget_is_refused_before_it_is_attached():
         def attach(self, events) -> None:
             self.attached.append(events)
 
-    llm = _GatingLLM()
+    llm = ChatModel(_GatingAdapter())
     registry = ToolRegistry()
     duck = _DuckBudget()
     with pytest.raises(ConfigurationError, match="CostBudget"):

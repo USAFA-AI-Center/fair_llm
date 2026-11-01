@@ -168,12 +168,12 @@ def test_react_states_the_first_and_last_character_rule_once():
 
 
 def test_a_constrained_key_value_call_states_the_rule_once():
-    from tests.modules.planning.scripted_model import SchemaReplyModel
+    from tests.modules.planning.scripted_model import schema_reply_model
 
     registry = ToolRegistry()
     registry.register_tool(_EchoTool())
     planner = ReActPlanner(
-        llm=SchemaReplyModel("{}"),
+        llm=schema_reply_model("{}"),
         tool_registry=registry,
         reply_format=ReplyFormat.KEY_VALUE,
     )

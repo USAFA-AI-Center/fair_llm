@@ -10,6 +10,8 @@ import sympy
 from pydantic import ValidationError
 from sympy import simplify, sympify
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ToolInputValidationError, ToolInvocationError
 from fairlib.modules.action.tools.advanced_calculus_tool import (
     AdvancedCalculusTool,
@@ -624,7 +626,6 @@ from fairlib.core.sandbox import (
 )
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import ModelDescription
 from fairlib.modules.agent.factory import AgentFactory
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from tests.dispatching import dispatch_batch, dispatch_one
@@ -661,21 +662,6 @@ def _outcome(run) -> tuple:
 
 def _in_process(request: CalculusInput) -> tuple:
     return _outcome(lambda: AdvancedCalculusTool()._compute(request).render())
-
-
-class _StubModel:
-    """Constructor-compatible stand-in for the factory; never invoked."""
-
-    def bind_event_bus(self, bus) -> None:
-        pass
-
-    def describe_config(self):
-        return ModelDescription(
-            adapter="_StubModel",
-            model_name="stub-model",
-            provider="mal",
-            adapter_kwargs={},
-        )
 
 
 class TestUnboundedDefaults:
@@ -888,7 +874,8 @@ class TestTheBoundedChild:
     def test_a_factory_built_agent_reaches_the_child(self, work_root, spawned, compute):
         compute(wall_seconds=30)
         factory = AgentFactory(
-            _StubModel(), tool_classes={"AdvancedCalculusTool": AdvancedCalculusTool}
+            ChatModel(ScriptedAdapter([])),
+            tool_classes={"AdvancedCalculusTool": AdvancedCalculusTool},
         )
         agent = factory.from_document(
             parse_agent_document(

@@ -12,7 +12,7 @@ import asyncio
 import inspect
 import json
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from unittest.mock import MagicMock
 
 import pytest
@@ -20,10 +20,12 @@ import pytest
 import fairlib.core.config as config_mod
 from fairlib.conformance import ToolConformanceCase, check_tool_conformance
 from fairlib.core.capability_bag import CapabilityBag
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.memory import AbstractRetriever
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Message
+from fairlib.core.model_events import ModelRequest
 from fairlib.core.types import Document, StringInput
 from fairlib.modules.action.tools.advanced_calculus_tool import (
     AdvancedCalculusTool,
@@ -75,6 +77,7 @@ from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from fairlib.modules.security.sandbox_selftest import SelftestTool, _InputSelftestTool
+from tests.fake_adapter import FakeAdapter
 from tests.modules.conftest import _HOST_SUPPORT
 
 _GRADE_JSON = json.dumps(
@@ -99,21 +102,24 @@ _GRADE_JSON = json.dumps(
 _COLLABORATOR_SECONDS = 0.08
 
 
-class FakeLLM:
-    """A chat model double: one canned reply, no provider, at a model call's cost."""
+class _RemoteAdapter(FakeAdapter):
+    """A fake whose transport declares a host, as a remote provider's does."""
 
-    def __init__(self, reply: str):
-        self.reply = reply
+    def network_egress(self) -> Sequence[Tuple[str, int]]:
+        return (("grader.example.com", 443),)
 
-    def _answer(self, messages: List[Message]) -> str:
-        # A submission marked EXPLODE gets an unparseable reply every time.
-        if any("EXPLODE" in m.text for m in messages):
-            return "this is not the JSON you asked for"
-        return self.reply
 
-    async def ainvoke(self, messages: List[Message], **kwargs) -> Message:
+def _fake_llm(reply: str) -> ChatModel:
+    """A model over a fake adapter: one canned reply, no provider, at a model call's cost."""
+
+    async def answer(request: ModelRequest) -> str:
         await asyncio.sleep(_COLLABORATOR_SECONDS)
-        return Message.assistant(self._answer(messages))
+        # A submission marked EXPLODE gets an unparseable reply every time.
+        if any("EXPLODE" in m.text for m in request.messages):
+            return "this is not the JSON you asked for"
+        return reply
+
+    return ChatModel(_RemoteAdapter(answer))
 
 
 # The shell's case sets this ceiling and asks for more on its failing input,
@@ -343,7 +349,7 @@ CASES: Dict[str, Callable] = {
         security_manager=BasicSecurityManager(),
     ),
     "grade_essay": lambda tmp: ToolConformanceCase(
-        GradeEssayFromRubricTool(FakeLLM(_GRADE_JSON), _grading_root(tmp)),
+        GradeEssayFromRubricTool(_fake_llm(_GRADE_JSON), _grading_root(tmp)),
         GradeEssayInput(
             rubric_file="rubric.md",
             essay_file="essay.txt",
@@ -361,7 +367,7 @@ CASES: Dict[str, Callable] = {
         ),
     ),
     "grade_code": lambda tmp: ToolConformanceCase(
-        GradeCodeFromRubricTool(FakeLLM(_GRADE_JSON), _grading_root(tmp)),
+        GradeCodeFromRubricTool(_fake_llm(_GRADE_JSON), _grading_root(tmp)),
         GradeCodeInput(
             rubric_file="rubric.md",
             code_file="solution.py",

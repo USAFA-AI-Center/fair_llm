@@ -40,7 +40,7 @@ from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.trace import TraceRecorder
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
-from tests.evaluation.conftest import ScriptedChatModel
+from tests.evaluation.conftest import scripted_chat_model
 
 
 def _invocation(model_name: str = "m") -> ModelInvocationEvent:
@@ -152,7 +152,7 @@ async def test_a_failed_run_trace_groups_each_model_call_under_its_step():
     )
     registry = ToolRegistry()
     executor = ToolExecutor(registry)
-    llm = ScriptedChatModel([])
+    llm = scripted_chat_model([])
     memory = WorkingMemory()
     agent = SimpleAgent(llm, planner, memory, tool_executor=executor, max_steps=3)
     calls = {"n": 0}

@@ -11,6 +11,7 @@ import pytest
 from pydantic import BaseModel, RootModel
 
 import fairlib
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import (
     ConfigurationError,
     MCPError,
@@ -18,7 +19,8 @@ from fairlib.core.errors import (
     ToolNotFoundError,
 )
 from fairlib.core.interfaces.tools import AbstractTool, ToolSource
-from fairlib.core.message import Action, Message
+from fairlib.core.message import Action
+from fairlib.core.model_events import ModelRequest
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import _HOLDS, ToolRegistry
 from fairlib.core.types import (
@@ -31,7 +33,8 @@ from fairlib.core.types import (
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
-from tests.modules.planning.scripted_model import ReplyModel
+from tests.fake_adapter import FakeAdapter, fake_capabilities
+from tests.modules.planning.scripted_model import reply_adapter, reply_model
 
 
 class _Input(BaseModel):
@@ -915,20 +918,7 @@ def _final(text: str) -> str:
     )
 
 
-class _Replies(ReplyModel):
-    """Answers each call with the next reply, and keeps each system prompt it saw."""
-
-    def __init__(self, *replies: str) -> None:
-        super().__init__(replies[0])
-        self.replies = list(replies)
-        self.prompts: List[str] = []
-
-    def invoke(self, messages: List[Any], **kwargs: Any) -> Any:
-        self.prompts.append(messages[0].text)
-        return Message.assistant(self.replies.pop(0))
-
-
-def _agent(llm: ReplyModel, registry: ToolRegistry) -> SimpleAgent:
+def _agent(llm: ChatModel, registry: ToolRegistry) -> SimpleAgent:
     return SimpleAgent(
         llm,
         ReActPlanner(llm, registry),
@@ -942,15 +932,16 @@ def _agent(llm: ReplyModel, registry: ToolRegistry) -> SimpleAgent:
 async def test_each_step_plans_over_the_tools_its_refresh_listed() -> None:
     first, second = _Tool("first_step_tool"), _Tool("second_step_tool")
     source = _Source(by_step=lambda step: [first] if step == 0 else [second])
-    llm = _Replies(
+    adapter = reply_adapter(
         _call("first_step_tool", "a"), _call("second_step_tool", "b"), _final("done")
     )
+    llm = ChatModel(adapter)
     answer = await _agent(llm, _registry(source)).arun("go")
     assert answer == "done"
-    assert "first_step_tool" in llm.prompts[0]
-    assert "second_step_tool" not in llm.prompts[0]
-    assert "second_step_tool" in llm.prompts[1]
-    assert "first_step_tool" not in llm.prompts[1]
+    assert "first_step_tool" in adapter.requests[0].messages[0].text
+    assert "second_step_tool" not in adapter.requests[0].messages[0].text
+    assert "second_step_tool" in adapter.requests[1].messages[0].text
+    assert "first_step_tool" not in adapter.requests[1].messages[0].text
     assert first.run_ids and second.run_ids == first.run_ids
     assert [context.step for context in source.contexts] == [0, 0, 0, 1, 2]
     assert source.calls[-1] == "close"
@@ -968,7 +959,9 @@ async def test_a_tool_listed_for_a_step_is_dispatched_in_that_step() -> None:
     source = _Source(
         by_step=lambda step: [_Answers("only_step_one")] if step == 1 else []
     )
-    llm = _Replies(_call("missing", "x"), _call("only_step_one", "b"), _final("done"))
+    llm = reply_model(
+        _call("missing", "x"), _call("only_step_one", "b"), _final("done")
+    )
     await _agent(llm, _registry(source)).arun("go")
     assert answers == {"only_step_one": "b"}
 
@@ -976,7 +969,7 @@ async def test_a_tool_listed_for_a_step_is_dispatched_in_that_step() -> None:
 @pytest.mark.asyncio
 async def test_a_refused_refresh_in_a_later_step_ends_the_run_and_closes() -> None:
     source = _Source(by_step=lambda step: [] if step == 0 else [_Tool("final_answer")])
-    llm = _Replies(_call("missing", "x"), _final("done"))
+    llm = reply_model(_call("missing", "x"), _final("done"))
     with pytest.raises(ConfigurationError, match="reserved"):
         await _agent(llm, _registry(source)).arun("go")
     assert source.calls[-1] == "close"
@@ -986,7 +979,7 @@ async def test_a_refused_refresh_in_a_later_step_ends_the_run_and_closes() -> No
 async def test_two_arun_calls_each_get_a_bracket_and_a_start() -> None:
     tool = _Tool("from_source")
     source = _Source(tools=[tool])
-    llm = _Replies(_final("one"), _final("two"))
+    llm = reply_model(_final("one"), _final("two"))
     agent = _agent(llm, _registry(source))
     await agent.arun("first")
     await agent.arun("second")
@@ -1093,23 +1086,21 @@ async def test_a_refused_refresh_leaves_another_run_alone() -> None:
     await asyncio.gather(first(), second())
 
 
-class _Lockstep(ReplyModel):
-    """Holds each model call until the other run reaches its own, and keeps the prompts."""
+def _lockstep(prompts: Dict[str, List[str]]) -> ChatModel:
+    """A model holding each call until the other run reaches its own, keeping the prompts."""
+    barrier = asyncio.Barrier(2)
 
-    def __init__(self) -> None:
-        super().__init__("")
-        self.barrier = asyncio.Barrier(2)
-        self.prompts: Dict[str, List[str]] = {"a": [], "b": []}
-
-    async def ainvoke(self, messages: List[Any], **kwargs: Any) -> Any:
+    async def reply(request: ModelRequest) -> str:
         task = asyncio.current_task()
         assert task is not None
-        prompts = self.prompts[task.get_name()]
-        prompts.append(messages[0].text)
-        await self.barrier.wait()
-        if len(prompts) == 1:
-            return Message.assistant(_call("q", "x"))
-        return Message.assistant(_final("done"))
+        mine = prompts[task.get_name()]
+        mine.append(request.messages[0].text)
+        await asyncio.wait_for(barrier.wait(), 5)
+        return _call("q", "x") if len(mine) == 1 else _final("done")
+
+    return ChatModel(
+        FakeAdapter(reply, capabilities=fake_capabilities(streaming=False))
+    )
 
 
 @pytest.mark.asyncio
@@ -1132,7 +1123,8 @@ async def test_one_agent_serving_two_concurrent_runs_keeps_their_tools_apart() -
             tool = _Recorded("q", context.run_id)
             return [self.by_run.setdefault(context.run_id, tool)]
 
-    llm = _Lockstep()
+    prompts: Dict[str, List[str]] = {"a": [], "b": []}
+    llm = _lockstep(prompts)
     agent = _agent(llm, _registry(_Recording()))
     await asyncio.gather(
         asyncio.create_task(agent.arun("go"), name="a"),
@@ -1141,7 +1133,7 @@ async def test_one_agent_serving_two_concurrent_runs_keeps_their_tools_apart() -
     assert run_of["a"] != run_of["b"]
     assert dispatched == run_of
     for mine, other in (("a", "b"), ("b", "a")):
-        for prompt in llm.prompts[mine]:
+        for prompt in prompts[mine]:
             assert run_of[mine] in prompt
             assert run_of[other] not in prompt
 

@@ -21,6 +21,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import PlannerParseError, ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
@@ -231,15 +233,23 @@ def test_batch_path_defers_events_to_executor_when_bus_shared(
     assert pre == [], "executor owns batch emission when the bus is shared"
 
 
+def _spy_on_bind(llm):
+    """Record calls to this model's bind_event_bus, which still binds."""
+    bind = MagicMock(wraps=llm.bind_event_bus)
+    llm.bind_event_bus = bind
+    return bind
+
+
 def test_constructor_raises_on_mismatched_event_buses(mock_components, build_agent):
     from fairlib.core.errors import ConfigurationError
 
     mock_components["tool_executor"] = ToolExecutor(
         ToolRegistry(), events=AgentEventBus()
     )
+    bind = _spy_on_bind(mock_components["llm"])
     with pytest.raises(ConfigurationError):
         build_agent(mock_components, events=AgentEventBus())
-    mock_components["llm"].bind_event_bus.assert_not_called()
+    bind.assert_not_called()
 
 
 def test_constructor_raises_on_mismatched_tool_registries(mock_components, build_agent):
@@ -249,9 +259,10 @@ def test_constructor_raises_on_mismatched_tool_registries(mock_components, build
     reg_b = ToolRegistry()
     mock_components["planner"].tool_registry = reg_a
     mock_components["tool_executor"] = ToolExecutor(reg_b)
+    bind = _spy_on_bind(mock_components["llm"])
     with pytest.raises(ConfigurationError):
         build_agent(mock_components)
-    mock_components["llm"].bind_event_bus.assert_not_called()
+    bind.assert_not_called()
 
 
 def test_constructor_accepts_same_object_tool_registries(mock_components, build_agent):
@@ -278,12 +289,11 @@ def test_constructor_accepts_none_planner_tool_registry(mock_components, build_a
 def test_constructor_raises_on_mismatched_llms(mock_components, build_agent):
     from fairlib.core.errors import ConfigurationError
 
-    other_llm = MagicMock()
-    other_llm.bind_event_bus = MagicMock()
-    mock_components["planner"].llm = other_llm
+    mock_components["planner"].llm = ChatModel(ScriptedAdapter([]))
+    bind = _spy_on_bind(mock_components["llm"])
     with pytest.raises(ConfigurationError, match="different objects"):
         build_agent(mock_components)
-    mock_components["llm"].bind_event_bus.assert_not_called()
+    bind.assert_not_called()
 
 
 def test_constructor_accepts_same_object_llms(mock_components, build_agent):

@@ -8,23 +8,17 @@ Pins these contracts:
 """
 
 from typing import List
-from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from fairlib import AgentEventBus, MemorySummarizedEvent, SummarizationReason
-from fairlib.core.interfaces.llm import AbstractChatModel
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.message import (
     Message,
     Provenance,
 )
 from fairlib.modules.memory.summarization import SummarizingMemory
-
-
-def _summarizer_llm(summary_text="summary text"):
-    llm = MagicMock(spec=AbstractChatModel)
-    llm.ainvoke = AsyncMock(return_value=Message.assistant(summary_text))
-    return llm
+from tests.fake_adapter import FakeAdapter
 
 
 def _fill_memory(memory, n):
@@ -44,7 +38,7 @@ class TestBusRouting:
         bus.subscribe(MemorySummarizedEvent, received.append)
 
         memory = SummarizingMemory(
-            llm=_summarizer_llm(),
+            llm=ChatModel(FakeAdapter("summary text")),
             max_history_length=5,
             messages_to_keep_at_end=2,
             events=bus,
@@ -60,7 +54,7 @@ class TestBusRouting:
     async def test_no_bus_means_no_event_emission(self):
         # No bus - no event, no error. Memory still compresses.
         memory = SummarizingMemory(
-            llm=_summarizer_llm(),
+            llm=ChatModel(FakeAdapter("summary text")),
             max_history_length=5,
             messages_to_keep_at_end=2,
         )
@@ -79,7 +73,7 @@ class TestSanitizationOnRead:
     @pytest.mark.asyncio
     async def test_aget_history_drops_orphan_observation(self):
         memory = SummarizingMemory(
-            llm=_summarizer_llm(),
+            llm=ChatModel(FakeAdapter("summary text")),
             max_history_length=20,
             messages_to_keep_at_end=4,
         )
@@ -102,7 +96,7 @@ class TestSanitizationOnRead:
     @pytest.mark.asyncio
     async def test_aget_history_does_not_mutate_stored_history(self):
         memory = SummarizingMemory(
-            llm=_summarizer_llm(),
+            llm=ChatModel(FakeAdapter("summary text")),
             max_history_length=20,
             messages_to_keep_at_end=4,
         )
@@ -119,7 +113,7 @@ class TestSanitizationOnRead:
 
     def test_get_history_sync_also_sanitizes(self):
         memory = SummarizingMemory(
-            llm=_summarizer_llm(),
+            llm=ChatModel(FakeAdapter("summary text")),
             max_history_length=20,
             messages_to_keep_at_end=4,
         )

@@ -3,14 +3,17 @@
 
 import asyncio
 import json
-from typing import Any, List
+from typing import List
 
 import pytest
 from pydantic import BaseModel
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Message
+from fairlib.core.model_events import ModelRequest
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
@@ -24,7 +27,7 @@ from fairlib.modules.action.tools.rag_tool import RAGQueryTool
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
-from tests.modules.planning.scripted_model import ReplyModel
+from tests.fake_adapter import FakeAdapter, fake_capabilities
 
 
 def _final(text: str) -> str:
@@ -43,23 +46,6 @@ def _call(tool_name: str, tool_input: dict) -> str:
             "action": {"tool_name": tool_name, "tool_input": tool_input},
         }
     )
-
-
-class _ScriptedModel(ReplyModel):
-    """Answers each call with the next scripted reply and runs a probe before it."""
-
-    def __init__(self, *replies: str, probe=None) -> None:
-        super().__init__(replies[0])
-        self.replies = list(replies)
-        self.calls = 0
-        self.probe = probe
-
-    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        if self.probe is not None:
-            self.probe()
-        reply = self.replies[self.calls % len(self.replies)]
-        self.calls += 1
-        return Message.assistant(reply)
 
 
 class _Input(BaseModel):
@@ -105,8 +91,12 @@ def test_two_runs_on_one_rag_tool_each_start_at_s1():
             return [Document(page_content=f"passage about {query}")]
 
     rag_tool = RAGQueryTool(_Retriever(), top_k=1)
-    model = _ScriptedModel(
-        _call("search_knowledge_base", {"query": "frost"}), _final("Frost [S1].")
+    one_run = [
+        _call("search_knowledge_base", {"query": "frost"}),
+        _final("Frost [S1]."),
+    ]
+    model = ChatModel(
+        ScriptedAdapter(one_run * 2, capabilities=fake_capabilities(streaming=False))
     )
     agent = _agent(model, rag_tool)
     markers = []
@@ -123,11 +113,14 @@ def test_every_registered_tool_starts_once_per_run_before_the_first_model_call()
     first, second = _RunScopedTool("first"), _RunScopedTool("second")
     seen_at_first_call: List[tuple] = []
 
-    def probe() -> None:
-        if model.calls == 0 or not seen_at_first_call:
+    def reply(request: ModelRequest) -> str:
+        if not seen_at_first_call:
             seen_at_first_call.append((len(first.run_ids), len(second.run_ids)))
+        return _final("ok")
 
-    model = _ScriptedModel(_final("ok"), probe=probe)
+    model = ChatModel(
+        FakeAdapter(reply, capabilities=fake_capabilities(streaming=False))
+    )
     agent = _agent(model, first, second)
     asyncio.run(agent.arun("one"))
     asyncio.run(agent.arun("two"))
@@ -140,7 +133,9 @@ def test_every_registered_tool_starts_once_per_run_before_the_first_model_call()
 
 def test_a_resumed_run_starts_its_tools_too():
     tool = _RunScopedTool("tool")
-    model = _ScriptedModel(_final("ok"))
+    model = ChatModel(
+        ScriptedAdapter([_final("ok")], capabilities=fake_capabilities(streaming=False))
+    )
     agent = _agent(model, tool, stateless=False)
     agent.memory.add_message(Message.user("restored request"))
     assert asyncio.run(agent.arun("restored request", resume=True)) == "ok"
@@ -157,11 +152,13 @@ def test_a_tool_whose_run_start_raises_fails_the_run_before_the_first_model_call
             async def on_run_start(self, context: ToolRunContext) -> None:
                 raise raised
 
-        model = _ScriptedModel(_final("ok"))
+        # An empty script refuses a model call, so reaching the model fails the test.
+        model = ChatModel(
+            ScriptedAdapter([], capabilities=fake_capabilities(streaming=False))
+        )
         agent = _agent(model, _Failing("failing"))
         with pytest.raises(expected) as caught:
             asyncio.run(agent.arun("go"))
-        assert model.calls == 0
         if expected is ToolInvocationError:
             assert caught.value.tool_name == "failing"
             assert "state store unreachable" in str(caught.value)

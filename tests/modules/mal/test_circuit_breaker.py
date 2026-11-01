@@ -4,6 +4,7 @@ import time
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core._circuit_breaker import (
     BreakerState,
     CircuitBreaker,
@@ -11,6 +12,7 @@ from fairlib.core._circuit_breaker import (
     counts_against_breaker,
 )
 from fairlib.core._resilience import Resilience
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.message import Message
 
@@ -453,9 +455,7 @@ async def test_shared_adapter_different_buses_both_receive_events(breaker_settin
     breaker_settings(enabled=True, failure_threshold=1, cooldown_seconds=0.01)
     # The fan-out is the model's: Resilience delivers through the adapter's
     # emit, which reaches every bus bound to the model.
-    from tests.conformance.test_chat_model_conformance import ConformingFakeModel
-
-    model = ConformingFakeModel()
+    model = ChatModel(ScriptedAdapter([]))
     model.bind_event_bus(bus_a)
     model.bind_event_bus(bus_b)
     registry = Resilience(
@@ -486,9 +486,7 @@ async def test_shared_adapter_same_bus_dedupes_events(breaker_settings):
     bus.subscribe(BreakerStateChangeEvent, events.append)
 
     breaker_settings(enabled=True, failure_threshold=1, cooldown_seconds=0.01)
-    from tests.conformance.test_chat_model_conformance import ConformingFakeModel
-
-    model = ConformingFakeModel()
+    model = ChatModel(ScriptedAdapter([]))
     model.bind_event_bus(bus)
     model.bind_event_bus(bus)
     registry = Resilience(
@@ -512,13 +510,13 @@ async def test_shared_adapter_same_bus_dedupes_events(breaker_settings):
 def test_simple_agent_wires_event_bus_to_llm():
     from unittest.mock import MagicMock
 
-    from fairlib.core.interfaces.llm import AbstractChatModel
     from fairlib.core.interfaces.planner import AbstractPlanner
     from fairlib.core.tool_executor import ToolExecutor
     from fairlib.modules.agent.simple_agent import SimpleAgent
     from fairlib.modules.memory.base import WorkingMemory
 
-    llm = MagicMock(spec=AbstractChatModel)
+    llm = ChatModel(ScriptedAdapter([]))
+    llm.bind_event_bus = MagicMock(wraps=llm.bind_event_bus)
     agent = SimpleAgent(
         llm=llm,
         planner=MagicMock(

@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
-from typing import Any, AsyncIterator, Iterator, List, Optional
+from typing import Any, List, Optional
 
 import pytest
 from pydantic import BaseModel
@@ -17,7 +17,6 @@ from fairlib.core.errors import PlannerParseError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import PlannerParseErrorEvent
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import DoneReason, FinalAnswer, Message, ToolCallBatch, Usage
 from fairlib.core.tool_executor import ToolExecutor
@@ -34,59 +33,18 @@ from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileInput
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
+from tests.fake_adapter import FakeAdapter
 
 _CUT = Usage(prompt_tokens=20, completion_tokens=8, done_reason=DoneReason.LENGTH)
 _STOP = Usage(prompt_tokens=20, completion_tokens=8, done_reason=DoneReason.STOP)
 
 
-class _UsageModel(AbstractChatModel):
-    """Plays scripted (text, usage) replies in order; streams each in two chunks."""
-
-    def __init__(self, replies: List[tuple[str, Optional[Usage]]]) -> None:
-        self.replies = replies
-        self.calls = 0
-
-    def _next(self) -> tuple[str, Optional[Usage]]:
-        self.calls += 1
-        return self.replies[self.calls - 1]
-
-    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        text, usage = self._next()
-        return Message.assistant(text, usage=usage)
-
-    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        return self.invoke(messages)
-
-    def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
-        yield self.invoke(messages)
-
-    async def astream(
-        self, messages: List[Message], **kwargs: Any
-    ) -> AsyncIterator[Message]:
-        text, usage = self._next()
-        half = len(text) // 2
-        yield Message.assistant(text[:half])
-        yield Message.assistant(text[half:], usage=usage)
-
-    def get_model_capabilities(self) -> ModelCapabilities:
-        return ModelCapabilities(
-            streaming=True,
-            tool_calling=False,
-            vision=False,
-            max_context_window=None,
-            generation_options=frozenset(GENERATION_OPTION_NAMES),
-            tool_results=False,
-            max_stop_sequences=None,
-            guaranteed_concurrent_calls=None,
-        )
-
-    def describe_config(self) -> ModelDescription:
-        return ModelDescription(
-            adapter="scripted",
-            model_name="scripted",
-            provider="test",
-            adapter_kwargs={},
-        )
+def _usage_adapter(replies: List[tuple[str, Optional[Usage]]]) -> FakeAdapter:
+    """Plays scripted (text, usage) replies in order and records each request."""
+    return FakeAdapter(
+        [Message.assistant(text, usage=usage) for text, usage in replies],
+        description=ModelDescription("scripted", "scripted", "test", {}),
+    )
 
 
 class _RecordingWriteFile(AbstractTool):
@@ -144,7 +102,7 @@ _WRITE = {"path": "a.py", "content": "def f():\n    return 1\n"}
 def _plan(kind: str, text: str, usage: Optional[Usage], stream: bool):
     registry, _ = _registry()
     planner = _PLANNERS[kind](
-        llm=_UsageModel([(text, usage)]),
+        llm=ChatModel(_usage_adapter([(text, usage)])),
         tool_registry=registry,
         stream=stream,
     )
@@ -175,7 +133,7 @@ def test_a_tool_call_cut_off_on_length_is_refused_by_the_agent(kind, stream):
     """The cut call never runs; the refusal is a truncated parse error with its usage."""
     registry, tool = _registry()
     cut = _call(kind, "write_file", _WRITE)
-    llm = _UsageModel([(cut, _CUT), (cut, _CUT)])
+    llm = ChatModel(_usage_adapter([(cut, _CUT), (cut, _CUT)]))
     bus = AgentEventBus()
     errors: List[PlannerParseErrorEvent] = []
     bus.subscribe(PlannerParseErrorEvent, errors.append)
@@ -254,7 +212,8 @@ def test_a_final_answer_cut_off_on_length_is_still_returned(kind, stream):
 def test_a_simple_agent_never_writes_the_cut_content(kind, stream):
     registry, tool = _registry()
     final = _call(kind, "final_answer", {"text": "done"})
-    llm = _UsageModel([(_KV_CUT_CALL, _CUT), (final, _STOP)])
+    adapter = _usage_adapter([(_KV_CUT_CALL, _CUT), (final, _STOP)])
+    llm = ChatModel(adapter)
     bus = AgentEventBus()
     errors: List[PlannerParseErrorEvent] = []
     bus.subscribe(PlannerParseErrorEvent, errors.append)
@@ -270,18 +229,20 @@ def test_a_simple_agent_never_writes_the_cut_content(kind, stream):
 
     assert answer == "done"
     assert tool.received == []
-    assert llm.calls == 2
+    assert len(adapter.requests) == 2
     assert len(errors) == 1
     assert errors[0].truncated is True
 
 
 def test_a_json_tool_call_cut_off_through_a_simple_agent_is_retried():
     registry, tool = _registry()
-    llm = _UsageModel(
-        [
-            (_call("json_action_batch", "write_file", _WRITE), _CUT),
-            (_call("json_action_batch", "final_answer", {"text": "done"}), _STOP),
-        ]
+    llm = ChatModel(
+        _usage_adapter(
+            [
+                (_call("json_action_batch", "write_file", _WRITE), _CUT),
+                (_call("json_action_batch", "final_answer", {"text": "done"}), _STOP),
+            ]
+        )
     )
     agent = SimpleAgent(
         llm=llm,
@@ -311,7 +272,7 @@ def test_the_length_refusal_carries_the_models_own_text(kind, stream):
     """The cut batch's PlannerParseError raw_output is the reply the model wrote, not a rendering."""
     registry, _ = _registry()
     cut = _call(kind, "write_file", _WRITE)
-    llm = _UsageModel([(cut, _CUT), (cut, _CUT)])
+    llm = ChatModel(_usage_adapter([(cut, _CUT), (cut, _CUT)]))
     bus = AgentEventBus()
     errors: List[PlannerParseErrorEvent] = []
     bus.subscribe(PlannerParseErrorEvent, errors.append)

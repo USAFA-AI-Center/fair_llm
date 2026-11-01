@@ -20,7 +20,6 @@ from fairlib.core.errors import (
     ConfigurationError,
     ToolInvocationError,
 )
-from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
@@ -292,55 +291,15 @@ def test_glob_respects_path_capability(tmp_path):
 
 def test_model_capability_enforced_on_planner():
     from fairlib.core.errors import CapabilityDeniedError
-    from fairlib.core.interfaces.llm import AbstractChatModel
-    from fairlib.core.message import Message
     from fairlib.core.security_context import security_manager_scope
-    from fairlib.core.types import ModelCapabilities, ModelDescription
     from fairlib.modules.planning.react_planner import ReActPlanner
 
-    class _StubLLM(AbstractChatModel):
-        model_name = "denied-model"
-
-        def invoke(self, messages, **kwargs):
-            self._enforce_model_capability()
-            raise AssertionError("should not reach provider")
-
-        async def ainvoke(self, messages, **kwargs):
-            self._enforce_model_capability()
-            raise AssertionError("should not reach provider")
-
-        def stream(self, messages, **kwargs):
-            self._enforce_model_capability()
-            yield Message.assistant("")
-
-        async def astream(self, messages, **kwargs):
-            self._enforce_model_capability()
-            if False:  # pragma: no cover
-                yield Message.assistant("")
-            return
-
-        def get_model_capabilities(self) -> ModelCapabilities:
-            return ModelCapabilities(
-                streaming=False,
-                tool_calling=False,
-                vision=False,
-                max_context_window=None,
-                generation_options=frozenset(GENERATION_OPTION_NAMES),
-                tool_results=False,
-                max_stop_sequences=None,
-                guaranteed_concurrent_calls=None,
-            )
-
-        def describe_config(self):
-            return ModelDescription(
-                adapter="stub",
-                model_name="denied-model",
-                provider="test",
-                adapter_kwargs={},
-            )
-
     registry = ToolRegistry()
-    planner = ReActPlanner(_StubLLM(), registry)
+    from tests.modules.planning.scripted_model import gated_script_model
+
+    planner = ReActPlanner(
+        gated_script_model("never", model_name="denied-model"), registry
+    )
     bag = CapabilityBag.from_grants(models=["allowed-model"], tools=["echo"])
     security = BasicSecurityManager(capability_bag=bag)
     with security_manager_scope(security):
@@ -469,10 +428,7 @@ def test_model_capability_blocks_grading_tool_ainvoke(tmp_path):
     import json
 
     from fairlib.core.errors import CapabilityDeniedError
-    from fairlib.core.interfaces.llm import AbstractChatModel
-    from fairlib.core.message import Message
     from fairlib.core.security_context import security_manager_scope
-    from fairlib.core.types import ModelCapabilities, ModelDescription
     from fairlib.modules.action.tools.grading_tool import (
         GradeEssayFromRubricTool,
         GradeEssayInput,
@@ -493,50 +449,15 @@ def test_model_capability_blocks_grading_tool_ainvoke(tmp_path):
         }
     )
 
-    class _StubLLM(AbstractChatModel):
-        model_name = "denied-model"
-
-        def invoke(self, messages, **kwargs):
-            self._enforce_model_capability()
-            return Message.assistant(grade_json)
-
-        async def ainvoke(self, messages, **kwargs):
-            self._enforce_model_capability()
-            return Message.assistant(grade_json)
-
-        def stream(self, messages, **kwargs):
-            yield Message.assistant(grade_json)
-
-        async def astream(self, messages, **kwargs):
-            if False:  # pragma: no cover
-                yield Message.assistant(grade_json)
-            return
-
-        def get_model_capabilities(self) -> ModelCapabilities:
-            return ModelCapabilities(
-                streaming=False,
-                tool_calling=False,
-                vision=False,
-                max_context_window=None,
-                generation_options=frozenset(GENERATION_OPTION_NAMES),
-                tool_results=False,
-                max_stop_sequences=None,
-                guaranteed_concurrent_calls=None,
-            )
-
-        def describe_config(self):
-            return ModelDescription(
-                adapter="stub",
-                model_name="denied-model",
-                provider="test",
-                adapter_kwargs={},
-            )
-
     names = ("rubric", "essay", "content", "style", "facts")
     for name in names:
         (tmp_path / f"{name}.md").write_text(name, encoding="utf-8")
+    from tests.modules.planning.scripted_model import gated_script_model
+
     tool = GradeEssayFromRubricTool(
-        _StubLLM(), tmp_path, network_egress=[("localhost", 1)]
+        gated_script_model(grade_json, model_name="denied-model"),
+        tmp_path,
+        network_egress=[("localhost", 1)],
     )
     bag = CapabilityBag.from_grants(
         models=["other-model"],
@@ -840,13 +761,15 @@ def test_a_grant_holding_a_nul_byte_is_a_configuration_error(grant) -> None:
 
 def test_a_denied_direct_model_call_publishes_one_capability_denied_event():
     """A model call the bag denies, made outside any agent, is reported on the model's bus."""
+    from fairlib.core.chat_model import ChatModel
     from fairlib.core.event_bus import AgentEventBus
     from fairlib.core.events import CapabilityDeniedEvent, ModelRequestEvent
     from fairlib.core.message import Message
     from fairlib.core.security_context import security_manager_scope
-    from tests.modules.planning.scripted_model import GatedScriptModel
+    from tests.modules.planning.scripted_model import gated_adapter
 
-    llm = GatedScriptModel("never", model_name="denied-model")
+    adapter = gated_adapter("never", model_name="denied-model")
+    llm = ChatModel(adapter)
     bus = AgentEventBus()
     denials: list = []
     requests: list = []
@@ -866,4 +789,4 @@ def test_a_denied_direct_model_call_publishes_one_capability_denied_event():
     assert denials[0].tool_name == ""
     assert "not granted" in denials[0].reason
     assert requests == []
-    assert llm.calls == 0
+    assert adapter.requests == []

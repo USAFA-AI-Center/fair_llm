@@ -8,12 +8,13 @@ import json
 import logging
 import threading
 from pathlib import Path
-from typing import Any, AsyncIterator, Iterator, List
+from typing import Any
 
 import pytest
 
 import fairlib.core.budget as budget_module
 from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import BudgetExceededError, ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
@@ -21,12 +22,12 @@ from fairlib.core.events import (
     ModelInvocationEvent,
     StreamSource,
 )
-from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message, Usage
+from fairlib.core.model_events import TextDelta
 from fairlib.core.model_invocation import ModelInvocation, resolve_model_identity
 from fairlib.core.streaming import consume_model_stream
-from fairlib.core.types import ModelCapabilities, ModelDescription
+from fairlib.core.types import ModelDescription
+from tests.fake_adapter import FakeAdapter
 
 _MESSAGES = [Message.user("hello there")]
 # 10 prompt tokens at 0.001 USD each.
@@ -42,44 +43,9 @@ def _on_a_loop_thread() -> bool:
     return True
 
 
-class _StubLLM:
+class _FourTokens(FakeAdapter):
     def estimate_token_count(self, text: str) -> int:
         return 4
-
-
-class _StreamingLLM(AbstractChatModel):
-    """Streams one chunk whose usage the stream settles."""
-
-    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        return Message.assistant("unused")
-
-    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        return self.invoke(messages)
-
-    def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
-        yield self.invoke(messages)
-
-    async def astream(
-        self, messages: List[Message], **kwargs: Any
-    ) -> AsyncIterator[Message]:
-        yield Message.assistant("streamed", usage=_USAGE)
-
-    def get_model_capabilities(self) -> ModelCapabilities:
-        return ModelCapabilities(
-            streaming=True,
-            tool_calling=False,
-            vision=False,
-            max_context_window=None,
-            generation_options=frozenset(GENERATION_OPTION_NAMES),
-            tool_results=False,
-            max_stop_sequences=None,
-            guaranteed_concurrent_calls=None,
-        )
-
-    def describe_config(self) -> ModelDescription:
-        return ModelDescription(
-            adapter="fake", model_name="fake", provider="fake", adapter_kwargs={}
-        )
 
 
 def _budget(ledger: Path) -> CostBudget:
@@ -113,7 +79,11 @@ def ledger_writes(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
 
 async def _one_call(budget: CostBudget) -> None:
     async with ModelInvocation(
-        None, identity=None, messages=_MESSAGES, budget=budget, llm=_StubLLM()
+        None,
+        identity=None,
+        messages=_MESSAGES,
+        budget=budget,
+        llm=ChatModel(_FourTokens()),
     ) as call:
         call.completed(Message.assistant("ok", usage=_USAGE))
 
@@ -147,7 +117,11 @@ def test_a_sync_invocation_still_charges_the_ledger_on_its_own_thread(
 
     budget.reserve_before_call = recording_reserve  # type: ignore[method-assign]
     with ModelInvocation(
-        None, identity=None, messages=_MESSAGES, budget=budget, llm=_StubLLM()
+        None,
+        identity=None,
+        messages=_MESSAGES,
+        budget=budget,
+        llm=ChatModel(_FourTokens()),
     ) as call:
         call.completed(Message.assistant("ok", usage=_USAGE))
 
@@ -160,7 +134,7 @@ def test_a_consumed_stream_writes_the_day_ledger_off_the_event_loop(
 ) -> None:
     ledger = tmp_path / "day.json"
     budget = _budget(ledger)
-    llm = _StreamingLLM()
+    llm = ChatModel(FakeAdapter(Message.assistant("streamed", usage=_USAGE)))
     with cost_budget_scope(budget):
         result = asyncio.run(
             consume_model_stream(
@@ -218,7 +192,11 @@ def test_a_call_cancelled_while_its_reserve_runs_hands_the_reservation_back(
 
     async def _call() -> None:
         async with ModelInvocation(
-            None, identity=None, messages=_MESSAGES, budget=budget, llm=_StubLLM()
+            None,
+            identity=None,
+            messages=_MESSAGES,
+            budget=budget,
+            llm=ChatModel(_FourTokens()),
         ):
             reached_body.append(True)
 
@@ -432,7 +410,7 @@ def test_a_stream_cancelled_while_its_reserve_runs_hands_the_reservation_back(
 ) -> None:
     ledger = tmp_path / "day.json"
     budget = _budget(ledger)
-    llm = _StreamingLLM()
+    llm = ChatModel(FakeAdapter(Message.assistant("streamed", usage=_USAGE)))
     with cost_budget_scope(budget):
         entered, proceed = _gated_first_write(monkeypatch)
         names: list[str] = []
@@ -465,22 +443,14 @@ def test_a_stream_cancelled_while_its_reserve_runs_hands_the_reservation_back(
         assert _on_the_ledger_thread(names)
 
 
-class _FailingStreamingLLM(_StreamingLLM):
-    """Streams one chunk, then fails before the stream ends."""
-
-    async def astream(
-        self, messages: List[Message], **kwargs: Any
-    ) -> AsyncIterator[Message]:
-        yield Message.assistant("partial")
-        raise ConfigurationError("stream broke")
-
-
 def test_a_failed_stream_releases_its_reservation_on_the_ledger_thread(
     tmp_path: Path, ledger_threads: list[str]
 ) -> None:
     ledger = tmp_path / "day.json"
     budget = _budget(ledger)
-    llm = _FailingStreamingLLM()
+    llm = ChatModel(
+        FakeAdapter((TextDelta("partial"), ConfigurationError("stream broke")))
+    )
     with cost_budget_scope(budget):
         with pytest.raises(ConfigurationError, match="stream broke"):
             asyncio.run(
@@ -524,7 +494,7 @@ def test_a_cancellation_during_exit_still_settles_and_publishes(
             identity=resolve_model_identity(_describe),
             messages=_MESSAGES,
             budget=budget,
-            llm=_StubLLM(),
+            llm=ChatModel(_FourTokens()),
         ) as call:
             call.completed(Message.assistant("ok", usage=_USAGE))
 
@@ -559,7 +529,7 @@ def test_an_invocation_inside_a_stream_scope_adopts_the_streams_hold_on_the_ledg
     usage = Usage(prompt_tokens=4, completion_tokens=0)
 
     async def _main() -> StreamBudgetHold:
-        reserved = budget.reserve_before_model(_StubLLM(), _MESSAGES)
+        reserved = budget.reserve_before_model(ChatModel(_FourTokens()), _MESSAGES)
         hold = StreamBudgetHold(budget, reserved, request_digest(_MESSAGES))
         with stream_budget_scope(hold):
             async with ModelInvocation(
@@ -567,7 +537,7 @@ def test_an_invocation_inside_a_stream_scope_adopts_the_streams_hold_on_the_ledg
                 identity=("model", "provider"),
                 messages=_MESSAGES,
                 budget=budget,
-                llm=_StubLLM(),
+                llm=ChatModel(_FourTokens()),
             ) as call:
                 call.completed(Message.assistant("ok", usage=usage))
         return hold

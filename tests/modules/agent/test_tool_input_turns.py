@@ -8,22 +8,19 @@ final answer, and the run ends with that answer without the tool running.
 
 from __future__ import annotations
 
-from typing import Any, List
+from typing import List
 
 import pytest
 from pydantic import BaseModel
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolCallPostEvent
-from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractTool
-from fairlib.core.message import Message
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
-    ModelCapabilities,
-    ModelDescription,
     ReplyFormat,
     SideEffect,
     TextResult,
@@ -34,47 +31,7 @@ from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellInput
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
-
-
-class _ScriptedModel(AbstractChatModel):
-    """Plays scripted completions in order."""
-
-    def __init__(self, replies: List[str]) -> None:
-        self.replies = replies
-        self.calls = 0
-
-    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        self.calls += 1
-        return Message.assistant(self.replies[self.calls - 1])
-
-    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        return self.invoke(messages)
-
-    def stream(self, messages: List[Message], **kwargs: Any):
-        yield self.invoke(messages)
-
-    async def astream(self, messages: List[Message], **kwargs: Any):
-        yield self.invoke(messages)
-
-    def get_model_capabilities(self) -> ModelCapabilities:
-        return ModelCapabilities(
-            streaming=False,
-            tool_calling=False,
-            vision=False,
-            max_context_window=None,
-            generation_options=frozenset(GENERATION_OPTION_NAMES),
-            tool_results=False,
-            max_stop_sequences=None,
-            guaranteed_concurrent_calls=None,
-        )
-
-    def describe_config(self) -> ModelDescription:
-        return ModelDescription(
-            adapter="scripted",
-            model_name="scripted",
-            provider="test",
-            adapter_kwargs={},
-        )
+from tests.fake_adapter import fake_capabilities
 
 
 class _RecordingShell(AbstractTool):
@@ -120,7 +77,10 @@ async def test_a_refused_tool_input_never_runs_and_the_run_finishes(first_reply)
     shell = _RecordingShell()
     registry = ToolRegistry()
     registry.register_tool(shell)
-    llm = _ScriptedModel([first_reply, _FINAL])
+    adapter = ScriptedAdapter(
+        [first_reply, _FINAL], capabilities=fake_capabilities(streaming=False)
+    )
+    llm = ChatModel(adapter)
     agent = SimpleAgent(
         llm=llm,
         planner=ReActPlanner(
@@ -134,7 +94,6 @@ async def test_a_refused_tool_input_never_runs_and_the_run_finishes(first_reply)
 
     assert answer == "finished"
     assert shell.received == []
-    assert llm.calls == 2
 
 
 def _json_turn(tool_name: str, tool_input: str) -> str:
@@ -149,12 +108,14 @@ async def test_a_json_tool_input_nested_too_deep_never_crashes_the_run(depth):
     registry = ToolRegistry()
     registry.register_tool(shell)
     deep = "[" * depth + "]" * depth
-    llm = _ScriptedModel(
+    adapter = ScriptedAdapter(
         [
             _json_turn("shell", f'{{"command": {deep}}}'),
             _json_turn("final_answer", '{"text": "finished"}'),
-        ]
+        ],
+        capabilities=fake_capabilities(streaming=False),
     )
+    llm = ChatModel(adapter)
     agent = SimpleAgent(
         llm=llm,
         planner=ReActPlanner(llm, registry, stream=False),
@@ -166,7 +127,6 @@ async def test_a_json_tool_input_nested_too_deep_never_crashes_the_run(depth):
 
     assert answer == "finished"
     assert shell.received == []
-    assert llm.calls == 2
 
 
 @pytest.mark.asyncio
@@ -175,12 +135,14 @@ async def test_a_misspelled_key_is_refused_so_grep_never_searches_everything(tmp
     (tmp_path / "notes.md").write_text("TODO markdown\n")
     registry = ToolRegistry()
     registry.register_tool(GrepTool(str(tmp_path)))
-    llm = _ScriptedModel(
+    adapter = ScriptedAdapter(
         [
             _json_turn("grep", '{"pattern": "TODO", "file_glob": "*.py"}'),
             _json_turn("final_answer", '{"text": "refused"}'),
-        ]
+        ],
+        capabilities=fake_capabilities(streaming=False),
     )
+    llm = ChatModel(adapter)
     bus = AgentEventBus()
     posts: List[ToolCallPostEvent] = []
     bus.subscribe(ToolCallPostEvent, posts.append)

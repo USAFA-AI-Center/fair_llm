@@ -7,11 +7,12 @@ the validator-rewrite call streams with its own source and no step.
 Also locks trace membership: stream start/end are traced, chunks are not.
 """
 
-from types import SimpleNamespace
-from typing import AsyncGenerator, Generator, List, Optional
+from typing import Any, List, Optional
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     ModelStreamChunkEvent,
@@ -21,16 +22,16 @@ from fairlib.core.events import (
     StreamSource,
     Verdict,
 )
-from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.message import Message
+from fairlib.core.message import Message, ThinkingBlock, Usage
+from fairlib.core.model_events import ModelFinished, ModelRequest, TextDelta
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.trace import TraceRecorder
-from fairlib.core.types import ModelCapabilities, ModelDescription, ReplyFormat
+from fairlib.core.types import ModelDescription, ReplyFormat
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
+from tests.fake_adapter import FakeAdapter
 
 KV_COMPLETION = (
     "Thought: I know the answer.\n"
@@ -40,56 +41,38 @@ KV_COMPLETION = (
 )
 
 
-class ScriptedStreamModel(AbstractChatModel):
-    """astream plays per-call scripts; ainvoke plays per-call responses."""
+def scripted_stream_adapter(
+    *,
+    astream_scripts: Optional[List[List[str]]] = None,
+    ainvoke_responses: Optional[List[Any]] = None,
+    usage: Optional[Usage] = None,
+) -> FakeAdapter:
+    """An adapter whose streams play per-call scripts and whose other calls play responses.
 
-    def __init__(
-        self,
-        *,
-        astream_scripts: Optional[List[List[str]]] = None,
-        ainvoke_responses: Optional[List[str]] = None,
-    ):
-        self.astream_scripts = astream_scripts or [[KV_COMPLETION]]
-        self.ainvoke_responses = ainvoke_responses or [KV_COMPLETION]
-        self.astream_calls = 0
-        self.ainvoke_calls = 0
+    usage, when set, is what each stream's finish reports.
+    """
+    scripts = astream_scripts or [[KV_COMPLETION]]
+    responses = ainvoke_responses or [KV_COMPLETION]
 
-    def invoke(self, messages, **kwargs):
-        return Message.assistant(self.ainvoke_responses[0])
+    def answer(request: ModelRequest) -> Any:
+        if adapter.streamed[-1]:
+            played = scripts[min(adapter.streamed.count(True), len(scripts)) - 1]
+            return (
+                *(TextDelta(delta) for delta in played),
+                ModelFinished(Message.assistant(""), usage),
+            )
+        return responses[min(adapter.streamed.count(False), len(responses)) - 1]
 
-    async def ainvoke(self, messages, **kwargs):
-        index = min(self.ainvoke_calls, len(self.ainvoke_responses) - 1)
-        self.ainvoke_calls += 1
-        return Message.assistant(self.ainvoke_responses[index])
+    adapter = FakeAdapter(
+        answer,
+        description=ModelDescription("scripted_stream_model", "scripted", "mal", {}),
+    )
+    return adapter
 
-    def stream(self, messages, **kwargs) -> Generator[Message, None, None]:
-        yield Message.assistant(self.ainvoke_responses[0])
 
-    async def astream(self, messages, **kwargs) -> AsyncGenerator[Message, None]:
-        index = min(self.astream_calls, len(self.astream_scripts) - 1)
-        self.astream_calls += 1
-        for delta in self.astream_scripts[index]:
-            yield Message.assistant(delta)
-
-    def get_model_capabilities(self) -> ModelCapabilities:
-        return ModelCapabilities(
-            streaming=True,
-            tool_calling=False,
-            vision=False,
-            max_context_window=None,
-            generation_options=frozenset(GENERATION_OPTION_NAMES),
-            tool_results=False,
-            max_stop_sequences=None,
-            guaranteed_concurrent_calls=None,
-        )
-
-    def describe_config(self) -> ModelDescription:
-        return ModelDescription(
-            adapter="ScriptedStreamModel",
-            model_name="scripted",
-            provider="mal",
-            adapter_kwargs={},
-        )
+def scripted_stream_model(**script: Any) -> ChatModel:
+    """A ChatModel over scripted_stream_adapter, for a test that reads nothing it recorded."""
+    return ChatModel(scripted_stream_adapter(**script))
 
 
 def make_agent(llm, *, planner_stream=False, agent_stream=None, bus=None):
@@ -120,7 +103,7 @@ def collect_stream_events(bus) -> List[object]:
 
 @pytest.mark.asyncio
 async def test_parse_retry_emits_two_distinct_streams():
-    llm = ScriptedStreamModel(
+    llm = scripted_stream_model(
         astream_scripts=[["complete nonsense with no action"], [KV_COMPLETION]]
     )
     bus = AgentEventBus()
@@ -144,7 +127,8 @@ async def test_parse_retry_emits_two_distinct_streams():
 
 @pytest.mark.asyncio
 async def test_validator_rewrite_streams_with_own_source_and_no_step():
-    llm = ScriptedStreamModel(astream_scripts=[["Better ", "answer."]])
+    adapter = scripted_stream_adapter(astream_scripts=[["Better ", "answer."]])
+    llm = ChatModel(adapter)
     bus = AgentEventBus()
     events = collect_stream_events(bus)
     agent = make_agent(llm, planner_stream=False, agent_stream=True, bus=bus)
@@ -164,7 +148,7 @@ async def test_validator_rewrite_streams_with_own_source_and_no_step():
     assert starts[0].source is StreamSource.VALIDATOR_REWRITE
     assert starts[0].step is None
     assert [c.text for c in chunks] == ["Better ", "answer."]
-    assert llm.astream_calls == 1
+    assert adapter.streamed.count(True) == 1
 
 
 @pytest.mark.asyncio
@@ -172,7 +156,7 @@ async def test_agent_config_fallback_enables_rewrite_streaming(monkeypatch):
     from fairlib.core.config import settings
 
     monkeypatch.setattr(settings.streaming, "enabled", True)
-    llm = ScriptedStreamModel(astream_scripts=[["Better ", "answer."]])
+    llm = scripted_stream_model(astream_scripts=[["Better ", "answer."]])
     bus = AgentEventBus()
     events = collect_stream_events(bus)
     # stream=None on the agent falls back to the (patched) config True;
@@ -198,7 +182,8 @@ async def test_agent_explicit_false_beats_settings_true(monkeypatch):
     from fairlib.core.config import settings
 
     monkeypatch.setattr(settings.streaming, "enabled", True)
-    llm = ScriptedStreamModel()
+    adapter = scripted_stream_adapter()
+    llm = ChatModel(adapter)
     bus = AgentEventBus()
     events = collect_stream_events(bus)
     agent = make_agent(llm, planner_stream=False, agent_stream=False, bus=bus)
@@ -211,12 +196,12 @@ async def test_agent_explicit_false_beats_settings_true(monkeypatch):
     await agent.arun("hi", validator=validator)
 
     assert events == []
-    assert llm.astream_calls == 0
+    assert adapter.streamed.count(True) == 0
 
 
 @pytest.mark.asyncio
 async def test_trace_records_stream_start_end_but_not_chunks():
-    llm = ScriptedStreamModel()
+    llm = scripted_stream_model()
     bus = AgentEventBus()
     agent = make_agent(llm, planner_stream=True, bus=bus)
 
@@ -235,24 +220,17 @@ async def test_trace_records_stream_start_end_but_not_chunks():
     assert all(e.payload["step"] is not None for e in stream_records)
 
 
-class NonTextRewriteModel(ScriptedStreamModel):
-    """First ainvoke plays the planner turn; the rewrite call returns a
-    response whose content is not text."""
-
-    async def ainvoke(self, messages, **kwargs):
-        self.ainvoke_calls += 1
-        if self.ainvoke_calls == 1:
-            return Message.assistant(KV_COMPLETION)
-        return SimpleNamespace(text=None)
-
-
 @pytest.mark.asyncio
-async def test_rewrite_non_text_ainvoke_content_coerced_to_empty_text():
+async def test_a_rewrite_reply_holding_no_text_is_the_empty_string():
     # The streaming branch accumulates non-text rewrite content as "";
-    # the ainvoke branch must return the same empty string, never a
-    # non-string object, so the str-typed validator loop holds on both
-    # paths.
-    llm = NonTextRewriteModel()
+    # the ainvoke branch must return the same empty string, so the str-typed
+    # validator loop holds on both paths.
+    llm = scripted_stream_model(
+        ainvoke_responses=[
+            KV_COMPLETION,
+            Message(role="assistant", content=(ThinkingBlock("reasoning"),)),
+        ]
+    )
     agent = make_agent(llm, planner_stream=False, agent_stream=False)
 
     seen: List[object] = []
@@ -275,9 +253,8 @@ class TestStreamEventIdentity:
     async def test_start_and_end_carry_the_model_identity_and_the_request_digest(self):
         from fairlib.core.events import ModelRequestEvent
         from fairlib.core.streaming import consume_model_stream
-        from tests.conformance.test_chat_model_conformance import ConformingFakeModel
 
-        model = ConformingFakeModel()
+        model = ChatModel(ScriptedAdapter(["ready."]))
         bus = AgentEventBus()
         starts, ends, requests = [], [], []
         bus.subscribe(ModelStreamStartEvent, starts.append)
@@ -291,7 +268,7 @@ class TestStreamEventIdentity:
         assert result.text == "ready."
         (start,), (end,), (request,) = starts, ends, requests
         for event in (start, end):
-            assert (event.model_name, event.provider) == ("fake-conforming-1", "fake")
+            assert (event.model_name, event.provider) == ("scripted", "scripted")
             assert event.request_digest == request.request_digest
         assert end.usage is not None and end.usage.done_reason is not None
 
@@ -299,8 +276,9 @@ class TestStreamEventIdentity:
     async def test_without_a_bus_nothing_is_resolved(self):
         from fairlib.core.streaming import consume_model_stream
 
-        model = ScriptedStreamModel(astream_scripts=[["a", "b"]])
-        model.describe_config = lambda: (_ for _ in ()).throw(RuntimeError("no"))
+        adapter = scripted_stream_adapter(astream_scripts=[["a", "b"]])
+        model = ChatModel(adapter)
+        adapter.describe_config = lambda: (_ for _ in ()).throw(RuntimeError("no"))
         result = await consume_model_stream(
             model,
             [Message.user("hi")],
@@ -314,8 +292,9 @@ class TestStreamEventIdentity:
         from fairlib.core.errors import ConfigurationError
         from fairlib.core.streaming import consume_model_stream
 
-        model = ScriptedStreamModel(astream_scripts=[["a"]])
-        model.describe_config = lambda: ModelDescription(
+        adapter = scripted_stream_adapter(astream_scripts=[["a"]])
+        model = ChatModel(adapter)
+        adapter.describe_config = lambda: ModelDescription(
             adapter="x", model_name="", provider="", adapter_kwargs={}
         )
         with pytest.raises(ConfigurationError):
@@ -325,20 +304,7 @@ class TestStreamEventIdentity:
                 events=AgentEventBus(),
                 source=StreamSource.PLANNER,
             )
-        assert model.astream_calls == 0
-
-
-class _UsageOnFinalChunkModel(ScriptedStreamModel):
-    """A streaming model whose last chunk carries the call's usage record."""
-
-    def __init__(self, usage, **kwargs):
-        super().__init__(**kwargs)
-        self.usage = usage
-
-    async def astream(self, messages, **kwargs) -> AsyncGenerator[Message, None]:
-        async for chunk in super().astream(messages, **kwargs):
-            yield chunk
-        yield Message.assistant("", usage=self.usage)
+        assert adapter.requests == []
 
 
 @pytest.mark.asyncio
@@ -346,7 +312,7 @@ async def test_a_streamed_approved_rewrite_is_stored_with_its_usage():
     from fairlib.core.message import Usage
 
     usage = Usage(prompt_tokens=13, completion_tokens=5, model="scripted")
-    llm = _UsageOnFinalChunkModel(usage, astream_scripts=[["Better ", "answer."]])
+    llm = scripted_stream_model(usage=usage, astream_scripts=[["Better ", "answer."]])
     agent = make_agent(llm, planner_stream=False, agent_stream=True)
 
     verdicts = iter([Verdict.reject("be nicer"), Verdict.approve()])

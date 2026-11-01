@@ -299,7 +299,7 @@ def test_a_traced_run_records_a_refused_reply_as_one_parse_error_event():
     from fairlib.modules.agent.simple_agent import SimpleAgent
     from fairlib.modules.memory.base import WorkingMemory
     from fairlib.modules.planning.react_planner import ReActPlanner
-    from tests.modules.planning.scripted_model import SchemaReplyModel
+    from tests.modules.planning.scripted_model import schema_reply_model
 
     class _Input(BaseModel):
         expression: str
@@ -320,7 +320,7 @@ def test_a_traced_run_records_a_refused_reply_as_one_parse_error_event():
 
     registry = ToolRegistry()
     registry.register_tool(_Calc())
-    llm = SchemaReplyModel(
+    llm = schema_reply_model(
         reply("calc", "expression=3*3"), reply("final_answer", {"text": "done"})
     )
     planner = ReActPlanner(
@@ -343,6 +343,8 @@ def test_a_traced_run_records_a_refused_reply_as_one_parse_error_event():
 
     assert sorted({record.event_type for record in trace.events}) == [
         "AgentStepEvent",
+        "ModelInvocationEvent",
+        "ModelRequestEvent",
         "PlannerParseErrorEvent",
     ]
     refusals = [r for r in trace.events if r.event_type == "PlannerParseErrorEvent"]
@@ -360,10 +362,10 @@ def test_a_traced_react_run_over_a_key_value_reply_records_its_refusal():
     from fairlib.modules.agent.simple_agent import SimpleAgent
     from fairlib.modules.memory.base import WorkingMemory
     from fairlib.modules.planning.react_planner import ReActPlanner
-    from tests.modules.planning.scripted_model import SchemaReplyModel
+    from tests.modules.planning.scripted_model import schema_reply_model
 
     answer = {"tool_name": "final_answer", "tool_input": {"text": "done"}}
-    llm = SchemaReplyModel(
+    llm = schema_reply_model(
         "Thought: t\nAction:\ntool_name: final_answer\ntool_input: done",
         json.dumps({"thought": "t", "action": answer}),
     )
@@ -385,6 +387,8 @@ def test_a_traced_react_run_over_a_key_value_reply_records_its_refusal():
 
     assert sorted({record.event_type for record in trace.events}) == [
         "AgentStepEvent",
+        "ModelInvocationEvent",
+        "ModelRequestEvent",
         "PlannerParseErrorEvent",
     ]
 

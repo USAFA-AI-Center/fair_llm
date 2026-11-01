@@ -11,31 +11,28 @@ refused and a delegated run sees exactly the attenuated grants.
 
 import asyncio
 import json
-from typing import AsyncGenerator, Generator, List, Optional
+from typing import List, Optional
 
 import pytest
 
 from fairlib.conformance.partners import MinimalCommunicator
 from fairlib.core.budget import BudgetScope
 from fairlib.core.capability_bag import CapabilityBag
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import (
     CapabilityAttenuationError,
     CapabilityDeniedError,
     ConfigurationError,
 )
 from fairlib.core.events import BoundedRunEvent, BudgetExceededEvent
-from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.agent import AbstractAgent
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractTool
-from fairlib.core.message import Message
 from fairlib.core.sandbox import CODE_RUN_ENTRY_POINT, IsolationLevel
 from fairlib.core.security_context import current_security_manager
 from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
-    ModelCapabilities,
     ModelDescription,
     SideEffect,
     StringInput,
@@ -49,66 +46,38 @@ from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from tests.fake_adapter import FakeAdapter, fake_capabilities
 
 MODEL_ID = "fake-team-model"
 
 
-class _ScriptedModel(AbstractChatModel):
-    """A chat model that enforces the bound bag and replays scripted turns.
+class _ScriptedAdapter(FakeAdapter):
+    """Replays scripted turns, recording the capability bag bound at each call.
 
-    Each call records the capability bag bound at the time of the call, before
-    the bag is enforced, so a test sees which grants every call ran under,
-    a refused call included.
+    ChatModel's capability gate runs first, so a refused call reaches no adapter and
+    records nothing.
     """
 
-    model_name = MODEL_ID
-
     def __init__(self, replies: List[str]) -> None:
-        self._replies = list(replies)
+        remaining = list(replies)
         self.seen_bags: List[Optional[CapabilityBag]] = []
 
-    def bind_event_bus(self, bus) -> None:
-        pass
+        def answer(request) -> str:
+            manager = current_security_manager()
+            self.seen_bags.append(
+                manager.get_capability_bag() if manager is not None else None
+            )
+            return remaining.pop(0)
 
-    def _next(self) -> Message:
-        manager = current_security_manager()
-        self.seen_bags.append(
-            manager.get_capability_bag() if manager is not None else None
-        )
-        self._enforce_model_capability()
-        return Message.assistant(self._replies.pop(0))
-
-    def invoke(self, messages, **kwargs) -> Message:
-        return self._next()
-
-    async def ainvoke(self, messages, **kwargs) -> Message:
-        return self._next()
-
-    def stream(self, messages, **kwargs) -> Generator[Message, None, None]:
-        yield self._next()
-
-    async def astream(self, messages, **kwargs) -> AsyncGenerator[Message, None]:
-        yield self._next()
-
-    def get_model_capabilities(self) -> ModelCapabilities:
-        return ModelCapabilities(
-            streaming=False,
-            tool_calling=False,
-            vision=False,
-            max_context_window=None,
-            generation_options=frozenset(GENERATION_OPTION_NAMES),
-            tool_results=False,
-            max_stop_sequences=None,
-            guaranteed_concurrent_calls=None,
+        super().__init__(
+            answer,
+            capabilities=fake_capabilities(streaming=False),
+            description=ModelDescription("_scripted_model", MODEL_ID, "mal", {}),
         )
 
-    def describe_config(self) -> ModelDescription:
-        return ModelDescription(
-            adapter="_ScriptedModel",
-            model_name=MODEL_ID,
-            provider="mal",
-            adapter_kwargs={},
-        )
+
+def _scripted_model(replies: List[str]) -> ChatModel:
+    return ChatModel(_ScriptedAdapter(replies))
 
 
 def _manager_delegates(worker: str, subtask: str) -> str:
@@ -166,13 +135,14 @@ def _delegation_observation(manager: SimpleAgent) -> str:
 
 def test_load_multi_team_without_a_bag_runs_its_delegation(tmp_path) -> None:
     """A loaded team with no configured bag delegates and the worker answers."""
-    llm = _ScriptedModel(
+    adapter = _ScriptedAdapter(
         [
             _manager_delegates("Calculator", "12 * 7"),
             _worker_final("84"),
             _manager_final("The answer is 84."),
         ]
     )
+    llm = ChatModel(adapter)
     manager = AgentFactory(llm).load_multi(_team_document(tmp_path))
 
     answer = asyncio.run(manager.arun("What is 12 * 7?"))
@@ -181,12 +151,12 @@ def test_load_multi_team_without_a_bag_runs_its_delegation(tmp_path) -> None:
     assert "84" in _delegation_observation(manager)
     assert "not granted" not in _delegation_observation(manager)
     # Every call, the worker's included, ran with no bag in force.
-    assert llm.seen_bags == [None, None, None]
+    assert adapter.seen_bags == [None, None, None]
 
 
 def test_unconfigured_team_worker_executor_carries_no_bag(tmp_path) -> None:
     """With no bag anywhere, the propagated worker manager enforces none."""
-    llm = _ScriptedModel([])
+    llm = _scripted_model([])
     manager = AgentFactory(llm).load_multi(_team_document(tmp_path))
     tool = manager.planner.tool_registry.get_by_name("Calculator")
     worker_manager = tool.worker.tool_executor.security_manager
@@ -195,7 +165,7 @@ def test_unconfigured_team_worker_executor_carries_no_bag(tmp_path) -> None:
     assert worker_manager.get_capability_bag() is None
 
 
-def _simple_worker(llm: AbstractChatModel) -> SimpleAgent:
+def _simple_worker(llm: ChatModel) -> SimpleAgent:
     registry = ToolRegistry()
     return SimpleAgent(
         llm=llm,
@@ -209,13 +179,14 @@ def _simple_worker(llm: AbstractChatModel) -> SimpleAgent:
 
 def test_security_manager_without_bag_lets_worker_run() -> None:
     """build_worker_manager with a bag-less manager does not deny the worker."""
-    llm = _ScriptedModel(
+    adapter = _ScriptedAdapter(
         [
             _manager_delegates("helper", "say hi"),
             _worker_final("hi"),
             _manager_final("hi"),
         ]
     )
+    llm = ChatModel(adapter)
     tool = WorkerAgentTool(
         _simple_worker(llm),
         name="helper",
@@ -226,18 +197,19 @@ def test_security_manager_without_bag_lets_worker_run() -> None:
 
     assert asyncio.run(manager.arun("greet")) == "hi"
     assert "not granted" not in _delegation_observation(manager)
-    assert llm.seen_bags == [None, None, None]
+    assert adapter.seen_bags == [None, None, None]
 
 
 def test_parent_bag_worker_runs_only_under_the_attenuated_child_bag() -> None:
     """With a parent bag, the delegated worker sees the attenuated child."""
-    llm = _ScriptedModel(
+    adapter = _ScriptedAdapter(
         [
             _manager_delegates("helper", "say hi"),
             _worker_final("hi"),
             _manager_final("hi"),
         ]
     )
+    llm = ChatModel(adapter)
     worker = _simple_worker(llm)
     tool = WorkerAgentTool(
         worker,
@@ -256,7 +228,7 @@ def test_parent_bag_worker_runs_only_under_the_attenuated_child_bag() -> None:
 
     assert asyncio.run(manager.arun("greet")) == "hi"
     assert "not granted" not in _delegation_observation(manager)
-    manager_bag, worker_bag, final_bag = llm.seen_bags
+    manager_bag, worker_bag, final_bag = adapter.seen_bags
     assert manager_bag == parent
     assert final_bag == parent
     # The worker's call ran under the child: its model only, no tools,
@@ -272,7 +244,7 @@ def test_parent_bag_worker_runs_only_under_the_attenuated_child_bag() -> None:
 
 def test_parent_bag_direct_worker_run_is_refused() -> None:
     """A worker of a bagged team run outside a delegation is denied."""
-    llm = _ScriptedModel([_worker_final("hi")])
+    llm = _scripted_model([_worker_final("hi")])
     worker = _simple_worker(llm)
     tool = WorkerAgentTool(worker, name="helper", description="Says hi.")
     parent = CapabilityBag.from_grants(tools=["helper"], models=[MODEL_ID])
@@ -284,7 +256,7 @@ def test_parent_bag_direct_worker_run_is_refused() -> None:
 
 def test_tool_parent_bag_keeps_worker_fail_closed_without_manager_bag() -> None:
     """A tool that attenuates on its own parent bag stays fail-closed idle."""
-    llm = _ScriptedModel([])
+    llm = _scripted_model([])
     worker = _simple_worker(llm)
     tool = WorkerAgentTool(
         worker,
@@ -301,7 +273,7 @@ def test_tool_parent_bag_keeps_worker_fail_closed_without_manager_bag() -> None:
 
 def test_a_bagged_manager_with_no_capability_bag_is_refused() -> None:
     """A manager that carries a bag must be told which bag the workers run under."""
-    llm = _ScriptedModel([])
+    llm = _scripted_model([])
     worker = _simple_worker(llm)
     tool = WorkerAgentTool(worker, name="helper", description="Says hi.")
     bagged = BasicSecurityManager(
@@ -361,7 +333,7 @@ def _worker_calls(tool_name: str) -> str:
     )
 
 
-def _worker_with(llm: AbstractChatModel, tool: AbstractTool) -> SimpleAgent:
+def _worker_with(llm: ChatModel, tool: AbstractTool) -> SimpleAgent:
     registry = ToolRegistry()
     registry.register_tool(tool)
     return SimpleAgent(
@@ -376,7 +348,7 @@ def _worker_with(llm: AbstractChatModel, tool: AbstractTool) -> SimpleAgent:
 
 def test_a_worker_bounded_run_event_reaches_the_manager_bus() -> None:
     """A bounded run a worker's tool asks for is reported on the manager's bus."""
-    llm = _ScriptedModel(
+    llm = _scripted_model(
         [
             _manager_delegates("helper", "probe"),
             _worker_calls("bounded_probe"),
@@ -398,7 +370,7 @@ def test_a_worker_bounded_run_event_reaches_the_manager_bus() -> None:
 
 def test_a_worker_budget_exceeded_event_reaches_the_manager_bus() -> None:
     """A worker crossing the manager's EXTERNAL ceiling is reported on the manager's bus."""
-    llm = _ScriptedModel(
+    llm = _scripted_model(
         [
             _manager_delegates("helper", "reach twice"),
             _worker_calls("external_probe"),
@@ -429,12 +401,13 @@ def test_an_explicit_empty_bag_denies_every_worker() -> None:
     not grant, so the delegation is refused as widening its parent and the
     run ends with that refusal, typed, before the worker reaches its model.
     """
-    llm = _ScriptedModel(
+    adapter = _ScriptedAdapter(
         [
             _manager_delegates("helper", "say hi"),
             _manager_final("no answer"),
         ]
     )
+    llm = ChatModel(adapter)
     worker = _simple_worker(llm)
     tool = WorkerAgentTool(worker, name="helper", description="Says hi.")
     bagged = BasicSecurityManager(
@@ -448,12 +421,12 @@ def test_an_explicit_empty_bag_denies_every_worker() -> None:
         asyncio.run(manager.arun("greet"))
     assert tool.parent_bag == CapabilityBag()
     # The worker never reached its model: only the manager's first call ran.
-    assert len(llm.seen_bags) == 1
+    assert len(adapter.seen_bags) == 1
 
 
 def test_a_capability_bag_wider_than_the_managers_bag_is_refused() -> None:
     """The workers' bag lies inside the manager's own; the excess is named."""
-    llm = _ScriptedModel([])
+    llm = _scripted_model([])
     tool = WorkerAgentTool(_simple_worker(llm), name="helper", description="Hi.")
     bagged = BasicSecurityManager(
         capability_bag=CapabilityBag.from_grants(tools=["helper"], models=[MODEL_ID])
@@ -466,7 +439,7 @@ def test_a_capability_bag_wider_than_the_managers_bag_is_refused() -> None:
 
 def test_a_capability_bag_inside_the_managers_bag_is_accepted() -> None:
     """A subset of the manager's bag is stamped as the workers' parent bag."""
-    llm = _ScriptedModel([])
+    llm = _scripted_model([])
     tool = WorkerAgentTool(_simple_worker(llm), name="helper", description="Hi.")
     bagged = BasicSecurityManager(
         capability_bag=CapabilityBag.from_grants(
@@ -493,7 +466,7 @@ class _RecordingCommunicator(MinimalCommunicator):
 
 def test_a_refused_build_leaves_every_caller_object_unchanged() -> None:
     """A build refused by the dry walk registers, stamps and clones nothing."""
-    llm = _ScriptedModel([])
+    llm = _scripted_model([])
     first_worker = _simple_worker(llm)
     first = WorkerAgentTool(first_worker, name="first", description="First.")
     second = WorkerAgentTool(
@@ -528,13 +501,14 @@ def test_a_factory_team_under_grants_runs_its_workers_under_that_bag(
     tmp_path, restore_settings_singleton
 ) -> None:
     """security.grants is the team's bag; each worker runs under its attenuation."""
-    llm = _ScriptedModel(
+    adapter = _ScriptedAdapter(
         [
             _manager_delegates("Calculator", "12 * 7"),
             _worker_final("84"),
             _manager_final("The answer is 84."),
         ]
     )
+    llm = ChatModel(adapter)
     manager = _grants_team(
         tmp_path, llm, tools=["Calculator", "safe_calculator"], models=[MODEL_ID]
     )
@@ -542,7 +516,7 @@ def test_a_factory_team_under_grants_runs_its_workers_under_that_bag(
     assert settings_bag is not None
 
     assert asyncio.run(manager.arun("What is 12 * 7?")) == "The answer is 84."
-    manager_bag, worker_bag, final_bag = llm.seen_bags
+    manager_bag, worker_bag, final_bag = adapter.seen_bags
     assert manager_bag == settings_bag and final_bag == settings_bag
     assert worker_bag is not None and worker_bag.is_subset_of(settings_bag)
     assert worker_bag.tools == frozenset({"safe_calculator"})
@@ -554,7 +528,7 @@ def test_grants_that_omit_a_worker_name_deny_its_delegation(
     """The manager checks each worker's tool name against security.grants.tools."""
     from fairlib.core.events import ToolCallPostEvent
 
-    llm = _ScriptedModel(
+    llm = _scripted_model(
         [
             _manager_delegates("Calculator", "12 * 7"),
             _manager_final("Calculator was refused."),
@@ -605,7 +579,7 @@ def test_a_nested_worker_document_runs_under_the_settings_bag(
             }
         )
     )
-    llm = _ScriptedModel(
+    adapter = _ScriptedAdapter(
         [
             _manager_delegates("Researcher", "work out 12 * 7"),
             json.dumps(
@@ -622,6 +596,7 @@ def test_a_nested_worker_document_runs_under_the_settings_bag(
             _manager_final("84"),
         ]
     )
+    llm = ChatModel(adapter)
     config_mod.settings.security.grants = GrantsSettings(
         tools=["Researcher", "Calculator", "safe_calculator"], models=[MODEL_ID]
     )
@@ -631,15 +606,15 @@ def test_a_nested_worker_document_runs_under_the_settings_bag(
 
     assert asyncio.run(manager.arun("What is 12 * 7?")) == "84"
     assert "not granted" not in _delegation_observation(manager)
-    assert len(llm.seen_bags) == 5
-    for bag in llm.seen_bags:
+    assert len(adapter.seen_bags) == 5
+    for bag in adapter.seen_bags:
         assert bag is not None and bag.is_subset_of(settings_bag)
 
 
 @pytest.mark.parametrize("order", ["leaf-first", "mid-first"])
 def test_a_worker_tool_reached_under_two_ceilings_is_refused(order: str) -> None:
     """A tool both on the roster and nested under another worker has no single ceiling."""
-    llm = _ScriptedModel([])
+    llm = _scripted_model([])
     leaf_worker = _worker_with(llm, _ExternalProbeTool())
     leaf = WorkerAgentTool(leaf_worker, name="leaf", description="Leaf.")
     mid = WorkerAgentTool(_worker_with(llm, leaf), name="mid", description="Mid.")
@@ -661,7 +636,7 @@ def test_a_worker_tool_reached_under_two_ceilings_is_refused(order: str) -> None
 
 def test_a_worker_tool_reached_twice_under_one_ceiling_builds() -> None:
     """The same tool reached on two paths under an equal ceiling is wired once."""
-    llm = _ScriptedModel([])
+    llm = _scripted_model([])
     leaf = WorkerAgentTool(
         _worker_with(llm, _ExternalProbeTool()), name="leaf", description="Leaf."
     )
@@ -691,7 +666,7 @@ class _DuckSecurityManager:
 
 
 def test_a_security_manager_outside_the_interface_is_refused_typed() -> None:
-    llm = _ScriptedModel([])
+    llm = _scripted_model([])
     leaf = WorkerAgentTool(_simple_worker(llm), name="leaf", description="Leaf.")
     with pytest.raises(ConfigurationError, match="_DuckSecurityManager") as info:
         build_worker_manager(
@@ -703,7 +678,7 @@ def test_a_security_manager_outside_the_interface_is_refused_typed() -> None:
     assert leaf.parent_bag is None
 
 
-def _leaf_tool(llm: AbstractChatModel, **kwargs: object) -> WorkerAgentTool:
+def _leaf_tool(llm: ChatModel, **kwargs: object) -> WorkerAgentTool:
     return WorkerAgentTool(
         _worker_with(llm, _ExternalProbeTool()),
         name="leaf",
@@ -712,7 +687,7 @@ def _leaf_tool(llm: AbstractChatModel, **kwargs: object) -> WorkerAgentTool:
     )
 
 
-def _team(llm: AbstractChatModel, tool: WorkerAgentTool, bag: CapabilityBag):
+def _team(llm: ChatModel, tool: WorkerAgentTool, bag: CapabilityBag):
     return build_worker_manager(
         llm,
         [tool],
@@ -731,7 +706,7 @@ def test_a_worker_tool_wired_by_one_team_is_refused_by_a_team_under_another_ceil
     None
 ):
     """The stamp an earlier build wrote is held to the later build's ceiling, before any change."""
-    llm = _ScriptedModel([])
+    llm = _scripted_model([])
     leaf = _leaf_tool(llm)
     _team(llm, leaf, _WIDE)
     assert leaf.parent_bag == _WIDE
@@ -746,7 +721,7 @@ def test_a_reused_worker_tool_never_delegates_under_the_earlier_wider_team_bag()
     None
 ):
     """The narrow team is never built, so no delegation of it runs under the wide stamp."""
-    llm = _ScriptedModel([])
+    llm = _scripted_model([])
     leaf = _leaf_tool(
         llm,
         worker_bag=CapabilityBag.from_grants(tools=["shell"], path_prefixes=["/etc"]),
@@ -758,7 +733,7 @@ def test_a_reused_worker_tool_never_delegates_under_the_earlier_wider_team_bag()
 
 def test_a_hand_wired_parent_bag_other_than_the_builds_ceiling_is_refused() -> None:
     """A parent_bag set by hand is held to the build's ceiling, wider or narrower."""
-    llm = _ScriptedModel([])
+    llm = _scripted_model([])
     for preset in (_WIDE, CapabilityBag.from_grants(tools=["leaf"])):
         leaf = _leaf_tool(llm, parent_bag=preset)
         with pytest.raises(ConfigurationError, match="'leaf'"):
@@ -769,7 +744,7 @@ def test_a_hand_wired_parent_bag_other_than_the_builds_ceiling_is_refused() -> N
 
 def test_a_worker_tool_reused_in_an_identical_team_builds_again() -> None:
     """Reusing a tool under an equal ceiling, or with a hand-wired equal bag, still builds."""
-    llm = _ScriptedModel([])
+    llm = _scripted_model([])
     leaf = _leaf_tool(llm)
     _team(llm, leaf, _NARROW)
     _team(llm, leaf, CapabilityBag.from_grants(tools=["leaf"], models=[MODEL_ID]))
@@ -781,7 +756,7 @@ def test_a_worker_tool_reused_in_an_identical_team_builds_again() -> None:
 
 def test_a_hand_wired_parent_bag_stands_in_a_team_built_with_no_ceiling() -> None:
     """With no capability_bag the build computes no ceiling, and the tool's own parent_bag is its bound."""
-    llm = _ScriptedModel([])
+    llm = _scripted_model([])
     leaf = _leaf_tool(llm, parent_bag=_NARROW)
     build_worker_manager(llm, [leaf])
     assert leaf.parent_bag == _NARROW
@@ -804,7 +779,10 @@ def test_a_worker_tool_wired_after_the_build_with_a_wider_parent_bag_is_refused(
 ) -> None:
     """A delegation whose child bag reaches outside the delegating run's bag ends the run typed."""
     narrow = CapabilityBag.from_grants(tools=["leaf", "late"], models=[MODEL_ID])
-    llm = _ScriptedModel([_manager_delegates("late", "go"), _manager_final("done")])
+    adapter = _ScriptedAdapter(
+        [_manager_delegates("late", "go"), _manager_final("done")]
+    )
+    llm = ChatModel(adapter)
     manager = _team(llm, _leaf_tool(llm), narrow)
     worker = _RecordingWorker()
     late = WorkerAgentTool(
@@ -825,7 +803,7 @@ def test_a_worker_tool_wired_after_the_build_with_a_wider_parent_bag_is_refused(
         asyncio.run(manager.arun("go"))
     assert "'late'" in str(info.value)
     assert worker.runs == []
-    assert len(llm.seen_bags) == 1
+    assert len(adapter.seen_bags) == 1
     history = "\n".join(str(m.text) for m in manager.memory.get_history())
     assert "wider" not in history
 
@@ -834,7 +812,7 @@ def test_a_nested_tool_with_a_hand_set_parent_bag_names_its_delegators_child_bag
     None
 ):
     """With no capability_bag a nested tool is held to its delegator's child bag, and the refusal says so."""
-    llm = _ScriptedModel([])
+    llm = _scripted_model([])
     bag = CapabilityBag.from_grants(
         tools=["leaf", "mid", "external_probe"], models=[MODEL_ID]
     )
@@ -877,7 +855,7 @@ class _AdopterDelegate(AbstractTool):
 def test_an_adopter_delegation_binding_a_wider_manager_ends_the_run_typed() -> None:
     """The seam holds every binder: an adopter's own delegation tool gets the hold a worker tool gets."""
     narrow = CapabilityBag.from_grants(tools=["leaf", "late"], models=[MODEL_ID])
-    llm = _ScriptedModel(
+    adapter = _ScriptedAdapter(
         [
             json.dumps(
                 {
@@ -888,13 +866,14 @@ def test_an_adopter_delegation_binding_a_wider_manager_ends_the_run_typed() -> N
             _manager_final("done"),
         ]
     )
+    llm = ChatModel(adapter)
     manager = _team(llm, _leaf_tool(llm), narrow)
     worker = _RecordingWorker()
     manager.tool_executor.tool_registry.register_tool(_AdopterDelegate(worker, _WIDE))
     with pytest.raises(CapabilityAttenuationError) as info:
         asyncio.run(manager.arun("go"))
     assert worker.runs == []
-    assert len(llm.seen_bags) == 1
+    assert len(adapter.seen_bags) == 1
     assert info.value.parent == narrow
     assert info.value.requested == _WIDE
     assert "shell" in str(info.value)
@@ -905,7 +884,7 @@ def test_an_adopter_delegation_binding_a_wider_manager_ends_the_run_typed() -> N
 def test_a_delegation_inside_the_delegating_bag_runs_through_the_adopter_tool() -> None:
     """A child manager whose bag lies inside the delegating run's bag is bound and runs."""
     narrow = CapabilityBag.from_grants(tools=["leaf", "late"], models=[MODEL_ID])
-    llm = _ScriptedModel(
+    llm = _scripted_model(
         [
             json.dumps(
                 {
@@ -927,7 +906,7 @@ def test_a_delegation_inside_the_delegating_bag_runs_through_the_adopter_tool() 
 def test_a_worker_tool_refusal_names_the_tool_and_the_excess() -> None:
     """The worker tool's refusal names itself and carries the seam's excess text."""
     narrow = CapabilityBag.from_grants(tools=["leaf", "late"], models=[MODEL_ID])
-    llm = _ScriptedModel([_manager_delegates("late", "go"), _manager_final("done")])
+    llm = _scripted_model([_manager_delegates("late", "go"), _manager_final("done")])
     manager = _team(llm, _leaf_tool(llm), narrow)
     worker = _RecordingWorker()
     late = WorkerAgentTool(
@@ -951,7 +930,7 @@ def test_a_worker_tool_refusal_names_the_tool_and_the_excess() -> None:
 def test_a_worker_tool_refusal_carries_the_seams_requested_bag() -> None:
     """The tool's refusal carries the child bag the seam refused as requested."""
     narrow = CapabilityBag.from_grants(tools=["leaf", "late"], models=[MODEL_ID])
-    llm = _ScriptedModel([_manager_delegates("late", "go"), _manager_final("done")])
+    llm = _scripted_model([_manager_delegates("late", "go"), _manager_final("done")])
     manager = _team(llm, _leaf_tool(llm), narrow)
     worker = _RecordingWorker()
     late = WorkerAgentTool(

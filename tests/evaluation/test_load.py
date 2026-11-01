@@ -17,21 +17,28 @@ import json
 import logging
 import threading
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional
 
 import pytest
 
 from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, DegradedResponse
-from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import DoneReason, Message, Usage
-from fairlib.core.types import ModelCapabilities, ModelDescription
+from fairlib.core.model_events import (
+    ModelEvent,
+    ModelFinished,
+    ModelRequest,
+    TextDelta,
+    UsageDelta,
+)
+from fairlib.core.types import ModelDescription
 from fairlib.evaluation import LoadProfile, LoadReport, run_load
 from fairlib.evaluation import _load_files as files
 from fairlib.evaluation import load as load_module
 from fairlib.evaluation.__main__ import main
 from fairlib.modules.mal import model_manager as manager_module
+from tests.fake_adapter import FakeAdapter, fake_capabilities
 from tests.modules.mal.test_load_balancer_concurrency import MODEL, _Stub
 from tests.wall_clock import within
 
@@ -39,14 +46,15 @@ _SECRET = "sk-load-test-secret-value"
 _FINAL = Usage(prompt_tokens=10, completion_tokens=2, done_reason=DoneReason.STOP)
 
 
-class _Fake(AbstractChatModel):
-    """A chat model for the instrument: replies, or fails as scripted per call.
+class _Fake(FakeAdapter):
+    """An adapter for the instrument: replies, or fails as scripted per call.
 
-    outcome maps the call's index to "reply" or a DegradedResponse kind
-    value, or "untyped" (a ValueError). hold is awaited inside ainvoke and
-    sync_hold called inside invoke, so a test can gate calls in flight.
-    ttft_delay is the wait between the stream's content-less usage chunk and
-    its first content.
+    outcome maps the call's index to "reply" or a DegradedResponse kind value, or
+    "untyped" (a ValueError). final is the usage a reply finishes with.
+    hold is awaited, and sync_hold called, ahead of the reply, so a test can gate
+    calls in flight; the sync one runs on a call's own loop, under the invoke
+    entry. ttft_delay is the wait between the stream's first usage and its first
+    content.
     """
 
     def __init__(
@@ -58,79 +66,53 @@ class _Fake(AbstractChatModel):
         hold: Optional[Callable[[], Any]] = None,
         sync_hold: Optional[Callable[[], None]] = None,
         ttft_delay: float = 0.0,
+        final: Optional[Usage] = _FINAL,
     ) -> None:
+        super().__init__(
+            self._answer,
+            capabilities=fake_capabilities(
+                streaming=streaming, guaranteed_concurrent_calls=floor
+            ),
+            description=ModelDescription(
+                "FakeLoad", "fake-model", "fake", {"api_key": _SECRET}
+            ),
+        )
         self.streaming = streaming
-        self.floor = floor
         self.outcome = outcome or (lambda index: "reply")
         self.hold = hold
         self.sync_hold = sync_hold
         self.ttft_delay = ttft_delay
+        self.final = final
         self._lock = threading.Lock()
-        self._calls = 0
-        self.kwargs: List[Dict[str, Any]] = []
+        self.calls = 0
 
-    def _answer(self, kwargs: Dict[str, Any]) -> Message:
+    async def _answer(self, request: ModelRequest) -> AsyncIterator[ModelEvent]:
         with self._lock:
-            index = self._calls
-            self._calls += 1
-            self.kwargs.append(dict(kwargs))
+            index = self.calls
+            self.calls += 1
+        if self.sync_hold is not None:
+            self.sync_hold()
+        if self.hold is not None:
+            await self.hold()
         what = self.outcome(index)
-        if what == "reply":
-            return Message.assistant("42", usage=_FINAL)
         if what == "untyped":
             raise ValueError("an untyped failure")
-        raise DegradedResponse.for_kind(
-            DegradedResponse.Kind(what), "scripted failure", provider="fake"
-        )
-
-    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        with self._invocation(messages) as call:
-            if self.sync_hold is not None:
-                self.sync_hold()
-            return call.completed(self._answer(kwargs))
-
-    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        async with self._invocation(messages) as call:
-            if self.hold is not None:
-                await self.hold()
-            return call.completed(self._answer(kwargs))
-
-    def stream(self, messages: List[Message], **kwargs: Any):
-        yield self.invoke(messages, **kwargs)
-
-    async def astream(self, messages: List[Message], **kwargs: Any):
-        if not self.streaming:
-            # A model with no native stream yields its whole reply as one chunk.
-            yield Message.assistant("42", usage=_FINAL)
-            return
-        await asyncio.sleep(0)
-        yield Message.assistant("", usage=Usage(prompt_tokens=10))
-        await asyncio.sleep(self.ttft_delay)
-        yield Message.assistant("4")
-        yield Message.assistant("2", usage=_FINAL)
-
-    def get_model_capabilities(self) -> ModelCapabilities:
-        return ModelCapabilities(
-            streaming=self.streaming,
-            tool_calling=False,
-            vision=False,
-            max_context_window=None,
-            generation_options=frozenset(GENERATION_OPTION_NAMES),
-            tool_results=False,
-            max_stop_sequences=None,
-            guaranteed_concurrent_calls=self.floor,
-        )
-
-    def describe_config(self) -> ModelDescription:
-        return ModelDescription(
-            adapter="FakeLoad",
-            model_name="fake-model",
-            provider="fake",
-            adapter_kwargs={"api_key": _SECRET},
-        )
+        if what != "reply":
+            raise DegradedResponse.for_kind(
+                DegradedResponse.Kind(what), "scripted failure", provider="fake"
+            )
+        if self.streaming and self.streamed[-1]:
+            await asyncio.sleep(0)
+            yield UsageDelta(Usage(prompt_tokens=10))
+            await asyncio.sleep(self.ttft_delay)
+            yield TextDelta("4")
+            yield TextDelta("2")
+        else:
+            yield TextDelta("42")
+        yield ModelFinished(Message.assistant(""), self.final)
 
 
-def _run(model: AbstractChatModel, **profile: Any) -> LoadReport:
+def _run(model: ChatModel, **profile: Any) -> LoadReport:
     return within(30, lambda: asyncio.run(run_load(model, LoadProfile(**profile))))
 
 
@@ -198,7 +180,7 @@ def _write_baseline(path: Path, *reports: LoadReport) -> None:
 def fake_route(monkeypatch, tmp_path):
     """A routes file whose one route builds the given model through ModelManager."""
 
-    def install(model: AbstractChatModel) -> Path:
+    def install(model: ChatModel) -> Path:
         monkeypatch.setitem(
             manager_module._PROVIDERS, "fake-load", lambda **kwargs: model
         )
@@ -237,7 +219,7 @@ def test_the_report_counts_the_calls_in_flight_together():
             with lock:
                 inside -= 1
 
-    report = _run(_Fake(hold=hold), concurrency=level, entry="ainvoke")
+    report = _run(ChatModel(_Fake(hold=hold)), concurrency=level, entry="ainvoke")
     assert peak == level
     assert report.peak_in_flight == level
     assert report.calls == 48
@@ -256,8 +238,22 @@ def test_percentiles_are_nearest_rank():
 
 def test_outcomes_are_counted_by_kind():
     script = ["reply", "server_error", "rate_limit", "untyped"]
+
+    class _LeaksRaw(ChatModel):
+        """Undoes ChatModel's typing of a raw error, so one reaches the instrument."""
+
+        async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
+            try:
+                return await super().ainvoke(messages, **kwargs)
+            except DegradedResponse as failure:
+                if type(failure.__cause__) is ValueError:
+                    raise failure.__cause__ from None
+                raise
+
     report = _run(
-        _Fake(outcome=lambda index: script[index % 4]), concurrency=4, entry="ainvoke"
+        _LeaksRaw(_Fake(outcome=lambda index: script[index % 4])),
+        concurrency=4,
+        entry="ainvoke",
     )
     assert report.outcomes == {
         "reply": 8,
@@ -272,7 +268,9 @@ def test_outcomes_are_counted_by_kind():
 
 
 def test_time_to_first_content_skips_a_content_less_first_chunk():
-    report = _run(_Fake(ttft_delay=0.2), concurrency=2, entry="astream", min_calls=4)
+    report = _run(
+        ChatModel(_Fake(ttft_delay=0.2)), concurrency=2, entry="astream", min_calls=4
+    )
     assert report.ttft_simulated is False
     assert report.ttft_p50_s is not None and report.ttft_p50_s >= 0.18
     assert report.latency_p50_s is not None
@@ -281,7 +279,7 @@ def test_time_to_first_content_skips_a_content_less_first_chunk():
 
 
 def test_a_model_that_does_not_stream_has_its_first_content_marked_simulated():
-    report = _run(_Fake(streaming=False), concurrency=4, entry="astream")
+    report = _run(ChatModel(_Fake(streaming=False)), concurrency=4, entry="astream")
     assert report.ttft_simulated is True
     assert report.outcomes == {"reply": 32}
     assert report.events == 32
@@ -388,11 +386,10 @@ def test_a_fingerprint_mismatch_exits_two(tmp_path, caplog):
 
 
 def test_a_forged_declared_floor_exits_two(fake_route, tmp_path):
-    model = _Fake()
-    record = model.get_model_capabilities()
+    adapter = _Fake()
+    record = adapter.get_model_capabilities()
     object.__setattr__(record, "guaranteed_concurrent_calls", -3)
-    model.get_model_capabilities = lambda: record  # type: ignore[method-assign]
-    routes = fake_route(model)
+    routes = fake_route(ChatModel(adapter))
     code = main(
         [
             "load",
@@ -408,11 +405,11 @@ def test_a_forged_declared_floor_exits_two(fake_route, tmp_path):
         ]
     )
     assert code == 2
-    assert model._calls == 0
+    assert adapter.calls == 0
 
 
 def test_the_report_carries_the_declared_floor():
-    report = _run(_Fake(floor=8), concurrency=16, entry="ainvoke")
+    report = _run(ChatModel(_Fake(floor=8)), concurrency=16, entry="ainvoke")
     assert report.declared_floor == 8
     assert report.to_dict()["declared_floor"] == 8
     text = "\n".join(files.capacity_lines([report], objective_s=10.0))
@@ -420,7 +417,7 @@ def test_the_report_carries_the_declared_floor():
 
 
 def test_a_run_writes_only_under_out(fake_route, tmp_path):
-    routes = fake_route(_Fake())
+    routes = fake_route(ChatModel(_Fake()))
     before = {path for path in tmp_path.rglob("*")}
     out = tmp_path / "out"
     code = main(
@@ -451,7 +448,7 @@ def test_a_run_writes_only_under_out(fake_route, tmp_path):
 
 
 def test_no_prompt_text_or_secret_reaches_the_files(fake_route, tmp_path):
-    routes = fake_route(_Fake())
+    routes = fake_route(ChatModel(_Fake()))
     out = tmp_path / "out"
     assert (
         main(
@@ -497,7 +494,7 @@ def test_no_prompt_text_or_secret_reaches_the_files(fake_route, tmp_path):
 
 
 def test_an_already_bound_budget_is_measured_by_its_delta():
-    model = _Fake()
+    model = ChatModel(_Fake())
     budget = CostBudget(
         rates=CostRates(usd_per_prompt_token=1e-3, usd_per_completion_token=2e-3)
     )
@@ -517,13 +514,13 @@ def test_the_invoke_clients_charge_the_budget_in_force_on_their_own_threads():
     )
     budget.settle_usd(0.5)
     with cost_budget_scope(budget):
-        report = _run(_Fake(), concurrency=4, entry="invoke")
+        report = _run(ChatModel(_Fake()), concurrency=4, entry="invoke")
     assert report.spent_usd > 0.0
     assert report.spent_usd == pytest.approx(budget.session_spent_usd - 0.5, rel=1e-9)
 
 
 def test_the_stream_entry_counts_stream_end_events():
-    report = _run(_Fake(), concurrency=4, entry="astream")
+    report = _run(ChatModel(_Fake()), concurrency=4, entry="astream")
     assert report.events == 32
     assert report.outcomes == {"reply": 32}
     assert report.reserved_usd == 0.0
@@ -535,7 +532,7 @@ def test_the_stream_entry_counts_stream_end_events():
 def test_the_sync_entry_runs_level_threads_together():
     together = threading.Barrier(64, timeout=5.0)
     report = _run(
-        _Fake(sync_hold=lambda: together.wait()),
+        ChatModel(_Fake(sync_hold=lambda: together.wait())),
         concurrency=64,
         entry="invoke",
         calls_per_client=1,
@@ -577,7 +574,8 @@ def test_merge_writes_the_report_and_a_median_baseline(tmp_path):
 
 
 def test_a_cell_option_runs_that_one_cell(fake_route, tmp_path):
-    model = _Fake()
+    adapter = _Fake()
+    model = ChatModel(adapter)
     routes = fake_route(model)
     out = tmp_path / "out"
     code = main(
@@ -603,7 +601,8 @@ def test_a_cell_option_runs_that_one_cell(fake_route, tmp_path):
     assert data["calls"] == 32 and data["level"] == 3
     assert data["fingerprint"]["gpu"] == "GPU2"
     assert all(
-        kwargs == {"max_tokens": 48, "temperature": 0.0} for kwargs in model.kwargs
+        kwargs == {"max_tokens": 48, "temperature": 0.0}
+        for kwargs in [dict(r.options) for r in adapter.requests]
     )
 
 
@@ -682,15 +681,13 @@ def test_the_report_prints_the_fingerprint_every_cell_shares(tmp_path):
 def test_the_load_cli_does_not_log_a_line_per_http_request(
     fake_route, tmp_path, caplog
 ):
-    class _Chatty(_Fake):
-        async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-            logging.getLogger("httpx").info("HTTP Request: POST http://manager/chat")
-            logging.getLogger("httpcore").info("connection opened")
-            return await super().ainvoke(messages, **kwargs)
+    async def chatty() -> None:
+        logging.getLogger("httpx").info("HTTP Request: POST http://manager/chat")
+        logging.getLogger("httpcore").info("connection opened")
 
     httpx_logger = logging.getLogger("httpx")
     before = httpx_logger.level
-    routes = fake_route(_Chatty())
+    routes = fake_route(ChatModel(_Fake(hold=chatty)))
     caplog.set_level(logging.INFO)
     code = main(
         [
@@ -749,7 +746,8 @@ def test_a_cancelled_run_on_the_invoke_entry_starts_no_further_call(monkeypatch)
                 started_after_cancel[0] += 1
         time.sleep(0.05)
 
-    model = _Fake(sync_hold=sync_hold)
+    adapter = _Fake(sync_hold=sync_hold)
+    model = ChatModel(adapter)
     profile = LoadProfile(concurrency=level, entry="invoke", calls_per_client=50)
 
     async def main() -> None:
@@ -768,42 +766,33 @@ def test_a_cancelled_run_on_the_invoke_entry_starts_no_further_call(monkeypatch)
     # Each thread may have been between calls when the run was cancelled,
     # so at most one call per client starts after it, and none after that.
     assert started_after_cancel[0] <= level
-    assert model._calls < 200
+    assert adapter.calls < 200
     assert raised == []
 
 
 @pytest.mark.parametrize("entry", ["ainvoke", "astream"])
 def test_a_client_task_that_ends_on_a_cancellation_ends_every_other_client(entry):
-    class _SelfCancelling(_Fake):
+    async def self_cancelling() -> None:
         """Call 3 ends on a CancelledError of its own; every call takes 20 ms."""
+        if adapter.calls == 4:
+            raise asyncio.CancelledError()
+        await asyncio.sleep(0.02)
 
-        def _answer(self, kwargs: Dict[str, Any]) -> Message:
-            if self._calls == 3:
-                self._calls += 1
-                raise asyncio.CancelledError()
-            return super()._answer(kwargs)
-
-        async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-            await asyncio.sleep(0.02)
-            return await super().ainvoke(messages, **kwargs)
-
-        async def astream(self, messages: List[Message], **kwargs: Any):
-            yield await self.ainvoke(messages, **kwargs)
-
-    model = _SelfCancelling()
+    adapter = _Fake(hold=self_cancelling)
+    model = ChatModel(adapter)
     profile = LoadProfile(concurrency=4, entry=entry, calls_per_client=25)
 
     async def main() -> int:
         with pytest.raises(asyncio.CancelledError):
             await run_load(model, profile)
-        ended = model._calls
+        ended = adapter.calls
         # Calls still running would keep counting here.
         await asyncio.sleep(0.3)
-        return model._calls - ended
+        return adapter.calls - ended
 
     later = within(10, lambda: asyncio.run(main()))
     assert later == 0
-    assert model._calls < 100
+    assert adapter.calls < 100
 
 
 def _compare(run: Path, baseline: Path, *extra: str) -> int:
@@ -855,7 +844,8 @@ def test_an_unreadable_input_to_compare_exits_two_naming_it(spoil, tmp_path, cap
 def test_an_unreadable_baseline_refuses_a_run_before_any_call(
     spoil, fake_route, tmp_path, caplog
 ):
-    model = _Fake()
+    adapter = _Fake()
+    model = ChatModel(adapter)
     routes = fake_route(model)
     baseline = tmp_path / "base.json"
     if spoil == "baseline-not-utf8":
@@ -880,7 +870,7 @@ def test_an_unreadable_baseline_refuses_a_run_before_any_call(
     )
     assert code == 2
     assert str(baseline) in caplog.text
-    assert model._calls == 0
+    assert adapter.calls == 0
 
 
 @pytest.mark.parametrize(
@@ -896,17 +886,19 @@ def test_an_unreadable_baseline_refuses_a_run_before_any_call(
 def test_a_level_written_in_non_ascii_digits_is_refused_with_exit_two(
     option, fake_route, tmp_path, caplog
 ):
-    model = _Fake()
+    adapter = _Fake()
+    model = ChatModel(adapter)
     routes = fake_route(model)
     base = ["load", "run", "--routes-file", str(routes), "--route", "fake-route"]
     code = main(base + option + ["--out", str(tmp_path / "out")])
     assert code == 2
     assert "positive integers" in caplog.text
-    assert model._calls == 0
+    assert adapter.calls == 0
 
 
 def test_a_cell_with_no_entry_is_refused_naming_it(fake_route, tmp_path, caplog):
-    model = _Fake()
+    adapter = _Fake()
+    model = ChatModel(adapter)
     routes = fake_route(model)
     code = main(
         [
@@ -924,13 +916,13 @@ def test_a_cell_with_no_entry_is_refused_naming_it(fake_route, tmp_path, caplog)
     )
     assert code == 2
     assert "--cell 16 names no entry" in caplog.text
-    assert model._calls == 0
+    assert adapter.calls == 0
 
 
 def test_a_run_with_a_baseline_that_measures_no_gated_level_exits_two(
     fake_route, tmp_path, caplog
 ):
-    model = _Fake()
+    model = ChatModel(_Fake())
     routes = fake_route(model)
     baseline = tmp_path / "base.json"
     _write_baseline(baseline, _report(level=30), _report(level=60))
@@ -972,9 +964,9 @@ def test_compare_of_a_run_without_a_gated_level_exits_two(tmp_path, caplog):
 
 
 def test_a_stream_charged_the_reserve_floor_is_owed_what_it_spent():
-    from tests.core.test_stream_partial_usage import _partial, _Scripted, _text
+    from tests.core.test_stream_partial_usage import _CountlessPartial
 
-    llm = _Scripted([_text("par"), _partial(Usage(model="fake"))], "raise")
+    llm = _CountlessPartial(FakeAdapter())
     report = _run(llm, concurrency=1, entry="astream", min_calls=1, calls_per_client=1)
     assert report.outcomes == {"connection": 1}
     assert report.spent_usd > 0.0
@@ -1051,7 +1043,7 @@ def test_a_failed_call_that_carries_no_usage_owes_nothing():
     # Every call fails typed, above the error-free level, under a budget that
     # reserves before each call: every reservation is handed back, nothing
     # is spent, and the events owe nothing.
-    model = _Fake(outcome=lambda index: "server_error")
+    model = ChatModel(_Fake(outcome=lambda index: "server_error"))
     budget = CostBudget(
         session_usd_ceiling=100.0,
         rates=CostRates(usd_per_prompt_token=1e-3, usd_per_completion_token=1e-3),
@@ -1115,12 +1107,7 @@ def test_compare_refuses_a_baseline_of_another_cell(other):
 
 @pytest.mark.parametrize("entry", ["invoke", "ainvoke"])
 def test_a_reply_without_usage_charged_the_reserve_floor_is_owed_what_it_spent(entry):
-    class _NoUsage(_Fake):
-        def _answer(self, kwargs: Dict[str, Any]) -> Message:
-            super()._answer(kwargs)
-            return Message.assistant("42")
-
-    model = _NoUsage()
+    model = ChatModel(_Fake(final=None))
     budget = CostBudget(
         session_usd_ceiling=100.0,
         rates=CostRates(usd_per_prompt_token=1e-3, usd_per_completion_token=1e-3),

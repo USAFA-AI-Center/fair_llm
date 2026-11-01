@@ -7,6 +7,8 @@ from typing import Iterator
 import pytest
 
 import fairlib.core.config as config_mod
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.config import configure_settings
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.limits import (
@@ -554,10 +556,8 @@ _BAD_INTS = ["abc", float("nan"), 1.9, True, -5, 10**30]
 
 
 def _int_site(site: str, value: object, tmp_path, monkeypatch) -> None:
-    from unittest.mock import MagicMock
 
     from fairlib.core.budget import CostBudget
-    from fairlib.core.interfaces.llm import AbstractChatModel
     from fairlib.core.tool_executor import ToolExecutor
     from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileTool
@@ -568,7 +568,7 @@ def _int_site(site: str, value: object, tmp_path, monkeypatch) -> None:
     elif site == "executor_max_observation_chars":
         ToolExecutor(ToolRegistry(), max_observation_chars=value)  # type: ignore[arg-type]
     elif site in ("observation_snip_chars", "max_summary_chars"):
-        SummarizingMemory(MagicMock(spec=AbstractChatModel), **{site: value})
+        SummarizingMemory(ChatModel(ScriptedAdapter([])), **{site: value})
     elif site == "budget_estimated_completion_tokens":
         CostBudget(estimated_completion_tokens=value)  # type: ignore[arg-type]
     elif site == "budget_from_settings":

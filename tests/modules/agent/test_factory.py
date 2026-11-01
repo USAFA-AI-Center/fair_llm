@@ -15,42 +15,14 @@ import json
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.types import ModelCapabilities, ModelDescription
 from fairlib.modules.agent.factory import AgentFactory, load_agent, load_multi_agent
 
 
 def _build_tool_registry(agent_spec: dict):
     return AgentFactory(None)._build_tool_registry(agent_spec.get("tools", []))
-
-
-class _FakeLLM:
-    """Constructor-compatible stand-in; never invoked by these tests."""
-
-    def bind_event_bus(self, bus) -> None:
-        pass
-
-    def describe_config(self):
-        return ModelDescription(
-            adapter="_FakeLLM",
-            model_name="fake-model",
-            provider="mal",
-            adapter_kwargs={},
-        )
-
-    def get_model_capabilities(self) -> ModelCapabilities:
-        # The planner reads the record to choose the call path its prompt
-        # renders for; this stand-in declares no generation option.
-        return ModelCapabilities(
-            streaming=False,
-            tool_calling=False,
-            vision=False,
-            max_context_window=None,
-            generation_options=frozenset(),
-            tool_results=False,
-            max_stop_sequences=None,
-            guaranteed_concurrent_calls=None,
-        )
 
 
 def test_duplicate_tool_entry_raises_configuration_error() -> None:
@@ -88,7 +60,7 @@ def test_load_agent_partial_config_replaces_not_merges(tmp_path) -> None:
         )
     )
 
-    agent = load_agent(str(config), _FakeLLM())
+    agent = load_agent(str(config), ChatModel(ScriptedAdapter([])))
 
     builder = agent.planner.prompt_builder
     assert builder.role_definition is None
@@ -108,7 +80,7 @@ def test_load_agent_full_config_applies_role(tmp_path) -> None:
         )
     )
 
-    agent = load_agent(str(config), _FakeLLM())
+    agent = load_agent(str(config), ChatModel(ScriptedAdapter([])))
 
     assert agent.planner.prompt_builder.role_definition.text == "Configured role."
     assert agent.role_description == "Configured role."
@@ -128,7 +100,7 @@ def test_a_role_change_after_a_load_reaches_role_description(tmp_path) -> None:
             }
         )
     )
-    agent = load_agent(str(config), _FakeLLM())
+    agent = load_agent(str(config), ChatModel(ScriptedAdapter([])))
 
     agent.planner.prompt_builder.role_definition = RoleDefinition("Changed role.")
 
@@ -157,7 +129,7 @@ def test_a_manager_role_change_after_a_load_reaches_role_description(
             }
         )
     )
-    manager = load_multi_agent(str(config), _FakeLLM())
+    manager = load_multi_agent(str(config), ChatModel(ScriptedAdapter([])))
     assert manager.role_description == "Coordinates the team."
 
     manager.planner.prompt_builder.role_definition = RoleDefinition("Leads.")
@@ -187,7 +159,7 @@ def test_load_multi_agent_partial_worker_prompts_replace(tmp_path) -> None:
         )
     )
 
-    manager = load_multi_agent(str(config), _FakeLLM())
+    manager = load_multi_agent(str(config), ChatModel(ScriptedAdapter([])))
 
     # The orchestrator is a plain SimpleAgent whose tools wrap the workers.
     researcher_tool = manager.planner.tool_registry.get_by_name("Researcher")
@@ -220,7 +192,7 @@ def test_multi_agent_config_round_trips_through_export_multi(tmp_path) -> None:
         )
     )
 
-    manager = load_multi_agent(str(config), _FakeLLM())
+    manager = load_multi_agent(str(config), ChatModel(ScriptedAdapter([])))
     extracted = AgentFactory().export_multi(manager).model_dump(mode="json")
 
     assert extracted["type"] == "multi_agent"
@@ -240,7 +212,7 @@ def test_unknown_planner_type_raises_typed_error(tmp_path) -> None:
     from fairlib.core.agent_config import parse_agent_document
 
     with pytest.raises(ConfigurationError):
-        AgentFactory(_FakeLLM()).from_document(
+        AgentFactory(ChatModel(ScriptedAdapter([]))).from_document(
             parse_agent_document(
                 {
                     "prompts": {},
@@ -263,7 +235,7 @@ def test_load_prompts_into_agent_reaches_model_after_first_plan(tmp_path) -> Non
     from fairlib.modules.planning.react_planner import ReActPlanner
 
     registry = ToolRegistry()
-    llm = _FakeLLM()
+    llm = ChatModel(ScriptedAdapter([]))
     planner = ReActPlanner(llm=llm, tool_registry=registry)
     agent = SimpleAgent(
         llm,
@@ -310,7 +282,7 @@ def test_load_agent_rejects_non_int_max_steps(tmp_path) -> None:
     )
 
     with pytest.raises(ConfigurationError):
-        load_agent(str(config), _FakeLLM())
+        load_agent(str(config), ChatModel(ScriptedAdapter([])))
 
 
 def test_load_agent_rejects_out_of_range_max_steps(
@@ -336,7 +308,7 @@ def test_load_agent_rejects_out_of_range_max_steps(
             )
         )
         with pytest.raises(ConfigurationError):
-            load_agent(str(config), _FakeLLM())
+            load_agent(str(config), ChatModel(ScriptedAdapter([])))
 
 
 def test_load_agent_accepts_large_max_steps(tmp_path) -> None:
@@ -351,7 +323,7 @@ def test_load_agent_accepts_large_max_steps(tmp_path) -> None:
             }
         )
     )
-    agent = load_agent(str(config), _FakeLLM())
+    agent = load_agent(str(config), ChatModel(ScriptedAdapter([])))
     assert agent.max_steps == 999_999_999
 
 
@@ -375,7 +347,7 @@ def test_load_agent_rejects_unknown_planner_type(tmp_path) -> None:
     )
 
     with pytest.raises(ConfigurationError):
-        load_agent(str(config), _FakeLLM())
+        load_agent(str(config), ChatModel(ScriptedAdapter([])))
 
 
 # The planner record a document carries.
@@ -392,7 +364,7 @@ def test_a_removed_planner_name_is_refused_naming_the_supported_values(name) -> 
         ConfigurationError,
         match=rf"Unknown planner_type '{name}'; supported values are \['ReActPlanner'\]",
     ):
-        AgentFactory(_FakeLLM()).from_document(document)
+        AgentFactory(ChatModel(ScriptedAdapter([]))).from_document(document)
 
 
 def test_a_document_with_no_planner_record_builds_the_default_planner(
@@ -406,7 +378,7 @@ def test_a_document_with_no_planner_record_builds_the_default_planner(
         json.dumps({"version": "1.3", "type": "agent", "agent": {"tools": []}})
     )
 
-    agent = load_agent(str(config), _FakeLLM())
+    agent = load_agent(str(config), ChatModel(ScriptedAdapter([])))
     assert type(agent.planner) is ReActPlanner
     assert agent.planner.reply_format is ReplyFormat.JSON_ACTION
     assert agent.planner.max_actions_per_turn == 1
@@ -493,7 +465,7 @@ def _worker(tool):
     from fairlib.modules.memory.base import WorkingMemory
     from fairlib.modules.planning.react_planner import ReActPlanner
 
-    llm = _FakeLLM()
+    llm = ChatModel(ScriptedAdapter([]))
     registry = ToolRegistry()
     registry.register_tool(tool)
     return SimpleAgent(
@@ -519,7 +491,7 @@ def test_a_saved_calculator_and_calculus_team_loads_with_the_default_map(
     from fairlib.modules.agent.worker_tool import WorkerAgentTool
 
     manager = build_worker_manager(
-        _FakeLLM(),
+        ChatModel(ScriptedAdapter([])),
         [
             WorkerAgentTool(
                 _worker(SafeCalculatorTool()), name="Calculator", description="Math."
@@ -534,7 +506,7 @@ def test_a_saved_calculator_and_calculus_team_loads_with_the_default_map(
     path = tmp_path / "team.yaml"
     save_multi_agent_config(manager, str(path))
 
-    team = load_multi_agent(str(path), _FakeLLM())
+    team = load_multi_agent(str(path), ChatModel(ScriptedAdapter([])))
 
     registry = team.planner.tool_registry
     calculator = registry.get_by_name("Calculator").worker
@@ -564,7 +536,7 @@ def test_load_agent_builds_the_calculus_tool_with_the_default_map(tmp_path) -> N
         )
     )
 
-    agent = load_agent(str(config), _FakeLLM())
+    agent = load_agent(str(config), ChatModel(ScriptedAdapter([])))
 
     tools = agent.tool_executor.tool_registry.get_all_tools()
     assert [type(tool) for tool in tools.values()] == [AdvancedCalculusTool]

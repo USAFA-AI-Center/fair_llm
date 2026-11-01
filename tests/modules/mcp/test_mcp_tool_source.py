@@ -19,15 +19,15 @@ from fairlib import (
     ToolSource,
 )
 from fairlib.conformance import CheckStatus, ToolSourceCase, check_conformance
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.config_schemas import MCPServerConfig
 from fairlib.core.errors import ConfigurationError, MCPError
-from fairlib.core.message import Message
 from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
 from fairlib.core.types import ToolSourceContext
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.mcp.client import mcp_tool_source
 from fairlib.modules.memory.base import WorkingMemory
-from tests.modules.planning.scripted_model import ReplyModel
+from tests.modules.planning.scripted_model import reply_adapter
 
 _CONTEXT = ToolSourceContext(run_id="r", step=0)
 
@@ -121,22 +121,13 @@ async def test_the_adopters_path_runs_an_agent_over_local_and_mcp_tools(
     registry.register_tool(SafeCalculatorTool())
     registry.add_source(MCPToolSource([_config("docs")]))
 
-    class _Replies(ReplyModel):
-        def __init__(self) -> None:
-            super().__init__("x")
-            self.replies = [
-                '{"thought": "t", "action": {"tool_name": "mcp_docs_search", '
-                '"tool_input": {"q": "fairlib"}}}',
-                '{"thought": "t", "action": {"tool_name": "final_answer", '
-                '"tool_input": {"text": "done"}}}',
-            ]
-            self.prompts: List[str] = []
-
-        def invoke(self, messages: List[Any], **kwargs: Any) -> Any:
-            self.prompts.append(messages[0].text)
-            return Message.assistant(self.replies.pop(0))
-
-    llm = _Replies()
+    adapter = reply_adapter(
+        '{"thought": "t", "action": {"tool_name": "mcp_docs_search", '
+        '"tool_input": {"q": "fairlib"}}}',
+        '{"thought": "t", "action": {"tool_name": "final_answer", '
+        '"tool_input": {"text": "done"}}}',
+    )
+    llm = ChatModel(adapter)
     agent = SimpleAgent(
         llm,
         ReActPlanner(llm, registry),
@@ -147,8 +138,8 @@ async def test_the_adopters_path_runs_an_agent_over_local_and_mcp_tools(
     assert fake_server.calls == [("search", {"q": "fairlib"})]
     assert fake_server.connects == ["docs"]
     assert fake_server.disconnects == ["docs"]
-    assert "mcp_docs_search" in llm.prompts[0]
-    assert "safe_calculator" in llm.prompts[0]
+    assert "mcp_docs_search" in adapter.requests[0].messages[0].text
+    assert "safe_calculator" in adapter.requests[0].messages[0].text
 
 
 @pytest.mark.asyncio

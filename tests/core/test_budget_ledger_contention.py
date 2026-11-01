@@ -20,6 +20,7 @@ import fairlib.core.budget as budget_module
 import fairlib.core.persistence as persistence_module
 import fairlib.core.posix_file_lock as lock_module
 from fairlib.core.budget import CostBudget, CostRates, budget_step_off_loop
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import (
     BudgetExceededError,
     ConfigurationError,
@@ -29,6 +30,7 @@ from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import BudgetExceededEvent
 from fairlib.core.message import Message, Usage
 from fairlib.core.model_invocation import ModelInvocation
+from tests.fake_adapter import FakeAdapter
 
 fcntl = pytest.importorskip("fcntl")
 
@@ -43,7 +45,7 @@ _CHARGE = 0.01
 _REPO = Path(__file__).resolve().parents[2]
 
 
-class _StubLLM:
+class _FourTokens(FakeAdapter):
     def estimate_token_count(self, text: str) -> int:
         return 4
 
@@ -120,7 +122,11 @@ def _lock_is_free(ledger: Path) -> bool:
 
 async def _one_call(budget: CostBudget) -> None:
     async with ModelInvocation(
-        None, identity=None, messages=_MESSAGES, budget=budget, llm=_StubLLM()
+        None,
+        identity=None,
+        messages=_MESSAGES,
+        budget=budget,
+        llm=ChatModel(_FourTokens()),
     ) as call:
         call.completed(Message.assistant("ok", usage=_USAGE))
 
@@ -249,7 +255,11 @@ def test_a_call_writes_the_ledger_once_at_reserve_and_once_at_settle(
     monkeypatch.setattr(lock_module.fcntl, "flock", counting_flock)
 
     with ModelInvocation(
-        None, identity=None, messages=_MESSAGES, budget=budget, llm=_StubLLM()
+        None,
+        identity=None,
+        messages=_MESSAGES,
+        budget=budget,
+        llm=ChatModel(_FourTokens()),
     ) as call:
         call.completed(Message.assistant("ok", usage=_USAGE))
 

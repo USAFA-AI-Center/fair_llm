@@ -15,7 +15,6 @@ from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.config_schemas import APIKeys, ModelSettings
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
 from fairlib.core.message import Message
 from fairlib.core.model_events import ModelRequest
@@ -38,7 +37,7 @@ def _settings(models, llm_timeout=120, default_model=None, **api_keys):
 def _recording_factory(calls):
     def build(**kwargs):
         calls.append(kwargs)
-        return MagicMock(spec=AbstractChatModel)
+        return ChatModel(ScriptedAdapter([]))
 
     return build
 
@@ -99,7 +98,7 @@ def test_concurrent_first_access_builds_one_adapter(monkeypatch):
     def build(**kwargs):
         calls.append(kwargs)
         time.sleep(0.05)
-        return MagicMock(spec=AbstractChatModel)
+        return ChatModel(ScriptedAdapter([]))
 
     monkeypatch.setitem(manager_module._PROVIDERS, "ollama", build)
     manager = ModelManager(
@@ -120,7 +119,7 @@ def test_independent_aliases_build_concurrently(monkeypatch):
     def build(**kwargs):
         entered[kwargs["model_name"]].set()
         assert release.wait(2)
-        return MagicMock(spec=AbstractChatModel)
+        return ChatModel(ScriptedAdapter([]))
 
     monkeypatch.setitem(manager_module._PROVIDERS, "ollama", build)
     manager = ModelManager(
@@ -196,7 +195,7 @@ def test_unlisted_provider_builds_with_shared_constructor_shape(monkeypatch):
                 **kwargs,
             }
         )
-        return MagicMock(spec=AbstractChatModel)
+        return ChatModel(ScriptedAdapter([]))
 
     monkeypatch.setitem(manager_module._PROVIDERS, "plugin", plugin_factory)
     manager = ModelManager(
@@ -961,7 +960,7 @@ class TestTheGuardOfARow:
 
     def test_a_function_that_builds_a_chat_model_takes_a_timeout(self, monkeypatch):
         def factory(model_name, options):
-            return MagicMock(spec=AbstractChatModel)
+            return ChatModel(ScriptedAdapter([]))
 
         with pytest.raises(ConfigurationError, match="no timeout"):
             self._manager(monkeypatch, factory).get_model("row")

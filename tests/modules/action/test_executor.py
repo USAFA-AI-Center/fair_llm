@@ -664,9 +664,9 @@ def test_a_tool_whose_private_model_has_no_bus_publishes_one_denial() -> None:
     from fairlib.core.message import Message
     from fairlib.core.security_context import security_manager_scope
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
-    from tests.modules.planning.scripted_model import GatedScriptModel
+    from tests.modules.planning.scripted_model import gated_script_model
 
-    private = GatedScriptModel("never", model_name="private-model")
+    private = gated_script_model("never", model_name="private-model")
 
     class _PrivateModelTool(AbstractTool):
         name = "private_model"

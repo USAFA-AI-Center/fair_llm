@@ -14,16 +14,16 @@ from typing import List
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import LoopGuardTrippedEvent
-from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.lifecycle_hooks import (
     CallableLifecycleHooks,
     HookResult,
     PostToolHookContext,
 )
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import (
@@ -42,8 +42,6 @@ from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_observations import repeated_call_note
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
-    ModelCapabilities,
-    ModelDescription,
     SideEffect,
     StringInput,
     TextResult,
@@ -55,6 +53,7 @@ from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileTool
 from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
+from tests.fake_adapter import fake_capabilities
 
 
 def _sentence(tool_name: str) -> str:
@@ -62,42 +61,6 @@ def _sentence(tool_name: str) -> str:
         f"Your call to {tool_name} with this same input was already made earlier "
         "in this task, and it gave this same result."
     )
-
-
-class _Model(AbstractChatModel):
-    """Never called: the planner plays fixed steps."""
-
-    def __init__(self, tool_results: bool = False) -> None:
-        self._tool_results = tool_results
-
-    def invoke(self, messages, **kwargs):
-        return Message.assistant("")
-
-    async def ainvoke(self, messages, **kwargs):
-        return Message.assistant("")
-
-    def stream(self, messages, **kwargs):
-        yield Message.assistant("")
-
-    async def astream(self, messages, **kwargs):
-        yield Message.assistant("")
-
-    def get_model_capabilities(self) -> ModelCapabilities:
-        return ModelCapabilities(
-            streaming=False,
-            tool_calling=False,
-            vision=False,
-            max_context_window=None,
-            generation_options=frozenset(GENERATION_OPTION_NAMES),
-            tool_results=self._tool_results,
-            max_stop_sequences=None,
-            guaranteed_concurrent_calls=None,
-        )
-
-    def describe_config(self) -> ModelDescription:
-        return ModelDescription(
-            adapter="_Model", model_name="none", provider="test", adapter_kwargs={}
-        )
 
 
 class _StepsPlanner(AbstractPlanner):
@@ -206,7 +169,7 @@ def _registry(*tools: AbstractTool) -> ToolRegistry:
 def _agent(steps, *, registry=None, planner_class=_StepsPlanner, llm=None, **kw):
     """An agent over the steps, with real memory and a real executor."""
     return SimpleAgent(
-        llm=llm or _Model(),
+        llm=llm or ChatModel(ScriptedAdapter([])),
         planner=planner_class(steps),
         memory=WorkingMemory(),
         tool_executor=ToolExecutor(registry or _registry()),
@@ -454,7 +417,9 @@ async def test_the_note_follows_native_tool_turns_without_breaking_them():
     agent = _agent(
         [_turn(_call("lookup", "a", "c1")), _turn(_call("lookup", "a", "c2"))],
         planner_class=_NativeStepsPlanner,
-        llm=_Model(tool_results=True),
+        llm=ChatModel(
+            ScriptedAdapter([], capabilities=fake_capabilities(tool_results=True))
+        ),
     )
     heard = _trips(agent)
     assert await agent.arun("go") == "done"

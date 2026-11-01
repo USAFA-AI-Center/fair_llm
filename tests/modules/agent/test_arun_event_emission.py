@@ -23,6 +23,8 @@ from fairlib import (
     ToolCallPreEvent,
     UnverifiedCompletionEvent,
 )
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import (
     DegradedResponse,
     MaxStepsExceeded,
@@ -657,17 +659,24 @@ class TestParseErrorEventStepAndRetryOrdering:
 class TestRunScopedModelBus:
     """SimpleAgent binds its bus to its model for each run and unbinds it after."""
 
+    def _spy(self, comps):
+        """Record this model's bind and unbind calls, which still take effect."""
+        llm = comps["llm"]
+        spy = MagicMock()
+        spy.bind_event_bus.side_effect = llm.bind_event_bus
+        spy.unbind_event_bus.side_effect = llm.unbind_event_bus
+        llm.bind_event_bus = spy.bind_event_bus
+        llm.unbind_event_bus = spy.unbind_event_bus
+        comps["llm_spy"] = spy
+
     def _bind_calls(self, comps):
-        return [
-            (call[0], call[1][0])
-            for call in comps["llm"].mock_calls
-            if call[0] in ("bind_event_bus", "unbind_event_bus")
-        ]
+        return [(call[0], call[1][0]) for call in comps["llm_spy"].mock_calls]
 
     @pytest.mark.asyncio
     async def test_the_bus_is_bound_on_entry_and_unbound_on_exit(
         self, mock_components, build_agent
     ):
+        self._spy(mock_components)
         agent = build_agent(mock_components)
         assert self._bind_calls(mock_components) == []
         _planner_returns_final_answer(mock_components)
@@ -681,6 +690,7 @@ class TestRunScopedModelBus:
     async def test_the_bus_is_unbound_when_the_run_raises(
         self, mock_components, build_agent
     ):
+        self._spy(mock_components)
         agent = build_agent(mock_components, max_steps=1)
         mock_components["planner"].aplan = AsyncMock(
             side_effect=DegradedResponse("down", provider="p")
@@ -698,6 +708,7 @@ class TestRunScopedModelBus:
     ):
         import asyncio
 
+        self._spy(mock_components)
         agent = build_agent(mock_components)
         started = asyncio.Event()
 
@@ -707,10 +718,10 @@ class TestRunScopedModelBus:
 
         mock_components["planner"].aplan = AsyncMock(side_effect=_hang)
         task = asyncio.create_task(agent.arun("hi"))
-        await started.wait()
+        await asyncio.wait_for(started.wait(), 5)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await task
+            await asyncio.wait_for(task, 5)
         assert self._bind_calls(mock_components)[-1] == (
             "unbind_event_bus",
             agent.events,
@@ -725,10 +736,9 @@ class TestRunScopedModelBus:
         from fairlib.core.tool_registry import ToolRegistry
         from fairlib.modules.agent.simple_agent import SimpleAgent
         from fairlib.modules.memory.base import WorkingMemory
-        from tests.conformance.test_chat_model_conformance import ConformingFakeModel
         from tests.modules.agent.test_simple_agent_abstract import _FakePlanner
 
-        model = ConformingFakeModel()
+        model = ChatModel(ScriptedAdapter(["ready.", "ready."]))
 
         class _AskingPlanner(_FakePlanner):
             async def aplan(self, history, user_input=None, **kwargs):

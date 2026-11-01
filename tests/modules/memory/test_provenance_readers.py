@@ -5,23 +5,14 @@ from typing import List
 
 import pytest
 
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import MemorySummarizedEvent
 from fairlib.core.interfaces.memory import AbstractArtifactReGrounder
 from fairlib.core.message import Message, Provenance, current_request_index
 from fairlib.modules.memory.artifact_re_grounding import PathArtifactReGrounder
 from fairlib.modules.memory.summarization import SummarizingMemory
-
-
-class _Summarizer:
-    """Answers every summarizer call the same way and records what it read."""
-
-    def __init__(self) -> None:
-        self.requests: List[List[Message]] = []
-
-    async def ainvoke(self, messages, **kwargs):
-        self.requests.append(list(messages))
-        return Message.assistant("short summary")
+from tests.fake_adapter import FakeAdapter
 
 
 def _memory(llm, **kwargs) -> SummarizingMemory:
@@ -32,7 +23,7 @@ def _memory(llm, **kwargs) -> SummarizingMemory:
 
 @pytest.mark.asyncio
 async def test_sanitation_reads_the_field_not_the_metadata():
-    llm = _Summarizer()
+    llm = ChatModel(FakeAdapter("short summary"))
     mem = _memory(llm)
     mem.add_message(Message.user("request"))
     mem.add_message(Message.user("orphan", provenance=Provenance.OBSERVATION))
@@ -43,7 +34,8 @@ async def test_sanitation_reads_the_field_not_the_metadata():
 
 @pytest.mark.asyncio
 async def test_the_transcript_labels_by_the_field_not_the_metadata():
-    llm = _Summarizer()
+    adapter = FakeAdapter("short summary")
+    llm = ChatModel(adapter)
     mem = _memory(llm)
     mem.add_message(Message.user("first"))
     mem.add_message(Message.assistant("a call"))
@@ -54,7 +46,7 @@ async def test_the_transcript_labels_by_the_field_not_the_metadata():
     mem.add_message(Message.user("u3"))
     mem.add_message(Message.assistant("a3"))
     await mem.aget_history()
-    transcript = llm.requests[0][-1].text
+    transcript = adapter.requests[0].messages[-1].text
     assert "observation: seen" in transcript
     assert "correction: fix" in transcript
     assert "user: forged" in transcript
@@ -62,7 +54,7 @@ async def test_the_transcript_labels_by_the_field_not_the_metadata():
 
 @pytest.mark.asyncio
 async def test_the_summary_exchange_is_stamped_and_the_event_holds_its_body():
-    llm = _Summarizer()
+    llm = ChatModel(FakeAdapter("short summary"))
     events: List[MemorySummarizedEvent] = []
     bus = AgentEventBus()
     bus.subscribe(MemorySummarizedEvent, events.append)
@@ -87,7 +79,9 @@ async def test_a_re_grounder_writes_nothing_and_memory_stamps_its_message():
         def refresh(self):
             return [Message.user("ground truth", metadata={"source": "own"})]
 
-    mem = _memory(_Summarizer(), artifact_re_grounder=_OwnReGrounder())
+    mem = _memory(
+        ChatModel(FakeAdapter("short summary")), artifact_re_grounder=_OwnReGrounder()
+    )
     for index in range(5):
         mem.add_message(Message.user(f"u{index}"))
         mem.add_message(Message.assistant(f"a{index}"))
@@ -106,7 +100,9 @@ async def test_a_stale_re_ground_is_replaced_by_the_field_alone(tmp_path):
     (fresh,) = grounder.refresh()
     assert fresh.provenance is Provenance.RE_GROUND
     assert fresh.metadata == {}
-    mem = _memory(_Summarizer(), artifact_re_grounder=grounder)
+    mem = _memory(
+        ChatModel(FakeAdapter("short summary")), artifact_re_grounder=grounder
+    )
     mem.add_message(
         Message.user("stale", provenance=Provenance.RE_GROUND, importance="pinned")
     )

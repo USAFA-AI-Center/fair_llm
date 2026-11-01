@@ -13,11 +13,11 @@ import pytest
 
 from fairlib.evaluation.__main__ import main
 from tests.evaluation.conftest import (
-    ScriptedChatModel,
     ScriptedProvider,
     _call,
-    _DeclaringScriptedModel,
+    _declaring_scripted_model,
     _final,
+    scripted_chat_model,
 )
 
 _ROUTES = """
@@ -151,7 +151,7 @@ def test_a_run_logs_each_routes_response_schema_declaration_once(
     import logging
 
     if declaring:
-        fake_provider.model_class = _DeclaringScriptedModel
+        fake_provider.model_class = _declaring_scripted_model
     routes = tmp_path / "routes.yml"
     routes.write_text(_SCRIPTED_ROUTES)
     caplog.set_level(logging.INFO, logger="fairlib.evaluation")
@@ -211,13 +211,13 @@ def test_a_run_writes_each_cell_under_its_condition_and_route_planner_label(
 
     seen: List[bool] = []
 
-    class _SettingsProbe(ScriptedChatModel):
-        async def ainvoke(self, messages, **kwargs):
-            seen.append(config_mod.settings.planner.constrained_decoding)
-            return await super().ainvoke(messages, **kwargs)
+    async def probe(index: int) -> None:
+        seen.append(config_mod.settings.planner.constrained_decoding)
 
     bare = "Thought: t\nAction:\ntool_name: safe_calculator\ntool_input: 2 + 3"
-    fake_provider.model_class = _SettingsProbe
+    fake_provider.model_class = lambda replies: scripted_chat_model(
+        replies, before=probe
+    )
     fake_provider.script = [bare, _call("100 - 3 * 17"), _final("49")]
     assert _run_c2(tmp_path) == 0
     # The condition's overlay is live for every call and restored after.

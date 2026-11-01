@@ -5,7 +5,9 @@ import dataclasses
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core.budget import CostBudget
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelInvocationEvent, ModelInvocationOutcome
@@ -21,6 +23,7 @@ from fairlib.core.model_invocation import (
     stream_budget_scope,
 )
 from fairlib.core.types import ModelCapabilities, ModelDescription
+from tests.fake_adapter import FakeAdapter
 
 
 def _describe() -> ModelDescription:
@@ -114,7 +117,7 @@ class TestFailedCall:
                 identity=_IDENTITY,
                 messages=_messages(),
                 budget=budget,
-                llm=object(),
+                llm=ChatModel(ScriptedAdapter([])),
             ):
                 raise DegradedResponse.for_kind(
                     DegradedResponse.Kind.MALFORMED_RESPONSE,
@@ -139,7 +142,11 @@ class TestFailedCall:
         budget = _RecordingBudget(reserve=2.0)
         with pytest.raises(type(failure)):
             with ModelInvocation(
-                None, identity=None, messages=_messages(), budget=budget, llm=object()
+                None,
+                identity=None,
+                messages=_messages(),
+                budget=budget,
+                llm=ChatModel(ScriptedAdapter([])),
             ):
                 raise failure
         assert budget.calls == [("reserve", 2.0), ("release", 2.0)]
@@ -669,7 +676,11 @@ class TestStreamBudgetHold:
         hold = _held(budget)
         with stream_budget_scope(hold):
             with ModelInvocation(
-                None, identity=None, messages=_messages(), budget=budget, llm=object()
+                None,
+                identity=None,
+                messages=_messages(),
+                budget=budget,
+                llm=ChatModel(ScriptedAdapter([])),
             ):
                 pass
         # No release frees the room and no second reservation is taken.
@@ -684,7 +695,7 @@ class TestStreamBudgetHold:
                 identity=_IDENTITY,
                 messages=_messages(),
                 budget=budget,
-                llm=object(),
+                llm=ChatModel(ScriptedAdapter([])),
             ):
                 pass
         assert budget.calls == [("consume", 2.0)]
@@ -695,7 +706,11 @@ class TestStreamBudgetHold:
         side = [Message.user("bookkeeping")]
         with stream_budget_scope(hold):
             with ModelInvocation(
-                None, identity=None, messages=side, budget=budget, llm=object()
+                None,
+                identity=None,
+                messages=side,
+                budget=budget,
+                llm=ChatModel(ScriptedAdapter([])),
             ):
                 pass
         assert budget.calls == [("reserve", 1.0), ("consume", 1.0)]
@@ -707,7 +722,11 @@ class TestStreamBudgetHold:
         hold = StreamBudgetHold(budget, 0.0, request_digest(_messages()))
         with stream_budget_scope(hold):
             with ModelInvocation(
-                None, identity=None, messages=_messages(), budget=budget, llm=object()
+                None,
+                identity=None,
+                messages=_messages(),
+                budget=budget,
+                llm=ChatModel(ScriptedAdapter([])),
             ):
                 pass
         # The stream already gated this request; the claimant neither
@@ -722,7 +741,11 @@ class TestStreamBudgetHold:
             # The stream has taken its hold back when a late claimant comes.
             hold.take()
             with ModelInvocation(
-                None, identity=None, messages=_messages(), budget=budget, llm=object()
+                None,
+                identity=None,
+                messages=_messages(),
+                budget=budget,
+                llm=ChatModel(ScriptedAdapter([])),
             ):
                 pass
         assert budget.calls == [("reserve", 1.0), ("consume", 1.0)]
@@ -734,7 +757,11 @@ class TestStreamBudgetHold:
         with stream_budget_scope(hold):
             hold.take()
             with ModelInvocation(
-                None, identity=None, messages=_messages(), budget=budget, llm=object()
+                None,
+                identity=None,
+                messages=_messages(),
+                budget=budget,
+                llm=ChatModel(ScriptedAdapter([])),
             ):
                 pass
         # Nothing about a zero amount says the room is still held.
@@ -746,11 +773,19 @@ class TestStreamBudgetHold:
         hold = _held(budget)
         with stream_budget_scope(hold):
             with ModelInvocation(
-                None, identity=None, messages=_messages(), budget=budget, llm=object()
+                None,
+                identity=None,
+                messages=_messages(),
+                budget=budget,
+                llm=ChatModel(ScriptedAdapter([])),
             ):
                 pass
             with ModelInvocation(
-                None, identity=None, messages=_messages(), budget=budget, llm=object()
+                None,
+                identity=None,
+                messages=_messages(),
+                budget=budget,
+                llm=ChatModel(ScriptedAdapter([])),
             ):
                 pass
         assert budget.calls == [("consume", 2.0), ("reserve", 1.0), ("consume", 1.0)]
@@ -760,7 +795,11 @@ class TestStreamBudgetHold:
         with stream_budget_scope(_held(budget)):
             pass
         with ModelInvocation(
-            None, identity=None, messages=_messages(), budget=budget, llm=object()
+            None,
+            identity=None,
+            messages=_messages(),
+            budget=budget,
+            llm=ChatModel(ScriptedAdapter([])),
         ):
             pass
         assert budget.calls == [("reserve", 1.0), ("consume", 1.0)]
@@ -776,7 +815,11 @@ def test_a_reservation_that_is_not_a_finite_number_is_refused(answer):
     budget = _RecordingBudget(reserve=answer)
     with pytest.raises(ConfigurationError, match="reserve_before_model"):
         with ModelInvocation(
-            None, identity=None, messages=_messages(), budget=budget, llm=object()
+            None,
+            identity=None,
+            messages=_messages(),
+            budget=budget,
+            llm=ChatModel(ScriptedAdapter([])),
         ):
             pass
     assert budget.calls == [("reserve", answer)]
@@ -788,7 +831,11 @@ def test_a_reservation_that_is_not_a_finite_number_is_refused(answer):
 def test_a_reservation_of_nothing_reserves_nothing(answer):
     budget = _RecordingBudget(reserve=answer)
     with ModelInvocation(
-        None, identity=None, messages=_messages(), budget=budget, llm=object()
+        None,
+        identity=None,
+        messages=_messages(),
+        budget=budget,
+        llm=ChatModel(ScriptedAdapter([])),
     ):
         pass
     assert budget.calls == [("reserve", answer)]
@@ -818,7 +865,11 @@ def test_a_reservation_is_read_by_its_type_never_by_its_own_truth_test(answer):
     budget = _RecordingBudget(reserve=answer)
     with pytest.raises(ConfigurationError, match="reserve_before_model"):
         with ModelInvocation(
-            None, identity=None, messages=_messages(), budget=budget, llm=object()
+            None,
+            identity=None,
+            messages=_messages(),
+            budget=budget,
+            llm=ChatModel(ScriptedAdapter([])),
         ):
             pass
 
@@ -844,7 +895,11 @@ def test_a_subclass_reservation_is_held_as_the_plain_float_it_stores(answer, exp
     """The amount fairlib holds and hands back is an exact float of the real value."""
     budget = _RecordingBudget(reserve=answer)
     with ModelInvocation(
-        None, identity=None, messages=_messages(), budget=budget, llm=object()
+        None,
+        identity=None,
+        messages=_messages(),
+        budget=budget,
+        llm=ChatModel(ScriptedAdapter([])),
     ):
         pass
     kind, amount = budget.calls[-1]
@@ -856,18 +911,13 @@ def test_a_subclass_reservation_is_held_as_the_plain_float_it_stores(answer, exp
 class TestFanOut:
     """bind_event_bus adds a bus; unbind_event_bus removes one binding."""
 
-    def _model(self):
-        from tests.conformance.test_chat_model_conformance import ConformingFakeModel
-
-        return ConformingFakeModel()
-
     def _call(self, model):
         import asyncio
 
         asyncio.run(model.ainvoke(_messages()))
 
     def test_two_buses_each_hear_every_event_once(self):
-        model = self._model()
+        model = ChatModel(FakeAdapter("ok"))
         first, second = AgentEventBus(), AgentEventBus()
         seen_first, seen_second = _collect(first), _collect(second)
         model.bind_event_bus(first)
@@ -876,7 +926,7 @@ class TestFanOut:
         assert (len(seen_first), len(seen_second)) == (1, 1)
 
     def test_a_bus_bound_twice_stays_bound_after_one_unbind_and_hears_once(self):
-        model = self._model()
+        model = ChatModel(FakeAdapter("ok"))
         bus = AgentEventBus()
         seen = _collect(bus)
         model.bind_event_bus(bus)
@@ -890,7 +940,7 @@ class TestFanOut:
         assert not model._observed()
 
     def test_unbinding_a_bus_never_bound_does_nothing(self):
-        model = self._model()
+        model = ChatModel(FakeAdapter("ok"))
         bus = AgentEventBus()
         seen = _collect(bus)
         model.bind_event_bus(bus)
@@ -899,7 +949,7 @@ class TestFanOut:
         assert len(seen) == 1
 
     def test_unbinding_the_last_bus_keeps_the_resolved_identity(self):
-        model = self._model()
+        model = ChatModel(FakeAdapter("ok"))
         bus = AgentEventBus()
         model.bind_event_bus(bus)
         identity = model._invocation_identity
@@ -907,7 +957,7 @@ class TestFanOut:
         assert model._invocation_identity == identity
 
     def test_a_raising_bus_does_not_keep_the_event_from_the_others(self, caplog):
-        model = self._model()
+        model = ChatModel(FakeAdapter("ok"))
 
         class _Raising(AgentEventBus):
             def emit(self, event):
@@ -928,7 +978,7 @@ class TestFanOut:
     def test_a_bus_without_a_callable_emit_is_refused_at_binding(self, bus):
         from fairlib.core.errors import ConfigurationError
 
-        model = self._model()
+        model = ChatModel(FakeAdapter("ok"))
         with pytest.raises(ConfigurationError, match="needs a callable emit"):
             model.bind_event_bus(bus)
         assert not model._observed()
@@ -936,7 +986,7 @@ class TestFanOut:
     def test_binds_and_unbinds_from_many_threads_keep_every_count(self):
         import threading
 
-        model = self._model()
+        model = ChatModel(FakeAdapter("ok"))
         bus = AgentEventBus()
         start = threading.Barrier(8)
 
@@ -971,7 +1021,7 @@ def test_a_sync_exit_whose_accounting_raises_still_publishes_its_event():
     bus = AgentEventBus()
     seen = _collect(bus)
 
-    class _Estimator:
+    class _Estimator(FakeAdapter):
         def estimate_token_count(self, text: str) -> int:
             return 4
 
@@ -986,7 +1036,7 @@ def test_a_sync_exit_whose_accounting_raises_still_publishes_its_event():
             identity=_IDENTITY,
             messages=_messages(),
             budget=budget,
-            llm=_Estimator(),  # type: ignore[arg-type]
+            llm=ChatModel(_Estimator()),
         ) as call:
             call.completed(Message.assistant("ok"))
     assert len(seen) == 1

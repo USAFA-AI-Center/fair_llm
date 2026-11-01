@@ -8,9 +8,10 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from pydantic import BaseModel
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.agent import AbstractAgent
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool
@@ -25,7 +26,6 @@ from fairlib.core.prompts.models import PromptCapture, PromptContent
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
-    ModelDescription,
     ReplyFormat,
     SideEffect,
     TextResult,
@@ -70,17 +70,6 @@ def _comparable(config: dict) -> dict:
             name: _comparable(worker) for name, worker in view["workers"].items()
         }
     return view
-
-
-def _mock_llm() -> MagicMock:
-    llm = MagicMock(spec=AbstractChatModel)
-    llm.describe_config.return_value = ModelDescription(
-        adapter="MagicMock",
-        model_name="test-model",
-        provider="mal",
-        adapter_kwargs={},
-    )
-    return llm
 
 
 def _fixed_output_tool(tool_name, schema, output):
@@ -135,7 +124,7 @@ def _render_without_date(planner) -> str:
 
 
 def _build_agent() -> SimpleAgent:
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     tool = _fixed_output_tool("lookup", _QueryInput, "x")
     registry = ToolRegistry()
     registry.register_tool(tool)
@@ -163,7 +152,7 @@ def test_export_includes_rendered_prompt_surface():
 def test_export_is_deterministic_for_identical_agents():
     from fairlib.core.prompts import FormatInstruction
 
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     tool = _fixed_output_tool("lookup", _QueryInput, "x")
 
     def _build() -> SimpleAgent:
@@ -270,7 +259,7 @@ def test_load_missing_version_raises_configuration_error(tmp_path):
 
 
 def test_export_without_capture_raises_configuration_error():
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     from fairlib.core.prompts import PromptBuilder
 
     planner = MagicMock()
@@ -290,7 +279,7 @@ def test_export_without_capture_raises_configuration_error():
 
 
 def test_load_prompts_into_agent_restores_rendered_surface(tmp_path):
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     registry = ToolRegistry()
     registry.register_tool(_fixed_output_tool("lookup", _QueryInput, "x"))
     planner = ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE)
@@ -315,7 +304,7 @@ def test_load_prompts_into_agent_restores_rendered_surface(tmp_path):
 
 
 def test_load_prompts_into_agent_clears_stale_role_description(tmp_path):
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     planner = ReActPlanner(llm, ToolRegistry(), reply_format=ReplyFormat.KEY_VALUE)
     planner.prompt_builder.role_definition = RoleDefinition("Original role.")
     agent = SimpleAgent(
@@ -337,7 +326,7 @@ def test_load_prompts_into_agent_clears_stale_role_description(tmp_path):
 
 
 def test_a_role_change_after_a_hot_reload_reaches_role_description(tmp_path):
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     planner = ReActPlanner(llm, ToolRegistry(), reply_format=ReplyFormat.KEY_VALUE)
     planner.prompt_builder.role_definition = RoleDefinition("Original role.")
     agent = SimpleAgent(
@@ -364,7 +353,7 @@ def test_export_cycle_raises_configuration_error():
     from fairlib.modules.agent.worker_manager import build_worker_manager
     from fairlib.modules.agent.worker_tool import WorkerAgentTool
 
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     registry = ToolRegistry()
     dummy_worker = SimpleAgent(
         llm,
@@ -390,7 +379,7 @@ def test_export_multi_allows_shared_worker_aliases():
     from fairlib.modules.agent.worker_manager import build_worker_manager
     from fairlib.modules.agent.worker_tool import WorkerAgentTool
 
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     registry = ToolRegistry()
     shared_worker = SimpleAgent(
         llm,
@@ -657,7 +646,7 @@ def test_load_agent_string_tools_raises_typed(tmp_path):
 
 def test_force_stateless_warns_only_when_explicit_false(tmp_path, caplog):
     caplog.set_level(logging.WARNING)
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     path = tmp_path / "team.json"
     path.write_text(
         json.dumps(
@@ -683,7 +672,7 @@ def test_force_stateless_warns_only_when_explicit_false(tmp_path, caplog):
 
 def test_force_stateless_silent_when_key_absent(tmp_path, caplog):
     caplog.set_level(logging.WARNING)
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     path = tmp_path / "team.json"
     path.write_text(
         json.dumps(
@@ -708,7 +697,7 @@ def test_force_stateless_silent_when_key_absent(tmp_path, caplog):
 
 
 def test_load_malformed_prompts_section_raises_typed(tmp_path):
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     path = tmp_path / "bad_prompts.json"
     path.write_text(
         json.dumps(
@@ -726,7 +715,7 @@ def test_load_malformed_prompts_section_raises_typed(tmp_path):
 
 
 def test_load_non_object_prompts_raises_typed(tmp_path):
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     path = tmp_path / "bad_prompts.json"
     path.write_text(
         json.dumps(
@@ -759,7 +748,7 @@ def test_load_agent_non_object_agent_raises_typed(tmp_path):
         ),
         encoding="utf-8",
     )
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     with pytest.raises(
         ConfigurationError,
         match=r"agent: Input should be a valid dictionary",
@@ -787,7 +776,7 @@ def test_load_multi_agent_non_object_agent_raises_typed(tmp_path):
         ),
         encoding="utf-8",
     )
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     with pytest.raises(ConfigurationError, match="workers.Researcher.agent"):
         load_multi_agent(str(path), llm)
 
@@ -820,7 +809,7 @@ def test_save_agent_config_rejects_unknown_output_format(tmp_path):
 
 
 def test_load_agent_rejects_multi_agent_config(tmp_path):
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     path = tmp_path / "team.json"
     path.write_text(
         json.dumps(
@@ -845,7 +834,7 @@ def test_load_agent_rejects_multi_agent_config(tmp_path):
 
 
 def test_load_agent_preserves_default_role_description_when_role_absent(tmp_path):
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     planner = ReActPlanner(llm, ToolRegistry(), reply_format=ReplyFormat.KEY_VALUE)
     agent = SimpleAgent(
         llm,
@@ -874,7 +863,7 @@ def test_load_agent_round_trips_nested_workers(tmp_path):
     from fairlib.modules.agent.worker_manager import build_worker_manager
     from fairlib.modules.agent.worker_tool import WorkerAgentTool
 
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     registry = ToolRegistry()
     dummy_worker = SimpleAgent(
         llm,
@@ -897,7 +886,7 @@ def test_save_multi_agent_config_round_trips_nested_workers(tmp_path):
     from fairlib.modules.agent.worker_manager import build_worker_manager
     from fairlib.modules.agent.worker_tool import WorkerAgentTool
 
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     registry = ToolRegistry()
     dummy_worker = SimpleAgent(
         llm,
@@ -929,7 +918,7 @@ def test_the_save_functions_return_nothing_and_write_the_document(tmp_path):
         == _export_config(agent)["agent"]
     )
 
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     worker = WorkerAgentTool(_build_agent(), name="alpha", description="alpha worker")
     team_path = tmp_path / "team.json"
     assert (
@@ -974,7 +963,7 @@ def test_multi_agent_manager_non_worker_tool_round_trip(tmp_path):
     from fairlib.modules.agent.worker_manager import build_worker_manager
     from fairlib.modules.agent.worker_tool import WorkerAgentTool
 
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     registry = ToolRegistry()
     worker = SimpleAgent(
         llm,
@@ -1006,11 +995,11 @@ def test_load_multi_agent_rejects_empty_workers(tmp_path) -> None:
         encoding="utf-8",
     )
     with pytest.raises(ConfigurationError, match="no workers"):
-        load_multi_agent(str(path), _mock_llm())
+        load_multi_agent(str(path), ChatModel(ScriptedAdapter([])))
 
 
 def test_load_agent_rejects_unknown_tool_in_config(tmp_path):
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     path = tmp_path / "bad_tool.json"
     path.write_text(
         json.dumps(
@@ -1050,7 +1039,7 @@ def test_load_agent_config_rejects_invalid_rendered_mandatory_instructions(tmp_p
 @pytest.mark.asyncio
 async def test_agent_run_with_saved_config_preserves_prompt_surface():
     """save_agent_config before arun captures the pre-run prompt surface."""
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     registry = ToolRegistry()
     registry.register_tool(_fixed_output_tool("lookup", _QueryInput, "observation"))
     planner = ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE)
@@ -1116,14 +1105,14 @@ def test_load_multi_agent_rejects_bool_max_delegation_steps(tmp_path):
         encoding="utf-8",
     )
     with pytest.raises(ConfigurationError, match="max_delegation_steps"):
-        load_multi_agent(str(path), _mock_llm())
+        load_multi_agent(str(path), ChatModel(ScriptedAdapter([])))
 
 
 def test_export_subclass_agent_succeeds():
     class MyAgent(SimpleAgent):
         pass
 
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     registry = ToolRegistry()
     agent = MyAgent(
         llm,
@@ -1136,7 +1125,7 @@ def test_export_subclass_agent_succeeds():
 
 
 def test_export_large_max_steps_succeeds():
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     registry = ToolRegistry()
     agent = SimpleAgent(
         llm,
@@ -1174,7 +1163,7 @@ def test_legacy_layout_non_dict_workers_raises(tmp_path, workers_value):
 
 
 def test_legacy_layout_migrates_top_level_workers(tmp_path):
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     path = tmp_path / "legacy.json"
     path.write_text(
         json.dumps(
@@ -1218,7 +1207,7 @@ def test_save_multi_agent_three_level_nested_round_trip(tmp_path):
     from fairlib.modules.agent.worker_manager import build_worker_manager
     from fairlib.modules.agent.worker_tool import WorkerAgentTool
 
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     inner_registry = ToolRegistry()
     inner = SimpleAgent(
         llm,
@@ -1291,7 +1280,7 @@ def _build_manager_with_max_steps(llm, max_steps: int):
 
 @pytest.mark.parametrize("max_steps", [9, 25])
 def test_export_multi_load_multi_round_trip_non_default_max_steps(tmp_path, max_steps):
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     manager = _build_manager_with_max_steps(llm, max_steps)
     path = tmp_path / "team.json"
     save_multi_agent_config(manager, str(path))
@@ -1304,7 +1293,7 @@ def test_export_multi_load_multi_round_trip_non_default_max_steps(tmp_path, max_
 
 
 def test_export_multi_manager_node_omits_max_steps(tmp_path):
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     manager = _build_manager_with_max_steps(llm, 9)
     path = tmp_path / "team.json"
     save_multi_agent_config(manager, str(path))
@@ -1370,14 +1359,14 @@ def test_empty_planner_type_raises_on_load(tmp_path):
         encoding="utf-8",
     )
     with pytest.raises(ConfigurationError, match="Unknown planner_type"):
-        load_agent(str(path), _mock_llm())
+        load_agent(str(path), ChatModel(ScriptedAdapter([])))
 
 
 def test_worker_description_empty_string_round_trips(tmp_path):
     from fairlib.modules.agent.worker_manager import build_worker_manager
     from fairlib.modules.agent.worker_tool import WorkerAgentTool
 
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     registry = ToolRegistry()
     worker = SimpleAgent(
         llm,
@@ -1490,7 +1479,7 @@ def test_from_multi_document_rejects_planner_type_mismatch():
         }
     )
     with pytest.raises(ConfigurationError, match="planner_type"):
-        AgentFactory(_mock_llm()).from_multi_document(doc)
+        AgentFactory(ChatModel(ScriptedAdapter([]))).from_multi_document(doc)
 
 
 def test_from_multi_document_rejects_max_steps_mismatch():
@@ -1518,7 +1507,7 @@ def test_from_multi_document_rejects_max_steps_mismatch():
         }
     )
     with pytest.raises(ConfigurationError, match="max_steps must match"):
-        AgentFactory(_mock_llm()).from_multi_document(parsed)
+        AgentFactory(ChatModel(ScriptedAdapter([]))).from_multi_document(parsed)
 
 
 def test_read_document_wraps_unicode_decode_error(tmp_path):
@@ -1533,7 +1522,9 @@ def test_build_tool_registry_wraps_constructor_type_error():
         def __init__(self, required):
             self.required = required
 
-    factory = AgentFactory(_mock_llm(), tool_classes={"NeedsArg": NeedsArg})
+    factory = AgentFactory(
+        ChatModel(ScriptedAdapter([])), tool_classes={"NeedsArg": NeedsArg}
+    )
     with pytest.raises(ConfigurationError, match="Cannot construct tool"):
         factory._build_tool_registry(["NeedsArg"])
 
@@ -1611,7 +1602,7 @@ def test_manager_stateless_rejected_on_load(tmp_path, stateless):
         encoding="utf-8",
     )
     with pytest.raises(ConfigurationError, match="stateless cannot be honored"):
-        load_multi_agent(str(path), _mock_llm())
+        load_multi_agent(str(path), ChatModel(ScriptedAdapter([])))
 
 
 def test_validate_config_version_rejects_bool_and_oversized():
@@ -1640,7 +1631,7 @@ def test_export_bare_planner_raises_typed_not_attribute_error():
         def format_turn_for_memory(self, step):
             return Message.assistant("x")
 
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     registry = ToolRegistry()
     agent = SimpleAgent(
         llm,
@@ -1728,14 +1719,16 @@ class _LlmPlanner(AbstractPlanner):
 def test_construction_and_export_reject_registry_mismatch(
     planner_class, swap_component
 ):
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
+    bind = MagicMock(wraps=llm.bind_event_bus)
+    llm.bind_event_bus = bind
     registry = ToolRegistry()
     planner = planner_class(llm, registry)
     with pytest.raises(ConfigurationError, match="different objects") as construction:
         SimpleAgent(
             llm, planner, _ListMemory(), tool_executor=ToolExecutor(ToolRegistry())
         )
-    llm.bind_event_bus.assert_not_called()
+    bind.assert_not_called()
 
     agent = SimpleAgent(
         llm, planner, _ListMemory(), tool_executor=ToolExecutor(registry)
@@ -1764,19 +1757,21 @@ def test_construction_and_export_reject_registry_mismatch(
 
 @pytest.mark.parametrize("planner_class", [ReActPlanner, _LlmPlanner])
 def test_construction_and_export_reject_llm_mismatch(planner_class):
-    llm_a = _mock_llm()
-    llm_b = _mock_llm()
+    llm_a = ChatModel(ScriptedAdapter([]))
+    llm_b = ChatModel(ScriptedAdapter([]))
+    bind = MagicMock(wraps=llm_b.bind_event_bus)
+    llm_b.bind_event_bus = bind
     registry = ToolRegistry()
     planner = planner_class(llm_a, registry)
     with pytest.raises(ConfigurationError, match="different objects") as construction:
         SimpleAgent(llm_b, planner, _ListMemory(), tool_executor=ToolExecutor(registry))
-    llm_b.bind_event_bus.assert_not_called()
+    bind.assert_not_called()
 
     agent = SimpleAgent(
         llm_a, planner, _ListMemory(), tool_executor=ToolExecutor(registry)
     )
     factory = AgentFactory()
-    assert factory.export(agent).model.adapter == "MagicMock"
+    assert factory.export(agent).model.adapter == "ScriptedAdapter"
 
     agent.planner.llm = llm_b
     with pytest.raises(ConfigurationError, match="different objects") as export:
@@ -1784,11 +1779,11 @@ def test_construction_and_export_reject_llm_mismatch(planner_class):
     assert str(export.value) == str(construction.value)
 
     agent.planner.llm = llm_a
-    assert factory.export(agent).model.adapter == "MagicMock"
+    assert factory.export(agent).model.adapter == "ScriptedAdapter"
 
 
 def test_export_accepts_none_planner_llm():
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     planner = _RegistryPlanner(llm)
     registry = ToolRegistry()
     agent = SimpleAgent(
@@ -1796,7 +1791,7 @@ def test_export_accepts_none_planner_llm():
     )
 
     assert planner.llm is None
-    assert AgentFactory().export(agent).model.adapter == "MagicMock"
+    assert AgentFactory().export(agent).model.adapter == "ScriptedAdapter"
 
 
 def test_export_accepts_none_planner_registry():
@@ -1804,7 +1799,7 @@ def test_export_accepts_none_planner_registry():
         SafeCalculatorTool,
     )
 
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     planner = _RegistryPlanner(llm)
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
@@ -1841,7 +1836,7 @@ def test_read_document_normalizes_empty_top_level_workers_on_v1_multi_agent(tmp_
 
 def test_export_wraps_llm_describe_config_failure():
     agent = _build_agent()
-    agent.llm.describe_config.side_effect = RuntimeError("boom")
+    agent.llm.describe_config = MagicMock(side_effect=RuntimeError("boom"))
     with pytest.raises(
         ConfigurationError, match="describe_config\\(\\) failed during export"
     ):
@@ -1852,7 +1847,7 @@ def test_export_preserves_adapter_error_from_describe_config():
     from fairlib.core.errors import AdapterError
 
     agent = _build_agent()
-    agent.llm.describe_config.side_effect = AdapterError("adapter broke")
+    agent.llm.describe_config = MagicMock(side_effect=AdapterError("adapter broke"))
     with pytest.raises(AdapterError, match="adapter broke"):
         AgentFactory().export(agent)
 
@@ -1879,7 +1874,7 @@ def test_load_rejects_legacy_agent_type_field(tmp_path):
         encoding="utf-8",
     )
     with pytest.raises(ConfigurationError, match="agent_type"):
-        load_agent(str(path), _mock_llm())
+        load_agent(str(path), ChatModel(ScriptedAdapter([])))
 
 
 def test_load_ignores_resolved_settings_edits(tmp_path):
@@ -1887,7 +1882,7 @@ def test_load_ignores_resolved_settings_edits(tmp_path):
         SafeCalculatorTool,
     )
 
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
     planner = ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE)
@@ -2064,7 +2059,7 @@ def test_export_multi_names_a_worker_that_is_not_a_simple_agent() -> None:
     from fairlib.modules.agent.worker_tool import WorkerAgentTool
 
     manager = build_worker_manager(
-        _mock_llm(),
+        ChatModel(ScriptedAdapter([])),
         [WorkerAgentTool(_BareWorker(), name="alpha", description="alpha worker")],
     )
 
@@ -2263,7 +2258,7 @@ def test_the_resolved_prompts_record_holds_the_pin_and_fresh_exports_are_equal(
 
 
 def test_a_planner_without_a_prompt_builder_exports_no_prompts_record():
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     registry = ToolRegistry()
     agent = SimpleAgent(
         llm,
@@ -2339,7 +2334,7 @@ def test_saved_multi_agent_documents_are_version_1_3(tmp_path):
     from fairlib.modules.agent.worker_manager import build_worker_manager
     from fairlib.modules.agent.worker_tool import WorkerAgentTool
 
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     registry = ToolRegistry()
     worker = SimpleAgent(
         llm,
@@ -2485,7 +2480,7 @@ def test_the_root_document_walks_its_nodes_once(monkeypatch):
 
 
 def _agent_with_switches(**switches) -> SimpleAgent:
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     registry = ToolRegistry()
     planner = ReActPlanner(
         llm, registry, reply_format=ReplyFormat.KEY_VALUE, **switches
@@ -2509,7 +2504,7 @@ def test_the_decoding_switches_round_trip_as_the_values_the_planner_resolved(
     assert raw["resolved_settings"]["planner"] == {"constrained_decoding": False}
     # The settings at load time do not move what the exported agent resolved.
     with settings_overlay({"planner.constrained_decoding": True}):
-        loaded = load_agent(str(path), _mock_llm())
+        loaded = load_agent(str(path), ChatModel(ScriptedAdapter([])))
         capture = loaded.planner.capture_prompt_configuration()
     assert capture.constrained_decoding is False
 
@@ -2577,7 +2572,7 @@ def test_a_multi_agent_manager_takes_the_switches_its_document_records(tmp_path)
         ),
         encoding="utf-8",
     )
-    manager = load_multi_agent(str(path), _mock_llm())
+    manager = load_multi_agent(str(path), ChatModel(ScriptedAdapter([])))
     capture = manager.planner.capture_prompt_configuration()
     assert capture.constrained_decoding is False
 
@@ -2938,9 +2933,9 @@ def _agent_over(planner) -> SimpleAgent:
 
 
 def test_a_key_value_planner_on_a_constrained_path_records_key_value(tmp_path):
-    from tests.modules.planning.scripted_model import SchemaReplyModel
+    from tests.modules.planning.scripted_model import schema_reply_model
 
-    llm = SchemaReplyModel()
+    llm = schema_reply_model()
     planner = ReActPlanner(llm, ToolRegistry(), reply_format=ReplyFormat.KEY_VALUE)
     assert planner._call_path().constrained
     agent = _agent_over(planner)
@@ -2949,12 +2944,12 @@ def test_a_key_value_planner_on_a_constrained_path_records_key_value(tmp_path):
     path = tmp_path / "agent.json"
     save_agent_config(agent, str(path))
     assert json.loads(path.read_text())["agent"]["reply_format"] == "key_value"
-    loaded = load_agent(str(path), SchemaReplyModel())
+    loaded = load_agent(str(path), schema_reply_model())
     assert loaded.planner.reply_format is ReplyFormat.KEY_VALUE
 
 
 def test_a_hand_edited_key_value_document_with_a_count_above_1_is_refused(tmp_path):
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     planner = ReActPlanner(llm, ToolRegistry(), reply_format=ReplyFormat.KEY_VALUE)
     path = tmp_path / "agent.json"
     save_agent_config(_agent_over(planner), str(path))
@@ -2971,7 +2966,7 @@ def test_a_hand_edited_key_value_document_with_a_count_above_1_is_refused(tmp_pa
 
 
 def test_a_count_4_planner_round_trips_its_count(tmp_path):
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     agent = _agent_over(ReActPlanner(llm, ToolRegistry(), max_actions_per_turn=4))
     path = tmp_path / "agent.json"
     save_agent_config(agent, str(path))
@@ -2988,7 +2983,7 @@ def test_a_count_4_planner_round_trips_its_count(tmp_path):
 
 
 def test_a_default_planner_agent_records_one_action_per_turn():
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     config = _export_config(_agent_over(ReActPlanner(llm, ToolRegistry())))
     assert config["agent"]["planner_type"] == "ReActPlanner"
     assert config["agent"]["reply_format"] == "json_action"
@@ -3011,7 +3006,7 @@ def test_a_capture_naming_a_removed_field_is_refused(field, value):
 
 
 def test_a_planner_that_states_no_count_records_no_count_and_no_reply_format():
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     registry = ToolRegistry()
     agent = SimpleAgent(
         llm,
@@ -3028,7 +3023,7 @@ def test_a_planner_that_states_no_count_records_no_count_and_no_reply_format():
 def test_the_export_reads_the_count_from_the_planner_not_the_agent_ceiling():
     from fairlib.core.config import settings_overlay
 
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     registry = ToolRegistry()
     with settings_overlay({"limits.agent.max_actions_per_turn_ceiling": 3}):
         agent = SimpleAgent(
@@ -3071,7 +3066,7 @@ class _FixedCountPlanner(_RegistryPlanner):
 
 
 def _round_trip(planner_class, tmp_path):
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     registry = ToolRegistry()
     source = SimpleAgent(
         llm,
@@ -3140,7 +3135,7 @@ def _team_document(manager_agent: dict) -> dict:
 def test_a_manager_built_at_four_reloads_at_four(tmp_path):
     from fairlib.modules.agent.worker_manager import build_worker_manager
 
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     manager = build_worker_manager(llm, [_alpha_worker(llm)], max_actions_per_turn=4)
     path = tmp_path / "team.json"
     save_multi_agent_config(manager, str(path))
@@ -3158,7 +3153,7 @@ def test_a_manager_document_with_no_count_builds_the_settings_count():
     from fairlib.core.config import settings
 
     document = parse_multi_agent_document(_team_document({"tools": []}))
-    manager = AgentFactory(_mock_llm()).from_multi_document(document)
+    manager = AgentFactory(ChatModel(ScriptedAdapter([]))).from_multi_document(document)
     assert type(manager.planner) is ReActPlanner
     assert manager.planner.reply_format is ReplyFormat.JSON_ACTION
     count = settings.tool_dispatch.max_actions_per_turn
@@ -3173,7 +3168,7 @@ def test_a_manager_document_recording_key_value_is_refused():
         _team_document({"tools": [], "reply_format": "key_value"})
     )
     with pytest.raises(ConfigurationError, match="manager.agent.reply_format"):
-        AgentFactory(_mock_llm()).from_multi_document(document)
+        AgentFactory(ChatModel(ScriptedAdapter([]))).from_multi_document(document)
 
 
 @pytest.mark.parametrize("loader", ["load_agent", "load_prompts_into_agent"])
@@ -3181,7 +3176,7 @@ def test_an_edited_rendered_section_is_not_what_load_uses(tmp_path, loader):
     """prompts.rendered is the prompt the model saw, kept for reading and
     diffing; load builds the prompt from prompts.content, so an edit to the
     rendered text never reaches the loaded agent."""
-    llm = _mock_llm()
+    llm = ChatModel(ScriptedAdapter([]))
     registry = ToolRegistry()
     planner = ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE)
     planner.prompt_builder.role_definition = RoleDefinition("Content role.")

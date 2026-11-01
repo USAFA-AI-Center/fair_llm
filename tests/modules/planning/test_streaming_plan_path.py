@@ -9,8 +9,7 @@ exactly one end per start) and every terminal outcome.
 """
 
 import asyncio
-from types import SimpleNamespace
-from typing import AsyncGenerator, Generator, List, Optional
+from typing import Any, AsyncGenerator, List, Optional
 
 import pytest
 
@@ -25,13 +24,18 @@ from fairlib.core.events import (
     StreamFinishReason,
     StreamSource,
 )
-from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import FinalAnswer, Message
+from fairlib.core.model_events import (
+    ModelFinished,
+    ModelRequest,
+    TextDelta,
+    ThinkingDelta,
+)
 from fairlib.core.streaming import consume_model_stream
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import ModelCapabilities, ModelDescription, ReplyFormat
+from fairlib.core.types import ModelDescription, ReplyFormat
 from fairlib.modules.planning.react_planner import ReActPlanner
+from tests.fake_adapter import FakeAdapter
 
 KV_COMPLETION = (
     "Thought: I know the answer.\n"
@@ -41,73 +45,48 @@ KV_COMPLETION = (
 )
 
 
-class StreamStubModel(AbstractChatModel):
-    """Scripted chat model: each astream call plays one delta script.
+def stream_stub(
+    *,
+    scripts: Optional[List[List[object]]] = None,
+    astream_error: Optional[Exception] = None,
+    response_text: str = KV_COMPLETION,
+    hang_after_first: bool = False,
+) -> FakeAdapter:
+    """An adapter whose each stream plays one delta script.
 
-    A script entry that is a string becomes a delta Message; an entry
-    that is an exception instance is raised at that point in the stream.
-    astream_error, when set, is raised before the first chunk of every
-    stream. ainvoke returns response_text and counts its calls.
+    A script entry that is a string becomes a TextDelta; an entry that is an
+    exception instance is raised at that point in the stream. astream_error, when
+    set, is raised before the first delta of every stream. A call that does not
+    stream answers response_text.
     """
+    played = scripts if scripts is not None else [[KV_COMPLETION]]
 
-    def __init__(
-        self,
-        *,
-        scripts: Optional[List[List[object]]] = None,
-        astream_error: Optional[BaseException] = None,
-        response_text: str = KV_COMPLETION,
-        hang_after_first: bool = False,
-    ):
-        self.scripts = scripts if scripts is not None else [[KV_COMPLETION]]
-        self.astream_error = astream_error
-        self.response_text = response_text
-        self.hang_after_first = hang_after_first
-        self.astream_calls = 0
-        self.ainvoke_calls = 0
-
-    def invoke(self, messages, **kwargs):
-        return Message.assistant(self.response_text)
-
-    async def ainvoke(self, messages, **kwargs):
-        self.ainvoke_calls += 1
-        return Message.assistant(self.response_text)
-
-    def stream(self, messages, **kwargs) -> Generator[Message, None, None]:
-        yield Message.assistant(self.response_text)
-
-    async def astream(self, messages, **kwargs) -> AsyncGenerator[Message, None]:
-        self.astream_calls += 1
-        if self.astream_error is not None:
-            raise self.astream_error
-        script = self.scripts[min(self.astream_calls - 1, len(self.scripts) - 1)]
+    async def answer(request: ModelRequest) -> AsyncGenerator[object, None]:
+        if not adapter.streamed[-1]:
+            yield ModelFinished(Message.assistant(response_text))
+            return
+        if astream_error is not None:
+            raise astream_error
+        streams = adapter.streamed.count(True)
         first = True
-        for entry in script:
-            if isinstance(entry, BaseException):
+        for entry in played[min(streams - 1, len(played) - 1)]:
+            if isinstance(entry, Exception):
                 raise entry
-            yield Message.assistant(entry)
-            if first and self.hang_after_first:
+            yield TextDelta(entry)
+            if first and hang_after_first:
                 first = False
                 await asyncio.Event().wait()
+        yield ModelFinished(Message.assistant(""))
 
-    def get_model_capabilities(self) -> ModelCapabilities:
-        return ModelCapabilities(
-            streaming=True,
-            tool_calling=False,
-            vision=False,
-            max_context_window=None,
-            generation_options=frozenset(GENERATION_OPTION_NAMES),
-            tool_results=False,
-            max_stop_sequences=None,
-            guaranteed_concurrent_calls=None,
-        )
+    adapter = FakeAdapter(
+        answer, description=ModelDescription("stream_stub_model", "stub", "mal", {})
+    )
+    return adapter
 
-    def describe_config(self) -> ModelDescription:
-        return ModelDescription(
-            adapter="StreamStubModel",
-            model_name="stub",
-            provider="mal",
-            adapter_kwargs={},
-        )
+
+def stream_stub_model(**script: Any) -> ChatModel:
+    """A ChatModel over stream_stub, for a test that reads nothing it recorded."""
+    return ChatModel(stream_stub(**script))
 
 
 def make_planner(llm, *, stream=True, bus=None):
@@ -136,7 +115,8 @@ def split(events, event_type):
 
 @pytest.mark.asyncio
 async def test_stream_off_by_default_uses_ainvoke_and_emits_no_stream_events():
-    llm = StreamStubModel()
+    adapter = stream_stub()
+    llm = ChatModel(adapter)
     bus = AgentEventBus()
     events = collect_stream_events(bus)
     planner = make_planner(llm, stream=None, bus=bus)
@@ -144,8 +124,8 @@ async def test_stream_off_by_default_uses_ainvoke_and_emits_no_stream_events():
     result = await planner.aplan([], "hi")
 
     assert isinstance(result, FinalAnswer)
-    assert llm.ainvoke_calls == 1
-    assert llm.astream_calls == 0
+    assert adapter.streamed.count(False) == 1
+    assert adapter.streamed.count(True) == 0
     assert events == []
 
 
@@ -154,30 +134,32 @@ async def test_explicit_stream_beats_settings_default(monkeypatch):
     from fairlib.core.config import settings
 
     monkeypatch.setattr(settings.streaming, "enabled", True)
-    llm = StreamStubModel()
+    adapter = stream_stub()
+    llm = ChatModel(adapter)
     planner = make_planner(llm, stream=False)
 
     await planner.aplan([], "hi")
 
-    assert llm.astream_calls == 0
-    assert llm.ainvoke_calls == 1
+    assert adapter.streamed.count(True) == 0
+    assert adapter.streamed.count(False) == 1
 
 
 @pytest.mark.asyncio
 async def test_stream_accumulates_and_parses_identically():
     deltas = [KV_COMPLETION[i : i + 7] for i in range(0, len(KV_COMPLETION), 7)]
-    llm = StreamStubModel(scripts=[deltas])
+    adapter = stream_stub(scripts=[deltas])
+    llm = ChatModel(adapter)
     bus = AgentEventBus()
     collect_stream_events(bus)
     planner = make_planner(llm, bus=bus)
 
     streamed = await planner.aplan([], "hi")
-    baseline = await make_planner(StreamStubModel(), stream=False).aplan([], "hi")
+    baseline = await make_planner(stream_stub_model(), stream=False).aplan([], "hi")
 
     assert isinstance(streamed, FinalAnswer)
     assert streamed.text == baseline.text
-    assert llm.astream_calls == 1
-    assert llm.ainvoke_calls == 0
+    assert adapter.streamed.count(True) == 1
+    assert adapter.streamed.count(False) == 0
 
 
 @pytest.mark.asyncio
@@ -187,7 +169,7 @@ async def test_stream_event_shapes():
         "Action:\ntool_name: final_answer\n",
         'tool_input: {"text": "ok"}\n',
     ]
-    llm = StreamStubModel(scripts=[deltas])
+    llm = stream_stub_model(scripts=[deltas])
     bus = AgentEventBus()
     events = collect_stream_events(bus)
     planner = make_planner(llm, bus=bus)
@@ -215,7 +197,7 @@ async def test_stream_event_shapes():
 
 @pytest.mark.asyncio
 async def test_step_is_none_when_kwarg_omitted():
-    llm = StreamStubModel()
+    llm = stream_stub_model()
     bus = AgentEventBus()
     events = collect_stream_events(bus)
     planner = make_planner(llm, bus=bus)
@@ -229,16 +211,17 @@ async def test_step_is_none_when_kwarg_omitted():
 async def test_notimplemented_before_the_first_chunk_is_an_ordinary_failure():
     # A model with no native stream yields one chunk, so nothing reads this as
     # a request to call the model some other way.
-    llm = StreamStubModel(astream_error=NotImplementedError("no streaming"))
+    adapter = stream_stub(astream_error=NotImplementedError("no streaming"))
+    llm = ChatModel(adapter)
     bus = AgentEventBus()
     events = collect_stream_events(bus)
     planner = make_planner(llm, bus=bus)
 
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(DegradedResponse):
         await planner.aplan([], "hi")
 
     assert events == []
-    assert llm.ainvoke_calls == 0
+    assert adapter.streamed.count(False) == 0
 
 
 @pytest.mark.asyncio
@@ -263,7 +246,8 @@ async def test_pre_first_chunk_failure_emits_nothing_and_propagates():
     # A DegradedResponse before any chunk (auth failure, connection
     # refused) means the stream never opened: zero events, typed error
     # propagates.
-    llm = StreamStubModel(astream_error=DegradedResponse("auth failed"))
+    adapter = stream_stub(astream_error=DegradedResponse("auth failed"))
+    llm = ChatModel(adapter)
     bus = AgentEventBus()
     events = collect_stream_events(bus)
     planner = make_planner(llm, bus=bus)
@@ -272,29 +256,30 @@ async def test_pre_first_chunk_failure_emits_nothing_and_propagates():
         await planner.aplan([], "hi")
 
     assert events == []
-    assert llm.ainvoke_calls == 0
+    assert adapter.streamed.count(False) == 0
 
 
 @pytest.mark.asyncio
-async def test_notimplemented_after_first_chunk_propagates():
-    llm = StreamStubModel(scripts=[["partial ", NotImplementedError("late")]])
+async def test_notimplemented_after_first_chunk_is_typed_and_ends_the_stream():
+    adapter = stream_stub(scripts=[["partial ", NotImplementedError("late")]])
+    llm = ChatModel(adapter)
     bus = AgentEventBus()
     events = collect_stream_events(bus)
     planner = make_planner(llm, bus=bus)
 
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(DegradedResponse):
         await planner.aplan([], "hi")
 
-    assert llm.ainvoke_calls == 0
+    assert adapter.streamed.count(False) == 0
     ends = split(events, ModelStreamEndEvent)
     assert len(ends) == 1
-    assert ends[0].finish_reason is StreamFinishReason.ERROR
+    assert ends[0].finish_reason is StreamFinishReason.DEGRADED
     assert ends[0].chunk_count == 1
 
 
 @pytest.mark.asyncio
 async def test_midstream_degraded_discards_partial_and_raises():
-    llm = StreamStubModel(scripts=[["partial ", DegradedResponse("boom")]])
+    llm = stream_stub_model(scripts=[["partial ", DegradedResponse("boom")]])
     bus = AgentEventBus()
     events = collect_stream_events(bus)
     planner = make_planner(llm, bus=bus)
@@ -311,7 +296,7 @@ async def test_midstream_degraded_discards_partial_and_raises():
 
 @pytest.mark.asyncio
 async def test_empty_stream_emits_end_then_parse_error():
-    llm = StreamStubModel(scripts=[[]])
+    llm = stream_stub_model(scripts=[[]])
     bus = AgentEventBus()
     events = collect_stream_events(bus)
     planner = make_planner(llm, bus=bus)
@@ -336,7 +321,7 @@ async def test_empty_deltas_are_skipped_without_index_gaps():
         "",
         'Action:\ntool_name: final_answer\ntool_input: {"text": "ok"}\n',
     ]
-    llm = StreamStubModel(scripts=[deltas])
+    llm = stream_stub_model(scripts=[deltas])
     bus = AgentEventBus()
     events = collect_stream_events(bus)
     planner = make_planner(llm, bus=bus)
@@ -352,7 +337,7 @@ async def test_empty_deltas_are_skipped_without_index_gaps():
 
 @pytest.mark.asyncio
 async def test_cancellation_mid_stream_emits_end_and_propagates():
-    llm = StreamStubModel(scripts=[["partial ", "never seen"]], hang_after_first=True)
+    llm = stream_stub_model(scripts=[["partial ", "never seen"]], hang_after_first=True)
     bus = AgentEventBus()
     events = collect_stream_events(bus)
     planner = make_planner(llm, bus=bus)
@@ -361,7 +346,7 @@ async def test_cancellation_mid_stream_emits_end_and_propagates():
     await asyncio.sleep(0.05)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
-        await task
+        await asyncio.wait_for(task, 5)
 
     ends = split(events, ModelStreamEndEvent)
     assert len(ends) == 1
@@ -371,30 +356,29 @@ async def test_cancellation_mid_stream_emits_end_and_propagates():
 
 @pytest.mark.asyncio
 async def test_no_bus_bound_still_streams_and_parses():
-    llm = StreamStubModel()
+    adapter = stream_stub()
+    llm = ChatModel(adapter)
     planner = make_planner(llm, bus=None)
 
     result = await planner.aplan([], "hi")
 
     assert isinstance(result, FinalAnswer)
-    assert llm.astream_calls == 1
+    assert adapter.streamed.count(True) == 1
 
 
-class _NoneChunkModel(StreamStubModel):
-    """Yields a malformed None chunk mid-stream; records finalization."""
+def _closing_adapter(entries: List[object]) -> tuple[FakeAdapter, List[bool]]:
+    """An adapter that yields entries as they are, and the list its close appends to."""
+    closed: List[bool] = []
 
-    def __init__(self, entries):
-        super().__init__()
-        self.entries = entries
-        self.finalized = False
-
-    async def astream(self, messages, **kwargs):
-        self.astream_calls += 1
+    async def answer(request: ModelRequest) -> AsyncGenerator[object, None]:
         try:
-            for entry in self.entries:
+            for entry in entries:
                 yield entry
+            yield ModelFinished(Message.assistant(""))
         finally:
-            self.finalized = True
+            closed.append(True)
+
+    return FakeAdapter(answer), closed
 
 
 @pytest.mark.asyncio
@@ -404,41 +388,34 @@ async def test_none_chunk_fails_loudly_and_closes_the_generator():
     # a typed AdapterError (a malformed provider chunk is an adapter
     # failure a caller routes by type), and the abandoned generator is
     # finalized (aclose), so adapter cleanup runs.
-    llm = _NoneChunkModel(
-        [
-            Message.assistant("a"),
-            None,
-            Message.assistant("b"),
-        ]
-    )
+    adapter, closed = _closing_adapter([TextDelta("a"), None, TextDelta("b")])
+    llm = ChatModel(adapter)
     bus = AgentEventBus()
     events = collect_stream_events(bus)
     planner = make_planner(llm, bus=bus)
 
-    with pytest.raises(AdapterError) as excinfo:
+    with pytest.raises(AdapterError, match="NoneType"):
         await planner.aplan([], "hi")
-    assert "None" in (excinfo.value.raw_output or "")
 
     ends = split(events, ModelStreamEndEvent)
     assert len(ends) == 1
     assert ends[0].finish_reason is StreamFinishReason.ERROR
     assert ends[0].chunk_count == 1
-    assert llm.finalized is True
+    assert closed == [True]
 
 
 @pytest.mark.asyncio
 async def test_non_text_content_chunk_is_skipped_mid_stream():
-    # A conforming chunk OBJECT whose content is not text is skipped
-    # without an index gap - only a None chunk object fails loudly.
-    llm = _NoneChunkModel(
+    # A chunk whose content is not text, the model's reasoning here, is skipped
+    # without an index gap.
+    adapter, _closed = _closing_adapter(
         [
-            Message.assistant("Thought: done\n"),
-            SimpleNamespace(text=None),
-            Message.assistant(
-                'Action:\ntool_name: final_answer\ntool_input: {"text": "ok"}\n'
-            ),
+            TextDelta("Thought: done\n"),
+            ThinkingDelta("reasoning"),
+            TextDelta('Action:\ntool_name: final_answer\ntool_input: {"text": "ok"}\n'),
         ]
     )
+    llm = ChatModel(adapter)
     bus = AgentEventBus()
     events = collect_stream_events(bus)
     planner = make_planner(llm, bus=bus)
@@ -457,7 +434,7 @@ async def test_concurrent_streams_get_unique_ids():
     events = collect_stream_events(bus)
     planners = [
         make_planner(
-            StreamStubModel(scripts=[[KV_COMPLETION[:i], KV_COMPLETION[i:]]]), bus=bus
+            stream_stub_model(scripts=[[KV_COMPLETION[:i], KV_COMPLETION[i:]]]), bus=bus
         )
         for i in (5, 9, 13)
     ]

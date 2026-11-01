@@ -9,20 +9,15 @@ model received on each follow-up step.
 from __future__ import annotations
 
 import json
-from typing import Any, List
 
 import pytest
 
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ToolInvocationError
-from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.tools import AbstractTool
-from fairlib.core.message import Message
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
-    ModelCapabilities,
-    ModelDescription,
     ReplyFormat,
     SideEffect,
     StringInput,
@@ -32,6 +27,7 @@ from fairlib.core.types import (
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
+from tests.fake_adapter import FakeAdapter, fake_capabilities
 
 
 def _turn(tool_name: str, tool_input: dict) -> str:
@@ -39,47 +35,6 @@ def _turn(tool_name: str, tool_input: dict) -> str:
         f"Thought: next step\nAction:\ntool_name: {tool_name}\n"
         f"tool_input: {json.dumps(tool_input)}\n"
     )
-
-
-class _RecordingModel(AbstractChatModel):
-    """Plays scripted completions and records each call's messages."""
-
-    def __init__(self, replies: List[str]) -> None:
-        self.replies = replies
-        self.calls: List[List[Message]] = []
-
-    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        self.calls.append(list(messages))
-        return Message.assistant(self.replies[len(self.calls) - 1])
-
-    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        return self.invoke(messages)
-
-    def stream(self, messages: List[Message], **kwargs: Any):
-        yield self.invoke(messages)
-
-    async def astream(self, messages: List[Message], **kwargs: Any):
-        yield self.invoke(messages)
-
-    def get_model_capabilities(self) -> ModelCapabilities:
-        return ModelCapabilities(
-            streaming=False,
-            tool_calling=False,
-            vision=False,
-            max_context_window=None,
-            generation_options=frozenset(GENERATION_OPTION_NAMES),
-            tool_results=False,
-            max_stop_sequences=None,
-            guaranteed_concurrent_calls=None,
-        )
-
-    def describe_config(self) -> ModelDescription:
-        return ModelDescription(
-            adapter="recording",
-            model_name="recording",
-            provider="test",
-            adapter_kwargs={},
-        )
 
 
 def _tool(tool_name: str, *, fails: bool) -> AbstractTool:
@@ -103,13 +58,15 @@ async def test_follow_up_prompts_claim_no_success_after_a_failed_call():
     registry = ToolRegistry()
     registry.register_tool(_tool("probe", fails=False))
     registry.register_tool(_tool("check", fails=True))
-    llm = _RecordingModel(
+    adapter = FakeAdapter(
         [
             _turn("probe", {"input": "x"}),
             _turn("check", {"input": "x"}),
             _turn("final_answer", {"text": "The check still fails."}),
-        ]
+        ],
+        capabilities=fake_capabilities(streaming=False),
     )
+    llm = ChatModel(adapter)
     planner = ReActPlanner(
         llm, registry, reply_format=ReplyFormat.KEY_VALUE, stream=False
     )
@@ -123,9 +80,9 @@ async def test_follow_up_prompts_claim_no_success_after_a_failed_call():
     answer = await agent.arun("Run the probe, then the check.")
 
     assert answer == "The check still fails."
-    assert len(llm.calls) == 3
-    after_success = llm.calls[1][-1]
-    after_failure = llm.calls[2][-1]
+    assert len(adapter.requests) == 3
+    after_success = adapter.requests[1].messages[-1]
+    after_failure = adapter.requests[2].messages[-1]
     assert after_success.role == after_failure.role == "user"
     # The follow-up turn joins the observation with the continuation; the
     # continuation is the same whatever the last call did, and it never
@@ -138,4 +95,4 @@ async def test_follow_up_prompts_claim_no_success_after_a_failed_call():
     )
     assert "successful" not in continuation.lower()
     # The failure itself reaches the model through its observation.
-    assert any("the check failed" in m.text for m in llm.calls[2])
+    assert any("the check failed" in m.text for m in adapter.requests[2].messages)

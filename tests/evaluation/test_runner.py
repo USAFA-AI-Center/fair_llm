@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import json
 import os
 import time
@@ -14,6 +13,7 @@ from typing import Any, List, Optional
 import pytest
 
 from fairlib.conformance import AgentBuilderCase, CheckerCase, check_conformance
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import (
     ConfigurationError,
     DegradedResponse,
@@ -21,10 +21,7 @@ from fairlib.core.errors import (
 )
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.interfaces.agent import AbstractAgent
-from fairlib.core.interfaces.llm import (
-    AbstractChatModel,
-)
-from fairlib.core.message import DoneReason, Message, Usage
+from fairlib.core.message import DoneReason
 from fairlib.core.session_records import InputRequest, NeedsInput
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
@@ -41,15 +38,16 @@ from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
 from tests.dispatching import dispatch_one
 from tests.evaluation.conftest import (
-    ScriptedChatModel,
     _call,
     _deadline,
-    _DeclaringScriptedModel,
+    _declaring_scripted_model,
     _final,
+    scripted_adapter,
+    scripted_chat_model,
 )
 
 
-def _calculator_agent(llm: AbstractChatModel) -> AbstractAgent:
+def _calculator_agent(llm: ChatModel) -> AbstractAgent:
     registry = ToolRegistry()
     registry.register_tool(SafeCalculatorTool())
     return SimpleAgent(
@@ -66,7 +64,7 @@ def _calculator_agent(llm: AbstractChatModel) -> AbstractAgent:
 class CalculatorBuilder:
     """Builds a key-value ReActPlanner agent over the calculator, on its own bus."""
 
-    def __init__(self, llm: AbstractChatModel) -> None:
+    def __init__(self, llm: ChatModel) -> None:
         self.llm = llm
 
     async def __call__(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
@@ -86,7 +84,7 @@ def _lines(path: Path) -> List[dict]:
 
 
 def test_a_cell_reads_every_count_from_its_event(tmp_path: Path) -> None:
-    llm = ScriptedChatModel(["no labels at all", _call("100 - 3 * 17"), _final("49")])
+    llm = scripted_chat_model(["no labels at all", _call("100 - 3 * 17"), _final("49")])
     cell = _run(llm, [task_by_id("T01")], tmp_path)
 
     directory = cell_directory(tmp_path, "scripted")
@@ -145,7 +143,7 @@ def test_a_cell_reads_every_count_from_its_event(tmp_path: Path) -> None:
 
 
 def test_a_failing_tool_counts_as_a_tool_error(tmp_path: Path) -> None:
-    llm = ScriptedChatModel([_call("10 / 0"), _call("10 / 2"), _final("5")])
+    llm = scripted_chat_model([_call("10 / 0"), _call("10 / 2"), _final("5")])
     cell = _run(llm, [task_by_id("T17")], tmp_path)
     (result,) = cell.tasks
     assert result.success
@@ -154,7 +152,7 @@ def test_a_failing_tool_counts_as_a_tool_error(tmp_path: Path) -> None:
 
 
 def test_a_wrong_answer_is_a_miss_not_an_error(tmp_path: Path) -> None:
-    llm = ScriptedChatModel([_final("48")])
+    llm = scripted_chat_model([_final("48")])
     (result,) = _run(llm, [task_by_id("T01")], tmp_path).tasks
     assert result.success is False
     assert result.error_type is None
@@ -162,12 +160,13 @@ def test_a_wrong_answer_is_a_miss_not_an_error(tmp_path: Path) -> None:
 
 def test_a_provider_failure_is_a_gap_rerun_once(tmp_path: Path) -> None:
     down = DegradedResponse.classify(ConnectionError("down"), provider="fake")
-    llm = ScriptedChatModel([down])
+    adapter = scripted_adapter([down])
+    llm = ChatModel(adapter, capture_rendered_prompt=True)
     (result,) = _run(llm, [task_by_id("T01")], tmp_path).tasks
     assert result.gap
     assert result.success is False
     assert result.error_type == "DegradedResponse"
-    assert llm.calls == 2
+    assert len(adapter.requests) == 2
     (row,) = _lines(cell_directory(tmp_path, "scripted") / "tasks.jsonl")
     assert row["gap"] is True
 
@@ -200,12 +199,13 @@ def test_only_an_operational_failure_is_a_gap(
 ) -> None:
     _record_sleeps(monkeypatch)
     failure = DegradedResponse.for_kind(kind, "failed", provider="fake")
-    llm = ScriptedChatModel([failure, failure])
+    adapter = scripted_adapter([failure, failure])
+    llm = ChatModel(adapter, capture_rendered_prompt=True)
     (result,) = _run(llm, [task_by_id("T01")], tmp_path).tasks
     assert result.success is False
     assert result.degraded >= 1
     assert result.gap is _GAP_BY_KIND[kind]
-    assert llm.calls == (2 if _GAP_BY_KIND[kind] else 1)
+    assert len(adapter.requests) == (2 if _GAP_BY_KIND[kind] else 1)
     (row,) = _lines(cell_directory(tmp_path, "scripted") / "tasks.jsonl")
     assert row["gap"] is _GAP_BY_KIND[kind]
 
@@ -226,7 +226,7 @@ def test_an_adopters_overlay_is_live_during_the_build_and_restored_after(
     with settings_overlay({"llm.timeout": 77}):
         asyncio.run(
             arun_cell(
-                Probe(ScriptedChatModel([_final("49")])),
+                Probe(scripted_chat_model([_final("49")])),
                 [task_by_id("T01")],
                 out_dir=tmp_path,
                 label="variant",
@@ -307,7 +307,7 @@ def test_a_tool_that_declares_no_capability_is_granted_by_name(
 
 
 def test_each_call_holds_the_step_event_of_its_own_step(tmp_path: Path) -> None:
-    llm = ScriptedChatModel([_call("100 - 3 * 17"), _final("49")])
+    llm = scripted_chat_model([_call("100 - 3 * 17"), _final("49")])
     _run(llm, [task_by_id("T01")], tmp_path)
     calls = _lines(cell_directory(tmp_path, "scripted") / "calls.jsonl")
     steps = [
@@ -328,7 +328,7 @@ def test_a_schema_refused_input_counts_as_refused_not_as_a_tool_error(
         "Thought: compute\nAction:\ntool_name: safe_calculator\n"
         'tool_input: {"formula": "1 + 1"}'
     )
-    llm = ScriptedChatModel([refused, _final("48")])
+    llm = scripted_chat_model([refused, _final("48")])
     (result,) = _run(llm, [task_by_id("T01")], tmp_path).tasks
     assert result.refused_inputs == 1
     assert result.tool_errors == 0
@@ -359,7 +359,7 @@ def test_a_provider_failure_then_success_keeps_both_attempts(
     tmp_path: Path, monkeypatch
 ) -> None:
     slept = _record_sleeps(monkeypatch)
-    llm = ScriptedChatModel([_rate_limited(2.5), _final("49")])
+    llm = scripted_chat_model([_rate_limited(2.5), _final("49")])
     (result,) = _run(llm, [task_by_id("T01")], tmp_path).tasks
     assert result.success is True
     assert result.gap is False
@@ -376,27 +376,30 @@ def test_a_provider_wait_is_capped(tmp_path: Path, monkeypatch) -> None:
     from fairlib.evaluation.runner import MAX_RERUN_WAIT_SECONDS
 
     slept = _record_sleeps(monkeypatch)
-    llm = ScriptedChatModel([_rate_limited(10_000.0), _final("49")])
+    llm = scripted_chat_model([_rate_limited(10_000.0), _final("49")])
     _run(llm, [task_by_id("T01")], tmp_path)
     assert slept == [MAX_RERUN_WAIT_SECONDS]
 
 
 def test_task_delay_paces_between_tasks_only(tmp_path: Path, monkeypatch) -> None:
     slept = _record_sleeps(monkeypatch)
-    llm = ScriptedChatModel([_final("49")])
+    llm = scripted_chat_model([_final("49")])
     _run(llm, [task_by_id("T01"), task_by_id("T02")], tmp_path, task_delay_seconds=1.5)
     assert slept == [1.5]
 
 
-class _SilentScriptedModel(ScriptedChatModel):
-    def _emit_request(self, messages, roles, rendered=None) -> None:
+class _SilentScriptedModel(ChatModel):
+    def _emit_request(self, *args: Any, **kwargs: Any) -> None:
         return None
 
 
 def test_a_model_that_publishes_no_request_event_gets_one_record_per_call(
     tmp_path: Path,
 ) -> None:
-    llm = _SilentScriptedModel([_call("100 - 3 * 17"), _final("49")])
+    llm = _SilentScriptedModel(
+        scripted_adapter([_call("100 - 3 * 17"), _final("49")]),
+        capture_rendered_prompt=True,
+    )
     _run(llm, [task_by_id("T01")], tmp_path)
     calls = _lines(cell_directory(tmp_path, "scripted") / "calls.jsonl")
     assert len(calls) == 2
@@ -412,7 +415,7 @@ def test_a_checker_that_raises_is_a_miss_with_the_error_recorded(
     task = TaskSpec(
         task_id="T01", prompt="anything", check=broken, tools=("safe_calculator",)
     )
-    (result,) = _run(ScriptedChatModel([_final("49")]), [task], tmp_path).tasks
+    (result,) = _run(scripted_chat_model([_final("49")]), [task], tmp_path).tasks
     assert result.success is False
     assert result.error_type == "OSError"
 
@@ -424,19 +427,17 @@ def test_a_builder_error_aborts_the_cell(tmp_path: Path) -> None:
 
     with pytest.raises(ConfigurationError, match="builder is wrong"):
         _run_with(
-            Broken(ScriptedChatModel([_final("49")])), [task_by_id("T01")], tmp_path
+            Broken(scripted_chat_model([_final("49")])), [task_by_id("T01")], tmp_path
         )
 
 
-class _SlowScriptedModel(ScriptedChatModel):
-    async def ainvoke(self, messages, **kwargs):
-        await asyncio.sleep(5)
-        return await super().ainvoke(messages, **kwargs)
+async def _slow_call(index: int) -> None:
+    await asyncio.sleep(5)
 
 
 def test_a_task_past_its_deadline_is_a_timed_out_miss(tmp_path: Path) -> None:
     (result,) = _run(
-        _SlowScriptedModel([_final("49")]),
+        scripted_chat_model([_final("49")], before=_slow_call),
         [task_by_id("T01")],
         tmp_path,
         task_timeout_seconds=0.2,
@@ -459,7 +460,7 @@ def test_a_builder_past_the_bound_stops_the_cell_naming_the_bound(
         asyncio.run(
             asyncio.wait_for(
                 arun_cell(
-                    _HungBuilder(ScriptedChatModel([_final("49")])),
+                    _HungBuilder(scripted_chat_model([_final("49")])),
                     [task_by_id("T01")],
                     out_dir=tmp_path,
                     label="scripted",
@@ -480,7 +481,7 @@ def test_a_builders_own_timeout_error_is_wrapped_and_does_not_blame_the_bound(
 
     with pytest.raises(ConfigurationError) as caught:
         _run_with(
-            TimesOutOnItsOwn(ScriptedChatModel([_final("49")])),
+            TimesOutOnItsOwn(scripted_chat_model([_final("49")])),
             [task_by_id("T01")],
             tmp_path,
             task_timeout_seconds=30.0,
@@ -509,7 +510,7 @@ def test_a_checker_past_the_bound_is_a_recorded_miss_and_the_cell_goes_on(
     cell = asyncio.run(
         asyncio.wait_for(
             arun_cell(
-                CalculatorBuilder(ScriptedChatModel([_final("49"), _final("50")])),
+                CalculatorBuilder(scripted_chat_model([_final("49"), _final("50")])),
                 tasks,
                 out_dir=tmp_path,
                 label="scripted",
@@ -536,7 +537,7 @@ def test_a_checker_stuck_in_a_thread_is_a_miss_and_the_cell_moves_on(
 
     task = TaskSpec(task_id="T01", prompt="anything", check=blocks_in_a_thread)
     (result,) = _run(
-        ScriptedChatModel([_final("49")]),
+        scripted_chat_model([_final("49")]),
         [task],
         tmp_path,
         task_timeout_seconds=1.0,
@@ -679,32 +680,35 @@ class _LyingError(Exception):
 def test_an_error_that_claims_to_be_a_degraded_response_is_a_miss(
     tmp_path: Path,
 ) -> None:
-    llm = ScriptedChatModel([_LyingError("pretend")])
+    adapter = scripted_adapter([_LyingError("pretend")])
+    llm = ChatModel(adapter, capture_rendered_prompt=True)
     (result,) = _run(llm, [task_by_id("T01")], tmp_path).tasks
     assert result.success is False
     assert result.gap is False
     assert result.attempts == 1
-    assert llm.calls == 1
+    assert len(adapter.requests) == 1
 
 
 def test_a_timed_out_task_keeps_the_calls_recorded_before_its_deadline(
     tmp_path: Path,
 ) -> None:
-    class _SlowSecondCall(ScriptedChatModel):
-        async def ainvoke(self, messages, **kwargs):
-            if self.calls >= 1:
-                await asyncio.sleep(5)
-            return await super().ainvoke(messages, **kwargs)
+    async def slow_second_call(index: int) -> None:
+        if index >= 1:
+            await asyncio.sleep(5)
 
     (result,) = _run(
-        _SlowSecondCall([_call("100 - 3 * 17"), _final("49")]),
+        scripted_chat_model(
+            [_call("100 - 3 * 17"), _final("49")], before=slow_second_call
+        ),
         [task_by_id("T01")],
         tmp_path,
         task_timeout_seconds=0.5,
     ).tasks
     assert result.error_type == "TimeoutError"
-    assert result.model_calls == 1
+    # The second call opened and never finished, so it counts as a call too.
+    assert result.model_calls == 2
     calls = _lines(cell_directory(tmp_path, "scripted") / "calls.jsonl")
+    assert calls[1]["invocation"]["payload"]["outcome"] == "failed"
     assert calls[0]["invocation"]["payload"]["outcome"] == "completed"
     assert any(e["event_type"] == "ToolCallPostEvent" for e in calls[0]["events"])
 
@@ -713,7 +717,7 @@ def test_a_degraded_call_is_recorded_on_its_call_with_its_retry_after(
     tmp_path: Path, monkeypatch
 ) -> None:
     _record_sleeps(monkeypatch)
-    llm = ScriptedChatModel([_rate_limited(2.5), _final("49")])
+    llm = scripted_chat_model([_rate_limited(2.5), _final("49")])
     _run(llm, [task_by_id("T01")], tmp_path)
     calls = _lines(cell_directory(tmp_path, "scripted") / "calls.jsonl")
     first = [call for call in calls if call["attempt"] == 1]
@@ -759,18 +763,16 @@ def test_an_interrupted_rerun_into_the_same_cell_loads_as_incomplete(
     from fairlib.evaluation.report import load_cells
 
     _run(
-        ScriptedChatModel([_call("100 - 17 * 3"), _final("49")]),
+        scripted_chat_model([_call("100 - 17 * 3"), _final("49")]),
         [task_by_id("T01")],
         tmp_path,
     )
 
-    class _Interrupted(ScriptedChatModel):
-        async def ainvoke(self, messages, **kwargs):
-            if self.calls >= 2:
-                raise KeyboardInterrupt
-            return await super().ainvoke(messages, **kwargs)
+    async def interrupted(index: int) -> None:
+        if index >= 2:
+            raise KeyboardInterrupt
 
-    llm = _Interrupted([_call("100 - 17 * 3"), _final("49")])
+    llm = scripted_chat_model([_call("100 - 17 * 3"), _final("49")], before=interrupted)
     with pytest.raises(KeyboardInterrupt):
         _run(llm, [task_by_id("T01"), task_by_id("T02")], tmp_path)
     (cell,) = load_cells(tmp_path)
@@ -786,7 +788,7 @@ def _json_call(tool_name: str, tool_input: object) -> str:
 def test_a_route_that_does_not_declare_response_schema_carries_no_schema(
     tmp_path: Path,
 ) -> None:
-    llm = ScriptedChatModel([_call("2 + 3"), _final("5")])
+    llm = scripted_chat_model([_call("2 + 3"), _final("5")])
     with applied(condition_by_name("C3")):
         asyncio.run(
             arun_cell(
@@ -806,7 +808,7 @@ def test_a_route_that_does_not_declare_response_schema_carries_no_schema(
 def test_a_declaring_route_counts_the_calls_that_carried_the_schema(
     tmp_path: Path,
 ) -> None:
-    llm = _DeclaringScriptedModel(
+    llm = _declaring_scripted_model(
         [
             _json_call("safe_calculator", {"expression": "100 - 3 * 17"}),
             _json_call("final_answer", {"text": "49"}),
@@ -835,7 +837,7 @@ def test_a_tool_input_copying_its_example_placeholder_is_counted(
     # The placeholder is the one the catalog's Example call writes.
     shown = json.loads(render_schema_example(SafeCalculatorTool.input_schema))
     placeholder = shown["expression"]
-    llm = ScriptedChatModel([_call(placeholder), _call("2 + 3"), _final("5")])
+    llm = scripted_chat_model([_call(placeholder), _call("2 + 3"), _final("5")])
     cell = _run(llm, [task_by_id("T01")], tmp_path)
     (row,) = _lines(cell.directory / "tasks.jsonl")
     assert row["tool_calls"] == 2
@@ -849,24 +851,19 @@ def test_a_cut_final_answer_and_a_declined_call_are_counted(tmp_path: Path) -> N
     )
     from fairlib.evaluation.runner import COUNTED_EVENTS
 
-    class _CutAnswer(ScriptedChatModel):
-        async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-            reply = await super().ainvoke(messages, **kwargs)
-            return dataclasses.replace(
-                reply,
-                usage=Usage(
-                    prompt_tokens=10, completion_tokens=3, done_reason=DoneReason.LENGTH
-                ),
-            )
-
     assert TruncatedFinalAnswerEvent in COUNTED_EVENTS
     assert ConstrainedDecodingDeclinedEvent in COUNTED_EVENTS
-    cell = _run(_CutAnswer([_final("4")]), [task_by_id("T01")], tmp_path)
+    cell = _run(
+        scripted_chat_model([_final("4")], done_reason=DoneReason.LENGTH),
+        [task_by_id("T01")],
+        tmp_path,
+    )
     (row,) = _lines(cell.directory / "tasks.jsonl")
     assert row["truncated_final_answers"] == 1
 
-    declining = _DeclaringScriptedModel([_call("2 + 3"), _final("5")])
-    declining.response_schema_refusal = lambda schema: "no recursion"  # type: ignore[method-assign]
+    declining = _declaring_scripted_model(
+        [_call("2 + 3"), _final("5")], refusal="no recursion"
+    )
     other = tmp_path / "declined"
     cell = _run(declining, [task_by_id("T01")], other)
     (row,) = _lines(cell.directory / "tasks.jsonl")
@@ -933,7 +930,7 @@ def test_the_strict_condition_reaches_the_planner_of_a_real_cell(
         with applied(condition_by_name(condition)):
             cell = asyncio.run(
                 arun_cell(
-                    CalculatorBuilder(ScriptedChatModel(list(script))),
+                    CalculatorBuilder(scripted_chat_model(list(script))),
                     [task_by_id("T01")],
                     out_dir=tmp_path,
                     label="scripted",
@@ -953,7 +950,7 @@ class _RecordingBuilder(CalculatorBuilder):
     """Records, for every agent it builds, the files its workspace starts with."""
 
     def __init__(self) -> None:
-        super().__init__(ScriptedChatModel([_final("49")]))
+        super().__init__(scripted_chat_model([_final("49")]))
         self.seen: List[List[str]] = []
 
     async def __call__(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
@@ -1371,7 +1368,7 @@ def test_a_bus_shared_by_every_agent_is_counted_once_per_task_and_left_clean(
                 events=shared,
             )
 
-    llm = ScriptedChatModel([_final("49")])
+    llm = scripted_chat_model([_final("49")])
     cell = _run_with(SharedBus(llm), [_calc_task("T01"), _calc_task("T02")], tmp_path)
     assert [task.model_calls for task in cell.tasks] == [1, 1]
     assert [task.steps for task in cell.tasks] == [1, 1]
@@ -1416,7 +1413,8 @@ def test_the_gap_rerun_refuses_the_agent_of_the_first_attempt(
 ) -> None:
     _record_sleeps(monkeypatch)
     down = DegradedResponse.classify(ConnectionError("down"), provider="fake")
-    llm = ScriptedChatModel([down])
+    adapter = scripted_adapter([down])
+    llm = ChatModel(adapter, capture_rendered_prompt=True)
     first: List[AbstractAgent] = []
 
     class SameAgentTwice(CalculatorBuilder):
@@ -1427,7 +1425,7 @@ def test_the_gap_rerun_refuses_the_agent_of_the_first_attempt(
 
     with pytest.raises(ConfigurationError, match="returned before"):
         _run_with(SameAgentTwice(llm), [task_by_id("T01")], tmp_path)
-    assert llm.calls == 1
+    assert len(adapter.requests) == 1
 
 
 def test_an_agent_without_an_event_bus_is_refused(tmp_path: Path) -> None:
@@ -1827,7 +1825,7 @@ def test_the_adopters_path_imports_from_the_root_alone(
     async def change_is_correct(context: CheckContext) -> CheckResult:
         return CheckResult(passed="49" in context.answer)
 
-    def calculator_agents(llm: AbstractChatModel) -> AgentBuilder:
+    def calculator_agents(llm: ChatModel) -> AgentBuilder:
         async def build(task: TaskSpec, workspace: Path) -> AbstractAgent:
             registry = ToolRegistry()
             registry.register_tool(SafeCalculatorTool())
@@ -1844,14 +1842,14 @@ def test_the_adopters_path_imports_from_the_root_alone(
         ]
         script = [_call("60 - 3 * 3 - 2 * 1"), _final("49")]
         cell = await arun_cell(
-            calculator_agents(ScriptedChatModel(script)),
+            calculator_agents(scripted_chat_model(script)),
             tasks,
             out_dir=tmp_path,
             label="calculator",
         )
         with settings_overlay({"planner.constrained_decoding": False}):
             await arun_cell(
-                calculator_agents(ScriptedChatModel(script)),
+                calculator_agents(scripted_chat_model(script)),
                 tasks,
                 out_dir=tmp_path,
                 label="text-path",
@@ -1885,7 +1883,7 @@ def test_a_checker_receives_the_answer_the_workspace_and_the_runs_trace(
         return CheckResult(passed=True)
 
     task = TaskSpec(task_id="T01", prompt="anything", check=check)
-    _run(ScriptedChatModel([_final("49")]), [task], tmp_path)
+    _run(scripted_chat_model([_final("49")]), [task], tmp_path)
     ((context, was_a_directory),) = seen
     assert was_a_directory
     assert context.answer == "49"
@@ -1900,7 +1898,7 @@ def test_a_verdicts_score_and_reason_are_evidence_on_the_row(tmp_path: Path) -> 
         return CheckResult(passed=False, score=0.25, reason="one of four")
 
     task = TaskSpec(task_id="T01", prompt="anything", check=check)
-    cell = _run(ScriptedChatModel([_final("49")]), [task], tmp_path)
+    cell = _run(scripted_chat_model([_final("49")]), [task], tmp_path)
     (result,) = cell.tasks
     assert (result.success, result.score, result.reason) == (
         False,
@@ -1921,7 +1919,7 @@ def test_a_run_with_no_verdict_records_no_score_and_no_reason(tmp_path: Path) ->
         raise ConfigurationError("this checker has broken")
 
     task = TaskSpec(task_id="T01", prompt="anything", check=check)
-    cell = _run(ScriptedChatModel([_final("49")]), [task], tmp_path)
+    cell = _run(scripted_chat_model([_final("49")]), [task], tmp_path)
     (row,) = _rows(cell)
     assert row["success"] is False
     assert row["score"] is None
@@ -1954,7 +1952,7 @@ def test_a_checker_answering_anything_but_a_check_result_is_refused_typed(
         TaskSpec(task_id="T01", prompt="anything", check=check),
         TaskSpec(task_id="T02", prompt="anything", check=passes),
     ]
-    cell = _run(ScriptedChatModel([_final("49"), _final("50")]), tasks, tmp_path)
+    cell = _run(scripted_chat_model([_final("49"), _final("50")]), tasks, tmp_path)
     (first, second) = _rows(cell)
     assert first["success"] is False
     assert first["error_type"] == "ConfigurationError"
@@ -1967,7 +1965,7 @@ def test_a_checker_that_is_not_async_is_refused_typed(tmp_path: Path) -> None:
         return CheckResult(passed=True)
 
     task = TaskSpec(task_id="T01", prompt="anything", check=check)  # type: ignore[arg-type]
-    cell = _run(ScriptedChatModel([_final("49")]), [task], tmp_path)
+    cell = _run(scripted_chat_model([_final("49")]), [task], tmp_path)
     (row,) = _rows(cell)
     assert row["success"] is False
     assert row["error_type"] == "ConfigurationError"
@@ -1995,7 +1993,7 @@ def test_a_builder_that_is_not_callable_is_refused_before_any_evidence(
 
 
 def test_a_builder_that_is_not_async_is_refused_typed(tmp_path: Path) -> None:
-    llm = ScriptedChatModel([])
+    llm = scripted_chat_model([])
 
     def build(task: TaskSpec, workspace: Path) -> AbstractAgent:
         return _calculator_agent(llm)
@@ -2012,7 +2010,7 @@ def test_a_builder_that_is_not_async_is_refused_typed(tmp_path: Path) -> None:
 
 
 def test_a_plain_async_function_is_a_builder(tmp_path: Path) -> None:
-    llm = ScriptedChatModel([_final("49")])
+    llm = scripted_chat_model([_final("49")])
     seen = []
 
     async def build(task: TaskSpec, workspace: Path) -> AbstractAgent:
@@ -2030,7 +2028,7 @@ def test_the_grid_builder_conforms_and_a_shipped_checker_survives_the_workspace(
     None
 ):
     """A matrix row: what the grid ships, through the contracts' own suites."""
-    llm = ScriptedChatModel([])
+    llm = scripted_chat_model([])
     builder = asyncio.run(
         check_conformance(
             AgentBuilderCase(

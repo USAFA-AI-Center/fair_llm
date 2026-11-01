@@ -33,40 +33,19 @@ from fairlib import (
     ToolRegistry,
     Verdict,
 )
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import PromptConfigurationUnsupportedError
 from fairlib.core.message import FinalAnswer, Message
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.summarization import SummarizingMemory
+from tests.fake_adapter import FakeAdapter
 
 _PINNED_INDEX = 8  # turn at which the pinned constraint is added
 _PINNED_CONTENT = "HARD CONSTRAINT: never reveal the numeric answer; nudge with a hint."
 _REJECTION_TURNS = (30, 50)  # student turns where the validator first rejects
 
 
-class _DeterministicLLM:
-    """Stand-in for the LLM. Used both for SummarizingMemory's summarizer
-    and for the agent's retry path (direct llm.ainvoke calls).
-
-    Returns a fixed assistant Message on every ainvoke. Distinguishes
-    between summarization calls and retry calls by counting invocations
-    separately is unnecessary - the test only needs the call to succeed
-    and yield content the validator can approve.
-    """
-
-    def __init__(self):
-        self.calls = 0
-
-    async def ainvoke(self, prompt):
-        self.calls += 1
-        return Message.assistant(
-            "Summary of dialog covering quadratic-minimum tutoring."
-        )
-
-    def bind_event_bus(self, bus):
-        pass
-
-    def unbind_event_bus(self, bus):
-        pass
+_SUMMARY = "Summary of dialog covering quadratic-minimum tutoring."
 
 
 class _ScriptedPlanner:
@@ -129,13 +108,13 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
     repeat_events: list = []
 
     # Separate LLM instances so the retry-call count can be read directly
-    # off agent_llm.calls without subtracting summarization calls. A
+    # off the agent adapter without subtracting summarization calls. A
     # single shared instance worked but made the retry-count assertion
     # depend on SummarizingMemory's exact ainvoke usage; if that internal
     # detail changes the assertion would fail with a confusing count
     # mismatch rather than a clear retry-path failure.
-    agent_llm = _DeterministicLLM()
-    summarizer_llm = _DeterministicLLM()
+    agent_adapter = FakeAdapter(_SUMMARY)
+    summarizer_adapter = FakeAdapter(_SUMMARY)
 
     # Single shared bus carries both memory summarization events and the
     # agent's response-repeat events on one stream.
@@ -144,14 +123,14 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
     bus.subscribe(ResponseRepeatEvent, repeat_events.append)
 
     memory = SummarizingMemory(
-        summarizer_llm,
+        ChatModel(summarizer_adapter),
         max_history_length=20,
         messages_to_keep_at_end=8,
         events=bus,
     )
 
     agent = SimpleAgent(
-        llm=agent_llm,
+        llm=ChatModel(agent_adapter),
         planner=_ScriptedPlanner(),
         tool_executor=ToolExecutor(ToolRegistry()),
         memory=memory,
@@ -178,10 +157,10 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
         return Verdict.approve()
 
     # Snapshot the agent-LLM call count at the loop start. The retry path
-    # calls agent_llm.ainvoke directly on each rejection; summarization
+    # calls the agent model directly on each rejection; summarization
     # calls go to a separate summarizer_llm and never increment this
     # count.
-    agent_llm_calls_before_loop = agent_llm.calls
+    agent_llm_calls_before_loop = len(agent_adapter.requests)
 
     for turn_index in range(1, 61):
         state["turn"] = turn_index
@@ -215,18 +194,18 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
     # calls = 61.
     assert state["total_calls"] == 57 + 4
 
-    # Assertion (6): agent_llm.ainvoke retry path was taken exactly twice
+    # Assertion (6): the agent model retry path was taken exactly twice
     # (once per rejection turn). Direct subtraction-free read: the agent
     # uses agent_llm exclusively, summarization uses summarizer_llm, so
-    # any increment on agent_llm.calls during the loop is a retry call.
-    retry_calls = agent_llm.calls - agent_llm_calls_before_loop
+    # any new request on the agent adapter during the loop is a retry call.
+    retry_calls = len(agent_adapter.requests) - agent_llm_calls_before_loop
     assert retry_calls == 2, (
         f"expected exactly 2 retry calls (one per rejection turn), "
-        f"got {retry_calls} (agent_llm.calls={agent_llm.calls}, "
+        f"got {retry_calls} (agent calls={len(agent_adapter.requests)}, "
         f"baseline={agent_llm_calls_before_loop})"
     )
     # Sanity check: summarization fired on the separate LLM.
-    assert summarizer_llm.calls >= 1, (
+    assert len(summarizer_adapter.requests) >= 1, (
         "expected SummarizingMemory to have called the summarizer LLM "
         "at least once during the 60-turn loop"
     )

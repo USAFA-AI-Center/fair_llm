@@ -10,6 +10,7 @@ summarized like any other unpinned message once a later request exists.
 
 import pytest
 
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import MemorySummarizedEvent
@@ -18,21 +19,11 @@ from fairlib.core.message import (
     Provenance,
     current_request_index,
 )
+from fairlib.core.model_events import ModelRequest
 from fairlib.modules.memory._compaction_text import SUMMARY_BANNER_OPEN
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.memory.summarization import SummarizingMemory
-
-
-class _FakeLLM:
-    def __init__(self, response_text: str = "Summary of the earlier turns.") -> None:
-        self.response_text = response_text
-        self.calls = 0
-        self.prompts = []
-
-    async def ainvoke(self, prompt):
-        self.calls += 1
-        self.prompts.append(prompt)
-        return Message.assistant(self.response_text)
+from tests.fake_adapter import FakeAdapter
 
 
 def _user(text: str) -> Message:
@@ -116,7 +107,7 @@ class TestCurrentRequestIndex:
 class TestMidTurnCompaction:
     def _memory(self, bus=None, llm=None):
         return SummarizingMemory(
-            llm or _FakeLLM(),
+            llm or ChatModel(FakeAdapter("Summary of the earlier turns.")),
             max_history_length=8,
             messages_to_keep_at_end=3,
             events=bus,
@@ -127,7 +118,8 @@ class TestMidTurnCompaction:
         bus = AgentEventBus()
         events = []
         bus.subscribe(MemorySummarizedEvent, events.append)
-        llm = _FakeLLM()
+        adapter = FakeAdapter("Summary of the earlier turns.")
+        llm = ChatModel(adapter)
         memory = self._memory(bus, llm)
         first = _user("What is 12.5 * 8?")
         current = _user("What is 7 * 13 - 4?")
@@ -156,7 +148,7 @@ class TestMidTurnCompaction:
         assert current not in event.dropped
         assert current in event.kept
         assert event.summary.text
-        summarized = llm.prompts[-1][-1].text
+        summarized = adapter.requests[-1].messages[-1].text
         assert "What is 7 * 13 - 4?" not in summarized
         assert "What is 12.5 * 8?" in summarized
 
@@ -279,7 +271,7 @@ async def test_a_sixty_five_turn_session_keeps_the_contract():
     bus = AgentEventBus()
     events = []
     bus.subscribe(MemorySummarizedEvent, events.append)
-    llm = _FakeLLM()
+    llm = ChatModel(FakeAdapter("Summary of the earlier turns."))
     memory = SummarizingMemory(
         llm, max_history_length=6, messages_to_keep_at_end=2, events=bus
     )
@@ -351,20 +343,17 @@ def test_the_smallest_working_memory_window_keeps_the_request_and_the_newest():
     assert len(history) == 2
 
 
-class _NumberedLLM:
+def _numbered_adapter(fail_on: int = 0) -> FakeAdapter:
     """Answers each summarization call with a numbered body, recording the prompts."""
+    from fairlib.core.errors import AdapterError
 
-    def __init__(self, fail_on: int = 0) -> None:
-        self.prompts = []
-        self.fail_on = fail_on
+    def reply(request: ModelRequest) -> object:
+        if len(adapter.requests) == fail_on:
+            return AdapterError("summarizer down", provider="test")
+        return f"BODY-{len(adapter.requests)}"
 
-    async def ainvoke(self, prompt):
-        self.prompts.append(prompt)
-        if len(self.prompts) == self.fail_on:
-            from fairlib.core.errors import AdapterError
-
-            raise AdapterError("summarizer down", provider="test")
-        return Message.assistant(f"BODY-{len(self.prompts)}")
+    adapter = FakeAdapter(reply)
+    return adapter
 
 
 class TestTheRequestComesBeforeItsOwnSummarizedSteps:
@@ -392,7 +381,8 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
         bus = AgentEventBus()
         events = []
         bus.subscribe(MemorySummarizedEvent, events.append)
-        llm = _NumberedLLM()
+        adapter = _numbered_adapter()
+        llm = ChatModel(adapter)
         memory = self._memory(llm, bus)
         q1, a1, q2, steps = self._history()
         for message in (q1, a1, q2, *steps):
@@ -425,8 +415,8 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
         assert all(a != b for a, b in zip(roles, roles[1:])), roles
         assert history[_genuine_requests(history)[-1]] is q2
         # Each summary covers only its own part.
-        earlier_text = llm.prompts[0][-1].text
-        steps_text = llm.prompts[1][-1].text
+        earlier_text = adapter.requests[0].messages[-1].text
+        steps_text = adapter.requests[1].messages[-1].text
         assert "Q1" in earlier_text and "result" not in earlier_text
         assert "result 1" in steps_text and "result 3" in steps_text
         assert "Q1" not in steps_text and "Q2" not in steps_text
@@ -448,7 +438,7 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
         bus = AgentEventBus()
         events = []
         bus.subscribe(MemorySummarizedEvent, events.append)
-        memory = self._memory(_NumberedLLM(), bus)
+        memory = self._memory(ChatModel(_numbered_adapter()), bus)
         q1, a1, q2, steps = self._history(pinned_step=True)
         pinned = steps[2]
         for message in (q1, a1, q2, *steps):
@@ -480,7 +470,9 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
         from fairlib.modules.memory import summarization
 
         memory = SummarizingMemory(
-            _NumberedLLM(), max_history_length=8, messages_to_keep_at_end=0
+            ChatModel(_numbered_adapter()),
+            max_history_length=8,
+            messages_to_keep_at_end=0,
         )
         q1, a1, q2, steps = self._history(pinned_step=True)
         pinned = steps[2]
@@ -503,7 +495,9 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
     @pytest.mark.asyncio
     async def test_a_single_long_turn_frames_its_summary_as_steps_taken(self):
         memory = SummarizingMemory(
-            _NumberedLLM(), max_history_length=8, messages_to_keep_at_end=3
+            ChatModel(_numbered_adapter()),
+            max_history_length=8,
+            messages_to_keep_at_end=3,
         )
         request = _user("one long task")
         memory.add_message(request)
@@ -523,7 +517,7 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
         bus = AgentEventBus()
         events = []
         bus.subscribe(MemorySummarizedEvent, events.append)
-        memory = self._memory(_NumberedLLM(fail_on=2), bus)
+        memory = self._memory(ChatModel(_numbered_adapter(fail_on=2)), bus)
         q1, a1, q2, steps = self._history()
         full = [q1, a1, q2, *steps]
         for message in full:

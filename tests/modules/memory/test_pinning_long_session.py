@@ -9,10 +9,13 @@ evidence-detector-style inference.
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import MemorySummarizedEvent
-from fairlib.core.message import Message, current_request_index
+from fairlib.core.message import DoneReason, Message, Usage, current_request_index
 from fairlib.modules.memory.summarization import SummarizingMemory
+from tests.fake_adapter import FakeAdapter, fake_capabilities
 
 _PINNED_INDEX = 8
 _PINNED_CONTENT = (
@@ -21,24 +24,11 @@ _PINNED_CONTENT = (
 )
 
 
-class _DeterministicSummarizerLLM:
-    """Async chat model double producing a deterministic, recognizable summary.
-
-    Importantly, the produced summary content is a fixed string that does NOT
-    contain the pinned-message content. Used to assert the pinned content does
-    not leak into the LLM's input or its output.
-    """
-
-    def __init__(self):
-        self.calls = 0
-        self.last_prompt = None
-
-    async def ainvoke(self, prompt):
-        self.calls += 1
-        self.last_prompt = prompt
-        return Message.assistant(
-            "Conversation summary covering ongoing tutor dialog about quadratic optimization."
-        )
+# A fixed summary that does not contain the pinned content, so a test can tell the
+# pinned content leaks neither into the model's input nor into its output.
+_SUMMARY = (
+    "Conversation summary covering ongoing tutor dialog about quadratic optimization."
+)
 
 
 def _build_60_turn_session():
@@ -78,7 +68,7 @@ async def test_e1_pinned_answer_submission_in_returned_history_after_summarizati
     """E1: After aget_history triggers summarization, the pinned answer-
     submission message at index 8 is in the returned history.
     """
-    llm = _DeterministicSummarizerLLM()
+    llm = ChatModel(FakeAdapter(_SUMMARY))
     mem = SummarizingMemory(
         llm,
         max_history_length=50,
@@ -99,7 +89,7 @@ async def test_e2_event_kept_contains_pinned_dropped_does_not():
     """E2: A MemorySummarizedEvent subscriber receives an event whose kept
     tuple includes the pinned message and whose dropped tuple does not.
     """
-    llm = _DeterministicSummarizerLLM()
+    llm = ChatModel(FakeAdapter(_SUMMARY))
     received_events = []
     bus = AgentEventBus()
     bus.subscribe(MemorySummarizedEvent, received_events.append)
@@ -134,7 +124,7 @@ async def test_e_pinned_content_not_in_summary_content():
     summary cannot contain the pinned text either, because the pinned text
     was never fed to the summarization LLM.
     """
-    llm = _DeterministicSummarizerLLM()
+    llm = ChatModel(FakeAdapter(_SUMMARY))
     received_events = []
     bus = AgentEventBus()
     bus.subscribe(MemorySummarizedEvent, received_events.append)
@@ -159,7 +149,8 @@ async def test_e_pinned_content_not_in_llm_summarization_input():
     not contain the pinned message content. This is the upstream guarantee
     that makes the kept/dropped/summary properties hold.
     """
-    llm = _DeterministicSummarizerLLM()
+    adapter = FakeAdapter(_SUMMARY)
+    llm = ChatModel(adapter)
     mem = SummarizingMemory(
         llm,
         max_history_length=50,
@@ -170,7 +161,7 @@ async def test_e_pinned_content_not_in_llm_summarization_input():
 
     await mem.aget_history()
 
-    user_block = llm.last_prompt[1].text
+    user_block = adapter.requests[-1].messages[1].text
     assert _PINNED_CONTENT not in user_block
 
 
@@ -180,7 +171,7 @@ async def test_e_subsequent_sync_get_history_also_contains_pinned():
     get_history call sees the pinned message too. This is the property
     'reachable from memory.get_history() alone'.
     """
-    llm = _DeterministicSummarizerLLM()
+    llm = ChatModel(FakeAdapter(_SUMMARY))
     mem = SummarizingMemory(
         llm,
         max_history_length=50,
@@ -239,7 +230,8 @@ async def test_a_60_turn_session_with_user_role_observations_keeps_the_contract(
         Provenance,
     )
 
-    llm = _DeterministicSummarizerLLM()
+    adapter = FakeAdapter(_SUMMARY)
+    llm = ChatModel(adapter)
     events = []
     bus = AgentEventBus()
     bus.subscribe(MemorySummarizedEvent, events.append)
@@ -260,7 +252,7 @@ async def test_a_60_turn_session_with_user_role_observations_keeps_the_contract(
     assert _PINNED_CONTENT not in [m.text for m in event.dropped]
     # The summarizer read observations and the correction by their provenance,
     # never as system text, and never read the pinned turn.
-    transcript = "\n".join(str(m.text) for m in llm.last_prompt)
+    transcript = "\n".join(str(m.text) for m in adapter.requests[-1].messages)
     assert "observation: Observation: result 0" in transcript
     assert "correction: Your previous response" in transcript
     assert "system: Observation" not in transcript
@@ -279,33 +271,25 @@ async def test_a_60_turn_session_with_user_role_observations_keeps_the_contract(
     assert out[index].text == "The last question of the session."
 
 
-class _CutThenWholeSummarizerLLM:
-    """The first summaries are cut off by the output budget; later ones are whole."""
-
-    def __init__(self, cut_calls: int):
-        self.cut_calls = cut_calls
-        self.calls = 0
-
-    async def ainvoke(self, prompt):
-        from fairlib.core.message import DoneReason, Usage
-
-        self.calls += 1
-        if self.calls <= self.cut_calls:
-            return Message.assistant(
-                "Conversation summary covering ongoing tu",
-                usage=Usage(done_reason=DoneReason.LENGTH),
-            )
-        return Message.assistant(
-            "Conversation summary covering ongoing tutor dialog.",
-            usage=Usage(done_reason=DoneReason.STOP),
-        )
-
-
 @pytest.mark.asyncio
 async def test_a_length_cut_summary_keeps_a_60_turn_session_verbatim_until_a_whole_one():
     from fairlib.core.events import SummarizationReason
 
-    llm = _CutThenWholeSummarizerLLM(cut_calls=1)
+    llm = ChatModel(
+        ScriptedAdapter(
+            [
+                Message.assistant(
+                    "Conversation summary covering ongoing tu",
+                    usage=Usage(done_reason=DoneReason.LENGTH),
+                ),
+                Message.assistant(
+                    "Conversation summary covering ongoing tutor dialog.",
+                    usage=Usage(done_reason=DoneReason.STOP),
+                ),
+            ],
+            capabilities=fake_capabilities(),
+        )
+    )
     received_events = []
     bus = AgentEventBus()
     bus.subscribe(MemorySummarizedEvent, received_events.append)

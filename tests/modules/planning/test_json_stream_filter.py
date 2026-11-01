@@ -134,10 +134,10 @@ def _committed_answer(reply: str) -> str:
     from fairlib.core.message import FinalAnswer
     from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.planning.react_planner import ReActPlanner
-    from tests.modules.planning.scripted_model import ReplyModel
+    from tests.modules.planning.scripted_model import reply_model
 
     planner = ReActPlanner(
-        llm=ReplyModel(""), tool_registry=ToolRegistry(), stream=False
+        llm=reply_model(""), tool_registry=ToolRegistry(), stream=False
     )
     try:
         step = planner._parse_json_action(reply)

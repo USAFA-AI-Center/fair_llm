@@ -6,6 +6,7 @@ from dataclasses import FrozenInstanceError
 import pytest
 
 import fairlib.modules.memory.summarization as summ_mod
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import AdapterError, ConfigurationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import MemorySummarizedEvent, SummarizationReason
@@ -14,24 +15,9 @@ from fairlib.core.message import (
     Provenance,
     TextBlock,
 )
+from tests.fake_adapter import FakeAdapter
 
-
-class _FakeLLM:
-    """
-    Minimal async chat model double:
-    - captures the last prompt (list[Message])
-    - returns a Message with predictable content
-    """
-
-    def __init__(self, response_text="This is a concise summary."):
-        self.response_text = response_text
-        self.calls = 0
-        self.last_prompt = None
-
-    async def ainvoke(self, prompt):
-        self.calls += 1
-        self.last_prompt = prompt
-        return Message.assistant(self.response_text)
+_SUMMARY = "This is a concise summary."
 
 
 def _mk_msgs(n_user_assistant_pairs=6):
@@ -47,7 +33,7 @@ def _mk_msgs(n_user_assistant_pairs=6):
 
 
 def test_init_validation_error():
-    fake_llm = _FakeLLM()
+    fake_llm = ChatModel(FakeAdapter(_SUMMARY))
     with pytest.raises(ConfigurationError):
         summ_mod.SummarizingMemory(
             fake_llm, max_history_length=5, messages_to_keep_at_end=5
@@ -60,7 +46,9 @@ def test_init_validation_error():
 
 def test_add_and_clear():
     mem = summ_mod.SummarizingMemory(
-        _FakeLLM(), max_history_length=10, messages_to_keep_at_end=4
+        ChatModel(FakeAdapter(_SUMMARY)),
+        max_history_length=10,
+        messages_to_keep_at_end=4,
     )
     m1 = Message.user("hi")
     m2 = Message.assistant("hello")
@@ -72,7 +60,8 @@ def test_add_and_clear():
 
 
 def test_get_history_under_limit_sync_does_not_summarize():
-    fake_llm = _FakeLLM()
+    adapter = FakeAdapter(_SUMMARY)
+    fake_llm = ChatModel(adapter)
     mem = summ_mod.SummarizingMemory(
         fake_llm, max_history_length=10, messages_to_keep_at_end=4
     )
@@ -82,13 +71,13 @@ def test_get_history_under_limit_sync_does_not_summarize():
 
     out = mem.get_history()
     assert out == msgs  # exact same list contents
-    assert fake_llm.calls == 0  # sync path under limit should not call LLM
+    assert len(adapter.requests) == 0  # sync path under limit should not call LLM
 
 
 def test_get_history_over_limit_sync_returns_placeholder_and_does_not_mutate_internal_history(
     caplog,
 ):
-    fake_llm = _FakeLLM()
+    fake_llm = ChatModel(FakeAdapter(_SUMMARY))
     mem = summ_mod.SummarizingMemory(
         fake_llm, max_history_length=6, messages_to_keep_at_end=2
     )
@@ -120,7 +109,8 @@ def test_get_history_over_limit_sync_returns_placeholder_and_does_not_mutate_int
 
 @pytest.mark.asyncio
 async def test_aget_history_under_limit_async_does_not_call_llm():
-    fake_llm = _FakeLLM()
+    adapter = FakeAdapter(_SUMMARY)
+    fake_llm = ChatModel(adapter)
     mem = summ_mod.SummarizingMemory(
         fake_llm, max_history_length=8, messages_to_keep_at_end=3
     )
@@ -131,12 +121,13 @@ async def test_aget_history_under_limit_async_does_not_call_llm():
 
     out = await mem.aget_history()
     assert out == msgs
-    assert fake_llm.calls == 0
+    assert len(adapter.requests) == 0
 
 
 @pytest.mark.asyncio
 async def test_aget_history_over_limit_summarizes_and_formats_correctly():
-    fake_llm = _FakeLLM(response_text="Summary of middle turns.")
+    adapter = FakeAdapter("Summary of middle turns.")
+    fake_llm = ChatModel(adapter)
     mem = summ_mod.SummarizingMemory(
         fake_llm, max_history_length=6, messages_to_keep_at_end=2
     )
@@ -164,12 +155,12 @@ async def test_aget_history_over_limit_summarizes_and_formats_correctly():
 
     # The LLM should have been called exactly once with a 2-message prompt:
     #   system instruction + user block of joined messages-to-summarize
-    assert fake_llm.calls == 1
-    assert len(fake_llm.last_prompt) == 2
-    assert fake_llm.last_prompt[0].role == "system"
-    assert "concise summary" in fake_llm.last_prompt[0].text.lower()
+    assert len(adapter.requests) == 1
+    assert len(adapter.requests[-1].messages) == 2
+    assert adapter.requests[-1].messages[0].role == "system"
+    assert "concise summary" in adapter.requests[-1].messages[0].text.lower()
     # The user content is the joined middle section
-    user_block = fake_llm.last_prompt[1].text
+    user_block = adapter.requests[-1].messages[1].text
     # Verify that some middle messages appear in the prompt
     assert "user: U1" in user_block and "assistant: A1" in user_block
     assert "user: U3" in user_block and "assistant: A3" in user_block
@@ -180,7 +171,8 @@ async def test_aget_history_over_limit_summarizes_and_formats_correctly():
 
 @pytest.mark.asyncio
 async def test_aget_history_second_call_does_not_resummarize_if_within_limit():
-    fake_llm = _FakeLLM()
+    adapter = FakeAdapter(_SUMMARY)
+    fake_llm = ChatModel(adapter)
     mem = summ_mod.SummarizingMemory(
         fake_llm, max_history_length=6, messages_to_keep_at_end=2
     )
@@ -192,36 +184,17 @@ async def test_aget_history_second_call_does_not_resummarize_if_within_limit():
     out1 = await mem.aget_history()
     # After summarization, history length is 2 + keep_end = 4, now under limit
     assert len(out1) == 2 + mem.messages_to_keep_at_end
-    calls_after_first = fake_llm.calls
+    calls_after_first = len(adapter.requests)
 
     # Call again without adding new messages -> should NOT summarize again
     out2 = await mem.aget_history()
     assert out2 == out1
-    assert fake_llm.calls == calls_after_first  # no new calls
+    assert len(adapter.requests) == calls_after_first  # no new calls
 
 
 # =================================================================
 # Phase C tests - Memory pinning + MemorySummarizedEvent
 # =================================================================
-
-
-class _RaisingLLM:
-    """Async chat model double that raises AdapterError on ainvoke.
-
-    Used to drive Phase D recovery paths.
-    """
-
-    def __init__(self, provider="fake"):
-        self.provider = provider
-        self.calls = 0
-
-    async def ainvoke(self, prompt):
-        self.calls += 1
-        raise AdapterError(
-            "simulated provider failure",
-            provider=self.provider,
-            raw_output=None,
-        )
 
 
 def _pin(content):
@@ -241,7 +214,7 @@ class TestSummarizingMemoryPinningAsync:
 
     @pytest.mark.asyncio
     async def test_c1_pinned_message_preserved_in_returned_history(self):
-        fake_llm = _FakeLLM(response_text="Summary of normal turns.")
+        fake_llm = ChatModel(FakeAdapter("Summary of normal turns."))
         mem = summ_mod.SummarizingMemory(
             fake_llm, max_history_length=6, messages_to_keep_at_end=2
         )
@@ -268,7 +241,8 @@ class TestSummarizingMemoryPinningAsync:
 
     @pytest.mark.asyncio
     async def test_c3_pinned_messages_not_in_llm_summarization_prompt(self):
-        fake_llm = _FakeLLM(response_text="Summary.")
+        adapter = FakeAdapter("Summary.")
+        fake_llm = ChatModel(adapter)
         mem = summ_mod.SummarizingMemory(
             fake_llm, max_history_length=6, messages_to_keep_at_end=2
         )
@@ -288,8 +262,8 @@ class TestSummarizingMemoryPinningAsync:
 
         await mem.aget_history()
 
-        # The user-content block of the summarization prompt is fake_llm.last_prompt[1].content
-        user_block = fake_llm.last_prompt[1].text
+        # The user-content block of the summarization prompt is adapter.requests[-1].messages[1].content
+        user_block = adapter.requests[-1].messages[1].text
         assert "PINNED-SHOULD-NOT-LEAK" not in user_block
 
     @pytest.mark.asyncio
@@ -297,7 +271,7 @@ class TestSummarizingMemoryPinningAsync:
         """Multiple pinned messages keep their original relative order in the
         reconstructed history.
         """
-        fake_llm = _FakeLLM()
+        fake_llm = ChatModel(FakeAdapter(_SUMMARY))
         mem = summ_mod.SummarizingMemory(
             fake_llm, max_history_length=6, messages_to_keep_at_end=2
         )
@@ -322,7 +296,7 @@ class TestSummarizingMemoryPinningAsync:
 
     @pytest.mark.asyncio
     async def test_pinned_message_keeps_importance_field_in_returned_history(self):
-        fake_llm = _FakeLLM()
+        fake_llm = ChatModel(FakeAdapter(_SUMMARY))
         mem = summ_mod.SummarizingMemory(
             fake_llm, max_history_length=6, messages_to_keep_at_end=2
         )
@@ -354,7 +328,8 @@ class TestSummarizingMemoryPinningAsync:
         fire the summarization event because no summarization actually
         occurred.
         """
-        fake_llm = _FakeLLM()
+        adapter = FakeAdapter(_SUMMARY)
+        fake_llm = ChatModel(adapter)
         events = []
         bus = AgentEventBus()
         bus.subscribe(MemorySummarizedEvent, events.append)
@@ -384,7 +359,7 @@ class TestSummarizingMemoryPinningAsync:
         # Internal history unchanged
         assert mem.history == msgs
         # No LLM call was made
-        assert fake_llm.calls == 0
+        assert len(adapter.requests) == 0
         # No summarization event fired (no summarization occurred)
         assert events == []
 
@@ -400,7 +375,8 @@ class TestSummarizingMemoryPinningAsync:
         the sanitizer exists to close. No LLM call and no event still hold,
         because no summarization actually occurred.
         """
-        fake_llm = _FakeLLM()
+        adapter = FakeAdapter(_SUMMARY)
+        fake_llm = ChatModel(adapter)
         events = []
         bus = AgentEventBus()
         bus.subscribe(MemorySummarizedEvent, events.append)
@@ -436,7 +412,7 @@ class TestSummarizingMemoryPinningAsync:
         # Internal history is left verbatim - sanitation is the read view.
         assert mem.history == msgs
         # Still no summarization: no LLM call and no event.
-        assert fake_llm.calls == 0
+        assert len(adapter.requests) == 0
         assert events == []
 
     @pytest.mark.asyncio
@@ -446,7 +422,7 @@ class TestSummarizingMemoryPinningAsync:
         produce a clean reconstruction that duplicates nothing and keeps the
         request of the turn in progress.
         """
-        fake_llm = _FakeLLM(response_text="Summary of all middle.")
+        fake_llm = ChatModel(FakeAdapter("Summary of all middle."))
         mem = summ_mod.SummarizingMemory(
             fake_llm, max_history_length=4, messages_to_keep_at_end=0
         )
@@ -482,7 +458,7 @@ class TestSummarizingMemoryBusEvents:
 
     @pytest.mark.asyncio
     async def test_c2_callback_fires_once_with_correct_payload(self):
-        fake_llm = _FakeLLM(response_text="Summary content.")
+        fake_llm = ChatModel(FakeAdapter("Summary content."))
         events = []
         bus = AgentEventBus()
         bus.subscribe(MemorySummarizedEvent, events.append)
@@ -525,7 +501,8 @@ class TestSummarizingMemoryBusEvents:
 
     @pytest.mark.asyncio
     async def test_c4_callback_does_not_fire_when_history_under_limit(self):
-        fake_llm = _FakeLLM()
+        adapter = FakeAdapter(_SUMMARY)
+        fake_llm = ChatModel(adapter)
         events = []
         bus = AgentEventBus()
         bus.subscribe(MemorySummarizedEvent, events.append)
@@ -542,14 +519,14 @@ class TestSummarizingMemoryBusEvents:
         await mem.aget_history()
 
         assert events == []
-        assert fake_llm.calls == 0
+        assert len(adapter.requests) == 0
 
     @pytest.mark.asyncio
     async def test_callback_exception_does_not_break_aget_history(self, caplog):
         """A bad subscriber must not take down the agent. The framework logs
         at WARNING (with exc_info) and continues.
         """
-        fake_llm = _FakeLLM()
+        fake_llm = ChatModel(FakeAdapter(_SUMMARY))
 
         def bad_subscriber(event):
             raise RuntimeError("subscriber explosion")
@@ -584,7 +561,7 @@ class TestSummarizingMemoryBusEvents:
         every field write and every metadata write is refused, so what the
         framework holds in self.history is untouched on the success path.
         """
-        fake_llm = _FakeLLM(response_text="Concise summary.")
+        fake_llm = ChatModel(FakeAdapter("Concise summary."))
 
         captured = {}
         refused = []
@@ -617,7 +594,13 @@ class TestSummarizingMemoryBusEvents:
         """Same guarantee on the adapter_failure_fallback path, where event.kept
         holds the verbatim self.history messages themselves.
         """
-        raising_llm = _RaisingLLM(provider="fake")
+        raising_llm = ChatModel(
+            FakeAdapter(
+                AdapterError(
+                    "simulated provider failure", provider="fake", raw_output=None
+                )
+            )
+        )
         refused = []
 
         def hostile_subscriber(event):
@@ -668,7 +651,7 @@ class TestSummarizingMemoryEightyPercentWarning:
     """
 
     def test_warning_fires_when_pinned_count_crosses_80pct(self, caplog):
-        fake_llm = _FakeLLM()
+        fake_llm = ChatModel(FakeAdapter(_SUMMARY))
         # 80% of 10 is 8 -> threshold crosses on the 8th pinned message
         mem = summ_mod.SummarizingMemory(
             fake_llm, max_history_length=10, messages_to_keep_at_end=4
@@ -690,7 +673,7 @@ class TestSummarizingMemoryEightyPercentWarning:
     def test_warning_does_not_fire_when_pinned_count_stays_below_threshold(
         self, caplog
     ):
-        fake_llm = _FakeLLM()
+        fake_llm = ChatModel(FakeAdapter(_SUMMARY))
         mem = summ_mod.SummarizingMemory(
             fake_llm, max_history_length=10, messages_to_keep_at_end=4
         )
@@ -708,7 +691,7 @@ class TestSummarizingMemoryEightyPercentWarning:
         """Latch on the edge transition: cross from <80% to >=80% fires once.
         Subsequent adds while still over the threshold do NOT re-fire.
         """
-        fake_llm = _FakeLLM()
+        fake_llm = ChatModel(FakeAdapter(_SUMMARY))
         mem = summ_mod.SummarizingMemory(
             fake_llm, max_history_length=10, messages_to_keep_at_end=4
         )
@@ -738,7 +721,7 @@ class TestSummarizingMemorySyncPath:
     """
 
     def test_sync_over_limit_does_not_honor_pinning_uses_placeholder(self, capsys):
-        fake_llm = _FakeLLM()
+        fake_llm = ChatModel(FakeAdapter(_SUMMARY))
         mem = summ_mod.SummarizingMemory(
             fake_llm, max_history_length=6, messages_to_keep_at_end=2
         )
@@ -776,7 +759,13 @@ class TestSummarizingMemoryRecoveryPhaseD:
 
     @pytest.mark.asyncio
     async def test_d1_adapter_error_returns_verbatim_history_and_emits_event(self):
-        raising_llm = _RaisingLLM(provider="fake")
+        raising_llm = ChatModel(
+            FakeAdapter(
+                AdapterError(
+                    "simulated provider failure", provider="fake", raw_output=None
+                )
+            )
+        )
         events = []
         bus = AgentEventBus()
         bus.subscribe(MemorySummarizedEvent, events.append)
@@ -811,7 +800,13 @@ class TestSummarizingMemoryRecoveryPhaseD:
         # With no event bus configured, the AdapterError fallback must still
         # return the verbatim history and log a WARNING. Exercises the
         # _emit_summarized_event early-return branch on the failure path.
-        raising_llm = _RaisingLLM(provider="fake")
+        raising_llm = ChatModel(
+            FakeAdapter(
+                AdapterError(
+                    "simulated provider failure", provider="fake", raw_output=None
+                )
+            )
+        )
         mem = summ_mod.SummarizingMemory(
             raising_llm,
             max_history_length=6,
@@ -839,7 +834,9 @@ async def test_tail_slice_never_splits_batch_turn_from_its_observations():
     sanitation would drop the whole surviving run - the planner would silently
     lose every recent tool result. The tail must extend back to the run's head."""
     mem = summ_mod.SummarizingMemory(
-        _FakeLLM(), max_history_length=8, messages_to_keep_at_end=4
+        ChatModel(FakeAdapter(_SUMMARY)),
+        max_history_length=8,
+        messages_to_keep_at_end=4,
     )
     for m in _mk_msgs(2):
         mem.add_message(m)
@@ -873,7 +870,8 @@ async def test_walk_back_that_cannot_compress_skips_the_llm_entirely():
     then would produce a summary-of-the-summary on every read - a wasted call
     and a spurious event per agent step with no compression. The guard skips
     compression instead and repeated reads stay stable."""
-    llm = _FakeLLM()
+    adapter = FakeAdapter(_SUMMARY)
+    llm = ChatModel(adapter)
     mem = summ_mod.SummarizingMemory(
         llm, max_history_length=10, messages_to_keep_at_end=4
     )
@@ -890,7 +888,7 @@ async def test_walk_back_that_cannot_compress_skips_the_llm_entirely():
     first_read = await mem.aget_history()
     second_read = await mem.aget_history()
 
-    assert llm.calls == 0, "no-compression reads must not invoke the LLM"
+    assert len(adapter.requests) == 0, "no-compression reads must not invoke the LLM"
     assert [m.text for m in first_read] == [m.text for m in second_read]
     contents = [m.text for m in first_read]
     assert "batch turn" in contents
@@ -902,7 +900,9 @@ def test_sync_get_history_keeps_batch_turn_with_its_observations():
     not start inside an assistant + observation run, or sanitation drops all
     of the turn's results from the view sync callers plan against."""
     mem = summ_mod.SummarizingMemory(
-        _FakeLLM(), max_history_length=10, messages_to_keep_at_end=4
+        ChatModel(FakeAdapter(_SUMMARY)),
+        max_history_length=10,
+        messages_to_keep_at_end=4,
     )
     for m in _mk_msgs(3):
         mem.add_message(m)
@@ -933,14 +933,15 @@ def _stamped_observation(text):
 @pytest.mark.asyncio
 async def test_the_summarizer_request_is_system_then_one_user_turn():
     """The request passes through coalesce_user_turns; with one user turn it is unchanged."""
-    fake_llm = _FakeLLM()
+    adapter = FakeAdapter(_SUMMARY)
+    fake_llm = ChatModel(adapter)
     mem = summ_mod.SummarizingMemory(
         fake_llm, max_history_length=6, messages_to_keep_at_end=2
     )
     for m in _mk_msgs(n_user_assistant_pairs=4):
         mem.add_message(m)
     await mem.aget_history()
-    assert [m.role for m in fake_llm.last_prompt] == ["system", "user"]
+    assert [m.role for m in adapter.requests[-1].messages] == ["system", "user"]
 
 
 def test_a_prefix_without_the_provenance_is_not_an_observation():
@@ -958,7 +959,8 @@ async def test_the_transcript_labels_observations_and_corrections_by_provenance(
         Provenance,
     )
 
-    fake_llm = _FakeLLM()
+    adapter = FakeAdapter(_SUMMARY)
+    fake_llm = ChatModel(adapter)
     mem = summ_mod.SummarizingMemory(
         fake_llm, max_history_length=6, messages_to_keep_at_end=2
     )
@@ -978,7 +980,7 @@ async def test_the_transcript_labels_observations_and_corrections_by_provenance(
     ):
         mem.add_message(message)
     await mem.aget_history()
-    transcript = fake_llm.last_prompt[1].text
+    transcript = adapter.requests[-1].messages[1].text
     assert "observation: Observation: 5" in transcript
     assert "correction: Your previous response could not be used." in transcript
     assert "user: What is 2 + 3?" in transcript
@@ -989,7 +991,9 @@ async def test_the_transcript_labels_observations_and_corrections_by_provenance(
 async def test_a_cut_directly_after_an_observation_keeps_alternation():
     """A user-role observation right before the kept tail is a user turn for placement."""
     mem = summ_mod.SummarizingMemory(
-        _FakeLLM(), max_history_length=6, messages_to_keep_at_end=2
+        ChatModel(FakeAdapter(_SUMMARY)),
+        max_history_length=6,
+        messages_to_keep_at_end=2,
     )
     for message in (
         Message.user("U1"),
@@ -1012,7 +1016,9 @@ async def test_a_cut_directly_after_an_observation_keeps_alternation():
 async def test_a_cut_directly_before_an_observation_keeps_the_run_whole():
     """The tail never starts on an observation cut from its assistant call."""
     mem = summ_mod.SummarizingMemory(
-        _FakeLLM(), max_history_length=6, messages_to_keep_at_end=2
+        ChatModel(FakeAdapter(_SUMMARY)),
+        max_history_length=6,
+        messages_to_keep_at_end=2,
     )
     for message in (
         Message.user("U1"),
@@ -1034,15 +1040,10 @@ async def test_a_cut_directly_before_an_observation_keeps_the_run_whole():
     assert all(not (a == b == "assistant") for a, b in zip(roles, roles[1:])), roles
 
 
-class _KwargsLLM(_FakeLLM):
-    async def ainvoke(self, prompt, **kwargs):
-        self.kwargs = kwargs
-        return await super().ainvoke(prompt)
-
-
 @pytest.mark.asyncio
 async def test_the_summarizer_s_own_options_are_its_call_keywords():
-    llm = _KwargsLLM()
+    adapter = FakeAdapter(_SUMMARY)
+    llm = ChatModel(adapter)
     mem = summ_mod.SummarizingMemory(
         llm,
         max_history_length=6,
@@ -1052,22 +1053,23 @@ async def test_the_summarizer_s_own_options_are_its_call_keywords():
     for m in _mk_msgs(n_user_assistant_pairs=4):
         mem.add_message(m)
     await mem.aget_history()
-    assert llm.kwargs == {"max_tokens": 300, "temperature": 0}
+    assert dict(adapter.requests[-1].options) == {"max_tokens": 300, "temperature": 0}
 
 
 def test_the_summarizer_refuses_an_option_outside_the_vocabulary():
     with pytest.raises(ConfigurationError, match="provider-neutral"):
-        summ_mod.SummarizingMemory(_FakeLLM(), generation_options={"extra_body": {}})
+        summ_mod.SummarizingMemory(
+            ChatModel(FakeAdapter(_SUMMARY)), generation_options={"extra_body": {}}
+        )
 
 
 @pytest.mark.asyncio
 async def test_a_run_s_options_reach_the_summarizer_and_its_own_win_per_name():
     from fairlib.core.generation_options import generation_options_scope
-    from tests.conformance.test_chat_model_conformance import ConformingFakeModel
 
-    model = ConformingFakeModel()
+    adapter = FakeAdapter(_SUMMARY)
     mem = summ_mod.SummarizingMemory(
-        model,
+        ChatModel(adapter),
         max_history_length=6,
         messages_to_keep_at_end=2,
         generation_options={"max_tokens": 300},
@@ -1076,20 +1078,7 @@ async def test_a_run_s_options_reach_the_summarizer_and_its_own_win_per_name():
         mem.add_message(m)
     with generation_options_scope({"max_tokens": 50, "seed": 9}):
         await mem.aget_history()
-    assert model.requests[-1]["generation"] == {"max_tokens": 300, "seed": 9}
-
-
-class _ScriptedSummarizer:
-    """Answers each summary request with the next scripted reply, then the last one again."""
-
-    def __init__(self, *replies: Message) -> None:
-        self.replies = list(replies)
-        self.calls = 0
-
-    async def ainvoke(self, prompt):
-        reply = self.replies[min(self.calls, len(self.replies) - 1)]
-        self.calls += 1
-        return reply
+    assert dict(adapter.requests[-1].options) == {"max_tokens": 300, "seed": 9}
 
 
 def _cut(content: str) -> Message:
@@ -1133,7 +1122,7 @@ async def _compact(llm, msgs) -> tuple:
 async def test_a_summary_cut_off_by_its_output_budget_keeps_the_history_verbatim():
     msgs = _turn_with_steps()
     mem, out, events = await _compact(
-        _ScriptedSummarizer(_cut("The earlier turns wer")), msgs
+        ChatModel(FakeAdapter(_cut("The earlier turns wer"))), msgs
     )
     assert mem.history == msgs
     assert out == msgs
@@ -1145,7 +1134,7 @@ async def test_a_summary_cut_off_by_its_output_budget_keeps_the_history_verbatim
 @pytest.mark.asyncio
 async def test_a_blank_summary_keeps_the_history_verbatim():
     msgs = _turn_with_steps()
-    mem, out, events = await _compact(_ScriptedSummarizer(_whole("  \n ")), msgs)
+    mem, out, events = await _compact(ChatModel(FakeAdapter(_whole("  \n "))), msgs)
     assert mem.history == msgs
     assert out == msgs
     assert [e.reason for e in events] == [SummarizationReason.SUMMARY_EMPTY]
@@ -1155,11 +1144,12 @@ async def test_a_blank_summary_keeps_the_history_verbatim():
 @pytest.mark.asyncio
 async def test_a_cut_steps_summary_keeps_both_sides_verbatim():
     msgs = _turn_with_steps()
-    llm = _ScriptedSummarizer(_whole("Earlier turns."), _cut("The steps so f"))
+    adapter = FakeAdapter([_whole("Earlier turns."), _cut("The steps so f")])
+    llm = ChatModel(adapter)
     mem, out, events = await _compact(llm, msgs)
     # Both summaries are asked for before the history changes, and one bad
     # summary of the two keeps both sides verbatim.
-    assert llm.calls == 2
+    assert len(adapter.requests) == 2
     assert mem.history == msgs
     assert [e.reason for e in events] == [SummarizationReason.SUMMARY_TRUNCATED]
 
@@ -1168,7 +1158,7 @@ async def test_a_cut_steps_summary_keeps_both_sides_verbatim():
 async def test_a_summary_without_usage_is_judged_by_its_content():
     msgs = _turn_with_steps()
     reply = Message.assistant("A whole summary.")
-    mem, out, events = await _compact(_ScriptedSummarizer(reply), msgs)
+    mem, out, events = await _compact(ChatModel(FakeAdapter(reply)), msgs)
     assert len(mem.history) < len(msgs)
     assert events
     assert all(
@@ -1183,9 +1173,10 @@ async def test_a_summarizer_denial_publishes_the_event():
     from fairlib.core.events import CapabilityDeniedEvent
     from fairlib.core.security_context import security_manager_scope
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
-    from tests.modules.planning.scripted_model import GatedScriptModel
+    from tests.modules.planning.scripted_model import gated_adapter
 
-    llm = GatedScriptModel("never", model_name="summarizer-model")
+    adapter = gated_adapter("never", model_name="summarizer-model")
+    llm = ChatModel(adapter)
     bus = AgentEventBus()
     denials = []
     summarized = []
@@ -1204,7 +1195,7 @@ async def test_a_summarizer_denial_publishes_the_event():
         ("model", "summarizer-model")
     ]
     assert [e.reason for e in summarized] == [SummarizationReason.CAPABILITY_DENIED]
-    assert llm.calls == 0
+    assert len(adapter.requests) == 0
 
 
 class TestPriorSummaryIsProvenance:
@@ -1219,7 +1210,7 @@ class TestPriorSummaryIsProvenance:
     def test_every_turn_of_a_real_exchange_is_a_prior_summary(
         self, preceding_role, following_role
     ) -> None:
-        mem = summ_mod.SummarizingMemory(_FakeLLM())
+        mem = summ_mod.SummarizingMemory(ChatModel(FakeAdapter(_SUMMARY)))
         exchange, _ = mem._summary_exchange(
             "body", preceding_role=preceding_role, following_role=following_role
         )
@@ -1227,7 +1218,9 @@ class TestPriorSummaryIsProvenance:
 
     def test_the_sync_placeholders_are_stamped(self) -> None:
         mem = summ_mod.SummarizingMemory(
-            _FakeLLM(), max_history_length=6, messages_to_keep_at_end=2
+            ChatModel(FakeAdapter(_SUMMARY)),
+            max_history_length=6,
+            messages_to_keep_at_end=2,
         )
         for message in _mk_msgs(n_user_assistant_pairs=4):
             mem.add_message(message)
@@ -1241,7 +1234,8 @@ class TestPriorSummaryIsProvenance:
     async def test_a_middle_of_typed_prompts_is_summarized_rather_than_stalled(
         self,
     ) -> None:
-        llm = _FakeLLM()
+        adapter = FakeAdapter(_SUMMARY)
+        llm = ChatModel(adapter)
         mem = summ_mod.SummarizingMemory(
             llm, max_history_length=50, messages_to_keep_at_end=2, max_context_tokens=30
         )
@@ -1250,4 +1244,4 @@ class TestPriorSummaryIsProvenance:
         mem.add_message(Message.assistant("a" * 400))
         mem.add_message(Message.user("the request"))
         await mem.aget_history()
-        assert llm.calls == 1
+        assert len(adapter.requests) == 1

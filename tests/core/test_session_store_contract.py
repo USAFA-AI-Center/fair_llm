@@ -13,11 +13,12 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.checkpoint import AgentCheckpoint
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.session import AbstractSessionStore
@@ -39,7 +40,7 @@ class _Agent(SimpleAgent):
 
     def __init__(self, memory: Any) -> None:
         super().__init__(
-            MagicMock(spec=AbstractChatModel),
+            ChatModel(ScriptedAdapter([])),
             MagicMock(
                 spec=AbstractPlanner,
                 tool_registry=None,
@@ -191,7 +192,7 @@ def test_working_memory_stores_and_replaces_its_history() -> None:
 
 
 def test_summarizing_memory_stores_and_replaces_its_history() -> None:
-    memory = SummarizingMemory(MagicMock(spec=AbstractChatModel), max_history_length=20)
+    memory = SummarizingMemory(ChatModel(ScriptedAdapter([])), max_history_length=20)
     pinned = Message.user("keep", importance="pinned")
     memory.replace_history([pinned, *_turns(2)])
     assert memory.stored_history() == [pinned, *_turns(2)]
@@ -244,7 +245,7 @@ def test_a_custom_memory_with_only_a_history_list_is_refused_naming_replace_hist
 def test_a_summarizing_memory_over_its_limit_saves_and_restores_every_stored_turn(
     tmp_path: Path,
 ) -> None:
-    llm = MagicMock(spec=AbstractChatModel)
+    llm = ChatModel(ScriptedAdapter([]))
     memory = SummarizingMemory(llm, max_history_length=6, messages_to_keep_at_end=2)
     for message in _turns(8):
         memory.add_message(message)

@@ -12,11 +12,11 @@ from unittest.mock import AsyncMock
 import pytest
 
 import fairlib.core.config as config_mod
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.events import PlannerParseErrorEvent
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import DoneReason, FinalAnswer, Message, Provenance, Usage
-from fairlib.core.types import ModelCapabilities, ModelDescription
+from tests.fake_adapter import FakeAdapter, fake_capabilities
 
 
 def _final(text="done"):
@@ -229,49 +229,21 @@ def test_a_non_int_budget_leaves_the_policy_inert(
     assert events[0].retry_max_tokens is None
 
 
-class _RecordingStreamLLM:
-    """A chat model that records the kwargs of its stream."""
-
-    def __init__(self):
-        self.astream_kwargs = None
-
-    def bind_event_bus(self, bus):
-        return None
-
-    def unbind_event_bus(self, bus):
-        return None
-
-    def describe_config(self):
-        return ModelDescription(
-            adapter="recording",
-            model_name="recording",
-            provider="test",
-            adapter_kwargs={},
-        )
-
-    async def astream(self, messages, **kwargs):
-        self.astream_kwargs = kwargs
-        yield Message.assistant("hello")
-
-    async def ainvoke(self, messages, **kwargs):
-        return Message.assistant("hello")
-
-
 def test_generation_options_reach_the_stream():
     from fairlib.core.events import StreamSource
     from fairlib.core.streaming import consume_model_stream
 
-    llm = _RecordingStreamLLM()
+    adapter = FakeAdapter("hello")
     asyncio.run(
         consume_model_stream(
-            llm,
+            ChatModel(adapter),
             [Message.user("hi")],
             events=None,
             source=StreamSource.PLANNER,
             generation_options={"max_tokens": 64, "seed": 7},
         )
     )
-    assert llm.astream_kwargs == {"max_tokens": 64, "seed": 7}
+    assert dict(adapter.requests[-1].options) == {"max_tokens": 64, "seed": 7}
 
 
 def _rejects_once():
@@ -290,8 +262,8 @@ def test_generation_options_reach_a_validator_rewrite(mock_components, build_age
     """The rewrite bypasses the planner, so it carries the run's options itself."""
     planner = mock_components["planner"]
     planner.aplan = AsyncMock(return_value=_final("first"))
-    llm = mock_components["llm"]
-    llm.ainvoke = AsyncMock(return_value=Message.assistant("rewritten"))
+    adapter = mock_components["llm_adapter"]
+    adapter.replies = "rewritten"
     agent = _agent(mock_components, build_agent)
 
     asyncio.run(
@@ -303,7 +275,7 @@ def test_generation_options_reach_a_validator_rewrite(mock_components, build_age
         )
     )
 
-    assert llm.ainvoke.await_args.kwargs == {"max_tokens": 64, "seed": 7}
+    assert dict(adapter.requests[-1].options) == {"max_tokens": 64, "seed": 7}
 
 
 def test_generation_options_reach_a_streaming_validator_rewrite(
@@ -311,8 +283,8 @@ def test_generation_options_reach_a_streaming_validator_rewrite(
 ):
     planner = mock_components["planner"]
     planner.aplan = AsyncMock(return_value=_final("first"))
-    llm = _RecordingStreamLLM()
-    mock_components["llm"] = llm
+    adapter = FakeAdapter("hello")
+    mock_components["llm"] = ChatModel(adapter)
     mock_components["memory"].aget_history = AsyncMock(return_value=[])
     agent = build_agent(mock_components, stream=True)
 
@@ -325,47 +297,19 @@ def test_generation_options_reach_a_streaming_validator_rewrite(
         )
     )
 
-    assert llm.astream_kwargs == {"max_tokens": 64}
+    assert dict(adapter.requests[-1].options) == {"max_tokens": 64}
 
 
-class _LimitedModel(AbstractChatModel):
-    """A chat model that carries the budget only, refusing the rest typed."""
-
-    def get_model_capabilities(self) -> ModelCapabilities:
-        return ModelCapabilities(
-            streaming=False,
-            tool_calling=False,
-            vision=False,
-            max_context_window=None,
-            generation_options=frozenset({"max_tokens"}),
-            tool_results=False,
-            max_stop_sequences=None,
-            guaranteed_concurrent_calls=None,
+def _limited_model() -> ChatModel:
+    """A model that carries the budget only, refusing the rest typed."""
+    return ChatModel(
+        FakeAdapter(
+            "ok",
+            capabilities=fake_capabilities(
+                streaming=False, generation_options=frozenset({"max_tokens"})
+            ),
         )
-
-    def describe_config(self):
-        return ModelDescription(
-            adapter=type(self).__name__,
-            model_name="limited",
-            provider="fake",
-            adapter_kwargs={},
-        )
-
-    def invoke(self, messages, **kwargs):
-        kwargs = self._checked_call_options(kwargs)
-        return Message.assistant("ok")
-
-    async def ainvoke(self, messages, **kwargs):
-        kwargs = self._checked_call_options(kwargs)
-        return Message.assistant("ok")
-
-    def stream(self, messages, **kwargs):
-        kwargs = self._checked_call_options(kwargs)
-        yield Message.assistant("ok")
-
-    async def astream(self, messages, **kwargs):
-        kwargs = self._checked_call_options(kwargs)
-        yield Message.assistant("ok")
+    )
 
 
 def test_an_option_the_bound_model_does_not_carry_fails_the_run_typed(
@@ -374,7 +318,7 @@ def test_an_option_the_bound_model_does_not_carry_fails_the_run_typed(
     """The refusal names the model and the option, so the wiring is fixable."""
     planner = mock_components["planner"]
     planner.aplan = AsyncMock(return_value=_final("first"))
-    mock_components["llm"] = _LimitedModel()
+    mock_components["llm"] = _limited_model()
     mock_components["memory"].aget_history = AsyncMock(return_value=[])
     agent = build_agent(mock_components)
 
@@ -394,7 +338,7 @@ def test_an_option_the_bound_model_carries_reaches_the_rewrite(
 ):
     planner = mock_components["planner"]
     planner.aplan = AsyncMock(return_value=_final("first"))
-    mock_components["llm"] = _LimitedModel()
+    mock_components["llm"] = _limited_model()
     mock_components["memory"].aget_history = AsyncMock(return_value=[])
     agent = build_agent(mock_components)
 
@@ -424,10 +368,10 @@ class _DeniesEquality(str):
 def test_a_direct_call_cannot_slip_an_undeclared_option_past_the_model():
     """A key whose equality lies is checked under the name it reads as."""
     with pytest.raises(ConfigurationError, match="seed"):
-        _LimitedModel().invoke([Message.user("hi")], **{_DeniesEquality("seed"): 7})
+        _limited_model().invoke([Message.user("hi")], **{_DeniesEquality("seed"): 7})
 
 
 def test_a_declared_option_travels_under_its_plain_name():
-    options = _LimitedModel()._checked_call_options({_DeniesEquality("max_tokens"): 5})
+    options = _limited_model()._checked_call_options({_DeniesEquality("max_tokens"): 5})
     assert options == {"max_tokens": 5}
     assert type(next(iter(options))) is str

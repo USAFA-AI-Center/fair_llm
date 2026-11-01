@@ -7,15 +7,12 @@ from pathlib import Path
 import pytest
 
 from fairlib.core.budget import BudgetScope, CostBudget, CostRates
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import BudgetExceededError, ConfigurationError, FairlibError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import BudgetExceededEvent
 from fairlib.core.message import Message, Usage
-
-
-class _StubLLM:
-    def estimate_token_count(self, text: str) -> int:
-        return len(text) // 4
+from tests.fake_adapter import FakeAdapter
 
 
 def test_budget_scope_is_plain_enum():
@@ -46,7 +43,7 @@ def test_session_gate_refuses_before_call_and_emits_once():
         estimated_completion_tokens=0,
         events=bus,
     )
-    llm = _StubLLM()
+    llm = ChatModel(FakeAdapter())
     # 400 chars -> 100 prompt tokens -> 1.0 USD estimate; ceiling is 1.0 so
     # projected == ceiling is allowed; one more token tips it.
     messages = [Message.user("x" * 404)]
@@ -107,7 +104,7 @@ def test_settle_ledger_failure_keeps_reply_and_fails_closed(
         day_ledger_path=ledger,
         estimated_completion_tokens=0,
     )
-    llm = _StubLLM()
+    llm = ChatModel(FakeAdapter())
     messages = [Message.user("hello")]
 
     def _boom(*_a, **_k):
@@ -150,7 +147,7 @@ def test_release_ledger_failure_does_not_mask_provider_error(
         day_ledger_path=ledger,
         estimated_completion_tokens=0,
     )
-    llm = _StubLLM()
+    llm = ChatModel(FakeAdapter())
     messages = [Message.user("hello")]
 
     def _boom(*_a, **_k):
@@ -215,7 +212,7 @@ def test_day_ledger_lock_timeout_keeps_spend_and_allows_next_reserve(
         day_ledger_path=ledger,
         estimated_completion_tokens=0,
     )
-    llm = _StubLLM()
+    llm = ChatModel(FakeAdapter())
     messages = [Message.user("hello")]
 
     monkeypatch.setattr(budget_mod._DayLedgerFileLock, "_LOCK_TIMEOUT_S", 0.05)
@@ -299,7 +296,7 @@ def test_settle_oserror_keeps_session_spend_and_does_not_undercount(
         day_ledger_path=ledger,
         estimated_completion_tokens=0,
     )
-    llm = _StubLLM()
+    llm = ChatModel(FakeAdapter())
     messages = [Message.user("hello")]
     fail_once = {"done": False}
     replace_n = {"n": 0}
@@ -357,7 +354,7 @@ def test_settle_flush_oserror_keeps_session_spend_and_reconciles(
         day_ledger_path=ledger,
         estimated_completion_tokens=0,
     )
-    llm = _StubLLM()
+    llm = ChatModel(FakeAdapter())
     messages = [Message.user("hello")]
     replace_n = {"n": 0}
     fail_after_reserve = {"on": True}

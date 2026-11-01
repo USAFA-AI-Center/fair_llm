@@ -4,13 +4,14 @@
 import asyncio
 import logging
 import time
-from typing import List, Optional
+from typing import List, Optional, Sequence, Tuple
 from urllib.parse import urlparse
 
 import pytest
 from pydantic import BaseModel
 
 from fairlib.core.capability_bag import CapabilityBag
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import (
     CapabilityDeniedError,
     ConfigurationError,
@@ -34,6 +35,7 @@ from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, TextResult, ToolOutput
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from tests.dispatching import dispatch_batch, dispatch_one
+from tests.fake_adapter import FakeAdapter
 
 
 class _HostInput(BaseModel):
@@ -583,11 +585,14 @@ def test_grading_tool_unrecognized_remote_adapter_denied_under_allowlist(
 ) -> None:
     from fairlib.modules.action.tools.grading_tool import GradeEssayFromRubricTool
 
-    class _UnknownRemoteLLM:
-        """A model of a type the egress check cannot name."""
+    class _UnknownRemote(FakeAdapter):
+        """A model whose one host is on no allowlist the manager holds."""
+
+        def network_egress(self) -> Sequence[Tuple[str, int]]:
+            return (("api.unknown.example", 443),)
 
     registry = ToolRegistry()
-    tool = GradeEssayFromRubricTool(_UnknownRemoteLLM(), tmp_path)
+    tool = GradeEssayFromRubricTool(ChatModel(_UnknownRemote()), tmp_path)
     registry.register_tool(tool)
     mgr = BasicSecurityManager(allowed_egress=[("api.openai.com", 443)])
     ex = ToolExecutor(registry, security_manager=mgr)

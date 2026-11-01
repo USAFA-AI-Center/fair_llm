@@ -5,9 +5,9 @@ from typing import Any, List
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import InvalidAgentInputError, PlannerParseError
-from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import (
@@ -26,8 +26,6 @@ from fairlib.core.message import (
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
-    ModelCapabilities,
-    ModelDescription,
     SideEffect,
     StringInput,
     TextResult,
@@ -35,45 +33,7 @@ from fairlib.core.types import (
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
-
-
-class _Model(AbstractChatModel):
-    """Never called: the planner returns its steps from a list."""
-
-    tool_results = False
-
-    def invoke(self, messages, **kwargs):
-        return Message.assistant("")
-
-    async def ainvoke(self, messages, **kwargs):
-        return Message.assistant("")
-
-    def stream(self, messages, **kwargs):
-        yield Message.assistant("")
-
-    async def astream(self, messages, **kwargs):
-        yield Message.assistant("")
-
-    def get_model_capabilities(self) -> ModelCapabilities:
-        return ModelCapabilities(
-            streaming=False,
-            tool_calling=False,
-            vision=False,
-            max_context_window=None,
-            generation_options=frozenset(GENERATION_OPTION_NAMES),
-            tool_results=self.tool_results,
-            max_stop_sequences=None,
-            guaranteed_concurrent_calls=None,
-        )
-
-    def describe_config(self) -> ModelDescription:
-        return ModelDescription(
-            adapter="_Model", model_name="m", provider="mal", adapter_kwargs={}
-        )
-
-
-class _NativeModel(_Model):
-    tool_results = True
+from tests.fake_adapter import fake_capabilities
 
 
 class _Planner(AbstractPlanner):
@@ -109,7 +69,7 @@ class _Echo(AbstractTool):
         return TextResult(result=f"echo:{tool_input.input}")
 
 
-def _agent(planner: AbstractPlanner, model: AbstractChatModel, **kwargs) -> SimpleAgent:
+def _agent(planner: AbstractPlanner, model: ChatModel, **kwargs) -> SimpleAgent:
     registry = ToolRegistry()
     registry.register_tool(_Echo())
     return SimpleAgent(
@@ -130,7 +90,9 @@ def _call(call_id=None) -> ToolCallBatch:
 
 @pytest.mark.asyncio
 async def test_the_default_observation_is_stamped_when_it_is_committed():
-    agent = _agent(_Planner([_call(), FinalAnswer(text="done")]), _Model())
+    agent = _agent(
+        _Planner([_call(), FinalAnswer(text="done")]), ChatModel(ScriptedAdapter([]))
+    )
     await agent.arun("hi")
     history = await agent.memory.aget_history()
     assert [m.provenance for m in history] == [
@@ -149,7 +111,9 @@ async def test_a_custom_planner_writes_no_provenance():
         def format_observation_for_memory(self, tool_name, observation, call_id=None):
             return Message.user(observation_text(tool_name, observation))
 
-    agent = _agent(_OwnShape([_call(), FinalAnswer(text="done")]), _Model())
+    agent = _agent(
+        _OwnShape([_call(), FinalAnswer(text="done")]), ChatModel(ScriptedAdapter([]))
+    )
     assert await agent.arun("hi") == "done"
     history = await agent.memory.aget_history()
     assert history[2].provenance is Provenance.OBSERVATION
@@ -173,7 +137,12 @@ async def test_a_keyed_tool_observation_is_stamped_too():
         def format_observation_for_memory(self, tool_name, observation, call_id=None):
             return Message.tool_result(call_id, observation)
 
-    agent = _agent(_Native([_call("c1"), FinalAnswer(text="done")]), _NativeModel())
+    agent = _agent(
+        _Native([_call("c1"), FinalAnswer(text="done")]),
+        ChatModel(
+            ScriptedAdapter([], capabilities=fake_capabilities(tool_results=True))
+        ),
+    )
     assert await agent.arun("hi") == "done"
     history = await agent.memory.aget_history()
     assert history[2].role == "tool"
@@ -183,7 +152,7 @@ async def test_a_keyed_tool_observation_is_stamped_too():
 @pytest.mark.asyncio
 async def test_a_parse_correction_is_stamped():
     planner = _Planner([PlannerParseError("nothing usable"), FinalAnswer(text="done")])
-    agent = _agent(planner, _Model())
+    agent = _agent(planner, ChatModel(ScriptedAdapter([])))
     await agent.arun("hi")
     history = await agent.memory.aget_history()
     assert history[1].provenance is Provenance.CORRECTION
@@ -194,7 +163,7 @@ async def test_a_parse_correction_is_stamped():
 @pytest.mark.asyncio
 async def test_the_note_after_repeated_calls_is_stamped():
     planner = _Planner([_call(), _call(), _call(), FinalAnswer(text="done")])
-    agent = _agent(planner, _Model(), repeated_call_threshold=2)
+    agent = _agent(planner, ChatModel(ScriptedAdapter([])), repeated_call_threshold=2)
     await agent.arun("hi")
     history = await agent.memory.aget_history()
     notes = [m for m in history if m.provenance is Provenance.CORRECTION]

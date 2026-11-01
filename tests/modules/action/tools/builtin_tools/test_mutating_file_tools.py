@@ -14,6 +14,8 @@ from typing import Tuple, Union
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
@@ -1912,7 +1914,7 @@ def test_replace_catalog_entry_names_path_and_content_with_an_example_call(tree)
 
     registry = ToolRegistry()
     registry.register_tool(ReplaceFileTool(tree))
-    planner = ReActPlanner(llm=None, tool_registry=registry)
+    planner = ReActPlanner(llm=ChatModel(ScriptedAdapter([])), tool_registry=registry)
     messages = planner._prepare_and_build_messages([], "test input")
     system = "\n".join(m.text for m in messages if m.role == "system")
     lines = system.splitlines()

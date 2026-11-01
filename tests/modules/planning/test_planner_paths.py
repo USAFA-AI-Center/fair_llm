@@ -23,6 +23,7 @@ import pytest
 from pydantic import BaseModel, ConfigDict, Field
 
 import fairlib
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
@@ -47,7 +48,14 @@ from fairlib.modules.planning.streaming import (
     KVFinalAnswerStreamFilter,
     final_answer_stream_filter,
 )
-from tests.modules.planning.scripted_model import ReplyModel, SchemaReplyModel
+from tests.fake_adapter import FakeAdapter
+from tests.modules.planning.scripted_model import (
+    SCHEMA_CAPABILITIES,
+    reply_adapter,
+    reply_model,
+    schema_adapter,
+    schema_reply_model,
+)
 
 
 class _CalcInput(BaseModel):
@@ -147,16 +155,17 @@ _FENCE = "`" * 3
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_a_constrained_call_carries_the_action_schema_and_no_boundary_stop(kind):
-    model = SchemaReplyModel(_json_reply(kind, "calc", {"expression": "2+2"}))
+    adapter = schema_adapter(_json_reply(kind, "calc", {"expression": "2+2"}))
+    model = ChatModel(adapter)
     planner = _planner(kind, model)
     step = _plan(planner)
-    (call,) = model.calls
+    (call,) = adapter.requests
     max_actions = 4 if kind == "json_action_batch" else None
     expected = action_json_schema(
         {"calc": _CalcInput, "clock": _NoInput}, max_actions=max_actions
     )
-    assert call["response_schema"] == expected
-    assert "\n<observation" not in (call.get("stop") or [])
+    assert call.response_schema == expected
+    assert "\n<observation" not in call.options.get("stop", [])
     assert isinstance(step, ToolCallBatch)
     assert step.actions[0].tool_input == {"expression": "2+2"}
 
@@ -164,7 +173,7 @@ def test_a_constrained_call_carries_the_action_schema_and_no_boundary_stop(kind)
 @pytest.mark.parametrize("kind", KINDS)
 def test_a_constrained_final_answer_is_the_text_of_its_object(kind):
     answer = "Line one.\nLine two."
-    model = SchemaReplyModel(_json_reply(kind, "final_answer", {"text": answer}))
+    model = schema_reply_model(_json_reply(kind, "final_answer", {"text": answer}))
     step = _plan(_planner(kind, model))
     assert isinstance(step, FinalAnswer)
     assert step.text == answer
@@ -183,7 +192,7 @@ def test_a_constrained_final_answer_is_the_text_of_its_object(kind):
 def test_a_constrained_reply_that_is_not_one_object_is_refused_unrepaired(kind, reply):
     valid = _json_reply(kind, "calc", {"expression": "1"})
     text = valid + " and more" if reply == "trailing" else reply
-    model = SchemaReplyModel(text)
+    model = schema_reply_model(text)
     with pytest.raises(PlannerParseError) as caught:
         _plan(_planner(kind, model))
     assert "exactly one JSON object" in str(caught.value)
@@ -201,7 +210,7 @@ def test_a_constrained_reply_is_read_once_by_the_strict_reader(kind, monkeypatch
 
     monkeypatch.setattr(react_planner, "read_json_strict", counting)
     reply = _json_reply(kind, "calc", {"expression": "1"})
-    _plan(_planner(kind, SchemaReplyModel(reply)))
+    _plan(_planner(kind, schema_reply_model(reply)))
     assert reads == [reply]
 
 
@@ -211,7 +220,7 @@ def test_a_constrained_reply_is_read_once_by_the_strict_reader(kind, monkeypatch
 @pytest.mark.parametrize("kind", KINDS)
 def test_strict_reads_one_json_object_as_the_tool_input(kind):
     reply = _strict_reply(kind, "calc", {"expression": "3*3"})
-    step = _plan(_planner(kind, ReplyModel(reply)))
+    step = _plan(_planner(kind, reply_model(reply)))
     assert isinstance(step, ToolCallBatch)
     assert step.actions[0].tool_input == {"expression": "3*3"}
 
@@ -231,7 +240,7 @@ def test_strict_refuses_a_tool_input_that_is_not_one_object(kind, tool_input):
     else:
         reply = _json_reply(kind, "calc", tool_input)
     with pytest.raises(PlannerParseError) as caught:
-        _plan(_planner(kind, ReplyModel(reply)))
+        _plan(_planner(kind, reply_model(reply)))
     assert "calc" in str(caught.value)
     assert _shown_call(kind, "calc", '{"expression": "[expression]"}') in str(
         caught.value
@@ -255,7 +264,7 @@ def test_the_text_path_refuses_json_it_would_have_to_repair(kind, raw):
         action = '{"tool_name": "calc", "tool_input": ' + raw + "}"
         reply = '{"thought": "t", "action": ' + action + "}"
     with pytest.raises(PlannerParseError):
-        _plan(_planner(kind, ReplyModel(reply)))
+        _plan(_planner(kind, reply_model(reply)))
 
 
 @pytest.mark.parametrize("kind", ONE_ACTION_KINDS)
@@ -265,7 +274,7 @@ def test_text_after_the_final_answer_object_is_refused(kind, path):
         reply = _kv_reply("final_answer", '{"text": "Paris"} and more')
     else:
         reply = _json_reply(kind, "final_answer", {"text": "Paris"}) + " and more"
-    model = SchemaReplyModel(reply) if path == "constrained" else ReplyModel(reply)
+    model = schema_reply_model(reply) if path == "constrained" else reply_model(reply)
     with pytest.raises(PlannerParseError):
         _plan(_planner(kind, model))
 
@@ -273,7 +282,7 @@ def test_text_after_the_final_answer_object_is_refused(kind, path):
 @pytest.mark.parametrize("kind", KINDS)
 def test_strict_reads_the_final_answer_from_its_text_object(kind):
     reply = _strict_reply(kind, "final_answer", {"text": "Multi\nline"})
-    step = _plan(_planner(kind, ReplyModel(reply)))
+    step = _plan(_planner(kind, ChatModel(reply_adapter(reply))))
     assert step == FinalAnswer(text="Multi\nline")
 
 
@@ -284,7 +293,7 @@ def test_strict_refuses_a_string_final_answer(kind):
     else:
         reply = _json_reply(kind, "final_answer", "Paris")
     with pytest.raises(PlannerParseError) as caught:
-        _plan(_planner(kind, ReplyModel(reply)))
+        _plan(_planner(kind, reply_model(reply)))
     assert _shown_call(kind, "final_answer", '{"text": "[text]"}') in str(caught.value)
 
 
@@ -295,7 +304,7 @@ def test_strict_refuses_an_empty_input_to_a_required_field_tool(kind):
     else:
         reply = _json_reply(kind, "calc", "")
     with pytest.raises(PlannerParseError):
-        _plan(_planner(kind, ReplyModel(reply)))
+        _plan(_planner(kind, reply_model(reply)))
 
 
 def test_a_constrained_schema_requires_each_tools_required_fields():
@@ -319,7 +328,7 @@ def _null_input_reply(kind: str, tool_name: str) -> str:
 @pytest.mark.parametrize("kind", KINDS)
 def test_a_null_tool_input_is_refused_naming_it_for_a_tool_with_fields(kind):
     with pytest.raises(PlannerParseError) as caught:
-        _plan(_planner(kind, ReplyModel(_null_input_reply(kind, "calc"))))
+        _plan(_planner(kind, reply_model(_null_input_reply(kind, "calc"))))
     message = str(caught.value)
     assert "has no tool_input" in message
     # Every configuration's reply here is a JSON object, which the JSON
@@ -335,24 +344,25 @@ def test_strict_refuses_a_null_tool_input_even_for_a_tool_with_no_fields(kind):
     else:
         reply = _json_reply(kind, "clock", None)
     with pytest.raises(PlannerParseError) as caught:
-        _plan(_planner(kind, ReplyModel(reply)))
+        _plan(_planner(kind, reply_model(reply)))
     assert "has no tool_input" in str(caught.value)
     assert _shown_call(kind, "clock", "{}") in str(caught.value)
 
 
 def test_a_key_value_body_that_is_one_text_object_is_its_text():
     reply = _kv_reply("final_answer", '{"text": "Paris.\\nThe capital."}')
-    step = _plan(_planner("key_value", ReplyModel(reply)))
+    step = _plan(_planner("key_value", ChatModel(reply_adapter(reply))))
     assert step == FinalAnswer(text="Paris.\nThe capital.")
 
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_the_switch_off_does_not_constrain_a_declaring_model(kind):
-    model = SchemaReplyModel(_json_reply(kind, "calc", {"expression": "1"}))
+    adapter = schema_adapter(_json_reply(kind, "calc", {"expression": "1"}))
+    model = ChatModel(adapter)
     planner = _planner(kind, model, constrained_decoding=False)
     step = _plan(planner)
-    assert "response_schema" not in model.calls[0]
-    assert "\n<observation" in model.calls[0]["stop"]
+    assert adapter.requests[0].response_schema is None
+    assert "\n<observation" in adapter.requests[0].options["stop"]
     assert isinstance(step, ToolCallBatch)
 
 
@@ -374,7 +384,7 @@ def test_a_planner_keyword_of_the_wrong_kind_is_refused(keyword, value):
 def test_the_keyword_beats_the_setting_and_none_follows_it(restore_settings_singleton):
     from fairlib.core.config import settings_overlay
 
-    model = SchemaReplyModel(_json_reply("json_action", "calc", {"expression": "1"}))
+    model = schema_reply_model(_json_reply("json_action", "calc", {"expression": "1"}))
     explicit = _planner("json_action", model, constrained_decoding=True)
     following = _planner("json_action", model)
     with settings_overlay({"planner.constrained_decoding": False}):
@@ -387,7 +397,7 @@ def test_the_switch_is_read_per_call_and_stream_at_construction(
 ):
     from fairlib.core.config import settings_overlay
 
-    model = SchemaReplyModel(_json_reply("json_action", "calc", {"expression": "1"}))
+    model = schema_reply_model(_json_reply("json_action", "calc", {"expression": "1"}))
     planner = ReActPlanner(llm=model, tool_registry=_registry())
     assert planner._call_path().constrained
     with settings_overlay(
@@ -403,15 +413,16 @@ def test_the_switch_is_read_per_call_and_stream_at_construction(
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_a_declining_route_takes_the_text_path_and_says_why(kind):
-    model = SchemaReplyModel(
+    adapter = schema_adapter(
         _json_reply(kind, "calc", {"expression": "1"}),
         refusal="the keyword 'oneOf' at /x is not carried",
     )
+    model = ChatModel(adapter)
     bus = AgentEventBus()
     events: List[ConstrainedDecodingDeclinedEvent] = []
     bus.subscribe(ConstrainedDecodingDeclinedEvent, events.append)
     step = _plan(_planner(kind, model), bus, step=3)
-    assert "response_schema" not in model.calls[0]
+    assert adapter.requests[0].response_schema is None
     assert isinstance(step, ToolCallBatch)
     (event,) = events
     assert event.reason == "the keyword 'oneOf' at /x is not carried"
@@ -423,43 +434,46 @@ def test_a_model_that_does_not_declare_the_option_fires_nothing():
     events: List[Any] = []
     bus.subscribe(ConstrainedDecodingDeclinedEvent, events.append)
     _plan(
-        _planner("json_action", ReplyModel(_json_reply("json_action", "clock", {}))),
+        _planner("json_action", reply_model(_json_reply("json_action", "clock", {}))),
         bus,
     )
     assert events == []
 
 
 def test_a_refusal_check_that_raises_is_a_configuration_error():
-    class _Broken(SchemaReplyModel):
+    class _Broken(FakeAdapter):
         def response_schema_refusal(self, schema: Any) -> Optional[str]:
             raise RuntimeError("boom")
 
     with pytest.raises(ConfigurationError) as caught:
-        _plan(_planner("json_action", _Broken("{}")))
+        _plan(
+            _planner(
+                "json_action",
+                ChatModel(_Broken("{}", capabilities=SCHEMA_CAPABILITIES)),
+            )
+        )
     assert "RuntimeError" in str(caught.value)
 
 
-class _MutatingModel(SchemaReplyModel):
-    """A model that changes the schema it is handed, in the refusal check and in the call."""
+class _MutatingAdapter(FakeAdapter):
+    """Changes the schema it is handed, in the refusal check and in the call."""
 
     def response_schema_refusal(self, schema: Any) -> Optional[str]:
         schema["$defs"] = {"changed": {"type": "string"}}
         return None
 
-    def invoke(self, messages: Any, **kwargs: Any) -> Any:
-        schema = kwargs.get("response_schema")
-        reply = super().invoke(messages, **kwargs)
-        self.calls[-1] = {
-            **self.calls[-1],
-            "response_schema": json.loads(json.dumps(schema)),
-        }
-        if isinstance(schema, dict):
-            schema["properties"] = {}
-        return reply
-
 
 def test_a_model_that_changes_the_schema_it_is_handed_never_changes_the_planners():
-    model = _MutatingModel(_json_reply("json_action", "clock", {}))
+    seen: List[Any] = []
+
+    def answer(request: Any) -> str:
+        schema = request.response_schema
+        seen.append(json.loads(json.dumps(schema)))
+        if isinstance(schema, dict):
+            schema["properties"] = {}
+        return _json_reply("json_action", "clock", {})
+
+    model = ChatModel(_MutatingAdapter(answer, capabilities=SCHEMA_CAPABILITIES))
     planner = _planner("json_action", model)
     _plan(planner)
     _plan(planner)
@@ -467,7 +481,10 @@ def test_a_model_that_changes_the_schema_it_is_handed_never_changes_the_planners
         {name: tool.input_schema for name, tool in _registry().get_all_tools().items()},
         max_actions=None,
     )
-    assert [call["response_schema"] for call in model.calls] == [expected, expected]
+    # The adapter's own refusal check changed the copy this call carries, and nothing
+    # it did to the first call's copy reached the second.
+    carried = {**expected, "$defs": {"changed": {"type": "string"}}}
+    assert seen == [carried, carried]
 
 
 @pytest.mark.parametrize(
@@ -478,7 +495,7 @@ def test_a_model_that_changes_the_schema_it_is_handed_never_changes_the_planners
 def test_a_decline_reason_is_bounded_and_a_non_text_one_is_named_by_type(
     refusal, expected
 ):
-    class _Declining(SchemaReplyModel):
+    class _Declining(FakeAdapter):
         def response_schema_refusal(self, schema: Any) -> Any:
             return refusal
 
@@ -486,7 +503,15 @@ def test_a_decline_reason_is_bounded_and_a_non_text_one_is_named_by_type(
     events: List[ConstrainedDecodingDeclinedEvent] = []
     bus.subscribe(ConstrainedDecodingDeclinedEvent, events.append)
     _plan(
-        _planner("json_action", _Declining(_json_reply("json_action", "clock", {}))),
+        _planner(
+            "json_action",
+            ChatModel(
+                _Declining(
+                    _json_reply("json_action", "clock", {}),
+                    capabilities=SCHEMA_CAPABILITIES,
+                )
+            ),
+        ),
         bus,
     )
     (event,) = events
@@ -503,14 +528,14 @@ def test_options_declared_in_a_collection_that_is_not_a_frozenset_declare_nothin
 ):
     from fairlib.core.types import ModelCapabilities
 
-    class _Loose(SchemaReplyModel):
+    class _Loose(FakeAdapter):
         def get_model_capabilities(self) -> Any:
             record = object.__new__(ModelCapabilities)
             for field_name in ModelCapabilities.__dataclass_fields__:
                 object.__setattr__(
                     record,
                     field_name,
-                    getattr(super().get_model_capabilities(), field_name),
+                    getattr(SCHEMA_CAPABILITIES, field_name),
                 )
             object.__setattr__(
                 record,
@@ -522,26 +547,31 @@ def test_options_declared_in_a_collection_that_is_not_a_frozenset_declare_nothin
     bus = AgentEventBus()
     events: List[Any] = []
     bus.subscribe(ConstrainedDecodingDeclinedEvent, events.append)
-    model = _Loose(_json_reply("json_action", "clock", {}))
-    _plan(_planner("json_action", model), bus)
-    assert "response_schema" not in model.calls[0]
+    adapter = _Loose(_json_reply("json_action", "clock", {}))
+    _plan(_planner("json_action", ChatModel(adapter)), bus)
+    assert adapter.requests[0].response_schema is None
     assert events == []
 
 
 def test_a_refusal_check_that_raises_a_fairlib_error_propagates_it_unchanged():
-    class _Typed(SchemaReplyModel):
+    class _Typed(FakeAdapter):
         def response_schema_refusal(self, schema: Any) -> Optional[str]:
             raise PlannerParseError("typed refusal", raw_output="r")
 
     with pytest.raises(PlannerParseError, match="typed refusal") as caught:
-        _plan(_planner("json_action", _Typed("{}")))
+        _plan(
+            _planner(
+                "json_action",
+                ChatModel(_Typed("{}", capabilities=SCHEMA_CAPABILITIES)),
+            )
+        )
     assert caught.value.raw_output == "r"
 
 
 def test_a_decline_with_no_bus_is_a_warning(caplog):
     import logging
 
-    model = SchemaReplyModel(
+    model = schema_reply_model(
         _json_reply("json_action", "clock", {}), refusal="no dialect"
     )
     with caplog.at_level(logging.WARNING, logger=react_planner.logger.name):
@@ -571,7 +601,8 @@ def _schema_over(registry: ToolRegistry) -> Any:
 
 
 def test_the_action_schema_follows_the_catalog_when_a_tool_is_registered_or_removed():
-    model = SchemaReplyModel(_json_reply("json_action", "clock", {}))
+    adapter = schema_adapter(_json_reply("json_action", "clock", {}))
+    model = ChatModel(adapter)
     planner = _planner("json_action", model)
     _plan(planner)
     planner.tool_registry.register_tool(_Echo())
@@ -581,7 +612,7 @@ def test_the_action_schema_follows_the_catalog_when_a_tool_is_registered_or_remo
     registry.register_tool(_Echo())
     planner.tool_registry = registry
     _plan(planner)
-    schemas = [call["response_schema"] for call in model.calls]
+    schemas = [call.response_schema for call in adapter.requests]
     assert schemas[0] != schemas[1] != schemas[2]
     assert schemas[2] == _schema_over(registry)
     assert "echo" in json.dumps(schemas[1]) and "echo" in json.dumps(schemas[2])
@@ -589,14 +620,16 @@ def test_the_action_schema_follows_the_catalog_when_a_tool_is_registered_or_remo
 
 
 def test_invalidating_the_prompt_cache_rebuilds_the_action_schema():
-    model = SchemaReplyModel(_json_reply("json_action", "clock", {}))
+    adapter = schema_adapter(_json_reply("json_action", "clock", {}))
+    model = ChatModel(adapter)
     planner = _planner("json_action", model)
     _plan(planner)
     first = planner._schema_cache
     planner.invalidate_prompt_cache()
     _plan(planner)
     assert planner._schema_cache is not first
-    assert model.calls[0]["response_schema"] == model.calls[1]["response_schema"]
+    (first_call, second_call) = adapter.requests
+    assert first_call.response_schema == second_call.response_schema
 
 
 class _OpenBagInput(BaseModel):
@@ -681,7 +714,7 @@ def test_each_planner_stream_states_its_reply_format(kind, constrained, expected
         reply = _kv_reply("final_answer", json.dumps(answer))
     else:
         reply = _json_reply(kind, "final_answer", answer)
-    model = SchemaReplyModel(reply)
+    model = schema_reply_model(reply)
     start, raw, step = _streamed(kind, model, constrained_decoding=constrained)
     assert start.reply_format is expected
     stream_filter = final_answer_stream_filter(start.reply_format)
@@ -691,7 +724,9 @@ def test_each_planner_stream_states_its_reply_format(kind, constrained, expected
 
 
 def test_a_declined_call_states_the_text_format_it_used():
-    model = SchemaReplyModel(_kv_reply("final_answer", '{"text": "ok"}'), refusal="no")
+    model = schema_reply_model(
+        _kv_reply("final_answer", '{"text": "ok"}'), refusal="no"
+    )
     start, _, _ = _streamed("key_value", model)
     assert start.reply_format is ReplyFormat.KEY_VALUE
 
@@ -794,29 +829,18 @@ def test_the_stream_filter_and_parser_agree_on_label_case_and_indent(reply):
 def test_strict_still_refuses_a_string_final_answer_tool_input(kind):
     reply = _json_reply(kind, "final_answer", '{"text": "42\\n72"}')
     with pytest.raises(PlannerParseError) as caught:
-        _plan(_planner(kind, ReplyModel(reply)))
+        _plan(_planner(kind, reply_model(reply)))
     assert "holding only the answer's text" in str(caught.value)
 
 
 # A refused text-path reply: one typed parse error, one retry, no dispatch.
 
 
-class _RecordingModel(SchemaReplyModel):
-    """Returns its texts in order and keeps the messages of every call."""
-
-    def __init__(self, *texts: str) -> None:
-        super().__init__(*texts)
-        self.requests: List[List[Message]] = []
-
-    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        self.requests.append(list(messages))
-        return super().invoke(messages, **kwargs)
-
-
 def _run_refused_then_answered(kind: str, refused: str, **planner_kwargs: Any) -> tuple:
     """Run an agent whose model writes refused, then a final answer; return what it saw."""
     answer = _strict_reply(kind, "final_answer", {"text": "done"})
-    llm = _RecordingModel(refused, answer)
+    adapter = schema_adapter(refused, answer)
+    llm = ChatModel(adapter)
     bus = AgentEventBus()
     errors: List[PlannerParseErrorEvent] = []
     calls: List[ToolCallPreEvent] = []
@@ -833,7 +857,7 @@ def _run_refused_then_answered(kind: str, refused: str, **planner_kwargs: Any) -
         events=bus,
     )
     result = asyncio.run(agent.arun("go"))
-    return result, errors, calls, llm
+    return result, errors, calls, adapter
 
 
 def _field_text_reply(kind: str) -> str:
@@ -844,14 +868,14 @@ def _field_text_reply(kind: str) -> str:
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_field_text_tool_input_is_refused_typed_and_retried_once_with_no_dispatch(kind):
-    result, errors, calls, llm = _run_refused_then_answered(
+    result, errors, calls, adapter = _run_refused_then_answered(
         kind, _field_text_reply(kind)
     )
     assert result == "done"
     assert [(e.attempt, e.will_retry) for e in errors] == [(1, True)]
     assert calls == []
-    assert len(llm.requests) == 2
-    correction = llm.requests[1][-1].text
+    assert len(adapter.requests) == 2
+    correction = adapter.requests[1].messages[-1].text
     assert _shown_call(kind, "calc", '{"expression": "[expression]"}') in str(
         correction
     )
@@ -946,25 +970,11 @@ def test_no_fairlib_module_defines_calls_or_imports_a_removed_reader():
 
 def test_a_positional_argument_after_the_builder_is_a_type_error():
     with pytest.raises(TypeError):
-        ReActPlanner(ReplyModel("x"), _registry(), None, None)
+        ReActPlanner(reply_model("x"), _registry(), None, None)
 
 
 # The packaged settings read the text path strictly: each shape is refused
 # typed and retried once, and nothing reaches the executor.
-
-
-class _TextOnlyModel(ReplyModel):
-    """Returns its texts in order (the last repeating) and declares no response_schema."""
-
-    def __init__(self, *texts: str) -> None:
-        super().__init__(texts[0])
-        self.texts = list(texts)
-        self.calls = 0
-
-    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        index = min(self.calls, len(self.texts) - 1)
-        self.calls += 1
-        return Message.assistant(self.texts[index])
 
 
 _ACTION = {"tool_name": "calc", "tool_input": {"expression": "3*3"}}
@@ -1036,7 +1046,7 @@ _SHAPE_CASES = [
 def test_the_packaged_settings_refuse_a_text_path_shape_typed_and_retry_once(
     shape, kind
 ):
-    llm = _TextOnlyModel(
+    llm = reply_model(
         _refused_shape(kind, shape),
         _strict_reply(kind, "final_answer", {"text": "done"}),
     )
@@ -1191,10 +1201,10 @@ def test_a_lone_surrogate_in_a_tool_input_is_refused_naming_the_tool_and_path(
 ):
     if constrained:
         reply = _json_reply(kind, "calc", tool_input)
-        model: Any = SchemaReplyModel(reply)
+        model: Any = schema_reply_model(reply)
     else:
         reply = _strict_reply(kind, "calc", tool_input)
-        model = ReplyModel(reply)
+        model = reply_model(reply)
     with pytest.raises(PlannerParseError) as caught:
         _plan(_planner(kind, model))
     _assert_surrogate_refusal(caught, reply, fragment)
@@ -1206,7 +1216,7 @@ def test_a_lone_surrogate_in_a_json_led_key_value_reply_is_refused(
 ):
     reply = _json_reply("key_value", "calc", tool_input)
     with pytest.raises(PlannerParseError) as caught:
-        _plan(_planner("key_value", ReplyModel(reply)))
+        _plan(_planner("key_value", reply_model(reply)))
     _assert_surrogate_refusal(caught, reply, fragment)
 
 
@@ -1214,7 +1224,8 @@ def test_a_lone_surrogate_in_a_json_led_key_value_reply_is_refused(
 def test_a_lone_surrogate_reply_is_retried_and_never_stored(kind):
     refused = _strict_reply(kind, "calc", {"expression": "x\ud800y"})
     answer = _strict_reply(kind, "final_answer", {"text": "done"})
-    llm = _RecordingModel(refused, answer)
+    adapter = schema_adapter(refused, answer)
+    llm = ChatModel(adapter)
     bus = AgentEventBus()
     errors: List[PlannerParseErrorEvent] = []
     calls: List[ToolCallPreEvent] = []
@@ -1241,8 +1252,8 @@ def test_a_lone_surrogate_reply_is_retried_and_never_stored(kind):
     assert asyncio.run(agent.arun("go")) == "done"
     assert [(e.attempt, e.will_retry) for e in errors] == [(1, True)]
     assert calls == []
-    assert len(llm.requests) == 2
-    assert "lone surrogate" in str(llm.requests[1][-1].text)
+    assert len(adapter.requests) == 2
+    assert "lone surrogate" in str(adapter.requests[1].messages[-1].text)
     assert all(isinstance(step, FinalAnswer) for step in stored)
 
 
@@ -1259,7 +1270,7 @@ def _quoted_bounded(name: str) -> str:
 
 def test_a_key_value_tool_input_refusal_quotes_the_tool_name_bounded():
     name = "n" * 10_000
-    planner = _planner("key_value", ReplyModel(_kv_reply(name, "not json")))
+    planner = _planner("key_value", reply_model(_kv_reply(name, "not json")))
     with pytest.raises(PlannerParseError) as caught:
         _plan(planner)
     message = str(caught.value)
@@ -1281,7 +1292,7 @@ def _unknown_tool_reply(kind: str, path: str, name: str) -> str:
 def test_a_refusal_naming_an_unknown_tool_says_so_bounded_with_no_example(kind, path):
     name = "u" * 5_000
     reply = _unknown_tool_reply(kind, path, name)
-    model = SchemaReplyModel(reply) if path == "constrained" else ReplyModel(reply)
+    model = schema_reply_model(reply) if path == "constrained" else reply_model(reply)
     planner = _planner(kind, model, constrained_decoding=True)
     with pytest.raises(PlannerParseError) as caught:
         _plan(planner)
@@ -1322,7 +1333,9 @@ def test_every_tool_input_a_reader_accepts_is_json_data(kind, path, index):
 
     tool_input = _ACCEPTED_INPUTS[index]
     for reply in _accepted_replies(kind, path, tool_input):
-        model = SchemaReplyModel(reply) if path == "constrained" else ReplyModel(reply)
+        model = (
+            schema_reply_model(reply) if path == "constrained" else reply_model(reply)
+        )
         step = _plan(_planner(kind, model, constrained_decoding=True))
         assert isinstance(step, ToolCallBatch)
         (action,) = step.actions
@@ -1337,9 +1350,10 @@ def test_a_text_call_stops_where_an_observation_block_would_open(kind, stream):
         reply = _kv_reply("calc", '{"expression": "1"}')
     else:
         reply = _json_reply(kind, "calc", {"expression": "1"})
-    model = SchemaReplyModel(reply)
+    adapter = schema_adapter(reply)
+    model = ChatModel(adapter)
     bus = AgentEventBus()
     planner = _planner(kind, model, stream=stream, constrained_decoding=False)
     assert isinstance(_plan(planner, bus), ToolCallBatch)
-    (call,) = model.calls
-    assert call["stop"] == ["\n<observation"]
+    (call,) = adapter.requests
+    assert call.options["stop"] == ["\n<observation"]

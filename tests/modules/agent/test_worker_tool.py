@@ -21,13 +21,13 @@ from unittest.mock import MagicMock
 import pytest
 from pydantic import BaseModel, Field
 
-from fairlib.conformance.partners import MinimalCommunicator
+from fairlib.conformance.partners import MinimalCommunicator, ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import (
     ConfigurationError,
     ToolInputValidationError,
     ToolInvocationError,
 )
-from fairlib.core.generation_options import GENERATION_OPTION_NAMES
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.tools import ToolSource
 from fairlib.core.message import Action
@@ -36,6 +36,7 @@ from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, WorkerSummaryResult
 from fairlib.modules.agent.worker_tool import WorkerAgentTool, WorkerSubtaskInput
 from tests.dispatching import dispatch_batch
+from tests.fake_adapter import FakeAdapter, fake_capabilities
 
 
 class _EchoWorker(AbstractAgent):
@@ -62,15 +63,11 @@ def _tool(worker=None, **overrides):
 
 def _wired(tool, communicator):
     """Wire tool's summary communicator the one way fairlib does, through build_worker_manager."""
-    from fairlib.core.interfaces.llm import AbstractChatModel
-    from fairlib.core.types import ModelDescription
     from fairlib.modules.agent.worker_manager import build_worker_manager
 
-    llm = MagicMock(spec=AbstractChatModel)
-    llm.describe_config.return_value = ModelDescription(
-        adapter="Mock", model_name="mock", provider="mal", adapter_kwargs={}
+    build_worker_manager(
+        ChatModel(ScriptedAdapter([])), [tool], communicator=communicator
     )
-    build_worker_manager(llm, [tool], communicator=communicator)
     return tool
 
 
@@ -627,13 +624,10 @@ def test_failed_delegation_still_clears_worker_memory():
 def test_default_requested_bag_empty_paths_hosts_and_worker_model():
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.errors import CapabilityAttenuationError
-    from fairlib.core.interfaces.llm import AbstractChatModel
     from fairlib.core.interfaces.tools import AbstractTool
-    from fairlib.core.message import Message
     from fairlib.core.tool_executor import ToolExecutor
     from fairlib.core.tool_registry import ToolRegistry
     from fairlib.core.types import (
-        ModelCapabilities,
         ModelDescription,
         StringInput,
         TextResult,
@@ -650,43 +644,14 @@ def test_default_requested_bag_empty_paths_hosts_and_worker_model():
         async def acall(self, tool_input):
             return TextResult(result=tool_input.input)
 
-    class _StubLLM(AbstractChatModel):
-        model_name = "worker-model"
-
-        def invoke(self, messages, **kwargs):
-            return Message.assistant("ok")
-
-        async def ainvoke(self, messages, **kwargs):
-            self._enforce_model_capability()
-            return Message.assistant("ok")
-
-        def stream(self, messages, **kwargs):
-            yield Message.assistant("ok")
-
-        async def astream(self, messages, **kwargs):
-            if False:  # pragma: no cover
-                yield Message.assistant("ok")
-            return
-
-        def get_model_capabilities(self) -> ModelCapabilities:
-            return ModelCapabilities(
-                streaming=False,
-                tool_calling=False,
-                vision=False,
-                max_context_window=None,
-                generation_options=frozenset(GENERATION_OPTION_NAMES),
-                tool_results=False,
-                max_stop_sequences=None,
-                guaranteed_concurrent_calls=None,
+    def _stub_llm() -> ChatModel:
+        return ChatModel(
+            FakeAdapter(
+                "ok",
+                capabilities=fake_capabilities(streaming=False),
+                description=ModelDescription("stub", "worker-model", "test", {}),
             )
-
-        def describe_config(self):
-            return ModelDescription(
-                adapter="stub",
-                model_name="worker-model",
-                provider="test",
-                adapter_kwargs={},
-            )
+        )
 
     class _Worker(AbstractAgent):
         def __init__(self, llm=None):
@@ -724,7 +689,7 @@ def test_default_requested_bag_empty_paths_hosts_and_worker_model():
     assert worker.child.tools == frozenset({"echo"})
 
     # With LLM: default request includes the worker model id.
-    worker2 = _Worker(llm=_StubLLM())
+    worker2 = _Worker(llm=_stub_llm())
     tool2 = WorkerAgentTool(
         worker2,
         name="w2",
@@ -739,7 +704,7 @@ def test_default_requested_bag_empty_paths_hosts_and_worker_model():
 
     # Parent missing the worker model: attenuation raises at spawn.
     parent_no_model = CapabilityBag.from_grants(tools=["echo"], models=["other"])
-    worker3 = _Worker(llm=_StubLLM())
+    worker3 = _Worker(llm=_stub_llm())
     tool3 = WorkerAgentTool(
         worker3,
         name="w3",
@@ -871,15 +836,10 @@ def test_a_tool_with_no_communicator_registers_nothing_and_answers():
 
 def test_build_worker_manager_does_not_mutate_caller_security_manager():
     from fairlib.core.capability_bag import CapabilityBag
-    from fairlib.core.interfaces.llm import AbstractChatModel
-    from fairlib.core.types import ModelDescription
     from fairlib.modules.agent.worker_manager import build_worker_manager
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
-    llm = MagicMock(spec=AbstractChatModel)
-    llm.describe_config.return_value = ModelDescription(
-        adapter="Mock", model_name="mock", provider="mal", adapter_kwargs={}
-    )
+    llm = ChatModel(ScriptedAdapter([]))
     bag = CapabilityBag.from_grants(tools=["echo_worker"])
     security = BasicSecurityManager()
     assert security.get_capability_bag() is None
@@ -910,51 +870,19 @@ def test_bare_baseagent_model_attenuation_binds_ambient_scope():
     """Bare AbstractAgent workers must run under the child model bag."""
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.errors import CapabilityDeniedError
-    from fairlib.core.interfaces.llm import AbstractChatModel
     from fairlib.core.message import Message
     from fairlib.core.security_context import security_manager_scope
-    from fairlib.core.types import ModelCapabilities, ModelDescription
+    from fairlib.core.types import ModelDescription
     from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 
-    class _StubLLM(AbstractChatModel):
-        def __init__(self, model_name: str):
-            self.model_name = model_name
-
-        def invoke(self, messages, **kwargs):
-            self._enforce_model_capability()
-            return Message.assistant(f"ok from {self.model_name}")
-
-        async def ainvoke(self, messages, **kwargs):
-            self._enforce_model_capability()
-            return Message.assistant(f"ok from {self.model_name}")
-
-        def stream(self, messages, **kwargs):
-            yield Message.assistant("ok")
-
-        async def astream(self, messages, **kwargs):
-            if False:  # pragma: no cover
-                yield Message.assistant("ok")
-            return
-
-        def get_model_capabilities(self) -> ModelCapabilities:
-            return ModelCapabilities(
-                streaming=False,
-                tool_calling=False,
-                vision=False,
-                max_context_window=None,
-                generation_options=frozenset(GENERATION_OPTION_NAMES),
-                tool_results=False,
-                max_stop_sequences=None,
-                guaranteed_concurrent_calls=None,
+    def _stub_llm(model_name: str) -> ChatModel:
+        return ChatModel(
+            FakeAdapter(
+                f"ok from {model_name}",
+                capabilities=fake_capabilities(streaming=False),
+                description=ModelDescription("stub", model_name, "test", {}),
             )
-
-        def describe_config(self):
-            return ModelDescription(
-                adapter="stub",
-                model_name=self.model_name,
-                provider="test",
-                adapter_kwargs={},
-            )
+        )
 
     class BareWorker(AbstractAgent):
         def __init__(self, llm):
@@ -966,7 +894,7 @@ def test_bare_baseagent_model_attenuation_binds_ambient_scope():
 
     parent = CapabilityBag.from_grants(models=["model-A", "model-B"])
     parent_mgr = BasicSecurityManager(capability_bag=parent)
-    worker = BareWorker(_StubLLM("model-B"))
+    worker = BareWorker(_stub_llm("model-B"))
     tool = WorkerAgentTool(
         worker,
         name="bare",
@@ -1067,10 +995,10 @@ def test_a_run_s_generation_options_reach_a_delegated_worker_of_any_agent_type()
     from fairlib.core.message import FinalAnswer, Message, Thought, ToolCallBatch
     from fairlib.modules.agent.simple_agent import SimpleAgent
     from fairlib.modules.memory.base import WorkingMemory
-    from tests.conformance.test_chat_model_conformance import ConformingFakeModel
     from tests.modules.agent.test_simple_agent_abstract import _FakePlanner
 
-    worker_model = ConformingFakeModel()
+    worker_adapter = FakeAdapter("ready.")
+    worker_model = ChatModel(worker_adapter)
 
     class _ModelWorker(AbstractAgent):
         stateless = True
@@ -1086,7 +1014,7 @@ def test_a_run_s_generation_options_reach_a_delegated_worker_of_any_agent_type()
         )
     )
     manager = SimpleAgent(
-        llm=ConformingFakeModel(),
+        llm=ChatModel(ScriptedAdapter([])),
         planner=_FakePlanner(
             [
                 ToolCallBatch(
@@ -1104,7 +1032,7 @@ def test_a_run_s_generation_options_reach_a_delegated_worker_of_any_agent_type()
         memory=WorkingMemory(),
     )
     assert asyncio.run(manager.arun("go", generation_options={"seed": 11})) == "done"
-    assert worker_model.requests[-1]["generation"] == {"seed": 11}
+    assert dict(worker_adapter.requests[-1].options) == {"seed": 11}
 
 
 def test_a_fresh_child_manager_publishes_on_the_worker_executor_bus():
@@ -1144,17 +1072,6 @@ def test_a_fresh_child_manager_publishes_on_the_worker_executor_bus():
     assert [event.outcome for event in seen] == [BoundedRunEvent.Outcome.REFUSED]
 
 
-def _mock_manager_llm():
-    from fairlib.core.interfaces.llm import AbstractChatModel
-    from fairlib.core.types import ModelDescription
-
-    llm = MagicMock(spec=AbstractChatModel)
-    llm.describe_config.return_value = ModelDescription(
-        adapter="Mock", model_name="mock", provider="mal", adapter_kwargs={}
-    )
-    return llm
-
-
 def test_a_worker_bag_with_no_parent_bag_is_refused_at_the_end_of_wiring():
     """A top-level worker_bag that wiring would leave with no parent bag is refused."""
     from fairlib.core.capability_bag import CapabilityBag
@@ -1162,7 +1079,7 @@ def test_a_worker_bag_with_no_parent_bag_is_refused_at_the_end_of_wiring():
 
     tool = _tool(worker_bag=CapabilityBag.from_grants(tools=["x"]))
     with pytest.raises(ConfigurationError, match="echo_worker"):
-        build_worker_manager(_mock_manager_llm(), [tool])
+        build_worker_manager(ChatModel(ScriptedAdapter([])), [tool])
     assert tool.parent_bag is None
 
 
@@ -1187,7 +1104,7 @@ def test_a_worker_bag_with_no_parent_bag_is_refused_for_a_nested_worker():
 
     mid = _tool(_Mid(), name="mid_worker")
     with pytest.raises(ConfigurationError, match="inner_worker"):
-        build_worker_manager(_mock_manager_llm(), [mid])
+        build_worker_manager(ChatModel(ScriptedAdapter([])), [mid])
     assert inner.parent_bag is None and mid.parent_bag is None
 
 
@@ -1224,7 +1141,10 @@ def test_a_nested_worker_is_stamped_with_its_delegators_id():
     mid = _tool(_Mid(), name="mid_worker")
     team = InMemoryCommunicator()
     build_worker_manager(
-        _mock_manager_llm(), [mid], communicator=team, parent_agent_id="chief"
+        ChatModel(ScriptedAdapter([])),
+        [mid],
+        communicator=team,
+        parent_agent_id="chief",
     )
     assert (mid.communicator, mid.parent_agent_id) == (team, "chief")
     assert (inner.communicator, inner.parent_agent_id) == (team, "mid_worker")
@@ -1242,7 +1162,10 @@ def test_a_build_stamps_over_a_hand_set_communicator_and_delegator_id():
     tool.parent_agent_id = "elsewhere"
     team = InMemoryCommunicator()
     build_worker_manager(
-        _mock_manager_llm(), [tool], communicator=team, parent_agent_id="boss"
+        ChatModel(ScriptedAdapter([])),
+        [tool],
+        communicator=team,
+        parent_agent_id="boss",
     )
     assert (tool.communicator, tool.parent_agent_id) == (team, "boss")
 
@@ -1264,10 +1187,12 @@ def test_a_tool_wired_by_an_earlier_build_is_refused_by_another_communicator(
     first = InMemoryCommunicator()
     other = InMemoryCommunicator()
     pick = {"first": first, "other": other, None: None}
-    build_worker_manager(_mock_manager_llm(), [tool], communicator=pick[first_wired])
+    build_worker_manager(
+        ChatModel(ScriptedAdapter([])), [tool], communicator=pick[first_wired]
+    )
     with pytest.raises(ConfigurationError, match="echo_worker") as refused:
         build_worker_manager(
-            _mock_manager_llm(),
+            ChatModel(ScriptedAdapter([])),
             [tool],
             communicator=pick[second_wired],
             parent_agent_id="chief",
@@ -1286,10 +1211,13 @@ def test_a_later_build_on_the_same_communicator_restamps_the_delegator_id():
 
     tool = _tool()
     team = InMemoryCommunicator()
-    build_worker_manager(_mock_manager_llm(), [tool], communicator=team)
+    build_worker_manager(ChatModel(ScriptedAdapter([])), [tool], communicator=team)
     assert (tool.communicator, tool.parent_agent_id) == (team, "manager")
     build_worker_manager(
-        _mock_manager_llm(), [tool], communicator=team, parent_agent_id="chief"
+        ChatModel(ScriptedAdapter([])),
+        [tool],
+        communicator=team,
+        parent_agent_id="chief",
     )
     assert (tool.communicator, tool.parent_agent_id) == (team, "chief")
 
@@ -1305,12 +1233,15 @@ def test_the_same_wiring_built_again_is_accepted():
     team = InMemoryCommunicator()
     for _ in range(2):
         build_worker_manager(
-            _mock_manager_llm(), [tool], communicator=team, parent_agent_id="chief"
+            ChatModel(ScriptedAdapter([])),
+            [tool],
+            communicator=team,
+            parent_agent_id="chief",
         )
     assert (tool.communicator, tool.parent_agent_id) == (team, "chief")
     unwired = _tool(name="plain_worker")
     for _ in range(2):
-        build_worker_manager(_mock_manager_llm(), [unwired])
+        build_worker_manager(ChatModel(ScriptedAdapter([])), [unwired])
     assert (unwired.communicator, unwired.parent_agent_id) == (None, "manager")
 
 
@@ -1390,7 +1321,7 @@ def test_a_build_under_a_bag_refuses_a_source_fed_worker_with_no_worker_bag():
     tool = _tool(_source_fed_worker())
     bag = CapabilityBag.from_grants(tools=["x"])
     with pytest.raises(ConfigurationError, match="worker_bag"):
-        build_worker_manager(_mock_manager_llm(), [tool], capability_bag=bag)
+        build_worker_manager(ChatModel(ScriptedAdapter([])), [tool], capability_bag=bag)
     assert tool.parent_bag is None
 
 
@@ -1402,7 +1333,7 @@ def test_a_build_under_a_bag_takes_a_source_fed_worker_with_a_worker_bag():
     tool = _tool(
         _source_fed_worker(), worker_bag=CapabilityBag.from_grants(tools=["x"])
     )
-    build_worker_manager(_mock_manager_llm(), [tool], capability_bag=bag)
+    build_worker_manager(ChatModel(ScriptedAdapter([])), [tool], capability_bag=bag)
     assert tool.parent_bag == bag
     assert tool.effective_child_bag().tools == frozenset({"x"})
 
@@ -1411,5 +1342,5 @@ def test_a_build_with_no_bag_takes_a_source_fed_worker():
     from fairlib.modules.agent.worker_manager import build_worker_manager
 
     tool = _tool(_source_fed_worker())
-    build_worker_manager(_mock_manager_llm(), [tool])
+    build_worker_manager(ChatModel(ScriptedAdapter([])), [tool])
     assert tool.effective_child_bag() is None

@@ -5,19 +5,18 @@ import ast
 import asyncio
 import logging
 from pathlib import Path
-from typing import Any, AsyncIterator, Iterator, List, Optional
+from typing import List, Optional
 
 import pytest
 
 from fairlib.core.budget import CostBudget, cost_budget_scope, current_cost_budget
-from fairlib.core.errors import ConfigurationError, DayLedgerBusyError
+from fairlib.core.chat_model import ChatModel
+from fairlib.core.errors import AdapterError, ConfigurationError, DayLedgerBusyError
 from fairlib.core.events import StreamSource
-from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message, Usage
 from fairlib.core.model_invocation import ModelInvocation
 from fairlib.core.streaming import consume_model_stream
-from fairlib.core.types import ModelCapabilities, ModelDescription
+from tests.fake_adapter import FakeAdapter
 
 _CORE = Path(__file__).resolve().parents[2] / "fairlib" / "core"
 _BUDGET_METHODS = frozenset(
@@ -68,46 +67,6 @@ class _FailingBudget(CostBudget):
             raise self.release_error
 
 
-class _StreamModel(AbstractChatModel):
-    """Streams one chunk, or raises the configured error before its first chunk."""
-
-    def __init__(self, error: Optional[Exception] = None) -> None:
-        self.error = error
-
-    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        return Message.assistant("ok")
-
-    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        return self.invoke(messages)
-
-    def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
-        yield self.invoke(messages)
-
-    async def astream(
-        self, messages: List[Message], **kwargs: Any
-    ) -> AsyncIterator[Message]:
-        if self.error is not None:
-            raise self.error
-        yield Message.assistant("ok")
-
-    def get_model_capabilities(self) -> ModelCapabilities:
-        return ModelCapabilities(
-            streaming=True,
-            tool_calling=False,
-            vision=False,
-            max_context_window=None,
-            generation_options=frozenset(GENERATION_OPTION_NAMES),
-            tool_results=False,
-            max_stop_sequences=None,
-            guaranteed_concurrent_calls=None,
-        )
-
-    def describe_config(self) -> ModelDescription:
-        return ModelDescription(
-            adapter="fake", model_name="fake", provider="fake", adapter_kwargs={}
-        )
-
-
 class _DuckBudget:
     def __init__(self) -> None:
         self.calls = []
@@ -138,16 +97,7 @@ class _HostileDuckBudget(_DuckBudget):
         raise AssertionError("budget must be classified by its real type")
 
 
-class _DuckStreamModel:
-    """A model with only a stream, its usage reported on the one chunk."""
-
-    def __init__(self) -> None:
-        self.calls = []
-        self.usage = Usage(prompt_tokens=2, completion_tokens=1)
-
-    async def astream(self, messages, **kwargs):
-        self.calls.append("provider")
-        yield Message.assistant("paid stream", usage=self.usage)
+_PAID_USAGE = Usage(prompt_tokens=2, completion_tokens=1)
 
 
 class TestBudgetAdmission:
@@ -180,7 +130,7 @@ class TestBudgetAdmission:
                 identity=None,
                 messages=_messages(),
                 budget=budget,
-                llm=_StreamModel(),
+                llm=ChatModel(FakeAdapter("ok")),
             )
         assert budget.calls == []
         assert budget.class_reads == 0
@@ -188,7 +138,7 @@ class TestBudgetAdmission:
     @pytest.mark.parametrize("budget_type", [CostBudget, _FailingBudget])
     def test_cost_budget_and_subclass_are_accepted_at_every_entry(self, budget_type):
         budget = budget_type()
-        llm = _StreamModel()
+        llm = ChatModel(FakeAdapter("ok"))
         with ModelInvocation(
             None, identity=None, messages=_messages(), budget=budget, llm=llm
         ) as call:
@@ -240,7 +190,11 @@ class TestModelInvocationRoutesThroughThePolicy:
     def test_a_settle_failure_keeps_the_reply_and_marks_the_ledger(self):
         budget = _FailingBudget(consume_error=OSError("disk gone"))
         with ModelInvocation(
-            None, identity=None, messages=_messages(), budget=budget, llm=_StreamModel()
+            None,
+            identity=None,
+            messages=_messages(),
+            budget=budget,
+            llm=ChatModel(FakeAdapter("ok")),
         ):
             pass
         assert _refuses_next_reserve(budget)
@@ -248,7 +202,11 @@ class TestModelInvocationRoutesThroughThePolicy:
     def test_a_busy_settle_defers(self):
         budget = _FailingBudget(consume_error=DayLedgerBusyError("busy"))
         with ModelInvocation(
-            None, identity=None, messages=_messages(), budget=budget, llm=_StreamModel()
+            None,
+            identity=None,
+            messages=_messages(),
+            budget=budget,
+            llm=ChatModel(FakeAdapter("ok")),
         ):
             pass
         assert not _refuses_next_reserve(budget)
@@ -261,7 +219,7 @@ class TestModelInvocationRoutesThroughThePolicy:
                 identity=None,
                 messages=_messages(),
                 budget=budget,
-                llm=_StreamModel(),
+                llm=ChatModel(FakeAdapter("ok")),
             ):
                 raise ValueError("provider failed")
         assert _refuses_next_reserve(budget)
@@ -285,7 +243,9 @@ class TestStreamRoutesThroughThePolicy:
                 raise error
 
         budget = SettlingBudget()
-        llm = _DuckStreamModel()
+        llm = ChatModel(
+            FakeAdapter(Message.assistant("paid stream", usage=_PAID_USAGE))
+        )
         with (
             caplog.at_level(logging.WARNING, logger="fairlib.core.budget"),
             cost_budget_scope(budget),
@@ -296,14 +256,14 @@ class TestStreamRoutesThroughThePolicy:
                 )
             )
         assert result.text == "paid stream"
-        assert result.usage == llm.usage
-        assert budget.settled == [llm.usage]
+        assert result.usage == _PAID_USAGE
+        assert budget.settled == [_PAID_USAGE]
         assert "CostBudget stream settle_usage" in caplog.text
         assert _refuses_next_reserve(budget) is refuses_next
 
     def test_a_stream_settle_failure_keeps_the_stream(self):
         budget = _FailingBudget(consume_error=OSError("disk gone"))
-        llm = _StreamModel()
+        llm = ChatModel(FakeAdapter("ok"))
         with cost_budget_scope(budget):
             result = asyncio.run(
                 consume_model_stream(
@@ -315,7 +275,7 @@ class TestStreamRoutesThroughThePolicy:
 
     def test_a_busy_stream_settle_defers(self):
         budget = _FailingBudget(consume_error=DayLedgerBusyError("busy"))
-        llm = _StreamModel()
+        llm = ChatModel(FakeAdapter("ok"))
         with cost_budget_scope(budget):
             result = asyncio.run(
                 consume_model_stream(
@@ -327,9 +287,9 @@ class TestStreamRoutesThroughThePolicy:
 
     def test_a_stream_release_failure_keeps_the_provider_error(self):
         budget = _FailingBudget(release_error=OSError("disk gone"))
-        llm = _StreamModel(error=ValueError("provider failed"))
+        llm = ChatModel(FakeAdapter(AdapterError("provider failed", provider="fake")))
         with cost_budget_scope(budget):
-            with pytest.raises(ValueError, match="provider"):
+            with pytest.raises(AdapterError, match="provider"):
                 asyncio.run(
                     consume_model_stream(
                         llm, _messages(), events=None, source=StreamSource.PLANNER

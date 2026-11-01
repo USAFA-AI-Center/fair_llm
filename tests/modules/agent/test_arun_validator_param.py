@@ -54,16 +54,11 @@ def _planner_returns_final_answer(comps, *response_texts):
 
 
 def _llm_returns_in_sequence(comps, *response_texts):
-    """Configure llm.ainvoke to return responses from a sequence.
+    """Configure the model to return responses from a sequence.
 
     Used for retry attempts (direct LLM calls in the validator path).
     """
-    iterator = iter(response_texts)
-
-    async def _ainvoke(messages):
-        return Message.assistant(next(iterator))
-
-    comps["llm"].ainvoke = AsyncMock(side_effect=_ainvoke)
+    comps["llm_adapter"].replies = list(response_texts)
 
 
 # -- validator=None preserves v0.3.2 arun() contract ----------------
@@ -99,7 +94,7 @@ async def test_validator_none_explicit_runs_v0_3_2_arun(
     result = await agent.arun("hello", validator=None)
     assert result == "the answer"
     # llm.ainvoke never called (no validator means no retry path).
-    assert not real_memory_components["llm"].ainvoke.called
+    assert real_memory_components["llm_adapter"].requests == []
 
 
 # -- Approve on first try -----------------------------------------
@@ -129,7 +124,7 @@ async def test_approve_on_first_try_returns_response_no_retries(
     assert assistant_msgs[0].text == "first response"
 
     # No retry: llm.ainvoke never called.
-    assert not real_memory_components["llm"].ainvoke.called
+    assert real_memory_components["llm_adapter"].requests == []
 
 
 # -- Reject then approve on retry -----------------------------------
@@ -182,7 +177,7 @@ async def test_reject_then_approve_on_retry(real_memory_components, build_agent)
 
     # Retry went through llm.ainvoke (direct), not a second planner.aplan.
     assert real_memory_components["planner"].aplan.call_count == 1
-    assert real_memory_components["llm"].ainvoke.call_count == 1
+    assert len(real_memory_components["llm_adapter"].requests) == 1
 
 
 # -- All rejects raises -----------------------------------------
@@ -252,7 +247,7 @@ async def test_validator_raises_bubbles_as_validator_error(
     assert err.attempt == 1
     # No retry attempted: planner.aplan called once, llm.ainvoke never.
     assert real_memory_components["planner"].aplan.call_count == 1
-    assert not real_memory_components["llm"].ainvoke.called
+    assert real_memory_components["llm_adapter"].requests == []
 
 
 @pytest.mark.asyncio
@@ -280,7 +275,7 @@ async def test_validator_raises_fairlib_error_propagates_uncaught(
     assert exc_info.value.provider == "openai"
     # No retry attempted.
     assert real_memory_components["planner"].aplan.call_count == 1
-    assert not real_memory_components["llm"].ainvoke.called
+    assert real_memory_components["llm_adapter"].requests == []
 
 
 @pytest.mark.asyncio
@@ -342,9 +337,8 @@ async def test_retry_passes_correct_prompt_shape_to_llm_ainvoke(
     )
 
     # Retry call: llm.ainvoke called exactly once.
-    assert real_memory_components["llm"].ainvoke.call_count == 1
-    call_args = real_memory_components["llm"].ainvoke.call_args
-    messages = call_args[0][0]  # first positional arg
+    assert len(real_memory_components["llm_adapter"].requests) == 1
+    messages = real_memory_components["llm_adapter"].requests[-1].messages
 
     # Position 0: system message carrying role_description.
     assert messages[0].role == "system"
@@ -405,17 +399,17 @@ async def test_multi_retry_only_shows_most_recent_rejected_response(
     )
 
     assert result == "third approved"
-    assert real_memory_components["llm"].ainvoke.call_count == 2
+    assert len(real_memory_components["llm_adapter"].requests) == 2
 
     # Retry 1: ephemeral assistant turn carries "first rejected".
-    first_call_messages = real_memory_components["llm"].ainvoke.call_args_list[0][0][0]
+    first_call_messages = real_memory_components["llm_adapter"].requests[0].messages
     assert first_call_messages[-2].role == "assistant"
     assert first_call_messages[-2].text == "first rejected"
     assert "reason 1" in first_call_messages[-1].text
 
     # Retry 2: ephemeral assistant turn carries "second rejected" — the
     # most recent — NOT "first rejected".
-    second_call_messages = real_memory_components["llm"].ainvoke.call_args_list[1][0][0]
+    second_call_messages = real_memory_components["llm_adapter"].requests[1].messages
     assert second_call_messages[-2].role == "assistant"
     assert second_call_messages[-2].text == "second rejected"
     assert "reason 2" in second_call_messages[-1].text
@@ -687,7 +681,7 @@ async def test_max_retries_zero_one_attempt_then_raise_on_reject(
     assert err.attempt_count == 1
     assert err.last_response == "the only response"
     # No retry attempts: llm.ainvoke never called.
-    assert not real_memory_components["llm"].ainvoke.called
+    assert real_memory_components["llm_adapter"].requests == []
 
 
 @pytest.mark.asyncio
@@ -746,7 +740,7 @@ async def test_max_steps_exceeded_propagates(real_memory_components, build_agent
         await agent.arun("hello", validator=validator, max_retries=2)
 
     validator.assert_not_awaited()
-    assert not real_memory_components["llm"].ainvoke.called
+    assert real_memory_components["llm_adapter"].requests == []
 
 
 @pytest.mark.asyncio
@@ -766,7 +760,7 @@ async def test_planner_parse_error_propagates(real_memory_components, build_agen
         await agent.arun("hello", validator=validator, max_retries=2)
 
     validator.assert_not_awaited()
-    assert not real_memory_components["llm"].ainvoke.called
+    assert real_memory_components["llm_adapter"].requests == []
 
 
 @pytest.mark.asyncio
@@ -787,7 +781,7 @@ async def test_adapter_error_from_first_attempt_propagates(
         await agent.arun("hello", validator=validator, max_retries=2)
 
     validator.assert_not_awaited()
-    assert not real_memory_components["llm"].ainvoke.called
+    assert real_memory_components["llm_adapter"].requests == []
 
 
 @pytest.mark.asyncio
@@ -798,10 +792,9 @@ async def test_adapter_error_from_retry_propagates(real_memory_components, build
     agent = build_agent(real_memory_components)
     _planner_returns_final_answer(real_memory_components, "first rejected")
 
-    async def _ainvoke_fail(messages):
-        raise AdapterError("provider down on retry", provider="fake")
-
-    real_memory_components["llm"].ainvoke = AsyncMock(side_effect=_ainvoke_fail)
+    real_memory_components["llm_adapter"].replies = AdapterError(
+        "provider down on retry", provider="fake"
+    )
 
     verdict_call_count = 0
 
@@ -872,7 +865,7 @@ async def _rewrite_messages(components, build_agent, **agent_kwargs):
         return next(verdicts)
 
     await agent.arun("what is 13 * 17?", validator=_validator, max_retries=2)
-    return components["llm"].ainvoke.call_args[0][0]
+    return components["llm_adapter"].requests[-1].messages
 
 
 @pytest.mark.asyncio
@@ -960,7 +953,7 @@ async def test_a_role_description_assigned_later_is_the_planner_role_and_the_rew
 
     await agent.arun("what is 13 * 17?", validator=_validator, max_retries=2)
 
-    messages = real_memory_components["llm"].ainvoke.call_args[0][0]
+    messages = real_memory_components["llm_adapter"].requests[-1].messages
     assert messages[0].text == "ASSIGNED_ROLE"
     assert state["content"].role_definition == "ASSIGNED_ROLE"
 
@@ -1022,10 +1015,9 @@ async def test_an_approved_rewrite_is_stored_with_its_usage(
     _planner_returns_final_answer(real_memory_components, "rejected")
     rewrite_usage = Usage(prompt_tokens=11, completion_tokens=7, model="rewriter")
 
-    async def _ainvoke(messages):
-        return Message.assistant("approved", usage=rewrite_usage)
-
-    real_memory_components["llm"].ainvoke = AsyncMock(side_effect=_ainvoke)
+    real_memory_components["llm_adapter"].replies = Message.assistant(
+        "approved", usage=rewrite_usage
+    )
     format_calls = []
 
     def _format(step):

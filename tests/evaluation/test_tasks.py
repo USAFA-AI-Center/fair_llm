@@ -217,10 +217,10 @@ def test_no_fixture_file_is_ignored_by_git() -> None:
     ids=["empty", "unknown", "duplicate"],
 )
 def test_the_grid_refuses_a_tool_list_it_cannot_build(tools, tmp_path: Path) -> None:
-    from tests.evaluation.conftest import ScriptedChatModel
+    from tests.evaluation.conftest import scripted_chat_model
 
     task = TaskSpec(task_id="T99", prompt="prompt", check=_passes, tools=tools)
-    builder = grid_builder(ScriptedChatModel([]), "json_action")
+    builder = grid_builder(scripted_chat_model([]), "json_action")
     with pytest.raises(ConfigurationError, match="advanced_calculus_tool, edit_file"):
         asyncio.run(builder(task, tmp_path))
 

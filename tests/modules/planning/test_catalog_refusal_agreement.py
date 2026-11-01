@@ -21,6 +21,7 @@ from typing import Any, List, Tuple
 import pytest
 from pydantic import BaseModel, ConfigDict, Field
 
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import PlannerParseError, ToolInputValidationError
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import FINAL_ANSWER_TOOL, FinalAnswer, ToolCallBatch
@@ -31,7 +32,7 @@ from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ReplyFormat, SideEffect, TextResult
 from fairlib.modules.planning.react_planner import ReActPlanner
 from tests.dispatching import dispatch_one
-from tests.modules.planning.scripted_model import ReplyModel, SchemaReplyModel
+from tests.modules.planning.scripted_model import reply_adapter, schema_reply_model
 from tests.modules.planning.test_final_answer_advertised import _shipped_tool_names
 
 
@@ -101,7 +102,12 @@ def _registry() -> ToolRegistry:
 
 
 def _planner(config: str, path: str, reply: str = "{}") -> ReActPlanner:
-    model = SchemaReplyModel(reply) if path == "constrained" else ReplyModel(reply)
+    # Neither model reports a usage, so a test compares a whole planned step.
+    model = (
+        schema_reply_model(reply)
+        if path == "constrained"
+        else ChatModel(reply_adapter(reply))
+    )
     planner = ReActPlanner(
         llm=model, tool_registry=_registry(), stream=False, **_SETTINGS[config]
     )

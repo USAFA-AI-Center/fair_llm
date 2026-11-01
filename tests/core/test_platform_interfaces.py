@@ -10,11 +10,12 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.checkpoint import AgentCheckpoint
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.checkpoint import AbstractCheckpoint
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.interfaces.session import (
     AbstractSessionRecord,
@@ -41,7 +42,7 @@ class _StubAgent(SimpleAgent):
 
     def __init__(self) -> None:
         super().__init__(
-            MagicMock(spec=AbstractChatModel),
+            ChatModel(ScriptedAdapter([])),
             MagicMock(
                 spec=AbstractPlanner,
                 tool_registry=None,

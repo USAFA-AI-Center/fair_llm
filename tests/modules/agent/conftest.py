@@ -22,9 +22,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ToolInvocationError
 from fairlib.core.events import ToolCallPostEvent, ToolCallPreEvent
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.interfaces.memory import AbstractMemory
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.message import (
@@ -36,6 +36,7 @@ from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_observations import synthetic_tool_observation
 from fairlib.core.types import SideEffect, TextResult, ToolCallResult
 from fairlib.modules.agent.simple_agent import SimpleAgent
+from tests.fake_adapter import FakeAdapter, fake_capabilities
 
 
 def emit_batch_tool_events(executor_mock, calls, results, *, step, call_indices):
@@ -219,6 +220,7 @@ def _bridge_aexecute_to_batch(executor_mock):
 
 
 def _make_components(memory):
+    adapter = FakeAdapter(capabilities=fake_capabilities(streaming=False))
     components = {
         "planner": MagicMock(
             spec=AbstractPlanner,
@@ -228,7 +230,8 @@ def _make_components(memory):
         ),
         "tool_executor": MagicMock(spec=ToolExecutor),
         "memory": memory,
-        "llm": MagicMock(spec=AbstractChatModel),
+        "llm_adapter": adapter,
+        "llm": ChatModel(adapter),
     }
     if isinstance(memory, MagicMock):
         components["memory"].aget_history = AsyncMock(return_value=[])
@@ -267,13 +270,13 @@ def _make_components(memory):
 
 @pytest.fixture
 def mock_components():
-    """Spec'd mocks for all four agent dependencies (mock memory)."""
+    """Spec'd mocks for the planner and executor, a model over a FakeAdapter, mock memory."""
     return _make_components(memory_mock())
 
 
 @pytest.fixture
 def real_memory_components():
-    """Same mocks, but a real list-backed memory for history assertions."""
+    """The same, but a real list-backed memory for history assertions."""
     return _make_components(make_list_memory())
 
 

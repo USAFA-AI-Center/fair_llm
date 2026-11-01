@@ -326,10 +326,10 @@ def test_the_system_prompt_holds_no_backtick(kind):
 
 def _constrained_planner(kind: str):
     """A planner whose model declares response_schema and carries any schema."""
-    from tests.modules.planning.scripted_model import SchemaReplyModel
+    from tests.modules.planning.scripted_model import schema_reply_model
 
     planner = _planner(kind)
-    planner.llm = SchemaReplyModel("{}")
+    planner.llm = schema_reply_model("{}")
     return planner
 
 

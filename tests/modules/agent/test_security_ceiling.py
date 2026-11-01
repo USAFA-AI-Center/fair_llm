@@ -17,6 +17,7 @@ from typing import Any, List
 import pytest
 
 from fairlib.core.capability_bag import CapabilityBag
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import (
     BudgetExceededError,
     CapabilityAttenuationError,
@@ -28,7 +29,7 @@ from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolCallPostEvent, ToolCallPreEvent
 from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.tools import AbstractTool
-from fairlib.core.message import Action, Message
+from fairlib.core.message import Action
 from fairlib.core.sandbox import IsolationLevel
 from fairlib.core.security_context import security_manager_scope
 from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
@@ -48,22 +49,21 @@ from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from tests.dispatching import dispatch_batch, dispatch_one
-from tests.modules.planning.scripted_model import GatedScriptModel
+from tests.fake_adapter import FakeAdapter
+from tests.modules.planning.scripted_model import gated_adapter, gated_script_model
 
 MODEL = "ceiling-model"
 REFUSAL_TEXT = "widens parent grants"
 
 
-class _RecordingModel(GatedScriptModel):
-    """A gated scripted model that records the text of every input it is given."""
+def _inputs(adapter: FakeAdapter) -> List[str]:
+    """The text of every request that reached the transport.
 
-    def __init__(self, *texts: str) -> None:
-        super().__init__(*texts, model_name=MODEL)
-        self.inputs: List[str] = []
-
-    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        self.inputs.append("\n".join(str(m.text) for m in messages))
-        return super().invoke(messages, **kwargs)
+    A call the capability gate denied never reaches it, so it is not here.
+    """
+    return [
+        "\n".join(str(m.text) for m in request.messages) for request in adapter.requests
+    ]
 
 
 def _turn(*calls: tuple) -> str:
@@ -206,7 +206,9 @@ def _memory_text(agent: SimpleAgent) -> str:
 def test_an_ambient_manager_is_kept_when_the_executor_has_none() -> None:
     """With no manager of its own, the agent and its executor run under the enclosing bag."""
     secret = _Recorded("secret", "TOP SECRET")
-    llm = _RecordingModel(_turn(("secret", {"input": "read"})), _final("done"))
+    llm = gated_script_model(
+        _turn(("secret", {"input": "read"})), _final("done"), model_name=MODEL
+    )
     agent = _agent(llm, secret)
     with _scope("echo"):
         assert asyncio.run(agent.arun("read the secret")) == "done"
@@ -221,21 +223,24 @@ def test_an_ambient_manager_is_kept_when_the_executor_has_none() -> None:
 
 def test_an_unbagged_executor_manager_under_a_bagged_scope_is_refused() -> None:
     """A manager with no bag would grant everything; the run is refused before any call."""
-    llm = _RecordingModel(_final("done"))
+    adapter = gated_adapter(_final("done"), model_name=MODEL)
+    llm = ChatModel(adapter)
     agent = _agent(llm, _Recorded("echo"), manager=BasicSecurityManager())
     with _scope("echo"):
         with pytest.raises(CapabilityAttenuationError, match="no bag"):
             asyncio.run(agent.arun("hi"))
-    assert llm.calls == 0
+    assert len(adapter.requests) == 0
 
 
 def test_a_default_team_delegation_runs_under_the_ceiling() -> None:
     """The manager's worker delegation, its own child scope included, is never refused."""
-    llm = _RecordingModel(
+    adapter = gated_adapter(
         _turn(("helper", {"subtask": "say hi"})),
         _react("final_answer", {"text": "hi"}),
         _final("hi"),
+        model_name=MODEL,
     )
+    llm = ChatModel(adapter)
     registry = ToolRegistry()
     worker = SimpleAgent(
         llm=llm,
@@ -251,13 +256,16 @@ def test_a_default_team_delegation_runs_under_the_ceiling() -> None:
         capability_bag=CapabilityBag.from_grants(tools=["helper"], models=[MODEL]),
     )
     assert asyncio.run(manager.arun("greet")) == "hi"
-    assert llm.calls == 3
+    assert len(adapter.requests) == 3
 
 
 def test_an_executor_bag_wider_than_the_scope_is_refused_before_dispatch() -> None:
     """An executor bag granting what the enclosing bag does not is refused, naming the excess."""
     secret = _Recorded("secret", "TOP SECRET")
-    llm = _RecordingModel(_turn(("secret", {"input": "read"})), _final("done"))
+    adapter = gated_adapter(
+        _turn(("secret", {"input": "read"})), _final("done"), model_name=MODEL
+    )
+    llm = ChatModel(adapter)
     wider = BasicSecurityManager(
         capability_bag=CapabilityBag.from_grants(
             tools=["echo", "secret"], models=[MODEL]
@@ -267,14 +275,16 @@ def test_an_executor_bag_wider_than_the_scope_is_refused_before_dispatch() -> No
     with _scope("echo"):
         with pytest.raises(CapabilityAttenuationError, match="secret"):
             asyncio.run(agent.arun("read the secret"))
-    assert llm.calls == 0
+    assert len(adapter.requests) == 0
     assert secret.runs == []
 
 
 def test_an_executor_bag_inside_the_scope_runs_under_its_own_bag() -> None:
     """A narrower executor bag is used as it is; the enclosing bag only bounds it."""
     secret = _Recorded("secret", "TOP SECRET")
-    llm = _RecordingModel(_turn(("secret", {"input": "read"})), _final("done"))
+    llm = gated_script_model(
+        _turn(("secret", {"input": "read"})), _final("done"), model_name=MODEL
+    )
     narrower = BasicSecurityManager(
         capability_bag=CapabilityBag.from_grants(tools=["echo"], models=[MODEL])
     )
@@ -343,7 +353,9 @@ def _nested_refusal_executor() -> ToolExecutor:
 
     class _Spawn(_Recorded):
         async def acall(self, tool_input: StringInput) -> ToolOutput:
-            inner_llm = _RecordingModel(_react("final_answer", {"text": "inner"}))
+            inner_llm = gated_script_model(
+                _react("final_answer", {"text": "inner"}), model_name=MODEL
+            )
             inner_registry = ToolRegistry()
             inner = SimpleAgent(
                 llm=inner_llm,
@@ -356,8 +368,10 @@ def _nested_refusal_executor() -> ToolExecutor:
             await inner.arun("go")
             return TextResult(result="inner ran")
 
-    worker_llm = _RecordingModel(
-        _react("spawn", {"input": "go"}), _react("final_answer", {"text": "w"})
+    worker_llm = gated_script_model(
+        _react("spawn", {"input": "go"}),
+        _react("final_answer", {"text": "w"}),
+        model_name=MODEL,
     )
     worker_registry = _registry(_Spawn("spawn"))
     worker = SimpleAgent(
@@ -445,10 +459,12 @@ def test_the_agent_raises_a_settled_refusal_before_the_model_sees_it() -> None:
     """arun raises after the batch settles; no model input and no memory holds the refusal."""
     tool, _ = _widening_delegation()
     slow = _Slow("slow")
-    llm = _RecordingModel(
+    adapter = gated_adapter(
         _turn(("slow", {"input": "s"}), ("delegate", {"subtask": "go"})),
         _final("done"),
+        model_name=MODEL,
     )
+    llm = ChatModel(adapter)
     agent = _agent(llm, tool, slow)
     pres, posts = _tool_events(agent.events)
 
@@ -458,8 +474,8 @@ def test_the_agent_raises_a_settled_refusal_before_the_model_sees_it() -> None:
         return len(asyncio.all_tasks())
 
     assert asyncio.run(run()) == 1
-    assert llm.calls == 1
-    assert not any(REFUSAL_TEXT in text for text in llm.inputs)
+    assert len(adapter.requests) == 1
+    assert not any(REFUSAL_TEXT in text for text in _inputs(adapter))
     assert REFUSAL_TEXT not in _memory_text(agent)
     assert slow.runs == ["s"]
     assert len(pres) == len(posts) == 2
@@ -470,10 +486,12 @@ def test_a_later_sequential_call_still_runs_and_is_reported_before_the_raise() -
     """A later barrier of the batch runs under its own checks; then the agent raises."""
     tool, _ = _widening_delegation(SideEffect.MUTATING)
     later = _Mutating("later")
-    llm = _RecordingModel(
+    adapter = gated_adapter(
         _turn(("delegate", {"subtask": "go"}), ("later", {"input": "l"})),
         _final("done"),
+        model_name=MODEL,
     )
+    llm = ChatModel(adapter)
     agent = _agent(llm, tool, later)
     _, posts = _tool_events(agent.events)
     with pytest.raises(CapabilityAttenuationError):
@@ -483,16 +501,17 @@ def test_a_later_sequential_call_still_runs_and_is_reported_before_the_raise() -
         ("delegate", False),
         ("later", True),
     ]
-    assert llm.calls == 1
+    assert len(adapter.requests) == 1
 
 
 def test_no_retry_is_dispatched_after_a_first_dispatch_refusal() -> None:
     """A retryable sibling is not retried once the turn holds a refusal."""
     tool, _ = _widening_delegation()
     flaky = _Flaky("flaky")
-    llm = _RecordingModel(
+    llm = gated_script_model(
         _turn(("delegate", {"subtask": "go"}), ("flaky", {"input": "f"})),
         _final("done"),
+        model_name=MODEL,
     )
     agent = _agent(llm, tool, flaky, max_tool_retries=2)
     pres, _ = _tool_events(agent.events)
@@ -506,18 +525,20 @@ def test_a_refusal_first_seen_on_a_retry_stops_further_attempts() -> None:
     """A retry refused ends the retrying for every call of the turn; arun raises it."""
     flip = _RefusedOnRetry("flip")
     flaky = _Flaky("flaky")
-    llm = _RecordingModel(
+    adapter = gated_adapter(
         _turn(("flip", {"input": "a"}), ("flaky", {"input": "b"})),
         _final("done"),
+        model_name=MODEL,
     )
+    llm = ChatModel(adapter)
     agent = _agent(llm, flip, flaky, max_tool_retries=2)
     pres, _ = _tool_events(agent.events)
     with pytest.raises(CapabilityAttenuationError, match="retry"):
         asyncio.run(agent.arun("go"))
     assert len(flip.runs) == 2 and len(flaky.runs) == 2
     assert len(pres) == 4
-    assert llm.calls == 1
-    assert not any(REFUSAL_TEXT in text for text in llm.inputs)
+    assert len(adapter.requests) == 1
+    assert not any(REFUSAL_TEXT in text for text in _inputs(adapter))
     assert REFUSAL_TEXT not in _memory_text(agent)
 
 
@@ -561,7 +582,9 @@ def test_a_nested_agent_without_a_manager_leaves_the_outer_external_count() -> N
 
     class _Nested(_Recorded):
         async def acall(self, tool_input: StringInput) -> ToolOutput:
-            inner_llm = _RecordingModel(_react("final_answer", {"text": "inner"}))
+            inner_llm = gated_script_model(
+                _react("final_answer", {"text": "inner"}), model_name=MODEL
+            )
             registry = ToolRegistry()
             inner = SimpleAgent(
                 llm=inner_llm,
@@ -571,12 +594,13 @@ def test_a_nested_agent_without_a_manager_leaves_the_outer_external_count() -> N
             )
             return TextResult(result=await inner.arun("go"))
 
-    llm = _RecordingModel(
+    llm = gated_script_model(
         _turn(("ext", {"input": "1"})),
         _turn(("ext", {"input": "2"})),
         _turn(("nested", {"input": "n"})),
         _turn(("ext", {"input": "3"})),
         _final("done"),
+        model_name=MODEL,
     )
     agent = _agent(llm, ext, _Nested("nested"), manager=outer_manager)
     _, posts = _tool_events(agent.events)
@@ -600,7 +624,10 @@ class _MalformedBagManager(BasicSecurityManager):
 def test_a_bag_answer_that_is_not_a_capability_bag_is_refused(where: str) -> None:
     """A malformed bag answer never reads as no bag, which would drop the ceiling."""
     echo = _Recorded("echo")
-    llm = _RecordingModel(_turn(("echo", {"input": "x"})), _final("done"))
+    adapter = gated_adapter(
+        _turn(("echo", {"input": "x"})), _final("done"), model_name=MODEL
+    )
+    llm = ChatModel(adapter)
     if where == "enclosing":
         own = BasicSecurityManager(
             capability_bag=CapabilityBag.from_grants(tools=["echo"], models=[MODEL])
@@ -614,7 +641,7 @@ def test_a_bag_answer_that_is_not_a_capability_bag_is_refused(where: str) -> Non
         with pytest.raises(ConfigurationError, match="_MalformedBagManager") as info:
             asyncio.run(agent.arun("hi"))
     assert "dict" in str(info.value)
-    assert llm.calls == 0
+    assert len(adapter.requests) == 0
     assert echo.runs == []
 
 
@@ -674,7 +701,7 @@ def test_build_worker_manager_reads_the_bag_answer_through_the_typed_reader(
     tool = WorkerAgentTool(_EchoWorker(), name="helper", description="Helps.")
     with pytest.raises(ConfigurationError, match=manager.__name__) as info:
         build_worker_manager(
-            _RecordingModel(_final("done")),
+            gated_script_model(_final("done"), model_name=MODEL),
             [tool],
             capability_bag=bag,
             security_manager=manager(),
@@ -701,7 +728,9 @@ def test_the_inherited_checks_and_the_model_check_read_the_bag_typed(
             check()
     with security_manager_scope(held):
         with pytest.raises(ConfigurationError, match=manager.__name__):
-            enforce_model_capability_for_llm(_RecordingModel(_final("done")))
+            enforce_model_capability_for_llm(
+                gated_script_model(_final("done"), model_name=MODEL)
+            )
 
 
 def _bag_reads(source: str) -> List[int]:
@@ -829,11 +858,13 @@ def test_a_bag_read_that_fails_at_any_read_ends_the_run_before_the_model_sees_it
     def run(read: int) -> tuple:
         manager = _failing_read(read, failure)
         tool = tool_type("echo")
-        llm = _RecordingModel(
+        adapter = gated_adapter(
             _turn(("echo", {"input": "x"})),
             _turn(("echo", {"input": "y"})),
             _final("done"),
+            model_name=MODEL,
         )
+        llm = ChatModel(adapter)
         bag = CapabilityBag.from_grants(
             tools=["echo"], models=[MODEL], hosts=["api.example.invalid:443"]
         )
@@ -845,16 +876,16 @@ def test_a_bag_read_that_fails_at_any_read_ends_the_run_before_the_model_sees_it
                 answer: object = asyncio.run(agent.arun("hi"))
             except ConfigurationError as exc:
                 answer = exc
-        return answer, manager.reads, llm, agent, denials
+        return answer, manager.reads, adapter, agent, denials
 
     answer, reads, _, _, _ = run(0)
     assert answer == "done"
     assert reads >= 7
     for read in range(1, reads + 1):
-        answer, _, llm, agent, denials = run(read)
+        answer, _, adapter, agent, denials = run(read)
         assert isinstance(answer, ConfigurationError), (read, answer)
         assert marker in str(answer), read
-        assert not any(marker in text for text in llm.inputs), read
+        assert not any(marker in text for text in _inputs(adapter)), read
         assert marker not in _memory_text(agent), read
         assert denials == [], read
 
@@ -916,11 +947,14 @@ def test_a_tools_own_configuration_error_reaches_the_model_as_an_observation() -
             raise ConfigurationError("the tool's own setting is missing")
 
     tool = _Misconfigured("echo")
-    llm = _RecordingModel(_turn(("echo", {"input": "x"})), _final("done"))
+    adapter = gated_adapter(
+        _turn(("echo", {"input": "x"})), _final("done"), model_name=MODEL
+    )
+    llm = ChatModel(adapter)
     agent = _agent(llm, tool)
     assert asyncio.run(agent.arun("hi")) == "done"
     assert tool.runs == ["x"]
-    assert any("own setting is missing" in text for text in llm.inputs)
+    assert any("own setting is missing" in text for text in _inputs(adapter))
 
 
 def test_security_refusal_reads_a_configuration_error_only_when_a_bag_read_raised_it() -> (
@@ -1122,7 +1156,9 @@ def test_a_bag_reader_that_is_not_callable_is_refused_and_the_tool_never_runs(
     from fairlib.core.security_context import _bag_of, is_security_refusal
 
     echo = _Recorded("echo")
-    llm = _RecordingModel(_turn(("echo", {"input": "x"})), _final("done"))
+    llm = gated_script_model(
+        _turn(("echo", {"input": "x"})), _final("done"), model_name=MODEL
+    )
     agent = _agent(llm, echo, manager=make())
     with pytest.raises(ConfigurationError, match="get_capability_bag") as info:
         asyncio.run(agent.arun("hi"))
@@ -1174,13 +1210,16 @@ def test_a_dispatch_method_that_is_not_callable_ends_the_run_and_the_tool_never_
         manager = BasicSecurityManager(capability_bag=bag)
         setattr(manager, method, bag)
     tool = _DISPATCH_METHODS[method]("echo")
-    llm = _RecordingModel(_turn(("echo", {"input": "x"})), _final("done"))
+    adapter = gated_adapter(
+        _turn(("echo", {"input": "x"})), _final("done"), model_name=MODEL
+    )
+    llm = ChatModel(adapter)
     agent = _agent(llm, tool, manager=manager)
     with pytest.raises(ConfigurationError, match=method) as info:
         asyncio.run(agent.arun("hi"))
     assert "CapabilityBag" in str(info.value)
     assert tool.runs == []
-    assert not any(method in text for text in llm.inputs)
+    assert not any(method in text for text in _inputs(adapter))
 
 
 def test_available_levels_that_is_not_callable_is_refused() -> None:
@@ -1240,7 +1279,9 @@ def test_a_refused_bag_read_at_the_egress_check_is_no_egress_denial(
         tools=["echo"], models=[MODEL], hosts=["api.example.invalid:443"]
     )
     tool = _Egress("echo")
-    llm = _RecordingModel(_turn(("echo", {"input": "x"})), _final("done"))
+    llm = gated_script_model(
+        _turn(("echo", {"input": "x"})), _final("done"), model_name=MODEL
+    )
     agent = _agent(llm, tool, manager=_HostReadRefused(capability_bag=bag))
     denials: List[NetworkEgressDeniedEvent] = []
     agent.events.subscribe(NetworkEgressDeniedEvent, denials.append)
@@ -1328,7 +1369,8 @@ def test_a_begin_run_that_cannot_be_read_as_a_method_ends_the_run_before_the_mod
     from fairlib.core.security_context import is_security_refusal
 
     echo = _Recorded("echo")
-    llm = _RecordingModel(_final("done"))
+    adapter = gated_adapter(_final("done"), model_name=MODEL)
+    llm = ChatModel(adapter)
     agent = _agent(llm, echo, manager=make())
     with pytest.raises(ConfigurationError, match="begin_run") as info:
         asyncio.run(agent.arun("hi"))
@@ -1336,7 +1378,7 @@ def test_a_begin_run_that_cannot_be_read_as_a_method_ends_the_run_before_the_mod
     if make is _BeginRunUnreadable:
         assert type(info.value.__cause__) is RuntimeError
         assert "hook store offline" in str(info.value)
-    assert llm.calls == 0
+    assert len(adapter.requests) == 0
 
 
 def test_a_manager_that_reads_as_false_still_begins_its_run() -> None:
@@ -1351,7 +1393,7 @@ def test_a_manager_that_reads_as_false_still_begins_its_run() -> None:
             begun.append(1)
             super().begin_run()
 
-    llm = _RecordingModel(_final("done"))
+    llm = gated_script_model(_final("done"), model_name=MODEL)
     agent = _agent(llm, _Recorded("echo"), manager=_Empty())
     assert asyncio.run(agent.arun("hi")) == "done"
     assert begun == [1]
@@ -1380,8 +1422,8 @@ def test_a_manager_that_reads_as_false_still_scans_every_tool_input(bound: str) 
     )
     assert not manager
     echo = _Recorded("echo")
-    llm = _RecordingModel(
-        _turn(("echo", {"input": "INJECTED PAYLOAD"})), _final("done")
+    llm = gated_script_model(
+        _turn(("echo", {"input": "INJECTED PAYLOAD"})), _final("done"), model_name=MODEL
     )
     if bound == "own":
         asyncio.run(_agent(llm, echo, manager=manager).arun("hi"))
@@ -1871,7 +1913,10 @@ def test_a_manager_method_whose_read_raises_ends_the_run_typed_and_the_tool_neve
     bag = CapabilityBag.from_grants(tools=["echo"], models=[MODEL])
     manager = _raising_read_manager(method, shape, bag)
     echo = _Recorded("echo")
-    llm = _RecordingModel(_turn(("echo", {"input": "x"})), _final("done"))
+    adapter = gated_adapter(
+        _turn(("echo", {"input": "x"})), _final("done"), model_name=MODEL
+    )
+    llm = ChatModel(adapter)
     agent = _agent(llm, echo, manager=manager)
     # The enclosing bag makes the run's binding read the bag, so a bag read
     # that reads as absent is a wider binding, not a pass.
@@ -1883,7 +1928,7 @@ def test_a_manager_method_whose_read_raises_ends_the_run_typed_and_the_tool_neve
     assert type(info.value.__cause__) is _RAISING_READ_CAUSE[shape]
     assert "backend down" in str(info.value)
     assert echo.runs == []
-    assert not any("backend down" in text for text in llm.inputs)
+    assert not any("backend down" in text for text in _inputs(adapter))
 
 
 @pytest.mark.parametrize("method", ["get_capability_bag", "check_tool_capability"])
@@ -1899,7 +1944,9 @@ def test_a_memory_error_from_a_manager_method_read_passes_as_raised(
         _manager_method(manager, method)
     if method == "get_capability_bag":
         agent = _agent(
-            _RecordingModel(_final("done")), _Recorded("echo"), manager=manager
+            gated_script_model(_final("done"), model_name=MODEL),
+            _Recorded("echo"),
+            manager=manager,
         )
         with security_manager_scope(BasicSecurityManager(capability_bag=bag)):
             with pytest.raises(MemoryError):
@@ -1917,7 +1964,9 @@ def test_a_dynamic_read_that_raises_attribute_error_reads_as_absent(
     manager = _raising_read_manager(method, "getattr-attribute", bag)
     assert _manager_method(manager, method) is None
     echo = _Recorded("echo")
-    llm = _RecordingModel(_turn(("echo", {"input": "x"})), _final("done"))
+    llm = gated_script_model(
+        _turn(("echo", {"input": "x"})), _final("done"), model_name=MODEL
+    )
     agent = _agent(llm, echo, manager=manager)
     assert asyncio.run(agent.arun("hi")) == "done"
     assert echo.runs == ["x"]
@@ -1953,7 +2002,10 @@ def test_an_attenuation_refusal_the_egress_check_raises_is_no_egress_denial(
         tools=["echo"], models=[MODEL], hosts=["api.example.invalid:443"]
     )
     tool = _Egress("echo")
-    llm = _RecordingModel(_turn(("echo", {"input": "x"})), _final("done"))
+    adapter = gated_adapter(
+        _turn(("echo", {"input": "x"})), _final("done"), model_name=MODEL
+    )
+    llm = ChatModel(adapter)
     agent = _agent(llm, tool, manager=_OwnAttenuationOnEgress(capability_bag=bag))
     denials: List[NetworkEgressDeniedEvent] = []
     agent.events.subscribe(NetworkEgressDeniedEvent, denials.append)
@@ -1963,7 +2015,7 @@ def test_an_attenuation_refusal_the_egress_check_raises_is_no_egress_denial(
     assert denials == []
     assert not any("Malformed" in r.getMessage() for r in caplog.records)
     assert tool.runs == []
-    assert not any("egress store narrower" in text for text in llm.inputs)
+    assert not any("egress store narrower" in text for text in _inputs(adapter))
 
 
 _REQUESTED = CapabilityBag.from_grants(tools=["echo", "more"])

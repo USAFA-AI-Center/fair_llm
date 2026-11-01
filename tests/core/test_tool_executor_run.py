@@ -11,6 +11,7 @@ import pytest
 from pydantic import BaseModel
 
 from fairlib.core.capability_bag import CapabilityBag
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import (
     CapabilityAttenuationError,
     ConfigurationError,
@@ -21,6 +22,7 @@ from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolCallPreEvent
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Action, Message
+from fairlib.core.model_events import ModelRequest
 from fairlib.core.security_context import (
     current_security_manager,
     security_manager_scope,
@@ -32,7 +34,8 @@ from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.memory.base import WorkingMemory
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.security.basic_security_manager import BasicSecurityManager
-from tests.modules.planning.scripted_model import ReplyModel
+from tests.fake_adapter import FakeAdapter, fake_capabilities
+from tests.modules.planning.scripted_model import reply_model
 
 
 class _Input(BaseModel):
@@ -112,21 +115,7 @@ def _tool_call(tool: str, text: str) -> str:
     )
 
 
-class _ScriptedModel(ReplyModel):
-    """Answers each call with the next scripted reply."""
-
-    def __init__(self, *replies: str) -> None:
-        super().__init__(replies[0])
-        self.replies = list(replies)
-        self.calls = 0
-
-    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        reply = self.replies[self.calls % len(self.replies)]
-        self.calls += 1
-        return Message.assistant(reply)
-
-
-def _agent(model: ReplyModel, executor: ToolExecutor, **kwargs: Any) -> SimpleAgent:
+def _agent(model: ChatModel, executor: ToolExecutor, **kwargs: Any) -> SimpleAgent:
     planner = ReActPlanner(
         llm=model, tool_registry=executor.tool_registry, stream=False
     )
@@ -406,7 +395,7 @@ def test_simple_agent_opens_exactly_one_run_and_mints_no_id_of_its_own() -> None
 
     tool = _Tool()
     executor = _Counting(_executor(tool).tool_registry)
-    model = _ScriptedModel(_tool_call("probe", "x"), _final("done"))
+    model = reply_model(_tool_call("probe", "x"), _final("done"))
     assert asyncio.run(_agent(model, executor).arun("go")) == "done"
     assert opened == [None]
     assert len(tool.run_ids) == 1
@@ -416,7 +405,7 @@ def test_simple_agent_refused_input_starts_no_run() -> None:
     manager = _Manager()
     tool = _Tool()
     executor = _executor(tool, manager=manager)
-    agent = _agent(_ScriptedModel(_final("done")), executor)
+    agent = _agent(reply_model(_final("done")), executor)
     with pytest.raises(InvalidAgentInputError):
         asyncio.run(agent.arun(Message.assistant("not a user turn")))
     assert tool.run_ids == []
@@ -429,7 +418,7 @@ def test_simple_agent_refuses_an_executor_that_is_not_a_tool_executor() -> None:
         event_bus = None
         tool_registry = None
 
-    model = _ScriptedModel(_final("done"))
+    model = reply_model(_final("done"))
     with pytest.raises(ConfigurationError, match="ToolExecutor"):
         SimpleAgent(
             model,
@@ -442,20 +431,22 @@ def test_simple_agent_refuses_an_executor_that_is_not_a_tool_executor() -> None:
 def test_a_nested_run_on_a_shared_model_and_bus_leaves_the_outer_run_bound() -> None:
     """The nested agent's unbind removes one binding, so the outer run's calls still report."""
 
-    class _BoundAtEachCall(_ScriptedModel):
-        def __init__(self, *replies: str) -> None:
-            super().__init__(*replies)
-            self.bound_at_call: List[bool] = []
-
-        def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-            self.bound_at_call.append(id(bus) in (self._bound_buses or {}))
-            return super().invoke(messages, **kwargs)
-
     bus = AgentEventBus()
-    model = _BoundAtEachCall(
-        _tool_call("nest", "x"),  # outer, step one
-        _final("inner done"),  # inner
-        _final("outer done"),  # outer, step two, after the inner unbind
+    bound_at_call: List[bool] = []
+    replies = iter(
+        [
+            _tool_call("nest", "x"),  # outer, step one
+            _final("inner done"),  # inner
+            _final("outer done"),  # outer, step two, after the inner unbind
+        ]
+    )
+
+    def reply(request: ModelRequest) -> str:
+        bound_at_call.append(id(bus) in (model._bound_buses or {}))
+        return next(replies)
+
+    model = ChatModel(
+        FakeAdapter(reply, capabilities=fake_capabilities(streaming=False))
     )
     inner = _agent(model, _executor(_Tool()), events=bus)
 
@@ -465,7 +456,7 @@ def test_a_nested_run_on_a_shared_model_and_bus_leaves_the_outer_run_bound() -> 
 
     outer = _agent(model, _executor(_Nest("nest")), events=bus)
     assert asyncio.run(outer.arun("outer task")) == "outer done"
-    assert model.bound_at_call == [True, True, True]
+    assert bound_at_call == [True, True, True]
     assert not model._bound_buses
 
 

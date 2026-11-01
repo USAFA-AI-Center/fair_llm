@@ -196,14 +196,14 @@ def test_ollama_construction_options_naming_both_are_refused():
         )
 
 
-def _declaring(names, aliases):
-    from tests.modules.planning.scripted_model import ReplyModel
+def _declaring(names, aliases, **capabilities):
+    from tests.fake_adapter import FakeAdapter, fake_capabilities
 
-    class _Declaring(ReplyModel):
+    class _Declaring(FakeAdapter):
         provider_option_names = names
         provider_option_aliases = aliases
 
-    return _Declaring("ok")
+    return _Declaring("ok", capabilities=fake_capabilities(**capabilities))
 
 
 def test_a_proxy_whose_wrapped_mapping_raises_is_refused_typed():
@@ -219,25 +219,24 @@ def test_a_proxy_whose_wrapped_mapping_raises_is_refused_typed():
         def __iter__(self):
             raise RuntimeError("hostile iter")
 
-    model = _declaring(
+    adapter = _declaring(
         frozenset({"stop_sequences"}),
         MappingProxyType(_Hostile({"stop_sequences": "stop"})),
     )
     with pytest.raises(ConfigurationError, match="provider_option_aliases"):
-        model._checked_option_names({})
+        ChatModel(adapter)
 
 
 @pytest.mark.parametrize("value", ["", ["a"] * 3])
 def test_a_huge_declared_stop_synonym_is_named_bounded(value):
-    import dataclasses
     from types import MappingProxyType
 
     huge = "s" * 1_000_000
-    model = _declaring(frozenset({huge}), MappingProxyType({huge: "stop"}))
-    real = model.get_model_capabilities()
-    type(model).get_model_capabilities = lambda self: dataclasses.replace(
-        real, max_stop_sequences=2
+    model = ChatModel(
+        _declaring(
+            frozenset({huge}), MappingProxyType({huge: "stop"}), max_stop_sequences=2
+        )
     )
     with pytest.raises(ConfigurationError) as info:
-        model._checked_option_names({huge: value})
+        asyncio.run(model.ainvoke([Message.user("hi")], **{huge: value}))
     assert len(str(info.value)) < 1000

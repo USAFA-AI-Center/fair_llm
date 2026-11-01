@@ -8,20 +8,25 @@ charge.
 """
 
 import asyncio
-from typing import Any, AsyncIterator, Iterator, List, Optional
+from typing import Any, AsyncIterator, List, Optional
 
 import pytest
 
-from fairlib.core._resilience import Resilience
 from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelStreamEndEvent, StreamFinishReason, StreamSource
-from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import DoneReason, Message, Usage
+from fairlib.core.model_events import (
+    ModelEvent,
+    ModelFinished,
+    ModelRequest,
+    TextDelta,
+    UsageDelta,
+)
 from fairlib.core.streaming import consume_model_stream
-from fairlib.core.types import ModelCapabilities, ModelDescription
+from tests.fake_adapter import FakeAdapter
 
 # 100 prompt tokens at 0.001 and 5 completion tokens at 0.002 cost 0.11 USD.
 _PARTIAL = Usage(prompt_tokens=100, completion_tokens=5)
@@ -37,59 +42,44 @@ def _broken() -> DegradedResponse:
     )
 
 
-class _Scripted(AbstractChatModel):
-    """Streams the scripted chunks, then raises, stalls, or ends.
+def _scripted(
+    chunks: List[ModelEvent],
+    end: str,
+    timeout: Optional[float] = 0.2,
+    final: Optional[Usage] = None,
+) -> ChatModel:
+    """Streams the scripted events, then raises, stalls, or ends.
 
     end is "raise" (a DegradedResponse carrying no usage), "stall" (the
     stream waits past a 0.2 s per-chunk deadline) or "complete".
     """
 
-    def __init__(self, chunks: List[Message], end: str) -> None:
-        self.chunks = chunks
-        self.end = end
-        self._resilience = Resilience(provider="fake", timeout=0.2, emit=lambda e: None)
-
-    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        return Message.assistant("unused")
-
-    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        return self.invoke(messages)
-
-    def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
-        yield self.invoke(messages)
-
-    async def astream(
-        self, messages: List[Message], **kwargs: Any
-    ) -> AsyncIterator[Message]:
-        async def scripted() -> AsyncIterator[Message]:
-            for chunk in self.chunks:
-                await asyncio.sleep(0)
-                yield chunk
-            if self.end == "raise":
-                raise _broken()
-            if self.end == "stall":
-                await asyncio.sleep(10)
-
-        guard = self._resilience
-        async for chunk in guard.stream_async(scripted, call=guard.call(per_wait=True)):
+    async def events(request: ModelRequest) -> AsyncIterator[ModelEvent]:
+        for chunk in chunks:
+            await asyncio.sleep(0)
             yield chunk
+        if end == "raise":
+            raise _broken()
+        if end == "stall":
+            await asyncio.sleep(10)
+        yield ModelFinished(Message.assistant(""), final)
 
-    def get_model_capabilities(self) -> ModelCapabilities:
-        return ModelCapabilities(
-            streaming=True,
-            tool_calling=False,
-            vision=False,
-            max_context_window=None,
-            generation_options=frozenset(GENERATION_OPTION_NAMES),
-            tool_results=False,
-            max_stop_sequences=None,
-            guaranteed_concurrent_calls=None,
-        )
+    return ChatModel(FakeAdapter(events), timeout=timeout)
 
-    def describe_config(self) -> ModelDescription:
-        return ModelDescription(
-            adapter="fake", model_name="fake", provider="fake", adapter_kwargs={}
-        )
+
+_COUNTLESS = Usage(model="fake")
+
+
+class _CountlessPartial(ChatModel):
+    """Streams a usage with no token count, then fails.
+
+    No adapter can give this, since a UsageDelta holds a token count.
+    """
+
+    async def astream(self, messages: Any, **kwargs: Any) -> Any:
+        yield Message.assistant("par")
+        yield Message.assistant("", usage=_COUNTLESS)
+        raise _broken()
 
 
 def _budget() -> CostBudget:
@@ -101,15 +91,15 @@ def _budget() -> CostBudget:
     )
 
 
-def _text(content: str) -> Message:
-    return Message.assistant(content)
+def _text(content: str) -> TextDelta:
+    return TextDelta(content)
 
 
-def _partial(usage: Usage) -> Message:
-    return Message.assistant("", usage=usage)
+def _partial(usage: Usage) -> UsageDelta:
+    return UsageDelta(usage)
 
 
-def _consume(llm: _Scripted) -> tuple:
+def _consume(llm: ChatModel) -> tuple:
     """Stream llm through consume_model_stream; the budget, end events and outcome."""
     budget = _budget()
     with cost_budget_scope(budget):
@@ -129,7 +119,7 @@ def _consume(llm: _Scripted) -> tuple:
 
 
 def test_a_typed_failure_after_partial_usage_charges_that_usage_once():
-    llm = _Scripted([_text("par"), _partial(_PARTIAL), _text("tial")], "raise")
+    llm = _scripted([_text("par"), _partial(_PARTIAL), _text("tial")], "raise")
     budget, ends, outcome = _consume(llm)
     assert type(outcome) is DegradedResponse
     assert budget.session_spent_usd == pytest.approx(_PARTIAL_USD)
@@ -138,7 +128,7 @@ def test_a_typed_failure_after_partial_usage_charges_that_usage_once():
 
 
 def test_a_stall_past_the_per_chunk_deadline_after_usage_charges_it():
-    llm = _Scripted([_text("par"), _partial(_PARTIAL)], "stall")
+    llm = _scripted([_text("par"), _partial(_PARTIAL)], "stall")
     budget, ends, outcome = _consume(llm)
     assert outcome is not None
     assert outcome.kind is DegradedResponse.Kind.TIMEOUT  # type: ignore[attr-defined]
@@ -150,13 +140,14 @@ def test_a_stall_past_the_per_chunk_deadline_after_usage_charges_it():
 
 
 def test_a_completed_stream_is_charged_its_final_usage_not_a_partial():
-    llm = _Scripted(
+    llm = _scripted(
         [
             _text("par"),
             _partial(_PARTIAL),
-            Message.assistant("tial", usage=_FINAL),
+            _text("tial"),
         ],
         "complete",
+        final=_FINAL,
     )
     budget, ends, outcome = _consume(llm)
     assert outcome is None
@@ -168,8 +159,7 @@ def test_a_completed_stream_is_charged_its_final_usage_not_a_partial():
 
 
 def test_a_partial_with_no_token_count_settles_at_the_reserve_floor():
-    countless = Usage(model="fake")
-    llm = _Scripted([_text("par"), _partial(countless)], "raise")
+    llm = _CountlessPartial(FakeAdapter())
     estimate = _budget().estimate_call_usd(llm, _MESSAGES)
     budget, ends, outcome = _consume(llm)
     assert type(outcome) is DegradedResponse
@@ -179,12 +169,12 @@ def test_a_partial_with_no_token_count_settles_at_the_reserve_floor():
     # The end event carries the usage the floor was charged on, so it reads
     # as charged; None is left to a stream released uncharged.
     assert [(e.finish_reason, e.usage) for e in ends] == [
-        (StreamFinishReason.DEGRADED, countless)
+        (StreamFinishReason.DEGRADED, _COUNTLESS)
     ]
 
 
 def test_a_failed_stream_that_yielded_no_usage_ends_with_no_usage_on_its_event():
-    llm = _Scripted([_text("par")], "raise")
+    llm = _scripted([_text("par")], "raise")
     budget, ends, outcome = _consume(llm)
     assert type(outcome) is DegradedResponse
     assert budget.session_spent_usd == 0.0
@@ -195,8 +185,7 @@ def test_a_failed_stream_that_yielded_no_usage_ends_with_no_usage_on_its_event()
 
 
 def test_a_cancelled_stream_after_partial_usage_is_released_uncharged():
-    llm = _Scripted([_text("par"), _partial(_PARTIAL)], "stall")
-    llm._resilience = Resilience(provider="fake", timeout=None, emit=lambda e: None)
+    llm = _scripted([_text("par"), _partial(_PARTIAL)], "stall", timeout=None)
     budget = _budget()
     with cost_budget_scope(budget):
         bus = AgentEventBus()
@@ -221,7 +210,7 @@ def test_a_cancelled_stream_after_partial_usage_is_released_uncharged():
 
 
 def test_the_end_event_carries_the_charge_and_the_failure_carries_no_usage():
-    llm = _Scripted([_text("par"), _partial(_PARTIAL)], "raise")
+    llm = _scripted([_text("par"), _partial(_PARTIAL)], "raise")
     _, ends, outcome = _consume(llm)
     # DegradedResponse.usage is the adapter's billed-refusal record; the
     # charge of a failed stream is recorded on its end event.

@@ -24,7 +24,7 @@ from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.trace import TraceRecorder
 from fairlib.core.types import SideEffect, TextResult, ToolOutput
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from tests.evaluation.conftest import ScriptedChatModel
+from tests.evaluation.conftest import scripted_chat_model
 
 
 def _fixed_output_tool(tool_name, schema, output):
@@ -80,7 +80,7 @@ async def test_arun_with_trace_returns_append_only_event_trace():
     tool_executor = _real_executor(
         _fixed_output_tool("lookup", _QueryInput, "observation")
     )
-    llm = ScriptedChatModel([])
+    llm = scripted_chat_model([])
     memory = _ListMemory()
 
     calls = iter(
@@ -148,7 +148,7 @@ async def test_batch_turn_tool_events_bucket_under_the_agent_step():
         _fixed_output_tool("a", StringInput, "obs-a"),
         _fixed_output_tool("b", StringInput, "obs-b"),
     )
-    llm = ScriptedChatModel([])
+    llm = scripted_chat_model([])
     memory = _ListMemory()
 
     calls = iter(

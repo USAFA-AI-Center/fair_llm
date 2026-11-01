@@ -29,7 +29,7 @@ from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellInput
 from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileInput
 from fairlib.modules.planning.react_planner import ReActPlanner
 from tests.dispatching import dispatch_one
-from tests.modules.planning.scripted_model import ReplyModel
+from tests.modules.planning.scripted_model import reply_model
 
 
 def _tool(tool_name: str, schema: type[BaseModel]) -> AbstractTool:
@@ -80,7 +80,7 @@ _PLANNERS = {
 
 def _plan(kind: str, text: str) -> tuple[FinalAnswer | ToolCallBatch, ReActPlanner]:
     planner = _PLANNERS[kind](
-        llm=ReplyModel(text), tool_registry=_registry(), stream=False
+        llm=reply_model(text), tool_registry=_registry(), stream=False
     )
     step = asyncio.run(planner.aplan([], "go"))
     return step, planner
@@ -127,7 +127,7 @@ def test_a_json_planner_passes_every_key_and_the_executor_refuses_an_undeclared_
     else:
         text = json.dumps({"thought": "t", "action": action})
     planner = _PLANNERS[kind](
-        llm=ReplyModel(text), tool_registry=registry, stream=False
+        llm=reply_model(text), tool_registry=registry, stream=False
     )
     step = asyncio.run(planner.aplan([], "go"))
     assert _only_input(step) == tool_input

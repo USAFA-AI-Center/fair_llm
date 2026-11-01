@@ -2,11 +2,12 @@
 """A stream that fails after its first chunk with a billed reply is charged once."""
 
 import asyncio
-from typing import Any, AsyncIterator, Iterator, List, Optional
+from typing import List, Optional
 
 import pytest
 
 from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
@@ -14,11 +15,10 @@ from fairlib.core.events import (
     StreamFinishReason,
     StreamSource,
 )
-from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message, Usage
+from fairlib.core.model_events import TextDelta
 from fairlib.core.streaming import consume_model_stream
-from fairlib.core.types import ModelCapabilities, ModelDescription
+from tests.fake_adapter import FakeAdapter
 
 # 1000 prompt tokens at 0.001 and 50 completion tokens at 0.002 cost 1.1 USD.
 _BILLED = Usage(prompt_tokens=1000, completion_tokens=50)
@@ -44,47 +44,9 @@ class _CountingBudget(CostBudget):
         super().settle_usage(usage, floor_usd=floor_usd)
 
 
-class _FailsMidStream(AbstractChatModel):
-    """Streams one text chunk, then raises the configured failure."""
-
-    def __init__(self, failure: DegradedResponse) -> None:
-        self.failure = failure
-
-    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        return Message.assistant("unused")
-
-    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        return self.invoke(messages)
-
-    def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
-        yield self.invoke(messages)
-
-    async def astream(
-        self, messages: List[Message], **kwargs: Any
-    ) -> AsyncIterator[Message]:
-        yield Message.assistant("partial")
-        raise self.failure
-
-    def get_model_capabilities(self) -> ModelCapabilities:
-        return ModelCapabilities(
-            streaming=True,
-            tool_calling=False,
-            vision=False,
-            max_context_window=None,
-            generation_options=frozenset(GENERATION_OPTION_NAMES),
-            tool_results=False,
-            max_stop_sequences=None,
-            guaranteed_concurrent_calls=None,
-        )
-
-    def describe_config(self) -> ModelDescription:
-        return ModelDescription(
-            adapter="fake", model_name="fake", provider="fake", adapter_kwargs={}
-        )
-
-
 def _run(failure: DegradedResponse):
-    llm = _FailsMidStream(failure)
+    # Streams one text chunk, then raises the configured failure.
+    llm = ChatModel(FakeAdapter((TextDelta("partial"), failure)))
     budget = _CountingBudget()
     with cost_budget_scope(budget):
         bus = AgentEventBus()

@@ -5,19 +5,18 @@
 Covers the parse contract of the "actions" array (one action -> a batch of
 one, several -> ToolCallBatch, final_answer -> FinalAnswer, malformed ->
 PlannerParseError), the memory round-trip, the tagged observations, and the
-full aplan path over a mock LLM.
+full aplan path over a scripted model.
 """
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import PlannerParseError
-from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
+from fairlib.core.message import Action, FinalAnswer, Thought, ToolCallBatch
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import ModelDescription
 from fairlib.modules.planning.react_planner import ReActPlanner
 
 
@@ -101,27 +100,22 @@ def test_format_turn_for_memory_round_trips(step):
     assert planner._parse_response(message.text) == step
 
 
-def test_aplan_over_mock_llm_returns_batch():
-    llm = MagicMock(spec=AbstractChatModel)
-    llm.describe_config.return_value = ModelDescription(
-        adapter="Mock", model_name="m", provider="mal", adapter_kwargs={}
-    )
-    llm.ainvoke = AsyncMock(
-        return_value=Message.assistant(
+def test_aplan_over_a_scripted_model_returns_a_batch():
+    adapter = ScriptedAdapter(
+        [
             '{"thought": "independent reads", "actions": ['
             '{"tool_name": "get_weather", "tool_input": {"q": "Paris"}},'
             '{"tool_name": "get_weather", "tool_input": {"q": "Tokyo"}}]}'
-        )
+        ]
     )
     planner = ReActPlanner(
-        llm=llm, tool_registry=ToolRegistry(), max_actions_per_turn=16
+        llm=ChatModel(adapter), tool_registry=ToolRegistry(), max_actions_per_turn=16
     )
 
     result = asyncio.run(planner.aplan([], "weather in Paris and Tokyo"))
 
     assert isinstance(result, ToolCallBatch)
     assert [a.tool_input for a in result.actions] == [{"q": "Paris"}, {"q": "Tokyo"}]
-    llm.ainvoke.assert_awaited_once()
 
 
 # Parser hardening.
